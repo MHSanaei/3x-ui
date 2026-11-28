@@ -51,9 +51,15 @@ const clientStatsSnapshotMaxClients = 5000
 // frame from growing with the client count — at 5k clients it was carrying about
 // a megabyte of zeros every five seconds.
 func splitMovedClientTraffics(clientTraffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, []string, map[string]bool) {
-	moved := make([]*xray.ClientTraffic, 0, len(clientTraffics))
-	emails := make([]string, 0, len(clientTraffics))
-	active := make(map[string]bool, len(clientTraffics))
+	capacity := 0
+	for _, ct := range clientTraffics {
+		if ct != nil && ct.Up+ct.Down > 0 {
+			capacity++
+		}
+	}
+	moved := make([]*xray.ClientTraffic, 0, capacity)
+	emails := make([]string, 0, capacity)
+	active := make(map[string]bool, capacity)
 	for _, ct := range clientTraffics {
 		if ct == nil || ct.Up+ct.Down <= 0 {
 			continue

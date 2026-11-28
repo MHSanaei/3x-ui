@@ -52,8 +52,26 @@ func TestSplitMovedClientTraffics(t *testing.T) {
 		moved, emails, active := splitMovedClientTraffics([]*xray.ClientTraffic{
 			{Email: "a@x"}, {Email: "b@x"},
 		})
-		if len(moved) != 0 || len(emails) != 0 || len(active) != 0 {
+		if moved == nil || emails == nil || active == nil || len(moved) != 0 || len(emails) != 0 || len(active) != 0 {
 			t.Fatalf("expected an empty split, got %d/%d/%d", len(moved), len(emails), len(active))
 		}
 	})
+}
+
+func TestSplitMovedClientTrafficsRetainsRepeatedEmailsAndRowOrder(t *testing.T) {
+	first := &xray.ClientTraffic{Email: "same@x", Up: -2, Down: 3}
+	second := &xray.ClientTraffic{Email: "other@x", Up: 20}
+	last := &xray.ClientTraffic{Email: "same@x", Down: 12}
+	rows := []*xray.ClientTraffic{first, nil, second, {Email: "cancelled@x", Up: 1, Down: -1}, last}
+
+	moved, emails, active := splitMovedClientTraffics(rows)
+	if !slices.Equal(moved, []*xray.ClientTraffic{first, second, last}) {
+		t.Fatalf("moved has incorrect order or lost rows: %v", moved)
+	}
+	if !slices.Equal(emails, []string{"same@x", "other@x", "same@x"}) {
+		t.Fatalf("emails = %v, want duplicated email in input order", emails)
+	}
+	if len(active) != 2 || !active["same@x"] || !active["other@x"] {
+		t.Fatalf("active = %v, want two distinct active emails", active)
+	}
 }
