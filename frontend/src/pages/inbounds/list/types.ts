@@ -61,6 +61,7 @@ export interface InboundSpeedEntry {
 export type RowAction =
   | 'move'
   | 'edit'
+  | 'changeId'
   | 'showInfo'
   | 'export'
   | 'subs'
