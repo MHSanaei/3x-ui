@@ -166,10 +166,12 @@ seconds. Traffic accounting, quota enforcement and online updates keep their
 five-second poll. The webhook sends the accumulated deltas for each client
 email and each inbound or outbound tag.
 
-The delivery worker is separate from accounting. It waits longer between failed
-attempts and retries the same batch with the same `Idempotency-Key` header.
-Receivers can use this key to deduplicate an already accepted batch if the
-response was lost. Queued deltas are held in memory, with one batch being
+The delivery worker is separate from accounting. On a transport failure, HTTP
+408, 429 or 5xx, it backs off and makes up to four attempts in total with the same
+batch and `Idempotency-Key`. A 2xx acknowledges the batch. Other statuses or
+exhausted attempts discard the batch with a warning so later deltas can be sent.
+Receivers must deduplicate by the key to avoid double counting if a response is
+lost. Queued deltas are held in memory, with one batch being
 delivered or retried and one accumulating. Disabling the webhook or changing
 its destination clears the queue. A panel process exit also loses unacknowledged
 notifications. When the pending batch reaches its limit, it keeps accumulating

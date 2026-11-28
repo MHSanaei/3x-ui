@@ -49,7 +49,7 @@ func TestExternalInformClient_StalledReceiverCancels(t *testing.T) {
 	defer cancel()
 	delivered := make(chan bool, 1)
 	delivery := &trafficInformDelivery{id: "test", body: []byte(`{}`)}
-	go func() { delivered <- delivery.send(ctx, "http://192.0.2.1/inform") }()
+	go func() { delivered <- (delivery.send(ctx, "http://192.0.2.1/inform") != 0) }()
 	select {
 	case <-started:
 	case <-ctx.Done():
@@ -75,7 +75,7 @@ func TestExternalInformClient_BlocksPrivateAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if delivery.send(ctx, "http://"+listener.Addr().String()+"/inform") {
+	if delivery.send(ctx, "http://"+listener.Addr().String()+"/inform") != 0 {
 		t.Fatal("private address accepted")
 	}
 	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond))
@@ -163,5 +163,61 @@ func TestExternalInformAggregatesAndRetriesAnIdenticalBatch(t *testing.T) {
 	}
 	if len(payload.Clients) != 1 || payload.Clients[0].Up != 14 || payload.Clients[0].Down != 2 || len(payload.Traffic) != 2 {
 		t.Fatalf("wrong aggregate: %s", sent.body)
+	}
+}
+
+func TestExternalInformContinuesAfterUnacknowledgedBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		sends  int
+	}{
+		{"rejected payload", http.StatusRequestEntityTooLarge, 1},
+		{"persistent server error", http.StatusServiceUnavailable, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbtest.InitDB(t, filepath.Join(t.TempDir(), "webhook.db"))
+			inform := new(externalTrafficInform)
+			if err := inform.settingService.SetExternalTrafficInformEnable(true); err != nil {
+				t.Fatal(err)
+			}
+			if err := inform.settingService.SetExternalTrafficInformURI("http://192.0.2.1/traffic"); err != nil {
+				t.Fatal(err)
+			}
+			requests := make(chan string, 8)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				requests <- string(body)
+				if bytes.Contains(body, []byte("first@test")) {
+					w.WriteHeader(tc.status)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(server.Close)
+			redirectExternalInformToTestServer(t, server)
+
+			inform.enqueue(t.Context(), nil, []*xray.ClientTraffic{{Email: "first@test", Up: 1}})
+			first := time.Now().Add(time.Minute)
+			inform.deliver(t.Context(), first)
+			inform.enqueue(t.Context(), nil, []*xray.ClientTraffic{{Email: "next@test", Up: 2}})
+			for i := 1; i < 6; i++ {
+				inform.deliver(t.Context(), first.Add(time.Duration(i)*time.Minute))
+			}
+			if len(requests) != tc.sends+1 {
+				t.Fatalf("delivery attempts = %d, want %d", len(requests), tc.sends+1)
+			}
+			for i := 0; i < tc.sends; i++ {
+				if got := <-requests; !bytes.Contains([]byte(got), []byte("first@test")) {
+					t.Fatalf("attempt %d sent %s, want failed batch", i+1, got)
+				}
+			}
+			if got := <-requests; !bytes.Contains([]byte(got), []byte("next@test")) {
+				t.Fatalf("following batch lost: %s", got)
+			}
+		})
 	}
 }

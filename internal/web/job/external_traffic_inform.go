@@ -21,6 +21,7 @@ import (
 
 const (
 	externalInformTimeout   = 3 * time.Second
+	maxInformAttempts       = 4
 	maxInformClients        = 50_000
 	maxInformTrafficSources = 10_000
 	maxInformKeyLength      = 1024
@@ -51,9 +52,10 @@ func (b *trafficInformBatch) markOverflow() {
 }
 
 type trafficInformDelivery struct {
-	id    string
-	batch *trafficInformBatch
-	body  []byte
+	id       string
+	batch    *trafficInformBatch
+	body     []byte
+	attempts int
 }
 
 type externalTrafficInform struct {
@@ -187,16 +189,23 @@ func (j *externalTrafficInform) deliver(ctx context.Context, now time.Time) {
 	delivery := j.inFlight
 	j.mu.Unlock()
 
-	ok = delivery.send(ctx, cfg.URI)
+	status := delivery.send(ctx, cfg.URI)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.inFlight != delivery || ctx.Err() != nil {
 		return
 	}
-	if ok {
+	delivery.attempts++
+	acknowledged := status >= 200 && status < 300
+	retryable := status == 0 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
+		(status >= 500 && status < 600)
+	if acknowledged || !retryable || delivery.attempts >= maxInformAttempts {
 		j.inFlight = nil
 		j.backoff = 0
 		j.next = now.Add(j.cfg.Interval)
+		if !acknowledged {
+			logger.Warningf("ExternalTrafficInform batch dropped after %d attempts (HTTP status %d; 0 means no response)", delivery.attempts, status)
+		}
 		return
 	}
 	j.backoff = min(max(j.cfg.Interval, 2*j.backoff), max(j.cfg.Interval, 5*time.Minute))
@@ -204,7 +213,7 @@ func (j *externalTrafficInform) deliver(ctx context.Context, now time.Time) {
 	logger.Warning("ExternalTrafficInform delivery failed, retaining the batch for retry")
 }
 
-func (d *trafficInformDelivery) send(ctx context.Context, uri string) bool {
+func (d *trafficInformDelivery) send(ctx context.Context, uri string) int {
 	if d.body == nil {
 		d.body, _ = json.Marshal(struct {
 			Clients []xray.ClientTraffic `json:"clientTraffics"`
@@ -214,15 +223,15 @@ func (d *trafficInformDelivery) send(ctx context.Context, uri string) bool {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uri, bytes.NewReader(d.body))
 	if err != nil {
-		return false
+		return 0
 	}
 	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	req.Header.Set("Idempotency-Key", d.id)
 	resp, err := externalInformClient.Do(req)
 	if err != nil {
-		return false
+		return 0
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	return resp.StatusCode
 }
