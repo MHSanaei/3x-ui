@@ -74,7 +74,7 @@
   "install": "Установка",
   "clients": "Клиенты",
   "usage": "Использование",
-  "twoFactorCode": "Код 2FA",
+  "twoFactorCode": "Одноразовый код",
   "remained": "Остаток",
   "security": "Безопасность",
   "emptyDnsDesc": "Нет добавленных DNS-серверов.",
