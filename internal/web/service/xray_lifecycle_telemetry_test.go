@@ -1,0 +1,167 @@
+package service
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	setupSettingTestDB(t)
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	binary := xray.GetBinaryPath()
+	if err := os.WriteFile(binary, []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := startFakeCore(t)
+	stopped := isManuallyStopped.Swap(false)
+	pending := isNeedXrayRestart.Swap(false)
+	t.Cleanup(func() {
+		isManuallyStopped.Store(stopped)
+		isNeedXrayRestart.Store(pending)
+	})
+
+	svc := new(XrayService)
+	reports := func() []string {
+		var entries []string
+		for _, line := range logger.GetLogs(10240, "INFO") {
+			if _, report, found := strings.Cut(line, "xray_lifecycle "); found {
+				entries = append(entries, report)
+			}
+		}
+		return entries
+	}
+	check := func(before int, want ...string) (old, next int) {
+		t.Helper()
+		entries := reports()
+		if len(entries) != before+1 {
+			t.Fatalf("lifecycle entries added = %d, want 1 after %q", len(entries)-before, want)
+		}
+		report := entries[0]
+		for _, field := range want {
+			if !strings.Contains(report, field) {
+				t.Errorf("lifecycle report lacks %q: %s", field, report)
+			}
+		}
+		for _, field := range strings.Fields(report) {
+			key, value, _ := strings.Cut(field, "=")
+			switch key {
+			case "old_pid":
+				old, _ = strconv.Atoi(value)
+			case "new_pid":
+				next, _ = strconv.Atoi(value)
+			}
+		}
+		return old, next
+	}
+
+	before := len(reports())
+	if err := svc.RestartXray(false); err != nil {
+		t.Fatal(err)
+	}
+	if currentXrayProcess() != first || len(reports()) != before {
+		t.Fatal("unchanged config produced a lifecycle replacement")
+	}
+
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatal(err)
+	}
+	old, next := check(before, "event=restarted", "origin=manual", "reason=forced", "force=true", "hot_apply=not_attempted", "duration_ms=")
+	if old <= 0 || next <= 0 || next == old || first.IsRunning() {
+		t.Fatalf("force restart did not replace the logged child: %d -> %d", old, next)
+	}
+
+	current := currentXrayProcess()
+	previous := *current.GetConfig()
+	previous.LogConfig = append([]byte(" "), previous.LogConfig...)
+	current.SetConfig(&previous)
+	if err := svc.RestartXray(false); err != nil {
+		t.Fatal(err)
+	}
+	old, pid := check(before+1, "event=hot_applied", "origin=config_change", "hot_apply=applied", "force=false")
+	if old != next || pid != next || currentXrayProcess() != current {
+		t.Fatal("hot apply did not retain the running PID")
+	}
+
+	previous = *current.GetConfig()
+	previous.DNSConfig = []byte(`{"servers":["synthetic-config-secret"]}`)
+	current.SetConfig(&previous)
+	svc.SetToNeedRestart()
+	svc.SetToNeedRestart()
+	svc.ApplyPendingRestart()
+	svc.ApplyPendingRestart()
+	old, last := check(before+2, "event=restarted", "origin=pending_restart", "reason=unsupported_config", "hot_apply=unsupported_config", "force=false")
+	if old != next || last <= 0 || last == next {
+		t.Fatalf("fallback did not replace the logged child: %d -> %d", old, last)
+	}
+	if strings.Contains(reports()[0], "synthetic-config-secret") {
+		t.Fatal("lifecycle report disclosed config data")
+	}
+
+	templateText, err := svc.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template xray.Config
+	if err := json.Unmarshal([]byte(templateText), &template); err != nil {
+		t.Fatal(err)
+	}
+	template.InboundConfigs = append(template.InboundConfigs, xray.InboundConfig{
+		Tag: "lifecycle-client", Protocol: "vless", Listen: []byte(`"127.0.0.1"`), Port: freeLoopbackPort(t),
+		Settings: []byte(`{"clients":[],"decryption":"none"}`),
+	})
+	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, template))); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.settingService.SetRestartXrayOnClientDisable(true); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := svc.GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range prior.InboundConfigs {
+		if prior.InboundConfigs[i].Tag == "lifecycle-client" {
+			prior.InboundConfigs[i].Settings = []byte(`{"clients":[{"email":"fixture-depleted@example.test","id":"00000000-0000-4000-8000-000000000001"}],"decryption":"none"}`)
+		}
+	}
+	currentXrayProcess().SetConfig(prior)
+	if err := svc.RestartXrayFrom(false, XrayOriginClientDepletion); err != nil {
+		t.Fatal(err)
+	}
+	old, next = check(before+3, "event=restarted", "origin=client_depletion", "reason=clients_removed", "hot_apply=clients_removed", "force=false")
+	if old != last || next <= 0 || next == last || strings.Contains(reports()[0], "fixture-depleted") {
+		t.Fatalf("depletion did not produce a redacted replacement: %s", reports()[0])
+	}
+
+	if err := svc.StopXray(); err != nil {
+		t.Fatal(err)
+	}
+	old, pid = check(before+4, "event=stopped", "origin=manual", "new_pid=0", "signal=terminated")
+	if old != next || pid != 0 || currentXrayProcess().IsRunning() {
+		t.Fatal("the logged stop did not retire the current core")
+	}
+
+	if err := os.Remove(binary); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(true); err == nil || !strings.Contains(err.Error(), filepath.Base(binary)) {
+		t.Fatalf("restart without executable = %v, want launch error", err)
+	}
+	pidBeforeFailure := old
+	old, next = check(before+5, "event=start_failed", "origin=manual", "reason=forced", "new_pid=0")
+	if old <= 0 || old != pidBeforeFailure || next != 0 || currentXrayProcess().IsRunning() {
+		t.Fatalf("startup failure reported an incorrect PID transition: %d -> %d", old, next)
+	}
+}

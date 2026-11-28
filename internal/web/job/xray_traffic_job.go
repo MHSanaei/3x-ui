@@ -119,7 +119,7 @@ func (j *XrayTrafficJob) Run() {
 		if restartOnDisable {
 			if !j.xrayService.IsXrayRunning() {
 				needRestart = true
-			} else if err := j.xrayService.RestartXray(false); err != nil {
+			} else if err := j.xrayService.RestartXrayFrom(false, service.XrayOriginClientDepletion); err != nil {
 				logger.Warning("reconcile xray after disabling clients failed:", err)
 				needRestart = true
 			}
