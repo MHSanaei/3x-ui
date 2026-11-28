@@ -102,7 +102,15 @@ export default function ChangeInboundIdModal({
   }
 
   let alert: ReactNode = null;
-  if (check && !check.unchanged && !check.valid) {
+  if (check && check.nodeTagConflict) {
+    alert = (
+      <Alert
+        type="warning"
+        showIcon
+        message={t('pages.inbounds.changeIdNodeConflict')}
+      />
+    );
+  } else if (check && !check.unchanged && !check.valid) {
     alert = (
       <Alert
         type="error"
@@ -117,12 +125,9 @@ export default function ChangeInboundIdModal({
     if (check.routingRefs > 0) {
       impacts.push(t('pages.inbounds.changeIdRoutingRefs', { count: check.routingRefs }));
     }
-    if (check.nodeTagConflict) {
-      impacts.push(t('pages.inbounds.changeIdNodeConflict'));
-    }
     alert = (
       <Alert
-        type={check.nodeTagConflict ? 'warning' : 'success'}
+        type="success"
         showIcon
         message={
           impacts.length > 0 ? (
