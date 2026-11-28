@@ -147,6 +147,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "minimum": 1,
         "type": "integer"
       },
+      "nodeTrafficFetchTimeout": {
+        "example": 4,
+        "type": "integer"
+      },
       "outboundDownThreshold": {
         "maximum": 100,
         "minimum": 1,
@@ -180,6 +184,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "remarkTemplate": {
         "type": "string"
+      },
+      "restartXrayOnClientDepleted": {
+        "nullable": true,
+        "type": "boolean"
       },
       "restartXrayOnClientDisable": {
         "type": "boolean"
@@ -702,6 +710,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "networkTrafficInterface",
       "networkTrafficMode",
       "nodeDownThreshold",
+      "nodeTrafficFetchTimeout",
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
@@ -1040,6 +1049,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "minimum": 1,
         "type": "integer"
       },
+      "nodeTrafficFetchTimeout": {
+        "example": 4,
+        "type": "integer"
+      },
       "outboundDownThreshold": {
         "maximum": 100,
         "minimum": 1,
@@ -1073,6 +1086,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "remarkTemplate": {
         "type": "string"
+      },
+      "restartXrayOnClientDepleted": {
+        "nullable": true,
+        "type": "boolean"
       },
       "restartXrayOnClientDisable": {
         "type": "boolean"
@@ -1605,6 +1622,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "networkTrafficInterface",
       "networkTrafficMode",
       "nodeDownThreshold",
+      "nodeTrafficFetchTimeout",
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",

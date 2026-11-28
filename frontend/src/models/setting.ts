@@ -77,6 +77,8 @@ export class AllSetting {
   externalTrafficInformEnable = false;
   externalTrafficInformURI = '';
   restartXrayOnClientDisable = true;
+  restartXrayOnClientDepleted = true;
+  nodeTrafficFetchTimeout = 4;
   mcpEnable = false;
   subCertFile = '';
   subKeyFile = '';

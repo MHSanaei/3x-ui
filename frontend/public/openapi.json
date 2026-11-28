@@ -173,6 +173,10 @@
             "minimum": 1,
             "type": "integer"
           },
+          "nodeTrafficFetchTimeout": {
+            "example": 4,
+            "type": "integer"
+          },
           "outboundDownThreshold": {
             "maximum": 100,
             "minimum": 1,
@@ -206,6 +210,10 @@
           },
           "remarkTemplate": {
             "type": "string"
+          },
+          "restartXrayOnClientDepleted": {
+            "nullable": true,
+            "type": "boolean"
           },
           "restartXrayOnClientDisable": {
             "type": "boolean"
@@ -728,6 +736,7 @@
           "networkTrafficInterface",
           "networkTrafficMode",
           "nodeDownThreshold",
+          "nodeTrafficFetchTimeout",
           "outboundDownThreshold",
           "pageSize",
           "panelOutbound",
@@ -1066,6 +1075,10 @@
             "minimum": 1,
             "type": "integer"
           },
+          "nodeTrafficFetchTimeout": {
+            "example": 4,
+            "type": "integer"
+          },
           "outboundDownThreshold": {
             "maximum": 100,
             "minimum": 1,
@@ -1099,6 +1112,10 @@
           },
           "remarkTemplate": {
             "type": "string"
+          },
+          "restartXrayOnClientDepleted": {
+            "nullable": true,
+            "type": "boolean"
           },
           "restartXrayOnClientDisable": {
             "type": "boolean"
@@ -1631,6 +1648,7 @@
           "networkTrafficInterface",
           "networkTrafficMode",
           "nodeDownThreshold",
+          "nodeTrafficFetchTimeout",
           "outboundDownThreshold",
           "pageSize",
           "panelOutbound",

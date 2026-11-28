@@ -225,9 +225,13 @@ var defaultValueMap = map[string]string{
 	"externalTrafficInformEnable": "false",
 	"externalTrafficInformURI":    "",
 	"restartXrayOnClientDisable":  "true",
-	"xrayOutboundTestUrl":         "https://www.google.com/generate_204",
-	"panelOutbound":               "",
-	"devChannelEnable":            "false",
+
+	restartOnDepletedKey: "",
+	nodeFetchTimeoutKey:  "4",
+
+	"xrayOutboundTestUrl": "https://www.google.com/generate_204",
+	"panelOutbound":       "",
+	"devChannelEnable":    "false",
 
 	// LDAP defaults
 	"ldapEnable":             "false",
@@ -314,7 +318,8 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 		var found bool
 		var field reflect.StructField
 		for _, f := range fields {
-			if f.Tag.Get("json") == key {
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name == key {
 				field = f
 				found = true
 				break
@@ -338,6 +343,14 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 			fieldV.SetString(value)
 		case bool:
 			fieldV.SetBool(effectiveSettingValue(key, value) == "true")
+		case *bool:
+			if value != "" {
+				flag, err := strconv.ParseBool(value)
+				if err != nil {
+					return err
+				}
+				fieldV.Set(reflect.ValueOf(&flag))
+			}
 		default:
 			return common.NewErrorf("unknown field %v type %v", key, t)
 		}
@@ -368,6 +381,9 @@ func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 		allSetting.SubProfileMode = ""
 	}
 	allSetting.SubProfileMode = effectiveSubProfileMode(allSetting.SubProfileMode, allSetting.SubProfileUrl)
+	if allSetting.RestartOnClientDepleted == nil {
+		allSetting.RestartOnClientDepleted = new(allSetting.RestartXrayOnClientDisable)
+	}
 	return allSetting, nil
 }
 
@@ -1752,6 +1768,9 @@ type SecretClears struct {
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears SecretClears) error {
 	preserveTrafficSelection := allSetting.NetworkTrafficMode == ""
+	if seconds := allSetting.NodeTrafficFetchTimeout; seconds != 0 && (seconds < 1 || seconds > 30) {
+		return errors.New("node traffic fetch timeout must be between 1 and 30 seconds")
+	}
 	if err := validateNetworkTrafficSettings(allSetting); err != nil {
 		return err
 	}
@@ -1821,13 +1840,20 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			return err
 		}
 		for _, field := range fields {
-			key := field.Tag.Get("json")
+			key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			// Older clients omit this pair; skipping its writes also preserves
 			// explicit selections committed concurrently with an unrelated save.
 			if preserveTrafficSelection && (key == "networkTrafficMode" || key == "networkTrafficInterface") {
 				continue
 			}
+			if (key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
+				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
+				continue
+			}
 			fieldV := v.FieldByName(field.Name)
+			if key == restartOnDepletedKey {
+				fieldV = fieldV.Elem()
+			}
 			value := fmt.Sprint(fieldV.Interface())
 			if st, ok := byKey[key]; ok {
 				if st.Value == value {
@@ -2171,8 +2197,12 @@ xrayTemplateConfig) are excluded structurally rather than by deny-list.
 func (s *SettingService) GetFactoryDefaults() map[string]string {
 	result := make(map[string]string)
 	for _, field := range reflect_util.GetFields(reflect.TypeFor[entity.AllSetting]()) {
-		key := field.Tag.Get("json")
+		key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 		if key == "" || factoryDefaultSecretKeys[key] {
+			continue
+		}
+		if key == restartOnDepletedKey {
+			result[key] = defaultValueMap["restartXrayOnClientDisable"]
 			continue
 		}
 		if value, ok := defaultValueMap[key]; ok {

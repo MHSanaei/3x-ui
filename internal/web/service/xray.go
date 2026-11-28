@@ -1540,6 +1540,10 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 // routing rules/balancers are hot-reloadable); only changes the core cannot
 // take at runtime — or a force request — stop and restart the process.
 func (s *XrayService) RestartXray(isForce bool) error {
+	return s.restartXray(isForce, false)
+}
+
+func (s *XrayService) restartXray(isForce, depleted bool) error {
 	lock.Lock()
 	defer lock.Unlock()
 	logger.Debug("restart Xray, force:", isForce)
@@ -1559,7 +1563,7 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	process := currentXrayProcess()
 	if process != nil && process.IsRunning() {
 		configUnchanged := process.GetConfig().Equals(xrayConfig)
-		if !isForce && configUnchanged && !isNeedXrayRestart.Load() {
+		if !isForce && !depleted && configUnchanged && !isNeedXrayRestart.Load() {
 			logger.Debug("It does not need to restart Xray")
 			return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
 		}
@@ -1575,7 +1579,7 @@ func (s *XrayService) RestartXray(isForce bool) error {
 			xrayState.holdBack(refused)
 			return fmt.Errorf("xray %s", refused)
 		}
-		if !isForce && !configUnchanged {
+		if !isForce && !depleted && !configUnchanged {
 			applied, err := s.tryHotApply(process, xrayConfig)
 			if err != nil {
 				return err
@@ -1887,11 +1891,15 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 func (s *XrayService) ApplyPendingRestart() {
 	reconcile := isNeedXrayReconcile.Swap(false)
 	restart := s.IsNeedRestartAndSetFalse()
-	if !restart && !reconcile {
+	depleted := pendingXrayDepletionRestart.Swap(false) && s.IsXrayRunning()
+	if !restart && !reconcile && !depleted {
 		return
 	}
-	if err := s.RestartXray(false); err != nil {
+	if err := s.restartXray(false, depleted); err != nil {
 		logger.Error("reconcile xray failed:", err)
+		if depleted {
+			pendingXrayDepletionRestart.Store(true)
+		}
 		if restart {
 			s.SetToNeedRestart()
 		}

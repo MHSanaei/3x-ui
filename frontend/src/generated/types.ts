@@ -48,6 +48,7 @@ export interface AllSetting {
   networkTrafficInterface: string;
   networkTrafficMode: string;
   nodeDownThreshold: number;
+  nodeTrafficFetchTimeout: number;
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
@@ -57,6 +58,7 @@ export interface AllSetting {
   publicIpv6Override: string;
   realityScanCandidates: string;
   remarkTemplate: string;
+  restartXrayOnClientDepleted?: boolean | null;
   restartXrayOnClientDisable: boolean;
   sessionMaxAge: number;
   smtpCpu: number;
@@ -261,6 +263,7 @@ export interface AllSettingView {
   networkTrafficInterface: string;
   networkTrafficMode: string;
   nodeDownThreshold: number;
+  nodeTrafficFetchTimeout: number;
   outboundDownThreshold: number;
   pageSize: number;
   panelOutbound: string;
@@ -270,6 +273,7 @@ export interface AllSettingView {
   publicIpv6Override: string;
   realityScanCandidates: string;
   remarkTemplate: string;
+  restartXrayOnClientDepleted?: boolean | null;
   restartXrayOnClientDisable: boolean;
   sessionMaxAge: number;
   smtpCpu: number;

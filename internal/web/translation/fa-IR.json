@@ -1523,6 +1523,8 @@
       "externalTrafficInformURIDesc": "ترافیک های مصرفی به این لینک هم ارسال می شود",
       "restartXrayOnClientDisable": "ری‌استارت Xray پس از غیرفعال‌سازی کلاینت",
       "restartXrayOnClientDisableDesc": "وقتی دیگر به کاربر سرویس داده نمی‌شود — غیرفعال شدن خودکار به‌خاطر اتمام زمان یا محدودیت ترافیک، یا غیرفعال/حذف دستی — Xray ری‌استارت شود تا اتصال‌های فعالش بسته شوند.",
+      "restartXrayOnClientDepleted": "ری‌استارت Xray پس از اتمام سهمیه یا انقضای کاربر",
+      "nodeTrafficFetchTimeout": "مهلت دریافت ترافیک نود (ثانیه)",
       "fragment": "فرگمنت",
       "fragmentDesc": "فعال کردن فرگمنت برای بسته‌ی نخست تی‌ال‌اس",
       "fragmentSett": "تنظیمات فرگمنت",

@@ -112,18 +112,7 @@ func (j *XrayTrafficJob) Run() {
 	}
 	traffics, clientTraffics := sample.traffics, sample.clients
 	if clientsDisabled {
-		restartOnDisable, settingErr := j.settingService.GetRestartXrayOnClientDisable()
-		if settingErr != nil {
-			logger.Warning("get RestartXrayOnClientDisable failed:", settingErr)
-		}
-		if restartOnDisable {
-			if !j.xrayService.IsXrayRunning() {
-				needRestart = true
-			} else if err := j.xrayService.RestartXray(false); err != nil {
-				logger.Warning("reconcile xray after disabling clients failed:", err)
-				needRestart = true
-			}
-		}
+		j.xrayService.ApplyPendingDepletionRestart()
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 	}
 	if needRestart {

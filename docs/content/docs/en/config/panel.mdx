@@ -157,3 +157,16 @@ These have their own settings groups and pages:
   Email (SMTP) notifications are also configurable (host, port, encryption,
   recipients) with the same event types as the Telegram bot.
 </Callout>
+
+### Xray restart policy
+
+**Restart Xray on client quota or expiry** is independent of the existing
+disable/delete switch. It can close already accepted sessions for clients
+disabled automatically on the panel or on a managed node. Restarts are coalesced
+per depletion batch and per affected node. Remote restart requests use a bounded
+best-effort call. If the new setting is unset, it inherits the old switch until
+saved explicitly.
+
+**Node traffic fetch timeout** defaults to 4 seconds and accepts values from
+1 to 30 seconds. It applies to the snapshot fetch. Local traffic polling keeps
+its existing cadence.

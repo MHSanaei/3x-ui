@@ -1519,6 +1519,8 @@
       "externalTrafficInformURIDesc": "Обновления трафика отправляются на этот URI",
       "restartXrayOnClientDisable": "Перезапускать Xray после отключения клиента",
       "restartXrayOnClientDisableDesc": "Когда клиент перестаёт обслуживаться — автоматически (по сроку или лимиту трафика) или вручную — перезапускать Xray, чтобы его активные соединения оборвались.",
+      "restartXrayOnClientDepleted": "Перезапускать Xray при исчерпании квоты или истечении срока клиента",
+      "nodeTrafficFetchTimeout": "Тайм-аут получения трафика узла (секунды)",
       "fragment": "Фрагментация",
       "fragmentDesc": "Включить фрагментацию TLS-хэндшейка",
       "fragmentSett": "Настройки фрагментации",
