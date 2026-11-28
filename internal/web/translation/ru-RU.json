@@ -492,7 +492,9 @@
         "invalidClientField": "Клиент {client}: поле {field} — {reason}",
         "invalidField": "{field} — {reason}",
         "invalidCertificate": "Сертификат TLS {index}: {reason}",
-        "moreIssues": "{message}  (+{count} ещё)"
+        "moreIssues": "{message}  (+{count} ещё)",
+        "changeIdSuccess": "Inbound ID changed",
+        "changeIdFailed": "Inbound ID change failed: {reason}"
       },
       "form": {
         "autoFill": "Автозаполнение",
@@ -817,6 +819,16 @@
         "peerNumberConfig": "Конфиг Peer {n}"
       },
       "sniffingDestOverride": "Переопределение назначения",
+      "changeId": "Change ID",
+      "changeIdTitle": "Change inbound ID — {tag}",
+      "changeIdDesc": "Changing the inbound ID updates every routing rule and node reference that points at the current ID. The check below runs before anything is saved.",
+      "changeIdLabel": "New inbound ID (tag)",
+      "changeIdApply": "Apply",
+      "changeIdValid": "The new ID is available.",
+      "changeIdUnchanged": "The ID is unchanged.",
+      "changeIdInvalid": "The new ID is unavailable ({reason}).",
+      "changeIdRoutingRefs": "{count} routing rule(s) point at the current ID and will be updated.",
+      "changeIdNodeConflict": "The hosting node already has an inbound with this name.",
       "realityWatch": {
         "title": "Поддерживать REALITY в работе",
         "savedWithInbound": "Они сохраняются вместе с инбаундом.",

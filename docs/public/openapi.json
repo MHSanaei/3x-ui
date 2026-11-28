@@ -4117,6 +4117,40 @@
         ],
         "type": "object"
       },
+      "InboundTagChangeCheck": {
+        "description": "InboundTagChangeCheck reports whether a tag change is usable and what the\nrename would touch, so the panel can show the impact before committing.",
+        "properties": {
+          "nodeTagConflict": {
+            "description": "NodeTagConflict reports a same-name inbound on the hosting node once the\nnew tag's n<nodeID>- prefix is stripped.",
+            "example": false,
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "routingRefs": {
+            "description": "RoutingRefs counts rules on this panel that reference the current tag.\nA rename rewrites every one of them.",
+            "example": 2,
+            "type": "integer"
+          },
+          "unchanged": {
+            "example": false,
+            "type": "boolean"
+          },
+          "valid": {
+            "example": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "nodeTagConflict",
+          "reason",
+          "routingRefs",
+          "unchanged",
+          "valid"
+        ],
+        "type": "object"
+      },
       "InboundTrafficSummary": {
         "properties": {
           "down": {
@@ -7001,6 +7035,114 @@
                     "tls"
                   ]
                 }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/checkTag": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Pre-flight check for changing an inbound’s ID (tag): reports whether the target is usable and what a rename would touch. Writes nothing.",
+        "operationId": "post_panel_api_inbounds_checkTag",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "inboundId": 1,
+                "newTag": "n1-in-443-tcp"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "unchanged": false,
+                    "valid": true,
+                    "reason": "",
+                    "routingRefs": 2,
+                    "nodeTagConflict": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/changeTag/{id}": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Safely rename an inbound’s ID (tag). Rewrites routing rules and loopback outbounds that point at the old tag, re-pushes the node when the inbound is node-hosted, and flags an xray restart when routing changed.",
+        "operationId": "post_panel_api_inbounds_changeTag_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "newTag": "n1-in-443-tcp"
               }
             }
           }

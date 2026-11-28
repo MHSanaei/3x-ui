@@ -4091,6 +4091,40 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "InboundTagChangeCheck": {
+    "description": "InboundTagChangeCheck reports whether a tag change is usable and what the\nrename would touch, so the panel can show the impact before committing.",
+    "properties": {
+      "nodeTagConflict": {
+        "description": "NodeTagConflict reports a same-name inbound on the hosting node once the\nnew tag's n\u003cnodeID\u003e- prefix is stripped.",
+        "example": false,
+        "type": "boolean"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "routingRefs": {
+        "description": "RoutingRefs counts rules on this panel that reference the current tag.\nA rename rewrites every one of them.",
+        "example": 2,
+        "type": "integer"
+      },
+      "unchanged": {
+        "example": false,
+        "type": "boolean"
+      },
+      "valid": {
+        "example": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "nodeTagConflict",
+      "reason",
+      "routingRefs",
+      "unchanged",
+      "valid"
+    ],
+    "type": "object"
+  },
   "InboundTrafficSummary": {
     "properties": {
       "down": {

@@ -929,6 +929,14 @@ export interface InboundOption {
   wgPublicKey?: string;
 }
 
+export interface InboundTagChangeCheck {
+  nodeTagConflict: boolean;
+  reason: string;
+  routingRefs: number;
+  unchanged: boolean;
+  valid: boolean;
+}
+
 export interface InboundTrafficSummary {
   down: number;
   enable: boolean;

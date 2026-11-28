@@ -338,6 +338,23 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/inbounds/checkTag',
+        summary:
+          'Pre-flight check for changing an inbound’s ID (tag): reports whether the target is usable and what a rename would touch. Writes nothing.',
+        body: '{\n  "inboundId": 1,\n  "newTag": "n1-in-443-tcp"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "nodeTagConflict": false\n  }\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/changeTag/:id',
+        summary:
+          'Safely rename an inbound’s ID (tag). Rewrites routing rules and loopback outbounds that point at the old tag, re-pushes the node when the inbound is node-hosted, and flags an xray restart when routing changed.',
+        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
+        body: '{\n  "newTag": "n1-in-443-tcp"\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/inbounds/setEnable/:id',
         summary:
           'Toggle only the enable flag without serialising the whole settings JSON. Recommended for UI switches on large inbounds.',
