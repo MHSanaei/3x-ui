@@ -1,91 +1,167 @@
 package job
 
 import (
-	"errors"
-	"io"
+	"bytes"
+	"context"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/valyala/fasthttp"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-func stallingListener(t *testing.T) (addr string, release func()) {
+func redirectExternalInformToTestServer(t *testing.T, server *httptest.Server) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+	old := externalInformClient
+	externalInformClient = &http.Client{
+		Timeout: externalInformTimeout,
+		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		}},
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				<-done
-				_ = c.Close()
-			}(conn)
-			go func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }(conn)
+	t.Cleanup(func() {
+		externalInformClient.CloseIdleConnections()
+		externalInformClient = old
+	})
+}
+
+func TestExternalInformClient_StalledReceiverCancels(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
 		}
-	}()
-	return ln.Addr().String(), func() {
-		_ = ln.Close()
-		<-done
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	redirectExternalInformToTestServer(t, server)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	delivered := make(chan bool, 1)
+	delivery := &trafficInformDelivery{id: "test", body: []byte(`{}`)}
+	go func() { delivered <- delivery.send(ctx, "http://192.0.2.1/inform") }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("the receiver did not start")
+	}
+	cancel()
+	select {
+	case ok := <-delivered:
+		if ok {
+			t.Fatal("a canceled stalled request must not acknowledge a batch")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("notification ignored cancellation")
 	}
 }
 
-func TestExternalInformClient_StalledReceiverTimesOut(t *testing.T) {
-	addr, release := stallingListener(t)
-	defer release()
-
-	request := fasthttp.AcquireRequest()
-	defer fasthttp.ReleaseRequest(request)
-	request.Header.SetMethod("POST")
-	request.Header.SetContentType("application/json; charset=UTF-8")
-	request.SetBody([]byte(`{"clientTraffics":[],"inboundTraffics":[]}`))
-	request.SetRequestURI("http://" + addr + "/inform")
-	request.Header.SetConnectionClose()
-
-	response := fasthttp.AcquireResponse()
-	defer fasthttp.ReleaseResponse(response)
-
-	start := time.Now()
-	err := externalInformClient.DoTimeout(request, response, externalInformTimeout)
-	elapsed := time.Since(start)
-
-	if err == nil {
-		t.Fatal("a receiver that never answers must produce an error, not a completed request")
+func TestExternalInformClient_BlocksPrivateAddress(t *testing.T) {
+	delivery := &trafficInformDelivery{id: "test", body: []byte(`{}`)}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !errors.Is(err, fasthttp.ErrTimeout) {
-		t.Errorf("want a timeout error, got %v", err)
+	defer listener.Close()
+	if delivery.send(ctx, "http://"+listener.Addr().String()+"/inform") {
+		t.Fatal("private address accepted")
 	}
-	if elapsed > externalInformTimeout+2*time.Second {
-		t.Errorf("call took %v, must be bounded by %v", elapsed, externalInformTimeout)
-	}
-}
-
-func TestExternalInformClient_HasDeadlines(t *testing.T) {
-	if externalInformClient.ReadTimeout <= 0 || externalInformClient.WriteTimeout <= 0 {
-		t.Fatal("the traffic-notify client must carry read and write deadlines")
-	}
-	if externalInformTimeout >= 5*time.Second {
-		t.Errorf("the call budget (%v) must stay under the 5s traffic poll cadence", externalInformTimeout)
+	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(100 * time.Millisecond))
+	if conn, err := listener.Accept(); err == nil {
+		_ = conn.Close()
+		t.Fatal("notification dialed a private listener")
 	}
 }
 
 func TestInformSkippedWhenNothingToReport(t *testing.T) {
-	j := &XrayTrafficJob{}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		j.informTrafficToExternalAPI(nil, nil)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("an empty payload must return before touching settings or the network")
+	job := NewXrayTrafficJob()
+	job.externalInform.enqueue(t.Context(), nil, nil)
+	if job.externalInform.pending != nil {
+		t.Fatal("empty traffic created a batch")
+	}
+}
+
+func TestExternalInformAggregatesAndRetriesAnIdenticalBatch(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "webhook.db"))
+	inform := new(externalTrafficInform)
+	if err := inform.settingService.SetExternalTrafficInformEnable(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := inform.settingService.SetExternalTrafficInformURI("http://192.0.2.1/traffic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Create(&model.Setting{Key: "externalTrafficInformInterval", Value: "60"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	type request struct {
+		id   string
+		body []byte
+	}
+	requests := make(chan request, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		fail := len(requests) == 0
+		requests <- request{r.Header.Get("Idempotency-Key"), body}
+		if fail {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	redirectExternalInformToTestServer(t, server)
+
+	first := time.Now()
+	inform.enqueue(t.Context(), []*xray.Traffic{{Tag: "shared", IsInbound: true, Up: 3}}, []*xray.ClientTraffic{{Email: "x@test", Up: 8}})
+	inform.enqueue(t.Context(), []*xray.Traffic{{Tag: "shared", IsOutbound: true, Down: 4}}, []*xray.ClientTraffic{{Email: "x@test", Up: 6, Down: 2}})
+	inform.deliver(t.Context(), first.Add(59*time.Second))
+	if len(requests) != 0 {
+		t.Fatal("notification ran before the configured interval")
+	}
+	inform.deliver(t.Context(), first.Add(61*time.Second))
+	if len(requests) != 1 {
+		t.Fatalf("requests after the due time = %d, want 1", len(requests))
+	}
+	inform.enqueue(t.Context(), nil, []*xray.ClientTraffic{{Email: "x@test", Up: 100}})
+	inform.deliver(t.Context(), first.Add(119*time.Second))
+	if len(requests) != 1 {
+		t.Fatal("retry ignored backoff")
+	}
+	inform.deliver(t.Context(), first.Add(122*time.Second))
+	if len(requests) != 2 {
+		t.Fatalf("requests after backoff = %d, want 2", len(requests))
+	}
+	inform.deliver(t.Context(), first.Add(183*time.Second))
+	if len(requests) != 3 {
+		t.Fatalf("queued traffic was lost during retry, requests = %d", len(requests))
+	}
+	sent, retried, queued := <-requests, <-requests, <-requests
+	if sent.id == "" || sent.id != retried.id || !bytes.Equal(sent.body, retried.body) || queued.id == sent.id {
+		t.Fatal("delivery identities or retried bodies changed")
+	}
+	var payload struct {
+		Clients []xray.ClientTraffic `json:"clientTraffics"`
+		Traffic []xray.Traffic       `json:"inboundTraffics"`
+	}
+	if err := json.Unmarshal(sent.body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Clients) != 1 || payload.Clients[0].Up != 14 || payload.Clients[0].Down != 2 || len(payload.Traffic) != 2 {
+		t.Fatalf("wrong aggregate: %s", sent.body)
 	}
 }

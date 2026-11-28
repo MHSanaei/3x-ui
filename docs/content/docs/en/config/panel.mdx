@@ -157,3 +157,20 @@ These have their own settings groups and pages:
   Email (SMTP) notifications are also configurable (host, port, encryption,
   recipients) with the same event types as the Telegram bot.
 </Callout>
+
+### External traffic notifications
+
+The **External traffic inform interval** controls how often the panel sends the
+external webhook. It defaults to 5 seconds and accepts values from 5 to 3600
+seconds. Traffic accounting, quota enforcement and online updates keep their
+five-second poll. The webhook sends the accumulated deltas for each client
+email and each inbound or outbound tag.
+
+The delivery worker is separate from accounting. It waits longer between failed
+attempts and retries the same batch with the same `Idempotency-Key` header.
+Receivers can use this key to deduplicate an already accepted batch if the
+response was lost. Queued deltas are held in memory, with one batch being
+delivered or retried and one accumulating. Disabling the webhook or changing
+its destination clears the queue. A panel process exit also loses unacknowledged
+notifications. When the pending batch reaches its limit, it keeps accumulating
+deltas for known keys and warns that extra keys were skipped.

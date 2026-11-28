@@ -344,6 +344,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 		time.Sleep(time.Second * 5)
 		_, _ = s.cron.AddJob(cadenceXrayTraffic, xrayTrafficJob)
 	}()
+	go xrayTrafficJob.RunExternalTrafficInform(s.ctx)
 
 	// Reconcile mtproto (mtg) sidecars and scrape their traffic
 	mtJob := job.NewMtprotoJob()

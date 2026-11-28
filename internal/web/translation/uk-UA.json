@@ -1517,6 +1517,7 @@
       "externalTrafficInformEnableDesc": "Повідомляти зовнішній API про кожне оновлення трафіку.",
       "externalTrafficInformURI": "Інформаційний URI зовнішнього трафіку",
       "externalTrafficInformURIDesc": "Оновлення трафіку надсилаються на цей URI.",
+      "externalTrafficInformInterval": "Інтервал зовнішніх сповіщень про трафік (секунди)",
       "restartXrayOnClientDisable": "Перезапускати Xray після вимкнення клієнта",
       "restartXrayOnClientDisableDesc": "Коли клієнт перестає обслуговуватися — автоматично (через термін дії чи ліміт трафіку) або вручну — перезапускати Xray, щоб його активні з'єднання обірвалися.",
       "fragment": "Фрагментація",

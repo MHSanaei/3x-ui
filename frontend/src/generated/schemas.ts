@@ -49,6 +49,10 @@ export const SCHEMAS: Record<string, unknown> = {
       "externalTrafficInformEnable": {
         "type": "boolean"
       },
+      "externalTrafficInformInterval": {
+        "example": 5,
+        "type": "integer"
+      },
       "externalTrafficInformURI": {
         "type": "string"
       },
@@ -674,6 +678,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "expireDiff",
       "externalSubUserAgent",
       "externalTrafficInformEnable",
+      "externalTrafficInformInterval",
       "externalTrafficInformURI",
       "happLinkEnable",
       "ipLimitAllowlist",
@@ -911,6 +916,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "externalTrafficInformEnable": {
         "type": "boolean"
+      },
+      "externalTrafficInformInterval": {
+        "example": 5,
+        "type": "integer"
       },
       "externalTrafficInformURI": {
         "type": "string"
@@ -1567,6 +1576,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "expireDiff",
       "externalSubUserAgent",
       "externalTrafficInformEnable",
+      "externalTrafficInformInterval",
       "externalTrafficInformURI",
       "happLinkEnable",
       "hasApiToken",

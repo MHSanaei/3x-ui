@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/valyala/fasthttp"
 	stats "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
@@ -90,9 +89,9 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	oldClient := externalInformClient
-	externalInformClient = &fasthttp.Client{Dial: func(string) (net.Conn, error) {
-		return net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-	}}
+	externalInformClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}}}
 	t.Cleanup(func() { externalInformClient = oldClient })
 
 	hub := websocket.NewHub()
@@ -135,6 +134,9 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 
 	job.Run()
 	job.Run()
+	if len(informs) != 0 {
+		t.Error("the accounting job contacted the receiver inline")
+	}
 	if err := db.First(&client, client.Id).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +146,7 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	if !job.xrayService.IsNeedRestartAndSetFalse() {
 		t.Error("restart was not queued after disabling a client with Xray stopped")
 	}
+	job.externalInform.deliver(context.Background(), time.Now().Add(5*time.Second))
 	if len(informs) != 1 {
 		t.Errorf("sent %d external reports, want 1", len(informs))
 	} else if report := <-informs; len(report.Clients) != 1 || report.Clients[0].Email != client.Email || report.Clients[0].Up != 10 {
