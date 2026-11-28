@@ -1038,6 +1038,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "wgMtu": 0,
     "wgPublicKey": ""
   },
+  "InboundTagChangeCheck": {
+    "nodeTagConflict": false,
+    "reason": "",
+    "routingRefs": 2,
+    "unchanged": false,
+    "valid": true
+  },
   "InboundTrafficSummary": {
     "down": 2097152,
     "enable": true,

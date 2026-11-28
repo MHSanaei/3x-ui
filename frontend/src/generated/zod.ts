@@ -947,6 +947,15 @@ export const InboundOptionSchema = z.object({
 });
 export type InboundOption = z.infer<typeof InboundOptionSchema>;
 
+export const InboundTagChangeCheckSchema = z.object({
+  nodeTagConflict: z.boolean(),
+  reason: z.string(),
+  routingRefs: z.number().int(),
+  unchanged: z.boolean(),
+  valid: z.boolean(),
+});
+export type InboundTagChangeCheck = z.infer<typeof InboundTagChangeCheckSchema>;
+
 export const InboundTrafficSummarySchema = z.object({
   down: z.number().int(),
   enable: z.boolean(),
