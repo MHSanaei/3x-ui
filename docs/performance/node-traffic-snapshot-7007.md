@@ -33,6 +33,10 @@ The common accounting loop retains per-node/email baselines, max-folded shared c
 
 Full/slim/detail API contracts remain unchanged. The full loader's private database injection enables independently backed measurements; public origin/fallback/identity behavior is preserved. Neither slim lists nor depletion predicates consume the snapshot DTO. #7008 and #7009 remain separate changes.
 
+Debug logs report per-node fetch, preparation and merge time in milliseconds.
+The compact flag identifies the successful wire format. Fetch failures include
+elapsed time at the normal warning level.
+
 ## Measurement method
 
 `TestNodeSnapshotCycleScale` uses real databases, HTTP servers, Remote decoding and `SetRemoteTraffic`. It compares the preserved legacy path against v1 on the same migrated schema. Each case resets fixtures, warms five cycles and samples twelve cycles. Cases cover 1,000/10,000/20,000 clients, one/eight inbounds and one/two peer nodes. Eight-inbound fixtures attach each client twice and include both attachments in settings. The peers read one controlled node fixture through separate Remotes; the master has its own database. This is synthetic fanout, not separate production panel processes.

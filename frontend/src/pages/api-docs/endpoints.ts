@@ -1038,6 +1038,71 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/clients/attachCandidates',
+        summary:
+          'List up to 100 clients for the inbound attachment picker. Counts distinguish filtered rows and all eligible clients. A freeze request returns only the eligible count, maximum ID and a scope token covering the eligible IDs that match the given search and group for the chosen source and targets.',
+        params: [
+          {
+            name: 'sourceId',
+            in: 'query',
+            type: 'number',
+            desc: 'Restrict candidates to clients on this inbound.',
+            optional: true,
+          },
+          {
+            name: 'inboundIds',
+            in: 'query',
+            type: 'string',
+            desc: 'Comma-separated target IDs. Required for freeze and if no source ID is specified.',
+            optional: true,
+          },
+          {
+            name: 'page',
+            in: 'query',
+            type: 'number',
+            desc: '1-indexed page, defaults to 1.',
+            optional: true,
+          },
+          {
+            name: 'search',
+            in: 'query',
+            type: 'string',
+            desc: 'Match email and either comment (with a source) or group.',
+            optional: true,
+          },
+          {
+            name: 'group',
+            in: 'query',
+            type: 'string',
+            desc: 'Filter by exact group when there is no source.',
+            optional: true,
+          },
+          {
+            name: 'freeze',
+            in: 'query',
+            type: 'boolean',
+            desc: 'Freeze the eligible IDs matching search and group, independently of page.',
+            optional: true,
+          },
+          {
+            name: 'scopeSearch',
+            in: 'query',
+            type: 'string',
+            desc: 'Search a frozen selection was taken under; rows outside it report inScope false.',
+            optional: true,
+          },
+          {
+            name: 'scopeGroup',
+            in: 'query',
+            type: 'string',
+            desc: 'Group a frozen selection was taken under; rows outside it report inScope false.',
+            optional: true,
+          },
+        ],
+        responseSchema: 'AttachCandidatePage',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/clients/list/paged',
         summary:
           'Filter, sort, and paginate clients on the server. Each item is a slim row (no uuid/password/auth/flow/security/reverse/tgId) so the clients page can ship 25-ish rows in a few KB instead of the full table. The response also includes a summary computed across the full DB row set so dashboard counters stay stable as the user paginates or filters: the *Count fields are exact, while the email arrays beside them stop at 200 entries so the payload does not grow with the panel. Page size capped at 200; fetch /get/:email to obtain the full per-client payload for an edit/info modal.',
@@ -1358,6 +1423,7 @@ export const sections: readonly Section[] = [
             in: 'query',
             type: 'integer',
             desc: 'Pass 1 to retain the xray_client_traffic row after deletion.',
+            optional: true,
           },
         ],
         response: '{\n  "success": true,\n  "msg": "Client deleted"\n}',
@@ -1376,6 +1442,7 @@ export const sections: readonly Section[] = [
             in: 'query',
             type: 'integer',
             desc: 'Pass 1 to retain the xray_client_traffic row after deletion.',
+            optional: true,
           },
         ],
         response: '{\n  "success": true,\n  "msg": "Client deleted"\n}',
@@ -1664,13 +1731,21 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/bulkAttach',
         summary:
-          'Attach many existing clients to many inbounds in one call. Each client keeps its identity (email/UUID/password/subId) and a shared traffic row; all clients are added to a target inbound in a single AddInboundClient call. Clients already present on a target are reported under skipped. Returns per-email attached/skipped/errors lists and triggers a single Xray restart if any target inbound was running.',
+          'Attach many existing clients to many inbounds in one call. Each client keeps its identity (email/UUID/password/subId) and a shared traffic row; all clients are added to a target inbound in a single AddInboundClient call. Clients already present on a target are reported under skipped. Explicit email requests return per-email lists. Alternatively submit selection with explicit clientIds or a frozen allMatching scopeToken plus excludedClientIds and the search and group it was frozen under. Scoped requests start a background job and return {jobId}. Poll GET /bulkAttach/:id for counts or a stale-selection error. Newer IDs stay outside the frozen scope. Changes to the frozen membership are rejected before applying changes. Triggers a single Xray restart if any target inbound was running.',
         params: [
           {
             name: 'emails',
             in: 'body (json)',
             type: 'string[]',
-            desc: 'Emails of existing clients to attach.',
+            desc: 'Emails of existing clients to attach. Omit when using selection.',
+            optional: true,
+          },
+          {
+            name: 'selection',
+            in: 'body (json)',
+            type: 'object',
+            desc: 'Either {mode: "explicit", clientIds, sourceId?} or {mode: "allMatching", scopeToken, excludedClientIds?, search?, group?, sourceId?}.',
+            optional: true,
           },
           {
             name: 'inboundIds',
@@ -1682,6 +1757,21 @@ export const sections: readonly Section[] = [
         body: '{\n  "emails": ["alice", "bob"],\n  "inboundIds": [7, 9]\n}',
         response:
           '{\n  "success": true,\n  "obj": {\n    "attached": ["alice", "bob"],\n    "skipped": ["bob"],\n    "errors": []\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/bulkAttach/:id',
+        summary:
+          'Poll a scoped attachment job. The result contains counts per target (attached, skipped, errors); an operation failure sets error instead. Completed results are retained for up to 15 minutes in the running panel process.',
+        params: [
+          {
+            name: 'id',
+            in: 'path',
+            type: 'string',
+            desc: 'Job ID returned by the scoped bulkAttach request.',
+          },
+        ],
+        responseSchema: 'AttachJobStatus',
       },
       {
         method: 'POST',
@@ -1718,9 +1808,18 @@ export const sections: readonly Section[] = [
         method: 'GET',
         path: '/panel/api/clients/groups',
         summary:
-          'List all client groups with their member counts. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive).',
+          'List all client groups with their member counts and the host groups bound to each. Merges persisted groups (rows in client_groups, including empty placeholders) with the distinct group_name values currently set on clients. Sorted alphabetically (case-insensitive).',
         response:
-          '{\n  "success": true,\n  "obj": [\n    { "name": "customer-a", "clientCount": 5 },\n    { "name": "internal", "clientCount": 0 }\n  ]\n}',
+          '{\n  "success": true,\n  "obj": [\n    { "id": 1, "name": "customer-a", "clientCount": 5, "hostGroupIds": ["cdn-front"] },\n    { "id": 2, "name": "internal", "clientCount": 0, "hostGroupIds": [] }\n  ]\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/clients/groups/:name/hosts',
+        summary:
+          'Replace the host groups attached to a client group. Clients in this group receive the bound host groups instead of the inbound default host pool; other clients are unaffected. An empty array clears the bindings. Returns the saved host group IDs.',
+        params: [{ name: 'name', in: 'path', type: 'string', desc: 'Group name (URL-encoded).' }],
+        body: '{\n  "hostGroupIds": ["cdn-front"]\n}',
+        response: '{\n  "success": true,\n  "obj": {\n    "hostGroupIds": ["cdn-front"]\n  }\n}',
       },
       {
         method: 'GET',
@@ -1734,16 +1833,16 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/groups/create',
         summary:
-          'Create a new empty (placeholder) group. The group becomes selectable in client forms and the filter drawer even before any client is added to it. Errors if a group with the same name already exists.',
-        body: '{\n  "name": "customer-a"\n}',
+          'Create a new group, optionally with host rules bound to it. The group becomes selectable in client forms and the filter drawer even before any client is added to it. Host group IDs are validated before the group is created. Errors if a group with the same name already exists.',
+        body: '{\n  "name": "customer-a",\n  "hostGroupIds": ["cdn-front"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "name": "customer-a"\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/groups/rename',
         summary:
-          "Rename a group. The new name is applied to the client_groups row AND propagated to every matching client (both clients.group_name and the client entry inside every owning inbound's settings JSON) in a single transaction. Returns the number of clients whose label was updated.",
-        body: '{\n  "oldName": "customer-a",\n  "newName": "tier-1"\n}',
+          "Rename a group and optionally replace its host rules in one transaction. The new name is applied to the client_groups row AND propagated to every matching client (both clients.group_name and the client entry inside every owning inbound's settings JSON). Omit hostGroupIds to leave the bindings unchanged; send an empty array to clear them. Returns the number of clients whose label was updated.",
+        body: '{\n  "oldName": "customer-a",\n  "newName": "tier-1",\n  "hostGroupIds": ["cdn-front"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 5\n  }\n}',
       },
       {
@@ -2343,6 +2442,9 @@ export const sections: readonly Section[] = [
         path: '/panel/api/setting/restartPanel',
         summary:
           'Restart the entire 3x-ui process after a 3-second grace period. The connection drops immediately; the panel comes back online ~5-10 seconds later.',
+        description:
+          'The answer names the listener that took the call (port, tls) and the one the restarted panel opens (nextPort, nextTls), with XUI_PORT and an unloadable certificate pair already applied. A client reaching the panel through a proxy or a port mapping compares port and tls with the address it used, and follows a change only where they match.',
+        responseSchema: 'PanelRestart',
       },
       {
         method: 'POST',
@@ -3015,8 +3117,10 @@ export const sections: readonly Section[] = [
       {
         method: 'GET',
         path: '/panel/api/sub-balancers',
-        summary: 'List all subscription balancers in sort order (sort_order asc, id asc).',
-        responseSchema: 'SubBalancer',
+        summary: 'List all subscription balancers in sort order, with problems[] advisories.',
+        description:
+          'Each balancer carries a problems[] array of diagnostic advisories: unknown_inbound, disabled_inbound, json_incapable_protocol, inbound_without_clients, hosts_excluded_from_json, no_members. Advisories never change the emitted config — a balancer with no resolvable member is still omitted from the JSON subscription. sort_order asc, id asc.',
+        responseSchema: 'SubBalancerWithProblems',
         responseSchemaArray: true,
       },
       {
