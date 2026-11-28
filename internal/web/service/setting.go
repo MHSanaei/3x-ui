@@ -1943,13 +1943,14 @@ func (s *SettingService) preserveRedactedSecrets(allSetting *entity.AllSetting, 
 }
 
 func validateSettingsURLs(allSetting *entity.AllSetting) error {
-	if allSetting.ExternalTrafficInformURI != "" {
-		u, err := SanitizeHTTPURL(allSetting.ExternalTrafficInformURI)
-		if err != nil {
-			return common.NewError("external traffic inform URI is invalid:", err)
-		}
-		allSetting.ExternalTrafficInformURI = u
+	informURI, err := SanitizeHTTPURL(allSetting.ExternalTrafficInformURI)
+	if err != nil {
+		return common.NewError("external traffic inform URI is invalid:", err)
 	}
+	if allSetting.ExternalTrafficInformEnable && informURI == "" {
+		return errors.New("external traffic inform URI is required when enabled")
+	}
+	allSetting.ExternalTrafficInformURI = informURI
 	if allSetting.TgBotAPIServer != "" {
 		u, err := SanitizeHTTPURL(allSetting.TgBotAPIServer)
 		if err != nil {

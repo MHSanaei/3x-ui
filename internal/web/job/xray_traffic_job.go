@@ -24,6 +24,8 @@ type XrayTrafficJob struct {
 	outboundService outbound.OutboundService
 	runMu           sync.Mutex
 	pending         *xrayTrafficSample
+
+	externalInformInvalidLogged bool
 }
 
 type xrayTrafficSample struct {
@@ -129,10 +131,12 @@ func (j *XrayTrafficJob) Run() {
 	if needRestart {
 		j.xrayService.SetToNeedRestart()
 	}
-	if ExternalTrafficInformEnable, err := j.settingService.GetExternalTrafficInformEnable(); ExternalTrafficInformEnable {
-		j.informTrafficToExternalAPI(traffics, clientTraffics)
-	} else if err != nil {
+	if enabled, err := j.settingService.GetExternalTrafficInformEnable(); err != nil {
 		logger.Warning("get ExternalTrafficInformEnable failed:", err)
+	} else if enabled {
+		j.informTrafficToExternalAPI(traffics, clientTraffics)
+	} else {
+		j.externalInformInvalidLogged = false
 	}
 
 	// Live online statistics require a running core. The committed sample does not.
@@ -266,10 +270,14 @@ func (j *XrayTrafficJob) informTrafficToExternalAPI(inboundTraffics []*xray.Traf
 		return
 	}
 	informURL, err = service.SanitizePublicHTTPURL(informURL, false)
-	if err != nil {
-		logger.Warning("ExternalTrafficInformURI blocked:", err)
+	if err != nil || informURL == "" {
+		if !j.externalInformInvalidLogged {
+			logger.Warning("Skipping external traffic notification because ExternalTrafficInformURI is empty or invalid")
+			j.externalInformInvalidLogged = true
+		}
 		return
 	}
+	j.externalInformInvalidLogged = false
 	requestBody, err := json.Marshal(map[string]any{"clientTraffics": clientTraffics, "inboundTraffics": inboundTraffics})
 	if err != nil {
 		logger.Warning("parse client/inbound traffic failed:", err)
