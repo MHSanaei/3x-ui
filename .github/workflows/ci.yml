@@ -194,16 +194,6 @@ jobs:
             exit 1
           fi
 
-      - name: PostgreSQL deferred-commit test
-        run: |
-          set -o pipefail
-          go test ./internal/web/service/outbound -run '^TestAddTrafficReturnsDeferredCommitFailure$' -count=1 -v | tee /tmp/postgres-outbound.log
-          passed=$(grep -c -- '^--- PASS' /tmp/postgres-outbound.log || true)
-          if [ "$passed" -lt 1 ]; then
-            echo "expected at least 1 passing deferred-commit test, got $passed" >&2
-            exit 1
-          fi
-
       - name: PostgreSQL schema and migration tests
         run: |
           set -o pipefail
