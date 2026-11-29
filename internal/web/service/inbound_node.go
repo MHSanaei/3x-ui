@@ -1519,10 +1519,6 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 	}
 
-	if err := clearSyncOrphanMarks(tx); err != nil {
-		logger.Warning("setRemoteTraffic: clear orphan marks failed:", err)
-	}
-
 	for _, emails := range chunkStrings(slices.Sorted(maps.Keys(activatedEmails)), sqlInChunk) {
 		if err := liftActivatedClientRecordExpiries(tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)); err != nil {
 			return false, err

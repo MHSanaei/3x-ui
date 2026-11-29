@@ -112,6 +112,7 @@ type Process struct {
 // NewProcess creates a new Xray process and sets up cleanup on garbage collection.
 func NewProcess(xrayConfig *Config) *Process {
 	p := &Process{newProcess(xrayConfig)}
+	p.managed = true
 	runtime.SetFinalizer(p, stopProcess)
 	return p
 }
@@ -133,9 +134,12 @@ type process struct {
 	// GetAPIPort/Stop from other goroutines (status endpoint, check-xray-running
 	// and traffic jobs). Snapshot under the lock, then do any blocking syscall
 	// (Wait/Signal/Kill) on the local copy without holding it.
-	mu   sync.RWMutex
-	cmd  *exec.Cmd
-	done chan struct{}
+	mu           sync.RWMutex
+	cmd          *exec.Cmd
+	done         chan struct{}
+	pid          int
+	processState *os.ProcessState
+	managed      bool
 
 	version string
 	apiPort int
@@ -813,23 +817,20 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
 var renameFile = os.Rename
 
 func (p *process) startCommand(cmd *exec.Cmd) error {
-	p.mu.Lock()
-	p.cmd = cmd
-	p.done = make(chan struct{})
-	p.exitErr = nil
-	done := p.done
-	p.mu.Unlock()
-	p.intentionalStop.Store(false)
-
 	if err := cmd.Start(); err != nil {
-		close(done)
-		p.mu.Lock()
-		p.cmd = nil
-		p.mu.Unlock()
 		return err
 	}
 
 	attachChildLifetime(cmd)
+	done := make(chan struct{})
+	p.mu.Lock()
+	p.cmd = cmd
+	p.done = done
+	p.pid = cmd.Process.Pid
+	p.processState = nil
+	p.exitErr = nil
+	p.intentionalStop.Store(false)
+	p.mu.Unlock()
 
 	go p.waitForCommand(cmd, done)
 	return nil
@@ -845,8 +846,21 @@ func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
 	defer close(done)
 
 	err := cmd.Wait()
+	p.mu.Lock()
+	p.processState = cmd.ProcessState
+	p.mu.Unlock()
 	p.logWriter.Flush()
-	if err == nil || p.intentionalStop.Load() {
+	if p.intentionalStop.Load() {
+		return
+	}
+	if p.managed {
+		LifecycleEvent{
+			Event: "unexpected_exit", Origin: "child", Reason: "process_exit",
+			OldPID: cmd.Process.Pid, Duration: time.Since(p.startTime),
+			HotApply: "not_attempted", Exit: cmd.ProcessState,
+		}.Log(true)
+	}
+	if err == nil {
 		return
 	}
 

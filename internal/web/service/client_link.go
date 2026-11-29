@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -252,12 +253,9 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		if reflect.DeepEqual(*row, before) {
 			continue
 		}
-		if err := tx.Save(row).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&model.ClientRecord{}).
-			Where("id = ?", row.Id).
-			UpdateColumn("updated_at", preservedUpdatedAt).Error; err != nil {
+		// Keep GORM's save hooks and serializers while writing the agreed timestamp once.
+		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(preservedUpdatedAt) }})
+		if err := save.Save(row).Error; err != nil {
 			return err
 		}
 	}
@@ -344,6 +342,16 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		}
 	}
 
+	var marked []int
+	for _, row := range existing {
+		if row.SyncOrphanedAt > 0 {
+			marked = append(marked, row.Id)
+		}
+	}
+	if err := clearSyncOrphanMarks(tx, marked); err != nil {
+		return err
+	}
+
 	// A failed validation can roll back the row while the outer transaction commits.
 	liftTombstonesOnCommit(tx, toCreate)
 	return nil
@@ -411,6 +419,10 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wanted
 		})
 	}
 
+	// A restored, still-attached client must lose its legacy mark before it loses its link.
+	if err := clearSyncOrphanMarks(tx, toDelete); err != nil {
+		return nil, err
+	}
 	for _, batch := range chunkInts(toDelete, sqlInChunk) {
 		if err := tx.Where("inbound_id = ? AND client_id IN ?", inboundId, batch).
 			Delete(&model.ClientInbound{}).Error; err != nil {
@@ -434,18 +446,6 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wanted
 			DoUpdates: clause.AssignmentColumns([]string{"flow_override"}),
 		}).CreateInBatches(toInsert, 200).Error; err != nil {
 			return nil, err
-		}
-		// Not left to the next node merge: there may never be one, and a mark that outlives the
-		// attach hands the client to the reaper on its next detach.
-		linked := make([]int, 0, len(toInsert))
-		for _, link := range toInsert {
-			linked = append(linked, link.ClientId)
-		}
-		for _, batch := range chunkInts(linked, sqlInChunk) {
-			if err := tx.Model(&model.ClientRecord{}).Where("id IN ? AND sync_orphaned_at > 0", batch).
-				Updates(map[string]any{"sync_orphaned_at": 0, "sync_orphaned_by": 0}).Error; err != nil {
-				return nil, err
-			}
 		}
 	}
 
@@ -541,7 +541,11 @@ func settleRecordFlows(tx *gorm.DB, clientIds []int) error {
 
 func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 	if tx == nil {
-		tx = database.GetDB()
+		return runSerializedTx(func(tx *gorm.DB) error { return s.DetachInbound(tx, inboundId) })
+	}
+	linked := tx.Model(&model.ClientInbound{}).Select("client_id").Where("inbound_id = ?", inboundId)
+	if err := clearAttachedSyncOrphanMarks(tx.Model(&model.ClientRecord{}).Where("id IN (?)", linked)); err != nil {
+		return err
 	}
 	return tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error
 }
