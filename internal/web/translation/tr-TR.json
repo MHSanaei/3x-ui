@@ -631,6 +631,7 @@
         "rejectUnknownSni": "Bilinmeyen SNI Reddet",
         "strictAlpn": "Katı ALPN",
         "strictAlpnTip": "Açık: inbound yalnızca seçilen ALPN'yi sunar. Kapalı: inbound h3, h2 ve http/1.1 sunar; abonelik bağlantıları ise seçilen ALPN'yi kullanmaya devam eder.",
+        "strictAlpnXhttpHint": "XHTTP ile sunucu QUIC/UDP yerine TCP üzerinde dinler: istemciler h3 kullanırken origin ile h2 veya http/1.1 konuşan bir CDN (örn. Cloudflare) arkasında kullanın.",
         "disableSystemRoot": "Sistem Root'u Devre Dışı Bırak",
         "sessionResumption": "Oturum Sürdürme",
         "oneTimeLoading": "Tek Seferlik Yükleme",

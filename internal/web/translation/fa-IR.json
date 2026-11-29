@@ -631,6 +631,7 @@
         "rejectUnknownSni": "رد SNI ناشناخته",
         "strictAlpn": "ALPN سخت‌گیرانه",
         "strictAlpnTip": "روشن: این inbound دقیقاً ALPN انتخاب‌شده را ارائه می‌دهد. خاموش: h3، h2 و http/1.1 را ارائه می‌دهد، ولی لینک‌های اشتراک همچنان از ALPN انتخاب‌شده استفاده می‌کنند.",
+        "strictAlpnXhttpHint": "با XHTTP سرور به‌جای QUIC/UDP روی TCP گوش می‌دهد: پشت CDN (مثل Cloudflare) که با origin از h2 یا http/1.1 استفاده می‌کند و کلاینت‌ها h3 دارند به کار ببرید.",
         "disableSystemRoot": "غیرفعال‌سازی System Root",
         "sessionResumption": "ازسرگیری نشست",
         "oneTimeLoading": "بارگذاری یک‌بار",

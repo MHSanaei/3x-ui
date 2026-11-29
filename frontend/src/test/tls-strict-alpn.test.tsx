@@ -34,9 +34,9 @@ function FormHarness({
 
 const noop = () => {};
 
-function renderTls(protocol: string, tlsSettings: Record<string, unknown> = {}) {
+function renderTls(protocol: string, tlsSettings: Record<string, unknown> = {}, network = 'tcp') {
   return renderWithProviders(
-    <FormHarness defaultValues={{ protocol, streamSettings: { tlsSettings } }}>
+    <FormHarness defaultValues={{ protocol, streamSettings: { network, tlsSettings } }}>
       <TlsForm
         saving={false}
         setCertFromPanel={noop}
@@ -61,6 +61,16 @@ describe('inbound TLS strict ALPN switch', () => {
   it.each(['hysteria', 'masque', 'tuic'])('is hidden for %s', (p) => {
     renderTls(p);
     expect(strictSwitch()).toBeNull();
+  });
+
+  it.each(['ws', 'httpupgrade'])('is hidden on the %s transport', (n) => {
+    renderTls('vless', {}, n);
+    expect(strictSwitch()).toBeNull();
+  });
+
+  it.each(['grpc', 'xhttp'])('is shown on %s', (n) => {
+    renderTls('vless', {}, n);
+    expect(strictSwitch()).not.toBeNull();
   });
 
   it('writes strictAlpn=false when switched off and shows off for a stored false', async () => {

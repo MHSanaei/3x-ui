@@ -684,6 +684,7 @@
         "rejectUnknownSni": "Отклонить неизвестный SNI",
         "strictAlpn": "Строгий ALPN",
         "strictAlpnTip": "Включено: инбаунд использует только выбранный ALPN. Выключено: инбаунд поддерживает h3, h2 и http/1.1, а ссылки подписки по-прежнему содержат выбранный ALPN.",
+        "strictAlpnXhttpHint": "С XHTTP сервер слушает TCP вместо QUIC/UDP: используйте за CDN (например, Cloudflare), которая общается с origin по h2 или http/1.1, пока клиенты используют h3.",
         "disableSystemRoot": "Отключить System Root",
         "sessionResumption": "Возобновление сессии",
         "oneTimeLoading": "Однократная загрузка",

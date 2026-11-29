@@ -682,6 +682,7 @@
         "rejectUnknownSni": "Từ chối SNI lạ",
         "strictAlpn": "Strict ALPN",
         "strictAlpnTip": "Bật: inbound chỉ dùng đúng ALPN đã chọn ở trên. Tắt: inbound dùng đầy đủ h3, h2, http/1.1, còn link subscription vẫn theo ALPN đã chọn.",
+        "strictAlpnXhttpHint": "Với XHTTP, tắt tùy chọn này làm server nghe trên TCP thay vì QUIC/UDP: dùng khi đứng sau CDN (vd. Cloudflare) nói h2 hoặc http/1.1 với origin trong khi client dùng h3.",
         "disableSystemRoot": "Tắt System Root",
         "sessionResumption": "Khôi phục phiên",
         "oneTimeLoading": "Tải một lần",

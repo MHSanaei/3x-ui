@@ -682,6 +682,7 @@
         "rejectUnknownSni": "Rejeitar SNI desconhecido",
         "strictAlpn": "ALPN estrito",
         "strictAlpnTip": "Ativado: o inbound serve exatamente o ALPN selecionado. Desativado: serve h3, h2 e http/1.1, enquanto os links de assinatura continuam usando o ALPN selecionado.",
+        "strictAlpnXhttpHint": "Com XHTTP o servidor escuta em TCP em vez de QUIC/UDP: use atrás de uma CDN (ex.: Cloudflare) que fala h2 ou http/1.1 com a origem enquanto os clientes usam h3.",
         "disableSystemRoot": "Desabilitar System Root",
         "sessionResumption": "Retomada de sessão",
         "oneTimeLoading": "Carregamento único",

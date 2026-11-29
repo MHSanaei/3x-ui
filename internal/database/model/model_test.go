@@ -334,9 +334,10 @@ func TestGenXrayInboundConfigDropsVlessEncryption(t *testing.T) {
 
 func TestApplyTLSStrictAlpn(t *testing.T) {
 	const loose = `["h3","h2","http/1.1"]`
-	stream := func(security, strict string) string {
-		return `{"network":"tcp","security":"` + security + `","tlsSettings":{"alpn":["h2"],` + strict + `"serverName":"a.com"}}`
+	streamOn := func(network, security, strict, alpn string) string {
+		return `{"network":"` + network + `","security":"` + security + `","tlsSettings":{"alpn":` + alpn + `,` + strict + `"serverName":"a.com"}}`
 	}
+	stream := func(security, strict string) string { return streamOn("tcp", security, strict, `["h2"]`) }
 	cases := []struct {
 		name     string
 		protocol Protocol
@@ -351,6 +352,11 @@ func TestApplyTLSStrictAlpn(t *testing.T) {
 		{"absent keeps stored alpn", VLESS, stream("tls", ""), `["h2"]`, false},
 		{"hysteria is never widened", Hysteria, stream("tls", `"strictAlpn":false,`), `["h2"]`, false},
 		{"reality is never widened", VLESS, stream("reality", `"strictAlpn":false,`), `["h2"]`, false},
+		{"grpc off widens", VLESS, streamOn("grpc", "tls", `"strictAlpn":false,`, `["h2"]`), loose, false},
+		{"xhttp h3 off serves tcp-capable alpn for a cdn origin", VLESS, streamOn("xhttp", "tls", `"strictAlpn":false,`, `["h3"]`), loose, false},
+		{"xhttp h3 on stays h3 only", VLESS, streamOn("xhttp", "tls", `"strictAlpn":true,`, `["h3"]`), `["h3"]`, false},
+		{"ws stays http/1.1 so it never negotiates h2", VMESS, streamOn("ws", "tls", `"strictAlpn":false,`, `["http/1.1"]`), `["http/1.1"]`, false},
+		{"httpupgrade is never widened", Trojan, streamOn("httpupgrade", "tls", `"strictAlpn":false,`, `["http/1.1"]`), `["http/1.1"]`, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

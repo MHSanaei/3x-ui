@@ -682,6 +682,7 @@
         "rejectUnknownSni": "未知の SNI を拒否",
         "strictAlpn": "厳格な ALPN",
         "strictAlpnTip": "オン: インバウンドは選択した ALPN のみを提供します。オフ: h3、h2、http/1.1 を提供し、サブスクリプションリンクは選択した ALPN のままです。",
+        "strictAlpnXhttpHint": "XHTTP ではサーバーが QUIC/UDP ではなく TCP で待ち受けます。クライアントは h3、CDN（Cloudflare など）からオリジンは h2 または http/1.1 の構成で使用してください。",
         "disableSystemRoot": "System Root を無効化",
         "sessionResumption": "セッション再開",
         "oneTimeLoading": "一度のみ読み込み",

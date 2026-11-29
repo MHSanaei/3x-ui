@@ -392,8 +392,9 @@ func StripInboundXhttpClientFields(streamSettings string) (string, bool) {
 // LooseTLSAlpn is the ALPN a vmess/vless/trojan inbound serves when strictAlpn is off.
 var LooseTLSAlpn = []string{"h3", "h2", "http/1.1"}
 
-// ApplyTLSStrictAlpn drops the panel-only tlsSettings.strictAlpn flag and, when it is
-// false on vmess/vless/trojan, serves LooseTLSAlpn. Share links keep the stored alpn.
+// ApplyTLSStrictAlpn drops the panel-only tlsSettings.strictAlpn flag and, when it is false
+// on vmess/vless/trojan over tcp, grpc or xhttp, serves LooseTLSAlpn. Share links keep the stored alpn.
+// xhttp then listens on TCP, not QUIC (CDN origin); ws/httpupgrade are excluded: h2 breaks their handshake.
 func ApplyTLSStrictAlpn(protocol Protocol, streamSettings string) (string, bool) {
 	if streamSettings == "" {
 		return streamSettings, false
@@ -411,7 +412,9 @@ func ApplyTLSStrictAlpn(protocol Protocol, streamSettings string) (string, bool)
 		return streamSettings, false
 	}
 	delete(tls, "strictAlpn")
+	network, _ := stream["network"].(string)
 	if off, isBool := strict.(bool); isBool && !off && stream["security"] == "tls" &&
+		(network == "tcp" || network == "grpc" || network == "xhttp") &&
 		(protocol == VMESS || protocol == VLESS || protocol == Trojan) {
 		tls["alpn"] = LooseTLSAlpn
 	}

@@ -631,6 +631,7 @@
         "rejectUnknownSni": "Tolak SNI tidak dikenal",
         "strictAlpn": "ALPN ketat",
         "strictAlpnTip": "Aktif: inbound hanya menyajikan ALPN yang dipilih. Nonaktif: inbound menyajikan h3, h2, dan http/1.1, sedangkan tautan langganan tetap memakai ALPN yang dipilih.",
+        "strictAlpnXhttpHint": "Dengan XHTTP, server mendengarkan di TCP, bukan QUIC/UDP: gunakan di belakang CDN (mis. Cloudflare) yang memakai h2 atau http/1.1 ke origin sementara klien memakai h3.",
         "disableSystemRoot": "Nonaktifkan System Root",
         "sessionResumption": "Lanjutkan sesi",
         "oneTimeLoading": "Pemuatan sekali",

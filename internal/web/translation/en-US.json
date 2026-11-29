@@ -633,6 +633,7 @@
         "rejectUnknownSni": "Reject Unknown SNI",
         "strictAlpn": "Strict ALPN",
         "strictAlpnTip": "On: the inbound serves exactly the ALPN selected above. Off: the inbound serves h3, h2 and http/1.1, while subscription links still use the selected ALPN.",
+        "strictAlpnXhttpHint": "With XHTTP this makes the server listen on TCP instead of QUIC/UDP: use it behind a CDN (e.g. Cloudflare) that talks h2 or http/1.1 to the origin while clients use h3.",
         "disableSystemRoot": "Disable System Root",
         "sessionResumption": "Session Resumption",
         "oneTimeLoading": "One Time Loading",

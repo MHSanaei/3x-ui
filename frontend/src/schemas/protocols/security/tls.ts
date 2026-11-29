@@ -104,7 +104,7 @@ export const TlsStreamSettingsSchema = z.object({
   enableSessionResumption: z.boolean().default(false),
   certificates: z.array(TlsCertSchema).default([]),
   alpn: z.array(AlpnSchema).default(['h2', 'http/1.1']),
-  // Panel-only, vmess/vless/trojan: false serves h3,h2,http/1.1 while links keep `alpn`.
+  // Panel-only, vmess/vless/trojan over tcp/grpc/xhttp: false serves h3,h2,http/1.1; links keep `alpn`.
   // Absent means strict, so existing inbounds are unchanged.
   strictAlpn: z.boolean().optional(),
   echServerKeys: z.string().default(''),

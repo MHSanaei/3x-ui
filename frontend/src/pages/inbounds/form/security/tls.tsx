@@ -328,8 +328,11 @@ export default function TlsForm({
     name: 'streamSettings.tlsSettings.certificates',
   });
   const protocol = useWatch({ control, name: 'protocol' }) as string | undefined;
+  const network = useWatch({ control, name: 'streamSettings.network' }) as string | undefined;
+  // ws/httpupgrade: serving h2 breaks their handshake, so no widening.
   const supportsStrictAlpn =
-    protocol === Protocols.VMESS || protocol === Protocols.VLESS || protocol === Protocols.TROJAN;
+    (protocol === Protocols.VMESS || protocol === Protocols.VLESS || protocol === Protocols.TROJAN) &&
+    (network === 'tcp' || network === 'grpc' || network === 'xhttp');
   const cipherSuites = useWatch({ control, name: 'streamSettings.tlsSettings.cipherSuites' });
   const fingerprint = useWatch({
     control,
@@ -396,6 +399,13 @@ export default function TlsForm({
           name={['streamSettings', 'tlsSettings', 'strictAlpn']}
           label={t('pages.inbounds.form.strictAlpn')}
           tooltip={t('pages.inbounds.form.strictAlpnTip')}
+          extra={
+            network === 'xhttp' ? (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {t('pages.inbounds.form.strictAlpnXhttpHint')}
+              </Typography.Text>
+            ) : undefined
+          }
           valueProp="checked"
           transform={{ input: (v: unknown) => v !== false, output: (raw: unknown) => raw }}
         >

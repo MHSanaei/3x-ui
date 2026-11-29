@@ -631,6 +631,7 @@
         "rejectUnknownSni": "拒絕未知 SNI",
         "strictAlpn": "嚴格 ALPN",
         "strictAlpnTip": "開啟：入站僅提供上方選擇的 ALPN。關閉：入站提供 h3、h2、http/1.1，訂閱連結仍使用所選 ALPN。",
+        "strictAlpnXhttpHint": "對 XHTTP 而言，伺服器將監聽 TCP 而非 QUIC/UDP：適用於 CDN（如 Cloudflare）以 h2 或 http/1.1 回源、而用戶端使用 h3 的情境。",
         "disableSystemRoot": "停用系統根",
         "sessionResumption": "工作階段恢復",
         "oneTimeLoading": "一次性載入",
