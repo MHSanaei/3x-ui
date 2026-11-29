@@ -243,6 +243,18 @@ func resetSetting() error {
 	} else {
 		fmt.Println("Settings successfully reset.")
 	}
+	// The reset is never refused, so a default port an inbound already holds is reported.
+	collisions, err := settingService.PanelListenerCollisions()
+	if err != nil {
+		fmt.Println("Could not check the inbounds against the default panel ports:", err)
+		return nil
+	}
+	for _, collision := range collisions {
+		fmt.Println("Warning:", collision)
+	}
+	if len(collisions) > 0 {
+		fmt.Println("Xray will not start until that inbound or the panel uses another port.")
+	}
 	return nil
 }
 

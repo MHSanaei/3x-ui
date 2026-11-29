@@ -123,13 +123,13 @@ func TestInstanceFromInboundLeavesOutWhatMtgCannotParse(t *testing.T) {
 }
 
 func TestRenderConfig(t *testing.T) {
-	// A bare instance emits only the required keys, api-bind-to, and the
-	// [secrets] section, with no optional keys and no [domain-fronting].
+	// A bare instance emits only the required keys, api-bind-to, the SNI gate of
+	// [domain-fronting] and the [secrets] section, with no optional keys.
 	bare := renderConfig(Instance{
 		Secrets: []SecretEntry{{Name: "alice", Secret: "ee00"}},
 		Listen:  "0.0.0.0", Port: 8443,
 	}, 5000, "")
-	for _, unwanted := range []string{"debug", "proxy-protocol-listener", "prefer-ip", "[domain-fronting]", "[stats.prometheus]", "[throttle]", "[defense.pending-handshakes]", "[secret-ad-tags]", "api-token"} {
+	for _, unwanted := range []string{"debug", "proxy-protocol-listener", "prefer-ip", "host =", "proxy-protocol =", "[stats.prometheus]", "[throttle]", "[defense.pending-handshakes]", "[secret-ad-tags]", "api-token"} {
 		if strings.Contains(bare, unwanted) {
 			t.Fatalf("bare config should not contain %q:\n%s", unwanted, bare)
 		}
