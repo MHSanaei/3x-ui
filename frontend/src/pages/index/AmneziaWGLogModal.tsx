@@ -42,22 +42,23 @@ export default function AmneziaWGLogModal({ open, onClose }: AmneziaWGLogModalPr
   const peers = useMemo(() => logs.peers ?? [], [logs.peers]);
   const events = useMemo(() => logs.events ?? [], [logs.events]);
 
-  const runRefresh = useCallback(async () => {
+  const loadLogs = useCallback(async (): Promise<Partial<AmneziaWGLogs> | null> => {
+    const msg = await HttpUtil.post<AmneziaWGLogs>(`/panel/api/server/amneziawglogs/${rows}`, {
+      filter,
+    });
+    return msg?.success ? msg.obj || {} : null;
+  }, [rows, filter]);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
     try {
-      const msg = await HttpUtil.post<AmneziaWGLogs>(`/panel/api/server/amneziawglogs/${rows}`, {
-        filter,
-      });
-      if (msg?.success) setLogs(msg.obj || {});
+      const next = await loadLogs();
+      if (next) setLogs(next);
       await PromiseUtil.sleep(300);
     } finally {
       setLoading(false);
     }
-  }, [rows, filter]);
-
-  const refresh = useCallback(() => {
-    setLoading(true);
-    void runRefresh();
-  }, [runRefresh]);
+  }, [loadLogs]);
 
   const refreshRef = useRef(refresh);
   useEffect(() => {
@@ -74,8 +75,22 @@ export default function AmneziaWGLogModal({ open, onClose }: AmneziaWGLogModalPr
   }
 
   useEffect(() => {
-    if (open) void runRefresh();
-  }, [open, rows, filter, runRefresh]);
+    if (!open) return;
+    let superseded = false;
+    void (async () => {
+      try {
+        const next = await loadLogs();
+        if (superseded) return;
+        if (next) setLogs(next);
+        await PromiseUtil.sleep(300);
+      } finally {
+        if (!superseded) setLoading(false);
+      }
+    })();
+    return () => {
+      superseded = true;
+    };
+  }, [open, loadLogs]);
 
   useEffect(() => {
     if (!open || !autoUpdate) return;

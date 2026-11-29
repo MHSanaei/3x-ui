@@ -358,9 +358,10 @@ export default function AttachClientPickerModal({
               placeholder={t('pages.clients.group')}
               style={{ minWidth: 150 }}
               options={rows?.groups.map((value) => ({ value })) ?? []}
-              filterOption={(input, option) =>
-                option?.value.toLowerCase().includes(input.toLowerCase()) ?? false
-              }
+              showSearch={{
+                filterOption: (input, option) =>
+                  option?.value.toLowerCase().includes(input.toLowerCase()) ?? false,
+              }}
               onChange={(value) => {
                 setLoading(true);
                 setPage(1);

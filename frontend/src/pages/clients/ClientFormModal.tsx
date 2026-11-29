@@ -323,10 +323,19 @@ export default function ClientFormModal({
     return ids;
   }, [inbounds]);
 
+  // A sub-dialog left open when the form closed must not come back with the next client.
+  const formSession = open ? (isEdit ? 'edit' : 'add') : null;
+  const [seenFormSession, setSeenFormSession] = useState<typeof formSession>(null);
+  if (formSession !== seenFormSession) {
+    setSeenFormSession(formSession);
+    if (formSession) {
+      setIpsModalOpen(false);
+      setHwidsModalOpen(false);
+    }
+  }
+
   useEffect(() => {
     if (!open) return;
-    setIpsModalOpen(false);
-    setHwidsModalOpen(false);
 
     if (isEdit && client) {
       const et = Number(client.expiryTime) || 0;

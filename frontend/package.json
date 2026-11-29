@@ -38,50 +38,50 @@
     "@ant-design/icons": "^6.3.4",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/theme-one-dark": "^6.1.3",
-    "@hookform/resolvers": "^7.0.8",
+    "@hookform/resolvers": "^7.0.9",
     "@noble/hashes": "^2.4.0",
-    "@tanstack/react-query": "^5.108.3",
-    "@tanstack/react-query-devtools": "^5.108.3",
+    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-query-devtools": "^5.108.4",
     "antd": "^6.7.2",
     "codemirror": "^6.0.2",
     "dayjs": "^1.11.23",
-    "i18next": "^27.2.4",
+    "i18next": "^27.2.10",
     "otpauth": "^9.6.0",
     "persian-calendar-suite": "^1.5.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-hook-form": "^7.92.0",
     "react-i18next": "^18.0.3",
-    "react-router": "^8.5.2",
+    "react-router": "^8.5.3",
     "swagger-ui-react": "^5.36.0",
     "uplot": "^1.6.32",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@storybook/addon-a11y": "^10.6.8",
-    "@storybook/addon-docs": "^10.6.8",
-    "@storybook/addon-vitest": "^10.6.8",
-    "@storybook/react-vite": "^10.6.8",
+    "@storybook/addon-a11y": "^10.6.9",
+    "@storybook/addon-docs": "^10.6.9",
+    "@storybook/addon-vitest": "^10.6.9",
+    "@storybook/react-vite": "^10.6.9",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/swagger-ui-react": "^5.18.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "@vitest/browser-playwright": "5.1.1",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/browser-playwright": "5.1.2",
+    "@vitest/coverage-v8": "^5.1.2",
     "husky": "^9.1.7",
     "jsdom": "^31.0.1",
-    "lint-staged": "^17.6.2",
-    "msw": "^3.0.7",
-    "oxfmt": "0.78.0",
-    "oxlint": "1.90.0",
-    "oxlint-tsgolint": "^7.0.2008",
+    "lint-staged": "^17.6.3",
+    "msw": "^3.0.8",
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "playwright": "^1.65.1",
-    "storybook": "^10.6.8",
+    "storybook": "^10.6.9",
     "typescript": "7.0.2",
-    "vite": "8.3.8",
-    "vitest": "^5.1.1"
+    "vite": "8.4.0",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "dompurify": "^3.4.17",
@@ -104,9 +104,9 @@
       "valibot": "^1.1.0"
     },
     "@storybook/addon-vitest": {
-      "vitest": "5.1.1",
-      "@vitest/browser-playwright": "5.1.1",
-      "@vitest/browser": "5.1.1"
+      "vitest": "5.1.2",
+      "@vitest/browser-playwright": "5.1.2",
+      "@vitest/browser": "5.1.2"
     },
     "remarkable": {
       "argparse": "^2.0.1"
@@ -119,6 +119,7 @@
     "core-js-pure": false,
     "tree-sitter-json": false,
     "msw": false,
-    "esbuild": false
+    "esbuild": false,
+    "fsevents": false
   }
 }
