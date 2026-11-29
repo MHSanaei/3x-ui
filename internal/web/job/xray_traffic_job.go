@@ -127,7 +127,7 @@ func (j *XrayTrafficJob) Run() {
 		if restartOnDisable {
 			if !j.xrayService.IsXrayRunning() {
 				needRestart = true
-			} else if err := j.xrayService.RestartXray(false); err != nil {
+			} else if err := j.xrayService.RestartXrayFrom(false, service.XrayOriginClientDepletion); err != nil {
 				logger.Warning("reconcile xray after disabling clients failed:", err)
 				needRestart = true
 			}
@@ -135,7 +135,7 @@ func (j *XrayTrafficJob) Run() {
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 	}
 	if needRestart {
-		j.xrayService.SetToNeedRestart()
+		j.xrayService.SetToNeedRestartFrom(service.XrayOriginTrafficAccounting)
 	}
 	if enabled, err := j.settingService.GetExternalTrafficInformEnable(); err != nil {
 		logger.Warning("get ExternalTrafficInformEnable failed:", err)
