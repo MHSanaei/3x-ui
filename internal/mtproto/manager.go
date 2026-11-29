@@ -157,6 +157,8 @@ type managed struct {
 	apiToken     string
 	last         map[string]clientCounters
 	fronted      clientCounters
+	// ips is replaced whole on every scrape and never edited, so readers may share it.
+	ips map[string]map[string]int64
 }
 
 // Manager owns the set of running mtg processes keyed by inbound id.
@@ -436,6 +438,7 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 		tag      string
 		last     map[string]clientCounters
 		fronted  clientCounters
+		ips      map[string]map[string]int64
 	}
 	m.mu.Lock()
 	snaps := make([]snap, 0, len(m.procs))
@@ -445,16 +448,23 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 		}
 		lastCopy := make(map[string]clientCounters, len(cur.last))
 		maps.Copy(lastCopy, cur.last)
-		snaps = append(snaps, snap{id: id, apiPort: cur.apiPort, apiToken: cur.apiToken, tag: cur.tag, last: lastCopy, fronted: cur.fronted})
+		snaps = append(snaps, snap{id: id, apiPort: cur.apiPort, apiToken: cur.apiToken, tag: cur.tag, last: lastCopy, fronted: cur.fronted, ips: cur.ips})
 	}
 	m.mu.Unlock()
 
 	var out []Traffic
 	var fronted []FrontedTraffic
 	var online []string
+	now := time.Now().Unix()
 	for _, s := range snaps {
 		stats, ok := scrapeStats(s.apiPort, s.apiToken)
 		if !ok {
+			// Nothing is known about who is connected now: stale addresses must not stay live.
+			m.mu.Lock()
+			if cur, ok := m.procs[s.id]; ok {
+				cur.ips = nil
+			}
+			m.mu.Unlock()
 			continue
 		}
 		newLast := make(map[string]clientCounters, len(stats.Users))
@@ -482,10 +492,52 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 		if cur, ok := m.procs[s.id]; ok {
 			cur.last = newLast
 			cur.fronted = frontedNow
+			cur.ips = activeIPsSince(s.ips, stats.Users, now)
 		}
 		m.mu.Unlock()
 	}
 	return out, fronted, online
+}
+
+// ClientIPs returns the addresses mtg reported connected at the last scrape,
+// as email -> address -> Unix time the address was first seen connected.
+func (m *Manager) ClientIPs() map[string]map[string]int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]map[string]int64{}
+	for _, cur := range m.procs {
+		for email, ips := range cur.ips {
+			if _, ok := out[email]; !ok {
+				out[email] = make(map[string]int64, len(ips))
+			}
+			for ip, since := range ips {
+				out[email][ip] = max(out[email][ip], since)
+			}
+		}
+	}
+	return out
+}
+
+// activeIPsSince carries each address's first sighting over from prev while mtg still
+// lists it. A loopback address is a relay in front of mtg, not a client, as in the core.
+func activeIPsSince(prev map[string]map[string]int64, users map[string]statsUser, now int64) map[string]map[string]int64 {
+	out := make(map[string]map[string]int64, len(users))
+	for email, u := range users {
+		for _, ip := range u.ActiveIPs {
+			if addr, err := netip.ParseAddr(ip); err == nil && addr.IsLoopback() {
+				continue
+			}
+			since, known := prev[email][ip]
+			if !known {
+				since = now
+			}
+			if _, ok := out[email]; !ok {
+				out[email] = make(map[string]int64, len(u.ActiveIPs))
+			}
+			out[email][ip] = since
+		}
+	}
+	return out
 }
 
 func (m *Manager) HasRunning() bool {
@@ -658,9 +710,10 @@ func writeConfig(path string, inst Instance, apiPort int, apiToken string) error
 // the client sent to the proxy (upload) and bytes_out is what the proxy returned
 // (download).
 type statsUser struct {
-	Connections int64 `json:"connections"`
-	BytesIn     int64 `json:"bytes_in"`
-	BytesOut    int64 `json:"bytes_out"`
+	Connections int64    `json:"connections"`
+	BytesIn     int64    `json:"bytes_in"`
+	BytesOut    int64    `json:"bytes_out"`
+	ActiveIPs   []string `json:"active_ips"`
 }
 
 func (u statsUser) counters() clientCounters {
