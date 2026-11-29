@@ -1,13 +1,21 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+
+	routercommand "github.com/xtls/xray-core/app/router/command"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -26,10 +34,10 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	}
 	first := startFakeCore(t)
 	stopped := isManuallyStopped.Swap(false)
-	pending := isNeedXrayRestart.Swap(false)
+	pending := pendingXrayRestart.Swap(nil)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(stopped)
-		isNeedXrayRestart.Store(pending)
+		pendingXrayRestart.Store(pending)
 	})
 
 	svc := new(XrayService)
@@ -97,11 +105,11 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	previous = *current.GetConfig()
 	previous.DNSConfig = []byte(`{"servers":["synthetic-config-secret"]}`)
 	current.SetConfig(&previous)
-	svc.SetToNeedRestart()
-	svc.SetToNeedRestart()
+	svc.SetToNeedRestartFrom(XrayOriginTrafficAccounting)
+	svc.SetToNeedRestartFrom(XrayOriginNodeTrafficSync)
 	svc.ApplyPendingRestart()
 	svc.ApplyPendingRestart()
-	old, last := check(before+2, "event=restarted", "origin=pending_restart", "reason=unsupported_config", "hot_apply=unsupported_config", "force=false")
+	old, last := check(before+2, "event=restarted", "origin=pending_restart", "trigger=traffic_accounting", "reason=unsupported_config", "hot_apply=unsupported_config", "force=false")
 	if old != next || last <= 0 || last == next {
 		t.Fatalf("fallback did not replace the logged child: %d -> %d", old, last)
 	}
@@ -164,4 +172,73 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	if old <= 0 || old != pidBeforeFailure || next != 0 || currentXrayProcess().IsRunning() {
 		t.Fatalf("startup failure reported an incorrect PID transition: %d -> %d", old, next)
 	}
+}
+
+func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	setupSettingTestDB(t)
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := new(XrayService)
+	template, err := svc.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg xray.Config
+	if err := json.Unmarshal([]byte(template), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.RouterConfig = []byte("{\"domainStrategy\":\"AsIs\",\"rules\":[]}")
+	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, cfg))); err != nil {
+		t.Fatal(err)
+	}
+	first := startFakeCore(t)
+	stopped := isManuallyStopped.Swap(false)
+	t.Cleanup(func() { isManuallyStopped.Store(stopped) })
+
+	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", first.GetAPIPort()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const privateDetail = "private-account@example.test"
+	core := grpc.NewServer(grpc.UnaryInterceptor(func(context.Context, any, *grpc.UnaryServerInfo, grpc.UnaryHandler) (any, error) {
+		return nil, status.Error(codes.InvalidArgument, privateDetail)
+	}))
+	routercommand.RegisterRoutingServiceServer(core, routercommand.UnimplementedRoutingServiceServer{})
+	go func() { _ = core.Serve(listener) }()
+	t.Cleanup(core.Stop)
+
+	previous := *first.GetConfig()
+	var routing map[string]json.RawMessage
+	if err := json.Unmarshal(previous.RouterConfig, &routing); err != nil {
+		t.Fatal(err)
+	}
+	routing["rules"] = json.RawMessage("[{\"type\":\"field\",\"outboundTag\":\"direct\",\"domain\":[\"example.test\"]}]")
+	previous.RouterConfig = mustJSON(t, routing)
+	first.SetConfig(&previous)
+	if err := svc.RestartXray(false); err != nil {
+		t.Fatal(err)
+	}
+	if first.IsRunning() || first == currentXrayProcess() {
+		t.Fatal("rejected hot apply did not fall back to a core restart")
+	}
+	for _, line := range logger.GetLogs(10240, "INFO") {
+		if strings.Contains(line, "xray_lifecycle event=restarted") && strings.Contains(line, "reason=hot_apply_failed") {
+			for _, field := range []string{"hot_apply_step=apply_routing", "hot_apply_code=InvalidArgument"} {
+				if !strings.Contains(line, field) {
+					t.Errorf("lifecycle entry lacks %q: %s", field, line)
+				}
+			}
+			if strings.Contains(line, privateDetail) {
+				t.Fatalf("lifecycle entry exposed a private error: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatal("no lifecycle entry for the failed hot apply")
 }

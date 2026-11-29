@@ -12,21 +12,30 @@ import (
 
 // LifecycleEvent contains only operational metadata from a managed core.
 type LifecycleEvent struct {
-	Event      string
-	Origin     string
-	Reason     string
-	Force      bool
-	OldPID     int
-	NewPID     int
-	Duration   time.Duration
-	HotApply   string
-	StopResult string
-	Exit       *os.ProcessState
+	Event        string
+	Origin       string
+	Reason       string
+	Force        bool
+	OldPID       int
+	NewPID       int
+	Duration     time.Duration
+	HotApply     string
+	HotApplyStep string
+	HotApplyCode string
+	Trigger      string
+	StopResult   string
+	Exit         *os.ProcessState
 }
 
 func (e LifecycleEvent) Log(warn bool) {
 	line := fmt.Sprintf("xray_lifecycle event=%s origin=%s reason=%s force=%t old_pid=%d new_pid=%d duration_ms=%d hot_apply=%s",
 		e.Event, e.Origin, e.Reason, e.Force, e.OldPID, e.NewPID, e.Duration.Milliseconds(), e.HotApply)
+	if e.Trigger != "" {
+		line += " trigger=" + e.Trigger
+	}
+	if e.HotApplyStep != "" {
+		line += " hot_apply_step=" + e.HotApplyStep + " hot_apply_code=" + e.HotApplyCode
+	}
 	if e.StopResult != "" {
 		line += " stop_result=" + e.StopResult
 	}

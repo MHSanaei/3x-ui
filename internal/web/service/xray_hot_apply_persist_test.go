@@ -48,6 +48,6 @@ func TestTuicChangeWithoutAPIDoesNotFallBackToCoreRestart(t *testing.T) {
 }
 
 func (s *XrayService) tryHotApply(process *xray.Process, cfg *xray.Config) (bool, error) {
-	outcome, err := s.applyHotConfig(process, cfg)
+	outcome, err := s.applyHotConfig(process, cfg, new(hotApplyFailure))
 	return outcome == hotApplied, err
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
@@ -21,15 +22,13 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
-
-	"go.uber.org/atomic"
 )
 
 var (
 	lock                sync.Mutex
 	isNeedXrayReconcile atomic.Bool
-	isNeedXrayRestart   atomic.Bool // Indicates that restart was requested for Xray
-	isManuallyStopped   atomic.Bool // Indicates that Xray was stopped manually from the panel
+	pendingXrayRestart  atomic.Pointer[XrayOrigin] // First trigger in the pending restart batch
+	isManuallyStopped   atomic.Bool                // Indicates that Xray was stopped manually from the panel
 	xrayState           xrayLifecycle
 )
 
@@ -1550,6 +1549,10 @@ func (s *XrayService) RestartXray(isForce bool) error {
 
 // RestartXrayFrom records the initiating operation while applying the usual restart policy.
 func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
+	return s.restartXrayFrom(isForce, origin, "")
+}
+
+func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin) error {
 	lock.Lock()
 	defer lock.Unlock()
 	logger.Debug("restart Xray, force:", isForce)
@@ -1560,7 +1563,7 @@ func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
 	start := time.Now()
 	previous := currentXrayProcess()
 	oldPID, _ := previous.LifecycleState()
-	event := xray.LifecycleEvent{Origin: string(origin), Force: isForce, OldPID: oldPID, HotApply: "not_attempted", Reason: "config_change"}
+	event := xray.LifecycleEvent{Origin: string(origin), Trigger: string(trigger), Force: isForce, OldPID: oldPID, HotApply: "not_attempted", Reason: "config_change"}
 	if isForce {
 		event.Reason = "forced"
 	}
@@ -1588,7 +1591,7 @@ func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
 	if wasRunning {
 		event.NewPID = oldPID
 		configUnchanged := process.GetConfig().Equals(xrayConfig)
-		if !isForce && configUnchanged && !isNeedXrayRestart.Load() {
+		if !isForce && configUnchanged && pendingXrayRestart.Load() == nil {
 			logger.Debug("It does not need to restart Xray")
 			return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
 		}
@@ -1606,7 +1609,11 @@ func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
 			return fmt.Errorf("xray %s", refused)
 		}
 		if !isForce && !configUnchanged {
-			outcome, err := s.applyHotConfig(process, xrayConfig)
+			var failure hotApplyFailure
+			outcome, err := s.applyHotConfig(process, xrayConfig, &failure)
+			if failure.step != "" {
+				event.HotApplyStep, event.HotApplyCode = failure.step, failure.code()
+			}
 			event.HotApply = string(outcome)
 			if err != nil {
 				event.Event, event.Reason = "apply_failed", "hot_apply_failed"
@@ -1684,7 +1691,7 @@ func (s *XrayService) restartToDropClients(diff *xray.HotDiff) bool {
 
 // applyHotConfig reconciles over gRPC while holding the package lock.
 // A non-applied outcome permits restart only when no error is returned.
-func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config) (outcome hotApplyOutcome, applyErr error) {
+func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config, failure *hotApplyFailure) (outcome hotApplyOutcome, applyErr error) {
 	defer func() {
 		if applyErr != nil {
 			s.SetToNeedReconcile()
@@ -1697,6 +1704,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config)
 	}
 	if diff.Empty() {
 		if err := repairUnavailableTuicRelays(newCfg, process.GetAPIPort()); err != nil {
+			*failure = hotApplyFailure{"repair_tuic_relays", err}
 			return hotFailed, err
 		}
 		process.SetConfig(newCfg)
@@ -1723,6 +1731,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config)
 	// service instances and is reset around restarts.
 	hotAPI := xray.XrayAPI{}
 	if err := hotAPI.Init(apiPort); err != nil {
+		*failure = hotApplyFailure{"api_init", err}
 		if len(diff.TuicRelayChanges) > 0 {
 			return hotAPIUnavailable, err
 		}
@@ -1752,9 +1761,12 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config)
 		process.SetConfig(&intermediate)
 		persistHotConfig(process)
 
-		return hotFailed, errors.Join(relayErr, errors.New("independent Xray changes could not be planned after TUIC reconciliation"))
+		err := errors.Join(relayErr, errors.New("independent Xray changes could not be planned after TUIC reconciliation"))
+		*failure = hotApplyFailure{"plan_hot_diff", err}
+		return hotFailed, err
 	}
-	if !applyXrayHotDiff(&hotAPI, ordinary) {
+	*failure = applyXrayHotDiff(&hotAPI, ordinary)
+	if failure.step != "" {
 		relayErr = errors.Join(relayErr, staged.rollback(&hotAPI))
 		intermediate.InboundConfigs = oldCfg.InboundConfigs
 		process.SetConfig(&intermediate)
@@ -1768,12 +1780,13 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config)
 	process.SetConfig(effective)
 	persistHotConfig(process)
 	if relayErr != nil {
+		*failure = hotApplyFailure{"reconcile_tuic", relayErr}
 		return hotFailed, relayErr
 	}
 	return hotApplied, nil
 }
 
-func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) bool {
+func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure {
 	// Removals first so changed handlers and port swaps never collide with
 	// the additions that follow.
 	for _, u := range diff.RemovedUsers {
@@ -1789,47 +1802,40 @@ func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) bool {
 			}
 		}
 		if err != nil {
-			logger.Debug("hot apply: remove user failed")
-			return false
+			return hotApplyFailure{"remove_user", err}
 		}
 	}
 	for _, tag := range diff.RemovedInboundTags {
 		if err := hotAPI.DelInbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
-			logger.Debug("hot apply: remove inbound failed")
-			return false
+			return hotApplyFailure{"remove_inbound", err}
 		}
 	}
 	for _, tag := range diff.RemovedOutboundTags {
 		if err := hotAPI.DelOutbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
-			logger.Debug("hot apply: remove outbound failed")
-			return false
+			return hotApplyFailure{"remove_outbound", err}
 		}
 	}
 	for _, ob := range diff.AddedOutbounds {
 		if err := addOutboundReconciling(hotAPI, ob); err != nil {
-			logger.Debug("hot apply: add outbound failed")
-			return false
+			return hotApplyFailure{"add_outbound", err}
 		}
 	}
 	for _, ib := range diff.AddedInbounds {
 		if err := addInboundReconciling(hotAPI, ib); err != nil {
-			logger.Debug("hot apply: add inbound failed")
-			return false
+			return hotApplyFailure{"add_inbound", err}
 		}
 	}
 	for _, u := range diff.AddedUsers {
 		if err := addUserReconciling(hotAPI, u); err != nil {
-			logger.Debug("hot apply: add user failed")
-			return false
+			return hotApplyFailure{"add_user", err}
 		}
 	}
 	if diff.RoutingConfig != nil {
 		if err := hotAPI.ApplyRoutingConfig(diff.RoutingConfig); err != nil {
-			logger.Debug("hot apply: apply routing config failed")
-			return false
+			return hotApplyFailure{"apply_routing", err}
 		}
 	}
-	return true
+	return hotApplyFailure{}
 }
 
 // persistHotConfig refreshes config.json after a hot apply; a write failure is
@@ -1925,8 +1931,13 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 
 // SetToNeedRestart marks that Xray needs to be restarted.
 func (s *XrayService) SetToNeedRestart() {
-	if isNeedXrayRestart.CompareAndSwap(false, true) {
-		logger.Debug("xray_lifecycle_request origin=pending_restart")
+	s.SetToNeedRestartFrom(XrayOriginConfigChange)
+}
+
+// SetToNeedRestartFrom preserves the first trigger across coalesced requests.
+func (s *XrayService) SetToNeedRestartFrom(origin XrayOrigin) {
+	if pendingXrayRestart.CompareAndSwap(nil, new(origin)) {
+		logger.Debug("xray_lifecycle_request origin=pending_restart trigger=" + string(origin))
 	}
 }
 
@@ -1956,25 +1967,26 @@ func (s *XrayService) GetXrayAPIPort() int {
 
 // IsNeedRestartAndSetFalse checks if restart is needed and resets the flag to false.
 func (s *XrayService) IsNeedRestartAndSetFalse() bool {
-	return isNeedXrayRestart.CompareAndSwap(true, false)
+	return pendingXrayRestart.Swap(nil) != nil
 }
 
 // ApplyPendingRestart re-arms the original flags when applying fails, so the next tick retries; a
 // reconcile retry never becomes a restart, which would disconnect unrelated clients.
 func (s *XrayService) ApplyPendingRestart() {
 	reconcile := isNeedXrayReconcile.Swap(false)
-	restart := s.IsNeedRestartAndSetFalse()
-	if !restart && !reconcile {
+	pending := pendingXrayRestart.Swap(nil)
+	if pending == nil && !reconcile {
 		return
 	}
 	origin := XrayOriginConfigChange
-	if restart {
-		origin = XrayOriginPendingRestart
+	var trigger XrayOrigin
+	if pending != nil {
+		origin, trigger = XrayOriginPendingRestart, *pending
 	}
-	if err := s.RestartXrayFrom(false, origin); err != nil {
+	if err := s.restartXrayFrom(false, origin, trigger); err != nil {
 		logger.Error("reconcile xray failed:", err)
-		if restart {
-			s.SetToNeedRestart()
+		if pending != nil {
+			pendingXrayRestart.CompareAndSwap(nil, pending)
 		}
 		if reconcile {
 			s.SetToNeedReconcile()

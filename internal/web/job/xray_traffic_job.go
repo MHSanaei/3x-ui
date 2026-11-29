@@ -127,7 +127,7 @@ func (j *XrayTrafficJob) Run() {
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 	}
 	if needRestart {
-		j.xrayService.SetToNeedRestart()
+		j.xrayService.SetToNeedRestartFrom(service.XrayOriginTrafficAccounting)
 	}
 	if ExternalTrafficInformEnable, err := j.settingService.GetExternalTrafficInformEnable(); ExternalTrafficInformEnable {
 		j.informTrafficToExternalAPI(traffics, clientTraffics)

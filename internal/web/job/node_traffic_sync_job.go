@@ -155,7 +155,7 @@ func (j *NodeTrafficSyncJob) Run() {
 			// deciding when this tick disables clients must not decide when local users drop.
 			if err := j.xrayService.RestartXrayFrom(false, service.XrayOriginClientDepletion); err != nil {
 				logger.Warning("node traffic sync: restart xray after disabling clients failed:", err)
-				j.xrayService.SetToNeedRestart()
+				j.xrayService.SetToNeedRestartFrom(service.XrayOriginNodeTrafficSync)
 			}
 		} else if settingErr != nil {
 			logger.Warning("node traffic sync: get RestartXrayOnClientDisable failed:", settingErr)
