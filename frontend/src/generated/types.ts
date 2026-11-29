@@ -21,6 +21,7 @@ export interface AllSetting {
   expireDiff: number;
   externalSubUserAgent: string;
   externalTrafficInformEnable: boolean;
+  externalTrafficInformInterval: number;
   externalTrafficInformURI: string;
   happLinkEnable: boolean;
   ipLimitAllowlist: string;
@@ -224,6 +225,7 @@ export interface AllSettingView {
   expireDiff: number;
   externalSubUserAgent: string;
   externalTrafficInformEnable: boolean;
+  externalTrafficInformInterval: number;
   externalTrafficInformURI: string;
   happLinkEnable: boolean;
   hasApiToken: boolean;
@@ -1012,6 +1014,7 @@ export interface Node {
   netDown: number;
   netUp: number;
   onlineCount: number;
+  onlineTotalCount: number;
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
@@ -1109,6 +1112,7 @@ export interface NodeView {
   enable: boolean;
   guid: string;
   hasApiToken: boolean;
+  heartbeatAgeMillis?: number | null;
   id: number;
   inboundCount: number;
   inboundSyncMode: string;
@@ -1121,6 +1125,7 @@ export interface NodeView {
   netDown: number;
   netUp: number;
   onlineCount: number;
+  onlineTotalCount: number;
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
