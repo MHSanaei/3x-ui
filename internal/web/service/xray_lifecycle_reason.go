@@ -1,6 +1,10 @@
 package service
 
-import "google.golang.org/grpc/status"
+import (
+	"fmt"
+
+	"google.golang.org/grpc/status"
+)
 
 // XrayOrigin identifies the panel path that initiated a lifecycle operation.
 type XrayOrigin string
@@ -33,12 +37,19 @@ const (
 )
 
 type hotApplyFailure struct {
-	step string
-	err  error
+	step    string
+	subject string
+	err     error
 }
 
+// code keeps the lifecycle entry to fixed fields; cause carries the core's own words.
 func (f hotApplyFailure) code() string {
-	// Core error messages can include identifiers or credentials. Log only
-	// the fixed operation name and the canonical gRPC code.
 	return status.Code(f.err).String()
+}
+
+func (f hotApplyFailure) cause() string {
+	if f.subject == "" {
+		return fmt.Sprintf("hot apply: %s failed: %v", f.step, f.err)
+	}
+	return fmt.Sprintf("hot apply: %s %s failed: %v", f.step, f.subject, f.err)
 }

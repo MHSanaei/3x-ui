@@ -194,6 +194,12 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.RouterConfig = []byte("{\"domainStrategy\":\"AsIs\",\"rules\":[]}")
+	// This test serves the core's gRPC API itself; the template's port may belong to a real core here.
+	for i := range cfg.InboundConfigs {
+		if cfg.InboundConfigs[i].Tag == "api" {
+			cfg.InboundConfigs[i].Port = freeLoopbackPort(t)
+		}
+	}
 	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, cfg))); err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +233,10 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 	if first.IsRunning() || first == currentXrayProcess() {
 		t.Fatal("rejected hot apply did not fall back to a core restart")
 	}
+	lifecycleEntries, causes := 0, 0
 	for _, line := range logger.GetLogs(10240, "INFO") {
 		if strings.Contains(line, "xray_lifecycle event=restarted") && strings.Contains(line, "reason=hot_apply_failed") {
+			lifecycleEntries++
 			for _, field := range []string{"hot_apply_step=apply_routing", "hot_apply_code=InvalidArgument"} {
 				if !strings.Contains(line, field) {
 					t.Errorf("lifecycle entry lacks %q: %s", field, line)
@@ -237,8 +245,16 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 			if strings.Contains(line, privateDetail) {
 				t.Fatalf("lifecycle entry exposed a private error: %s", line)
 			}
-			return
+		}
+		// The fixed-field entry cannot say what the core refused; the operator needs its words.
+		if strings.Contains(line, "hot apply: apply_routing failed:") && strings.Contains(line, privateDetail) {
+			causes++
 		}
 	}
-	t.Fatal("no lifecycle entry for the failed hot apply")
+	if lifecycleEntries != 1 {
+		t.Fatalf("lifecycle entries for the failed hot apply = %d, want 1", lifecycleEntries)
+	}
+	if causes != 1 {
+		t.Fatalf("log lines carrying the core's refusal = %d, want 1", causes)
+	}
 }

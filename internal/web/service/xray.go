@@ -1613,6 +1613,7 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin) 
 			outcome, err := s.applyHotConfig(process, xrayConfig, &failure)
 			if failure.step != "" {
 				event.HotApplyStep, event.HotApplyCode = failure.step, failure.code()
+				logger.Info(failure.cause())
 			}
 			event.HotApply = string(outcome)
 			if err != nil {
@@ -1704,7 +1705,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	}
 	if diff.Empty() {
 		if err := repairUnavailableTuicRelays(newCfg, process.GetAPIPort()); err != nil {
-			*failure = hotApplyFailure{"repair_tuic_relays", err}
+			*failure = hotApplyFailure{step: "repair_tuic_relays", err: err}
 			return hotFailed, err
 		}
 		process.SetConfig(newCfg)
@@ -1731,7 +1732,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	// service instances and is reset around restarts.
 	hotAPI := xray.XrayAPI{}
 	if err := hotAPI.Init(apiPort); err != nil {
-		*failure = hotApplyFailure{"api_init", err}
+		*failure = hotApplyFailure{step: "api_init", err: err}
 		if len(diff.TuicRelayChanges) > 0 {
 			return hotAPIUnavailable, err
 		}
@@ -1762,7 +1763,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		persistHotConfig(process)
 
 		err := errors.Join(relayErr, errors.New("independent Xray changes could not be planned after TUIC reconciliation"))
-		*failure = hotApplyFailure{"plan_hot_diff", err}
+		*failure = hotApplyFailure{step: "plan_hot_diff", err: err}
 		return hotFailed, err
 	}
 	*failure = applyXrayHotDiff(&hotAPI, ordinary)
@@ -1780,7 +1781,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	process.SetConfig(effective)
 	persistHotConfig(process)
 	if relayErr != nil {
-		*failure = hotApplyFailure{"reconcile_tuic", relayErr}
+		*failure = hotApplyFailure{step: "reconcile_tuic", err: relayErr}
 		return hotFailed, relayErr
 	}
 	return hotApplied, nil
@@ -1802,37 +1803,37 @@ func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure 
 			}
 		}
 		if err != nil {
-			return hotApplyFailure{"remove_user", err}
+			return hotApplyFailure{step: "remove_user", subject: "[" + u.Email + "] from [" + u.Tag + "]", err: err}
 		}
 	}
 	for _, tag := range diff.RemovedInboundTags {
 		if err := hotAPI.DelInbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
-			return hotApplyFailure{"remove_inbound", err}
+			return hotApplyFailure{step: "remove_inbound", subject: "[" + tag + "]", err: err}
 		}
 	}
 	for _, tag := range diff.RemovedOutboundTags {
 		if err := hotAPI.DelOutbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
-			return hotApplyFailure{"remove_outbound", err}
+			return hotApplyFailure{step: "remove_outbound", subject: "[" + tag + "]", err: err}
 		}
 	}
 	for _, ob := range diff.AddedOutbounds {
 		if err := addOutboundReconciling(hotAPI, ob); err != nil {
-			return hotApplyFailure{"add_outbound", err}
+			return hotApplyFailure{step: "add_outbound", err: err}
 		}
 	}
 	for _, ib := range diff.AddedInbounds {
 		if err := addInboundReconciling(hotAPI, ib); err != nil {
-			return hotApplyFailure{"add_inbound", err}
+			return hotApplyFailure{step: "add_inbound", err: err}
 		}
 	}
 	for _, u := range diff.AddedUsers {
 		if err := addUserReconciling(hotAPI, u); err != nil {
-			return hotApplyFailure{"add_user", err}
+			return hotApplyFailure{step: "add_user", subject: "[" + u.Email + "] to [" + u.Tag + "]", err: err}
 		}
 	}
 	if diff.RoutingConfig != nil {
 		if err := hotAPI.ApplyRoutingConfig(diff.RoutingConfig); err != nil {
-			return hotApplyFailure{"apply_routing", err}
+			return hotApplyFailure{step: "apply_routing", err: err}
 		}
 	}
 	return hotApplyFailure{}
