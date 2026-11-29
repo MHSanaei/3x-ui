@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -129,9 +130,22 @@ type Traffic struct {
 	Down  int64
 }
 
+// FrontedTraffic is what an mtg process relayed to its fronting target since the
+// previous scrape. No client owns these bytes; only the inbound does.
+type FrontedTraffic struct {
+	Tag  string
+	Up   int64
+	Down int64
+}
+
 type clientCounters struct {
 	up   int64
 	down int64
+}
+
+// since returns the growth over prev; a counter that went backwards counts as none.
+func (c clientCounters) since(prev clientCounters) (up, down int64) {
+	return max(c.up-prev.up, 0), max(c.down-prev.down, 0)
 }
 
 type managed struct {
@@ -142,6 +156,7 @@ type managed struct {
 	apiPort      int
 	apiToken     string
 	last         map[string]clientCounters
+	fronted      clientCounters
 }
 
 // Manager owns the set of running mtg processes keyed by inbound id.
@@ -411,16 +426,16 @@ func (m *Manager) StopAll() {
 	}
 }
 
-// CollectTraffic scrapes each running mtg /stats endpoint and returns the
-// per-client byte deltas since the previous scrape, plus the emails of clients
-// with at least one live connection.
-func (m *Manager) CollectTraffic() ([]Traffic, []string) {
+// CollectTraffic scrapes each running mtg /stats endpoint for the byte deltas since the
+// previous scrape, per client and per inbound's fronted connections, and the online emails.
+func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 	type snap struct {
 		id       int
 		apiPort  int
 		apiToken string
 		tag      string
 		last     map[string]clientCounters
+		fronted  clientCounters
 	}
 	m.mu.Lock()
 	snaps := make([]snap, 0, len(m.procs))
@@ -430,22 +445,22 @@ func (m *Manager) CollectTraffic() ([]Traffic, []string) {
 		}
 		lastCopy := make(map[string]clientCounters, len(cur.last))
 		maps.Copy(lastCopy, cur.last)
-		snaps = append(snaps, snap{id: id, apiPort: cur.apiPort, apiToken: cur.apiToken, tag: cur.tag, last: lastCopy})
+		snaps = append(snaps, snap{id: id, apiPort: cur.apiPort, apiToken: cur.apiToken, tag: cur.tag, last: lastCopy, fronted: cur.fronted})
 	}
 	m.mu.Unlock()
 
 	var out []Traffic
+	var fronted []FrontedTraffic
 	var online []string
 	for _, s := range snaps {
-		users, ok := scrapeStats(s.apiPort, s.apiToken)
+		stats, ok := scrapeStats(s.apiPort, s.apiToken)
 		if !ok {
 			continue
 		}
-		newLast := make(map[string]clientCounters, len(users))
-		for email, u := range users {
-			up := u.BytesIn
-			down := u.BytesOut
-			newLast[email] = clientCounters{up: up, down: down}
+		newLast := make(map[string]clientCounters, len(stats.Users))
+		for email, u := range stats.Users {
+			now := u.counters()
+			newLast[email] = now
 			if u.Connections > 0 {
 				online = append(online, email)
 			}
@@ -453,26 +468,24 @@ func (m *Manager) CollectTraffic() ([]Traffic, []string) {
 			if !had {
 				continue
 			}
-			du := up - prev.up
-			dd := down - prev.down
-			if du < 0 {
-				du = 0
-			}
-			if dd < 0 {
-				dd = 0
-			}
-			if du > 0 || dd > 0 {
+			if du, dd := now.since(prev); du > 0 || dd > 0 {
 				out = append(out, Traffic{Tag: s.tag, Email: email, Up: du, Down: dd})
 			}
+		}
+		// mtg counts fronted bytes from zero at start, the same point this baseline begins.
+		frontedNow := stats.Fronting.counters()
+		if du, dd := frontedNow.since(s.fronted); du > 0 || dd > 0 {
+			fronted = append(fronted, FrontedTraffic{Tag: s.tag, Up: du, Down: dd})
 		}
 
 		m.mu.Lock()
 		if cur, ok := m.procs[s.id]; ok {
 			cur.last = newLast
+			cur.fronted = frontedNow
 		}
 		m.mu.Unlock()
 	}
-	return out, online
+	return out, fronted, online
 }
 
 func (m *Manager) HasRunning() bool {
@@ -563,7 +576,8 @@ func renderConfig(inst Instance, apiPort int, apiToken string) string {
 	if inst.PublicIPv6 != "" {
 		fmt.Fprintf(&b, "public-ipv6 = %q\n", inst.PublicIPv6)
 	}
-	if inst.FrontingIP != "" || inst.FrontingPort > 0 || inst.FrontingProxyProtocol {
+	requireSNIMatch := !frontsIntoOwnNetwork(inst.FrontingIP)
+	if inst.FrontingIP != "" || inst.FrontingPort > 0 || inst.FrontingProxyProtocol || requireSNIMatch {
 		b.WriteString("\n[domain-fronting]\n")
 		if inst.FrontingIP != "" {
 			fmt.Fprintf(&b, "host = %q\n", inst.FrontingIP)
@@ -573,6 +587,9 @@ func renderConfig(inst Instance, apiPort int, apiToken string) string {
 		}
 		if inst.FrontingProxyProtocol {
 			b.WriteString("proxy-protocol = true\n")
+		}
+		if requireSNIMatch {
+			b.WriteString("require-sni-match = true\n")
 		}
 	}
 	// When the inbound opts into Xray routing, mtg reaches Telegram through the
@@ -620,6 +637,16 @@ func renderConfig(inst Instance, apiPort int, apiToken string) string {
 	return b.String()
 }
 
+// frontsIntoOwnNetwork reports whether the fronting target is the operator's own server.
+// Any other target answers by the stranger's SNI: a CDN there makes the inbound an open relay.
+func frontsIntoOwnNetwork(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
 func writeConfig(path string, inst Instance, apiPort int, apiToken string) error {
 	if err := os.MkdirAll(configDir(), 0o750); err != nil {
 		return err
@@ -634,6 +661,17 @@ type statsUser struct {
 	Connections int64 `json:"connections"`
 	BytesIn     int64 `json:"bytes_in"`
 	BytesOut    int64 `json:"bytes_out"`
+}
+
+func (u statsUser) counters() clientCounters {
+	return clientCounters{up: u.BytesIn, down: u.BytesOut}
+}
+
+// statsSnapshot is the part of mtg-multi's /stats the panel reads. Fronting counts the
+// connections relayed to the fronting target; a binary older than 1.17.0 omits it.
+type statsSnapshot struct {
+	Users    map[string]statsUser `json:"users"`
+	Fronting statsUser            `json:"fronting"`
 }
 
 type secretPutEntry struct {
@@ -718,26 +756,23 @@ func applySecrets(port int, token string, inst Instance) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// scrapeStats reads the mtg-multi /stats JSON API and returns the per-user
-// cumulative counters. Best-effort: an unreachable endpoint or unparseable body
-// yields ok=false.
-func scrapeStats(port int, token string) (map[string]statsUser, bool) {
+// scrapeStats reads the mtg-multi /stats JSON API. Best-effort: an unreachable
+// endpoint or unparseable body yields ok=false.
+func scrapeStats(port int, token string) (statsSnapshot, bool) {
 	client := http.Client{Timeout: 3 * time.Second}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/stats", port), nil)
 	if err != nil {
-		return nil, false
+		return statsSnapshot{}, false
 	}
 	authorize(req, token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, false
+		return statsSnapshot{}, false
 	}
 	defer resp.Body.Close()
-	var parsed struct {
-		Users map[string]statsUser `json:"users"`
-	}
+	var parsed statsSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return nil, false
+		return statsSnapshot{}, false
 	}
-	return parsed.Users, true
+	return parsed, true
 }
