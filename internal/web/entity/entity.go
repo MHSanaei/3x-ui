@@ -145,6 +145,7 @@ type AllSetting struct {
 	SubRateLimit                int    `json:"subRateLimit" form:"subRateLimit" validate:"gte=1,lte=1000"`
 	ExternalTrafficInformEnable bool   `json:"externalTrafficInformEnable" form:"externalTrafficInformEnable"`
 	ExternalTrafficInformURI    string `json:"externalTrafficInformURI" form:"externalTrafficInformURI"`
+	TrafficInformInterval       int    `json:"externalTrafficInformInterval" form:"externalTrafficInformInterval" example:"5"`
 	RestartXrayOnClientDisable  bool   `json:"restartXrayOnClientDisable" form:"restartXrayOnClientDisable"`
 	SubEncrypt                  bool   `json:"subEncrypt" form:"subEncrypt"`
 	SubURI                      string `json:"subURI" form:"subURI"`

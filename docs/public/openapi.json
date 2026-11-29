@@ -75,6 +75,10 @@
           "externalTrafficInformEnable": {
             "type": "boolean"
           },
+          "externalTrafficInformInterval": {
+            "example": 5,
+            "type": "integer"
+          },
           "externalTrafficInformURI": {
             "type": "string"
           },
@@ -700,6 +704,7 @@
           "expireDiff",
           "externalSubUserAgent",
           "externalTrafficInformEnable",
+          "externalTrafficInformInterval",
           "externalTrafficInformURI",
           "happLinkEnable",
           "ipLimitAllowlist",
@@ -937,6 +942,10 @@
           },
           "externalTrafficInformEnable": {
             "type": "boolean"
+          },
+          "externalTrafficInformInterval": {
+            "example": 5,
+            "type": "integer"
           },
           "externalTrafficInformURI": {
             "type": "string"
@@ -1593,6 +1602,7 @@
           "expireDiff",
           "externalSubUserAgent",
           "externalTrafficInformEnable",
+          "externalTrafficInformInterval",
           "externalTrafficInformURI",
           "happLinkEnable",
           "hasApiToken",

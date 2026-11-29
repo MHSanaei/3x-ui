@@ -20,6 +20,7 @@ export interface AllSetting {
   expireDiff: number;
   externalSubUserAgent: string;
   externalTrafficInformEnable: boolean;
+  externalTrafficInformInterval: number;
   externalTrafficInformURI: string;
   happLinkEnable: boolean;
   ipLimitAllowlist: string;
@@ -223,6 +224,7 @@ export interface AllSettingView {
   expireDiff: number;
   externalSubUserAgent: string;
   externalTrafficInformEnable: boolean;
+  externalTrafficInformInterval: number;
   externalTrafficInformURI: string;
   happLinkEnable: boolean;
   hasApiToken: boolean;
