@@ -23,6 +23,8 @@ export const NodeRecordSchema = z
     inboundCount: z.number().optional(),
     clientCount: z.number().optional(),
     onlineCount: z.number().optional(),
+    // Clients online on the node itself, including inbounds this panel does not sync.
+    onlineTotalCount: z.number().optional(),
     activeCount: z.number().optional(),
     disabledCount: z.number().optional(),
     depletedCount: z.number().optional(),

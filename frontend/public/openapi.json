@@ -4434,6 +4434,11 @@
             "example": 3,
             "type": "integer"
           },
+          "onlineTotalCount": {
+            "description": "OnlineTotalCount also counts clients on inbounds this panel does not sync.",
+            "example": 7,
+            "type": "integer"
+          },
           "outboundTag": {
             "type": "string"
           },
@@ -4537,6 +4542,7 @@
           "netDown",
           "netUp",
           "onlineCount",
+          "onlineTotalCount",
           "outboundTag",
           "panelVersion",
           "pinnedCertSha256",
@@ -4759,6 +4765,10 @@
             "example": 5,
             "type": "integer"
           },
+          "onlineTotalCount": {
+            "example": 9,
+            "type": "integer"
+          },
           "outboundTag": {
             "example": "direct",
             "type": "string"
@@ -4852,6 +4862,7 @@
           "netDown",
           "netUp",
           "onlineCount",
+          "onlineTotalCount",
           "outboundTag",
           "panelVersion",
           "pinnedCertSha256",
@@ -13563,6 +13574,7 @@
                       "netDown": 1048576,
                       "netUp": 2097152,
                       "onlineCount": 5,
+                      "onlineTotalCount": 9,
                       "outboundTag": "direct",
                       "panelVersion": "v3.x.x",
                       "parentGuid": "",
@@ -13767,6 +13779,7 @@
                     "netDown": 1048576,
                     "netUp": 2097152,
                     "onlineCount": 5,
+                    "onlineTotalCount": 9,
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
                     "parentGuid": "",
@@ -13920,6 +13933,7 @@
                     "netDown": 1048576,
                     "netUp": 2097152,
                     "onlineCount": 5,
+                    "onlineTotalCount": 9,
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
                     "parentGuid": "",
@@ -19719,6 +19733,7 @@
                   "netDown": 1048576,
                   "netUp": 2097152,
                   "onlineCount": 5,
+                  "onlineTotalCount": 9,
                   "outboundTag": "direct",
                   "panelVersion": "v3.x.x",
                   "parentGuid": "",

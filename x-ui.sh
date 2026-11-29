@@ -592,7 +592,15 @@ set_port() {
         LOGD "Cancelled"
         before_show_menu
     else
-        ${xui_folder}/x-ui setting -port ${port}
+        local output
+        output=$(${xui_folder}/x-ui setting -port "${port}" 2>&1)
+        echo "${output}"
+        # The panel refuses a port one of its own inbounds listens on.
+        if ! grep -Fxq "Port set successfully: ${port}" <<< "${output}"; then
+            LOGE "The port was not changed."
+            before_show_menu
+            return
+        fi
         echo -e "The port is set, Please restart the panel now, and use the new port ${green}${port}${plain} to access web panel"
         confirm_restart
     fi
@@ -2415,7 +2423,8 @@ setup_fail2ban_for_lifecycle() {
     choice=$(read_fail2ban_preference) || return 1
     if [[ -z "$choice" ]] && iplimit_jail_configured; then
         # Preserve legacy jails, including later overrides to their enabled state.
-        return 0
+        ensure_iplimit_ban_tools
+        return
     fi
     if [[ -z "$choice" ]]; then
         choice=false
@@ -2432,6 +2441,7 @@ setup_fail2ban_for_lifecycle() {
         return 0
     fi
     if command -v fail2ban-client > /dev/null 2>&1 && iplimit_jail_configured; then
+        ensure_iplimit_ban_tools || return 1
         fail2ban-client status 3x-ipl > /dev/null 2>&1 || start_iplimit_jail
         return
     fi
@@ -2709,9 +2719,38 @@ show_banlog() {
     fail2ban-client status 3x-ipl || echo -e "${yellow}Unable to get jail status${plain}"
 }
 
+iplimit_ban_tools_present() {
+    command -v iptables > /dev/null 2>&1 && command -v ip6tables > /dev/null 2>&1
+}
+
+# The 3x-ipl action bans with iptables and ip6tables, which Debian and Ubuntu do not
+# install with fail2ban; without them a ban is listed by fail2ban and never applied.
+ensure_iplimit_ban_tools() {
+    iplimit_ban_tools_present && return 0
+    case "${release}" in
+        ubuntu | debian | armbian) apt-get update && apt-get install -y iptables ;;
+        fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol) dnf -y install iptables ;;
+        centos)
+            if [[ "${VERSION_ID}" =~ ^7 ]]; then yum -y install iptables; else dnf -y install iptables; fi
+            ;;
+        arch | manjaro | parch) pacman -Sy --noconfirm iptables ;;
+        alpine) apk add iptables ;;
+    esac
+    if ! iplimit_ban_tools_present; then
+        LOGE "IP Limit bans need iptables and ip6tables, which could not be installed."
+        return 1
+    fi
+    # Bans recorded while the tools were missing get their rules when the jail restarts.
+    if fail2ban-client status 3x-ipl > /dev/null 2>&1; then
+        fail2ban-client restart 3x-ipl > /dev/null || return 1
+    fi
+}
+
 create_iplimit_jails() {
     # Use default bantime if not passed => 30 minutes
     local bantime="${1:-30}"
+
+    ensure_iplimit_ban_tools || return 1
 
     cat << EOF > /etc/fail2ban/jail.d/3x-ipl.conf || return 1
 [3x-ipl]
@@ -2893,9 +2932,16 @@ SSH_port_forwarding() {
             fi
             ;;
         2)
-            ${xui_folder}/x-ui setting -listenIP 0.0.0.0 > /dev/null 2>&1
-            echo -e "${green}Listen IP has been cleared.${plain}"
-            restart
+            local cleared
+            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1)
+            # Listening on every address is refused when an inbound holds the panel's port on one.
+            if grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
+                echo -e "${green}Listen IP has been cleared.${plain}"
+                restart
+            else
+                echo "${cleared}"
+                LOGE "The listen IP was not cleared."
+            fi
             ;;
         0)
             show_menu

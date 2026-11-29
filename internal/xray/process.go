@@ -182,7 +182,10 @@ type process struct {
 	// traffic within its own grace window. The inbounds page combines this with
 	// nodeOnlineTrees so a multi-inbound client is not shown on an idle inbound.
 	nodeActiveInboundTrees map[int]map[string][]string
-	onlineMu               sync.RWMutex
+	// nodeOnlineTotals is, per direct node id, how many clients that node reported online
+	// on its own core: a number only, since most are not this panel's clients.
+	nodeOnlineTotals map[int]int
+	onlineMu         sync.RWMutex
 
 	// onlineAPISupport caches whether the running core implements the
 	// online-stats RPCs (GetUsersStats). A new process is created on every
@@ -583,6 +586,32 @@ func (p *Process) SetNodeActiveInboundTree(nodeID int, tree map[string][]string)
 	p.nodeActiveInboundTrees[nodeID] = tree
 }
 
+// SetNodeOnlineTotal records how many clients a direct node reported online on its own
+// core, replacing the previous tick's number.
+func (p *Process) SetNodeOnlineTotal(nodeID, total int) {
+	p.onlineMu.Lock()
+	defer p.onlineMu.Unlock()
+	if total <= 0 {
+		delete(p.nodeOnlineTotals, nodeID)
+		return
+	}
+	if p.nodeOnlineTotals == nil {
+		p.nodeOnlineTotals = map[int]int{}
+	}
+	p.nodeOnlineTotals[nodeID] = total
+}
+
+// GetNodeOnlineTotals returns a copy of the per-node totals SetNodeOnlineTotal recorded.
+func (p *Process) GetNodeOnlineTotals() map[int]int {
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+	out := make(map[int]int, len(p.nodeOnlineTotals))
+	for nodeID, total := range p.nodeOnlineTotals {
+		out[nodeID] = total
+	}
+	return out
+}
+
 // ClearNodeOnlineClients drops a direct node's whole subtree contribution.
 // Called when a probe fails so a downed node — and everything behind it — doesn't
 // keep its clients listed as "online" until the next successful probe.
@@ -591,6 +620,7 @@ func (p *Process) ClearNodeOnlineClients(nodeID int) {
 	defer p.onlineMu.Unlock()
 	delete(p.nodeOnlineTrees, nodeID)
 	delete(p.nodeActiveInboundTrees, nodeID)
+	delete(p.nodeOnlineTotals, nodeID)
 }
 
 // RetainNodeOnlineClients drops the subtree of every direct node keep rejects: nodes
@@ -606,6 +636,11 @@ func (p *Process) RetainNodeOnlineClients(keep func(nodeID int) bool) {
 	for nodeID := range p.nodeActiveInboundTrees {
 		if !keep(nodeID) {
 			delete(p.nodeActiveInboundTrees, nodeID)
+		}
+	}
+	for nodeID := range p.nodeOnlineTotals {
+		if !keep(nodeID) {
+			delete(p.nodeOnlineTotals, nodeID)
 		}
 	}
 }

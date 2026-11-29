@@ -6,4 +6,7 @@ type NodeClientTraffic struct {
 	Email  string `json:"email" gorm:"uniqueIndex:idx_node_email,priority:2;not null"`
 	Up     int64  `json:"up"`
 	Down   int64  `json:"down"`
+	// The node counter fell below this baseline while the client's lifecycle was
+	// frozen: renewal evidence the merge has not judged yet (#6228).
+	DippedWhileFrozen bool `json:"dippedWhileFrozen" gorm:"not null;default:false"`
 }
