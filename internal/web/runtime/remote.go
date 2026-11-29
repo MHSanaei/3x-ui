@@ -354,7 +354,10 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 	if bodyBytes != nil {
 		hashHex = wirecodec.Sha256Hex(bodyBytes)
 		if len(bodyBytes) >= zstdMinBodyBytes && r.nodeSupportsZstd() {
-			bodyBytes = wirecodec.Compress(bodyBytes)
+			bodyBytes, err = wirecodec.CompressContext(ctx, bodyBytes)
+			if err != nil {
+				return nil, err
+			}
 			zstdEncoded = true
 		}
 		reqBody = bytes.NewReader(bodyBytes)
