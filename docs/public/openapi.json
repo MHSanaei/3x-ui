@@ -75,6 +75,10 @@
           "externalTrafficInformEnable": {
             "type": "boolean"
           },
+          "externalTrafficInformInterval": {
+            "example": 5,
+            "type": "integer"
+          },
           "externalTrafficInformURI": {
             "type": "string"
           },
@@ -700,6 +704,7 @@
           "expireDiff",
           "externalSubUserAgent",
           "externalTrafficInformEnable",
+          "externalTrafficInformInterval",
           "externalTrafficInformURI",
           "happLinkEnable",
           "ipLimitAllowlist",
@@ -937,6 +942,10 @@
           },
           "externalTrafficInformEnable": {
             "type": "boolean"
+          },
+          "externalTrafficInformInterval": {
+            "example": 5,
+            "type": "integer"
           },
           "externalTrafficInformURI": {
             "type": "string"
@@ -1593,6 +1602,7 @@
           "expireDiff",
           "externalSubUserAgent",
           "externalTrafficInformEnable",
+          "externalTrafficInformInterval",
           "externalTrafficInformURI",
           "happLinkEnable",
           "hasApiToken",
@@ -4709,6 +4719,12 @@
           "hasApiToken": {
             "example": true,
             "type": "boolean"
+          },
+          "heartbeatAgeMillis": {
+            "example": 1250,
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
           },
           "id": {
             "example": 1,
@@ -13560,6 +13576,7 @@
                       "enable": true,
                       "guid": "node-guid",
                       "hasApiToken": true,
+                      "heartbeatAgeMillis": 1250,
                       "id": 1,
                       "inboundCount": 3,
                       "inboundSyncMode": "all",
@@ -13765,6 +13782,7 @@
                     "enable": true,
                     "guid": "node-guid",
                     "hasApiToken": true,
+                    "heartbeatAgeMillis": 1250,
                     "id": 1,
                     "inboundCount": 3,
                     "inboundSyncMode": "all",
@@ -13919,6 +13937,7 @@
                     "enable": true,
                     "guid": "node-guid",
                     "hasApiToken": true,
+                    "heartbeatAgeMillis": 1250,
                     "id": 1,
                     "inboundCount": 3,
                     "inboundSyncMode": "all",
@@ -19719,6 +19738,7 @@
                   "enable": true,
                   "guid": "node-guid",
                   "hasApiToken": true,
+                  "heartbeatAgeMillis": 1250,
                   "id": 1,
                   "inboundCount": 3,
                   "inboundSyncMode": "all",

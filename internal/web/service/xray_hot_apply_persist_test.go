@@ -46,3 +46,8 @@ func TestTuicChangeWithoutAPIDoesNotFallBackToCoreRestart(t *testing.T) {
 		t.Fatal("direct reconciliation failure did not schedule a retry")
 	}
 }
+
+func (s *XrayService) tryHotApply(process *xray.Process, cfg *xray.Config) (bool, error) {
+	outcome, err := s.applyHotConfig(process, cfg, new(hotApplyFailure))
+	return outcome == hotApplied, err
+}
