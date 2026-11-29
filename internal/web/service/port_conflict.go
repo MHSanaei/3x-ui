@@ -59,33 +59,28 @@ func inboundTransports(protocol model.Protocol, streamSettings, settings string)
 	// a few protocols carry their L4 choice in settings instead of (or in
 	// addition to) streamSettings: SS / Tunnel via a CSV field that wins
 	// outright, Mixed via an additive udp boolean.
-	if settings != "" {
-		var st map[string]any
-		if json.Unmarshal([]byte(settings), &st) == nil {
-			switch protocol {
-			case model.Shadowsocks, model.Tunnel:
-				key := "network"
-				if protocol == model.Tunnel {
-					key = "allowedNetwork"
-				}
-				if n, ok := st[key].(string); ok && n != "" {
-					bits = 0
-					for part := range strings.SplitSeq(n, ",") {
-						switch strings.TrimSpace(part) {
-						case "tcp":
-							bits |= transportTCP
-						case "udp":
-							bits |= transportUDP
-						}
-					}
-				}
-			case model.Mixed:
-				// socks/http "mixed" inbound: settings.udp=true means it
-				// also relays udp on the same port (socks5 udp associate).
-				if udpOn, _ := st["udp"].(bool); udpOn {
+	switch protocol {
+	case model.Shadowsocks, model.Tunnel:
+		key := "network"
+		if protocol == model.Tunnel {
+			key = "allowedNetwork"
+		}
+		if n, ok := settingsField(settings, key).(string); ok && n != "" {
+			bits = 0
+			for part := range strings.SplitSeq(n, ",") {
+				switch strings.TrimSpace(part) {
+				case "tcp":
+					bits |= transportTCP
+				case "udp":
 					bits |= transportUDP
 				}
 			}
+		}
+	case model.Mixed:
+		// socks/http "mixed" inbound: settings.udp=true means it
+		// also relays udp on the same port (socks5 udp associate).
+		if udpOn, _ := settingsField(settings, "udp").(bool); udpOn {
+			bits |= transportUDP
 		}
 	}
 
@@ -210,30 +205,45 @@ type portConflictDetail struct {
 	// ForwardedBy is the peer whose port forward holds Port, when that is the
 	// reason for the conflict.
 	ForwardedBy string
-	Transports  transportBits
+	// PanelListener names the panel's own socket holding Port, when no inbound does.
+	PanelListener string
+	Transports    transportBits
+}
+
+// inboundLabel is how a conflict message names an inbound: remark, else tag, with its id.
+func inboundLabel(remark, tag string, id int) string {
+	name := remark
+	if name == "" {
+		name = tag
+	}
+	switch {
+	case name == "":
+		return fmt.Sprintf("#%d", id)
+	case id > 0:
+		return fmt.Sprintf("'%s' (#%d)", name, id)
+	}
+	// reserved/system inbounds (e.g. the Xray API) have no DB id.
+	return fmt.Sprintf("'%s'", name)
+}
+
+func listenLabel(listen string) string {
+	if isAnyListen(listen) {
+		return "*"
+	}
+	return listen
 }
 
 // String renders the detail as a single-line, user-facing summary.
 func (d *portConflictDetail) String() string {
-	name := d.Remark
-	if name == "" {
-		name = d.Tag
-	}
-	if name == "" {
-		name = fmt.Sprintf("#%d", d.InboundID)
-	} else if d.InboundID > 0 {
-		name = fmt.Sprintf("'%s' (#%d)", name, d.InboundID)
-	} else {
-		// reserved/system inbounds (e.g. the Xray API) have no DB id.
-		name = fmt.Sprintf("'%s'", name)
-	}
-	listen := d.Listen
-	if isAnyListen(listen) {
-		listen = "*"
-	}
+	name := inboundLabel(d.Remark, d.Tag, d.InboundID)
+	listen := listenLabel(d.Listen)
 	port := fmt.Sprintf("port %d", d.Port)
 	if d.Relay {
 		port = fmt.Sprintf("relay port %d", d.Port)
+	}
+	if d.PanelListener != "" {
+		return fmt.Sprintf("%s (%s) already used by this panel's own %s on %s",
+			port, transportTagSuffix(d.Transports), d.PanelListener, listen)
 	}
 	if d.ForwardedBy != "" {
 		return fmt.Sprintf("%s (%s) already forwarded on inbound %s on %s by its client %s",
@@ -305,6 +315,16 @@ func checkPortConflictTx(db *gorm.DB, inbound *model.Inbound, ignoreId int) (*po
 			Port:       inbound.Port,
 			Transports: transportTCP,
 		}, nil
+	}
+
+	// The panel binds its web and subscription sockets before Xray starts, so an
+	// inbound on either leaves Xray unable to listen at all.
+	listeners, err := livePanelListeners()
+	if err != nil {
+		return nil, err
+	}
+	if held := panelListenerClaiming(listeners, inbound); held != nil {
+		return held.conflict(), nil
 	}
 
 	// Local embedded inbounds reserve an automatically assigned Xray SOCKS relay port.

@@ -18,11 +18,11 @@ func TestTuicFailedReconcileRetriesWithoutRequestingCoreRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	wasStopped := isManuallyStopped.Swap(false)
-	wasRestart := isNeedXrayRestart.Swap(false)
+	wasRestart := pendingXrayRestart.Swap(nil)
 	wasReconcile := isNeedXrayReconcile.Swap(false)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(wasStopped)
-		isNeedXrayRestart.Store(wasRestart)
+		pendingXrayRestart.Store(wasRestart)
 		isNeedXrayReconcile.Store(wasReconcile)
 	})
 	svc := &XrayService{}
@@ -32,8 +32,8 @@ func TestTuicFailedReconcileRetriesWithoutRequestingCoreRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.ApplyPendingRestart()
-	if isNeedXrayRestart.Load() || !isNeedXrayReconcile.Load() {
-		t.Fatalf("failed TUIC reconciliation became a core restart or lost retry: restart=%t reconcile=%t", isNeedXrayRestart.Load(), isNeedXrayReconcile.Load())
+	if pendingXrayRestart.Load() != nil || !isNeedXrayReconcile.Load() {
+		t.Fatalf("failed TUIC reconciliation became a core restart or lost retry: restart=%t reconcile=%t", pendingXrayRestart.Load() != nil, isNeedXrayReconcile.Load())
 	}
 }
 

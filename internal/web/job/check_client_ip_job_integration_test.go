@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -457,29 +458,54 @@ func TestGetInboundByEmailRejectsSubstringFallbackMatch(t *testing.T) {
 	}
 }
 
-// hasLimitIp gates every 10s scan on the normalized clients table: a bare
-// "limitIp":0 in settings JSON (which the old LIKE scan matched and parsed)
-// must not enable enforcement, while a single clients.limit_ip > 0 row must.
 func TestHasLimitIp_ProbesClientRecords(t *testing.T) {
 	setupIntegrationDB(t)
-	j := &CheckClientIpJob{}
+	checkLimitIpProbe(t)
+}
 
-	if j.hasLimitIp() {
-		t.Fatal("hasLimitIp = true on an empty database")
+func checkLimitIpProbe(t *testing.T) {
+	t.Helper()
+	j := &CheckClientIpJob{}
+	db := database.GetDB()
+
+	expect := func(state string, want bool) {
+		t.Helper()
+		if got := j.hasLimitIp(); got != want {
+			t.Fatalf("%s: hasLimitIp = %t, want %t", state, got, want)
+		}
 	}
+	expect("empty clients table", false)
 
 	seedLinkedInboundWithClient(t, "no-limit", "nolimit@example.com", 0)
-	if j.hasLimitIp() {
-		t.Fatal("hasLimitIp = true with only limit_ip=0 clients")
-	}
+	expect("only zero limits", false)
 
-	limited := &model.ClientRecord{Email: "limited@example.com", LimitIP: 2}
-	if err := database.GetDB().Create(limited).Error; err != nil {
-		t.Fatalf("seed limited client: %v", err)
+	const email = "disabled@example.com"
+	if err := db.Model(&model.ClientRecord{}).Create(map[string]any{
+		"email": email, "limit_ip": -1, "enable": false,
+	}).Error; err != nil {
+		t.Fatalf("seed disabled client: %v", err)
 	}
-	if !j.hasLimitIp() {
-		t.Fatal("hasLimitIp = false with a limit_ip=2 client present")
+	expect("zero and negative limits", false)
+
+	setLimit := func(limit any) {
+		t.Helper()
+		if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("limit_ip", limit).Error; err != nil {
+			t.Fatalf("set limit to %v: %v", limit, err)
+		}
 	}
+	setLimit(nil)
+	expect("NULL and zero limits", false)
+	setLimit(2)
+	expect("positive limit for a disabled, unattached client", true)
+	setLimit(0)
+	expect("last positive limit removed", false)
+	setLimit(2)
+	expect("positive limit restored", true)
+
+	if err := database.CloseDB(); err != nil {
+		t.Fatal(err)
+	}
+	expect("database read error after a positive result", false)
 }
 
 // The mirror of TestUpdateInboundClientIps_ExcessLiveIpIsStillBanned: with the
@@ -528,5 +554,38 @@ func TestUpdateInboundClientIps_AllowlistedIpIsNeitherCountedNorBanned(t *testin
 		if contains(string(body), "203.0.113.10") {
 			t.Fatalf("an allowlisted address reached the fail2ban log:\n%s", body)
 		}
+	}
+}
+
+// An MTProto client is served by mtg, not Xray: its addresses come from the sidecar
+// and must be recorded and limited even while the online-stats API has nothing.
+func TestRun_EnforcesIpLimitOnMtprotoClients(t *testing.T) {
+	setupIntegrationDB(t)
+	t.Setenv("XUI_ENABLE_FAIL2BAN", "true")
+	fakeFail2BanClient(t)
+
+	const email = "mtproto-user"
+	seedLinkedInboundWithClient(t, "inbound-mtproto", email, 1)
+
+	now := time.Now().Unix()
+	j := NewCheckClientIpJob()
+	j.mtprotoIPs = func() map[string]map[string]int64 {
+		return map[string]map[string]int64{email: {"203.0.113.30": now - 600, "203.0.113.31": now - 5}}
+	}
+	// The first scan only records; enforcement needs the stored row.
+	j.Run()
+	j.Run()
+
+	got := ipSet(readClientIps(t, email))
+	if _, kept := got["203.0.113.31"]; !kept || len(got) != 1 {
+		t.Fatalf("only the newest address stays recorded as live, got %v", got)
+	}
+	body, err := os.ReadFile(readIpLimitLogPath())
+	if err != nil {
+		t.Fatalf("read 3xipl.log: %v", err)
+	}
+	want := "[LIMIT_IP] Email = " + email + " || Disconnecting OLD IP = 203.0.113.30 || Timestamp = "
+	if !strings.Contains(string(body), want) || strings.Contains(string(body), "203.0.113.31") {
+		t.Fatalf("the oldest address alone must be queued for a ban, 3xipl.log:\n%s", body)
 	}
 }

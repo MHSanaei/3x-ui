@@ -17,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/mtproto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -39,6 +40,7 @@ type onlineUsersSource interface {
 type CheckClientIpJob struct {
 	bannedSeen  map[string]int64
 	onlineUsers onlineUsersSource
+	mtprotoIPs  func() map[string]map[string]int64
 	allowlist   ipLimitAllowlist
 	lastIpPrune int64
 }
@@ -52,31 +54,26 @@ const ipPruneIntervalSeconds = int64(5 * 60)
 
 // NewCheckClientIpJob creates a new client IP monitoring job instance.
 func NewCheckClientIpJob() *CheckClientIpJob {
-	return &CheckClientIpJob{onlineUsers: &service.XrayService{}}
+	return &CheckClientIpJob{
+		onlineUsers: &service.XrayService{},
+		mtprotoIPs:  mtproto.GetManager().ClientIPs,
+	}
 }
 
 func (j *CheckClientIpJob) Run() {
 	j.pruneStaleIpRows()
 	observed, apiMode := j.collectFromOnlineAPI()
-	// Kernel-mode AmneziaWG peers never reach Xray, so its online users cannot
-	// see them; their connect locations come from the kernel interface instead.
-	kernelIPs := amneziawgkern.GetCollector().ClientIPs()
-	if len(kernelIPs) > 0 {
-		if observed == nil {
-			observed = make(map[string]map[string]int64, len(kernelIPs))
+	// Kernel-mode AmneziaWG peers and MTProto clients never reach Xray, so its online
+	// users cannot see them; the kernel interface and the mtg sidecars report their own.
+	sidecarSeen := false
+	for _, ips := range []map[string]map[string]int64{amneziawgkern.GetCollector().ClientIPs(), j.mtprotoIPs()} {
+		if len(ips) == 0 {
+			continue
 		}
-		for email, ips := range kernelIPs {
-			if _, ok := observed[email]; !ok {
-				observed[email] = make(map[string]int64, len(ips))
-			}
-			for ip, ts := range ips {
-				if prev, seen := observed[email][ip]; !seen || ts > prev {
-					observed[email][ip] = ts
-				}
-			}
-		}
+		sidecarSeen = true
+		observed = mergeObservedIPs(observed, ips)
 	}
-	if !apiMode && len(kernelIPs) == 0 {
+	if !apiMode && !sidecarSeen {
 		// xray is down or predates the online-stats API. There is no access-log
 		// fallback anymore, so there is nothing to do this run.
 		logger.Debug("[LimitIP] online-stats API unavailable this run; skipping")
@@ -99,6 +96,24 @@ func (j *CheckClientIpJob) Run() {
 		j.allowlist = j.loadAllowlist()
 	}
 	j.processObserved(observed, enforce, true)
+}
+
+// mergeObservedIPs folds src (email -> ip -> last-seen) into dst, newest sighting winning.
+func mergeObservedIPs(dst, src map[string]map[string]int64) map[string]map[string]int64 {
+	if dst == nil {
+		dst = make(map[string]map[string]int64, len(src))
+	}
+	for email, ips := range src {
+		if _, ok := dst[email]; !ok {
+			dst[email] = make(map[string]int64, len(ips))
+		}
+		for ip, ts := range ips {
+			if prev, seen := dst[email][ip]; !seen || ts > prev {
+				dst[email][ip] = ts
+			}
+		}
+	}
+	return dst
 }
 
 // resolveEnforce decides whether limits can actually be enforced this run: a
@@ -147,15 +162,11 @@ func (j *CheckClientIpJob) collectFromOnlineAPI() (map[string]map[string]int64, 
 	return observed, true
 }
 
-// hasLimitIp reports whether any client carries an IP limit. It probes the
-// normalized clients table (limit_ip is synced there by SyncInbound and the
-// legacy seeder), replacing the old `settings LIKE '%limitIp%'` scan that
-// loaded and JSON-parsed every inbound's settings blob on each 10s run.
+// hasLimitIp stops at the first positive limit in the normalized clients table.
 func (j *CheckClientIpJob) hasLimitIp() bool {
-	db := database.GetDB()
-	var probe int64
-	err := db.Model(&model.ClientRecord{}).Where("limit_ip > 0").Limit(1).Count(&probe).Error
-	return err == nil && probe > 0
+	var exists bool
+	err := database.GetDB().Raw("SELECT EXISTS (SELECT 1 FROM clients WHERE limit_ip > 0)").Scan(&exists).Error
+	return err == nil && exists
 }
 
 // loadAllowlist reads the operator's trusted addresses once per scan; a bad

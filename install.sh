@@ -283,6 +283,7 @@ ip_ssl_shell_quote() {
 ip_ssl_issue_and_install() (
     local acme="$1" ipv4="$2" ipv6="$3" port="$4" cert_dir="$5" reload="$6"
     local stage='' attempted=0 installed=0 code=0 file restored
+    local acme_home="${acme%/*}" renewal_backup entry
     local quoted_cert quoted_key validation check_key reload_guard
     local -a domain_args=(-d "$ipv4")
     if ! ip_ssl_ipv4 "$ipv4" || { [[ -n "$ipv6" ]] && ! ip_ssl_public_ipv6 "$ipv6"; }; then
@@ -292,11 +293,26 @@ ip_ssl_issue_and_install() (
     [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || return 1
     [[ -z "$ipv6" ]] || domain_args+=(-d "$ipv6")
     ip_ssl_prepare_listener "$acme" "$port" "$ipv6" || return 1
+    renewal_backup=$(mktemp -d "$acme_home/.xui-acme.XXXXXX") || return 1
+    for entry in "$ipv4" "${ipv4}_ecc"; do
+        [[ ! -d "$acme_home/$entry" ]] || cp -a -- "$acme_home/$entry" "$renewal_backup/$entry" || {
+            rm -rf -- "$renewal_backup"
+            return 1
+        }
+    done
     if ! "$acme" --issue "${domain_args[@]}" --standalone "${IP_SSL_LISTEN_ARGS[@]}" \
         --server letsencrypt --certificate-profile shortlived --days 6 --httpport "$port" --force; then
+        # acme.sh saves the requested names before it places the order, so a failed one would
+        # make cron renew the working certificate with the names that just failed.
+        for entry in "$ipv4" "${ipv4}_ecc"; do
+            rm -rf -- "${acme_home:?}/$entry"
+            [[ ! -d "$renewal_backup/$entry" ]] || mv -- "$renewal_backup/$entry" "$acme_home/$entry"
+        done
+        rm -rf -- "$renewal_backup"
         printf 'IP certificate issuance failed. Existing certificates and ACME data were preserved. Check external port 80 on every selected address.\n' >&2
         return 1
     fi
+    rm -rf -- "$renewal_backup"
 
     umask 077
     mkdir -p "$cert_dir" || return 1
@@ -925,7 +941,8 @@ setup_ip_certificate() {
     done
 
     if [[ -n "${XUI_ACME_EMAIL:-}" ]]; then
-        ~/.acme.sh/acme.sh --register-account --server letsencrypt -m "${XUI_ACME_EMAIL}" || return 1
+        ~/.acme.sh/acme.sh --register-account --server letsencrypt -m "${XUI_ACME_EMAIL}" \
+            || echo -e "${yellow}Could not register ${XUI_ACME_EMAIL} with Let's Encrypt; continuing without it.${plain}"
     fi
     if ! ip_ssl_issue_and_install "$HOME/.acme.sh/acme.sh" "$ipv4" "$ipv6" "$WebPort" "$certDir" "$reloadCmd"; then
         return 1
@@ -1251,32 +1268,25 @@ prompt_and_setup_ssl() {
             fi
 
             local ipv6_addr
-            ipv6_addr=$(ip_ssl_select_ipv6 "$((1 - NONINTERACTIVE))" "${XUI_SSL_IPV6:-}") || return 1
-
-            local panel_was_running=0
-            # Remember the prior state so failed issuance does not leave it down.
-            if [[ $release == "alpine" ]]; then
-                if rc-service x-ui status > /dev/null 2>&1; then panel_was_running=1; fi
-                rc-service x-ui stop > /dev/null 2>&1
-            else
-                if systemctl is-active --quiet x-ui > /dev/null 2>&1; then panel_was_running=1; fi
-                systemctl stop x-ui > /dev/null 2>&1
-            fi
-
-            if setup_ip_certificate "${server_ip}" "${ipv6_addr}"; then
+            if ! ipv6_addr=$(ip_ssl_select_ipv6 "$((1 - NONINTERACTIVE))" "${XUI_SSL_IPV6:-}"); then
+                # A refused address neither shrinks the requested certificate nor aborts the install.
+                echo -e "${red}✗ IP certificate setup failed. Correct XUI_SSL_IPV6, then issue it from the x-ui menu.${plain}"
                 SSL_HOST="${server_ip}"
-                echo -e "${green}✓ Let's Encrypt IP certificate configured successfully${plain}"
             else
-                echo -e "${red}✗ IP certificate setup failed. Please check port 80 on both selected addresses.${plain}"
-                SSL_HOST="${server_ip}"
-                if ((panel_was_running)); then
-                    if [[ $release == "alpine" ]]; then
-                        rc-service x-ui start || echo -e "${red}Could not restore the previously running panel.${plain}"
-                    else
-                        systemctl start x-ui || echo -e "${red}Could not restore the previously running panel.${plain}"
-                    fi
+                # Stop panel if running (port 80 needed)
+                if [[ $release == "alpine" ]]; then
+                    rc-service x-ui stop > /dev/null 2>&1
+                else
+                    systemctl stop x-ui > /dev/null 2>&1
                 fi
-                return 1
+
+                if setup_ip_certificate "${server_ip}" "${ipv6_addr}"; then
+                    SSL_HOST="${server_ip}"
+                    echo -e "${green}✓ Let's Encrypt IP certificate configured successfully${plain}"
+                else
+                    echo -e "${red}✗ IP certificate setup failed. Please check port 80 on both selected addresses.${plain}"
+                    SSL_HOST="${server_ip}"
+                fi
             fi
             ;;
         3)
@@ -1399,8 +1409,7 @@ config_after_install() {
                 print path
             }'); then
         echo -e "${red}Unable to read webBasePath; leaving existing settings unchanged.${plain}" >&2
-        # Existing settings are untouched; the caller can still install the service.
-        return 2
+        return 1
     fi
     existing_webBasePath=${existing_webBasePath#/}
     local existing_hasDefaultCredential=$(printf '%s\n' "$settings" | awk '/^hasDefaultCredential: / {print $2}')
@@ -1470,17 +1479,7 @@ config_after_install() {
             fi
             if [[ "$db_choice" == "2" ]]; then
                 local xui_env_file
-                case "${release}" in
-                    ubuntu | debian | armbian)
-                        xui_env_file="/etc/default/x-ui"
-                        ;;
-                    arch | manjaro | parch | alpine)
-                        xui_env_file="/etc/conf.d/x-ui"
-                        ;;
-                    *)
-                        xui_env_file="/etc/sysconfig/x-ui"
-                        ;;
-                esac
+                xui_env_file=$(xui_env_file_path)
 
                 local xui_dsn=""
                 local pg_mode=""
@@ -1603,7 +1602,7 @@ EOF
             echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
             echo ""
 
-            prompt_and_setup_ssl "${config_port}" "${config_webBasePath}" "${server_ip}" || return 1
+            prompt_and_setup_ssl "${config_port}" "${config_webBasePath}" "${server_ip}"
 
             # Retrieve the API token for display
             local config_apiToken=$(${xui_folder}/x-ui setting -getApiToken | grep -Eo 'apiToken: .+' | awk '{print $2}')
@@ -1678,7 +1677,7 @@ EOF
                 echo -e "${green}═══════════════════════════════════════════${plain}"
                 echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
                 echo ""
-                prompt_and_setup_ssl "${existing_port}" "${config_webBasePath}" "${server_ip}" || return 1
+                prompt_and_setup_ssl "${existing_port}" "${config_webBasePath}" "${server_ip}"
                 echo -e "${green}Access URL:  ${SSL_SCHEME}://${SSL_HOST}:${existing_port}/${config_webBasePath}${plain}"
             else
                 # If a cert already exists, just show the access URL
@@ -1719,7 +1718,7 @@ EOF
             echo -e "${green}═══════════════════════════════════════════${plain}"
             echo -e "${yellow}Let's Encrypt now supports both domains and IP addresses!${plain}"
             echo ""
-            prompt_and_setup_ssl "${existing_port}" "${existing_webBasePath}" "${server_ip}" || return 1
+            prompt_and_setup_ssl "${existing_port}" "${existing_webBasePath}" "${server_ip}"
             echo -e "${green}Access URL:  ${SSL_SCHEME}://${SSL_HOST}:${existing_port}/${existing_webBasePath}${plain}"
         else
             echo -e "${green}SSL certificate already configured. No action needed.${plain}"
@@ -1729,35 +1728,33 @@ EOF
     ${xui_folder}/x-ui migrate
 }
 
-# setup_fail2ban auto-installs and configures fail2ban for the IP Limit feature
-# by invoking the freshly installed x-ui CLI. IP Limit is load-bearing on
-# fail2ban (without it the panel disables the limitIp field and zeroes existing
-# limits), so a fresh install should make it work out of the box, just like the
-# Docker image already does. Non-fatal by design: a fail2ban failure must never
-# abort the panel install.
+xui_env_file_path() {
+    case "$release" in
+        ubuntu | debian | armbian) printf '/etc/default/x-ui\n' ;;
+        arch | manjaro | parch | alpine) printf '/etc/conf.d/x-ui\n' ;;
+        *) printf '/etc/sysconfig/x-ui\n' ;;
+    esac
+}
+
+load_xui_env() {
+    local envfile="${1:-}"
+    [[ -n "$envfile" ]] || envfile=$(xui_env_file_path)
+    if [[ -r "$envfile" ]]; then
+        set -a
+        # shellcheck disable=SC1090
+        source "$envfile"
+        set +a
+    fi
+}
+
+# Delegate only to releases that can honor and persist the administrator's choice.
 setup_fail2ban() {
-    if [[ -n "${XUI_ENABLE_FAIL2BAN+x}" && "${XUI_ENABLE_FAIL2BAN}" != "true" ]]; then
-        echo -e "${yellow}XUI_ENABLE_FAIL2BAN=${XUI_ENABLE_FAIL2BAN}, skipping Fail2ban auto-setup.${plain}"
+    if [[ ! -x /usr/bin/x-ui ]] || ! grep -Fq 'setup_fail2ban_for_lifecycle()' /usr/bin/x-ui; then
+        echo -e "${yellow}This release does not support the persistent IP Limit setup policy. Skipping automatic setup.${plain}"
         return 0
     fi
-
-    if [[ ! -x /usr/bin/x-ui ]]; then
-        echo -e "${yellow}x-ui CLI not found; skipping Fail2ban auto-setup.${plain}"
-        return 0
-    fi
-
-    # Scripts older than v3.4.0 have no setup-fail2ban and exit 0 from the
-    # usage banner, which would read as success here.
-    if ! grep -q '"setup-fail2ban")' /usr/bin/x-ui; then
-        echo -e "${yellow}This x-ui.sh predates 'x-ui setup-fail2ban'; skipping Fail2ban auto-setup.${plain}"
-        return 0
-    fi
-
-    echo -e "${green}Setting up Fail2ban for the IP Limit feature...${plain}"
-    if /usr/bin/x-ui setup-fail2ban; then
-        echo -e "${green}Fail2ban setup complete.${plain}"
-    else
-        echo -e "${yellow}Fail2ban setup did not finish; IP Limit stays disabled until you run 'x-ui' and open the IP Limit menu. Continuing.${plain}"
+    if ! /usr/bin/x-ui setup-fail2ban "${1:-install}"; then
+        echo -e "${yellow}Fail2ban setup did not finish. Use the IP Limit menu to check its configuration.${plain}"
     fi
     return 0
 }
@@ -1829,25 +1826,7 @@ _xui_service_write_paths_dropin() {
     local db_folder log_folder bin_folder main_folder
     local path line="" whitespace_paths="" seen_paths="" escaped_path
 
-    if [[ -z "$env_file" ]]; then
-        case "${release}" in
-            ubuntu | debian | armbian)
-                env_file="/etc/default/x-ui"
-                ;;
-            arch | manjaro | parch | alpine)
-                env_file="/etc/conf.d/x-ui"
-                ;;
-            *)
-                env_file="/etc/sysconfig/x-ui"
-                ;;
-        esac
-    fi
-    if [[ -r "$env_file" ]]; then
-        set -a
-        # shellcheck disable=SC1090
-        source "$env_file"
-        set +a
-    fi
+    load_xui_env "$env_file"
 
     # XUI_* wins over the script's own default: the unit hands that same env
     # file to the panel through EnvironmentFile=, so these are the folders it
@@ -2026,6 +2005,11 @@ require_repo_files() {
 
 install_x-ui() {
     cd ${xui_folder%/x-ui}/
+    local fail2ban_mode=install
+    if [[ -x "${xui_folder}/x-ui" ]]; then
+        fail2ban_mode=update
+    fi
+    load_xui_env
 
     # Download resources
     if [ $# == 0 ]; then
@@ -2227,11 +2211,8 @@ install_x-ui() {
     fi
     chmod +x /usr/bin/x-ui
     mkdir -p /var/log/x-ui
-    config_after_install || {
-        local config_status=$?
-        # Unreadable prior settings are a warning; SSL setup failures must abort.
-        [[ "$config_status" == 2 ]] || return "$config_status"
-    }
+    config_after_install
+    setup_fail2ban "$fail2ban_mode"
 
     # Etckeeper compatibility
     if [ -d "/etc/.git" ]; then
@@ -2269,7 +2250,7 @@ install_x-ui() {
         fi
         chmod +x /etc/init.d/x-ui
         rc-update add x-ui
-        rc-service x-ui start
+        rc-service x-ui restart
     else
         # Install systemd service file
         service_installed=false
@@ -2338,16 +2319,12 @@ install_x-ui() {
             chmod 644 ${xui_service}/x-ui.service > /dev/null 2>&1
             systemctl daemon-reload
             systemctl enable x-ui
-            systemctl start x-ui
+            systemctl restart x-ui
         else
             echo -e "${red}Failed to install x-ui.service file${plain}"
             exit 1
         fi
     fi
-
-    # IP Limit relies on fail2ban; install + configure it now so the feature
-    # works out of the box (no-op when XUI_ENABLE_FAIL2BAN=false). Never fatal.
-    setup_fail2ban
 
     echo -e "${green}x-ui ${tag_version}${plain} installation finished, it is running now..."
     echo -e ""
