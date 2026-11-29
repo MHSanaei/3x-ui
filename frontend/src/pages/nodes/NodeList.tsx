@@ -53,6 +53,15 @@ function isUpdateEligible(n: NodeRecord): boolean {
   return !!n.enable && n.status === 'online';
 }
 
+// A node also serves clients on inbounds this panel does not sync; when it reports
+// more online than the synced count, both show as "synced / total".
+function onlineCounts(n: NodeRecord): { label: string; synced: number; total: number } | null {
+  const synced = n.onlineCount || 0;
+  const total = Math.max(n.onlineTotalCount || 0, synced);
+  if (!total) return null;
+  return { label: total > synced ? `${synced} / ${total}` : String(synced), synced, total };
+}
+
 interface NodeRow extends NodeRecord {
   url: string;
   key: string | number;
@@ -175,6 +184,27 @@ function useRelativeTime() {
     },
     [t],
   );
+}
+
+function OnlineTag({ node, compact }: { node: NodeRecord; compact?: boolean }) {
+  const { t } = useTranslation();
+  const counts = onlineCounts(node);
+  if (!counts) return null;
+  const tag = compact ? (
+    <Tag color="blue" className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
+      {counts.label}
+    </Tag>
+  ) : (
+    <Tag color="blue">
+      {counts.label} {t('online')}
+    </Tag>
+  );
+  if (counts.total > counts.synced) {
+    const title = t('pages.nodes.onlineOnNode', { synced: counts.synced, total: counts.total });
+    return <Tooltip title={title}>{tag}</Tooltip>;
+  }
+  // The compact tag is a bare number, so it still needs to say what it counts.
+  return compact ? <Tooltip title={t('online')}>{tag}</Tooltip> : tag;
 }
 
 export default function NodeList({
@@ -530,17 +560,7 @@ export default function NodeList({
                 </Tag>
               </Tooltip>
             ) : null}
-            {record.onlineCount ? (
-              <Tooltip title={t('online')}>
-                <Tag
-                  color="blue"
-                  className="client-count-tag"
-                  style={{ margin: 0, padding: '0 2px' }}
-                >
-                  {record.onlineCount}
-                </Tag>
-              </Tooltip>
-            ) : null}
+            <OnlineTag node={record} compact />
           </Space>
         ),
       },
@@ -887,11 +907,7 @@ export default function NodeList({
                       {statsNode.depletedCount} {t('depleted')}
                     </Tag>
                   ) : null}
-                  {statsNode.onlineCount ? (
-                    <Tag color="blue">
-                      {statsNode.onlineCount} {t('online')}
-                    </Tag>
-                  ) : null}
+                  <OnlineTag node={statsNode} />
                 </div>
                 <div className="stat-row">
                   <span className="stat-label">{t('pages.nodes.lastHeartbeat')}</span>
