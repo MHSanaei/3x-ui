@@ -533,7 +533,7 @@
         "mtgAdTagInvalid": "Ad-tag harus tepat 32 karakter heksadesimal.",
         "mtgPublicIpv4": "IPv4 Publik",
         "mtgPublicIpv6": "IPv6 Publik",
-        "mtgPublicIpHint": "Alamat publik server ini yang dapat dijangkau, digunakan oleh proxy perantara ad-tag. Biarkan kosong agar mtg mendeteksinya secara otomatis.",
+        "mtgPublicIpHint": "Alamat publik server ini, digunakan oleh proxy perantara ad-tag. Jika dibiarkan kosong, mtg memakai alamat pada antarmuka jaringan server, yang hanya benar jika IP publik terpasang di antarmuka tersebut. Di belakang NAT atau Docker, isi di sini; jika tidak, klien dengan ad-tag terhubung lambat dan kanal bersponsor tidak ditampilkan.",
         "visionTestseed": "Vision testseed",
         "version": "Versi",
         "udpIdleTimeout": "UDP idle timeout (d)",

@@ -533,7 +533,7 @@
         "mtgAdTagInvalid": "El ad-tag debe tener exactamente 32 caracteres hexadecimales.",
         "mtgPublicIpv4": "IPv4 pública",
         "mtgPublicIpv6": "IPv6 pública",
-        "mtgPublicIpHint": "La dirección pública accesible de este servidor, usada por el proxy intermedio del ad-tag. Déjalo en blanco para que mtg la detecte automáticamente.",
+        "mtgPublicIpHint": "La dirección pública de este servidor, usada por el proxy intermedio del ad-tag. Si se deja en blanco, mtg usa la dirección de la interfaz de red del servidor, lo cual solo es correcto si la IP pública está asignada a ella. Detrás de NAT o Docker, indícala aquí; de lo contrario, los clientes con ad-tag se conectan lentamente y el canal patrocinado no se muestra.",
         "visionTestseed": "Vision testseed",
         "version": "Versión",
         "udpIdleTimeout": "UDP idle timeout (s)",

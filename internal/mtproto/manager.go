@@ -63,9 +63,8 @@ type Instance struct {
 	// client IP (mtg-multi >= 1.16.0); zero leaves the limit off.
 	PendingHandshakesMaxPerIP int
 
-	// PublicIPv4/PublicIPv6 pin the proxy's reachable address the Telegram
-	// middle proxy needs when clients carry advertising tags; they are omitted
-	// when empty so mtg auto-detects, and a change forces a restart.
+	// PublicIPv4/PublicIPv6 are the address Telegram's middle proxy sees for ad-tagged clients.
+	// Empty leaves mtg on its socket's local address, wrong behind NAT; a change forces a restart.
 	PublicIPv4 string
 	PublicIPv6 string
 

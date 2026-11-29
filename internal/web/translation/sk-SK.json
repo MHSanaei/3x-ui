@@ -535,7 +535,7 @@
         "mtgAdTagInvalid": "Reklamná značka musí mať presne 32 hexadecimálnych znakov.",
         "mtgPublicIpv4": "Verejná IPv4",
         "mtgPublicIpv6": "Verejná IPv6",
-        "mtgPublicIpHint": "Dostupná verejná adresa tohto servera pre sprostredkujúci reklamný proxy. Prázdne pole umožní mtg zistiť adresu automaticky.",
+        "mtgPublicIpHint": "Verejná adresa tohto servera pre sprostredkujúci reklamný proxy. Ak pole zostane prázdne, mtg použije adresu sieťového rozhrania servera, čo je správne iba vtedy, keď je verejná IP priradená priamo k nemu. Za NAT alebo v Dockeri ju zadajte sem, inak sa klienti s reklamnou značkou pripájajú pomaly a sponzorovaný kanál sa nezobrazí.",
         "visionTestseed": "Testovacia hodnota Vision (testseed)",
         "version": "Verzia",
         "udpIdleTimeout": "Časový limit nečinnosti UDP (s)",

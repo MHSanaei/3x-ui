@@ -583,7 +583,7 @@
         "mtgAdTagInvalid": "广告标签必须为 32 位十六进制字符。",
         "mtgPublicIpv4": "公网 IPv4",
         "mtgPublicIpv6": "公网 IPv6",
-        "mtgPublicIpHint": "本服务器可访问的公网地址，供广告标签的中间代理使用。留空则由 mtg 自动检测。",
+        "mtgPublicIpHint": "本服务器的公网地址，供广告标签的中间代理使用。留空时 mtg 使用服务器网卡上的地址，只有公网 IP 直接配置在网卡上时才正确。位于 NAT 或 Docker 之后时请在此填写，否则带广告标签的客户端连接缓慢，且不会显示赞助频道。",
         "visionTestseed": "Vision testseed",
         "version": "版本",
         "udpIdleTimeout": "UDP 空闲超时 (s)",
