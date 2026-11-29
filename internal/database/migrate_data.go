@@ -65,6 +65,9 @@ func migrationModels() []any {
 		&model.XrayTrafficReceipt{},
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
+		// Bindings must survive a cross-db migration, or every OIDC sign-in
+		// would be refused after moving to PostgreSQL.
+		&model.OidcIdentity{},
 	}
 }
 

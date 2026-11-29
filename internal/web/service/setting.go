@@ -120,6 +120,12 @@ var defaultValueMap = map[string]string{
 	"wechatMemory":                "80",
 	"twoFactorEnable":             "false",
 	"twoFactorToken":              "",
+	"oidcEnable":                  "false",
+	"oidcDiscoveryUrl":            "",
+	"oidcClientId":                "",
+	"oidcClientSecret":            "",
+	"oidcScopes":                  "openid email profile",
+	"oidcRedirectUrl":             "",
 	"happLinkEnable":              "false",
 	"subEnable":                   "true",
 	"subJsonEnable":               "false",
@@ -560,6 +566,54 @@ func (s *SettingService) SetListen(ip string) error {
 
 func (s *SettingService) GetWebDomain() (string, error) {
 	return s.getString("webDomain")
+}
+
+func (s *SettingService) GetOidcEnable() (bool, error) {
+	return s.getBool("oidcEnable")
+}
+
+func (s *SettingService) SetOidcEnable(value bool) error {
+	return s.setBool("oidcEnable", value)
+}
+
+func (s *SettingService) GetOidcDiscoveryUrl() (string, error) {
+	return s.getString("oidcDiscoveryUrl")
+}
+
+func (s *SettingService) SetOidcDiscoveryUrl(value string) error {
+	return s.setString("oidcDiscoveryUrl", value)
+}
+
+func (s *SettingService) GetOidcClientId() (string, error) {
+	return s.getString("oidcClientId")
+}
+
+func (s *SettingService) SetOidcClientId(value string) error {
+	return s.setString("oidcClientId", value)
+}
+
+func (s *SettingService) GetOidcClientSecret() (string, error) {
+	return s.getString("oidcClientSecret")
+}
+
+func (s *SettingService) SetOidcClientSecret(value string) error {
+	return s.setString("oidcClientSecret", value)
+}
+
+func (s *SettingService) GetOidcScopes() (string, error) {
+	return s.getString("oidcScopes")
+}
+
+func (s *SettingService) SetOidcScopes(value string) error {
+	return s.setString("oidcScopes", value)
+}
+
+func (s *SettingService) GetOidcRedirectUrl() (string, error) {
+	return s.getString("oidcRedirectUrl")
+}
+
+func (s *SettingService) SetOidcRedirectUrl(value string) error {
+	return s.setString("oidcRedirectUrl", value)
 }
 
 func (s *SettingService) GetTgBotToken() (string, error) {

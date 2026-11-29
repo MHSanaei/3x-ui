@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/tgbot"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 
+	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
 
@@ -30,6 +31,7 @@ type IndexController struct {
 	settingService service.SettingService
 	userService    panel.UserService
 	panelService   panel.PanelService
+	oidcService    service.OidcService
 	tgbot          tgbot.Tgbot
 }
 
@@ -49,6 +51,11 @@ func (a *IndexController) initRouter(g *gin.RouterGroup) {
 
 	// The route carries three short fields; anything longer is refused unread.
 	g.POST("/login", middleware.MaxBodyBytes(16<<10), middleware.CSRFMiddleware(getRemoteIp), a.login)
+	// OpenID Connect sign-in for administrators. Both are GET: the provider
+	// redirects the browser back, so a CSRF-protected POST cannot be used and
+	// the flow is bound by the state and nonce kept in this session instead.
+	g.GET("/login/oidc/start", a.oidcStart)
+	g.GET("/login/oidc/callback", a.oidcCallback)
 	g.POST("/logout", middleware.CSRFMiddleware(getRemoteIp), a.logout)
 	g.POST("/getTwoFactorEnable", middleware.CSRFMiddleware(getRemoteIp), a.getTwoFactorEnable)
 }
@@ -162,6 +169,70 @@ func (a *IndexController) login(c *gin.Context) {
 	jsonMsg(c, I18nWeb(c, "pages.login.toasts.successLogin"), nil)
 }
 
+// oidcFlowKey is the session slot holding the pending sign-in. It lives only
+// between the redirect out and the callback, so a replayed or stale callback
+// finds nothing and is refused.
+const oidcFlowKey = "OIDC_FLOW"
+
+// oidcStart begins an OpenID Connect sign-in: it stashes this browser's state,
+// PKCE verifier and nonce in the session, then redirects to the provider.
+func (a *IndexController) oidcStart(c *gin.Context) {
+	authURL, flow, err := a.oidcService.NewFlow(c.Request.Context())
+	if err != nil {
+		logger.Warning("OpenID Connect start failed:", err)
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"success": false, "msg": err.Error()})
+		return
+	}
+	s := sessions.Default(c)
+	s.Set(oidcFlowKey, flow)
+	if err := s.Save(); err != nil {
+		logger.Warning("OpenID Connect could not store the pending flow:", err)
+		c.JSON(http.StatusOK, gin.H{"success": false, "msg": "unable to start the sign-in"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Redirect(http.StatusFound, authURL)
+}
+
+// oidcCallback finishes a sign-in. The identity must already be bound to an
+// administrator, and a valid ID token alone is not enough to pass this.
+func (a *IndexController) oidcCallback(c *gin.Context) {
+	s := sessions.Default(c)
+	flow, ok := s.Get(oidcFlowKey).(service.OidcFlow)
+	s.Delete(oidcFlowKey)
+	if err := s.Save(); err != nil {
+		logger.Warning("OpenID Connect could not clear the pending flow:", err)
+	}
+	if !ok {
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"success": false, "msg": "no sign-in in progress"})
+		return
+	}
+
+	user, err := a.oidcService.Exchange(c.Request.Context(), flow, c.Query("state"), c.Query("code"))
+	if err != nil || user == nil {
+		reason := "rejected"
+		if err != nil {
+			reason = err.Error()
+		}
+		logger.Warningf("failed OpenID Connect sign-in: IP=%q, reason=%q", getRemoteIp(c), reason)
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"success": false, "msg": "OpenID Connect sign-in failed"})
+		return
+	}
+
+	if err := session.SetLoginUser(c, user); err != nil {
+		logger.Warning("Unable to save session:", err)
+		c.JSON(http.StatusOK, gin.H{"success": false, "msg": "unable to save the session"})
+		return
+	}
+	logger.Infof("logged in successfully via OpenID Connect: username=%q, IP=%q", user.Username, getRemoteIp(c))
+	c.Header("Cache-Control", "no-store")
+	c.Redirect(http.StatusFound, c.GetString("base_path")+"panel/")
+}
+
+// loginFailureReason returns the operator-facing reason a login was refused.
 func loginFailureReason(err error) string {
 	if err != nil && err.Error() == "invalid 2fa code" {
 		return "invalid 2FA code"
