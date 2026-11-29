@@ -33,13 +33,11 @@ func BenchmarkGetXrayConfigDisabledClients(b *testing.B) {
 	}
 	svc := &XrayService{}
 	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
+	for b.Loop() {
 		if _, err := svc.GetXrayConfig(); err != nil {
 			b.Fatal(err)
 		}
 	}
-	b.StopTimer()
 	const marker = "disabled-client benchmark log boundary"
 	logger.Info(marker)
 	if _, err := svc.GetXrayConfig(); err != nil {
