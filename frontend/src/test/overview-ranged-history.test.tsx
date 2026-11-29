@@ -114,3 +114,67 @@ it('keeps sampling the live trend while a longer range is shown', async () => {
 
   expect(result.current.series.cpu).toEqual([11, 12, 13]);
 });
+
+it('only seeds buckets older than the live samples collected while a longer range was open', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(101_000);
+  try {
+    get.mockImplementation(async (path: string) => ({
+      success: true,
+      obj: ranged(path)
+        ? rollups(90)
+        : [
+            { t: 96, v: 20 },
+            { t: 98, v: 30 },
+            { t: 100, v: 91 },
+            { t: 102, v: 92 },
+            { t: 104, v: 93 },
+          ],
+    }));
+    const { result, rerender } = renderHook(
+      ({ status, bucket }) => useOverviewHistory(status, true, bucket),
+      { initialProps: { status: new Status({ cpu: 11 }), bucket: 60 } },
+    );
+    now.mockReturnValue(103_000);
+    rerender({ status: new Status({ cpu: 12 }), bucket: 60 });
+    now.mockReturnValue(105_000);
+    rerender({ status: new Status({ cpu: 13 }), bucket: 2 });
+
+    await waitFor(() => expect(result.current.series.cpu).toEqual([20, 30, 11, 12, 13]));
+    expect(result.current.labels).toHaveLength(5);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('seeds a changed resource scope only up to its first status sample', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(101_000);
+  try {
+    get.mockResolvedValue({
+      success: true,
+      obj: [{ t: 98, v: 20 }],
+    });
+    const { result, rerender } = renderHook(({ status }) => useOverviewHistory(status, true, 2), {
+      initialProps: { status: new Status({ cpu: 11, resourceScope: 'host' }) },
+    });
+    await waitFor(() => expect(result.current.series.cpu).toEqual([20, 11]));
+
+    now.mockReturnValue(111_000);
+    get.mockClear();
+    get.mockResolvedValue({
+      success: true,
+      obj: [
+        { t: 108, v: 30 },
+        { t: 110, v: 99 },
+      ],
+    });
+    rerender({ status: new Status({ cpu: 12, resourceScope: 'container' }) });
+
+    await waitFor(() => expect(result.current.series.cpu).toEqual([30, 12]));
+    expect(get.mock.calls.map(([path]) => path)).toEqual([
+      '/panel/api/server/history/cpu/2',
+      '/panel/api/server/history/swap/2',
+    ]);
+  } finally {
+    now.mockRestore();
+  }
+});

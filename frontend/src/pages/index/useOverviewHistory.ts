@@ -81,8 +81,12 @@ export function peak(values: number[]): number {
 
 /* the seed bucket must be in the backend's allowedHistoryBuckets whitelist;
    2s is the smallest and matches the status poll cadence */
+interface LiveHistoryWindow extends HistoryWindow {
+  scopeSampledAt?: number;
+}
+
 function useLiveTrend(status: Status, hasData: boolean, enabled: boolean): OverviewHistory {
-  const [trend, setTrend] = useState<HistoryWindow>(emptyWindow);
+  const [trend, setTrend] = useState<LiveHistoryWindow>(emptyWindow);
 
   const seededUnscoped = useRef(false);
   const seedState = useRef<{ scope: string; complete: boolean } | null>(null);
@@ -125,25 +129,31 @@ function useLiveTrend(status: Status, hasData: boolean, enabled: boolean): Overv
       axis = tailWindow(axis);
       if (axis.length === 0) return;
 
-      const seedTimes = axis.map((p) => Number(p.t) || 0);
-      const seedSeries = emptySeries();
-      for (const key of SERIES_KEYS) {
-        const byTs = new Map<number, number>();
-        for (const p of responses.get(key) ?? []) byTs.set(Number(p.t) || 0, Number(p.v) || 0);
-        seedSeries[key] =
-          status.resourceScope && (key === 'cpu' || key === 'swap')
-            ? seedTimes.flatMap((ts) => (byTs.has(ts) ? [byTs.get(ts)!] : []))
-            : seedTimes.map((ts) => byTs.get(ts) ?? 0);
-      }
-
+      const axisTimes = axis.map((p) => Number(p.t) || 0);
       setTrend((prev) => {
-        const merged = emptyWindow();
+        const firstSample = seedUnscoped ? prev.times[0] : prev.scopeSampledAt;
+        // A bucket spanning the first retained live sample also overlaps it.
+        const seedTimes = axisTimes.filter(
+          (t) => firstSample === undefined || t + SEED_BUCKET_SECONDS <= firstSample,
+        );
+        if (seedTimes.length === 0) return prev;
+
+        const merged = { ...emptyWindow(), scopeSampledAt: prev.scopeSampledAt };
         merged.times = seedUnscoped ? tailWindow(seedTimes.concat(prev.times)) : prev.times;
         for (const key of SERIES_KEYS) {
-          merged.series[key] =
-            seedUnscoped || key === 'cpu' || key === 'swap'
-              ? tailWindow(seedSeries[key].concat(prev.series[key]))
-              : prev.series[key];
+          const scoped = key === 'cpu' || key === 'swap';
+          if (!seedUnscoped && !scoped) {
+            merged.series[key] = prev.series[key];
+            continue;
+          }
+          const byTime = new Map(
+            (responses.get(key) ?? []).map((p) => [Number(p.t) || 0, Number(p.v) || 0]),
+          );
+          const seedValues =
+            status.resourceScope && scoped
+              ? seedTimes.flatMap((t) => (byTime.has(t) ? [byTime.get(t)!] : []))
+              : seedTimes.map((t) => byTime.get(t) ?? 0);
+          merged.series[key] = tailWindow(seedValues.concat(prev.series[key]));
         }
         return merged;
       });
@@ -161,10 +171,14 @@ function useLiveTrend(status: Status, hasData: boolean, enabled: boolean): Overv
   if (hasData && status !== sampledStatus) {
     setSampledStatus(status);
     setTrend((prev) => {
+      const sampledAt = Math.floor(Date.now() / 1000);
       const scopeChanged = sampledStatus && sampledStatus.resourceScope !== status.resourceScope;
       const point = sampleOf(status);
-      const next = emptyWindow();
-      next.times = tailWindow(prev.times.concat(Math.floor(Date.now() / 1000)));
+      const next = {
+        ...emptyWindow(),
+        scopeSampledAt: scopeChanged ? sampledAt : (prev.scopeSampledAt ?? sampledAt),
+      };
+      next.times = tailWindow(prev.times.concat(sampledAt));
       for (const key of SERIES_KEYS) {
         const scoped = key === 'cpu' || key === 'swap';
         const previous = scoped && scopeChanged ? [] : prev.series[key];
