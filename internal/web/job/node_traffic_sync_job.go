@@ -103,6 +103,9 @@ func (j *NodeTrafficSyncJob) Run() {
 		return
 	}
 	j.inboundService.RetainSyncedNodeOnlineClients(nodes)
+	if err := j.inboundService.RetainNodeSnapshotCaches(nodes); err != nil {
+		logger.Warning("node traffic sync: prune snapshot caches failed:", err)
+	}
 	if len(nodes) == 0 {
 		return
 	}
@@ -486,9 +489,11 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
 
+	fetchStarted := time.Now()
 	snap, err := rt.FetchTrafficSnapshot(ctx)
+	prepareStarted := time.Now()
 	if err != nil {
-		logger.Warningf("node traffic sync: fetch from %s failed: %v", n.Name, err)
+		logger.Warningf("node traffic sync: fetch from %s failed after %dms: %v", n.Name, prepareStarted.Sub(fetchStarted).Milliseconds(), err)
 		j.inboundService.ClearNodeOnlineClients(n.Id)
 		return nil
 	}
@@ -510,7 +515,11 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 			}
 		}
 	}
+	mergeStarted := time.Now()
 	changed, err := j.inboundService.SetRemoteTraffic(n.Id, snap, dirty, justPushed)
+	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
+		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
+		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
 	if err != nil {
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return nil
