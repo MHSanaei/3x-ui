@@ -1522,6 +1522,8 @@
       "externalTrafficInformInterval": "فاصل إرسال بيانات المرور الخارجية (بالثواني)",
       "restartXrayOnClientDisable": "إعادة تشغيل Xray بعد تعطيل العميل",
       "restartXrayOnClientDisableDesc": "عندما يتوقف تقديم الخدمة للعميل — بتعطيل تلقائي بسبب انتهاء الصلاحية أو حد حركة المرور، أو بتعطيل أو حذف يدوي — أعد تشغيل Xray لإنهاء اتصالاته النشطة.",
+      "restartXrayOnClientDepleted": "إعادة تشغيل Xray عند نفاد حصة العميل أو انتهائها",
+      "nodeTrafficFetchTimeout": "مهلة جلب حركة مرور العقدة (بالثواني)",
       "fragment": "تجزئة",
       "fragmentDesc": "يفعل تجزئة لحزمة TLS hello.",
       "fragmentSett": "إعدادات التجزئة",

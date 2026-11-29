@@ -140,8 +140,8 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	if client.Up != 10 || client.Enable {
 		t.Errorf("stored client has up=%d enabled=%t, want up=10 enabled=false", client.Up, client.Enable)
 	}
-	if !job.xrayService.IsNeedRestartAndSetFalse() {
-		t.Error("restart was not queued after disabling a client with Xray stopped")
+	if job.xrayService.IsNeedRestartAndSetFalse() {
+		t.Error("disabling an unattached client with Xray stopped queued an unnecessary restart")
 	}
 	// The report leaves the accounting tick on its own goroutine, and the idle second run adds none.
 	select {

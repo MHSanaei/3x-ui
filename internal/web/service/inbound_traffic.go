@@ -59,7 +59,7 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 	// Off the serial writer: a hanging node must not stall traffic accounting.
 	needRestart = s.applyTrafficRemotePlans(remotePlans) || needRestart
 	if len(disabledNodeIDs) > 0 {
-		s.restartRemoteNodesOnDisable(disabledNodeIDs)
+		s.restartRemoteNodesOnDepletion(disabledNodeIDs)
 	}
 	return
 }
@@ -116,6 +116,9 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, []int, []trafficIn
 		return false, false, nil, nil, nil, err
 	}
 	needRestart = needRestart || s.applyTrafficMutationBatch(batch)
+	if clientsDisabled {
+		queueLocalDepletionRestart(batch)
+	}
 	return needRestart, clientsDisabled, disabledNodeIDs, batch.remotePlans, batch.renewedEmails, nil
 }
 

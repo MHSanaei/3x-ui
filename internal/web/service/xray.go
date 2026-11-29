@@ -1549,10 +1549,12 @@ func (s *XrayService) RestartXray(isForce bool) error {
 
 // RestartXrayFrom records the initiating operation while applying the usual restart policy.
 func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
-	return s.restartXrayFrom(isForce, origin, "")
+	return s.restartXrayFrom(isForce, origin, "", false)
 }
 
-func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin) error {
+// dropSessions replaces a running core whatever its config says: only a new process
+// ends the sessions of clients the API has already removed.
+func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, dropSessions bool) error {
 	lock.Lock()
 	defer lock.Unlock()
 	logger.Debug("restart Xray, force:", isForce)
@@ -1591,7 +1593,7 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin) 
 	if wasRunning {
 		event.NewPID = oldPID
 		configUnchanged := process.GetConfig().Equals(xrayConfig)
-		if !isForce && configUnchanged && pendingXrayRestart.Load() == nil {
+		if !isForce && !dropSessions && configUnchanged && pendingXrayRestart.Load() == nil {
 			logger.Debug("It does not need to restart Xray")
 			return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
 		}
@@ -1608,7 +1610,7 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin) 
 			event.Event, event.Reason = "config_rejected", "bind_conflict"
 			return fmt.Errorf("xray %s", refused)
 		}
-		if !isForce && !configUnchanged {
+		if !isForce && !dropSessions && !configUnchanged {
 			var failure hotApplyFailure
 			outcome, err := s.applyHotConfig(process, xrayConfig, &failure)
 			if failure.step != "" {
@@ -1631,6 +1633,9 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin) 
 		}
 		if !isForce && configUnchanged {
 			event.Reason = "pending_restart"
+		}
+		if dropSessions && !isForce {
+			event.Reason = string(hotClientsRemoved)
 		}
 		invalidateTuicRelayReadiness(process.GetConfig())
 		invalidateTuicRelayReadiness(xrayConfig)
@@ -1976,16 +1981,23 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 func (s *XrayService) ApplyPendingRestart() {
 	reconcile := isNeedXrayReconcile.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
-	if pending == nil && !reconcile {
+	depleted := pendingXrayDepletionRestart.Swap(false) && s.IsXrayRunning()
+	if pending == nil && !reconcile && !depleted {
 		return
 	}
 	origin := XrayOriginConfigChange
 	var trigger XrayOrigin
-	if pending != nil {
+	switch {
+	case pending != nil:
 		origin, trigger = XrayOriginPendingRestart, *pending
+	case depleted:
+		origin = XrayOriginClientDepletion
 	}
-	if err := s.restartXrayFrom(false, origin, trigger); err != nil {
+	if err := s.restartXrayFrom(false, origin, trigger, depleted); err != nil {
 		logger.Error("reconcile xray failed:", err)
+		if depleted {
+			pendingXrayDepletionRestart.Store(true)
+		}
 		if pending != nil {
 			pendingXrayRestart.CompareAndSwap(nil, pending)
 		}
