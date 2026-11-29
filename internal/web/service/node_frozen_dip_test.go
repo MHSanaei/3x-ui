@@ -3,10 +3,23 @@ package service
 import (
 	"testing"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
+
+func initFrozenDipTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	cleanup, err := testpg.IsolatePackage("node_frozen_dip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	return initTrafficTestDB(t)
+}
 
 func syncDirtyNode(t *testing.T, svc *InboundService, nodeID int, tag, settings string, stats ...xray.ClientTraffic) {
 	t.Helper()
@@ -21,7 +34,7 @@ func syncDirtyNode(t *testing.T, svc *InboundService, nodeID int, tag, settings 
 // A node counter that restarted below the baseline while the node is dirty must
 // add the other field's growth once, not again on every tick.
 func TestNodeFrozenDip_IdleClientCountedOnce(t *testing.T) {
-	db := initTrafficTestDB(t)
+	db := initFrozenDipTestDB(t)
 	svc := &InboundService{}
 
 	const email = "idle@x"
@@ -43,7 +56,7 @@ func TestNodeFrozenDip_IdleClientCountedOnce(t *testing.T) {
 // Usage a client makes below the pre-restart baseline while the node is dirty
 // must still be counted.
 func TestNodeFrozenDip_UsageBelowOldBaselineCounted(t *testing.T) {
-	db := initTrafficTestDB(t)
+	db := initFrozenDipTestDB(t)
 	svc := &InboundService{}
 
 	const email = "active@x"
@@ -65,7 +78,7 @@ func TestNodeFrozenDip_UsageBelowOldBaselineCounted(t *testing.T) {
 // A node-side renewal seen while dirty must still be adopted on the first clean
 // tick, even after the client's usage outgrew the pre-renewal baseline.
 func TestNodeFrozenDip_RenewalSurvivesUsagePastOldBaseline(t *testing.T) {
-	db := initTrafficTestDB(t)
+	db := initFrozenDipTestDB(t)
 	createNodeInbound(t, db, 1, "n1-in", 41001)
 	svc := &InboundService{}
 

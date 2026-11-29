@@ -193,6 +193,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node counter reset regressions
+        run: |
+          set -o pipefail
+          go test -p 1 ./internal/web/service ./internal/database -run '^(TestNodeFrozenDip_|TestMigrateNodeClientTrafficDippedWhileFrozenColumn$)' -count=1 -v | tee /tmp/postgres-node-counter-reset.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-counter-reset.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 3 node counter regressions and 1 migration test to pass, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL schema and migration tests
         run: |
           set -o pipefail
