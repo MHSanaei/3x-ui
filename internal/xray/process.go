@@ -343,6 +343,49 @@ func (p *Process) DropInbound(tag string) {
 	})
 }
 
+// DropInboundUsers records successful per-user removals from the running core.
+// The remaining settings and clients retain their existing values and order.
+func (p *Process) DropInboundUsers(removed map[string]map[string]struct{}) bool {
+	changed := false
+	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		for i := range inbounds {
+			inbound := &inbounds[i]
+			emails := removed[inbound.Tag]
+			if len(emails) == 0 {
+				continue
+			}
+			var settings map[string]json.RawMessage
+			if json.Unmarshal(inbound.Settings, &settings) != nil {
+				continue
+			}
+			var clients []json.RawMessage
+			if json.Unmarshal(settings["clients"], &clients) != nil {
+				continue
+			}
+			count := len(clients)
+			clients = slices.DeleteFunc(clients, func(client json.RawMessage) bool {
+				var address struct {
+					Email string `json:"email"`
+				}
+				if json.Unmarshal(client, &address) != nil {
+					return false
+				}
+				_, remove := emails[address.Email]
+				return remove
+			})
+			if len(clients) == count {
+				continue
+			}
+			// Removing the last client keeps an empty array.
+			settings["clients"], _ = json.Marshal(clients)
+			inbound.Settings, _ = json.Marshal(settings)
+			changed = true
+		}
+		return inbounds
+	})
+	return changed
+}
+
 // editInbounds swaps in a copy: readers keep the snapshot GetConfig handed them.
 func (p *Process) editInbounds(edit func([]InboundConfig) []InboundConfig) {
 	p.mu.Lock()

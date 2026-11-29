@@ -1,15 +1,22 @@
 package service
 
 import (
+	"context"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/proxyman/command"
+	"google.golang.org/grpc"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	panelruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -50,18 +57,25 @@ func TestCommittedLocalDepletionReplacesOnlyTheRunningCore(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake core is a shell script")
 	}
+	t.Run("restart enabled", func(t *testing.T) { checkCommittedLocalDepletion(t, true) })
+	t.Run("restart disabled and ordinary restarts enabled", func(t *testing.T) { checkCommittedLocalDepletion(t, false) })
+}
+
+func checkCommittedLocalDepletion(t *testing.T, restart bool) {
+	t.Helper()
 	setupConflictDB(t)
-	useTestRuntimeManager(t)
-	setRestartOnClientDisable(t, false)
-	if err := (&SettingService{}).saveSetting(restartOnDepletedKey, "true"); err != nil {
+	setRestartOnClientDisable(t, !restart)
+	if err := (&SettingService{}).saveSetting(restartOnDepletedKey, fmt.Sprint(restart)); err != nil {
 		t.Fatal(err)
 	}
 
 	wasStopped := isManuallyStopped.Swap(false)
 	wasPending := pendingXrayDepletionRestart.Swap(false)
+	ordinaryPending := isNeedXrayRestart.Swap(false)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(wasStopped)
 		pendingXrayDepletionRestart.Store(wasPending)
+		isNeedXrayRestart.Store(ordinaryPending)
 	})
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
@@ -87,6 +101,25 @@ func TestCommittedLocalDepletionReplacesOnlyTheRunningCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := startFakeCore(t)
+	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", before.GetAPIPort()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := make(chan bool, 4)
+	core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		op, ok := req.(*command.AlterInboundRequest)
+		if !ok || op.Tag != inbound.Tag {
+			return nil, fmt.Errorf("unexpected gRPC request %T", req)
+		}
+		applied <- true
+		return &command.AlterInboundResponse{}, nil
+	}))
+	command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+	go func() { _ = core.Serve(listener) }()
+	t.Cleanup(core.Stop)
+	oldManager := panelruntime.GetManager()
+	panelruntime.SetManager(panelruntime.NewManager(panelruntime.LocalDeps{APIPort: before.GetAPIPort}))
+	t.Cleanup(func() { panelruntime.SetManager(oldManager) })
 	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", client.Email).
 		Updates(map[string]any{"enable": true, "total": 10, "up": 10}).Error; err != nil {
 		t.Fatal(err)
@@ -97,9 +130,21 @@ func TestCommittedLocalDepletionReplacesOnlyTheRunningCore(t *testing.T) {
 
 	xraySvc := new(XrayService)
 	xraySvc.ApplyPendingDepletionRestart()
+	if len(applied) != 1 {
+		t.Fatal("depletion did not remove the client through the running core API")
+	}
 	after := XrayProcess()
-	if after == before || after == nil || !after.IsRunning() || before.IsRunning() {
-		t.Fatal("depletion did not replace the affected running core")
+	if restart {
+		if after == before || after == nil || !after.IsRunning() || before.IsRunning() {
+			t.Fatal("depletion did not replace the affected running core")
+		}
+	} else {
+		if err := xraySvc.RestartXray(false); err != nil {
+			t.Fatal(err)
+		}
+		if after != before || XrayProcess() != before || !before.IsRunning() {
+			t.Fatal("ordinary reconciliation restarted the core after a depletion-only removal")
+		}
 	}
 	xraySvc.ApplyPendingDepletionRestart()
 	if XrayProcess() != after {
