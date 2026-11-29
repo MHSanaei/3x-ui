@@ -24,20 +24,22 @@ type bindConflict struct {
 	listenB string
 	port    int
 	shared  transportBits
+	// refusal is why the kernel will not give one inbound its socket; empty for a pair.
+	refusal string
 }
 
 func (c bindConflict) String() string {
-	if c.tagB == "" {
-		return fmt.Sprintf("inbound %q cannot bind %s:%d (%s): another process holds it",
-			c.tagA, displayListen(c.listen), c.port, transportTagSuffix(c.shared))
+	if c.refusal != "" {
+		return fmt.Sprintf("inbound %q cannot bind %s:%d (%s): %s",
+			c.tagA, displayListen(c.listen), c.port, transportTagSuffix(c.shared), c.refusal)
 	}
 	return fmt.Sprintf("inbounds %q and %q both bind %s:%d (%s)",
 		c.tagA, c.tagB, displayListen(c.listen), c.port, transportTagSuffix(c.shared))
 }
 
-// socketsHeldElsewhere reports sockets newCfg adds that another process already holds.
+// unbindableSockets reports sockets newCfg adds that the kernel will not give the core.
 // Sockets the running config serves are the core's own and are never probed.
-func socketsHeldElsewhere(newCfg, runningCfg *xray.Config) []bindConflict {
+func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
 	if newCfg == nil {
 		return nil
 	}
@@ -55,14 +57,18 @@ func socketsHeldElsewhere(newCfg, runningCfg *xray.Config) []bindConflict {
 				}
 			}
 		}
-		var held transportBits
+		conflict := bindConflict{tagA: ib.Tag, listen: bind.listen, port: ib.Port}
 		for _, transport := range []transportBits{transportTCP, transportUDP} {
-			if wanted&transport != 0 && heldByAnotherProcess(bind, ib.Port, transport) {
-				held |= transport
+			if wanted&transport == 0 {
+				continue
+			}
+			if refusal := bindRefusal(bind, ib.Port, transport, xray.InboundUsesTproxy(ib)); refusal != "" {
+				conflict.shared |= transport
+				conflict.refusal = refusal
 			}
 		}
-		if held != 0 {
-			conflicts = append(conflicts, bindConflict{tagA: ib.Tag, listen: bind.listen, port: ib.Port, shared: held})
+		if conflict.refusal != "" {
+			conflicts = append(conflicts, conflict)
 		}
 	}
 	slices.SortFunc(conflicts, func(a, b bindConflict) int {
@@ -71,9 +77,9 @@ func socketsHeldElsewhere(newCfg, runningCfg *xray.Config) []bindConflict {
 	return conflicts
 }
 
-// heldByAnotherProcess binds the socket the way the core will and lets it go again.
-// Only "address in use" counts: any other failure is the core's own to report.
-func heldByAnotherProcess(bind bindAddr, port int, transport transportBits) bool {
+// bindRefusal binds the socket the way the core will and lets it go again. It names the
+// failures the core, as the panel's child, is sure to share; any other is the core's to report.
+func bindRefusal(bind bindAddr, port int, transport transportBits, transparent bool) string {
 	host := bind.listen
 	if host == "" {
 		host = "0.0.0.0"
@@ -96,7 +102,16 @@ func heldByAnotherProcess(bind bindAddr, port int, transport transportBits) bool
 			_ = listener.Close()
 		}
 	}
-	return errors.Is(err, syscall.EADDRINUSE)
+	switch {
+	case errors.Is(err, syscall.EADDRINUSE):
+		return "another process holds it"
+	// IP_TRANSPARENT lets a tproxy inbound bind an address the host does not hold.
+	case errors.Is(err, syscall.EADDRNOTAVAIL) && !transparent:
+		return "this host has no such address"
+	case errors.Is(err, syscall.EACCES):
+		return "the panel may not bind it"
+	}
+	return ""
 }
 
 // bindConflicts reports inbounds of newCfg whose sockets collide. A collision the

@@ -2,11 +2,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
@@ -316,7 +318,7 @@ func TestRestartKeepsTheCoreWhenAnotherProcessHoldsANewInboundsPort(t *testing.T
 	}
 }
 
-func TestSocketsHeldElsewhere(t *testing.T) {
+func TestUnbindableSockets(t *testing.T) {
 	// Held the way the core listens on a 0.0.0.0 listen, so every OS refuses a second bind.
 	tcp, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
@@ -366,7 +368,12 @@ func TestSocketsHeldElsewhere(t *testing.T) {
 		},
 		{name: "an IPv6-only inbound beside an IPv4 holder", wanted: inbound("v6-only", "::", tcp4Port, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`)},
 		{name: "a port its holder shares through SO_REUSEPORT", wanted: inbound("shared", "0.0.0.0", sharedPort, "vless", `{"network":"tcp"}`), unixOnly: true},
-		{name: "a listen address this host does not have is the core's to report", wanted: inbound("elsewhere", "192.0.2.1", tcpPort, "vless", `{"network":"tcp"}`)},
+		{
+			name: "a listen address this host does not have", wanted: inbound("elsewhere", "192.0.2.1", tcpPort, "vless", `{"network":"tcp"}`),
+			want: `inbound "elsewhere" cannot bind 192.0.2.1:` + strconv.Itoa(tcpPort) + ` (tcp): this host has no such address`, unixOnly: true,
+		},
+		// IP_TRANSPARENT lets the core bind an address the host does not hold; the probe cannot.
+		{name: "the same address behind a transparent proxy", wanted: inbound("transparent", "192.0.2.1", tcpPort, "dokodemo-door", `{"network":"tcp","sockopt":{"tproxy":"tproxy"}}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unixOnly && goruntime.GOOS == "windows" {
@@ -377,12 +384,33 @@ func TestSocketsHeldElsewhere(t *testing.T) {
 				running = configFromInbounds(t, tc.running)
 			}
 			got := ""
-			for _, conflict := range socketsHeldElsewhere(configFromInbounds(t, tc.wanted), running) {
+			for _, conflict := range unbindableSockets(configFromInbounds(t, tc.wanted), running) {
 				got += conflict.String()
 			}
 			if got != tc.want {
 				t.Fatalf("conflicts = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Only a host that denies the test a privileged port can show this: root, macOS and a
+// container with ip_unprivileged_port_start=0 all let the bind through.
+func TestUnbindableSocketsRefusesAPortThePanelMayNotBind(t *testing.T) {
+	const privilegedPort = 81
+	listener, err := net.Listen("tcp", "0.0.0.0:"+strconv.Itoa(privilegedPort))
+	if err == nil {
+		_ = listener.Close()
+	}
+	if !errors.Is(err, syscall.EACCES) {
+		t.Skipf("this host does not deny port %d to the test process: %v", privilegedPort, err)
+	}
+	cfg := configFromInbounds(t, `{"tag":"low","listen":"0.0.0.0","port":81,"protocol":"vless","settings":{"clients":[]},"streamSettings":{"network":"tcp"}}`)
+	got := ""
+	for _, conflict := range unbindableSockets(cfg, nil) {
+		got += conflict.String()
+	}
+	if want := `inbound "low" cannot bind *:81 (tcp): the panel may not bind it`; got != want {
+		t.Fatalf("conflicts = %q, want %q", got, want)
 	}
 }
