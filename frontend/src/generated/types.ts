@@ -1011,6 +1011,7 @@ export interface Node {
   netDown: number;
   netUp: number;
   onlineCount: number;
+  onlineTotalCount: number;
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
@@ -1075,6 +1076,7 @@ export interface NodeView {
   netDown: number;
   netUp: number;
   onlineCount: number;
+  onlineTotalCount: number;
   outboundTag: string;
   panelVersion: string;
   parentGuid?: string;
