@@ -1643,6 +1643,7 @@
       "externalTrafficInformEnableDesc": "Pri každej aktualizácii spotreby informovať externé API.",
       "externalTrafficInformURI": "URI externého hlásenia spotreby",
       "externalTrafficInformURIDesc": "Na túto URI sa posielajú aktualizácie spotreby.",
+      "externalTrafficInformInterval": "Interval externých upozornení o prevádzke (sekundy)",
       "restartXrayOnClientDisable": "Reštartovať Xray po vypnutí klienta",
       "restartXrayOnClientDisableDesc": "Keď klient stratí prístup pre skončenú platnosť alebo vyčerpaný limit, prípadne ho správca vypne či odstráni, reštartovať Xray a ukončiť jeho existujúce spojenia.",
       "fragment": "Fragmentácia",

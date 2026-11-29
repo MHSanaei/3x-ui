@@ -224,10 +224,13 @@ var defaultValueMap = map[string]string{
 	"pia":                         "",
 	"externalTrafficInformEnable": "false",
 	"externalTrafficInformURI":    "",
-	"restartXrayOnClientDisable":  "true",
-	"xrayOutboundTestUrl":         "https://www.google.com/generate_204",
-	"panelOutbound":               "",
-	"devChannelEnable":            "false",
+
+	externalTrafficInformIntervalKey: "5",
+
+	"restartXrayOnClientDisable": "true",
+	"xrayOutboundTestUrl":        "https://www.google.com/generate_204",
+	"panelOutbound":              "",
+	"devChannelEnable":           "false",
 
 	// LDAP defaults
 	"ldapEnable":             "false",
@@ -1758,6 +1761,9 @@ type SecretClears struct {
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears SecretClears) error {
 	preserveTrafficSelection := allSetting.NetworkTrafficMode == ""
+	if seconds := allSetting.TrafficInformInterval; seconds != 0 && !validExternalTrafficInformInterval(seconds) {
+		return errors.New("external traffic inform interval must be between 5 and 3600 seconds")
+	}
 	if err := validateNetworkTrafficSettings(allSetting); err != nil {
 		return err
 	}
@@ -1838,6 +1844,9 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			// Older clients omit this pair; skipping its writes also preserves
 			// explicit selections committed concurrently with an unrelated save.
 			if preserveTrafficSelection && (key == "networkTrafficMode" || key == "networkTrafficInterface") {
+				continue
+			}
+			if key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0 {
 				continue
 			}
 			fieldV := v.FieldByName(field.Name)
