@@ -1222,6 +1222,7 @@
       "onlineNodes": "آنلاین",
       "offlineNodes": "آفلاین",
       "avgLatency": "میانگین تاخیر",
+      "onlineOnNode": "{synced} آنلاین روی اینباندهای واردشده به این پنل، {total} آنلاین در کل نود",
       "name": "نام",
       "namePlaceholder": "مثلاً de-frankfurt-1",
       "addressPlaceholder": "panel.example.com یا 1.2.3.4",

@@ -1222,6 +1222,7 @@
       "onlineNodes": "متصل",
       "offlineNodes": "غير متصل",
       "avgLatency": "متوسط الكمون",
+      "onlineOnNode": "{synced} متصل على الاتصالات الواردة المستوردة إلى هذه اللوحة، و{total} متصل على العقدة إجمالاً",
       "name": "الاسم",
       "namePlaceholder": "مثال: de-frankfurt-1",
       "addressPlaceholder": "panel.example.com أو 1.2.3.4",

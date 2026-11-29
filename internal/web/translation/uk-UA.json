@@ -1222,6 +1222,7 @@
       "onlineNodes": "У мережі",
       "offlineNodes": "Не в мережі",
       "avgLatency": "Середня затримка",
+      "onlineOnNode": "У мережі на інбаундах, імпортованих у цю панель: {synced}; усього в мережі на вузлі: {total}",
       "name": "Назва",
       "namePlaceholder": "напр. de-frankfurt-1",
       "addressPlaceholder": "panel.example.com або 1.2.3.4",

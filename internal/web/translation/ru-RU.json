@@ -1222,6 +1222,7 @@
       "onlineNodes": "В сети",
       "offlineNodes": "Не в сети",
       "avgLatency": "Средняя задержка",
+      "onlineOnNode": "В сети на инбаундах, импортированных в эту панель: {synced}; всего в сети на узле: {total}",
       "name": "Имя",
       "namePlaceholder": "напр. de-frankfurt-1",
       "addressPlaceholder": "panel.example.com или 1.2.3.4",

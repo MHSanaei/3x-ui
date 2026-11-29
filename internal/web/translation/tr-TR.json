@@ -1222,6 +1222,7 @@
       "onlineNodes": "Çevrimiçi",
       "offlineNodes": "Çevrimdışı",
       "avgLatency": "Ortalama Gecikme",
+      "onlineOnNode": "Bu panele içe aktarılan inbound'larda {synced} çevrimiçi, düğümde toplam {total} çevrimiçi",
       "name": "Ad",
       "namePlaceholder": "ör. de-frankfurt-1",
       "addressPlaceholder": "panel.example.com veya 1.2.3.4",

@@ -1222,6 +1222,7 @@
       "onlineNodes": "在线",
       "offlineNodes": "离线",
       "avgLatency": "平均延迟",
+      "onlineOnNode": "导入此面板的入站上有 {synced} 个在线，该节点上共有 {total} 个在线",
       "name": "名称",
       "namePlaceholder": "例如：de-frankfurt-1",
       "addressPlaceholder": "panel.example.com 或 1.2.3.4",

@@ -1222,6 +1222,7 @@
       "onlineNodes": "Trực tuyến",
       "offlineNodes": "Ngoại tuyến",
       "avgLatency": "Độ trễ trung bình",
+      "onlineOnNode": "{synced} trực tuyến trên các inbound đã nhập vào bảng điều khiển này, tổng cộng {total} trực tuyến trên nút",
       "name": "Tên",
       "namePlaceholder": "vd: de-frankfurt-1",
       "addressPlaceholder": "panel.example.com hoặc 1.2.3.4",

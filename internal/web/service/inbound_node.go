@@ -1558,6 +1558,8 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 	}
 
+	ownOnlineTotal := reportedOwnOnlineTotal(snap, nodeRow.Guid)
+
 	// The online report outlives this merge, so it is cut first to the node's own clients.
 	if len(snap.OnlineTree) > 0 || len(snap.OnlineEmails) > 0 {
 		attached, err := nodeAttachedEmails(db, nodeID)
@@ -1584,6 +1586,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			}
 		}
 		process.SetNodeOnlineTree(nodeID, filterGuidTreeKeys(tree, hostedGuids))
+		process.SetNodeOnlineTotal(nodeID, ownOnlineTotal)
 
 		activeTree := normalizeActiveInboundTreeTags(snap.ActiveInboundTree, tagToCentral)
 		if guidShared && len(activeTree) > 0 {
@@ -1698,6 +1701,16 @@ func (s *InboundService) SetNodeOnlineTree(nodeID int, tree map[string][]string)
 	}
 }
 
+// GetNodeOnlineTotals returns, per direct node id, how many clients that node reported
+// online on its own core, including those on inbounds this panel does not sync.
+func (s *InboundService) GetNodeOnlineTotals() map[int]int {
+	process := currentXrayProcess()
+	if process == nil {
+		return map[int]int{}
+	}
+	return process.GetNodeOnlineTotals()
+}
+
 func (s *InboundService) ClearNodeOnlineClients(nodeID int) {
 	if process := currentXrayProcess(); process != nil {
 		process.ClearNodeOnlineClients(nodeID)
@@ -1767,6 +1780,20 @@ func remapGuidTreeKey(tree map[string][]string, from, to string) map[string][]st
 		remapped[guid] = mergeEmails(remapped[guid], values)
 	}
 	return remapped
+}
+
+// reportedOwnOnlineTotal counts the clients a node reports online on its own core, synced
+// here or not. An old build's flat list is all it sends, so its sub-nodes' clients count too.
+func reportedOwnOnlineTotal(snap *runtime.TrafficSnapshot, nodeGuid string) int {
+	emails := snap.OnlineEmails
+	if len(snap.OnlineTree) > 0 {
+		emails = snap.OnlineTree[nodeGuid]
+	}
+	distinct := make(map[string]struct{}, len(emails))
+	for _, email := range emails {
+		distinct[email] = struct{}{}
+	}
+	return len(distinct)
 }
 
 // keepAttachedOnlineEmails cuts a node's online report to the clients linked to its inbounds,

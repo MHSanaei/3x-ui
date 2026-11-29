@@ -1222,6 +1222,7 @@
       "onlineNodes": "上線",
       "offlineNodes": "離線",
       "avgLatency": "平均延遲",
+      "onlineOnNode": "匯入此面板的入站上有 {synced} 個上線，該節點上共有 {total} 個上線",
       "name": "名稱",
       "namePlaceholder": "例如：de-frankfurt-1",
       "addressPlaceholder": "panel.example.com 或 1.2.3.4",

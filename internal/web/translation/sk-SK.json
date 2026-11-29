@@ -1343,6 +1343,7 @@
       "onlineNodes": "Online",
       "offlineNodes": "Offline",
       "avgLatency": "Priemerná odozva",
+      "onlineOnNode": "{synced} online na vstupoch importovaných do tohto panela, celkovo {total} online na uzle",
       "name": "Názov",
       "namePlaceholder": "napr. de-frankfurt-1",
       "addressPlaceholder": "panel.example.com alebo 1.2.3.4",

@@ -1222,6 +1222,7 @@
       "onlineNodes": "Online",
       "offlineNodes": "Offline",
       "avgLatency": "Latensi Rata-rata",
+      "onlineOnNode": "{synced} online pada inbound yang diimpor ke panel ini, total {total} online di node",
       "name": "Nama",
       "namePlaceholder": "mis. de-frankfurt-1",
       "addressPlaceholder": "panel.example.com atau 1.2.3.4",

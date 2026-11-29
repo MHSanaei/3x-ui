@@ -1222,6 +1222,7 @@
       "onlineNodes": "Online",
       "offlineNodes": "Offline",
       "avgLatency": "Latência média",
+      "onlineOnNode": "{synced} online nos inbounds importados para este painel, {total} online no nó no total",
       "name": "Nome",
       "namePlaceholder": "ex.: de-frankfurt-1",
       "addressPlaceholder": "panel.example.com ou 1.2.3.4",

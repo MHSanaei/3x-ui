@@ -1222,6 +1222,7 @@
       "onlineNodes": "En línea",
       "offlineNodes": "Sin conexión",
       "avgLatency": "Latencia media",
+      "onlineOnNode": "{synced} en línea en los inbounds importados a este panel, {total} en línea en total en el nodo",
       "name": "Nombre",
       "namePlaceholder": "p. ej. de-frankfurt-1",
       "addressPlaceholder": "panel.example.com o 1.2.3.4",
