@@ -8,6 +8,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,9 @@ const (
 
 func init() {
 	gob.Register(model.User{})
+	// The pending OpenID Connect flow is carried in this cookie between the
+	// redirect out and the callback; an unregistered type would be dropped.
+	gob.Register(service.OidcFlow{})
 }
 
 func SetLoginUser(c *gin.Context, user *model.User) error {

@@ -91,6 +91,7 @@ func allModels() []any {
 		&model.XrayTrafficReceipt{},
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
+		&model.OidcIdentity{},
 	}
 }
 

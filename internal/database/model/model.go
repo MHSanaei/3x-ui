@@ -192,6 +192,20 @@ type ApiToken struct {
 	ExpiresAt int64  `json:"expiresAt" gorm:"not null;default:0"`
 }
 
+// OidcIdentity binds one provider identity to an existing panel administrator.
+//
+// A valid identity at the provider is deliberately not enough to open a session:
+// the pair (issuer, subject) must already be bound to a user here. Binding is an
+// explicit operator action, so a newly created account at the provider cannot
+// walk into the panel. Local username/password login is unaffected.
+type OidcIdentity struct {
+	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	Issuer    string `json:"issuer" gorm:"not null;uniqueIndex:idx_oidc_identity_issuer_subject"`
+	Subject   string `json:"subject" gorm:"not null;uniqueIndex:idx_oidc_identity_issuer_subject"`
+	UserId    int    `json:"userId" gorm:"not null;index"`
+	CreatedAt int64  `json:"createdAt" gorm:"autoCreateTime"`
+}
+
 // PreservesClientTraffic reports whether a scheduled inbound reset keeps client usage.
 func (i Inbound) PreservesClientTraffic() bool {
 	return i.PreserveClientTraffic != nil && *i.PreserveClientTraffic
