@@ -629,6 +629,8 @@
         "autoOption": "تلقائي",
         "minMaxVersion": "إصدار أدنى/أقصى",
         "rejectUnknownSni": "رفض SNI غير معروف",
+        "strictAlpn": "ALPN صارم",
+        "strictAlpnTip": "مفعّل: الـ inbound بيخدم ALPN المختار بس. متعطّل: الـ inbound بيخدم h3 وh2 وhttp/1.1، وروابط الاشتراك لسه بتستخدم ALPN المختار.",
         "disableSystemRoot": "تعطيل System Root",
         "sessionResumption": "استئناف الجلسة",
         "oneTimeLoading": "تحميل لمرة واحدة",

@@ -629,6 +629,8 @@
         "autoOption": "自動",
         "minMaxVersion": "最小/最大版本",
         "rejectUnknownSni": "拒絕未知 SNI",
+        "strictAlpn": "嚴格 ALPN",
+        "strictAlpnTip": "開啟：入站僅提供上方選擇的 ALPN。關閉：入站提供 h3、h2、http/1.1，訂閱連結仍使用所選 ALPN。",
         "disableSystemRoot": "停用系統根",
         "sessionResumption": "工作階段恢復",
         "oneTimeLoading": "一次性載入",

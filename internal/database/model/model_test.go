@@ -331,3 +331,61 @@ func TestGenXrayInboundConfigDropsVlessEncryption(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyTLSStrictAlpn(t *testing.T) {
+	const loose = `["h3","h2","http/1.1"]`
+	stream := func(security, strict string) string {
+		return `{"network":"tcp","security":"` + security + `","tlsSettings":{"alpn":["h2"],` + strict + `"serverName":"a.com"}}`
+	}
+	cases := []struct {
+		name     string
+		protocol Protocol
+		stream   string
+		wantAlpn string
+		wantKey  bool
+	}{
+		{"vless off widens", VLESS, stream("tls", `"strictAlpn":false,`), loose, false},
+		{"vmess off widens", VMESS, stream("tls", `"strictAlpn":false,`), loose, false},
+		{"trojan off widens", Trojan, stream("tls", `"strictAlpn":false,`), loose, false},
+		{"on keeps stored alpn", VLESS, stream("tls", `"strictAlpn":true,`), `["h2"]`, false},
+		{"absent keeps stored alpn", VLESS, stream("tls", ""), `["h2"]`, false},
+		{"hysteria is never widened", Hysteria, stream("tls", `"strictAlpn":false,`), `["h2"]`, false},
+		{"reality is never widened", VLESS, stream("reality", `"strictAlpn":false,`), `["h2"]`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := ApplyTLSStrictAlpn(tc.protocol, tc.stream)
+			var parsed struct {
+				TLS map[string]json.RawMessage `json:"tlsSettings"`
+			}
+			if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+				t.Fatalf("output is not valid JSON: %v", err)
+			}
+			var got, want any
+			_ = json.Unmarshal(parsed.TLS["alpn"], &got)
+			_ = json.Unmarshal([]byte(tc.wantAlpn), &want)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("alpn = %v, want %v", got, want)
+			}
+			if _, has := parsed.TLS["strictAlpn"]; has {
+				t.Errorf("strictAlpn leaked into the xray config: %s", out)
+			}
+		})
+	}
+}
+
+func TestGenXrayInboundConfigServesLooseAlpnButKeepsStoredOne(t *testing.T) {
+	in := Inbound{
+		Protocol:       VLESS,
+		Port:           443,
+		Settings:       `{"clients":[],"decryption":"none"}`,
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"alpn":["h2"],"strictAlpn":false}}`,
+	}
+	cfg := in.GenXrayInboundConfig()
+	if !strings.Contains(string(cfg.StreamSettings), `"http/1.1"`) || strings.Contains(string(cfg.StreamSettings), "strictAlpn") {
+		t.Errorf("xray config must serve the loose alpn without the panel flag: %s", cfg.StreamSettings)
+	}
+	if !strings.Contains(in.StreamSettings, `"alpn":["h2"]`) {
+		t.Errorf("stored stream must keep the selected alpn for share links: %s", in.StreamSettings)
+	}
+}

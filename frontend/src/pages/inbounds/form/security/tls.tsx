@@ -27,6 +27,7 @@ import { FormField } from '@/components/form/rhf';
 import {
   ALPN_OPTION,
   DOMAIN_STRATEGY_OPTION,
+  Protocols,
   TLS_VERSION_OPTION,
   USAGE_OPTION,
   UTLS_FINGERPRINT,
@@ -326,6 +327,9 @@ export default function TlsForm({
     control,
     name: 'streamSettings.tlsSettings.certificates',
   });
+  const protocol = useWatch({ control, name: 'protocol' }) as string | undefined;
+  const supportsStrictAlpn =
+    protocol === Protocols.VMESS || protocol === Protocols.VLESS || protocol === Protocols.TROJAN;
   const cipherSuites = useWatch({ control, name: 'streamSettings.tlsSettings.cipherSuites' });
   const fingerprint = useWatch({
     control,
@@ -387,6 +391,17 @@ export default function TlsForm({
           options={Object.values(ALPN_OPTION).map((a) => ({ value: a, label: a }))}
         />
       </FormField>
+      {supportsStrictAlpn && (
+        <FormField
+          name={['streamSettings', 'tlsSettings', 'strictAlpn']}
+          label={t('pages.inbounds.form.strictAlpn')}
+          tooltip={t('pages.inbounds.form.strictAlpnTip')}
+          valueProp="checked"
+          transform={{ input: (v: unknown) => v !== false, output: (raw: unknown) => raw }}
+        >
+          <Switch />
+        </FormField>
+      )}
       <FormField
         name={['streamSettings', 'tlsSettings', 'curvePreferences']}
         label={t('pages.inbounds.form.curvePreferences')}

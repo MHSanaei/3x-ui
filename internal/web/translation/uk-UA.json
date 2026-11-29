@@ -629,6 +629,8 @@
         "autoOption": "Авто",
         "minMaxVersion": "Мін/Макс версія",
         "rejectUnknownSni": "Відхиляти невідомий SNI",
+        "strictAlpn": "Суворий ALPN",
+        "strictAlpnTip": "Увімкнено: інбаунд використовує лише вибраний ALPN. Вимкнено: інбаунд підтримує h3, h2 і http/1.1, а посилання підписки й надалі містять вибраний ALPN.",
         "disableSystemRoot": "Вимкнути System Root",
         "sessionResumption": "Відновлення сесії",
         "oneTimeLoading": "Одноразове завантаження",

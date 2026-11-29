@@ -629,6 +629,8 @@
         "autoOption": "خودکار",
         "minMaxVersion": "نسخه حداقل/حداکثر",
         "rejectUnknownSni": "رد SNI ناشناخته",
+        "strictAlpn": "ALPN سخت‌گیرانه",
+        "strictAlpnTip": "روشن: این inbound دقیقاً ALPN انتخاب‌شده را ارائه می‌دهد. خاموش: h3، h2 و http/1.1 را ارائه می‌دهد، ولی لینک‌های اشتراک همچنان از ALPN انتخاب‌شده استفاده می‌کنند.",
         "disableSystemRoot": "غیرفعال‌سازی System Root",
         "sessionResumption": "ازسرگیری نشست",
         "oneTimeLoading": "بارگذاری یک‌بار",

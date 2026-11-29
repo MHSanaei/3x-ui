@@ -631,6 +631,8 @@
         "autoOption": "Automaticky",
         "minMaxVersion": "Najnižšia/najvyššia verzia",
         "rejectUnknownSni": "Odmietnuť neznáme SNI",
+        "strictAlpn": "Prísny ALPN",
+        "strictAlpnTip": "Zapnuté: inbound ponúka presne vybraný ALPN. Vypnuté: inbound ponúka h3, h2 a http/1.1, pričom odkazy na odber naďalej používajú vybraný ALPN.",
         "disableSystemRoot": "Nepoužívať systémové koreňové certifikáty",
         "sessionResumption": "Obnovovanie relácie",
         "oneTimeLoading": "Jednorazové načítanie",

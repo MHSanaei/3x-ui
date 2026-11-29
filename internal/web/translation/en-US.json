@@ -631,6 +631,8 @@
         "autoOption": "Auto",
         "minMaxVersion": "Min/Max Version",
         "rejectUnknownSni": "Reject Unknown SNI",
+        "strictAlpn": "Strict ALPN",
+        "strictAlpnTip": "On: the inbound serves exactly the ALPN selected above. Off: the inbound serves h3, h2 and http/1.1, while subscription links still use the selected ALPN.",
         "disableSystemRoot": "Disable System Root",
         "sessionResumption": "Session Resumption",
         "oneTimeLoading": "One Time Loading",

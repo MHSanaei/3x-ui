@@ -680,6 +680,8 @@
         "autoOption": "Tự động",
         "minMaxVersion": "Phiên bản Min/Max",
         "rejectUnknownSni": "Từ chối SNI lạ",
+        "strictAlpn": "Strict ALPN",
+        "strictAlpnTip": "Bật: inbound chỉ dùng đúng ALPN đã chọn ở trên. Tắt: inbound dùng đầy đủ h3, h2, http/1.1, còn link subscription vẫn theo ALPN đã chọn.",
         "disableSystemRoot": "Tắt System Root",
         "sessionResumption": "Khôi phục phiên",
         "oneTimeLoading": "Tải một lần",

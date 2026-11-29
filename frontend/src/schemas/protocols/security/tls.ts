@@ -104,6 +104,9 @@ export const TlsStreamSettingsSchema = z.object({
   enableSessionResumption: z.boolean().default(false),
   certificates: z.array(TlsCertSchema).default([]),
   alpn: z.array(AlpnSchema).default(['h2', 'http/1.1']),
+  // Panel-only, vmess/vless/trojan: false serves h3,h2,http/1.1 while links keep `alpn`.
+  // Absent means strict, so existing inbounds are unchanged.
+  strictAlpn: z.boolean().optional(),
   echServerKeys: z.string().default(''),
   // Server-side TLS fields (xray-core TLSConfig top-level): survive the
   // panel-only `settings` strip and reach the runtime config. Optional so

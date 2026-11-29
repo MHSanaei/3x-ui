@@ -629,6 +629,8 @@
         "autoOption": "Otomatik",
         "minMaxVersion": "Min/Maks Sürüm",
         "rejectUnknownSni": "Bilinmeyen SNI Reddet",
+        "strictAlpn": "Katı ALPN",
+        "strictAlpnTip": "Açık: inbound yalnızca seçilen ALPN'yi sunar. Kapalı: inbound h3, h2 ve http/1.1 sunar; abonelik bağlantıları ise seçilen ALPN'yi kullanmaya devam eder.",
         "disableSystemRoot": "Sistem Root'u Devre Dışı Bırak",
         "sessionResumption": "Oturum Sürdürme",
         "oneTimeLoading": "Tek Seferlik Yükleme",

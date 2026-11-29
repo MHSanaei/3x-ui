@@ -389,6 +389,39 @@ func StripInboundXhttpClientFields(streamSettings string) (string, bool) {
 	return string(out), true
 }
 
+// LooseTLSAlpn is the ALPN a vmess/vless/trojan inbound serves when strictAlpn is off.
+var LooseTLSAlpn = []string{"h3", "h2", "http/1.1"}
+
+// ApplyTLSStrictAlpn drops the panel-only tlsSettings.strictAlpn flag and, when it is
+// false on vmess/vless/trojan, serves LooseTLSAlpn. Share links keep the stored alpn.
+func ApplyTLSStrictAlpn(protocol Protocol, streamSettings string) (string, bool) {
+	if streamSettings == "" {
+		return streamSettings, false
+	}
+	var stream map[string]any
+	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
+		return streamSettings, false
+	}
+	tls, ok := stream["tlsSettings"].(map[string]any)
+	if !ok {
+		return streamSettings, false
+	}
+	strict, has := tls["strictAlpn"]
+	if !has {
+		return streamSettings, false
+	}
+	delete(tls, "strictAlpn")
+	if off, isBool := strict.(bool); isBool && !off && stream["security"] == "tls" &&
+		(protocol == VMESS || protocol == VLESS || protocol == Trojan) {
+		tls["alpn"] = LooseTLSAlpn
+	}
+	out, err := json.MarshalIndent(stream, "", "  ")
+	if err != nil {
+		return streamSettings, false
+	}
+	return string(out), true
+}
+
 // GenXrayInboundConfig generates an Xray inbound configuration from the Inbound model.
 func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 	listen := i.Listen
@@ -434,6 +467,9 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 		if healed, ok := HealHysteriaStreamVersion(streamSettings); ok {
 			streamSettings = healed
 		}
+	}
+	if applied, ok := ApplyTLSStrictAlpn(i.Protocol, streamSettings); ok {
+		streamSettings = applied
 	}
 	return &xray.InboundConfig{
 		Listen:         json_util.RawMessage(listen),

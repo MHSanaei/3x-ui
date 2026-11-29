@@ -680,6 +680,8 @@
         "autoOption": "Auto",
         "minMaxVersion": "Versão mín/máx",
         "rejectUnknownSni": "Rejeitar SNI desconhecido",
+        "strictAlpn": "ALPN estrito",
+        "strictAlpnTip": "Ativado: o inbound serve exatamente o ALPN selecionado. Desativado: serve h3, h2 e http/1.1, enquanto os links de assinatura continuam usando o ALPN selecionado.",
         "disableSystemRoot": "Desabilitar System Root",
         "sessionResumption": "Retomada de sessão",
         "oneTimeLoading": "Carregamento único",
