@@ -592,7 +592,15 @@ set_port() {
         LOGD "Cancelled"
         before_show_menu
     else
-        ${xui_folder}/x-ui setting -port ${port}
+        local output
+        output=$(${xui_folder}/x-ui setting -port "${port}" 2>&1)
+        echo "${output}"
+        # The panel refuses a port one of its own inbounds listens on.
+        if ! grep -Fxq "Port set successfully: ${port}" <<< "${output}"; then
+            LOGE "The port was not changed."
+            before_show_menu
+            return
+        fi
         echo -e "The port is set, Please restart the panel now, and use the new port ${green}${port}${plain} to access web panel"
         confirm_restart
     fi
@@ -2924,9 +2932,16 @@ SSH_port_forwarding() {
             fi
             ;;
         2)
-            ${xui_folder}/x-ui setting -listenIP 0.0.0.0 > /dev/null 2>&1
-            echo -e "${green}Listen IP has been cleared.${plain}"
-            restart
+            local cleared
+            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1)
+            # Listening on every address is refused when an inbound holds the panel's port on one.
+            if grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
+                echo -e "${green}Listen IP has been cleared.${plain}"
+                restart
+            else
+                echo "${cleared}"
+                LOGE "The listen IP was not cleared."
+            fi
             ;;
         0)
             show_menu
