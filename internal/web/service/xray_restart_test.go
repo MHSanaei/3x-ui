@@ -24,17 +24,20 @@ func TestApplyPendingRestartReArmsFlagOnFailure(t *testing.T) {
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ not valid json"); err != nil {
 		t.Fatalf("seed template: %v", err)
 	}
+	stopped := isManuallyStopped.Swap(false)
+	pending := pendingXrayRestart.Swap(nil)
+	reconcile := isNeedXrayReconcile.Swap(false)
 	t.Cleanup(func() {
-		isManuallyStopped.Store(false)
-		isNeedXrayRestart.Store(false)
+		isManuallyStopped.Store(stopped)
+		pendingXrayRestart.Store(pending)
+		isNeedXrayReconcile.Store(reconcile)
 	})
-	isManuallyStopped.Store(false)
 
 	svc := &XrayService{}
-	svc.SetToNeedRestart()
+	svc.SetToNeedRestartFrom(XrayOriginTrafficAccounting)
 	svc.ApplyPendingRestart()
 
-	if !isNeedXrayRestart.Load() {
+	if trigger := pendingXrayRestart.Load(); trigger == nil || *trigger != XrayOriginTrafficAccounting {
 		t.Fatal("a failed restart must re-arm the need-restart flag so the pending config change is retried")
 	}
 }

@@ -115,7 +115,7 @@ func (j *XrayTrafficJob) Run() {
 		if restartOnDisable {
 			if !j.xrayService.IsXrayRunning() {
 				needRestart = true
-			} else if err := j.xrayService.RestartXray(false); err != nil {
+			} else if err := j.xrayService.RestartXrayFrom(false, service.XrayOriginClientDepletion); err != nil {
 				logger.Warning("reconcile xray after disabling clients failed:", err)
 				needRestart = true
 			}
@@ -123,7 +123,7 @@ func (j *XrayTrafficJob) Run() {
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 	}
 	if needRestart {
-		j.xrayService.SetToNeedRestart()
+		j.xrayService.SetToNeedRestartFrom(service.XrayOriginTrafficAccounting)
 	}
 	if batch, uri := j.externalInform.collect(time.Now(), traffics, clientTraffics); batch != nil {
 		// Off the accounting tick: a slow receiver must not delay the next poll.

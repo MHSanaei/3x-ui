@@ -161,7 +161,7 @@ func runWebServer() {
 
 		monitor, err := tunnelmonitor.New(monitorCfg, func(_ context.Context) error {
 			logger.Warning("Tunnel health monitor threshold reached, restarting xray-core")
-			return server.RestartXray()
+			return server.RestartXray(service.XrayOriginTunnelHealth)
 		})
 		if err != nil {
 			logger.Warning("Tunnel health monitor disabled: ", err)
@@ -203,7 +203,7 @@ func runWebServer() {
 			log.Println("Sub server restarted successfully.")
 		case sys.SIGUSR1:
 			logger.Info("Received USR1 signal, restarting xray-core...")
-			err := server.RestartXray()
+			err := server.RestartXray(service.XrayOriginSignal)
 			if err != nil {
 				logger.Error("Failed to restart xray-core:", err)
 			}
