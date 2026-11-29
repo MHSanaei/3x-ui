@@ -2,9 +2,16 @@ package wirecodec
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestCompressRoundTrip(t *testing.T) {
@@ -62,5 +69,87 @@ func TestDecompressOfManyFramesAllocatesTheOutputOnce(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
 		t.Fatalf("decoding %d bytes of frames allocated %d MiB", len(src), allocated>>20)
+	}
+}
+
+func TestCompressBoundsFrameWindow(t *testing.T) {
+	orig := bytes.Repeat([]byte("synthetic node configuration"), 150_000)
+	packed := Compress(orig)
+	var header zstd.Header
+	if err := header.Decode(packed); err != nil {
+		t.Fatal(err)
+	}
+	window := header.WindowSize
+	if header.SingleSegment {
+		window = header.FrameContentSize
+	}
+	if window > 1<<20 {
+		t.Fatalf("zstd frame needs %d bytes of window, want at most 1 MiB", window)
+	}
+}
+
+func TestCompressConcurrentFramesAreCompatible(t *testing.T) {
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	var callers sync.WaitGroup
+	for i := range 16 {
+		callers.Go(func() {
+			raw := bytes.Repeat([]byte(fmt.Sprintf("client-%d", i)), 40_000)
+			packed, err := CompressContext(t.Context(), raw)
+			if err != nil {
+				t.Errorf("encode %d: %v", i, err)
+				return
+			}
+			got, err := decoder.DecodeAll(packed, nil)
+			if err != nil || !bytes.Equal(got, raw) {
+				t.Errorf("decode frame %d with the default decoder: %v", i, err)
+			}
+		})
+	}
+	callers.Wait()
+
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	raw := bytes.Repeat([]byte("legacy envelope"), 300_000)
+	decoded, err := Decompress(encoder.EncodeAll(raw, nil), len(raw))
+	if err != nil || !bytes.Equal(decoded, raw) {
+		t.Fatalf("decode frame with the legacy default window: %v", err)
+	}
+}
+
+func TestCompressCancelsWhileWaitingForAnEncoder(t *testing.T) {
+	for range cap(encoderSlots) {
+		encoderSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(encoderSlots) {
+			<-encoderSlots
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	called := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		close(called)
+		_, err := CompressContext(ctx, []byte("waiting for a slot"))
+		result <- err
+	}()
+	<-called
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("compression returned %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("compression waited for a slot after cancellation")
 	}
 }
