@@ -35,9 +35,11 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	first := startFakeCore(t)
 	stopped := isManuallyStopped.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
+	depletion := pendingXrayDepletionRestart.Swap(false)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(stopped)
 		pendingXrayRestart.Store(pending)
+		pendingXrayDepletionRestart.Store(depletion)
 	})
 
 	svc := new(XrayService)
@@ -185,6 +187,7 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := new(XrayService)
+	useFreeXrayAPIPort(t)
 	template, err := svc.settingService.GetXrayConfigTemplate()
 	if err != nil {
 		t.Fatal(err)
@@ -194,12 +197,6 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.RouterConfig = []byte("{\"domainStrategy\":\"AsIs\",\"rules\":[]}")
-	// This test serves the core's gRPC API itself; the template's port may belong to a real core here.
-	for i := range cfg.InboundConfigs {
-		if cfg.InboundConfigs[i].Tag == "api" {
-			cfg.InboundConfigs[i].Port = freeLoopbackPort(t)
-		}
-	}
 	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, cfg))); err != nil {
 		t.Fatal(err)
 	}

@@ -125,6 +125,11 @@ func (j *NodeTrafficSyncJob) Run() {
 	j.pruneClientSpeedNodes(nodes)
 	j.clientSpeedMu.Unlock()
 
+	fetchTimeout, err := j.settingService.GetNodeTrafficFetchTimeout()
+	if err != nil || fetchTimeout < time.Second || fetchTimeout > 30*time.Second {
+		fetchTimeout = nodeTrafficSyncRequestTimeout
+	}
+
 	sem := make(chan struct{}, nodeTrafficSyncConcurrency)
 	var wg sync.WaitGroup
 	var activeMu sync.Mutex
@@ -139,7 +144,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		common.GoRecover("node-traffic-sync:"+n.Name, func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if emails := j.syncOne(mgr, n, doIpSync); len(emails) > 0 {
+			if emails := j.syncOne(mgr, n, doIpSync, fetchTimeout); len(emails) > 0 {
 				activeMu.Lock()
 				activeEmails = append(activeEmails, emails...)
 				activeMu.Unlock()
@@ -153,16 +158,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		logger.Warning("node traffic sync: depletion check failed:", err)
 	}
 	if clientsDisabled {
-		if restartOnDisable, settingErr := j.settingService.GetRestartXrayOnClientDisable(); settingErr == nil && restartOnDisable {
-			// Not forced: a client only nodes serve leaves the local config unchanged, and a node
-			// deciding when this tick disables clients must not decide when local users drop.
-			if err := j.xrayService.RestartXrayFrom(false, service.XrayOriginClientDepletion); err != nil {
-				logger.Warning("node traffic sync: restart xray after disabling clients failed:", err)
-				j.xrayService.SetToNeedRestartFrom(service.XrayOriginNodeTrafficSync)
-			}
-		} else if settingErr != nil {
-			logger.Warning("node traffic sync: get RestartXrayOnClientDisable failed:", settingErr)
-		}
+		j.xrayService.ApplyPendingDepletionRestart()
 		j.structural.set()
 	}
 
@@ -455,7 +451,7 @@ func (j *NodeTrafficSyncJob) maybePushGlobals(mgr *runtime.Manager, nodes []*mod
 // syncOne pulls one node's traffic snapshot and merges it. It returns the
 // emails online on that node this tick, feeding the delta broadcast above the
 // snapshot threshold; nil on any failure path.
-func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSync bool) []string {
+func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSync bool, fetchTimeout time.Duration) []string {
 	rt, err := mgr.RemoteFor(n)
 	if err != nil {
 		logger.Warningf("node traffic sync: remote lookup failed for %s: %v", n.Name, err)
@@ -490,7 +486,7 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 	}
 	resetCancel()
 
-	ctx, cancel := context.WithTimeout(context.Background(), nodeTrafficSyncRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
 
 	fetchStarted := time.Now()

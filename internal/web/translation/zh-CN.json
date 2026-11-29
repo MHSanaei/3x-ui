@@ -1522,6 +1522,8 @@
       "externalTrafficInformInterval": "外部流量通知间隔（秒）",
       "restartXrayOnClientDisable": "客户端被禁用后重启 Xray",
       "restartXrayOnClientDisableDesc": "当客户端不再被服务时——因到期或流量超限被自动禁用，或被手动禁用、删除——重启 Xray 以断开其活动连接。",
+      "restartXrayOnClientDepleted": "客户端配额用尽或到期时重启 Xray",
+      "nodeTrafficFetchTimeout": "节点流量获取超时（秒）",
       "fragment": "分片",
       "fragmentDesc": "启用 TLS hello 数据包分片",
       "fragmentSett": "设置",

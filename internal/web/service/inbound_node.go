@@ -1738,17 +1738,17 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	return structuralChange, nil
 }
 
-func (s *InboundService) restartRemoteNodesOnDisable(nodeIDs []int) {
-	restartOnDisable, err := (&SettingService{}).GetRestartXrayOnClientDisable()
+func (s *InboundService) restartRemoteNodesOnDepletion(nodeIDs []int) {
+	restartOnDisable, err := (&SettingService{}).GetRestartXrayOnClientDepleted()
 	if err != nil {
-		logger.Warning("disableInvalidClients: get RestartXrayOnClientDisable failed:", err)
+		logger.Warning("disableInvalidClients: get RestartXrayOnClientDepleted failed:", err)
 		return
 	}
 	if !restartOnDisable {
 		return
 	}
 	// Best-effort and never replayed: a hanging node must not hold the traffic poll.
-	common.GoRecover("restart-nodes-on-client-disable", func() {
+	common.GoRecover("restart-nodes-on-client-depletion", func() {
 		for _, nodeID := range nodeIDs {
 			nodeIDCopy := nodeID
 			rt, rtErr := runtime.GetManager().RuntimeFor(&nodeIDCopy)
@@ -1756,7 +1756,10 @@ func (s *InboundService) restartRemoteNodesOnDisable(nodeIDs []int) {
 				logger.Warning("disableInvalidClients: get runtime for node", nodeID, "failed:", rtErr)
 				continue
 			}
-			if rtErr = rt.RestartXray(context.Background()); rtErr != nil {
+			ctx, cancel := nodePushContext()
+			rtErr = rt.RestartXray(ctx)
+			cancel()
+			if rtErr != nil {
 				logger.Warning("disableInvalidClients: restart xray on node", nodeID, "failed:", rtErr)
 			}
 		}

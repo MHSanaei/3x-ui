@@ -1522,6 +1522,8 @@
       "externalTrafficInformInterval": "Harici trafik bildirim aralığı (saniye)",
       "restartXrayOnClientDisable": "İstemci Devre Dışı Bırakıldığında Xray'i Yeniden Başlat",
       "restartXrayOnClientDisableDesc": "Bir istemci artık sunulmadığında — süre dolumu veya trafik limiti nedeniyle otomatik, ya da elle devre dışı bırakıldığında veya silindiğinde — açık bağlantıları bitsin diye Xray'i yeniden başlatır.",
+      "restartXrayOnClientDepleted": "İstemci kotası dolduğunda veya süresi bittiğinde Xray’i yeniden başlat",
+      "nodeTrafficFetchTimeout": "Düğüm trafik sorgusu zaman aşımı (saniye)",
       "fragment": "Parçalama",
       "fragmentDesc": "TLS merhaba paketinin parçalanmasını etkinleştirir.",
       "fragmentSett": "Parçalama Ayarları",
