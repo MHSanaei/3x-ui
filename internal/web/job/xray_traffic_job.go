@@ -24,6 +24,8 @@ type XrayTrafficJob struct {
 	outboundService outbound.OutboundService
 	runMu           sync.Mutex
 	pending         *xrayTrafficSample
+
+	externalInformInvalidLogged bool
 }
 
 type xrayTrafficSample struct {
@@ -129,10 +131,12 @@ func (j *XrayTrafficJob) Run() {
 	if needRestart {
 		j.xrayService.SetToNeedRestart()
 	}
-	if ExternalTrafficInformEnable, err := j.settingService.GetExternalTrafficInformEnable(); ExternalTrafficInformEnable {
-		j.informTrafficToExternalAPI(traffics, clientTraffics)
-	} else if err != nil {
+	if enabled, err := j.settingService.GetExternalTrafficInformEnable(); err != nil {
 		logger.Warning("get ExternalTrafficInformEnable failed:", err)
+	} else if enabled {
+		j.informTrafficToExternalAPI(traffics, clientTraffics)
+	} else {
+		j.externalInformInvalidLogged = false
 	}
 
 	// Live online statistics require a running core. The committed sample does not.
@@ -256,6 +260,22 @@ func (j *XrayTrafficJob) Run() {
 	}
 }
 
+// externalInformDestination never echoes a malformed URI: url.Parse errors quote it,
+// credentials included. Destination checks name only the host, so those pass through.
+func externalInformDestination(raw string) (destination, skipReason string) {
+	clean, err := service.SanitizeHTTPURL(raw)
+	if err != nil {
+		return "", "ExternalTrafficInformURI is not a valid http(s) URL"
+	}
+	if clean == "" {
+		return "", "ExternalTrafficInformURI is empty"
+	}
+	if clean, err = service.SanitizePublicHTTPURL(clean, false); err != nil {
+		return "", err.Error()
+	}
+	return clean, ""
+}
+
 func (j *XrayTrafficJob) informTrafficToExternalAPI(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) {
 	if len(inboundTraffics) == 0 && len(clientTraffics) == 0 {
 		return
@@ -265,11 +285,15 @@ func (j *XrayTrafficJob) informTrafficToExternalAPI(inboundTraffics []*xray.Traf
 		logger.Warning("get ExternalTrafficInformURI failed:", err)
 		return
 	}
-	informURL, err = service.SanitizePublicHTTPURL(informURL, false)
-	if err != nil {
-		logger.Warning("ExternalTrafficInformURI blocked:", err)
+	informURL, skipReason := externalInformDestination(informURL)
+	if skipReason != "" {
+		if !j.externalInformInvalidLogged {
+			logger.Warning("Skipping external traffic notification: " + skipReason)
+			j.externalInformInvalidLogged = true
+		}
 		return
 	}
+	j.externalInformInvalidLogged = false
 	requestBody, err := json.Marshal(map[string]any{"clientTraffics": clientTraffics, "inboundTraffics": inboundTraffics})
 	if err != nil {
 		logger.Warning("parse client/inbound traffic failed:", err)
