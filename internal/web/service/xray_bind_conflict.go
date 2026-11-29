@@ -2,9 +2,14 @@ package service
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
+	"syscall"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -22,8 +27,76 @@ type bindConflict struct {
 }
 
 func (c bindConflict) String() string {
+	if c.tagB == "" {
+		return fmt.Sprintf("inbound %q cannot bind %s:%d (%s): another process holds it",
+			c.tagA, displayListen(c.listen), c.port, transportTagSuffix(c.shared))
+	}
 	return fmt.Sprintf("inbounds %q and %q both bind %s:%d (%s)",
 		c.tagA, c.tagB, displayListen(c.listen), c.port, transportTagSuffix(c.shared))
+}
+
+// socketsHeldElsewhere reports sockets newCfg adds that another process already holds.
+// Sockets the running config serves are the core's own and are never probed.
+func socketsHeldElsewhere(newCfg, runningCfg *xray.Config) []bindConflict {
+	if newCfg == nil {
+		return nil
+	}
+	var conflicts []bindConflict
+	for i := range newCfg.InboundConfigs {
+		ib := &newCfg.InboundConfigs[i]
+		bind := bindAddr{listen: configListen(ib.Listen), v6only: streamV6Only(string(ib.StreamSettings))}
+		wanted := configTransports(ib)
+		if runningCfg != nil {
+			for j := range runningCfg.InboundConfigs {
+				running := &runningCfg.InboundConfigs[j]
+				runningBind := bindAddr{listen: configListen(running.Listen), v6only: streamV6Only(string(running.StreamSettings))}
+				if running.Port == ib.Port && listenOverlaps(bind, runningBind) {
+					wanted &^= configTransports(running)
+				}
+			}
+		}
+		var held transportBits
+		for _, transport := range []transportBits{transportTCP, transportUDP} {
+			if wanted&transport != 0 && heldByAnotherProcess(bind, ib.Port, transport) {
+				held |= transport
+			}
+		}
+		if held != 0 {
+			conflicts = append(conflicts, bindConflict{tagA: ib.Tag, listen: bind.listen, port: ib.Port, shared: held})
+		}
+	}
+	slices.SortFunc(conflicts, func(a, b bindConflict) int {
+		return cmp.Or(cmp.Compare(a.port, b.port), cmp.Compare(a.tagA, b.tagA))
+	})
+	return conflicts
+}
+
+// heldByAnotherProcess binds the socket the way the core will and lets it go again.
+// Only "address in use" counts: any other failure is the core's own to report.
+func heldByAnotherProcess(bind bindAddr, port int, transport transportBits) bool {
+	host := bind.listen
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	suffix := ""
+	if bind.v6only {
+		suffix = "6"
+	}
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	listen := net.ListenConfig{Control: coreListenControl}
+	var err error
+	if transport == transportUDP {
+		var conn net.PacketConn
+		if conn, err = listen.ListenPacket(context.Background(), "udp"+suffix, address); err == nil {
+			_ = conn.Close()
+		}
+	} else {
+		var listener net.Listener
+		if listener, err = listen.Listen(context.Background(), "tcp"+suffix, address); err == nil {
+			_ = listener.Close()
+		}
+	}
+	return errors.Is(err, syscall.EADDRINUSE)
 }
 
 // bindConflicts reports inbounds of newCfg whose sockets collide. A collision the
