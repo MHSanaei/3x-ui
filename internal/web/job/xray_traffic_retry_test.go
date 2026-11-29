@@ -134,9 +134,6 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 
 	job.Run()
 	job.Run()
-	if len(informs) != 0 {
-		t.Error("the accounting job contacted the receiver inline")
-	}
 	if err := db.First(&client, client.Id).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +143,17 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	if !job.xrayService.IsNeedRestartAndSetFalse() {
 		t.Error("restart was not queued after disabling a client with Xray stopped")
 	}
-	job.externalInform.deliver(context.Background(), time.Now().Add(5*time.Second))
-	if len(informs) != 1 {
-		t.Errorf("sent %d external reports, want 1", len(informs))
-	} else if report := <-informs; len(report.Clients) != 1 || report.Clients[0].Email != client.Email || report.Clients[0].Up != 10 {
-		t.Errorf("external report did not include the committed delta: %+v", report)
+	// The report leaves the accounting tick on its own goroutine, and the idle second run adds none.
+	select {
+	case report := <-informs:
+		if len(report.Clients) != 1 || report.Clients[0].Email != client.Email || report.Clients[0].Up != 10 {
+			t.Errorf("external report did not include the committed delta: %+v", report)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the committed delta was never reported")
+	}
+	if len(informs) != 0 {
+		t.Errorf("sent %d extra external reports, want exactly 1", len(informs))
 	}
 	select {
 	case data := <-listener.Send:

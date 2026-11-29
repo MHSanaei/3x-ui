@@ -32,7 +32,7 @@ func TestExternalTrafficInformIntervalSurvivesLegacySave(t *testing.T) {
 	if err := service.UpdateAllSetting(all, SecretClears{}); err == nil || err.Error() != "external traffic inform interval must be between 5 and 3600 seconds" {
 		t.Fatalf("invalid interval save = %v", err)
 	}
-	cfg, err := service.GetExternalTrafficInformConfig(t.Context())
+	cfg, err := service.GetExternalTrafficInformConfig()
 	if err != nil || cfg.Interval != time.Minute || cfg.URI != "https://example.test/traffic" {
 		t.Fatalf("effective configuration = %+v, error = %v", cfg, err)
 	}

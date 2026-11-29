@@ -163,16 +163,12 @@ These have their own settings groups and pages:
 The **External traffic inform interval** controls how often the panel sends the
 external webhook. It defaults to 5 seconds and accepts values from 5 to 3600
 seconds. Traffic accounting, quota enforcement and online updates keep their
-five-second poll. The webhook sends the accumulated deltas for each client
-email and each inbound or outbound tag.
+five-second poll. Each webhook carries the deltas summed since the previous
+one, per client email and per inbound or outbound tag.
 
-The delivery worker is separate from accounting. On a transport failure, HTTP
-408, 429 or 5xx, it backs off and makes up to four attempts in total with the same
-batch and `Idempotency-Key`. A 2xx acknowledges the batch. Other statuses or
-exhausted attempts discard the batch with a warning so later deltas can be sent.
-Receivers must deduplicate by the key to avoid double counting if a response is
-lost. Queued deltas are held in memory, with one batch being
-delivered or retried and one accumulating. Disabling the webhook or changing
-its destination clears the queue. A panel process exit also loses unacknowledged
-notifications. When the pending batch reaches its limit, it keeps accumulating
-deltas for known keys and warns that extra keys were skipped.
+The request is sent outside the accounting poll, so a slow receiver cannot
+delay accounting. Each batch is sent once. If the receiver does not answer with
+a 2xx status within 3 seconds, the panel drops that batch, logs one warning
+with the reason, and logs again when deliveries resume. Deltas waiting for the
+next send are held in memory: disabling the webhook or a panel process exit
+discards them.

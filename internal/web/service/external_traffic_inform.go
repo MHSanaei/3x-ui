@@ -1,8 +1,6 @@
 package service
 
 import (
-	"context"
-	"errors"
 	"strconv"
 	"time"
 
@@ -10,42 +8,52 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-const externalTrafficInformIntervalKey = "externalTrafficInformInterval"
+const (
+	externalTrafficInformIntervalKey = "externalTrafficInformInterval"
+	minExternalTrafficInformInterval = 5
+	maxExternalTrafficInformInterval = 3600
+)
 
+// ExternalTrafficInformConfig is one committed snapshot of the webhook settings.
 type ExternalTrafficInformConfig struct {
+	Enabled  bool
 	URI      string
 	Interval time.Duration
+	// SkipReason says why an enabled webhook cannot be sent; it never quotes the stored URI.
+	SkipReason string
 }
 
-// GetExternalTrafficInformConfig reads one committed settings snapshot without network I/O.
-func (s *SettingService) GetExternalTrafficInformConfig(ctx context.Context) (ExternalTrafficInformConfig, error) {
+func (s *SettingService) GetExternalTrafficInformConfig() (ExternalTrafficInformConfig, error) {
 	keys := []string{"externalTrafficInformEnable", "externalTrafficInformURI", externalTrafficInformIntervalKey}
 	var rows []model.Setting
-	if err := database.GetDB().WithContext(ctx).Where("key IN ?", keys).Find(&rows).Error; err != nil {
+	if err := database.GetDB().Where("key IN ?", keys).Find(&rows).Error; err != nil {
 		return ExternalTrafficInformConfig{}, err
 	}
-	settings := make(map[string]string, len(rows))
+	stored := make(map[string]string, len(rows))
 	for _, row := range rows {
-		settings[row.Key] = row.Value
+		stored[row.Key] = row.Value
 	}
-	enabled, err := strconv.ParseBool(effectiveSettingValue("externalTrafficInformEnable", settings["externalTrafficInformEnable"]))
-	if err != nil {
-		return ExternalTrafficInformConfig{}, errors.New("invalid external traffic inform enable flag")
-	}
-	if !enabled {
+	effective := func(key string) string { return effectiveSettingValue(key, stored[key]) }
+	if effective("externalTrafficInformEnable") != "true" {
 		return ExternalTrafficInformConfig{}, nil
 	}
-	seconds, err := strconv.Atoi(effectiveSettingValue(externalTrafficInformIntervalKey, settings[externalTrafficInformIntervalKey]))
+	seconds, err := strconv.Atoi(effective(externalTrafficInformIntervalKey))
 	if err != nil || !validExternalTrafficInformInterval(seconds) {
-		return ExternalTrafficInformConfig{}, errors.New("invalid external traffic inform interval")
+		seconds = minExternalTrafficInformInterval
 	}
-	uri, err := SanitizeHTTPURL(settings["externalTrafficInformURI"])
-	if err != nil || uri == "" {
-		return ExternalTrafficInformConfig{}, errors.New("missing or invalid external traffic inform URI")
+	cfg := ExternalTrafficInformConfig{Enabled: true, Interval: time.Duration(seconds) * time.Second}
+	// A url.Parse error quotes the URI, credentials included, so it is not passed on.
+	switch uri, err := SanitizeHTTPURL(stored["externalTrafficInformURI"]); {
+	case err != nil:
+		cfg.SkipReason = "ExternalTrafficInformURI is not a valid http(s) URL"
+	case uri == "":
+		cfg.SkipReason = "ExternalTrafficInformURI is empty"
+	default:
+		cfg.URI = uri
 	}
-	return ExternalTrafficInformConfig{URI: uri, Interval: time.Duration(seconds) * time.Second}, nil
+	return cfg, nil
 }
 
 func validExternalTrafficInformInterval(seconds int) bool {
-	return seconds >= 5 && seconds <= 3600
+	return seconds >= minExternalTrafficInformInterval && seconds <= maxExternalTrafficInformInterval
 }
