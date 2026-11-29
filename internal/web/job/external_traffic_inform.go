@@ -80,7 +80,8 @@ type externalTrafficInform struct {
 	lost     int
 }
 
-// collect adds one accounting tick's deltas and hands out the batch once its interval has passed.
+// collect adds one accounting poll's deltas and hands out the batch once its interval has passed.
+// now is when the poll fired, not when its accounting finished.
 func (j *externalTrafficInform) collect(now time.Time, traffics []*xray.Traffic, clients []*xray.ClientTraffic) (due *trafficInformBatch, uri string) {
 	cfg, err := j.settingService.GetExternalTrafficInformConfig()
 	j.mu.Lock()
@@ -106,7 +107,9 @@ func (j *externalTrafficInform) collect(now time.Time, traffics []*xray.Traffic,
 		return nil, ""
 	}
 	due, j.pending = j.pending, nil
-	j.nextSend = now.Add(cfg.Interval)
+	// Polls fire on whole seconds, each a few milliseconds late: without the truncation
+	// the next poll lands just before nextSend and a 5s interval sends every 10s.
+	j.nextSend = now.Truncate(time.Second).Add(cfg.Interval)
 	return due, cfg.URI
 }
 

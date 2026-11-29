@@ -97,6 +97,7 @@ func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.Cl
 // real-time updates over WebSocket using compact delta payloads — no REST
 // fallback, scales to 10k–20k+ clients per inbound.
 func (j *XrayTrafficJob) Run() {
+	polledAt := time.Now()
 	j.runMu.Lock()
 	defer j.runMu.Unlock()
 	if j.pending == nil && !j.xrayService.IsXrayRunning() {
@@ -125,7 +126,7 @@ func (j *XrayTrafficJob) Run() {
 	if needRestart {
 		j.xrayService.SetToNeedRestartFrom(service.XrayOriginTrafficAccounting)
 	}
-	if batch, uri := j.externalInform.collect(time.Now(), traffics, clientTraffics); batch != nil {
+	if batch, uri := j.externalInform.collect(polledAt, traffics, clientTraffics); batch != nil {
 		// Off the accounting tick: a slow receiver must not delay the next poll.
 		common.GoRecover("external-traffic-inform", func() { j.externalInform.deliver(batch, uri) })
 	}

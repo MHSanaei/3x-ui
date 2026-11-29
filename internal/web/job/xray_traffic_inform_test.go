@@ -127,6 +127,20 @@ func TestExternalInformSumsDeltasUntilTheIntervalPasses(t *testing.T) {
 	}
 }
 
+func TestExternalInformKeepsPaceWithTheAccountingPoll(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	inform := new(externalTrafficInform)
+	enableExternalInform(t, inform, "http://192.0.2.1/traffic", 0)
+	// The poll fires on whole seconds, each time a few milliseconds late by a different amount.
+	base := time.Date(2026, 11, 29, 13, 38, 0, 0, time.UTC)
+	for i, lateness := range []time.Duration{12 * time.Millisecond, 9 * time.Millisecond, 4 * time.Millisecond, 30 * time.Millisecond} {
+		tick := base.Add(time.Duration(i)*5*time.Second + lateness)
+		if batch, _ := inform.collect(tick, nil, []*xray.ClientTraffic{{Email: "x@test", Up: 1}}); batch == nil {
+			t.Fatalf("poll %d at +%s was held back: the default interval must send on every poll", i+1, tick.Sub(base))
+		}
+	}
+}
+
 func TestExternalInformSendsAFailedBatchOnlyOnce(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 	inform := new(externalTrafficInform)
