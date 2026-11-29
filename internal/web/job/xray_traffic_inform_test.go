@@ -115,16 +115,17 @@ func TestXrayTrafficSkipsInvalidExternalInformWithoutLosingCommittedDeltas(t *te
 	t.Cleanup(func() { externalInformClient = oldClient })
 
 	job := NewXrayTrafficJob()
-	const warning = "Skipping external traffic notification because ExternalTrafficInformURI is empty or invalid"
-	countWarnings := func() int {
-		count := 0
+	const warning = "Skipping external traffic notification: "
+	skipWarnings := func() []string {
+		var reasons []string
 		for _, line := range logger.GetLogs(10240, "WARNING") {
-			if strings.HasSuffix(line, warning) {
-				count++
+			if _, reason, found := strings.Cut(line, warning); found {
+				reasons = append(reasons, reason)
 			}
 		}
-		return count
+		return reasons
 	}
+	countWarnings := func() int { return len(skipWarnings()) }
 	before := countWarnings()
 	run := func(enabled bool, uri, sampleID string) {
 		t.Helper()
@@ -148,6 +149,10 @@ func TestXrayTrafficSkipsInvalidExternalInformWithoutLosingCommittedDeltas(t *te
 	run(true, "http://127.0.0.1/traffic", "blocked")
 	if got := countWarnings() - before; got != 2 {
 		t.Errorf("warnings across two invalid episodes = %d, want 2", got)
+	}
+	// GetLogs returns newest first: a rejected destination must say why it was rejected.
+	if reasons := skipWarnings(); len(reasons) == 0 || reasons[0] != "blocked private/internal address 127.0.0.1" {
+		t.Errorf("blocked destination warning = %q, want the private-address reason", reasons)
 	}
 	for _, line := range logger.GetLogs(32, "WARNING") {
 		if strings.Contains(line, "ExternalTrafficInformURI") && strings.Contains(line, "synthetic-secret") {

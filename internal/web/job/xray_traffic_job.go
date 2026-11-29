@@ -260,6 +260,22 @@ func (j *XrayTrafficJob) Run() {
 	}
 }
 
+// externalInformDestination never echoes a malformed URI: url.Parse errors quote it,
+// credentials included. Destination checks name only the host, so those pass through.
+func externalInformDestination(raw string) (destination, skipReason string) {
+	clean, err := service.SanitizeHTTPURL(raw)
+	if err != nil {
+		return "", "ExternalTrafficInformURI is not a valid http(s) URL"
+	}
+	if clean == "" {
+		return "", "ExternalTrafficInformURI is empty"
+	}
+	if clean, err = service.SanitizePublicHTTPURL(clean, false); err != nil {
+		return "", err.Error()
+	}
+	return clean, ""
+}
+
 func (j *XrayTrafficJob) informTrafficToExternalAPI(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) {
 	if len(inboundTraffics) == 0 && len(clientTraffics) == 0 {
 		return
@@ -269,10 +285,10 @@ func (j *XrayTrafficJob) informTrafficToExternalAPI(inboundTraffics []*xray.Traf
 		logger.Warning("get ExternalTrafficInformURI failed:", err)
 		return
 	}
-	informURL, err = service.SanitizePublicHTTPURL(informURL, false)
-	if err != nil || informURL == "" {
+	informURL, skipReason := externalInformDestination(informURL)
+	if skipReason != "" {
 		if !j.externalInformInvalidLogged {
-			logger.Warning("Skipping external traffic notification because ExternalTrafficInformURI is empty or invalid")
+			logger.Warning("Skipping external traffic notification: " + skipReason)
 			j.externalInformInvalidLogged = true
 		}
 		return
