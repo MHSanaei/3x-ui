@@ -126,6 +126,32 @@ func checkPanelListenersFree(db *gorm.DB, next []panelListener) error {
 	return nil
 }
 
+// PanelListenerCollisions describes each enabled local inbound that binds a socket the
+// panel holds under the stored settings; Xray cannot start while one exists.
+func (s *SettingService) PanelListenerCollisions() ([]string, error) {
+	listeners, err := livePanelListeners()
+	if err != nil {
+		return nil, err
+	}
+	ports := make([]int, 0, len(listeners))
+	for _, l := range listeners {
+		ports = append(ports, l.port)
+	}
+	var rows []*model.Inbound
+	if err := database.GetDB().Model(model.Inbound{}).
+		Where("node_id IS NULL AND enable = ? AND port IN ?", true, ports).
+		Order("id").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	var collisions []string
+	for _, row := range rows {
+		if l := panelListenerClaiming(listeners, row); l != nil {
+			collisions = append(collisions, "inbound "+inboundLabel(row.Remark, row.Tag, row.Id)+" cannot start: "+l.conflict().String())
+		}
+	}
+	return collisions, nil
+}
+
 func allSettingListeners(all *entity.AllSetting) ([]panelListener, error) {
 	values := map[string]string{
 		"webListen": all.WebListen,

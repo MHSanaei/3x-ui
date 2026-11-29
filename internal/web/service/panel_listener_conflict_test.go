@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
@@ -202,6 +203,39 @@ func TestPanelListenerCannotMoveOntoAnInbound(t *testing.T) {
 			t.Fatalf("SetListen error = %v, want %q", err, want)
 		}
 	})
+}
+
+// A reset is the way back into a panel whose port was forgotten, so it is never
+// refused; it has to say which inbounds the default ports now collide with.
+func TestResetSettingsReportsInboundsOnTheDefaultPorts(t *testing.T) {
+	setupConflictDB(t)
+	seedPanelSettings(t, map[string]string{"webPort": "8443", "subPort": "9443"})
+	seedInboundConflict(t, "on-sub-port", "", 2096, model.VLESS, rawTCPStream, vlessNoUsers)
+	seedInboundConflict(t, "elsewhere", "", 44321, model.VLESS, rawTCPStream, vlessNoUsers)
+	disabled := &model.Inbound{Tag: "disabled-on-web-port", Enable: true, Port: 2053, Protocol: model.VLESS, StreamSettings: rawTCPStream, Settings: vlessNoUsers}
+	if err := database.GetDB().Create(disabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(disabled).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := &SettingService{}
+
+	before, err := s.PanelListenerCollisions()
+	if err != nil || len(before) != 0 {
+		t.Fatalf("collisions before the reset = %q, error=%v, want none: the panel is on 8443 and 9443", before, err)
+	}
+	if err := s.ResetSettings(); err != nil {
+		t.Fatalf("ResetSettings: %v", err)
+	}
+	after, err := s.PanelListenerCollisions()
+	if err != nil {
+		t.Fatalf("PanelListenerCollisions: %v", err)
+	}
+	want := []string{"inbound 'on-sub-port' (#1) cannot start: port 2096 (tcp) already used by this panel's own subscription listener on *"}
+	if !slices.Equal(after, want) {
+		t.Fatalf("collisions after the reset = %q, want %q", after, want)
+	}
 }
 
 // restoreBackupBytes builds a real panel database in its own folder and returns
