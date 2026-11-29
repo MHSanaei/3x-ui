@@ -4418,6 +4418,11 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": 3,
         "type": "integer"
       },
+      "onlineTotalCount": {
+        "description": "OnlineTotalCount also counts clients on inbounds this panel does not sync.",
+        "example": 7,
+        "type": "integer"
+      },
       "outboundTag": {
         "type": "string"
       },
@@ -4521,6 +4526,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "netDown",
       "netUp",
       "onlineCount",
+      "onlineTotalCount",
       "outboundTag",
       "panelVersion",
       "pinnedCertSha256",
@@ -4743,6 +4749,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": 5,
         "type": "integer"
       },
+      "onlineTotalCount": {
+        "example": 9,
+        "type": "integer"
+      },
       "outboundTag": {
         "example": "direct",
         "type": "string"
@@ -4836,6 +4846,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "netDown",
       "netUp",
       "onlineCount",
+      "onlineTotalCount",
       "outboundTag",
       "panelVersion",
       "pinnedCertSha256",

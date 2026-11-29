@@ -1,13 +1,13 @@
 package job
 
 import (
-	"context"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
@@ -50,9 +50,15 @@ const clientStatsSnapshotMaxClients = 5000
 // frame from growing with the client count — at 5k clients it was carrying about
 // a megabyte of zeros every five seconds.
 func splitMovedClientTraffics(clientTraffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, []string, map[string]bool) {
-	moved := make([]*xray.ClientTraffic, 0, len(clientTraffics))
-	emails := make([]string, 0, len(clientTraffics))
-	active := make(map[string]bool, len(clientTraffics))
+	capacity := 0
+	for _, ct := range clientTraffics {
+		if ct != nil && ct.Up+ct.Down > 0 {
+			capacity++
+		}
+	}
+	moved := make([]*xray.ClientTraffic, 0, capacity)
+	emails := make([]string, 0, capacity)
+	active := make(map[string]bool, capacity)
 	for _, ct := range clientTraffics {
 		if ct == nil || ct.Up+ct.Down <= 0 {
 			continue
@@ -119,7 +125,10 @@ func (j *XrayTrafficJob) Run() {
 	if needRestart {
 		j.xrayService.SetToNeedRestart()
 	}
-	j.externalInform.enqueue(context.Background(), traffics, clientTraffics)
+	if batch, uri := j.externalInform.collect(time.Now(), traffics, clientTraffics); batch != nil {
+		// Off the accounting tick: a slow receiver must not delay the next poll.
+		common.GoRecover("external-traffic-inform", func() { j.externalInform.deliver(batch, uri) })
+	}
 
 	// Live online statistics require a running core. The committed sample does not.
 	if !j.xrayService.IsXrayRunning() {
@@ -239,18 +248,5 @@ func (j *XrayTrafficJob) Run() {
 		websocket.BroadcastOutbounds(updatedOutbounds)
 	} else if err != nil {
 		logger.Warning("get all outbounds for websocket failed:", err)
-	}
-}
-
-func (j *XrayTrafficJob) RunExternalTrafficInform(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			j.externalInform.deliver(ctx, now)
-		}
 	}
 }

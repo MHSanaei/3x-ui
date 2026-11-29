@@ -260,10 +260,13 @@ func (s *NodeService) recountByGuid(nodes []*model.Node, selfGuid string) {
 	}
 
 	onlineByGuid := s.onlineEmailsByGuid()
+	onlineTotals := (&InboundService{}).GetNodeOnlineTotals()
 	for _, n := range nodes {
 		guid := effectiveNodeGuid(n, ambiguous)
 		n.InboundCount = inboundCountByGuid[guid]
 		n.OnlineCount = len(onlineByGuid[guid])
+		// Keyed by node id, so a transitive sub-node (id 0) never has one.
+		n.OnlineTotalCount = onlineTotals[n.Id]
 		n.DepletedCount = depletedByGuid[guid]
 		n.DisabledCount = disabledByGuid[guid]
 		n.ActiveCount = activeByGuid[guid]

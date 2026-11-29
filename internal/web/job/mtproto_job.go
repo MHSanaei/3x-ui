@@ -41,11 +41,27 @@ func (j *MtprotoJob) Run() {
 	mgr := mtproto.GetManager()
 	mgr.Reconcile(desired)
 
-	deltas, onlineEmails := mgr.CollectTraffic()
+	deltas, fronted, onlineEmails := mgr.CollectTraffic()
+	traffics, clientTraffics := rollUpMtprotoTraffic(deltas, fronted, routedTags)
 
-	// A routed inbound's total is already metered through the Xray bridge by
-	// xray_traffic_job, so only non-routed inbounds are rolled up here; per-client
-	// deltas are always kept, since the bridge cannot tell mtproto users apart.
+	if len(traffics) > 0 || len(clientTraffics) > 0 {
+		if _, _, err := j.inboundService.AddTraffic(traffics, clientTraffics); err != nil {
+			logger.Warning("mtproto job: add traffic failed:", err)
+		}
+	}
+
+	j.inboundService.RefreshLocalOnlineClients(onlineEmails, activeTags)
+}
+
+// rollUpMtprotoTraffic turns scraped mtg deltas into inbound and client traffic.
+// Fronted bytes join every inbound's total: mtg dials the fronting target itself, past Xray.
+func rollUpMtprotoTraffic(
+	deltas []mtproto.Traffic,
+	fronted []mtproto.FrontedTraffic,
+	routedTags map[string]bool,
+) ([]*xray.Traffic, []*xray.ClientTraffic) {
+	// xray_traffic_job already meters a routed inbound's client bytes through the bridge;
+	// per-client deltas are always kept, since the bridge cannot tell mtproto users apart.
 	clientTraffics := make([]*xray.ClientTraffic, 0, len(deltas))
 	inboundUp := make(map[string]int64)
 	inboundDown := make(map[string]int64)
@@ -60,6 +76,10 @@ func (j *MtprotoJob) Run() {
 			inboundDown[d.Tag] += d.Down
 		}
 	}
+	for _, f := range fronted {
+		inboundUp[f.Tag] += f.Up
+		inboundDown[f.Tag] += f.Down
+	}
 
 	traffics := make([]*xray.Traffic, 0, len(inboundUp))
 	for tag, up := range inboundUp {
@@ -70,12 +90,5 @@ func (j *MtprotoJob) Run() {
 			Down:      inboundDown[tag],
 		})
 	}
-
-	if len(traffics) > 0 || len(clientTraffics) > 0 {
-		if _, _, err := j.inboundService.AddTraffic(traffics, clientTraffics); err != nil {
-			logger.Warning("mtproto job: add traffic failed:", err)
-		}
-	}
-
-	j.inboundService.RefreshLocalOnlineClients(onlineEmails, activeTags)
+	return traffics, clientTraffics
 }

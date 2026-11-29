@@ -163,6 +163,11 @@ func (s *NodeService) populateClientCounts(db *gorm.DB, nodes []*model.Node) {
 }
 
 func (s *NodeService) enrichDashboardStats(db *gorm.DB, nodes []*model.Node) {
+	// Set before the early returns: a node with nothing synced still has clients online.
+	onlineTotals := (&InboundService{}).GetNodeOnlineTotals()
+	for _, n := range nodes {
+		n.OnlineTotalCount = onlineTotals[n.Id]
+	}
 	type inboundRow struct {
 		Id     int
 		NodeID int `gorm:"column:node_id"`
