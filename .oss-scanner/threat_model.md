@@ -207,8 +207,10 @@ or the admin's browser as something other than data.
 ## How to exercise it
 
 - Checkout at `/src`. The panel binary is `/usr/local/bin/x-ui` (built with
-  `-N -l`), Xray-core is `/usr/local/bin/xray`, and the sidecars and geo
-  files are in `/src/build/bin`. `sqlite3`, `curl` and `jq` are installed.
+  `-N -l`), Xray-core is `/usr/local/bin/xray` (the release build the panel
+  runs), and the sidecars and geo files are in `/src/build/bin`.
+  `/usr/local/bin/xray-e2e` is the core built from the `go.mod` pin, which
+  `XRAY_E2E_BINARY` points at. `sqlite3`, `curl` and `jq` are installed.
   There is no network; `GOPROXY=off` and npm is offline.
 - Go tests: `cd /src && go test -count=1 ./...`. Real-DB helpers live in
   `internal/database/dbtest` (`dbtest.InitDB(t, path)`); `internal/sub`'s
