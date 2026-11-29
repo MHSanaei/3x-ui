@@ -226,6 +226,7 @@ ip_ssl_shell_quote() {
 ip_ssl_issue_and_install() (
     local acme="$1" ipv4="$2" ipv6="$3" port="$4" cert_dir="$5" reload="$6"
     local stage='' attempted=0 installed=0 code=0 file restored
+    local acme_home="${acme%/*}" renewal_backup entry
     local quoted_cert quoted_key validation check_key reload_guard
     local -a domain_args=(-d "$ipv4")
     if ! ip_ssl_ipv4 "$ipv4" || { [[ -n "$ipv6" ]] && ! ip_ssl_public_ipv6 "$ipv6"; }; then
@@ -235,11 +236,26 @@ ip_ssl_issue_and_install() (
     [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || return 1
     [[ -z "$ipv6" ]] || domain_args+=(-d "$ipv6")
     ip_ssl_prepare_listener "$acme" "$port" "$ipv6" || return 1
+    renewal_backup=$(mktemp -d "$acme_home/.xui-acme.XXXXXX") || return 1
+    for entry in "$ipv4" "${ipv4}_ecc"; do
+        [[ ! -d "$acme_home/$entry" ]] || cp -a -- "$acme_home/$entry" "$renewal_backup/$entry" || {
+            rm -rf -- "$renewal_backup"
+            return 1
+        }
+    done
     if ! "$acme" --issue "${domain_args[@]}" --standalone "${IP_SSL_LISTEN_ARGS[@]}" \
         --server letsencrypt --certificate-profile shortlived --days 6 --httpport "$port" --force; then
+        # acme.sh saves the requested names before it places the order, so a failed one would
+        # make cron renew the working certificate with the names that just failed.
+        for entry in "$ipv4" "${ipv4}_ecc"; do
+            rm -rf -- "${acme_home:?}/$entry"
+            [[ ! -d "$renewal_backup/$entry" ]] || mv -- "$renewal_backup/$entry" "$acme_home/$entry"
+        done
+        rm -rf -- "$renewal_backup"
         printf 'IP certificate issuance failed. Existing certificates and ACME data were preserved. Check external port 80 on every selected address.\n' >&2
         return 1
     fi
+    rm -rf -- "$renewal_backup"
 
     umask 077
     mkdir -p "$cert_dir" || return 1

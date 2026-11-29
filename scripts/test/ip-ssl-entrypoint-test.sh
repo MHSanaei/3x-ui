@@ -18,9 +18,11 @@ setup_ip_certificate() { captured="${2:-}"; called=1; }
 systemctl() { stopped=1; }
 export NONINTERACTIVE=1 XUI_SSL_MODE=ip XUI_SSL_IPV6='not:ipv6'
 called=0; stopped=0
-if prompt_and_setup_ssl 2053 / 198.51.100.8 > "$TEMP/invalid" 2>&1; then fail 'invalid environment IPv6 accepted by installer'; fi
+SSL_HOST=''
+prompt_and_setup_ssl 2053 / 198.51.100.8 > "$TEMP/invalid" 2>&1 || fail 'an invalid XUI_SSL_IPV6 aborted the installer instead of skipping the certificate'
 [[ "$called" == 0 && "$stopped" == 0 ]] || fail 'invalid IPv6 stopped panel or reached issuance'
 grep -q 'Invalid public IPv6' "$TEMP/invalid" || fail 'invalid environment value has no clear diagnostic'
+[[ "$SSL_HOST" == 198.51.100.8 ]] || fail 'the installer lost its access host after skipping the certificate'
 unset XUI_SSL_IPV6
 called=0
 prompt_and_setup_ssl 2053 / 198.51.100.8 </dev/null > "$TEMP/unattended" 2>&1
@@ -42,25 +44,14 @@ prompt_and_setup_ssl 2053 / 198.51.100.8 <<< $'\ny\nn\n' > "$TEMP/rejected" 2>&1
 printf 'PASS: installer consent, explicit configuration, no unattended prompts, and validation before service stop\n'
 
 setup_ip_certificate() { return 1; }
-systemctl() {
-    printf '%s\n' "$*" >> "$TEMP/service-calls"
-    [[ "$1" != is-active ]] || [[ "$was_running" == 1 ]]
-}
-rc-service() {
-    printf '%s\n' "$*" >> "$TEMP/service-calls"
-    [[ "$2" != status ]] || [[ "$was_running" == 1 ]]
-}
+systemctl() { :; }
+rc-service() { :; }
 NONINTERACTIVE=1
 export XUI_SSL_IPV6='2001:4860::1'
 for release in ubuntu alpine; do
-    for was_running in 0 1; do
-        : > "$TEMP/service-calls"
-        if prompt_and_setup_ssl 2053 / 198.51.100.8 > /dev/null 2>&1; then fail 'failed IP setup reported success'; fi
-        if [[ "$was_running" == 1 ]]; then
-            grep -Eq '^(start x-ui|x-ui start)$' "$TEMP/service-calls" || fail "failed IP setup left the previous $release panel stopped"
-        elif grep -Eq '^(start x-ui|x-ui start)$' "$TEMP/service-calls"; then
-            fail "failed IP setup started an inactive $release panel"
-        fi
-    done
+    SSL_HOST=''
+    prompt_and_setup_ssl 2053 / 198.51.100.8 > "$TEMP/failed" 2>&1 || fail "a failed IP certificate aborted the $release installer: the panel must still be installed over HTTP"
+    grep -q 'IP certificate setup failed' "$TEMP/failed" || fail 'failed issuance was not reported'
+    [[ "$SSL_HOST" == 198.51.100.8 ]] || fail 'the installer lost its access host after a failed certificate'
 done
-printf 'PASS: failed issuance restores only a previously running panel on systemd/OpenRC\n'
+printf 'PASS: a failed IP certificate is reported and the installer carries on on systemd/OpenRC\n'

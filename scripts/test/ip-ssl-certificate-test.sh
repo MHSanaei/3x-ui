@@ -26,7 +26,12 @@ printf 'CALL\n' >> "$ACME_LOG"
 printf 'arg=%s\n' "$@" >> "$ACME_LOG"
 case "$1" in
     --version) printf 'v3.1.5\n' ;;
-    --issue) [[ "$ACME_ISSUE_FAIL" != 1 ]] ;;
+    --issue)
+        # Like acme.sh, record the requested SAN set before the order can fail.
+        mkdir -p "$ACME_HOME/198.51.100.8_ecc"
+        printf "Le_Alt='%s'\n" "$*" > "$ACME_HOME/198.51.100.8_ecc/198.51.100.8.conf"
+        [[ "$ACME_ISSUE_FAIL" != 1 ]]
+        ;;
     --upgrade|--register-account) : ;;
     --installcert)
         key=''; cert=''; reload=''
@@ -45,6 +50,7 @@ esac
 MOCK
 chmod +x "$TEMP/mock acme"
 acme="$TEMP/mock acme"
+export ACME_HOME="$TEMP"
 reload="printf 'reloaded\\n' >> '$RELOAD_LOG'"
 port=$((20000+RANDOM))
 
@@ -53,7 +59,18 @@ if ip_ssl_issue_and_install "$acme" 198.51.100.8 '' "$port" "$cert_dir" "$reload
 cmp "$TEMP/old.pem" "$cert_dir/fullchain.pem" || fail 'issuance failure removed existing certificate'
 cmp "$TEMP/old.key" "$cert_dir/privkey.pem" || fail 'issuance failure removed existing key'
 [[ ! -f "$RELOAD_LOG" ]] || fail 'issuance failure reloaded panel'
+[[ ! -e "$ACME_HOME/198.51.100.8_ecc" ]] || fail 'a failed first order left a renewal entry that cron would retry every day'
 printf 'PASS: ACME failure preserves existing certificate and key\n'
+
+mkdir -p "$ACME_HOME/198.51.100.8_ecc"
+printf "Le_Alt='no'\nLe_NextRenewTime='1'\n" > "$ACME_HOME/198.51.100.8_ecc/198.51.100.8.conf"
+cp "$ACME_HOME/198.51.100.8_ecc/198.51.100.8.conf" "$TEMP/working.conf"
+if ip_ssl_issue_and_install "$acme" 198.51.100.8 '2001:4860::1' "$port" "$cert_dir" "$reload"; then fail 'ACME failure reported success'; fi
+cmp "$TEMP/working.conf" "$ACME_HOME/198.51.100.8_ecc/198.51.100.8.conf" || fail 'a failed IPv6 attempt rewrote the working certificate renewal entry'
+[[ -z "$(find "$ACME_HOME" -maxdepth 1 -name '.xui-acme.*')" ]] || fail 'the renewal entry backup was left behind'
+printf 'PASS: a failed order restores the renewal entry of the working certificate\n'
+rm -rf "$ACME_HOME/198.51.100.8_ecc"
+: > "$ACME_LOG"
 ACME_ISSUE_FAIL=0
 
 ip_ssl_issue_and_install "$acme" 198.51.100.8 '2001:4860::1' "$port" "$cert_dir" "$reload"
