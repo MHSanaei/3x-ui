@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -553,5 +554,38 @@ func TestUpdateInboundClientIps_AllowlistedIpIsNeitherCountedNorBanned(t *testin
 		if contains(string(body), "203.0.113.10") {
 			t.Fatalf("an allowlisted address reached the fail2ban log:\n%s", body)
 		}
+	}
+}
+
+// An MTProto client is served by mtg, not Xray: its addresses come from the sidecar
+// and must be recorded and limited even while the online-stats API has nothing.
+func TestRun_EnforcesIpLimitOnMtprotoClients(t *testing.T) {
+	setupIntegrationDB(t)
+	t.Setenv("XUI_ENABLE_FAIL2BAN", "true")
+	fakeFail2BanClient(t)
+
+	const email = "mtproto-user"
+	seedLinkedInboundWithClient(t, "inbound-mtproto", email, 1)
+
+	now := time.Now().Unix()
+	j := NewCheckClientIpJob()
+	j.mtprotoIPs = func() map[string]map[string]int64 {
+		return map[string]map[string]int64{email: {"203.0.113.30": now - 600, "203.0.113.31": now - 5}}
+	}
+	// The first scan only records; enforcement needs the stored row.
+	j.Run()
+	j.Run()
+
+	got := ipSet(readClientIps(t, email))
+	if _, kept := got["203.0.113.31"]; !kept || len(got) != 1 {
+		t.Fatalf("only the newest address stays recorded as live, got %v", got)
+	}
+	body, err := os.ReadFile(readIpLimitLogPath())
+	if err != nil {
+		t.Fatalf("read 3xipl.log: %v", err)
+	}
+	want := "[LIMIT_IP] Email = " + email + " || Disconnecting OLD IP = 203.0.113.30 || Timestamp = "
+	if !strings.Contains(string(body), want) || strings.Contains(string(body), "203.0.113.31") {
+		t.Fatalf("the oldest address alone must be queued for a ban, 3xipl.log:\n%s", body)
 	}
 }
