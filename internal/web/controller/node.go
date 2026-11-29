@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 
@@ -47,6 +49,8 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/mtls/ca", a.mtlsCa)
 	g.POST("/mtls/trustCA", a.setMtlsTrustCA)
 	g.POST("/mtls/reloadClient", a.reloadMtlsClient)
+	g.POST("/routing/control", a.routingControl)
+	g.POST("/routing/apply", a.routingApply)
 }
 
 // reloadMtlsClient validates the credential currently stored by the master and
@@ -87,6 +91,72 @@ func (a *NodeController) setMtlsTrustCA(c *gin.Context) {
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.saveMtls"), nil)
+}
+
+// routingControl stores a master-pushed policy and re-applies Xray when it is
+// running. A Xray that refuses the config reverts the policy and reports it.
+func (a *NodeController) routingControl(c *gin.Context) {
+	scopeValue, _ := c.Get("api_token_scope")
+	scope, _ := scopeValue.(string)
+	// Master-only: mirrors the inbound master-push gate, so a node's own
+	// panel users cannot forge a master routing push.
+	if !model.IsNodeSyncApiScope(scope) && c.GetHeader(wirecodec.MasterPushHeader) == "" {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), errors.New("master only"))
+		return
+	}
+	var req struct {
+		Rules string `json:"rules"`
+	}
+	if err := c.ShouldBind(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), err)
+		return
+	}
+	prevRules, _ := (&service.XraySettingService{}).GetMasterRoutingRules()
+	if err := (&service.XraySettingService{}).SaveMasterRoutingRules(req.Rules); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), err)
+		return
+	}
+	// A stopped Xray picks the policy up at next start; only a running Xray
+	// can reject it, in which case the previous working policy is restored.
+	if a.xrayService.IsXrayRunning() {
+		if err := a.xrayService.RestartXray(false); err != nil {
+			logger.Warning("apply node routing policy, re-apply Xray failed:", err)
+			_ = (&service.XraySettingService{}).SaveMasterRoutingRules(prevRules)
+			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), err)
+			return
+		}
+	}
+	jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), nil)
+}
+
+// routingApply pushes the shared policy to the given nodes and mirrors it on
+// their rows; an explicit rules payload wins over the stored policy.
+func (a *NodeController) routingApply(c *gin.Context) {
+	var req struct {
+		NodeIds []int  `json:"nodeIds" form:"nodeIds"`
+		Rules   string `json:"rules" form:"rules"`
+		Clear   bool   `json:"clear" form:"clear"`
+	}
+	if err := c.ShouldBind(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingApply"), err)
+		return
+	}
+	var rules string
+	switch {
+	case req.Clear:
+		rules = ""
+	case req.Rules != "":
+		rules = req.Rules
+	default:
+		var err error
+		rules, err = (&service.SettingService{}).GetNodeRoutingRules()
+		if err != nil {
+			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingApply"), err)
+			return
+		}
+	}
+	results, err := a.nodeService.ApplyRoutingControl(req.NodeIds, rules)
+	jsonObj(c, results, err)
 }
 
 func (a *NodeController) list(c *gin.Context) {

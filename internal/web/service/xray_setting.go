@@ -76,6 +76,15 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 	return s.saveSetting("xrayTemplateConfig", newXraySettings)
 }
 
+// SaveMasterRoutingRules validates a master push before storing it, so a bad
+// policy can never corrupt the node's own routing config.
+func (s *XraySettingService) SaveMasterRoutingRules(rules string) error {
+	if err := validateNodeRoutingRules(rules); err != nil {
+		return err
+	}
+	return s.SetMasterRoutingRules(strings.TrimSpace(rules))
+}
+
 func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {
 	xrayConfig := &xray.Config{}
 	err := json.Unmarshal([]byte(XrayTemplateConfig), xrayConfig)

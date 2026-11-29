@@ -120,6 +120,7 @@ func run(root, outDir string) error {
 				"MLKEM768Response",
 				"NodeMutationRequest",
 				"NodeView",
+				"NodeRoutingApplyResult",
 				"ProbeResultUI",
 				"RealityScanResult",
 				"RealityWatchEntry",

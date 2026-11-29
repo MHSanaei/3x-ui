@@ -129,6 +129,7 @@
     "pinSidebar": "Ghim thanh bên",
     "unpinSidebar": "Bỏ ghim thanh bên",
     "subFormats": "Sub Formats",
+    "nodeRouting": "Node Routing",
     "themeLight": "Sáng",
     "themeDark": "Tối",
     "themeUltraDark": "Siêu tối",
@@ -1294,7 +1295,9 @@
         "updateResult": "Đã kích hoạt cập nhật trên {ok} node, {failed} thất bại",
         "updateNoneEligible": "Chọn ít nhất một node trực tuyến và đang bật",
         "saveMtls": "Lưu mTLS nút",
-        "reloadMtls": "Reload master mTLS credential"
+        "reloadMtls": "Reload master mTLS credential",
+        "routingControl": "Node routing policy",
+        "routingApply": "Apply node routing policy"
       },
       "tlsVerifyMode": "Xác minh TLS",
       "tlsVerifyModeHint": "Cách panel xác thực chứng chỉ HTTPS của node. Ghim hoặc Bỏ qua dành cho chứng chỉ tự ký (chỉ node https).",
@@ -2014,7 +2017,9 @@
       "wechatReportTime": "Lịch báo cáo",
       "wechatReportTimeDesc": "Dùng biểu thức cron hoặc giá trị như @daily.",
       "wechatEvents": "Cảnh báo sự kiện",
-      "wechatEventsDesc": "Chọn sự kiện gửi thông báo và đặt ngưỡng cảnh báo."
+      "wechatEventsDesc": "Chọn sự kiện gửi thông báo và đặt ngưỡng cảnh báo.",
+      "nodeRoutingControl": "Node routing control",
+      "nodeRoutingControlDesc": "Let this panel control the routing of connected nodes. When enabled, the Node Routing page can push a shared routing policy to each node."
     },
     "xray": {
       "importRules": "Nhập quy tắc",
@@ -2678,6 +2683,36 @@
       "visit": "Truy cập",
       "yourBrand": "Thương hiệu của bạn ở đây",
       "yourBrandText": "Đưa công ty bạn đến hàng nghìn quản trị viên máy chủ mở 3X-UI mỗi ngày."
+    },
+    "nodeRouting": {
+      "title": "Node routing control",
+      "control": "Control",
+      "controlDisabled": "Node routing control is disabled. Enable it to push routing policies to nodes.",
+      "policyTitle": "Shared routing policy",
+      "policyDesc": "JSON array of Xray routing rules (the same shape as the routing rules on the Routing page). When applied, a node runs these rules ahead of its own rules; the node's internal stats rule is preserved.",
+      "policyInvalid": "The policy must be a JSON array of routing rule objects.",
+      "policySaved": "Routing policy saved",
+      "savePolicy": "Save policy",
+      "clearPolicy": "Clear policy",
+      "ruleCount": "{count} rule(s)",
+      "nodesTitle": "Nodes",
+      "applyAll": "Apply to all online nodes",
+      "apply": "Apply",
+      "clear": "Clear",
+      "applied": "Routing policy applied to {name}.",
+      "cleared": "Routing policy cleared on {name}.",
+      "applyFailed": "Apply failed on {name}: {reason}",
+      "appliedAll": "Routing policy applied to {count} node(s).",
+      "appliedMixed": "Routing policy applied to {ok} node(s), {failed} failed.",
+      "noNodes": "No online, enabled nodes to apply to.",
+      "node": "Node",
+      "status": "Status",
+      "egress": "Egress",
+      "direct": "direct",
+      "policy": "Master policy",
+      "policyActive": "active",
+      "none": "none",
+      "actions": "Actions"
     }
   },
   "tgbot": {

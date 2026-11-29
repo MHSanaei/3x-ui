@@ -58,6 +58,8 @@ export const AllSettingSchema = z.object({
   networkTrafficInterface: z.string(),
   networkTrafficMode: z.enum(['legacy', 'auto', 'manual']),
   nodeDownThreshold: z.number().int().min(1).max(100),
+  nodeRoutingControl: z.boolean(),
+  nodeRoutingRules: z.string(),
   outboundDownThreshold: z.number().int().min(1).max(100),
   pageSize: z.number().int().min(0).max(1000),
   panelOutbound: z.string(),
@@ -272,6 +274,8 @@ export const AllSettingViewSchema = z.object({
   networkTrafficInterface: z.string(),
   networkTrafficMode: z.enum(['legacy', 'auto', 'manual']),
   nodeDownThreshold: z.number().int().min(1).max(100),
+  nodeRoutingControl: z.boolean(),
+  nodeRoutingRules: z.string(),
   outboundDownThreshold: z.number().int().min(1).max(100),
   pageSize: z.number().int().min(0).max(1000),
   panelOutbound: z.string(),
@@ -1077,6 +1081,14 @@ export const NodeMutationRequestSchema = z.object({
 });
 export type NodeMutationRequest = z.infer<typeof NodeMutationRequestSchema>;
 
+export const NodeRoutingApplyResultSchema = z.object({
+  applied: z.boolean(),
+  error: z.string(),
+  name: z.string(),
+  nodeId: z.number().int(),
+});
+export type NodeRoutingApplyResult = z.infer<typeof NodeRoutingApplyResultSchema>;
+
 export const NodeViewSchema = z.object({
   activeCount: z.number().int(),
   address: z.string(),
@@ -1099,6 +1111,7 @@ export const NodeViewSchema = z.object({
   lastError: z.string(),
   lastHeartbeat: z.number().int(),
   latencyMs: z.number().int(),
+  masterRoutingRules: z.string(),
   memPct: z.number(),
   name: z.string(),
   netDown: z.number().int(),

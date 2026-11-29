@@ -33,6 +33,8 @@ export class AllSetting {
   subInfoNodeEnable = false;
   subHwidRejectWithConfig = false;
   subHostSortMode: SubHostSortMode = 'inbound-first';
+  nodeRoutingControl = false;
+  nodeRoutingRules = '';
   subCalendarExpireInclusive = false;
   subExpiredTemplate = '⛔ {{EMAIL}} | Expired: {{EXPIRE_DATE}}';
   subTrafficDepletedTemplate =

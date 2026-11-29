@@ -346,6 +346,17 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
 
               <SettingListItem
                 paddings="small"
+                title={t('pages.settings.nodeRoutingControl')}
+                description={t('pages.settings.nodeRoutingControlDesc')}
+              >
+                <Switch
+                  checked={allSetting.nodeRoutingControl}
+                  onChange={(v) => updateSetting({ nodeRoutingControl: v })}
+                />
+              </SettingListItem>
+
+              <SettingListItem
+                paddings="small"
                 title={t('pages.settings.ipLimitAllowlist')}
                 description={t('pages.settings.ipLimitAllowlistDesc')}
               >

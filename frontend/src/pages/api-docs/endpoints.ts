@@ -2084,6 +2084,22 @@ export const sections: readonly Section[] = [
           },
         ],
       },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/routing/apply',
+        summary:
+          'Push this panel’s shared node routing policy to the given nodes (Node Routing page). Each node stores the policy and re-applies its Xray so the rules take effect. Omit rules to use the stored policy; clear=true wipes the policy on the targets. Returns a per-node result list.',
+        body: '{\n  "nodeIds": [1, 2],\n  "rules": "[{ \\"type\\": \\"field\\", \\"network\\": \\"tcp\\", \\"port\\": 443, \\"outboundTag\\": \\"direct\\" }]",\n  "clear": false\n}',
+        response:
+          '{\n  "success": true,\n  "obj": [\n    { "nodeId": 1, "name": "de-1", "applied": true },\n    { "nodeId": 2, "name": "fr-1", "applied": false, "error": "node unreachable" }\n  ]\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/nodes/routing/control',
+        summary:
+          'Master-only node endpoint: store (or clear with an empty payload) the routing policy a master panel pushed to this node, then re-apply Xray. Refused for panel users without a master push.',
+        body: '{\n  "rules": "[{ \\"type\\": \\"field\\", \\"outboundTag\\": \\"direct\\" }]"\n}',
+      },
     ],
   },
 

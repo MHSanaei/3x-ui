@@ -348,6 +348,17 @@ func TestMasterNodeContract(t *testing.T) {
 						return fmt.Errorf("panel restart was not scheduled")
 					}
 				}, nil},
+				{"PushRoutingRules stores the policy on the node", []string{"PushRoutingRules"}, func() error {
+					return master.PushRoutingRules(ctx, `[{"type":"field","network":"tcp","outboundTag":"direct"}]`)
+				}, func(t *testing.T) {
+					rules, err := (&service.SettingService{}).GetMasterRoutingRules()
+					if err != nil {
+						t.Fatalf("read master routing rules: %v", err)
+					}
+					if want := `[{"type":"field","network":"tcp","outboundTag":"direct"}]`; rules != want {
+						t.Fatalf("node policy = %q, want %q", rules, want)
+					}
+				}},
 				{"DeleteUser detaches the client from the inbound", []string{"DeleteUser"}, func() error {
 					return master.DeleteUser(ctx, masterInbound("updated", false), "c3")
 				}, func(t *testing.T) {

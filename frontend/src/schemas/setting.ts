@@ -43,6 +43,8 @@ export const AllSettingFieldsSchema = z
     subInfoNodeEnable: z.boolean().optional(),
     subHwidRejectWithConfig: z.boolean().optional(),
     subHostSortMode: SubHostSortModeSchema.optional(),
+    nodeRoutingControl: z.boolean().optional(),
+    nodeRoutingRules: z.string().optional(),
     subCalendarExpireInclusive: z.boolean().optional(),
     subExpiredTemplate: z.string().optional(),
     subTrafficDepletedTemplate: z.string().optional(),

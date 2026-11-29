@@ -147,6 +147,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "minimum": 1,
         "type": "integer"
       },
+      "nodeRoutingControl": {
+        "type": "boolean"
+      },
+      "nodeRoutingRules": {
+        "type": "string"
+      },
       "outboundDownThreshold": {
         "maximum": 100,
         "minimum": 1,
@@ -702,6 +708,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "networkTrafficInterface",
       "networkTrafficMode",
       "nodeDownThreshold",
+      "nodeRoutingControl",
+      "nodeRoutingRules",
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
@@ -1039,6 +1047,12 @@ export const SCHEMAS: Record<string, unknown> = {
         "maximum": 100,
         "minimum": 1,
         "type": "integer"
+      },
+      "nodeRoutingControl": {
+        "type": "boolean"
+      },
+      "nodeRoutingRules": {
+        "type": "string"
       },
       "outboundDownThreshold": {
         "maximum": 100,
@@ -1605,6 +1619,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "networkTrafficInterface",
       "networkTrafficMode",
       "nodeDownThreshold",
+      "nodeRoutingControl",
+      "nodeRoutingRules",
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
@@ -4483,6 +4499,33 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "NodeRoutingApplyResult": {
+    "description": "NodeRoutingApplyResult is one node's outcome in a bulk routing apply; a\nfailed node never blocks the rest, each row carries its own error.",
+    "properties": {
+      "applied": {
+        "example": true,
+        "type": "boolean"
+      },
+      "error": {
+        "type": "string"
+      },
+      "name": {
+        "example": "edge-1",
+        "type": "string"
+      },
+      "nodeId": {
+        "example": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "applied",
+      "error",
+      "name",
+      "nodeId"
+    ],
+    "type": "object"
+  },
   "NodeView": {
     "description": "NodeView is the browser/API read contract for nodes. Credentials are\nwrite-only: responses expose only whether a node has a token configured.",
     "properties": {
@@ -4576,6 +4619,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "latencyMs": {
         "example": 42,
         "type": "integer"
+      },
+      "masterRoutingRules": {
+        "type": "string"
       },
       "memPct": {
         "example": 45.2,
@@ -4687,6 +4733,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "lastError",
       "lastHeartbeat",
       "latencyMs",
+      "masterRoutingRules",
       "memPct",
       "name",
       "netDown",

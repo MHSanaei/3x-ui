@@ -220,6 +220,9 @@ func initModels() error {
 	if err := migrateClientTrafficResetColumns(); err != nil {
 		return err
 	}
+	if err := migrateMasterRoutingRulesColumn(); err != nil {
+		return err
+	}
 	if err := migrateClientResetWeekdayColumns(); err != nil {
 		return err
 	}
@@ -400,6 +403,15 @@ func migrateClientTrafficResetColumns() error {
 		}
 	}
 	return nil
+}
+
+// AutoMigrate adds this column nullable; an older SQLite ALTER TABLE leaves
+// existing rows NULL, which fails every Node scan into the string field.
+func migrateMasterRoutingRulesColumn() error {
+	if !db.Migrator().HasColumn(&model.Node{}, "master_routing_rules") {
+		return nil
+	}
+	return db.Exec("UPDATE nodes SET master_routing_rules = '' WHERE master_routing_rules IS NULL").Error
 }
 
 // Existing clients keep weekly renewal disabled, including nullable columns
