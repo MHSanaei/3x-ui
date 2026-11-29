@@ -118,9 +118,9 @@ func cachedDescendants() []model.NodeSummary {
 // it physically hosts (#4983). Direct nodes carry the master's own GUID as
 // ParentGuid; a transitive node carries its parent node's GUID. Transitive
 // nodes are read-only projections (Id == 0). Used by the Nodes page and the
-// heartbeat broadcast — never for probing/syncing, which stay on GetAll.
+// heartbeat broadcast — never for probing/syncing, which stay on ListOperational.
 func (s *NodeService) GetNodeTree() ([]*model.Node, error) {
-	nodes, err := s.GetAll()
+	nodes, err := s.ListOperational()
 	if err != nil {
 		return nodes, err
 	}
@@ -164,9 +164,15 @@ func (s *NodeService) GetNodeTree() ([]*model.Node, error) {
 		})
 	}
 	if len(transitive) == 0 {
+		if len(nodes) > 0 {
+			s.enrichDashboardStats(database.GetDB(), nodes)
+		}
 		return nodes, nil
 	}
 
+	if len(nodes) > 0 {
+		s.populateClientCounts(database.GetDB(), nodes)
+	}
 	all := make([]*model.Node, 0, len(nodes)+len(transitive))
 	all = append(all, nodes...)
 	all = append(all, transitive...)
@@ -262,10 +268,13 @@ func (s *NodeService) recountByGuid(nodes []*model.Node, selfGuid string) {
 	}
 
 	onlineByGuid := s.onlineEmailsByGuid()
+	onlineTotals := (&InboundService{}).GetNodeOnlineTotals()
 	for _, n := range nodes {
 		guid := effectiveNodeGuid(n, ambiguous)
 		n.InboundCount = inboundCountByGuid[guid]
 		n.OnlineCount = len(onlineByGuid[guid])
+		// Keyed by node id, so a transitive sub-node (id 0) never has one.
+		n.OnlineTotalCount = onlineTotals[n.Id]
 		n.DepletedCount = depletedByGuid[guid]
 		n.DisabledCount = disabledByGuid[guid]
 		n.ActiveCount = activeByGuid[guid]

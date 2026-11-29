@@ -84,7 +84,7 @@ func TestWireguardDeviceChangesKeepOtherCorePeers(t *testing.T) {
 		if step.active && touched[0].User["keepAlive"] != "25" {
 			t.Fatalf("%s: device peer lost the client's keepalive: %+v", step.name, touched[0].User)
 		}
-		if !applyXrayHotDiff(api, diff) {
+		if applyXrayHotDiff(api, diff).step != "" {
 			t.Fatalf("%s: peer update failed", step.name)
 		}
 		users, err := (*api.HandlerServiceClient).GetInboundUsers(t.Context(), &command.GetInboundUserRequest{Tag: inbound.Tag})

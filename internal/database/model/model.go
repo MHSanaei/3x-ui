@@ -941,12 +941,14 @@ type Node struct {
 
 	DownNotified bool `json:"-" gorm:"column:down_notified;default:false"`
 
-	InboundCount  int `json:"inboundCount" gorm:"-" example:"5"`
-	ClientCount   int `json:"clientCount" gorm:"-" example:"27"`
-	OnlineCount   int `json:"onlineCount" gorm:"-" example:"3"`
-	ActiveCount   int `json:"activeCount" gorm:"-" example:"23"`
-	DisabledCount int `json:"disabledCount" gorm:"-" example:"3"`
-	DepletedCount int `json:"depletedCount" gorm:"-" example:"1"`
+	InboundCount int `json:"inboundCount" gorm:"-" example:"5"`
+	ClientCount  int `json:"clientCount" gorm:"-" example:"27"`
+	OnlineCount  int `json:"onlineCount" gorm:"-" example:"3"`
+	// OnlineTotalCount also counts clients on inbounds this panel does not sync.
+	OnlineTotalCount int `json:"onlineTotalCount" gorm:"-" example:"7"`
+	ActiveCount      int `json:"activeCount" gorm:"-" example:"23"`
+	DisabledCount    int `json:"disabledCount" gorm:"-" example:"3"`
+	DepletedCount    int `json:"depletedCount" gorm:"-" example:"1"`
 
 	// ParentGuid + Transitive are set only when a node is surfaced as part of a
 	// node tree (#4983): direct nodes carry the master panel's own GUID, a
