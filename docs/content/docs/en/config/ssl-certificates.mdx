@@ -116,8 +116,11 @@ up during installation and restored after a failed or invalid copy; failed
 issuance does not remove certificates or ACME account data. Renewal still copies
 to the usual `/root/cert/ip/` paths, with a persisted SAN/key check before the
 panel reload command. The private key remains mode `600` and the chain `644`.
-If IP setup fails in the installer, a previously running panel is started again;
-an inactive panel is not started on failure.
+A failed order also restores the acme.sh renewal entry of the certificate that
+was already in place, so cron keeps renewing it for its original addresses.
+If IP setup fails in the installer, the failure is reported and the installation
+continues: the panel is installed and reachable over plain HTTP, and the
+certificate can be issued later from the `x-ui` menu.
 
 Inspect both IP SAN entries after issuance:
 

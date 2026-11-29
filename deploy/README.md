@@ -36,7 +36,7 @@ Unattended installation never discovers or includes IPv6 unless you explicitly
 set `XUI_SSL_IPV6` to one public IPv6 address. Unset or empty means IPv4 only;
 `auto`, a subnet (`/64`), a zone ID (`%eth0`), and malformed or nonpublic addresses
 are rejected. An invalid explicit value fails the SSL setup before stopping the
-panel or requesting a certificate.
+panel or requesting a certificate; the install itself continues over plain HTTP.
 
 Interactive installation discovers locally assigned global IPv6 addresses and
 offers confirmation, numbered selection, manual entry, or skipping. Stable
