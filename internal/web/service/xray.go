@@ -1981,7 +1981,7 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 func (s *XrayService) ApplyPendingRestart() {
 	reconcile := isNeedXrayReconcile.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
-	depleted := pendingXrayDepletionRestart.Swap(false) && s.IsXrayRunning()
+	depleted := pendingXraySessionDrop.Swap(false) && s.IsXrayRunning()
 	if pending == nil && !reconcile && !depleted {
 		return
 	}
@@ -1996,7 +1996,7 @@ func (s *XrayService) ApplyPendingRestart() {
 	if err := s.restartXrayFrom(false, origin, trigger, depleted); err != nil {
 		logger.Error("reconcile xray failed:", err)
 		if depleted {
-			pendingXrayDepletionRestart.Store(true)
+			pendingXraySessionDrop.Store(true)
 		}
 		if pending != nil {
 			pendingXrayRestart.CompareAndSwap(nil, pending)

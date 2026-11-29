@@ -35,11 +35,11 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	first := startFakeCore(t)
 	stopped := isManuallyStopped.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
-	depletion := pendingXrayDepletionRestart.Swap(false)
+	depletion := pendingXraySessionDrop.Swap(false)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(stopped)
 		pendingXrayRestart.Store(pending)
-		pendingXrayDepletionRestart.Store(depletion)
+		pendingXraySessionDrop.Store(depletion)
 	})
 
 	svc := new(XrayService)

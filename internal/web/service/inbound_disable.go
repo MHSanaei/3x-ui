@@ -177,7 +177,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 				oldInbound: *oldInbound, newInbound: *inbound,
 			})
 			mutationBatch.addNode(*inbound.NodeID)
-			if depletionNeedsXrayRestart(oldInbound) {
+			if removalLeavesXraySessions(oldInbound) {
 				disabledNodeIDs[*inbound.NodeID] = struct{}{}
 			}
 			continue

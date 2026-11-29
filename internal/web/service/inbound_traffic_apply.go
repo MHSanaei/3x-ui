@@ -136,7 +136,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 				if err != nil && strings.Contains(err.Error(), "not found") {
 					err = nil
 				}
-				if err == nil && original != nil && depletionNeedsXrayRestart(&plan.inbound) {
+				if err == nil && original != nil && removalLeavesXraySessions(&plan.inbound) {
 					if removed == nil {
 						removed = make(map[string]map[string]struct{})
 					}

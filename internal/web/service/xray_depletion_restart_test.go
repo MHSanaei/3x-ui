@@ -44,8 +44,8 @@ func TestDepletionSettingsAreIndependentAndSurviveLegacySaves(t *testing.T) {
 	if err != nil || !depletion {
 		t.Fatalf("depletion = %t, error %v", depletion, err)
 	}
-	if droppedClientNeedsRestart() {
-		t.Fatal("enabling depletion restarts also enabled ordinary disable restarts")
+	if ordinary, err := settings.GetRestartXrayOnClientDisable(); err != nil || ordinary {
+		t.Fatalf("enabling depletion restarts also enabled ordinary disable restarts: %t, error %v", ordinary, err)
 	}
 	timeout, err := settings.GetNodeTrafficFetchTimeout()
 	if err != nil || timeout != 15*time.Second {
@@ -70,11 +70,11 @@ func checkCommittedLocalDepletion(t *testing.T, restart bool) {
 	}
 
 	wasStopped := isManuallyStopped.Swap(false)
-	wasPending := pendingXrayDepletionRestart.Swap(false)
+	wasPending := pendingXraySessionDrop.Swap(false)
 	ordinaryPending := pendingXrayRestart.Swap(nil)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(wasStopped)
-		pendingXrayDepletionRestart.Store(wasPending)
+		pendingXraySessionDrop.Store(wasPending)
 		pendingXrayRestart.Store(ordinaryPending)
 	})
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())

@@ -22,12 +22,15 @@ import (
 	"gorm.io/gorm"
 )
 
-// droppedClientNeedsRestart is what restartXrayOnClientDisable asks for: the core
-// API drops the credential only, so a live session needs the process replaced.
-func droppedClientNeedsRestart() bool {
+// endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
+// client: it drops the credential only, so the restart is queued here, not left to a config diff.
+func endDroppedClientSessions(inbound *model.Inbound) bool {
 	on, err := (&SettingService{}).GetRestartXrayOnClientDisable()
 	if err != nil {
 		logger.Warning("get RestartXrayOnClientDisable failed:", err)
+	}
+	if on && removalLeavesXraySessions(inbound) {
+		pendingXraySessionDrop.Store(true)
 	}
 	return on
 }
@@ -312,6 +315,8 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 					if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", t.email)) {
 						needRestart = true
 					}
+				} else if endDroppedClientSessions(oldInbound) {
+					needRestart = true
 				}
 			}
 		} else if nodePush && !nodePushFailed {
@@ -1186,7 +1191,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 						logger.Debug("Old client deleted on", rt.Name(), ":", oldEmail)
 						// The API removal is enough only while the client is re-added; a
 						// dropped one ends its session only through a restart.
-						if !clients[0].Enable && droppedClientNeedsRestart() {
+						if !clients[0].Enable && endDroppedClientSessions(oldInbound) {
 							needRestart = true
 						}
 					} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", oldEmail)) {
@@ -1366,7 +1371,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 					needRestart = true
 				} else if err1 := rt.RemoveUser(context.Background(), oldInbound, email); err1 == nil {
 					logger.Debug("Client deleted on", rt.Name(), ":", email)
-					needRestart = droppedClientNeedsRestart()
+					needRestart = endDroppedClientSessions(oldInbound)
 				} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", email)) {
 					logger.Debug("User is already deleted. Nothing to do more...")
 				} else {
