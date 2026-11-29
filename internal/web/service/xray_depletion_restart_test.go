@@ -71,11 +71,11 @@ func checkCommittedLocalDepletion(t *testing.T, restart bool) {
 
 	wasStopped := isManuallyStopped.Swap(false)
 	wasPending := pendingXrayDepletionRestart.Swap(false)
-	ordinaryPending := isNeedXrayRestart.Swap(false)
+	ordinaryPending := pendingXrayRestart.Swap(nil)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(wasStopped)
 		pendingXrayDepletionRestart.Store(wasPending)
-		isNeedXrayRestart.Store(ordinaryPending)
+		pendingXrayRestart.Store(ordinaryPending)
 	})
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
@@ -100,6 +100,7 @@ func checkCommittedLocalDepletion(t *testing.T, restart bool) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
+	useFreeXrayAPIPort(t)
 	before := startFakeCore(t)
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", before.GetAPIPort()))
 	if err != nil {

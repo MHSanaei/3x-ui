@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/valyala/fasthttp"
 	stats "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
@@ -90,9 +89,9 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	oldClient := externalInformClient
-	externalInformClient = &fasthttp.Client{Dial: func(string) (net.Conn, error) {
-		return net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-	}}
+	externalInformClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}}}
 	t.Cleanup(func() { externalInformClient = oldClient })
 
 	hub := websocket.NewHub()
@@ -144,10 +143,17 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	if job.xrayService.IsNeedRestartAndSetFalse() {
 		t.Error("disabling an unattached client with Xray stopped queued an unnecessary restart")
 	}
-	if len(informs) != 1 {
-		t.Errorf("sent %d external reports, want 1", len(informs))
-	} else if report := <-informs; len(report.Clients) != 1 || report.Clients[0].Email != client.Email || report.Clients[0].Up != 10 {
-		t.Errorf("external report did not include the committed delta: %+v", report)
+	// The report leaves the accounting tick on its own goroutine, and the idle second run adds none.
+	select {
+	case report := <-informs:
+		if len(report.Clients) != 1 || report.Clients[0].Email != client.Email || report.Clients[0].Up != 10 {
+			t.Errorf("external report did not include the committed delta: %+v", report)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the committed delta was never reported")
+	}
+	if len(informs) != 0 {
+		t.Errorf("sent %d extra external reports, want exactly 1", len(informs))
 	}
 	select {
 	case data := <-listener.Send:

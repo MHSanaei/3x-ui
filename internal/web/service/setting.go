@@ -224,7 +224,10 @@ var defaultValueMap = map[string]string{
 	"pia":                         "",
 	"externalTrafficInformEnable": "false",
 	"externalTrafficInformURI":    "",
-	"restartXrayOnClientDisable":  "true",
+
+	externalTrafficInformIntervalKey: "5",
+
+	"restartXrayOnClientDisable": "true",
 
 	restartOnDepletedKey: "",
 	nodeFetchTimeoutKey:  "4",
@@ -571,6 +574,9 @@ func (s *SettingService) GetListen() (string, error) {
 }
 
 func (s *SettingService) SetListen(ip string) error {
+	if err := s.checkListenerSetting("webListen", ip); err != nil {
+		return err
+	}
 	return s.setString("webListen", ip)
 }
 
@@ -765,6 +771,9 @@ func (s *SettingService) GetListenPort() (int, error) {
 }
 
 func (s *SettingService) SetPort(port int) error {
+	if err := s.checkListenerSetting("webPort", strconv.Itoa(port)); err != nil {
+		return err
+	}
 	return s.setInt("webPort", port)
 }
 
@@ -1768,6 +1777,9 @@ type SecretClears struct {
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears SecretClears) error {
 	preserveTrafficSelection := allSetting.NetworkTrafficMode == ""
+	if seconds := allSetting.TrafficInformInterval; seconds != 0 && !validExternalTrafficInformInterval(seconds) {
+		return errors.New("external traffic inform interval must be between 5 and 3600 seconds")
+	}
 	if seconds := allSetting.NodeTrafficFetchTimeout; seconds != 0 && (seconds < 1 || seconds > 30) {
 		return errors.New("node traffic fetch timeout must be between 1 and 30 seconds")
 	}
@@ -1814,6 +1826,13 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 	if err := allSetting.CheckValid(); err != nil {
 		return err
 	}
+	listeners, err := allSettingListeners(allSetting)
+	if err != nil {
+		return err
+	}
+	if err := checkPanelListenersFree(database.GetDB(), listeners); err != nil {
+		return err
+	}
 
 	v := reflect.ValueOf(allSetting).Elem()
 	t := reflect.TypeFor[entity.AllSetting]()
@@ -1846,7 +1865,8 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 			if preserveTrafficSelection && (key == "networkTrafficMode" || key == "networkTrafficInterface") {
 				continue
 			}
-			if (key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
+			if (key == externalTrafficInformIntervalKey && allSetting.TrafficInformInterval == 0) ||
+				(key == restartOnDepletedKey && allSetting.RestartOnClientDepleted == nil) ||
 				(key == nodeFetchTimeoutKey && allSetting.NodeTrafficFetchTimeout == 0) {
 				continue
 			}
@@ -1969,13 +1989,14 @@ func (s *SettingService) preserveRedactedSecrets(allSetting *entity.AllSetting, 
 }
 
 func validateSettingsURLs(allSetting *entity.AllSetting) error {
-	if allSetting.ExternalTrafficInformURI != "" {
-		u, err := SanitizeHTTPURL(allSetting.ExternalTrafficInformURI)
-		if err != nil {
-			return common.NewError("external traffic inform URI is invalid:", err)
-		}
-		allSetting.ExternalTrafficInformURI = u
+	informURI, err := SanitizeHTTPURL(allSetting.ExternalTrafficInformURI)
+	if err != nil {
+		return common.NewError("external traffic inform URI is invalid:", err)
 	}
+	if allSetting.ExternalTrafficInformEnable && informURI == "" {
+		return errors.New("external traffic inform URI is required when enabled")
+	}
+	allSetting.ExternalTrafficInformURI = informURI
 	if allSetting.TgBotAPIServer != "" {
 		u, err := SanitizeHTTPURL(allSetting.TgBotAPIServer)
 		if err != nil {

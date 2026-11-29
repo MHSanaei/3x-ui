@@ -41,7 +41,7 @@ func (s *XrayService) ApplyPendingDepletionRestart() {
 	if !pendingXrayDepletionRestart.Swap(false) || !s.IsXrayRunning() {
 		return
 	}
-	if err := s.restartXray(false, true); err != nil {
+	if err := s.restartXrayFrom(false, XrayOriginClientDepletion, "", true); err != nil {
 		logger.Error("restart xray after client depletion failed:", err)
 		pendingXrayDepletionRestart.Store(true)
 	}
