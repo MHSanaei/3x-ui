@@ -2,16 +2,6 @@ name: CI
 
 on:
   pull_request:
-    paths:
-      - "**.go"
-      - "go.mod"
-      - "go.sum"
-      - "frontend/**"
-      - ".nvmrc"
-      - "Makefile"
-      - "install.sh"
-      - "deploy/test/installer-panel-port.sh"
-      - ".github/workflows/ci.yml"
   push:
     branches:
       - main

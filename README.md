@@ -1,5 +1,8 @@
 > **Upstream Documentation:** [MHSanaei/3x-ui Original README](https://github.com/MHSanaei/3x-ui/blob/main/README.md) · [Official Documentation](https://docs.sanaei.dev)
 
+> [!WARNING]
+> **Disclaimer:** All modifications, scripts, and automation workflows in this fork were written and maintained entirely by AI (GitHub Copilot). Provided **as-is** without warranty of any kind — **use at your own risk**.
+
 # 3X-UI (Ad-Free Fork)
 
 <p align="left">
