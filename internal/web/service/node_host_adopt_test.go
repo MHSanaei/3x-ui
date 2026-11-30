@@ -194,3 +194,50 @@ func TestSetRemoteTraffic_BoundsAdoptedHostRows(t *testing.T) {
 		t.Fatalf("a second merge raised the node's host rows to %d, want %d", total, maxAdoptedHostRows)
 	}
 }
+
+// A host chained through another host names that host's group id, which adoption keeps:
+// after the master adopts the node's hosts, the reference still resolves to the hop's group.
+func TestSetRemoteTraffic_AdoptedHostChainKeepsItsTarget(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+
+	const nodeID = 7
+	if err := db.Create(&model.Node{
+		Id: nodeID, Name: "chain-node", Address: "10.0.0.7", Port: 2053, ApiToken: "t", Guid: "chain-node-guid",
+	}).Error; err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+
+	snap := &runtime.TrafficSnapshot{
+		Inbounds: []*model.Inbound{
+			{Id: 71, Tag: "chain-entry-443", Enable: true, Port: 443, Protocol: model.VLESS, Settings: `{"clients":[]}`},
+			{Id: 72, Tag: "chain-hop-8443", Enable: true, Port: 8443, Protocol: model.VLESS, Settings: `{"clients":[]}`},
+		},
+		HostGroups: []*entity.HostGroup{
+			{
+				GroupId: "g-entry", InboundIds: []int{71}, Hosts: []string{"entry.example.com"}, Remark: "entry",
+				SockoptParams: `{"dialerProxy":"host-g-hop"}`,
+			},
+			{GroupId: "g-hop", InboundIds: []int{72}, Hosts: []string{"hop.example.com"}, Remark: "hop"},
+		},
+	}
+
+	svc := InboundService{}
+	if _, err := svc.setRemoteTrafficLocked(nodeID, snap, false, false); err != nil {
+		t.Fatalf("setRemoteTrafficLocked: %v", err)
+	}
+
+	var entry, hop model.Host
+	if err := db.Where("group_id = ?", "g-entry").First(&entry).Error; err != nil {
+		t.Fatalf("adopted entry host: %v", err)
+	}
+	if err := db.Where("group_id = ?", "g-hop").First(&hop).Error; err != nil {
+		t.Fatalf("adopted hop host: %v", err)
+	}
+	if entry.SockoptParams != `{"dialerProxy":"host-g-hop"}` {
+		t.Fatalf("adopted sockoptParams = %s, want the chain reference untouched", entry.SockoptParams)
+	}
+	if hop.Address != "hop.example.com" {
+		t.Fatalf("hop group g-hop resolves to %q, want hop.example.com", hop.Address)
+	}
+}
