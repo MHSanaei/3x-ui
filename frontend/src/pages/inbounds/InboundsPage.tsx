@@ -91,7 +91,6 @@ export default function InboundsPage() {
     fetchError,
     dbInbounds,
     clientCount,
-    initialRollupPending,
     rollupPending,
     onlineStatus,
     retryOnline,
@@ -823,7 +822,7 @@ export default function InboundsPage() {
                         <Spin size="small" /> {t('clients')} · {t('loading')}
                       </div>
                     )}
-                    {initialRollupPending ? (
+                    {rollupPending ? (
                       <Skeleton active />
                     ) : (
                       <InboundList

@@ -158,11 +158,67 @@ it('keeps large client rollups pending until the scheduled work finishes', async
   );
   const { result } = renderHook(() => useInbounds(), { wrapper });
   expect(result.current.fetched).toBe(true);
-  expect(result.current.initialRollupPending).toBe(true);
+  expect(result.current.rollupPending).toBe(true);
   expect(result.current.clientCount[1]).toBeUndefined();
 
   await waitFor(() => expect(result.current.rollupPending).toBe(false));
-  expect(result.current.initialRollupPending).toBe(false);
   expect(result.current.clientCount[1].clients).toBe(5_000);
   expect(result.current.clientCount[2].active).toHaveLength(5_000);
+});
+
+it('loads inbounds whose clientStats is null in the slim response', () => {
+  const { rows, queryClient, wrapper } = seedInbounds();
+  queryClient.setQueryData(keys.inbounds.slim(), [
+    { ...rows[0], protocol: 'mixed', settings: '{}', clientStats: null },
+    { ...rows[1], settings: '{"clients":[]}', clientStats: null },
+  ]);
+  const { result } = renderHook(() => useInbounds(), { wrapper });
+  expect(result.current.fetched).toBe(true);
+  expect(result.current.dbInbounds.map((row) => row.id)).toEqual([1, 2]);
+  expect(result.current.clientCount[1]).toBeUndefined();
+  expect(result.current.clientCount[2].clients).toBe(0);
+});
+
+it('finishes the first large rollup during live pushes and keeps later refreshes in the background', () => {
+  vi.useFakeTimers();
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+  try {
+    const { queryClient, rows, wrapper } = seedInbounds();
+    const settings = JSON.stringify({
+      clients: [{ email: 'c1@x', enable: true, comment: 'x'.repeat(35_000) }],
+    });
+    queryClient.setQueryData(
+      keys.inbounds.slim(),
+      Array.from({ length: 12 }, (_, i) => ({
+        ...rows[0],
+        id: i + 1,
+        tag: 'large-' + i,
+        settings,
+        originNodeGuid: 'node-a',
+      })),
+    );
+    const { result, unmount } = renderHook(() => useInbounds(), { wrapper });
+    expect(result.current.rollupPending).toBe(true);
+    for (let i = 0; i < 15; i++) {
+      act(() => {
+        result.current.applyTrafficEvent({ onlineByGuid: { 'node-a': ['noise-' + i] } });
+        result.current.applyClientStatsEvent({ inbounds: [{ id: 1, up: 11 + i }] });
+      });
+      act(() => vi.advanceTimersByTime(1));
+    }
+    expect(result.current.rollupPending).toBe(false);
+    expect(result.current.clientCount[12].clients).toBe(1);
+
+    act(() => {
+      result.current.applyTrafficEvent({ onlineByGuid: { 'node-a': ['c1@x'] } });
+    });
+    expect(result.current.rollupPending).toBe(false);
+    for (let i = 0; i < 30; i++) act(() => vi.advanceTimersByTime(1));
+    expect(result.current.clientCount[12].online).toEqual(['c1@x']);
+    unmount();
+  } finally {
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
 });

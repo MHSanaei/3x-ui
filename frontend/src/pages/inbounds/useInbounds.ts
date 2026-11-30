@@ -367,7 +367,7 @@ export function useInbounds() {
           size +
           (typeof settings === 'string' ? settings.length : 0) +
           (Array.isArray(objectClients) ? objectClients.length * 64 : 0) +
-          row.clientStats.length * 100
+          (Array.isArray(row.clientStats) ? row.clientStats.length * 100 : 0)
         );
       }, 0) >
       256 * 1024,
@@ -380,34 +380,49 @@ export function useInbounds() {
     for (const row of dbInbounds) collectRollup(row, counts);
     return counts;
   }, [chunkRollups, dbInbounds, collectRollup]);
+  type RollupInput = { rows: DBInboundInstance[]; collect: typeof collectRollup };
+  const [scheduled, setScheduled] = useState<RollupInput>();
   const [computed, setComputed] = useState<{
-    rows: DBInboundInstance[];
-    collect: typeof collectRollup;
+    input: RollupInput;
     counts: Record<number, ClientRollup>;
   }>();
+
+  // Finish the current snapshot before picking up the latest inputs. Live
+  // updates can arrive faster than a large rollup finishes.
+  if (!chunkRollups && scheduled) {
+    setScheduled(undefined);
+  } else if (
+    chunkRollups &&
+    (!scheduled || computed?.input === scheduled) &&
+    (scheduled?.rows !== dbInbounds || scheduled.collect !== collectRollup)
+  ) {
+    setScheduled({ rows: dbInbounds, collect: collectRollup });
+  }
+
   useEffect(() => {
-    if (!chunkRollups) return;
+    if (!scheduled) return;
+    const input = scheduled;
+    const { rows, collect } = input;
     const counts: Record<number, ClientRollup> = {};
     let index = 0;
     let timer: ReturnType<typeof setTimeout>;
     function step() {
       const deadline = performance.now() + 8;
       do {
-        collectRollup(dbInbounds[index++], counts);
-      } while (index < dbInbounds.length && performance.now() < deadline);
-      if (index < dbInbounds.length) {
+        collect(rows[index++], counts);
+      } while (index < rows.length && performance.now() < deadline);
+      if (index < rows.length) {
         timer = setTimeout(step, 0);
       } else {
-        setComputed({ rows: dbInbounds, collect: collectRollup, counts });
+        setComputed({ input, counts });
       }
     }
     timer = setTimeout(step, 0);
     return () => clearTimeout(timer);
-  }, [chunkRollups, dbInbounds, collectRollup]);
+  }, [scheduled]);
+
   const clientCount = immediateCounts ?? computed?.counts ?? EMPTY_CLIENT_COUNTS;
-  const rollupPending =
-    chunkRollups && (computed?.rows !== dbInbounds || computed?.collect !== collectRollup);
-  const initialRollupPending = chunkRollups && !computed;
+  const rollupPending = chunkRollups && !computed;
 
   // Adopting fetched data during render (rather than in an effect) keeps the
   // list from painting one frame of the previous data after a refetch.
@@ -677,7 +692,6 @@ export function useInbounds() {
     fetchError,
     dbInbounds,
     clientCount,
-    initialRollupPending,
     rollupPending,
     onlineStatus,
     retryOnline,
