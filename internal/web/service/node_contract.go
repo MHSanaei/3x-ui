@@ -28,6 +28,7 @@ type NodeView struct {
 	Guid                string   `json:"guid" example:"node-guid"`
 	Status              string   `json:"status" example:"online"`
 	LastHeartbeat       int64    `json:"lastHeartbeat" example:"1700000000"`
+	HeartbeatAgeMillis  *int64   `json:"heartbeatAgeMillis,omitempty" example:"1250"`
 	LatencyMs           int      `json:"latencyMs" example:"42"`
 	XrayVersion         string   `json:"xrayVersion" example:"25.10.31"`
 	PanelVersion        string   `json:"panelVersion" example:"v3.x.x"`
@@ -45,6 +46,7 @@ type NodeView struct {
 	InboundCount        int      `json:"inboundCount" example:"3"`
 	ClientCount         int      `json:"clientCount" example:"25"`
 	OnlineCount         int      `json:"onlineCount" example:"5"`
+	OnlineTotalCount    int      `json:"onlineTotalCount" example:"9"`
 	ActiveCount         int      `json:"activeCount" example:"20"`
 	DisabledCount       int      `json:"disabledCount" example:"2"`
 	DepletedCount       int      `json:"depletedCount" example:"1"`
@@ -94,6 +96,7 @@ func toNodeView(n *model.Node) *NodeView {
 		InboundCount:        n.InboundCount,
 		ClientCount:         n.ClientCount,
 		OnlineCount:         n.OnlineCount,
+		OnlineTotalCount:    n.OnlineTotalCount,
 		ActiveCount:         n.ActiveCount,
 		DisabledCount:       n.DisabledCount,
 		DepletedCount:       n.DepletedCount,

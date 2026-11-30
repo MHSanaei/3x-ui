@@ -176,7 +176,7 @@ func diffInbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 			logger.Debug("hot diff: inbound [", oldIb.Tag, "] REALITY configuration changed; a gRPC remove+add does not reliably rebuild the REALITY authenticator, forcing a full restart")
 			return false
 		}
-		if exists && (inboundUsesTproxy(oldIb) || inboundUsesTproxy(newIb)) {
+		if exists && (InboundUsesTproxy(oldIb) || InboundUsesTproxy(newIb)) {
 			logger.Debug("hot diff: inbound [", oldIb.Tag, "] is a TPROXY target; a gRPC add reports success but does not reliably bind a working listener, forcing a full restart instead of a hot swap")
 			return false
 		}
@@ -205,7 +205,7 @@ func diffInbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 			diff.TuicRelayChanges = append(diff.TuicRelayChanges, InboundReplacement{Next: newIb})
 			continue
 		}
-		if inboundUsesTproxy(newIb) {
+		if InboundUsesTproxy(newIb) {
 			logger.Debug("hot diff: new inbound [", newIb.Tag, "] is a TPROXY target (e.g. internal/amneziawg's Xray egress bridge); a gRPC add reports success but does not reliably bind a working listener, forcing a full restart instead of a hot add")
 			return false
 		}
@@ -389,9 +389,9 @@ func inboundUsesReality(ib *InboundConfig) bool {
 	return stream.Security == "reality"
 }
 
-// inboundUsesTproxy: a sockopt.tproxy inbound (the tunnel protocol's TProxy
+// InboundUsesTproxy: a sockopt.tproxy inbound (the tunnel protocol's TProxy
 // mode) hot-adds over gRPC "successfully" but binds no listener — restart.
-func inboundUsesTproxy(ib *InboundConfig) bool {
+func InboundUsesTproxy(ib *InboundConfig) bool {
 	if ib == nil || len(ib.StreamSettings) == 0 {
 		return false
 	}

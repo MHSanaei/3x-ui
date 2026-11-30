@@ -22,12 +22,15 @@ import (
 	"gorm.io/gorm"
 )
 
-// droppedClientNeedsRestart is what restartXrayOnClientDisable asks for: the core
-// API drops the credential only, so a live session needs the process replaced.
-func droppedClientNeedsRestart() bool {
+// endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
+// client: it drops the credential only, so the restart is queued here, not left to a config diff.
+func endDroppedClientSessions(inbound *model.Inbound) bool {
 	on, err := (&SettingService{}).GetRestartXrayOnClientDisable()
 	if err != nil {
 		logger.Warning("get RestartXrayOnClientDisable failed:", err)
+	}
+	if on && removalLeavesXraySessions(inbound) {
+		pendingXraySessionDrop.Store(true)
 	}
 	return on
 }
@@ -312,6 +315,8 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 					if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", t.email)) {
 						needRestart = true
 					}
+				} else if endDroppedClientSessions(oldInbound) {
+					needRestart = true
 				}
 			}
 		} else if nodePush && !nodePushFailed {
@@ -401,7 +406,8 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (bool, error) {
 	defer InvalidateSubData()
-	defer lockInbound(data.Id).Unlock()
+	lock := lockInbound(data.Id)
+	defer lock.Unlock()
 
 	clients, err := inboundSvc.GetClients(data)
 	if err != nil {
@@ -587,10 +593,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 	}
 
 	oldClients, _ := oldSettings["clients"].([]any)
-	oldClients = compactOrphans(database.GetDB(), oldClients)
-	oldClients = append(oldClients, interfaceClients...)
-
-	oldSettings["clients"] = oldClients
+	oldSettings["clients"] = append(oldClients, interfaceClients...)
 
 	newSettings, err := json.MarshalIndent(oldSettings, "", "  ")
 	if err != nil {
@@ -608,6 +611,8 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 	}
 
 	needRestart := false
+	nextOrphanOffset := lock.orphanOffset
+	prunedOrphans := false
 
 	rt, push, _, perr := inboundSvc.nodePushPlan(oldInbound)
 	if perr != nil {
@@ -645,6 +650,21 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 				}
 			}
 		}
+		// Confirm absence in the writer so an earlier committed re-add survives.
+		compacted, next, err := compactAddOrphans(tx, oldClients, lock.orphanOffset)
+		if err != nil {
+			return err
+		}
+		nextOrphanOffset = next
+		if len(compacted) != len(oldClients) {
+			oldSettings["clients"] = append(compacted, interfaceClients...)
+			repaired, err := json.MarshalIndent(oldSettings, "", "  ")
+			if err != nil {
+				return err
+			}
+			oldInbound.Settings = string(repaired)
+			prunedOrphans = true
+		}
 		for i := range clients {
 			if len(clients[i].Email) == 0 {
 				continue
@@ -666,6 +686,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 	}); txErr != nil {
 		return false, txErr
 	}
+	lock.orphanOffset = nextOrphanOffset
 
 	// Apply to the running runtime after commit — outside the serialized writer
 	// so a slow node call can't stall traffic accounting.
@@ -724,7 +745,8 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 				}
 			}
 		}
-		if push {
+		// AddClient only pushed the new clients. Reconcile any orphan removals.
+		if push && !prunedOrphans {
 			advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 		}
 	}
@@ -1169,7 +1191,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 						logger.Debug("Old client deleted on", rt.Name(), ":", oldEmail)
 						// The API removal is enough only while the client is re-added; a
 						// dropped one ends its session only through a restart.
-						if !clients[0].Enable && droppedClientNeedsRestart() {
+						if !clients[0].Enable && endDroppedClientSessions(oldInbound) {
 							needRestart = true
 						}
 					} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", oldEmail)) {
@@ -1349,7 +1371,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 					needRestart = true
 				} else if err1 := rt.RemoveUser(context.Background(), oldInbound, email); err1 == nil {
 					logger.Debug("Client deleted on", rt.Name(), ":", email)
-					needRestart = droppedClientNeedsRestart()
+					needRestart = endDroppedClientSessions(oldInbound)
 				} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", email)) {
 					logger.Debug("User is already deleted. Nothing to do more...")
 				} else {

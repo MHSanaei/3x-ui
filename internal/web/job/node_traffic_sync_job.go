@@ -97,12 +97,15 @@ func (j *NodeTrafficSyncJob) Run() {
 		return
 	}
 
-	nodes, err := j.nodeService.GetAll()
+	nodes, err := j.nodeService.ListOperational()
 	if err != nil {
 		logger.Warning("node traffic sync: load nodes failed:", err)
 		return
 	}
 	j.inboundService.RetainSyncedNodeOnlineClients(nodes)
+	if err := j.inboundService.RetainNodeSnapshotCaches(nodes); err != nil {
+		logger.Warning("node traffic sync: prune snapshot caches failed:", err)
+	}
 	if len(nodes) == 0 {
 		return
 	}
@@ -122,6 +125,11 @@ func (j *NodeTrafficSyncJob) Run() {
 	j.pruneClientSpeedNodes(nodes)
 	j.clientSpeedMu.Unlock()
 
+	fetchTimeout, err := j.settingService.GetNodeTrafficFetchTimeout()
+	if err != nil || fetchTimeout < time.Second || fetchTimeout > 30*time.Second {
+		fetchTimeout = nodeTrafficSyncRequestTimeout
+	}
+
 	sem := make(chan struct{}, nodeTrafficSyncConcurrency)
 	var wg sync.WaitGroup
 	var activeMu sync.Mutex
@@ -136,7 +144,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		common.GoRecover("node-traffic-sync:"+n.Name, func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if emails := j.syncOne(mgr, n, doIpSync); len(emails) > 0 {
+			if emails := j.syncOne(mgr, n, doIpSync, fetchTimeout); len(emails) > 0 {
 				activeMu.Lock()
 				activeEmails = append(activeEmails, emails...)
 				activeMu.Unlock()
@@ -150,16 +158,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		logger.Warning("node traffic sync: depletion check failed:", err)
 	}
 	if clientsDisabled {
-		if restartOnDisable, settingErr := j.settingService.GetRestartXrayOnClientDisable(); settingErr == nil && restartOnDisable {
-			// Not forced: a client only nodes serve leaves the local config unchanged, and a node
-			// deciding when this tick disables clients must not decide when local users drop.
-			if err := j.xrayService.RestartXray(false); err != nil {
-				logger.Warning("node traffic sync: restart xray after disabling clients failed:", err)
-				j.xrayService.SetToNeedRestart()
-			}
-		} else if settingErr != nil {
-			logger.Warning("node traffic sync: get RestartXrayOnClientDisable failed:", settingErr)
-		}
+		j.xrayService.ApplyPendingDepletionRestart()
 		j.structural.set()
 	}
 
@@ -452,7 +451,7 @@ func (j *NodeTrafficSyncJob) maybePushGlobals(mgr *runtime.Manager, nodes []*mod
 // syncOne pulls one node's traffic snapshot and merges it. It returns the
 // emails online on that node this tick, feeding the delta broadcast above the
 // snapshot threshold; nil on any failure path.
-func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSync bool) []string {
+func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSync bool, fetchTimeout time.Duration) []string {
 	rt, err := mgr.RemoteFor(n)
 	if err != nil {
 		logger.Warningf("node traffic sync: remote lookup failed for %s: %v", n.Name, err)
@@ -487,12 +486,14 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 	}
 	resetCancel()
 
-	ctx, cancel := context.WithTimeout(context.Background(), nodeTrafficSyncRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
 
+	fetchStarted := time.Now()
 	snap, err := rt.FetchTrafficSnapshot(ctx)
+	prepareStarted := time.Now()
 	if err != nil {
-		logger.Warningf("node traffic sync: fetch from %s failed: %v", n.Name, err)
+		logger.Warningf("node traffic sync: fetch from %s failed after %dms: %v", n.Name, prepareStarted.Sub(fetchStarted).Milliseconds(), err)
 		j.inboundService.ClearNodeOnlineClients(n.Id)
 		return nil
 	}
@@ -514,7 +515,11 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 			}
 		}
 	}
+	mergeStarted := time.Now()
 	changed, err := j.inboundService.SetRemoteTraffic(n.Id, snap, dirty, justPushed)
+	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
+		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
+		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
 	if err != nil {
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return nil

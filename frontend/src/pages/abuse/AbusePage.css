@@ -118,13 +118,13 @@
   }
   .abuse-destination-table > .ant-table-wrapper {
     --abuse-target-row-height: calc(
-      var(--ant-table-cell-font-size-sm, 14px) * var(--ant-line-height, 1.57142857) +
-      2 * var(--ant-table-cell-padding-block-sm, 8px) + var(--ant-line-width, 1px)
+      var(--ant-table-cell-font-size-sm, 14px) * var(--ant-line-height, 1.57142857) + 2 *
+        var(--ant-table-cell-padding-block-sm, 8px) + var(--ant-line-width, 1px)
     );
     /* Reserve the header, ten single-line rows and the small pagination bar. */
     min-height: calc(
-      11 * var(--abuse-target-row-height) + var(--ant-control-height-sm, 24px) +
-      2 * var(--ant-margin, 16px)
+      11 * var(--abuse-target-row-height) + var(--ant-control-height-sm, 24px) + 2 *
+        var(--ant-margin, 16px)
     );
   }
   .abuse-destination-ports {

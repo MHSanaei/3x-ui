@@ -102,10 +102,16 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 }
 
 func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool {
-	if b == nil {
+	if b == nil || len(b.localPlans) == 0 {
 		return false
 	}
 	needRestart := false
+	process := currentXrayProcess()
+	var original *xray.Config
+	if process != nil {
+		original = process.GetConfig()
+	}
+	var removed map[string]map[string]struct{}
 	for i := range b.localPlans {
 		plan := &b.localPlans[i]
 		if plan.inbound.Protocol == model.MTProto {
@@ -130,6 +136,15 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 				if err != nil && strings.Contains(err.Error(), "not found") {
 					err = nil
 				}
+				if err == nil && original != nil && removalLeavesXraySessions(&plan.inbound) {
+					if removed == nil {
+						removed = make(map[string]map[string]struct{})
+					}
+					if removed[plan.inbound.Tag] == nil {
+						removed[plan.inbound.Tag] = make(map[string]struct{})
+					}
+					removed[plan.inbound.Tag][plan.email] = struct{}{}
+				}
 			case trafficDisableInbound:
 				err = rt.DelInbound(context.Background(), &plan.inbound)
 				if xray.IsMissingHandlerErr(err) {
@@ -141,6 +156,16 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 			logger.Debug("traffic post-commit runtime apply failed:", err)
 			needRestart = true
 		}
+	}
+	if len(removed) > 0 {
+		// A restart or reconcile may have replaced the snapshot while an API
+		// call was running. Only amend the snapshot we applied against.
+		lock.Lock()
+		if process == currentXrayProcess() && process.IsRunning() &&
+			process.GetConfig() == original && process.DropInboundUsers(removed) {
+			persistHotConfig(process)
+		}
+		lock.Unlock()
 	}
 	return needRestart
 }

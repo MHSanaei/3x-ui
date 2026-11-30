@@ -16,6 +16,9 @@ export const NodeRecordSchema = z
     latencyMs: z.number().optional(),
     cpuPct: z.number().optional(),
     memPct: z.number().optional(),
+    netDown: z.number().optional(),
+    heartbeatAgeMillis: z.number().nonnegative().optional(),
+    netUp: z.number().optional(),
     xrayVersion: z.string().optional(),
     panelVersion: z.string().optional(),
     uptimeSecs: z.number().optional(),
@@ -23,6 +26,8 @@ export const NodeRecordSchema = z
     inboundCount: z.number().optional(),
     clientCount: z.number().optional(),
     onlineCount: z.number().optional(),
+    // Clients online on the node itself, including inbounds this panel does not sync.
+    onlineTotalCount: z.number().optional(),
     activeCount: z.number().optional(),
     disabledCount: z.number().optional(),
     depletedCount: z.number().optional(),

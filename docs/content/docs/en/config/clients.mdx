@@ -27,9 +27,11 @@ inbounds** at once, with per-client traffic accounting.
 | **Comment**    | all                   | Free-text note.                                                   |
 
 <Callout type="info">
-  Reaching the **traffic** or **expiry** limit disables the client, and a client
-  disabled or deleted by hand counts too; the panel restarts Xray then
-  (`restartXrayOnClientDisable`, on by default).
+  Reaching the **traffic** or **expiry** limit disables the client.
+  `restartXrayOnClientDepleted` controls whether Xray restarts to close the
+  client's existing sessions. Manual disable and delete use
+  `restartXrayOnClientDisable`. The new setting inherits the old value until
+  explicitly configured.
 </Callout>
 
 ## Block a subscription device

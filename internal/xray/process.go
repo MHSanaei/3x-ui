@@ -112,6 +112,7 @@ type Process struct {
 // NewProcess creates a new Xray process and sets up cleanup on garbage collection.
 func NewProcess(xrayConfig *Config) *Process {
 	p := &Process{newProcess(xrayConfig)}
+	p.managed = true
 	runtime.SetFinalizer(p, stopProcess)
 	return p
 }
@@ -133,9 +134,12 @@ type process struct {
 	// GetAPIPort/Stop from other goroutines (status endpoint, check-xray-running
 	// and traffic jobs). Snapshot under the lock, then do any blocking syscall
 	// (Wait/Signal/Kill) on the local copy without holding it.
-	mu   sync.RWMutex
-	cmd  *exec.Cmd
-	done chan struct{}
+	mu           sync.RWMutex
+	cmd          *exec.Cmd
+	done         chan struct{}
+	pid          int
+	processState *os.ProcessState
+	managed      bool
 
 	version string
 	apiPort int
@@ -182,7 +186,10 @@ type process struct {
 	// traffic within its own grace window. The inbounds page combines this with
 	// nodeOnlineTrees so a multi-inbound client is not shown on an idle inbound.
 	nodeActiveInboundTrees map[int]map[string][]string
-	onlineMu               sync.RWMutex
+	// nodeOnlineTotals is, per direct node id, how many clients that node reported online
+	// on its own core: a number only, since most are not this panel's clients.
+	nodeOnlineTotals map[int]int
+	onlineMu         sync.RWMutex
 
 	// onlineAPISupport caches whether the running core implements the
 	// online-stats RPCs (GetUsersStats). A new process is created on every
@@ -341,6 +348,49 @@ func (p *Process) DropInbound(tag string) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
 		return slices.DeleteFunc(inbounds, func(inbound InboundConfig) bool { return inbound.Tag == tag })
 	})
+}
+
+// DropInboundUsers records successful per-user removals from the running core.
+// The remaining settings and clients retain their existing values and order.
+func (p *Process) DropInboundUsers(removed map[string]map[string]struct{}) bool {
+	changed := false
+	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		for i := range inbounds {
+			inbound := &inbounds[i]
+			emails := removed[inbound.Tag]
+			if len(emails) == 0 {
+				continue
+			}
+			var settings map[string]json.RawMessage
+			if json.Unmarshal(inbound.Settings, &settings) != nil {
+				continue
+			}
+			var clients []json.RawMessage
+			if json.Unmarshal(settings["clients"], &clients) != nil {
+				continue
+			}
+			count := len(clients)
+			clients = slices.DeleteFunc(clients, func(client json.RawMessage) bool {
+				var address struct {
+					Email string `json:"email"`
+				}
+				if json.Unmarshal(client, &address) != nil {
+					return false
+				}
+				_, remove := emails[address.Email]
+				return remove
+			})
+			if len(clients) == count {
+				continue
+			}
+			// Removing the last client keeps an empty array.
+			settings["clients"], _ = json.Marshal(clients)
+			inbound.Settings, _ = json.Marshal(settings)
+			changed = true
+		}
+		return inbounds
+	})
+	return changed
 }
 
 // editInbounds swaps in a copy: readers keep the snapshot GetConfig handed them.
@@ -583,6 +633,32 @@ func (p *Process) SetNodeActiveInboundTree(nodeID int, tree map[string][]string)
 	p.nodeActiveInboundTrees[nodeID] = tree
 }
 
+// SetNodeOnlineTotal records how many clients a direct node reported online on its own
+// core, replacing the previous tick's number.
+func (p *Process) SetNodeOnlineTotal(nodeID, total int) {
+	p.onlineMu.Lock()
+	defer p.onlineMu.Unlock()
+	if total <= 0 {
+		delete(p.nodeOnlineTotals, nodeID)
+		return
+	}
+	if p.nodeOnlineTotals == nil {
+		p.nodeOnlineTotals = map[int]int{}
+	}
+	p.nodeOnlineTotals[nodeID] = total
+}
+
+// GetNodeOnlineTotals returns a copy of the per-node totals SetNodeOnlineTotal recorded.
+func (p *Process) GetNodeOnlineTotals() map[int]int {
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+	out := make(map[int]int, len(p.nodeOnlineTotals))
+	for nodeID, total := range p.nodeOnlineTotals {
+		out[nodeID] = total
+	}
+	return out
+}
+
 // ClearNodeOnlineClients drops a direct node's whole subtree contribution.
 // Called when a probe fails so a downed node — and everything behind it — doesn't
 // keep its clients listed as "online" until the next successful probe.
@@ -591,6 +667,7 @@ func (p *Process) ClearNodeOnlineClients(nodeID int) {
 	defer p.onlineMu.Unlock()
 	delete(p.nodeOnlineTrees, nodeID)
 	delete(p.nodeActiveInboundTrees, nodeID)
+	delete(p.nodeOnlineTotals, nodeID)
 }
 
 // RetainNodeOnlineClients drops the subtree of every direct node keep rejects: nodes
@@ -606,6 +683,11 @@ func (p *Process) RetainNodeOnlineClients(keep func(nodeID int) bool) {
 	for nodeID := range p.nodeActiveInboundTrees {
 		if !keep(nodeID) {
 			delete(p.nodeActiveInboundTrees, nodeID)
+		}
+	}
+	for nodeID := range p.nodeOnlineTotals {
+		if !keep(nodeID) {
+			delete(p.nodeOnlineTotals, nodeID)
 		}
 	}
 }
@@ -778,23 +860,20 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
 var renameFile = os.Rename
 
 func (p *process) startCommand(cmd *exec.Cmd) error {
-	p.mu.Lock()
-	p.cmd = cmd
-	p.done = make(chan struct{})
-	p.exitErr = nil
-	done := p.done
-	p.mu.Unlock()
-	p.intentionalStop.Store(false)
-
 	if err := cmd.Start(); err != nil {
-		close(done)
-		p.mu.Lock()
-		p.cmd = nil
-		p.mu.Unlock()
 		return err
 	}
 
 	attachChildLifetime(cmd)
+	done := make(chan struct{})
+	p.mu.Lock()
+	p.cmd = cmd
+	p.done = done
+	p.pid = cmd.Process.Pid
+	p.processState = nil
+	p.exitErr = nil
+	p.intentionalStop.Store(false)
+	p.mu.Unlock()
 
 	go p.waitForCommand(cmd, done)
 	return nil
@@ -810,8 +889,21 @@ func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
 	defer close(done)
 
 	err := cmd.Wait()
+	p.mu.Lock()
+	p.processState = cmd.ProcessState
+	p.mu.Unlock()
 	p.logWriter.Flush()
-	if err == nil || p.intentionalStop.Load() {
+	if p.intentionalStop.Load() {
+		return
+	}
+	if p.managed {
+		LifecycleEvent{
+			Event: "unexpected_exit", Origin: "child", Reason: "process_exit",
+			OldPID: cmd.Process.Pid, Duration: time.Since(p.startTime),
+			HotApply: "not_attempted", Exit: cmd.ProcessState,
+		}.Log(true)
+	}
+	if err == nil {
 		return
 	}
 

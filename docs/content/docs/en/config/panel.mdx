@@ -157,3 +157,31 @@ These have their own settings groups and pages:
   Email (SMTP) notifications are also configurable (host, port, encryption,
   recipients) with the same event types as the Telegram bot.
 </Callout>
+
+### External traffic notifications
+
+The **External traffic inform interval** controls how often the panel sends the
+external webhook. It defaults to 5 seconds and accepts values from 5 to 3600
+seconds. Traffic accounting, quota enforcement and online updates keep their
+five-second poll. Each webhook carries the deltas summed since the previous
+one, per client email and per inbound or outbound tag.
+
+The request is sent outside the accounting poll, so a slow receiver cannot
+delay accounting. Each batch is sent once. If the receiver does not answer with
+a 2xx status within 3 seconds, the panel drops that batch, logs one warning
+with the reason, and logs again when deliveries resume. Deltas waiting for the
+next send are held in memory: disabling the webhook or a panel process exit
+discards them.
+
+### Xray restart policy
+
+**Restart Xray on client quota or expiry** is independent of the existing
+disable/delete switch. It can close already accepted sessions for clients
+disabled automatically on the panel or on a managed node. Restarts are coalesced
+per depletion batch and per affected node. Remote restart requests use a bounded
+best-effort call. If the new setting is unset, it inherits the old switch until
+saved explicitly.
+
+**Node traffic fetch timeout** defaults to 4 seconds and accepts values from
+1 to 30 seconds. It applies to the snapshot fetch. Local traffic polling keeps
+its existing cadence.

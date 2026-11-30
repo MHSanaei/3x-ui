@@ -278,8 +278,16 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}},
 				{"FetchTrafficSnapshot reads every part of the snapshot", []string{"FetchTrafficSnapshot"}, func() error {
-					_, err := master.FetchTrafficSnapshot(ctx)
-					return err
+					for i := range 3 {
+						snapshot, err := master.FetchTrafficSnapshot(ctx)
+						if err != nil {
+							return err
+						}
+						if i > 0 && snapshot.StructuralRevision == "" {
+							return fmt.Errorf("node did not negotiate compact snapshots")
+						}
+					}
+					return nil
 				}, nil},
 				{"PushGlobalClientTraffics is accepted", []string{"PushGlobalClientTraffics"}, func() error {
 					return master.PushGlobalClientTraffics(ctx, "master-guid", []*xray.ClientTraffic{{Email: "c0", Up: 1, Down: 2}})
@@ -367,6 +375,18 @@ func TestMasterNodeContract(t *testing.T) {
 				}, func(t *testing.T) {
 					if _, ok := nodeRow(t, contractTag); ok {
 						t.Fatal("node still has the inbound")
+					}
+				}},
+				{"DelInbound is idempotent after confirmed absence", []string{"DelInbound"}, func() error {
+					return master.DelInbound(ctx, masterInbound("already missing", false))
+				}, nil},
+				{"UpdateInbound reseeds an inbound confirmed missing", []string{"UpdateInbound"}, func() error {
+					inbound := masterInbound("reseeded", false)
+					return master.UpdateInbound(ctx, inbound, inbound)
+				}, func(t *testing.T) {
+					inbound, ok := nodeRow(t, contractTag)
+					if !ok || inbound.Remark != "reseeded" {
+						t.Fatalf("reseeded inbound = %+v", inbound)
 					}
 				}},
 			}
