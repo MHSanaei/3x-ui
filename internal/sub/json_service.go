@@ -842,6 +842,11 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 			continue
 		}
 
+		hops, chained := s.hostChainOutbounds(subReq, newStream, client, host)
+		if !chained {
+			continue
+		}
+		newOutbounds = append(newOutbounds, hops...)
 		newOutbounds = append(newOutbounds, s.defaultOutbounds...)
 		newConfigJson := make(map[string]any)
 		maps.Copy(newConfigJson, s.bakedTemplate())

@@ -1329,7 +1329,9 @@
         "badTag": "Invalid tag",
         "badVlessRoute": "Enter a single number between 0 and 65535"
       },
-      "dragToReorder": "Drag to reorder {name}"
+      "dragToReorder": "Drag to reorder {name}",
+      "dialerProxyPlaceholder": "Select a host to chain through",
+      "dialerProxyHint": "Dial this host through another host of this panel to build a proxy chain. The subscriber needs an account on that host's inbound; without one this host is left out of their subscription. Leave empty to connect directly."
     },
     "nodes": {
       "restartXray": "Restart Xray",

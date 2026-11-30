@@ -2689,7 +2689,9 @@
         "badTag": "Tag tidak valid",
         "badVlessRoute": "Masukkan satu angka antara 0 dan 65535"
       },
-      "dragToReorder": "Seret untuk mengurutkan ulang {name}"
+      "dragToReorder": "Seret untuk mengurutkan ulang {name}",
+      "dialerProxyPlaceholder": "Pilih host untuk dirantai",
+      "dialerProxyHint": "Hubungkan host ini melalui host lain di panel ini untuk membuat rantai proxy. Pelanggan harus memiliki akun pada inbound host tersebut; jika tidak, host ini dihilangkan dari langganannya. Kosongkan untuk terhubung langsung."
     },
     "sponsors": {
       "title": "Sponsor",

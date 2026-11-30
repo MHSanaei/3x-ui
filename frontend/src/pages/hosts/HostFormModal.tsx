@@ -588,7 +588,11 @@ export default function HostFormModal({
                               control={methods.control}
                               name="sockoptParams"
                               render={({ field }) => (
-                                <HostSockoptForm value={field.value} onChange={field.onChange} />
+                                <HostSockoptForm
+                                  value={field.value}
+                                  onChange={field.onChange}
+                                  excludeGroupId={host?.groupId}
+                                />
                               )}
                             />
                           </Form.Item>

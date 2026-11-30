@@ -2689,7 +2689,9 @@
         "badTag": "Geçersiz etiket",
         "badVlessRoute": "0 ile 65535 arasında tek bir sayı girin"
       },
-      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin"
+      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin",
+      "dialerProxyPlaceholder": "Zincirlenecek bir host seçin",
+      "dialerProxyHint": "Bu hosta, bu paneldeki başka bir host üzerinden bağlanarak bir proxy zinciri oluşturun. Abonenin o hostun inbound'unda hesabı olmalıdır; yoksa bu host aboneliğinden çıkarılır. Doğrudan bağlanmak için boş bırakın."
     },
     "sponsors": {
       "title": "Sponsorlar",

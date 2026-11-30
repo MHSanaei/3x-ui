@@ -2689,7 +2689,9 @@
         "badTag": "无效的标签",
         "badVlessRoute": "请输入 0 到 65535 之间的单个数字"
       },
-      "dragToReorder": "拖动以重新排列 {name}"
+      "dragToReorder": "拖动以重新排列 {name}",
+      "dialerProxyPlaceholder": "选择要串联的主机",
+      "dialerProxyHint": "通过本面板的另一个主机连接此主机，以构建代理链。订阅用户需要在该主机的入站上拥有账户，否则此主机将从其订阅中省略。留空则直接连接。"
     },
     "sponsors": {
       "title": "赞助商",

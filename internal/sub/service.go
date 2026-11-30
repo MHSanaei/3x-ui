@@ -101,6 +101,8 @@ type SubService struct {
 	hostGroupOrders map[string]hostEntryOrder
 	hostsFirst      bool
 	sharedGroupSni  map[string]string
+	// hostChain holds the host ids a dialerProxy render is inside, so a cycle ends the walk.
+	hostChain []int
 	// clientGroupIDsByName and hostGroupsByClientGroup are loaded once per request;
 	// membership itself stays on clients.group_name.
 	clientGroupIDsByName    map[string]int

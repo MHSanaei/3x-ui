@@ -2689,7 +2689,9 @@
         "badTag": "無效的標籤",
         "badVlessRoute": "請輸入 0 到 65535 之間的單一數字"
       },
-      "dragToReorder": "拖曳以重新排列 {name}"
+      "dragToReorder": "拖曳以重新排列 {name}",
+      "dialerProxyPlaceholder": "選擇要串接的主機",
+      "dialerProxyHint": "透過本面板的另一個主機連線至此主機，以建立代理鏈。訂閱使用者需在該主機的入站上擁有帳號，否則此主機將從其訂閱中省略。留空則直接連線。"
     },
     "sponsors": {
       "title": "贊助商",

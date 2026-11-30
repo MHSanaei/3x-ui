@@ -2689,7 +2689,9 @@
         "badTag": "Tag inválida",
         "badVlessRoute": "Insira um único número entre 0 e 65535"
       },
-      "dragToReorder": "Arraste para reordenar {name}"
+      "dragToReorder": "Arraste para reordenar {name}",
+      "dialerProxyPlaceholder": "Selecione um host para encadear",
+      "dialerProxyHint": "Conecte este host através de outro host deste painel para criar uma cadeia de proxy. O assinante precisa de uma conta no inbound desse host; sem ela, este host é omitido da assinatura. Deixe vazio para conectar diretamente."
     },
     "sponsors": {
       "title": "Patrocinadores",
