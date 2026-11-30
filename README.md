@@ -99,17 +99,16 @@ docker compose --profile postgres up -d
 
 This fork includes [`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml) and [`.github/workflows/release.yml`](.github/workflows/release.yml) for automated maintenance:
 
-1. **Daily Upstream Sync & AI Review (`upstream-sync.yml`)** — checks `MHSanaei/3x-ui` for new releases, merges into a `sync/upstream-*` branch, verifies ad-free and update-URL invariants, runs an OpenAI-compatible LLM review on sensitive diffs, and enables GitHub Auto-Merge when approved.
+1. **Daily Upstream Sync & AI Review (`upstream-sync.yml`)** — checks `MHSanaei/3x-ui` for new releases, merges into a `sync/upstream-*` branch, verifies ad-free and update-URL invariants, runs **GitHub Copilot CLI** (or an optional OpenAI-compatible API) to review sensitive diffs, and enables GitHub Auto-Merge when approved.
 2. **Automated Tagging & Multi-Arch Releases (`release.yml`)** — when a `sync/upstream-vX.Y.Z` PR merges into `main`, it pushes tag `vX.Y.Z`, builds static binaries + SHA-256 checksums for all supported Linux architectures (`amd64`, `arm64`, `armv7`, `armv6`, `armv5`, `386`, `s390x`) and Windows, and promotes the release to `latest`.
 
 ### Repository Settings for Maintainers
 
 | Type | Name | Purpose |
 | --- | --- | --- |
-| Secret | `SYNC_PAT` | Fine-grained PAT (`Contents`, `Pull requests`, `Issues`, `Workflows` read/write) so automated PRs and tags trigger CI & release workflows |
-| Secret | `AI_API_KEY` | API key for the OpenAI-compatible chat completions endpoint used in PR review |
-| Variable | `AI_BASE_URL` | Optional API base URL (defaults to `https://api.openai.com/v1`) |
-| Variable | `AI_MODEL` | Optional model identifier (defaults to `gpt-4o`) |
+| Secret | `SYNC_PAT` | Fine-grained PAT with repository (`Contents`, `Pull requests`, `Issues`, `Workflows` read/write) + account (`Copilot Requests`) permissions — powers PR/tag workflow triggers and GitHub Copilot CLI reviews |
+| Variable | `COPILOT_MODEL` | Optional model override for GitHub Copilot CLI |
+| Secret | `AI_API_KEY` | Optional fallback API key if using an external OpenAI-compatible endpoint instead of GitHub Copilot |
 
 ## License
 

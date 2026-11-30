@@ -38,7 +38,9 @@ jobs:
       TARGET_INPUT: ${{ inputs.target || 'latest-release' }}
       AUTO_MERGE: ${{ github.event_name == 'schedule' && 'true' || format('{0}', inputs.auto_merge) }}
       GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+      SYNC_PAT_TOKEN: ${{ secrets.SYNC_PAT }}
       HAS_SYNC_PAT: ${{ secrets.SYNC_PAT != '' && 'true' || 'false' }}
+      COPILOT_MODEL_OVERRIDE: ${{ vars.COPILOT_MODEL }}
       AI_API_KEY: ${{ secrets.AI_API_KEY }}
       AI_BASE_URL: ${{ vars.AI_BASE_URL || 'https://api.openai.com/v1' }}
       AI_MODEL: ${{ vars.AI_MODEL || 'gpt-4o' }}
@@ -179,6 +181,16 @@ jobs:
           fi
           echo "number=${PR_NUM}" >> "${GITHUB_OUTPUT}"
 
+      - name: Setup Node.js for GitHub Copilot CLI
+        if: steps.merge.outputs.status == 'merged' && steps.invariants.outputs.invariant_ok == 'true' && env.HAS_SYNC_PAT == 'true' && env.AI_API_KEY == ''
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install GitHub Copilot CLI
+        if: steps.merge.outputs.status == 'merged' && steps.invariants.outputs.invariant_ok == 'true' && env.HAS_SYNC_PAT == 'true' && env.AI_API_KEY == ''
+        run: npm install -g @github/copilot
+
       - name: AI review & auto-merge decision
         if: steps.merge.outputs.status == 'merged'
         env:
@@ -196,54 +208,66 @@ jobs:
             exit 1
           fi
 
-          if [ -z "${AI_API_KEY}" ]; then
+          REVIEW_TEXT=""
+          REVIEW_ENGINE=""
+
+          if [ -n "${SYNC_PAT_TOKEN}" ] && [ -z "${AI_API_KEY}" ]; then
+            REVIEW_ENGINE="GitHub Copilot CLI"
+            COPILOT_ARGS=(-s --allow-tool='read' --allow-tool='shell(git:*)' --no-ask-user --no-auto-update)
+            if [ -n "${COPILOT_MODEL_OVERRIDE}" ]; then
+              COPILOT_ARGS+=(--model "${COPILOT_MODEL_OVERRIDE}")
+            fi
+            COPILOT_PROMPT="You are the security and fork-maintenance reviewer for yakural/3x-ui (an ad-free downstream fork of MHSanaei/3x-ui). Inspect 'git diff --stat origin/main...${UPSTREAM_SHA}' and the diffs of sensitive paths (install.sh, update.sh, x-ui.sh, go.mod, frontend/package.json, .github/workflows/, internal/web/service/panel/, frontend/src/). Check for: (1) new sponsor placements, ads, donate links, or telemetry added in new files; (2) hardcoded MHSanaei/3x-ui self-update or release URLs in new code; (3) supply-chain risks, suspicious remote script execution, or backdoors; (4) i18n or OpenAPI contract issues with removed sponsor keys (menu.donate, menu.sponsors, pages.sponsors). Output ONLY the review: your VERY FIRST LINE must be exact token 'VERDICT: APPROVE' or 'VERDICT: HOLD', followed by a concise bullet-point review in Chinese."
+            REVIEW_TEXT=$(COPILOT_GITHUB_TOKEN="${SYNC_PAT_TOKEN}" copilot -p "${COPILOT_PROMPT}" "${COPILOT_ARGS[@]}")
+          elif [ -n "${AI_API_KEY}" ]; then
+            REVIEW_ENGINE="${AI_MODEL}"
+            STAT=$(git diff --stat "origin/main...${UPSTREAM_SHA}")
+            SENSITIVE_DIFF=$(git diff "origin/main...${UPSTREAM_SHA}" -- \
+              install.sh update.sh x-ui.sh go.mod frontend/package.json \
+              .github/workflows/ internal/web/service/panel/ \
+              frontend/src/layouts/ frontend/src/routes/ frontend/src/pages/login/ frontend/src/pages/index/ \
+              | head -c 45000)
+
+            PROMPT=$(jq -n \
+              --arg ref "${UPSTREAM_REF}" \
+              --arg stat "${STAT}" \
+              --arg diff "${SENSITIVE_DIFF}" \
+              '{
+                model: env.AI_MODEL,
+                temperature: 0.1,
+                messages: [
+                  {
+                    role: "system",
+                    content: "You are the security and fork-maintenance reviewer for a downstream ad-free fork (yakural/3x-ui) of MHSanaei/3x-ui. Inspect the upstream update summary and sensitive file diffs. Check for: (1) new ads, sponsor banners, donate links, or telemetry added in new places; (2) hardcoded MHSanaei/3x-ui self-update URLs in new code; (3) supply-chain risks, suspicious remote script execution, or backdoors in dependencies/scripts/workflows; (4) i18n or OpenAPI contract issues with removed sponsor UI (`menu.donate`, `menu.sponsors`, `pages.sponsors`). Start your first line with exact token VERDICT: APPROVE or VERDICT: HOLD, followed by a concise bullet-point review in Chinese."
+                  },
+                  {
+                    role: "user",
+                    content: ("Upstream ref: " + $ref + "\n\nDiffstat:\n" + $stat + "\n\nSensitive paths diff (truncated to 45KB):\n" + $diff)
+                  }
+                ]
+              }')
+
+            RESPONSE=$(curl -fsSL --retry 3 --max-time 120 \
+              -H "Authorization: Bearer ${AI_API_KEY}" \
+              -H "Content-Type: application/json" \
+              -d "${PROMPT}" \
+              "${AI_BASE_URL%/}/chat/completions")
+            REVIEW_TEXT=$(printf '%s' "${RESPONSE}" | jq -r '.choices[0].message.content // empty')
+          else
             gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" \
-              --body "### AI Review Skipped (\`AI_API_KEY\` not configured)\nFork invariant checks passed. Configure repository secret \`AI_API_KEY\` (and optional vars \`AI_BASE_URL\`, \`AI_MODEL\`) plus \`SYNC_PAT\` to enable automated AI review and auto-merge."
+              --body "### AI Review Skipped\nFork invariant checks passed. Configure repository secret \`SYNC_PAT\` (with \`Copilot Requests\` permission) to enable automated GitHub Copilot review and auto-merge."
             exit 0
           fi
 
-          STAT=$(git diff --stat "origin/main...${UPSTREAM_SHA}")
-          SENSITIVE_DIFF=$(git diff "origin/main...${UPSTREAM_SHA}" -- \
-            install.sh update.sh x-ui.sh go.mod frontend/package.json \
-            .github/workflows/ internal/web/service/panel/ \
-            frontend/src/layouts/ frontend/src/routes/ frontend/src/pages/login/ frontend/src/pages/index/ \
-            | head -c 45000)
-
-          PROMPT=$(jq -n \
-            --arg ref "${UPSTREAM_REF}" \
-            --arg stat "${STAT}" \
-            --arg diff "${SENSITIVE_DIFF}" \
-            '{
-              model: env.AI_MODEL,
-              temperature: 0.1,
-              messages: [
-                {
-                  role: "system",
-                  content: "You are the security and fork-maintenance reviewer for a downstream ad-free fork (yakural/3x-ui) of MHSanaei/3x-ui. Inspect the upstream update summary and sensitive file diffs. Check for: (1) new ads, sponsor banners, donate links, or telemetry added in new places; (2) hardcoded MHSanaei/3x-ui self-update URLs in new code; (3) supply-chain risks, suspicious remote script execution, or backdoors in dependencies/scripts/workflows; (4) i18n or OpenAPI contract issues with removed sponsor UI (`menu.donate`, `menu.sponsors`, `pages.sponsors`). Start your first line with exact token VERDICT: APPROVE or VERDICT: HOLD, followed by a concise bullet-point review in Chinese."
-                },
-                {
-                  role: "user",
-                  content: ("Upstream ref: " + $ref + "\n\nDiffstat:\n" + $stat + "\n\nSensitive paths diff (truncated to 45KB):\n" + $diff)
-                }
-              ]
-            }')
-
-          RESPONSE=$(curl -fsSL --retry 3 --max-time 120 \
-            -H "Authorization: Bearer ${AI_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -d "${PROMPT}" \
-            "${AI_BASE_URL%/}/chat/completions")
-
-          REVIEW_TEXT=$(printf '%s' "${RESPONSE}" | jq -r '.choices[0].message.content // empty')
           if [ -z "${REVIEW_TEXT}" ]; then
             echo "Empty AI review response" >&2
             exit 1
           fi
 
           gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" \
-            --body "$(printf "### AI Upstream Review (\`%s\`)\n\n%s" "${AI_MODEL}" "${REVIEW_TEXT}")"
+            --body "$(printf "### AI Upstream Review (\`%s\`)\n\n%s" "${REVIEW_ENGINE}" "${REVIEW_TEXT}")"
 
-          FIRST_LINE=$(printf '%s\n' "${REVIEW_TEXT}" | head -n 1)
+          FIRST_LINE=$(printf '%s\n' "${REVIEW_TEXT}" | grep -v '^[[:space:]]*$' | head -n 1)
           if [[ "${FIRST_LINE}" == *"VERDICT: APPROVE"* ]] && [ "${AUTO_MERGE}" = "true" ]; then
             if [ "${HAS_SYNC_PAT}" != "true" ]; then
               gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" \
