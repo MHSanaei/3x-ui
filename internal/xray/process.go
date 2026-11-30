@@ -145,12 +145,12 @@ type process struct {
 	apiPort int
 
 	// onlineClients is the set of emails active on THIS panel's own xray
-	// within the online grace window. It is derived only from local xray
-	// traffic polls (see RefreshLocalOnline) — never from remote-node
+	// within the online grace window. It is derived from local Xray and sidecar
+	// traffic polls, never from remote-node
 	// snapshots — so a client connected solely to a remote node is not
 	// reported online on local inbounds.
-	onlineClients       []string
-	localOnlineSampleAt int64
+	onlineClients     []string
+	localXraySampleAt int64
 	// localActiveInbounds is the set of THIS panel's inbound tags that
 	// carried traffic within the same grace window. Xray's user>>>email
 	// stat aggregates across every inbound a client is attached to, so an
@@ -544,24 +544,29 @@ func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 func (p *Process) LocalOnlineSnapshot(now, graceMs int64) (emails, tags []string) {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	if p.localOnlineSampleAt == 0 || now-p.localOnlineSampleAt >= graceMs {
+	if p.localXraySampleAt == 0 || now-p.localXraySampleAt >= graceMs {
 		return nil, nil
 	}
 	return slices.Clone(p.onlineClients), slices.Clone(p.localActiveInbounds)
 }
 
-// RefreshLocalOnline records that each email in activeEmails and each tag in
-// activeInboundTags had local xray traffic at now, then rebuilds onlineClients
-// and localActiveInbounds from every entry seen within graceMs, pruning older
-// ones. Called by the local XrayTrafficJob after each xray gRPC stats poll.
-// Pass nil/empty slices to only prune — NodeTrafficSyncJob does this so a
-// stopped local xray's clients and inbounds still age out between local polls.
+// RecordXrayOnlineSample records a successful poll, including an idle one.
+func (p *Process) RecordXrayOnlineSample(activeEmails, activeInboundTags []string, now, graceMs int64) {
+	p.onlineMu.Lock()
+	defer p.onlineMu.Unlock()
+	p.localXraySampleAt = now
+	p.refreshLocalOnline(activeEmails, activeInboundTags, now, graceMs)
+}
+
+// RefreshLocalOnline merges sidecar activity or prunes old observations without
+// marking the local Xray core as polled.
 func (p *Process) RefreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
-	if activeEmails != nil || activeInboundTags != nil {
-		p.localOnlineSampleAt = now
-	}
+	p.refreshLocalOnline(activeEmails, activeInboundTags, now, graceMs)
+}
+
+func (p *Process) refreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
 	if p.localLastOnline == nil {
 		p.localLastOnline = make(map[string]int64, len(activeEmails))
 	}
