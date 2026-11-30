@@ -54,6 +54,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	gin.SetMode(gin.ReleaseMode)
 
 	engine := gin.Default()
+	engine.Use(middleware.DatabaseWork(service.BeginDatabaseWork))
 
 	subDomain, err := s.settingService.GetSubDomain()
 	if err != nil {

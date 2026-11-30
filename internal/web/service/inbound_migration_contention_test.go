@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -69,6 +70,15 @@ func TestMigrationRequirementsRejectsLiveNodeMergePostgres(t *testing.T) {
 	case <-locked:
 	case <-time.After(5 * time.Second):
 		t.Fatal("fixture merge never acquired write locks")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	lease, err := database.TryConfiguredMaintenance(ctx, true)
+	if lease != nil {
+		_ = lease.Close()
+	}
+	if !errors.Is(err, database.ErrMaintenanceBusy) {
+		t.Fatalf("migration lease while node transaction is active: %v, want busy", err)
 	}
 
 	migrationDone := make(chan struct{})

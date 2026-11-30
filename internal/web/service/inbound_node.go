@@ -800,6 +800,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			tx.Rollback()
 		}
 	}()
+	if err := database.LockPostgresWriter(tx); err != nil {
+		return false, err
+	}
 
 	claims := &nodeClientClaims{}
 	rawSettings := make(map[*model.Inbound]string, len(snap.Inbounds))

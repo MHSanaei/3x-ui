@@ -1919,7 +1919,13 @@ var lazilyMintedSettingKeys = map[string]bool{
 	"nodeMtlsClientCAPem":   true,
 }
 
+var databaseImportMu sync.Mutex
+
 func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) error {
+	if !databaseImportMu.TryLock() {
+		return ErrDatabaseRestoring
+	}
+	defer databaseImportMu.Unlock()
 	if database.IsPostgres() {
 		return s.importPostgresDB(file, keepHostSettings)
 	}
@@ -1935,7 +1941,11 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 		return common.NewError("Invalid file: expected a SQLite database (.db) from Back Up or a SQLite migration dump (.dump)")
 	}
 
-	tempPath := fmt.Sprintf("%s.temp", config.GetDBPath())
+	livePath, err := database.SQLiteDatabasePath(config.GetDBPath())
+	if err != nil {
+		return fmt.Errorf("resolve SQLite database path: %w", err)
+	}
+	tempPath := livePath + ".temp"
 
 	if _, err := os.Stat(tempPath); err == nil {
 		if errRemove := os.Remove(tempPath); errRemove != nil {
@@ -1969,7 +1979,7 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 		return err
 	}
 
-	xrayStopped := true
+	xrayStopped := false
 	defer func() {
 		if xrayStopped {
 			if errR := s.restartXrayService(XrayOriginDatabaseRestore); errR != nil {
@@ -1977,12 +1987,27 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 			}
 		}
 	}()
+	releaseRestore, err := beginDatabaseRestore()
+	if err != nil {
+		return err
+	}
+	keepMaintenance := false
+	defer func() {
+		if !keepMaintenance {
+			if err := releaseRestore(); err != nil {
+				xrayStopped = false
+				logger.Warning("release database restore lock:", err)
+			}
+		}
+	}()
+	xrayStopped = true
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before DB import: %v", errStop)
 	}
 
 	if errClose := database.CloseDB(); errClose != nil {
-		logger.Warningf("Failed to close existing DB before replacement: %v", errClose)
+		keepMaintenance, xrayStopped = true, false
+		return fmt.Errorf("close database before replacement: %w", errClose)
 	}
 
 	// Registered after the xray-restart defer so it runs first (LIFO): every
@@ -1990,16 +2015,17 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 	// restart needs an open pool to build the xray config from it.
 	dbReopened := false
 	defer func() {
-		if dbReopened {
+		if dbReopened || keepMaintenance {
 			return
 		}
-		if errReopen := database.InitDB(config.GetDBPath()); errReopen != nil {
+		if errReopen := database.InitDB(livePath); errReopen != nil {
 			logger.Warningf("Failed to reopen the database after import error: %v", errReopen)
+			keepMaintenance, xrayStopped = true, false
 		}
 	}()
 
 	// Backup the current database for fallback
-	fallbackPath := fmt.Sprintf("%s.backup", config.GetDBPath())
+	fallbackPath := livePath + ".backup"
 
 	// Remove the existing fallback file (if any)
 	if _, err := os.Stat(fallbackPath); err == nil {
@@ -2009,27 +2035,29 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 	}
 
 	// Move the current database to the fallback location
-	if err = os.Rename(config.GetDBPath(), fallbackPath); err != nil {
+	if err = os.Rename(livePath, fallbackPath); err != nil {
 		return common.NewErrorf("Error backing up current db file: %v", err)
 	}
 
 	// Move temp to DB path
-	if err = os.Rename(tempPath, config.GetDBPath()); err != nil {
+	if err = os.Rename(tempPath, livePath); err != nil {
 		// Restore from fallback
-		if errRename := os.Rename(fallbackPath, config.GetDBPath()); errRename != nil {
+		if errRename := os.Rename(fallbackPath, livePath); errRename != nil {
+			keepMaintenance, xrayStopped = true, false
 			return common.NewErrorf("Error moving db file and restoring fallback: %v", errRename)
 		}
 		return common.NewErrorf("Error moving db file: %v", err)
 	}
 
 	// Open & migrate new DB
-	if err = database.InitDB(config.GetDBPath()); err != nil {
+	if err = database.InitDB(livePath); err != nil {
 		// A failed InitDB still holds the imported file open; close before the
 		// rename or Windows refuses to replace it.
 		if errClose := database.CloseDB(); errClose != nil {
 			logger.Warningf("Failed to close the imported DB before restoring fallback: %v", errClose)
 		}
-		if errRename := os.Rename(fallbackPath, config.GetDBPath()); errRename != nil {
+		if errRename := os.Rename(fallbackPath, livePath); errRename != nil {
+			keepMaintenance, xrayStopped = true, false
 			return common.NewErrorf("Error migrating db and restoring fallback: %v", errRename)
 		}
 		return common.NewErrorf("Error migrating db: %v", err)
@@ -2039,9 +2067,21 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 	restoreHostBoundSettings(keptSettings)
 
 	if err := s.inboundService.MigrateDB(); err != nil {
-		return common.NewErrorf("Imported DB but inbound migration failed: %v; the previous database was kept at %s", err, fallbackPath)
+		rollbackErr := database.CloseDB()
+		if rollbackErr == nil {
+			rollbackErr = os.Rename(fallbackPath, livePath)
+		}
+		if rollbackErr != nil {
+			keepMaintenance, xrayStopped = true, false
+			return common.NewErrorf("Inbound migration failed: %v; restoring the original database also failed: %v", err, rollbackErr)
+		}
+		dbReopened = false
+		return common.NewErrorf("Inbound migration failed and the original database was restored: %v", err)
 	}
 
+	if err := releaseRestore(); err != nil {
+		return err
+	}
 	xrayStopped = false
 	if err = s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Imported DB but failed to start Xray: %v; the previous database was kept at %s", err, fallbackPath)
@@ -2258,7 +2298,7 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 		return err
 	}
 
-	xrayStopped := true
+	xrayStopped := false
 	defer func() {
 		if xrayStopped {
 			if errR := s.restartXrayService(XrayOriginDatabaseRestore); errR != nil {
@@ -2266,12 +2306,27 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 			}
 		}
 	}()
+	releaseRestore, err := beginDatabaseRestore()
+	if err != nil {
+		return err
+	}
+	keepMaintenance := false
+	defer func() {
+		if !keepMaintenance {
+			if err := releaseRestore(); err != nil {
+				xrayStopped = false
+				logger.Warning("release database restore lock:", err)
+			}
+		}
+	}()
+	xrayStopped = true
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before DB restore: %v", errStop)
 	}
 
 	if errClose := database.CloseDB(); errClose != nil {
-		logger.Warningf("Failed to close existing DB before restore: %v", errClose)
+		keepMaintenance, xrayStopped = true, false
+		return fmt.Errorf("close database before restore: %w", errClose)
 	}
 
 	cmd := exec.CommandContext(context.Background(), bin,
@@ -2284,6 +2339,7 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 	runErr := cmd.Run()
 
 	if errInit := database.InitDB(config.GetDBPath()); errInit != nil {
+		keepMaintenance, xrayStopped = true, false
 		return common.NewErrorf("Restore finished but reopening the database failed: %v", errInit)
 	}
 	restoreHostBoundSettings(keptSettings)
@@ -2292,9 +2348,13 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 		return common.NewErrorf("pg_restore failed (database left unchanged): %v: %s", runErr, strings.TrimSpace(stderr.String()))
 	}
 	if err := s.inboundService.MigrateDB(); err != nil {
-		return common.NewErrorf("Restored DB but inbound migration failed: %v", err)
+		keepMaintenance, xrayStopped = true, false
+		return common.NewErrorf("Restored DB but inbound migration failed; database work remains paused: %v", err)
 	}
 
+	if err := releaseRestore(); err != nil {
+		return err
+	}
 	xrayStopped = false
 	if err := s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Restored DB but failed to start Xray: %v", err)
@@ -2339,7 +2399,7 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 		return err
 	}
 
-	xrayStopped := true
+	xrayStopped := false
 	defer func() {
 		if xrayStopped {
 			if errR := s.restartXrayService(XrayOriginDatabaseRestore); errR != nil {
@@ -2347,17 +2407,33 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 			}
 		}
 	}()
+	releaseRestore, err := beginDatabaseRestore()
+	if err != nil {
+		return err
+	}
+	keepMaintenance := false
+	defer func() {
+		if !keepMaintenance {
+			if err := releaseRestore(); err != nil {
+				xrayStopped = false
+				logger.Warning("release database restore lock:", err)
+			}
+		}
+	}()
+	xrayStopped = true
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before DB restore: %v", errStop)
 	}
 
 	if errClose := database.CloseDB(); errClose != nil {
-		logger.Warningf("Failed to close existing DB before restore: %v", errClose)
+		keepMaintenance, xrayStopped = true, false
+		return fmt.Errorf("close database before restore: %w", errClose)
 	}
 
 	migrateErr := database.MigrateData(dbPath, config.GetDBDSN())
 
 	if errInit := database.InitDB(config.GetDBPath()); errInit != nil {
+		keepMaintenance, xrayStopped = true, false
 		return common.NewErrorf("Restore finished but reopening the database failed: %v", errInit)
 	}
 	if migrateErr == nil {
@@ -2367,9 +2443,13 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 		return common.NewErrorf("Importing the SQLite data into PostgreSQL failed: %v; the import runs in a single transaction, so the database was left unchanged", migrateErr)
 	}
 	if err := s.inboundService.MigrateDB(); err != nil {
-		return common.NewErrorf("Imported DB but inbound migration failed: %v", err)
+		keepMaintenance, xrayStopped = true, false
+		return common.NewErrorf("Imported DB but inbound migration failed; database work remains paused: %v", err)
 	}
 
+	if err := releaseRestore(); err != nil {
+		return err
+	}
 	xrayStopped = false
 	if err := s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Restored DB but failed to start Xray: %v", err)

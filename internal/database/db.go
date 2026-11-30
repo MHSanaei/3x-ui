@@ -3482,6 +3482,15 @@ func isTableEmpty(tableName string) (bool, error) {
 }
 
 func InitDB(dbPath string) error {
+	return openDB(dbPath, true)
+}
+
+// OpenInitializedDB opens a pool for routine CLI work while a panel owns the schema.
+func OpenInitializedDB(dbPath string) error {
+	return openDB(dbPath, false)
+}
+
+func openDB(dbPath string, initialize bool) error {
 	var gormLogger logger.Interface
 	if config.IsDebug() {
 		gormLogger = logger.New(
@@ -3571,6 +3580,9 @@ func InitDB(dbPath string) error {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(30 * time.Minute)
 
+	if !initialize {
+		return nil
+	}
 	if err := initModels(); err != nil {
 		return err
 	}

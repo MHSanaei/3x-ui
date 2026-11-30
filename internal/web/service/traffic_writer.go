@@ -170,6 +170,9 @@ func runSerializedTx(fn func(tx *gorm.DB) error) error {
 	return submitTrafficWrite(func() error {
 		state := &serializedTx{}
 		err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
 			ctx := context.WithValue(tx.Statement.Context, serializedTxContextKey{}, state)
 			return fn(tx.WithContext(ctx))
 		})
@@ -225,6 +228,11 @@ func submitTrafficWriteBackground(fn func() error) error {
 }
 
 func submitTrafficWriteLane(fn func() error, background bool) error {
+	end, allowed := beginDatabaseWork(true)
+	if !allowed {
+		return ErrDatabaseRestoring
+	}
+	defer end()
 	req := &trafficWriteRequest{apply: fn, done: make(chan error, 1)}
 
 	twMu.Lock()

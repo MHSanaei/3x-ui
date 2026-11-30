@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	_ "unsafe"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
@@ -110,10 +111,11 @@ func runWebServer() {
 		log.Fatalf("Error initializing node-token encryption: %v", err)
 	}
 
-	err := database.InitDB(config.GetDBPath())
+	lease, err := openPanelDatabase()
 	if err != nil {
 		log.Fatalf("Error initializing database: %v", err)
 	}
+	defer closePanelDatabase(lease)
 	// Created here, not in InitDB: a CLI call's output is often piped away, and
 	// this log is the one place an operator reads the first login from.
 	username, password, err := database.EnsureFirstUser()
@@ -122,6 +124,19 @@ func runWebServer() {
 	}
 	if password != "" {
 		log.Printf("No panel user existed, so one was generated. Username: %s  Password: %s  (shown once; change it in Panel Settings)", username, password)
+	}
+	lockCtx, cancelLock := context.WithTimeout(context.Background(), database.MaintenanceWait)
+	err = lease.SetExclusive(lockCtx, false)
+	cancelLock()
+	if err != nil {
+		log.Fatalf("Error starting database runtime lease: %v", err)
+	}
+	database.SetRuntimeMaintenanceLease(lease)
+	defer database.SetRuntimeMaintenanceLease(nil)
+	if database.IsPostgres() {
+		watch, cancelWatch := context.WithCancel(context.Background())
+		defer cancelWatch()
+		go watchPanelDatabaseLease(watch, lease)
 	}
 
 	server := web.NewServer(sub.NewLinkProvider())
@@ -160,6 +175,11 @@ func runWebServer() {
 		stopTunnelHealthMonitor = cancel
 
 		monitor, err := tunnelmonitor.New(monitorCfg, func(_ context.Context) error {
+			end, ok := service.BeginDatabaseWork()
+			if !ok {
+				return service.ErrDatabaseRestoring
+			}
+			defer end()
 			logger.Warning("Tunnel health monitor threshold reached, restarting xray-core")
 			return server.RestartXray(service.XrayOriginTunnelHealth)
 		})
@@ -174,6 +194,11 @@ func runWebServer() {
 
 		switch sig {
 		case syscall.SIGHUP:
+			end, ok := service.BeginDatabaseWork()
+			if !ok {
+				logger.Warning("Panel restart skipped: database restore in progress")
+				continue
+			}
 			logger.Info("Received SIGHUP signal. Restarting servers...")
 
 			err := server.StopPanelOnly()
@@ -201,9 +226,16 @@ func runWebServer() {
 				log.Fatalf("Error restarting sub server: %v", err)
 			}
 			log.Println("Sub server restarted successfully.")
+			end()
 		case sys.SIGUSR1:
+			end, ok := service.BeginDatabaseWork()
+			if !ok {
+				logger.Warning("Xray restart skipped: database restore in progress")
+				continue
+			}
 			logger.Info("Received USR1 signal, restarting xray-core...")
 			err := server.RestartXray(service.XrayOriginSignal)
+			end()
 			if err != nil {
 				logger.Error("Failed to restart xray-core:", err)
 			}
@@ -229,14 +261,8 @@ func runWebServer() {
 
 // resetSetting resets all panel settings to their default values.
 func resetSetting() error {
-	err := database.InitDB(config.GetDBPath())
-	if err != nil {
-		fmt.Println("Failed to initialize database:", err)
-		return err
-	}
-
 	settingService := service.SettingService{}
-	err = settingService.ResetSettings()
+	err := settingService.ResetSettings()
 	if err != nil {
 		fmt.Println("Failed to reset settings:", err)
 		return err
@@ -322,12 +348,6 @@ func updateTgbotEnableSts(status bool) {
 
 // updateTgbotSetting updates Telegram bot settings including token, chat ID, and runtime schedule.
 func updateTgbotSetting(tgBotToken string, tgBotChatid string, tgBotRuntime string) {
-	err := database.InitDB(config.GetDBPath())
-	if err != nil {
-		fmt.Println("Error initializing database:", err)
-		return
-	}
-
 	settingService := service.SettingService{}
 
 	if tgBotToken != "" {
@@ -366,10 +386,12 @@ func encryptNodeTokens() {
 		fmt.Println("node-token encryption init failed:", err)
 		os.Exit(1)
 	}
-	if err := database.InitDB(config.GetDBPath()); err != nil {
+	release, err := openCLIWorkingDatabase()
+	if err != nil {
 		fmt.Println("database initialization failed:", err)
 		os.Exit(1)
 	}
+	defer release()
 	changed, skipped, err := (&service.NodeService{}).MigrateNodeTokensToActiveKey()
 	if err != nil {
 		fmt.Println("token migration failed:", err)
@@ -380,12 +402,6 @@ func encryptNodeTokens() {
 
 // updateSetting updates various panel settings including port, credentials, base path, listen IP, and two-factor authentication.
 func updateSetting(port int, username string, password string, webBasePath string, listenIP string, resetTwoFactor bool) error {
-	err := database.InitDB(config.GetDBPath())
-	if err != nil {
-		fmt.Println("Database initialization failed:", err)
-		return err
-	}
-
 	settingService := service.SettingService{}
 	userService := panel.UserService{}
 
@@ -441,15 +457,9 @@ func updateSetting(port int, username string, password string, webBasePath strin
 
 // updateCert updates the SSL certificate files for the panel.
 func updateCert(publicKey string, privateKey string) {
-	err := database.InitDB(config.GetDBPath())
-	if err != nil {
-		fmt.Println(err)
-		return
-	}
-
 	if (privateKey != "" && publicKey != "") || (privateKey == "" && publicKey == "") {
 		settingService := service.SettingService{}
-		err = settingService.SetCertFile(publicKey)
+		err := settingService.SetCertFile(publicKey)
 		if err != nil {
 			fmt.Println("set certificate public key failed:", err)
 		} else {
@@ -521,11 +531,6 @@ func GetApiToken(getApiToken bool, tokenName, tokenScope string) {
 	// An explicit name applies to both branches below; without one each keeps
 	// the name it already used, so every existing invocation is unaffected.
 	name := strings.TrimSpace(tokenName)
-	err := database.InitDB(config.GetDBPath())
-	if err != nil {
-		fmt.Println("open database failed, error info:", err)
-		return
-	}
 	apiTokenService := panel.ApiTokenService{}
 	tokens, err := apiTokenService.List()
 	if err != nil {
@@ -567,14 +572,17 @@ func migrateDb() {
 	inboundService := service.InboundService{}
 
 	logger.InitLogger(logging.INFO)
-	err := database.InitDB(config.GetDBPath())
+	lease, err := openPanelDatabase()
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer closePanelDatabase(lease)
 	fmt.Println("Start migrating database...")
+	started := time.Now()
 	if err := inboundService.MigrateDB(); err != nil {
 		log.Fatalf("Migration failed: %v", err)
 	}
+	logger.Infof("inbound database maintenance complete: pid=%d duration_ms=%d", os.Getpid(), time.Since(started).Milliseconds())
 	fmt.Println("Migration done!")
 }
 
@@ -698,7 +706,7 @@ func main() {
 		}
 		switch {
 		case migrateDump != "":
-			if err := database.DumpSQLite(src, migrateDump); err != nil {
+			if err := withSQLiteMaintenance(src, false, func() error { return database.DumpSQLite(src, migrateDump) }); err != nil {
 				fmt.Println("dump failed:", err)
 				os.Exit(1)
 			}
@@ -708,13 +716,13 @@ func main() {
 				fmt.Println("--out is required when using --restore: the destination .db path (must not exist)")
 				return
 			}
-			if err := database.RestoreSQLite(migrateRestore, migrateOut); err != nil {
+			if err := withSQLiteMaintenance(migrateOut, true, func() error { return database.RestoreSQLite(migrateRestore, migrateOut) }); err != nil {
 				fmt.Println("restore failed:", err)
 				os.Exit(1)
 			}
 			fmt.Printf("Restored %s -> %s\n", migrateRestore, migrateOut)
 		case migrateDsn != "":
-			if err := database.MigrateData(src, migrateDsn); err != nil {
+			if err := migrateDatabaseFile(src, migrateDsn); err != nil {
 				fmt.Println("migration failed:", err)
 				os.Exit(1)
 			}
@@ -732,6 +740,11 @@ func main() {
 		if rest := settingCmd.Args(); len(rest) > 0 {
 			fmt.Printf("warning: ignored %q and any flags after it; put flags before positional arguments\n", strings.Join(rest, " "))
 		}
+		release, err := openCLIWorkingDatabase()
+		if err != nil {
+			log.Fatalf("open settings database: %v", err)
+		}
+		defer release()
 		if reset {
 			if err = resetSetting(); err != nil {
 				return
@@ -768,6 +781,11 @@ func main() {
 			fmt.Println(err)
 			return
 		}
+		release, err := openCLIWorkingDatabase()
+		if err != nil {
+			log.Fatalf("open certificate settings database: %v", err)
+		}
+		defer release()
 		if reset {
 			updateCert("", "")
 		} else {

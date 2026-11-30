@@ -91,6 +91,11 @@ func (j *NodeTrafficSyncJob) Run() {
 		return
 	}
 	defer j.running.Unlock()
+	end, allowed := service.BeginDatabaseWork()
+	if !allowed {
+		return
+	}
+	defer end()
 
 	mgr := runtime.GetManager()
 	if mgr == nil {

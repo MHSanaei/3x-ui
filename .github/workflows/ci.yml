@@ -194,13 +194,13 @@ jobs:
             exit 1
           fi
 
-      - name: PostgreSQL inbound migration contention
+      - name: PostgreSQL database maintenance contention
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestMigrationRequirementsRejectsLiveNodeMergePostgres$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
-          passed=$(grep -c -- '^--- PASS' /tmp/postgres-inbound-migration.log || true)
-          if [ "$passed" -ne 1 ]; then
-            echo "expected the PostgreSQL inbound migration contention test to pass, got $passed" >&2
+          go test -p 1 ./internal/database ./internal/web/service ./internal/web/job -run '^Test(MaintenanceAcrossProcesses|MigrationRequirementsRejectsLiveNodeMergePostgres|DatabaseRestoreDrainsAnInFlightNodePoll)$' -count=1 -v | tee /tmp/postgres-database-maintenance.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-database-maintenance.log || true)
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL database maintenance tests, got $passed" >&2
             exit 1
           fi
 
