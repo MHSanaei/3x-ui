@@ -1536,7 +1536,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			adoptedSettings := p.wireSettings
 			liftChanged := false
 			if adopt && !isNew {
-				// Use the traffic deltas just applied to this transaction (#6228).
+				// Use the staged traffic values before flushing their SQL updates (#6228).
 				if lifted, changed := liftClientLifecycleInSettings(p.wireSettings, statByEmail); changed {
 					adoptedSettings, liftChanged = lifted, true
 				}
