@@ -45,16 +45,15 @@ func TestMergedNodeTreesScopesPerGuid(t *testing.T) {
 	}
 }
 
-// TestMergedNodeTreesOmitsEmpty keeps the payload small: empty GUID sets don't
-// appear as keys.
-func TestMergedNodeTreesOmitsEmpty(t *testing.T) {
+// Explicit empty reports are retained for the UI; omitted reports are unknown.
+func TestMergedNodeTreesKeepsEmpty(t *testing.T) {
 	p := newOnlineTestProcess()
 	p.SetNodeOnlineTree(1, map[string][]string{
 		"guid-a": {"user1"},
 		"guid-x": {},
 	})
-	if _, ok := p.GetMergedNodeTrees()["guid-x"]; ok {
-		t.Errorf("empty GUID set should be omitted: %v", p.GetMergedNodeTrees())
+	if got := p.GetMergedNodeTrees()["guid-x"]; got == nil || len(got) != 0 {
+		t.Errorf("expected an explicit empty GUID set: %v", p.GetMergedNodeTrees())
 	}
 }
 

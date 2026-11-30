@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -101,8 +100,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 		r.snapshotRevision = ""
 		r.snapshotStructure = nil
 		r.snapshotClients = nil
-		var status *remoteHTTPError
-		if !errors.As(err, &status) || (status.code != http.StatusNotFound && status.code != http.StatusMethodNotAllowed) {
+		if !nodeEndpointUnsupported(err) {
 			return nil, err
 		}
 		r.snapshotUnsupportedUntil = time.Now().Add(5 * time.Minute)

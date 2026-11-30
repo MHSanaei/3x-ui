@@ -140,7 +140,12 @@ const trafficPayloadSchema = {
     },
     onlineClients: stringArray,
     onlineByGuid: stringArrayMap,
-    activeInbounds: stringArrayMap,
+    activeInbounds: {
+      type: 'object',
+      additionalProperties: { ...stringArray, nullable: true },
+      description:
+        'Empty lists mean no active tags, absent GUIDs mean no usable report, and null denotes legacy nodes without per-inbound activity.',
+    },
     lastOnlineMap: timestampMap,
   },
   oneOf: [

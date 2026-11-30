@@ -149,7 +149,8 @@ type process struct {
 	// traffic polls (see RefreshLocalOnline) — never from remote-node
 	// snapshots — so a client connected solely to a remote node is not
 	// reported online on local inbounds.
-	onlineClients []string
+	onlineClients       []string
+	localOnlineSampleAt int64
 	// localActiveInbounds is the set of THIS panel's inbound tags that
 	// carried traffic within the same grace window. Xray's user>>>email
 	// stat aggregates across every inbound a client is attached to, so an
@@ -470,37 +471,43 @@ func (p *Process) GetLocalOnlineClients() []string {
 	return out
 }
 
-// GetMergedNodeTrees returns the union of every direct node's reported subtree,
-// keyed by the panelGuid of the node that physically hosts each client set.
-// Because each child already reports its descendants under their own GUIDs,
-// merging the direct children yields the whole tree at any depth (#4983), so a
-// client three hops down is attributed to its real node, not the intermediate
-// one. GUIDs are globally unique, but a set reported under the same GUID by more
-// than one path is deduped per key; empty sets are omitted.
+// GetMergedNodeTrees returns online emails grouped by their physical node,
+// including explicit empty results from nodes that reported a successful poll.
 func (p *Process) GetMergedNodeTrees() map[string][]string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	if len(p.nodeOnlineTrees) == 0 {
-		return map[string][]string{}
-	}
+	return mergeNodeOnlineTrees(p.nodeOnlineTrees, false)
+}
+
+func mergeNodeOnlineTrees(trees map[int]map[string][]string, includeLegacy bool) map[string][]string {
 	out := make(map[string][]string)
 	seen := make(map[string]map[string]struct{})
-	for _, tree := range p.nodeOnlineTrees {
-		for guid, emails := range tree {
-			if guid == "" || len(emails) == 0 {
+	for _, tree := range trees {
+		for guid, values := range tree {
+			if guid == "" {
+				continue
+			}
+			if values == nil {
+				if _, known := out[guid]; includeLegacy && !known {
+					out[guid] = nil
+				}
 				continue
 			}
 			dedup := seen[guid]
 			if dedup == nil {
-				dedup = make(map[string]struct{}, len(emails))
+				dedup = make(map[string]struct{}, len(values))
 				seen[guid] = dedup
+				out[guid] = make([]string, 0, len(values))
 			}
-			for _, email := range emails {
-				if _, ok := dedup[email]; ok {
+			for _, value := range values {
+				if value == "" {
 					continue
 				}
-				dedup[email] = struct{}{}
-				out[guid] = append(out[guid], email)
+				if _, ok := dedup[value]; ok {
+					continue
+				}
+				dedup[value] = struct{}{}
+				out[guid] = append(out[guid], value)
 			}
 		}
 	}
@@ -529,34 +536,18 @@ func (p *Process) GetLocalActiveInbounds() []string {
 func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	if len(p.nodeActiveInboundTrees) == 0 {
-		return map[string][]string{}
+	return mergeNodeOnlineTrees(p.nodeActiveInboundTrees, true)
+}
+
+// LocalOnlineSnapshot distinguishes a recent empty sample from an unpolled
+// or stale process. Pruning the grace window does not renew the sample.
+func (p *Process) LocalOnlineSnapshot(now, graceMs int64) (emails, tags []string) {
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+	if p.localOnlineSampleAt == 0 || now-p.localOnlineSampleAt >= graceMs {
+		return nil, nil
 	}
-	out := make(map[string][]string)
-	seen := make(map[string]map[string]struct{})
-	for _, tree := range p.nodeActiveInboundTrees {
-		for guid, tags := range tree {
-			if guid == "" || len(tags) == 0 {
-				continue
-			}
-			dedup := seen[guid]
-			if dedup == nil {
-				dedup = make(map[string]struct{}, len(tags))
-				seen[guid] = dedup
-			}
-			for _, tag := range tags {
-				if tag == "" {
-					continue
-				}
-				if _, ok := dedup[tag]; ok {
-					continue
-				}
-				dedup[tag] = struct{}{}
-				out[guid] = append(out[guid], tag)
-			}
-		}
-	}
-	return out
+	return slices.Clone(p.onlineClients), slices.Clone(p.localActiveInbounds)
 }
 
 // RefreshLocalOnline records that each email in activeEmails and each tag in
@@ -568,6 +559,9 @@ func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 func (p *Process) RefreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	if activeEmails != nil || activeInboundTags != nil {
+		p.localOnlineSampleAt = now
+	}
 	if p.localLastOnline == nil {
 		p.localLastOnline = make(map[string]int64, len(activeEmails))
 	}

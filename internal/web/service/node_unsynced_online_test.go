@@ -92,6 +92,24 @@ func TestSetRemoteTrafficKeepsOnlyTheNodesOwnClientsOnline(t *testing.T) {
 	if got, want := svc.GetOnlineClientsByGuid(), map[string][]string{"node-guid": {"kept@x"}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("online by guid = %v, want %v", got, want)
 	}
+	for _, legacy := range []bool{true, false} {
+		snap = snapshotWithClients(t, "keep", settings, xray.ClientTraffic{Email: "kept@x", Enable: true})
+		snap.OnlineTree = map[string][]string{"node-guid": {}}
+		if legacy {
+			snap.LegacyInboundActivity = true
+		} else {
+			snap.ActiveInboundTree = map[string][]string{"node-guid": {}}
+		}
+		if _, err := svc.setRemoteTrafficLocked(1, snap, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if idle := svc.GetOnlineClientsByGuid()["node-guid"]; idle == nil || len(idle) != 0 {
+			t.Fatalf("lost explicit empty node online list: %v", idle)
+		}
+		if tags, present := svc.GetActiveInboundsByGuid()["node-guid"]; !present || (tags == nil) != legacy {
+			t.Fatalf("legacy=%t: incorrect activity report %v, present=%t", legacy, tags, present)
+		}
+	}
 }
 
 // The client-IP reports feed the IP limit and fail2ban; a node must not plant rows for
