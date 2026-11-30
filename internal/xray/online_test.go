@@ -131,8 +131,21 @@ func TestMergedActiveInboundTreesScopesPerGuid(t *testing.T) {
 	merged := p.GetMergedActiveInboundTrees()
 	assertSameSet(t, "guid-a", merged["guid-a"], []string{"in-a", "in-c"})
 	assertSameSet(t, "guid-b", merged["guid-b"], []string{"in-b"})
-	if _, ok := merged["guid-c"]; ok {
-		t.Errorf("empty active-inbound GUID set should be omitted: %v", merged)
+	if idle := merged["guid-c"]; idle == nil || len(idle) != 0 {
+		t.Errorf("expected an explicit idle report for guid-c: %v", merged)
+	}
+}
+
+func TestMergedActiveInboundTreesPreferActivityToLegacy(t *testing.T) {
+	p := newOnlineTestProcess()
+	p.SetNodeActiveInboundTree(1, map[string][]string{"reported": nil, "legacy-only": nil})
+	p.SetNodeActiveInboundTree(2, map[string][]string{"reported": {}})
+	merged := p.GetMergedActiveInboundTrees()
+	if tags, ok := merged["legacy-only"]; !ok || tags != nil {
+		t.Fatalf("lost confirmed legacy report: %v", merged)
+	}
+	if tags := merged["reported"]; tags == nil || len(tags) != 0 {
+		t.Fatalf("successful idle report should take precedence over legacy: %v", merged)
 	}
 }
 
