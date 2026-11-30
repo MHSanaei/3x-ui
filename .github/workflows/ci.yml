@@ -147,10 +147,10 @@ jobs:
       - name: PostgreSQL node client push ordering
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(NodeClientMutationsCommitWhileAnEarlierPushIsBlocked|ReconcileDoesNotOvertakeCommittedClientState|TrafficDepletionWaitsForEarlierNodeClientPush)$' -count=1 -v | tee /tmp/postgres-node-client-order.log
+          go test ./internal/web/service -run '^Test(NodeClientMutationsCommitWhileAnEarlierPushIsBlocked|NodeClientQueueTimeoutDefersCommittedDelta|NodeWideDeleteInvalidatesSettingsSentByQueuedReconcile|ReconcileDoesNotOvertakeCommittedClientState|TrafficDepletionWaitsForEarlierNodeClientPush)$' -count=1 -v | tee /tmp/postgres-node-client-order.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-client-order.log || true)
-          if [ "$passed" -ne 3 ]; then
-            echo "expected 3 passing PostgreSQL node client ordering tests, got $passed" >&2
+          if [ "$passed" -ne 5 ]; then
+            echo "expected 5 passing PostgreSQL node client ordering tests, got $passed" >&2
             exit 1
           fi
 

@@ -288,14 +288,12 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 			return needRestart, perr
 		}
 		if push && len(targets) <= nodeBulkPushThreshold {
-			mutation.push(rt, oldInbound, func() bool {
+			mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 				for _, target := range targets {
 					if target.email == "" {
 						continue
 					}
-					ctx, cancel := nodePushContext()
 					err := rt.DeleteUser(ctx, oldInbound, target.email)
-					cancel()
 					if err != nil {
 						logger.Warning("Error in deleting client on", rt.Name(), ":", err)
 						return false
@@ -709,15 +707,13 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 			}
 		}
 	} else if push && len(clients) <= nodeBulkPushThreshold {
-		mutation.push(rt, oldInbound, func() bool {
+		mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 			for _, client := range clients {
 				// Older nodes coerce enable=true. Reconcile the rest of this batch.
 				if !client.Enable {
 					return false
 				}
-				ctx, cancel := nodePushContext()
 				err1 := rt.AddClient(ctx, oldInbound, client)
-				cancel()
 				if err1 != nil {
 					logger.Warning("Error in adding client on", rt.Name(), ":", err1)
 					return false
@@ -1194,9 +1190,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				}
 			}
 		} else if push {
-			mutation.push(rt, oldInbound, func() bool {
-				ctx, cancel := nodePushContext()
-				defer cancel()
+			mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 				if err := rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0]); err != nil {
 					logger.Warning("Error in updating client on", rt.Name(), ":", err)
 					return false
@@ -1368,9 +1362,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 			// must remove the node's client record too, not just detach it from
 			// this inbound (#5797).
 			if push {
-				mutation.push(rt, oldInbound, func() bool {
-					ctx, cancel := nodePushContext()
-					defer cancel()
+				mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 					var err error
 					if fullDelete {
 						err = rt.DeleteClient(ctx, email)

@@ -137,15 +137,10 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 		return nil
 	}
 	nodeID := n.Id
-	turn := reserveNodeConfigTurn(nodeID, nodeFullReconcile)
+	turn := reserveNodeConfigTurn(nodeID, 0, nodeFullReconcile)
 	defer turn.release()
-	select {
-	case <-turn.ready:
-	case <-ctx.Done():
+	if !turn.wait(ctx) {
 		return ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	db := database.GetDB()
 	var inbounds []*model.Inbound

@@ -34,7 +34,7 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
 	var disabledNodeIDs []int
 	var remotePlans []trafficInboundUpdatePlan
-	var remoteTurns map[int]*nodeConfigTurn
+	var remoteTurns []*nodeConfigTurn
 	var renewed []string
 	committed := false
 	// The periodic poll takes the background lane: an operator's save or reset

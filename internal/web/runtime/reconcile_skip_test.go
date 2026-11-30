@@ -65,6 +65,38 @@ func TestReconcileInbound_SkipsUnchanged(t *testing.T) {
 	}
 }
 
+func TestDeleteClientInvalidatesOnlyInboundsStampedWithThatClient(t *testing.T) {
+	for _, response := range []struct {
+		name   string
+		body   string
+		failed bool
+	}{
+		{name: "acknowledged", body: `{"success":true}`},
+		{name: "uncertain", body: `{"success":false,"msg":"apply failed"}`, failed: true},
+	} {
+		t.Run(response.name, func(t *testing.T) {
+			srv, _ := newCountingNodeServer(t, response.body)
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+			affected := &model.Inbound{Tag: "in-1", Protocol: model.VLESS, Settings: `{"clients":[{"email":"delete@example.test"}]}`}
+			unaffected := &model.Inbound{Tag: "in-2", Protocol: model.VLESS, Settings: `{"clients":[{"email":"keep@example.test"}]}`}
+			r.AdoptInboundAlias(affected, RemoteInboundOption{Tag: "adopted-1", Id: 1})
+			r.AdoptInboundAlias(unaffected, RemoteInboundOption{Tag: "adopted-2", Id: 2})
+			if err := r.DeleteClient(t.Context(), "delete@example.test"); (err != nil) != response.failed {
+				t.Fatalf("unexpected delete result: %v", err)
+			}
+			if pushed, err := r.ReconcileInbound(t.Context(), unaffected, true); err != nil || pushed {
+				t.Fatalf("unaffected inbound: pushed=%v err=%v", pushed, err)
+			}
+			if pushed, err := r.ReconcileInbound(t.Context(), affected, true); err != nil || !pushed {
+				t.Fatalf("affected inbound: pushed=%v err=%v", pushed, err)
+			}
+			if id, err := r.resolveRemoteID(t.Context(), unaffected.Tag); err != nil || id != 2 {
+				t.Fatalf("unaffected alias: id=%d err=%v", id, err)
+			}
+		})
+	}
+}
+
 type nodeCallCounts struct {
 	adds            atomic.Int32
 	inboundUpdates  atomic.Int32

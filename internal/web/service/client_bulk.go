@@ -845,7 +845,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 			if perr != nil {
 				logger.Warning("BulkAdjust: node runtime lookup after commit failed:", perr)
 			} else if push {
-				mutation.push(rt, oldInbound, func() bool {
+				mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 					for email := range foundEmails {
 						entry := plan[email]
 						updated := *entry.record.ToClient()
@@ -859,9 +859,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 							updated.AdTag = wantAdTag
 						}
 						updated.UpdatedAt = nowMs
-						ctx, cancel := nodePushContext()
 						err := rt.UpdateUser(ctx, oldInbound, email, updated)
-						cancel()
 						if err != nil {
 							logger.Warning("Error in updating client on", rt.Name(), ":", err)
 							return false
@@ -1249,11 +1247,9 @@ func (s *ClientService) bulkDelInboundClients(
 		if perr != nil {
 			logger.Warning("BulkDelete: node runtime lookup after commit failed:", perr)
 		} else if push {
-			mutation.push(rt, oldInbound, func() bool {
+			mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 				for _, email := range dispatchEmails {
-					ctx, cancel := nodePushContext()
 					err := rt.DeleteClient(ctx, email)
-					cancel()
 					if err != nil {
 						logger.Warning("Error in deleting client on", rt.Name(), ":", err)
 						return false
@@ -1859,13 +1855,11 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 			}
 		}
 	} else if push {
-		mutation.push(rt, oldInbound, func() bool {
+		mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 			for _, ch := range changed {
 				updated := ch.client
 				updated.UpdatedAt = nowMs
-				ctx, cancel := nodePushContext()
 				err := rt.UpdateUser(ctx, oldInbound, ch.email, updated)
-				cancel()
 				if err != nil {
 					logger.Warning("Error in updating client on", rt.Name(), ":", err)
 					return false

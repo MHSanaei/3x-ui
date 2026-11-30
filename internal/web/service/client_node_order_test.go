@@ -191,6 +191,10 @@ func TestNodeClientMutationsCommitWhileAnEarlierPushIsBlocked(t *testing.T) {
 			waitSettings(ib.Id, client.Email, false)
 			sameNodeDone := async(func() (bool, error) { return clientSvc.AddInboundClient(inboundSvc, siblingData) })
 			waitSettings(siblingInbound.Id, sameNode.Email, true)
+			expectCall("add " + sameNode.Email)
+			if err := waitTrafficWriterErr(t, sameNodeDone); err != nil {
+				t.Fatal(err)
+			}
 			controlDone := async(func() (bool, error) { return clientSvc.AddInboundClient(inboundSvc, controlData) })
 			select {
 			case err := <-controlDone:
@@ -212,8 +216,7 @@ func TestNodeClientMutationsCommitWhileAnEarlierPushIsBlocked(t *testing.T) {
 				t.Fatal("the first push did not finish through its deadline")
 			}
 			expectCall("detach " + client.Email)
-			expectCall("add " + sameNode.Email)
-			for i, done := range []<-chan error{add, update, detach, sameNodeDone} {
+			for i, done := range []<-chan error{add, update, detach} {
 				select {
 				case err := <-done:
 					if err != nil {
@@ -227,6 +230,57 @@ func TestNodeClientMutationsCommitWhileAnEarlierPushIsBlocked(t *testing.T) {
 				t.Fatalf("node dirty=%t error=%v after committed client batch", dirty, err)
 			}
 		})
+	}
+}
+
+func TestNodeClientQueueTimeoutDefersCommittedDelta(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	nodeID, fake := setupNodeRuntime(t)
+	inbound := nodeInbound(t, nodeID, 46004, nil)
+	first := reserveNodeConfigTurn(nodeID, inbound.Id, nodeClientDelta)
+	t.Cleanup(first.release)
+
+	email := "wait-deadline@example.test"
+	data := &model.Inbound{Id: inbound.Id, Protocol: inbound.Protocol, Settings: clientsSettings(t, []model.Client{{
+		Email: email, ID: uuid.NewString(), Enable: true,
+	}})}
+	inboundSvc, clientSvc := &InboundService{}, &ClientService{}
+	done := make(chan error, 1)
+	completed := make(chan struct{})
+	t.Cleanup(func() {
+		first.release()
+		<-completed
+	})
+	go func() {
+		defer close(completed)
+		_, err := clientSvc.AddInboundClient(inboundSvc, data)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(nodeClientPushTimeout + 2*time.Second):
+		t.Fatal("client request waited for a dispatch turn past its deadline")
+	}
+	if fake.addClient.Load() != 0 {
+		t.Fatal("expired client push overtook the in-flight operation")
+	}
+	current, err := inboundSvc.GetInbound(inbound.Id)
+	if err != nil || !strings.Contains(current.Settings, email) {
+		t.Fatalf("expired queue wait lost the committed client: %v", err)
+	}
+	if _, _, dirty, _, err := (&NodeService{}).NodeSyncState(nodeID); err != nil || !dirty {
+		t.Fatalf("expired queue wait did not leave the node dirty: dirty=%v err=%v", dirty, err)
+	}
+	first.release()
+	next := reserveNodeConfigTurn(nodeID, inbound.Id, nodeClientDelta)
+	defer next.release()
+	select {
+	case <-next.ready:
+	default:
+		t.Fatal("expired dispatch turn blocked the next mutation")
 	}
 }
 
@@ -398,19 +452,19 @@ func TestReconcileDoesNotOvertakeCommittedClientState(t *testing.T) {
 func TestNodeWideDeleteInvalidatesSettingsSentByQueuedReconcile(t *testing.T) {
 	setupClientNodeOrderDB(t)
 	mgr := useTestRuntimeManager(t)
-	const primaryTag, blockerTag = "in-46013", "in-46014"
+	const primaryTag, blockerTag, recreatedTag = "in-46013", "in-46014", "in-46015"
 	const email = "recreated@example.test"
 	firstPush := make(chan struct{})
 	releaseFirstPush := make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseFirstPush) })
 	var hasClient atomic.Bool
 	hasClient.Store(true)
-	var adds, deletes atomic.Int32
+	var adds, deletes, blockerUpdates, recreatedUpdates atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var obj any
 		switch r.URL.Path {
 		case "/panel/api/inbounds/list":
-			obj = []map[string]any{{"id": 1, "tag": primaryTag}, {"id": 2, "tag": blockerTag}}
+			obj = []map[string]any{{"id": 1, "tag": primaryTag}, {"id": 2, "tag": blockerTag}, {"id": 3, "tag": recreatedTag}}
 		case "/panel/api/clients/add":
 			if adds.Add(1) == 1 {
 				close(firstPush)
@@ -421,12 +475,15 @@ func TestNodeWideDeleteInvalidatesSettingsSentByQueuedReconcile(t *testing.T) {
 				}
 			}
 		case "/panel/api/inbounds/update/1":
+		case "/panel/api/inbounds/update/3":
+			recreatedUpdates.Add(1)
 			if err := r.ParseForm(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			hasClient.Store(strings.Contains(r.Form.Get("settings"), "recreated configuration"))
 		case "/panel/api/inbounds/update/2":
+			blockerUpdates.Add(1)
 		case "/panel/api/clients/del/" + email:
 			deletes.Add(1)
 			hasClient.Store(false)
@@ -449,6 +506,7 @@ func TestNodeWideDeleteInvalidatesSettingsSentByQueuedReconcile(t *testing.T) {
 	client := model.Client{Email: email, ID: uuid.NewString(), SubID: "reconcile-recreated", Enable: true}
 	inbound := nodeInbound(t, node.Id, 46013, []model.Client{client})
 	blocker := nodeInbound(t, node.Id, 46014, nil)
+	recreated := nodeInbound(t, node.Id, 46015, nil)
 	inboundSvc, clientSvc := &InboundService{}, &ClientService{}
 	addPayload := &model.Inbound{Id: blocker.Id, Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{{
 		Email: "first-push@example.test", ID: uuid.NewString(), Enable: true,
@@ -493,7 +551,7 @@ func TestNodeWideDeleteInvalidatesSettingsSentByQueuedReconcile(t *testing.T) {
 	})
 	client.Comment = "recreated configuration"
 	if _, err := clientSvc.AddInboundClient(inboundSvc, &model.Inbound{
-		Id: inbound.Id, Protocol: inbound.Protocol, Settings: clientsSettings(t, []model.Client{client}),
+		Id: recreated.Id, Protocol: recreated.Protocol, Settings: clientsSettings(t, []model.Client{client}),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +567,10 @@ func TestNodeWideDeleteInvalidatesSettingsSentByQueuedReconcile(t *testing.T) {
 	if err := inboundSvc.ReconcileNode(ctx, remote, node); err != nil {
 		t.Fatal(err)
 	}
-	if !hasClient.Load() {
-		t.Fatal("stale fingerprint caused reconcile to skip restoring the recreated client")
+	if !hasClient.Load() || recreatedUpdates.Load() != 2 {
+		t.Fatalf("reconcile failed to restore recreated client on sibling inbound (pushes=%d)", recreatedUpdates.Load())
+	}
+	if blockerUpdates.Load() != 1 {
+		t.Fatalf("reconcile re-sent unrelated inbound (pushes=%d)", blockerUpdates.Load())
 	}
 }

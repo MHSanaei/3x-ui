@@ -62,28 +62,27 @@ func (b *trafficMutationBatch) markNodesTx(tx *gorm.DB) error {
 }
 
 // Reserve on the writer after maintenance commits so a newer client edit cannot pass it.
-func reserveTrafficRemoteTurns(plans []trafficInboundUpdatePlan) map[int]*nodeConfigTurn {
+func reserveTrafficRemoteTurns(plans []trafficInboundUpdatePlan) []*nodeConfigTurn {
 	if len(plans) == 0 {
 		return nil
 	}
-	turns := make(map[int]*nodeConfigTurn)
+	turns := make([]*nodeConfigTurn, len(plans))
 	for i := range plans {
-		if id := plans[i].newInbound.NodeID; id != nil {
-			if _, seen := turns[*id]; !seen {
-				turns[*id] = reserveNodeConfigTurn(*id, nodeClientDelta)
-			}
+		ib := &plans[i].newInbound
+		if ib.NodeID != nil {
+			turns[i] = reserveNodeConfigTurn(*ib.NodeID, ib.Id, nodeClientDelta)
 		}
 	}
 	return turns
 }
 
 // The wait and pushes share one budget per node. Dirty state covers a skipped push.
-func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePlan, turns map[int]*nodeConfigTurn) bool {
+func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePlan, turns []*nodeConfigTurn) bool {
 	byNode := make(map[int][]int)
 	var nodeIDs []int
 	for i := range plans {
 		id := plans[i].newInbound.NodeID
-		if id == nil || turns[*id] == nil {
+		if id == nil || turns[i] == nil {
 			continue
 		}
 		nodeID := *id
@@ -93,18 +92,17 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 		byNode[nodeID] = append(byNode[nodeID], i)
 	}
 	failed, panics := fanoutInboundResults(nodeIDs, nodeFanoutConcurrency, func(n int) bool {
-		turn := turns[nodeIDs[n]]
-		defer turn.release()
 		ctx, cancel := nodePushContext()
 		defer cancel()
-		select {
-		case <-turn.ready:
-		case <-ctx.Done():
-			return false
-		}
 		indexes := byNode[nodeIDs[n]]
 		nodeFailed, nodePanics := fanoutInboundResults(indexes, inboundFanoutConcurrency, func(k int) bool {
-			plan := &plans[indexes[k]]
+			index := indexes[k]
+			turn := turns[index]
+			defer turn.release()
+			if !turn.wait(ctx) {
+				return false
+			}
+			plan := &plans[index]
 			rt, push, _, err := s.nodePushPlan(&plan.newInbound)
 			if err == nil && push {
 				err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
