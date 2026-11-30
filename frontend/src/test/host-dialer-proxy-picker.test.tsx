@@ -32,24 +32,24 @@ const dialerProxy = (tag: string) => JSON.stringify({ dialerProxy: tag });
 describe('Host dialer proxy picker', () => {
   it('shows the chained host by name', async () => {
     renderWithProviders(
-      <HostSockoptForm value={dialerProxy('host-6')} excludeGroupId="g-edited" />,
+      <HostSockoptForm value={dialerProxy('host-g-hop')} excludeGroupId="g-edited" />,
     );
-    expect(await screen.findByText('hop (hop.example.com) (#6)')).toBeTruthy();
+    expect(await screen.findByText('hop (hop.example.com)')).toBeTruthy();
   });
 
   it('does not offer the edited host itself', async () => {
     renderWithProviders(
-      <HostSockoptForm value={dialerProxy('host-5')} excludeGroupId="g-edited" />,
+      <HostSockoptForm value={dialerProxy('host-g-edited')} excludeGroupId="g-edited" />,
     );
-    expect(await screen.findByText('host-5')).toBeTruthy();
-    expect(screen.queryByText('entry (entry.example.com) (#5)')).toBeNull();
+    expect(await screen.findByText('host-g-edited')).toBeTruthy();
+    expect(screen.queryByText('entry (entry.example.com)')).toBeNull();
   });
 
   it('does not offer a disabled host', async () => {
     renderWithProviders(
-      <HostSockoptForm value={dialerProxy('host-7')} excludeGroupId="g-edited" />,
+      <HostSockoptForm value={dialerProxy('host-g-off')} excludeGroupId="g-edited" />,
     );
-    expect(await screen.findByText('host-7')).toBeTruthy();
-    expect(screen.queryByText('off (off.example.com) (#7)')).toBeNull();
+    expect(await screen.findByText('host-g-off')).toBeTruthy();
+    expect(screen.queryByText('off (off.example.com)')).toBeNull();
   });
 });

@@ -1331,7 +1331,7 @@
       },
       "dragToReorder": "Drag to reorder {name}",
       "dialerProxyPlaceholder": "Select a host to chain through",
-      "dialerProxyHint": "Dial this host through another host of this panel to build a proxy chain. The subscriber needs an account on that host's inbound; without one this host is left out of their subscription. Leave empty to connect directly."
+      "dialerProxyHint": "Dial this host through another host of this panel to build a proxy chain. In JSON subscriptions, a subscriber without an account on that host's inbound does not get this host; raw links and Clash ignore the chain and connect directly. Leave empty to connect directly."
     },
     "nodes": {
       "restartXray": "Restart Xray",

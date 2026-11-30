@@ -29,12 +29,12 @@ function serializeClientSockopt(sockopt: unknown): string {
 }
 
 // The tag the subscription renderer resolves to this host's outbound for the same client.
-const hostDialerProxyValue = (hostId: number) => `host-${hostId}`;
+const hostDialerProxyValue = (groupId: string) => `host-${groupId}`;
 
 function hostOptionLabel(host: RawHost): string {
   const name = host.remark || host.address || 'Host';
   const address = host.address && host.remark ? ` (${host.address})` : '';
-  return `${name}${address} (#${host.id})`;
+  return `${name}${address}`;
 }
 
 export default function HostSockoptForm({
@@ -50,13 +50,16 @@ export default function HostSockoptForm({
   const { t } = useTranslation();
   const { hosts } = useRawHostsQuery();
   // A disabled host renders no hop, so chaining through it would drop the config.
-  const dialerProxyOptions = useMemo(
-    () =>
-      hosts
-        .filter((host) => !host.isDisabled && !(excludeGroupId && host.groupId === excludeGroupId))
-        .map((host) => ({ value: hostDialerProxyValue(host.id), label: hostOptionLabel(host) })),
-    [hosts, excludeGroupId],
-  );
+  // A group is one choice however many inbounds it spans.
+  const dialerProxyOptions = useMemo(() => {
+    const seen = new Set<string>();
+    return hosts.flatMap((host) => {
+      const groupId = host.groupId;
+      if (!groupId || host.isDisabled || groupId === excludeGroupId || seen.has(groupId)) return [];
+      seen.add(groupId);
+      return [{ value: hostDialerProxyValue(groupId), label: hostOptionLabel(host) }];
+    });
+  }, [hosts, excludeGroupId]);
   return (
     <OutboundSubtreeJsonForm
       value={value}

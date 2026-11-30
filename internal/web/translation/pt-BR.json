@@ -2691,7 +2691,7 @@
       },
       "dragToReorder": "Arraste para reordenar {name}",
       "dialerProxyPlaceholder": "Selecione um host para encadear",
-      "dialerProxyHint": "Conecte este host através de outro host deste painel para criar uma cadeia de proxy. O assinante precisa de uma conta no inbound desse host; sem ela, este host é omitido da assinatura. Deixe vazio para conectar diretamente."
+      "dialerProxyHint": "Conecte este host através de outro host deste painel para criar uma cadeia de proxy. Em assinaturas JSON, um assinante sem conta no inbound desse host não recebe este host; links brutos e Clash ignoram a cadeia e conectam diretamente. Deixe vazio para conectar diretamente."
     },
     "sponsors": {
       "title": "Patrocinadores",

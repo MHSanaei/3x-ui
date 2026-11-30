@@ -80,10 +80,10 @@ func seedChain(t *testing.T) (entryHost, hopHost *model.Host, hop *model.Inbound
 	entry := seedSubInbound(t, "s1", "entry", 4501, 1, tcpTLSStream)
 	hop = seedSubInbound(t, "s1", "hop", 4502, 2, tcpTLSStream)
 	attachChainClient(t, hop)
-	hopHost = seedHost(t, &model.Host{InboundId: hop.Id, Remark: "HOP", Address: "hop.example.com", Port: 8443, Security: "tls"})
+	hopHost = seedHost(t, &model.Host{GroupId: "grp-hop", InboundId: hop.Id, Remark: "HOP", Address: "hop.example.com", Port: 8443, Security: "tls"})
 	entryHost = seedHost(t, &model.Host{
-		InboundId: entry.Id, Remark: "ENTRY", Address: "entry.example.com", Port: 443, Security: "tls",
-		SockoptParams: dialerProxyParams(fmt.Sprintf("host-%d", hopHost.Id)),
+		GroupId: "grp-entry", InboundId: entry.Id, Remark: "ENTRY", Address: "entry.example.com", Port: 443, Security: "tls",
+		SockoptParams: dialerProxyParams("host-grp-hop"),
 	})
 	return entryHost, hopHost, hop
 }
@@ -91,8 +91,8 @@ func seedChain(t *testing.T) (entryHost, hopHost *model.Host, hop *model.Inbound
 // A host whose dialerProxy names another host must carry that host's outbound
 // for the same client, so the subscriber's xray finds the tag it dials through.
 func TestSub_HostDialerProxyChainsThroughHost(t *testing.T) {
-	_, hopHost, _ := seedChain(t)
-	tag := fmt.Sprintf("host-%d", hopHost.Id)
+	seedChain(t)
+	tag := "host-grp-hop"
 
 	docs := chainDocs(t)
 	entry := chainDocFor(docs, "ENTRY")
@@ -119,8 +119,8 @@ func TestSub_HostDialerProxyChainsThroughNestedHost(t *testing.T) {
 	_, hopHost, _ := seedChain(t)
 	far := seedSubInbound(t, "s1", "far", 4503, 3, tcpTLSStream)
 	attachChainClient(t, far)
-	farHost := seedHost(t, &model.Host{InboundId: far.Id, Remark: "FAR", Address: "far.example.com", Port: 9443, Security: "tls"})
-	farTag := fmt.Sprintf("host-%d", farHost.Id)
+	seedHost(t, &model.Host{GroupId: "grp-far", InboundId: far.Id, Remark: "FAR", Address: "far.example.com", Port: 9443, Security: "tls"})
+	farTag := "host-grp-far"
 	if err := database.GetDB().Model(hopHost).Update("sockopt_params", dialerProxyParams(farTag)).Error; err != nil {
 		t.Fatalf("chain hop to far: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestSub_HostDialerProxyDropsConfigWhenChainUnusable(t *testing.T) {
 			}
 		}},
 		{"hop host does not exist", func(t *testing.T, entryHost, _ *model.Host, _ *model.Inbound) {
-			if err := database.GetDB().Model(entryHost).Update("sockopt_params", dialerProxyParams("host-9999")).Error; err != nil {
+			if err := database.GetDB().Model(entryHost).Update("sockopt_params", dialerProxyParams("host-grp-missing")).Error; err != nil {
 				t.Fatalf("point at a missing host: %v", err)
 			}
 		}},
@@ -163,13 +163,13 @@ func TestSub_HostDialerProxyDropsConfigWhenChainUnusable(t *testing.T) {
 			}
 		}},
 		{"host chains to itself", func(t *testing.T, entryHost, _ *model.Host, _ *model.Inbound) {
-			self := dialerProxyParams(fmt.Sprintf("host-%d", entryHost.Id))
+			self := dialerProxyParams("host-grp-entry")
 			if err := database.GetDB().Model(entryHost).Update("sockopt_params", self).Error; err != nil {
 				t.Fatalf("chain host to itself: %v", err)
 			}
 		}},
 		{"hops chain in a cycle", func(t *testing.T, entryHost, hopHost *model.Host, _ *model.Inbound) {
-			back := dialerProxyParams(fmt.Sprintf("host-%d", entryHost.Id))
+			back := dialerProxyParams("host-grp-entry")
 			if err := database.GetDB().Model(hopHost).Update("sockopt_params", back).Error; err != nil {
 				t.Fatalf("chain hop back to entry: %v", err)
 			}
@@ -205,5 +205,33 @@ func TestSub_HostDialerProxyKeepsForeignTag(t *testing.T) {
 		if strings.HasPrefix(ob.Tag, "host-") {
 			t.Fatalf("a foreign tag must not pull in a host outbound: %+v", ob)
 		}
+	}
+}
+
+// A chained host that is a balancer member must bring its hop into the balancer
+// document, retagged outside the balancer's selector prefix, and dial through it.
+func TestSub_HostDialerProxyChainSurvivesBalancer(t *testing.T) {
+	entryHost, _, _ := seedChain(t)
+	seedSubBalancer(t, &model.SubBalancer{
+		Remark: "auto", Strategy: "random", InboundIds: []int{entryHost.InboundId}, Enabled: true,
+	})
+	hopTag := "hop-bal-1-vless-host-grp-hop"
+
+	out, _, err := NewSubJsonService("", "", "", "", NewSubService("")).GetJson("s1", "req.example.com", true)
+	if err != nil {
+		t.Fatalf("GetJson: %v", err)
+	}
+	doc := findDocByRemarks(parseSubJsonDocs(t, out), "auto")
+	if doc == nil {
+		t.Fatalf("balancer doc missing:\n%s", out)
+	}
+	if got := strings.Join(docOutboundTags(doc), ","); got != "bal-1-vless,"+hopTag+",direct,block" {
+		t.Fatalf("balancer outbound tags = %s", got)
+	}
+	outbounds, _ := doc["outbounds"].([]any)
+	member, _ := outbounds[0].(map[string]any)
+	sockopt, _ := member["streamSettings"].(map[string]any)["sockopt"].(map[string]any)
+	if sockopt["dialerProxy"] != hopTag {
+		t.Fatalf("member dialerProxy = %v, want %s", sockopt["dialerProxy"], hopTag)
 	}
 }

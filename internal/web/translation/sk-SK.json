@@ -1331,7 +1331,7 @@
       },
       "dragToReorder": "Presunutím zmeníte poradie {name}",
       "dialerProxyPlaceholder": "Vyberte hostiteľa na reťazenie",
-      "dialerProxyHint": "Pripojte tohto hostiteľa cez iného hostiteľa tohto panela a vytvorte reťaz proxy. Odberateľ musí mať účet na inbounde tohto hostiteľa, inak sa tento hostiteľ z jeho odberu vynechá. Nechajte prázdne pre priame pripojenie."
+      "dialerProxyHint": "Pripojte tohto hostiteľa cez iného hostiteľa tohto panela a vytvorte reťaz proxy. V odberoch JSON odberateľ bez účtu na inbounde toho hostiteľa tohto hostiteľa nedostane; surové odkazy a Clash reťaz ignorujú a pripájajú sa priamo. Nechajte prázdne pre priame pripojenie."
     },
     "nodes": {
       "restartXray": "Reštartovať Xray",

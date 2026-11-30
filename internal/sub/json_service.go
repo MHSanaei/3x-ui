@@ -516,14 +516,14 @@ func (s *SubJsonService) appendBalancerEntries(entries, hidden []subConfigEntry,
 	sources := append(slices.Clip(entries), hidden...)
 	// Pre-pass: pull each inbound doc's proxy outbound once so every balancer
 	// reuses it instead of re-unmarshalling the whole document per balancer.
-	entryProxies := make([][]map[string]any, len(sources))
+	entryProxies := make([][]balancerProxy, len(sources))
 	for i, entry := range sources {
 		if entry.kind != 0 {
 			continue
 		}
 		for _, config := range entry.configs {
-			if proxy := extractProxyOutbound(config); proxy != nil {
-				entryProxies[i] = append(entryProxies[i], proxy)
+			if proxy := extractBalancerProxy(config, len(s.defaultOutbounds)); proxy != nil {
+				entryProxies[i] = append(entryProxies[i], *proxy)
 			}
 		}
 	}
@@ -547,9 +547,15 @@ func (s *SubJsonService) appendBalancerEntries(entries, hidden []subConfigEntry,
 	return entries
 }
 
-// extractProxyOutbound returns the first outbound of a document when it is the
-// proxy (tag == "proxy"), else nil — the only member shape a balancer retags.
-func extractProxyOutbound(config json_util.RawMessage) map[string]any {
+// balancerProxy is a member's proxy outbound with the host-chain hops it dials through.
+type balancerProxy struct {
+	outbound map[string]any
+	hops     []map[string]any
+}
+
+// extractBalancerProxy returns the proxy outbound of a document and the hop outbounds that
+// follow it; defaultCount trailing default outbounds are not hops.
+func extractBalancerProxy(config json_util.RawMessage, defaultCount int) *balancerProxy {
 	var doc map[string]any
 	if json.Unmarshal(config, &doc) != nil {
 		return nil
@@ -562,7 +568,13 @@ func extractProxyOutbound(config json_util.RawMessage) map[string]any {
 	if outbound == nil || outbound["tag"] != "proxy" {
 		return nil
 	}
-	return outbound
+	proxy := &balancerProxy{outbound: outbound}
+	for _, raw := range outbounds[1:max(len(outbounds)-defaultCount, 1)] {
+		if hop, ok := raw.(map[string]any); ok {
+			proxy.hops = append(proxy.hops, hop)
+		}
+	}
+	return proxy
 }
 
 func getEnabledSubBalancers() []model.SubBalancer {
@@ -583,6 +595,46 @@ func balancerMemberSuffix(protocol string) string {
 		return "other"
 	}
 	return protocol
+}
+
+// retagMemberHops renames a member's host-chain hops to hop-<memberTag>-host-<id>, outside the
+// balancer's selector prefix and unique per member, and repoints dialerProxy at them.
+func retagMemberHops(member map[string]any, hops []map[string]any, memberTag string) []json_util.RawMessage {
+	if len(hops) == 0 {
+		return nil
+	}
+	renamed := make(map[string]string, len(hops))
+	for _, hop := range hops {
+		if old, _ := hop["tag"].(string); old != "" {
+			renamed[old] = "hop-" + memberTag + "-" + old
+		}
+	}
+	repoint := func(outbound map[string]any) {
+		stream, _ := outbound["streamSettings"].(map[string]any)
+		sockopt, _ := stream["sockopt"].(map[string]any)
+		current, _ := sockopt["dialerProxy"].(string)
+		next, ok := renamed[current]
+		if !ok {
+			return
+		}
+		stream, sockopt = maps.Clone(stream), maps.Clone(sockopt)
+		sockopt["dialerProxy"] = next
+		stream["sockopt"] = sockopt
+		outbound["streamSettings"] = stream
+	}
+	repoint(member)
+	raws := make([]json_util.RawMessage, 0, len(hops))
+	for _, hop := range hops {
+		clone := maps.Clone(hop)
+		if old, _ := clone["tag"].(string); renamed[old] != "" {
+			clone["tag"] = renamed[old]
+		}
+		repoint(clone)
+		if raw, err := json.MarshalIndent(clone, "", "  "); err == nil {
+			raws = append(raws, raw)
+		}
+	}
+	return raws
 }
 
 // balMember is one retagged member outbound and the inbound it came from.
@@ -621,7 +673,7 @@ func leastLoadCosts(balancer *model.SubBalancer, members []balMember) []any {
 
 // buildBalancerConfig assembles the balancer profile: members retagged under a
 // per-balancer prefix, a routing.balancers entry, and (for leastPing/leastLoad) an observatory.
-func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entries []subConfigEntry, entryProxies [][]map[string]any) json_util.RawMessage {
+func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entries []subConfigEntry, entryProxies [][]balancerProxy) json_util.RawMessage {
 	prefix := fmt.Sprintf("bal-%d-", balancer.Id)
 	usedTags := make(map[string]bool)
 	// Next suffix to try per base: tags are only ever added, so every lower one
@@ -638,7 +690,8 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 		if entry.kind != 0 || !slices.Contains(balancer.InboundIds, entry.id) {
 			continue
 		}
-		for _, outbound := range entryProxies[i] {
+		for _, memberProxy := range entryProxies[i] {
+			outbound := memberProxy.outbound
 			protocol, _ := outbound["protocol"].(string)
 			base := prefix + balancerMemberSuffix(protocol)
 			tag := base
@@ -650,12 +703,14 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 			usedTags[tag] = true
 			member := maps.Clone(outbound)
 			member["tag"] = tag
+			hopRaws := retagMemberHops(member, memberProxy.hops, tag)
 			if raw, err := json.MarshalIndent(member, "", "  "); err == nil {
 				members = append(members, balMember{tag: tag, inboundId: entry.id})
 				if firstTag == "" {
 					firstTag = tag
 				}
 				proxies = append(proxies, raw)
+				proxies = append(proxies, hopRaws...)
 			}
 		}
 	}

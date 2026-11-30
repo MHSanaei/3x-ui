@@ -2691,7 +2691,7 @@
       },
       "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin",
       "dialerProxyPlaceholder": "Zincirlenecek bir host seçin",
-      "dialerProxyHint": "Bu hosta, bu paneldeki başka bir host üzerinden bağlanarak bir proxy zinciri oluşturun. Abonenin o hostun inbound'unda hesabı olmalıdır; yoksa bu host aboneliğinden çıkarılır. Doğrudan bağlanmak için boş bırakın."
+      "dialerProxyHint": "Bu hosta, bu paneldeki başka bir host üzerinden bağlanarak bir proxy zinciri oluşturun. JSON aboneliklerinde, o hostun inbound'unda hesabı olmayan abone bu hostu almaz; ham bağlantılar ve Clash zinciri yok sayıp doğrudan bağlanır. Doğrudan bağlanmak için boş bırakın."
     },
     "sponsors": {
       "title": "Sponsorlar",
