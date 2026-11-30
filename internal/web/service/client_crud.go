@@ -289,7 +289,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	// shared credentials on the first inbound and every later one reuses them.
 	adds := make([]*model.Inbound, 0, len(payload.InboundIds))
 	for _, ibId := range payload.InboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		inbound, getErr := getInboundForClientCreate(ibId, client.Secret == "")
 		if getErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
@@ -311,7 +311,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(clientForInbound, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInbound}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
@@ -332,6 +332,23 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		}
 	}
 	return needRestart, s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+}
+
+// getInboundForClientCreate returns the settings blob only for protocols
+// that need it to prepare the client before any writes.
+func getInboundForClientCreate(id int, generateSecret bool) (*model.Inbound, error) {
+	protocolsWithSettings := []model.Protocol{model.Shadowsocks, model.AmneziaWG}
+	if generateSecret {
+		protocolsWithSettings = append(protocolsWithSettings, model.MTProto)
+	}
+	var inbound model.Inbound
+	if err := database.GetDB().Select(
+		"id, protocol, enable, listen, CASE WHEN protocol IN ? THEN settings ELSE '' END AS settings",
+		protocolsWithSettings,
+	).First(&inbound, id).Error; err != nil {
+		return nil, err
+	}
+	return &inbound, nil
 }
 
 // inboundFanoutConcurrency caps how many inbounds one client op applies at
@@ -382,12 +399,12 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	return needRestart.Load(), errors.Join(errs...)
 }
 
-// fanoutInboundClientAdds applies one payload per inbound.
+// fanoutInboundClientAdds applies the prepared create or attach to each inbound.
 func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound) (bool, error) {
 	applies := make([]inboundApply, 0, len(adds))
 	for _, add := range adds {
 		applies = append(applies, inboundApply{id: add.Id, run: func() (bool, error) {
-			return s.AddInboundClient(inboundSvc, add)
+			return s.addInboundClient(inboundSvc, add, true)
 		}})
 	}
 	return fanoutInboundApplies(applies)
@@ -1267,7 +1284,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		if err := s.fillProtocolDefaults(&copyClient, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(copyClient, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {copyClient}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
