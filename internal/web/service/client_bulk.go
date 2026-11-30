@@ -861,7 +861,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 					}
 					updated.UpdatedAt = nowMs
 					ctx, cancel := nodePushContext()
-					err1 := rt.UpdateUser(ctx, oldInbound, email, updated)
+					_, err1 := rt.UpdateUser(ctx, oldInbound, email, updated)
 					cancel()
 					if err1 != nil {
 						logger.Warning("Error in updating client on", rt.Name(), ":", err1)
@@ -1253,7 +1253,7 @@ func (s *ClientService) bulkDelInboundClients(
 		} else if push {
 			for _, email := range dispatchEmails {
 				ctx, cancel := nodePushContext()
-				err1 := rt.DeleteClient(ctx, email)
+				_, err1 := rt.DeleteClient(ctx, email)
 				cancel()
 				if err1 != nil {
 					logger.Warning("Error in deleting client on", rt.Name(), ":", err1)
@@ -1867,7 +1867,7 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 			updated := ch.client
 			updated.UpdatedAt = nowMs
 			ctx, cancel := nodePushContext()
-			err1 := rt.UpdateUser(ctx, oldInbound, ch.email, updated)
+			_, err1 := rt.UpdateUser(ctx, oldInbound, ch.email, updated)
 			cancel()
 			if err1 != nil {
 				logger.Warning("Error in updating client on", rt.Name(), ":", err1)

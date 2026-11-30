@@ -97,3 +97,79 @@ func TestBulkDeleteStopsPushingToAHungNode(t *testing.T) {
 		t.Fatalf("deleting 3 clients took %v against a hung node, want a single %v deadline, not one per client", elapsed, nodeClientPushTimeout)
 	}
 }
+
+func TestClientBatchesContinueAfterDownstreamPendingAck(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		run  func(*testing.T, *ClientService, *InboundService, *model.Inbound, []string) error
+	}{
+		{"full delete", "/clients/del/", func(_ *testing.T, svc *ClientService, inbounds *InboundService, _ *model.Inbound, emails []string) error {
+			_, _, err := svc.BulkDelete(inbounds, emails, false)
+			return err
+		}},
+		{"disable", "/clients/update/", func(_ *testing.T, svc *ClientService, inbounds *InboundService, _ *model.Inbound, emails []string) error {
+			_, _, err := svc.BulkSetEnable(inbounds, emails, false)
+			return err
+		}},
+		{"adjust", "/clients/update/", func(_ *testing.T, svc *ClientService, inbounds *InboundService, _ *model.Inbound, emails []string) error {
+			_, _, err := svc.BulkAdjust(inbounds, emails, 1, 0, "", nil, "")
+			return err
+		}},
+		{"detach", "/detach", func(t *testing.T, svc *ClientService, inbounds *InboundService, ib *model.Inbound, emails []string) error {
+			records := make([]*model.ClientRecord, 0, len(emails))
+			for _, email := range emails {
+				record := lookupClientRecord(t, email)
+				records = append(records, &record)
+			}
+			_, err := svc.delInboundClients(inbounds, ib.Id, records, true)
+			return err
+		}},
+		{"add", "/clients/add", func(t *testing.T, svc *ClientService, inbounds *InboundService, original *model.Inbound, _ []string) error {
+			target := *original
+			target.Settings = clientsSettings(t, makeNodeClients(3))
+			_, err := svc.AddInboundClient(inbounds, &target)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupBulkDB(t)
+			startSerializedWriter(t)
+			useTestRuntimeManager(t)
+			fake := newFakeNodeHTTP(t)
+			fake.mu.Lock()
+			fake.pendingClientAcks = 1
+			fake.mu.Unlock()
+
+			const batchSize = 3
+			clients := makeNodeClients(batchSize)
+			emails := make([]string, 0, batchSize)
+			for i := range clients {
+				clients[i].Email = "seed-" + clients[i].Email
+				clients[i].SubID = clients[i].Email
+				clients[i].ExpiryTime = time.Now().Add(24 * time.Hour).UnixMilli()
+				emails = append(emails, clients[i].Email)
+			}
+			inbound := realNodeInbound(t, fake, 53300, clients)
+			for _, client := range clients {
+				mkTraffic(t, inbound.Id, client.Email, 0, 0, 0, client.ExpiryTime, true)
+			}
+
+			svc := (ClientService{}).TrackNodeApplies()
+			if err := tt.run(t, &svc, &InboundService{}, inbound, emails); err != nil {
+				t.Fatal(err)
+			}
+			if got := fake.hitCount(tt.path); got != batchSize {
+				t.Errorf("node received %d requests, want %d after acknowledging downstream pending", got, batchSize)
+			}
+			if tt.name == "add" {
+				result := svc.NodeApplyResponse()
+				want := ClientNodeApplyOutcome{NodeID: *inbound.NodeID, Status: "pending", Reason: "downstream_pending"}
+				if result == nil || !result.NodePending || len(result.NodeResults) != 1 || result.NodeResults[0] != want {
+					t.Errorf("add report = %+v, want one downstream pending outcome", result)
+				}
+			}
+		})
+	}
+}

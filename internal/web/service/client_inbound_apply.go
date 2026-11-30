@@ -322,7 +322,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		} else if nodePush && !nodePushFailed {
 			// First failure ends the batch push; the reconcile converges the rest.
 			ctx, cancel := nodePushContext()
-			err1 := nodeRt.DeleteUser(ctx, oldInbound, t.email)
+			_, err1 := nodeRt.DeleteUser(ctx, oldInbound, t.email)
 			cancel()
 			if err1 != nil {
 				logger.Warning("Error in deleting client on", nodeRt.Name(), ":", err1)
@@ -727,6 +727,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 		// settings already hold the final set, so mark dirty and let one reconcile
 		// push converge the node instead.
 		var pushErr error
+		var applyResult runtime.ClientApplyResult
 		if push && len(clients) > nodeBulkPushThreshold {
 			push = false
 		}
@@ -738,9 +739,11 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 				continue
 			}
 			if push {
-				pushErr = s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) error {
+				result, err := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) (runtime.ClientApplyResult, error) {
 					return rt.AddClient(ctx, oldInbound, client)
 				})
+				applyResult.DownstreamPending = applyResult.DownstreamPending || result.DownstreamPending
+				pushErr = err
 				if pushErr != nil {
 					logger.Warning("Error in adding client on", rt.Name(), ":", pushErr)
 					push = false
@@ -751,7 +754,8 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 		if push && !prunedOrphans {
 			advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 		}
-		s.recordClientNodePush(*oldInbound.NodeID, (push && !prunedOrphans) || pushErr != nil, pushErr)
+		attempted := push && !prunedOrphans || pushErr != nil || applyResult.DownstreamPending
+		s.recordClientNodePush(*oldInbound.NodeID, attempted, applyResult, pushErr)
 	}
 
 	return needRestart, nil
@@ -1220,21 +1224,21 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				}
 			}
 		} else if push {
-			err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) error {
+			result, err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) (runtime.ClientApplyResult, error) {
 				return rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])
 			})
-			s.recordClientNodePush(*oldInbound.NodeID, true, err1)
+			s.recordClientNodePush(*oldInbound.NodeID, true, result, err1)
 			if err1 != nil {
 				logger.Warning("Error in updating client on", rt.Name(), ":", err1)
 			} else {
 				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 			}
 		} else {
-			s.recordClientNodePush(*oldInbound.NodeID, false, nil)
+			s.recordClientNodePush(*oldInbound.NodeID, false, runtime.ClientApplyResult{}, nil)
 		}
 	} else {
 		if oldInbound.NodeID != nil {
-			s.recordClientNodePush(*oldInbound.NodeID, false, nil)
+			s.recordClientNodePush(*oldInbound.NodeID, false, runtime.ClientApplyResult{}, nil)
 		}
 		logger.Debug("Client old email not found")
 		needRestart = true
@@ -1397,20 +1401,20 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 			// must remove the node's client record too, not just detach it from
 			// this inbound (#5797).
 			if push {
-				err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) error {
+				result, err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) (runtime.ClientApplyResult, error) {
 					if fullDelete {
 						return rt.DeleteClient(ctx, email)
 					}
 					return rt.DeleteUser(ctx, oldInbound, email)
 				})
-				s.recordClientNodePush(*oldInbound.NodeID, true, err1)
+				s.recordClientNodePush(*oldInbound.NodeID, true, result, err1)
 				if err1 != nil {
 					logger.Warning("Error in deleting client on", rt.Name(), ":", err1)
 				} else {
 					advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 				}
 			} else {
-				s.recordClientNodePush(*oldInbound.NodeID, false, nil)
+				s.recordClientNodePush(*oldInbound.NodeID, false, runtime.ClientApplyResult{}, nil)
 			}
 		}
 	}

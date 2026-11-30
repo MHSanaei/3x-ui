@@ -71,18 +71,18 @@ func (s *ClientService) recordClientNodeFailure(id *int, err *error) {
 	}
 }
 
-func (s *ClientService) recordClientNodePush(id int, attempted bool, err error) {
+func (s *ClientService) recordClientNodePush(id int, attempted bool, result runtime.ClientApplyResult, err error) {
 	status, reason := "pending", "deferred"
 	switch {
 	case !attempted:
+	case err == nil && result.DownstreamPending:
+		reason = "downstream_pending"
 	case err == nil:
 		status, reason = "applied", ""
 	case errors.Is(err, context.DeadlineExceeded):
 		reason = "timeout"
 	case errors.Is(err, errClientNodePushBusy):
 		reason = "busy"
-	case errors.Is(err, runtime.ErrRemoteClientApplyPending):
-		reason = "downstream_pending"
 	default:
 		reason = "push_failed"
 	}
@@ -108,11 +108,11 @@ func (s *ClientService) recordClientNodeApply(id int, status, reason string) {
 	report.byNode[id] = ClientNodeApplyOutcome{NodeID: id, Status: status, Reason: reason}
 }
 
-func (s *ClientService) pushNodeClientChange(id int, apply func(context.Context) error) error {
+func (s *ClientService) pushNodeClientChange(id int, apply func(context.Context) (runtime.ClientApplyResult, error)) (runtime.ClientApplyResult, error) {
 	liveClientNodePushes.Lock()
 	if liveClientNodePushes.counts[id] >= inboundFanoutConcurrency {
 		liveClientNodePushes.Unlock()
-		return errClientNodePushBusy
+		return runtime.ClientApplyResult{}, errClientNodePushBusy
 	}
 	liveClientNodePushes.counts[id]++
 	liveClientNodePushes.Unlock()
@@ -139,9 +139,10 @@ func (s *ClientService) pushNodeClientChange(id int, apply func(context.Context)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return err
+		return runtime.ClientApplyResult{}, err
 	}
-	err := apply(ctx)
-	logger.Debugf("client node apply: node_id=%d rpc_ms=%d result=%t", id, time.Since(started).Milliseconds(), err == nil)
-	return err
+	result, err := apply(ctx)
+	logger.Debugf("client node apply: node_id=%d rpc_ms=%d acknowledged=%t downstream_pending=%t",
+		id, time.Since(started).Milliseconds(), err == nil, result.DownstreamPending)
+	return result, err
 }

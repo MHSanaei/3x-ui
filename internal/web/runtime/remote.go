@@ -757,86 +757,82 @@ func (r *Remote) RemoveUser(ctx context.Context, ib *model.Inbound, _ string) er
 	return r.UpdateInbound(ctx, ib, ib)
 }
 
-var ErrRemoteClientApplyPending = errors.New("remote panel deferred client application")
-
-func remoteClientApplyError(env *envelope, err error) error {
+func remoteClientApplyResult(env *envelope, err error) (ClientApplyResult, error) {
 	if err != nil || env == nil {
-		return err
+		return ClientApplyResult{}, err
 	}
 	var result struct {
 		NodePending bool `json:"nodePending"`
 	}
-	if json.Unmarshal(env.Obj, &result) == nil && result.NodePending {
-		return ErrRemoteClientApplyPending
-	}
-	return nil
+	pending := json.Unmarshal(env.Obj, &result) == nil && result.NodePending
+	return ClientApplyResult{DownstreamPending: pending}, nil
 }
 
-func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.Client) error {
+func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.Client) (ClientApplyResult, error) {
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
-		return fmt.Errorf("remote AddClient: resolve tag %q: %w", ib.Tag, err)
+		return ClientApplyResult{}, fmt.Errorf("remote AddClient: resolve tag %q: %w", ib.Tag, err)
 	}
 	payload := map[string]any{
 		"client":     client,
 		"inboundIds": []int{id},
 	}
 	env, err := r.do(ctx, http.MethodPost, "panel/api/clients/add", payload)
-	return remoteClientApplyError(env, err)
+	return remoteClientApplyResult(env, err)
 }
 
-func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string) error {
+func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string) (ClientApplyResult, error) {
 	if email == "" {
-		return nil
+		return ClientApplyResult{}, nil
 	}
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
 		// Can't confirm the delete reached the node — surface it so the caller
 		// marks the node dirty and a reconcile converges, instead of silently
 		// dropping the delete and letting the next snapshot resurrect the client.
-		return fmt.Errorf("remote DeleteUser: resolve tag %q: %w", ib.Tag, err)
+		return ClientApplyResult{}, fmt.Errorf("remote DeleteUser: resolve tag %q: %w", ib.Tag, err)
 	}
 	body := map[string]any{"inboundIds": []int{id}}
 	env, err := r.do(ctx, http.MethodPost,
 		"panel/api/clients/"+url.PathEscape(email)+"/detach", body)
 	if err == nil {
-		return remoteClientApplyError(env, nil)
+		return remoteClientApplyResult(env, nil)
 	}
 	var apiErr *remoteAPIError
 	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.msg), "not found") {
-		return nil
+		return ClientApplyResult{}, nil
 	}
-	return err
+	return ClientApplyResult{}, err
 }
 
-func (r *Remote) DeleteClient(ctx context.Context, email string) error {
+func (r *Remote) DeleteClient(ctx context.Context, email string) (ClientApplyResult, error) {
 	if email == "" {
-		return nil
+		return ClientApplyResult{}, nil
 	}
 	env, err := r.do(ctx, http.MethodPost,
 		"panel/api/clients/del/"+url.PathEscape(email), nil)
 	if err == nil {
-		return remoteClientApplyError(env, nil)
+		return remoteClientApplyResult(env, nil)
 	}
 	var apiErr *remoteAPIError
 	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.msg), "not found") {
-		return nil
+		return ClientApplyResult{}, nil
 	}
-	return err
+	return ClientApplyResult{}, err
 }
 
-func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) error {
+func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {
 	if oldEmail == "" {
 		oldEmail = payload.Email
 	}
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
-		return err
+		return ClientApplyResult{}, err
 	}
 	path := "panel/api/clients/update/" + url.PathEscape(oldEmail) +
 		"?inboundIds=" + strconv.Itoa(id)
 	env, err := r.do(ctx, http.MethodPost, path, payload)
-	return remoteClientApplyError(env, err)
+	return remoteClientApplyResult(env, err)
 }
 
 func (r *Remote) RestartXray(ctx context.Context) error {
