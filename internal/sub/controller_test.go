@@ -806,13 +806,13 @@ func TestLegacyClashEndpointNormalizesShadowsocksCipher(t *testing.T) {
 	}
 }
 
-// #7105: only Happ and INCY read the tail; other clients show it in the node name.
+// #7105: only Happ, INCY and DoDo read the tail; other clients show it in the node name.
 func TestRawSubServerDescriptionByClient(t *testing.T) {
 	seedSubDB(t)
 	seedSubInbound(t, "s1", "vl", 4492, 1, `{"network":"tcp","security":"none","externalProxy":[{"forceTls":"same","dest":"a.example.com","port":443,"remark":"A","serverDescription":"Berlin"}]}`)
 	gin.SetMode(gin.TestMode)
 
-	cases := map[string]bool{"Happ/3.1": true, "INCY/1.0.0/ios": true, "v2rayN/7.10": false}
+	cases := map[string]bool{"Happ/3.1": true, "INCY/1.0.0/ios": true, "DoDoApp/2.5.5": true, "v2rayN/7.10": false}
 	for userAgent, wantTail := range cases {
 		t.Run(userAgent, func(t *testing.T) {
 			router := gin.New()

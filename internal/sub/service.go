@@ -49,8 +49,8 @@ type SubService struct {
 	// other context — the sub info page, the panel's link/QR displays — renders
 	// the name-only template, like Remnawave.
 	subscriptionBody bool
-	// omitServerDescription drops the ?serverDescription= tail, which only Happ
-	// and INCY read; other clients show it in the node name (#7105).
+	// omitServerDescription drops the ?serverDescription= tail, which only Happ,
+	// INCY and DoDo read; other clients show it in the node name (#7105).
 	omitServerDescription bool
 	// ss2022Base64Userinfo emits a Shadowsocks 2022 userinfo as base64url: Shadowrocket
 	// takes the percent-escapes of the SIP022 form literally (#7146).

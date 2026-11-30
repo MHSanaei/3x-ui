@@ -1,3 +1,4 @@
+import dodo from './app-icons/dodo.webp';
 import happ from './app-icons/happ.svg';
 import incy from './app-icons/incy.webp';
 import shadowrocket from './app-icons/shadowrocket.webp';
@@ -15,6 +16,7 @@ export const APP_ICONS: Record<string, { src: string; tinted: boolean }> = {
   V2RayTun: { src: v2raytun, tinted: true },
   Happ: { src: happ, tinted: true },
   Incy: { src: incy, tinted: false },
+  DoDo: { src: dodo, tinted: false },
   Shadowrocket: { src: shadowrocket, tinted: false },
   Streisand: { src: streisand, tinted: false },
 };

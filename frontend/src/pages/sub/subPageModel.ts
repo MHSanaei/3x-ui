@@ -66,6 +66,7 @@ export function buildSubApps({
   const v2raytun = { name: 'V2RayTun', url: `v2raytun://import/${subUrl}` };
   const happ = { name: 'Happ', url: `happ://add/${subUrl}` };
   const incy = { name: 'Incy', url: `incy://add/${subUrl}` };
+  const dodo = { name: 'DoDo', url: `dodoapp://add/${subUrl}` };
   const rocketSource = `${subUrl}${subUrl.includes('?') ? '&' : '?'}flag=shadowrocket`;
   const rocketRemark = encodeURIComponent(subTitle || sId || 'Subscription');
 
@@ -77,6 +78,7 @@ export function buildSubApps({
       v2raytun,
       happ,
       incy,
+      dodo,
     ],
     ios: [
       {
@@ -88,6 +90,7 @@ export function buildSubApps({
       v2raytun,
       happ,
       incy,
+      dodo,
     ],
   };
 }
