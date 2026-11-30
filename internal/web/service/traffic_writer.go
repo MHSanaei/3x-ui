@@ -167,6 +167,11 @@ func drainTrafficWriter(adminQueue, bgQueue chan *trafficWriteRequest) {
 // remote node call would stall all traffic accounting for up to the remote
 // timeout. Apply runtime changes after this returns.
 func runSerializedTx(fn func(tx *gorm.DB) error) error {
+	return runSerializedTxThen(fn, nil)
+}
+
+// afterCommit runs on the writer in commit order and must not wait or perform I/O.
+func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 	return submitTrafficWrite(func() error {
 		state := &serializedTx{}
 		err := database.GetDB().Transaction(func(tx *gorm.DB) error {
@@ -176,6 +181,9 @@ func runSerializedTx(fn func(tx *gorm.DB) error) error {
 		if err == nil {
 			// Still on the writer, so no node merge runs between the commit and the lift.
 			withdrawClientTombstones(state.createdClientEmails...)
+			if afterCommit != nil {
+				afterCommit()
+			}
 		}
 		return err
 	})

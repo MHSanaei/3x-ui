@@ -690,6 +690,13 @@ func (r *Remote) ForgetPushedInbound(tag string) {
 	r.mu.Unlock()
 }
 
+// ForgetAllPushedInbounds forces a fresh configuration push without discarding tag aliases.
+func (r *Remote) ForgetAllPushedInbounds() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.pushedFP)
+}
+
 // ForgetInbound drops everything kept under an inbound the node no longer has, in either
 // tag form: a node rotating tags would otherwise grow these maps without bound.
 func (r *Remote) ForgetInbound(tag string) {

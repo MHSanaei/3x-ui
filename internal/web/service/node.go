@@ -1076,11 +1076,12 @@ func (s *NodeService) MarkNodeDirtyTx(tx *gorm.DB, id int) error {
 	if tx == nil {
 		return errors.New("nil db transaction")
 	}
+	now := time.Now().UnixMilli()
 	return tx.Model(model.Node{}).
 		Where("id = ?", id).
 		Updates(map[string]any{
 			"config_dirty":    true,
-			"config_dirty_at": time.Now().UnixMilli(),
+			"config_dirty_at": gorm.Expr(database.GreatestExpr("COALESCE(config_dirty_at, 0) + 1", "?"), now),
 		}).Error
 }
 

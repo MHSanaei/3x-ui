@@ -681,7 +681,8 @@ func (s *ClientService) bulkAdjustInboundClients(
 		adTagIneligible: map[string]bool{},
 	}
 
-	defer lockInbound(inboundId).Unlock()
+	mutation := beginInboundClientMutation(inboundId)
+	defer mutation.close()
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
@@ -816,7 +817,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 
 	// Serialize against the traffic poll to avoid the cross-transaction
 	// lock-order deadlock on inbounds/client_records (runSerializedTx).
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
+	txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
 			return err
 		}
@@ -826,9 +827,6 @@ func (s *ClientService) bulkAdjustInboundClients(
 		}
 		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
 			return err
-		}
-		if oldInbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
 		}
 		return nil
 	})
@@ -847,28 +845,30 @@ func (s *ClientService) bulkAdjustInboundClients(
 			if perr != nil {
 				logger.Warning("BulkAdjust: node runtime lookup after commit failed:", perr)
 			} else if push {
-				for email := range foundEmails {
-					entry := plan[email]
-					updated := *entry.record.ToClient()
-					if entry.applyExpiry {
-						updated.ExpiryTime = entry.newExpiry
+				mutation.push(rt, oldInbound, func() bool {
+					for email := range foundEmails {
+						entry := plan[email]
+						updated := *entry.record.ToClient()
+						if entry.applyExpiry {
+							updated.ExpiryTime = entry.newExpiry
+						}
+						if entry.applyTotal {
+							updated.TotalGB = entry.newTotal
+						}
+						if adTag != "" && oldInbound.Protocol == model.MTProto {
+							updated.AdTag = wantAdTag
+						}
+						updated.UpdatedAt = nowMs
+						ctx, cancel := nodePushContext()
+						err := rt.UpdateUser(ctx, oldInbound, email, updated)
+						cancel()
+						if err != nil {
+							logger.Warning("Error in updating client on", rt.Name(), ":", err)
+							return false
+						}
 					}
-					if entry.applyTotal {
-						updated.TotalGB = entry.newTotal
-					}
-					if adTag != "" && oldInbound.Protocol == model.MTProto {
-						updated.AdTag = wantAdTag
-					}
-					updated.UpdatedAt = nowMs
-					ctx, cancel := nodePushContext()
-					err1 := rt.UpdateUser(ctx, oldInbound, email, updated)
-					cancel()
-					if err1 != nil {
-						logger.Warning("Error in updating client on", rt.Name(), ":", err1)
-						// First failure ends the batch push; the reconcile converges the rest.
-						break
-					}
-				}
+					return true
+				})
 			}
 		}
 	}
@@ -1057,7 +1057,8 @@ func (s *ClientService) bulkDelInboundClients(
 	res := bulkInboundDeleteResult{perEmailSkipped: map[string]string{}}
 
 	defer InvalidateSubData()
-	defer lockInbound(inboundId).Unlock()
+	mutation := beginInboundClientMutation(inboundId)
+	defer mutation.close()
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
@@ -1192,7 +1193,7 @@ func (s *ClientService) bulkDelInboundClients(
 
 	// Serialize against the traffic poll to avoid the cross-transaction
 	// lock-order deadlock on inbounds/client_records (runSerializedTx).
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
+	txErr := mutation.commit(oldInbound, nodeFullClientDelete, func(tx *gorm.DB) error {
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
 			return err
 		}
@@ -1202,9 +1203,6 @@ func (s *ClientService) bulkDelInboundClients(
 		}
 		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
 			return err
-		}
-		if oldInbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
 		}
 		return nil
 	})
@@ -1251,17 +1249,18 @@ func (s *ClientService) bulkDelInboundClients(
 		if perr != nil {
 			logger.Warning("BulkDelete: node runtime lookup after commit failed:", perr)
 		} else if push {
-			for _, email := range dispatchEmails {
-				ctx, cancel := nodePushContext()
-				err1 := rt.DeleteClient(ctx, email)
-				cancel()
-				if err1 != nil {
-					logger.Warning("Error in deleting client on", rt.Name(), ":", err1)
-					// The node is already dirty, so one reconcile converges the rest of
-					// the batch instead of paying another deadline per client.
-					break
+			mutation.push(rt, oldInbound, func() bool {
+				for _, email := range dispatchEmails {
+					ctx, cancel := nodePushContext()
+					err := rt.DeleteClient(ctx, email)
+					cancel()
+					if err != nil {
+						logger.Warning("Error in deleting client on", rt.Name(), ":", err)
+						return false
+					}
 				}
-			}
+				return true
+			})
 		}
 	}
 
@@ -1714,7 +1713,8 @@ func applyBulkSidecar(inboundSvc *InboundService, inboundId int, protocol model.
 func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, inboundId int, emails []string, enable bool) bulkSetEnableInboundResult {
 	res := bulkSetEnableInboundResult{perEmailSkipped: map[string]string{}}
 
-	defer lockInbound(inboundId).Unlock()
+	mutation := beginInboundClientMutation(inboundId)
+	defer mutation.close()
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
@@ -1813,7 +1813,7 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		push = false
 	}
 
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
+	txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}
@@ -1823,9 +1823,6 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		}
 		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
 			return err
-		}
-		if oldInbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
 		}
 		return nil
 	})
@@ -1862,23 +1859,21 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 			}
 		}
 	} else if push {
-		pushFailed := false
-		for _, ch := range changed {
-			updated := ch.client
-			updated.UpdatedAt = nowMs
-			ctx, cancel := nodePushContext()
-			err1 := rt.UpdateUser(ctx, oldInbound, ch.email, updated)
-			cancel()
-			if err1 != nil {
-				logger.Warning("Error in updating client on", rt.Name(), ":", err1)
-				pushFailed = true
-				// First failure ends the batch push; the reconcile converges the rest.
-				break
+		mutation.push(rt, oldInbound, func() bool {
+			for _, ch := range changed {
+				updated := ch.client
+				updated.UpdatedAt = nowMs
+				ctx, cancel := nodePushContext()
+				err := rt.UpdateUser(ctx, oldInbound, ch.email, updated)
+				cancel()
+				if err != nil {
+					logger.Warning("Error in updating client on", rt.Name(), ":", err)
+					return false
+				}
 			}
-		}
-		if !pushFailed {
 			advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-		}
+			return true
+		})
 	}
 
 	return res
