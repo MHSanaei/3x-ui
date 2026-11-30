@@ -38,13 +38,16 @@ func (r *blockedClientPushRuntime) AddClient(ctx context.Context, _ *model.Inbou
 		return nil
 	}
 	if r.waitForTimeout {
-		select {
-		case <-ctx.Done():
-			r.expired.Store(errors.Is(ctx.Err(), context.DeadlineExceeded))
-			return ctx.Err()
-		case <-time.After(nodeClientPushTimeout + 2*time.Second):
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > nodeClientPushTimeout {
 			return errors.New("push timeout was not enforced")
 		}
+		// Give the node a shorter deadline so this case exercises RPC ordering
+		// and the queue-expiry regression can test the separate wait budget.
+		call, cancel := context.WithTimeout(ctx, nodeClientPushTimeout/2)
+		defer cancel()
+		<-call.Done()
+		r.expired.Store(errors.Is(call.Err(), context.DeadlineExceeded))
+		return call.Err()
 	}
 	select {
 	case <-r.release:
