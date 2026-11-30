@@ -57,8 +57,10 @@ func BenchmarkNodeSnapshotComments(b *testing.B) {
 					members[j], links[j].ClientId = clients[index], records[index].Id
 				}
 				offset += count
-				reported := model.Inbound{Tag: fmt.Sprintf("bench-%d", i), Enable: true, Port: 20000 + i, Protocol: model.VLESS,
-					Settings: clientsSettings(b, members)}
+				reported := model.Inbound{
+					Tag: fmt.Sprintf("bench-%d", i), Enable: true, Port: 20000 + i, Protocol: model.VLESS,
+					Settings: clientsSettings(b, members),
+				}
 				inbound := reported
 				inbound.NodeID, inbound.UserId = &node.Id, 1
 				if err := db.Create(&inbound).Error; err != nil {
