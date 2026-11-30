@@ -30,6 +30,7 @@ defaults:
 
 jobs:
   build:
+    if: vars.ENABLE_DOCS_DEPLOY == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

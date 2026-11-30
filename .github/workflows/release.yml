@@ -403,3 +403,23 @@ jobs:
           fi
 
           retry gh release upload dev-latest dev-artifacts/*.tar.gz dev-artifacts/*.zip dev-artifacts/*.sha256 --clobber
+
+  publish-stable:
+    name: Promote tagged release to latest
+    needs: [build, build-windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark release as latest stable
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -e
+          for i in 1 2 3 4 5; do
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --prerelease=false --latest && exit 0
+            sleep $((i * 5))
+          done
+          exit 1

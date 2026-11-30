@@ -1,0 +1,295 @@
+name: Upstream Sync & AI Review
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # Daily at 04:00 UTC
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Upstream ref to sync ('latest-release', 'main', or an explicit tag like 'v3.12.0')"
+        required: false
+        default: "latest-release"
+        type: string
+      auto_merge:
+        description: "Enable GitHub auto-merge when AI review + fork invariant checks pass"
+        required: false
+        default: true
+        type: boolean
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync-and-review:
+    name: Sync upstream & run AI review
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: upstream-sync
+      cancel-in-progress: false
+    env:
+      UPSTREAM_REPO: MHSanaei/3x-ui
+      TARGET_INPUT: ${{ inputs.target || 'latest-release' }}
+      AUTO_MERGE: ${{ github.event_name == 'schedule' && 'true' || format('{0}', inputs.auto_merge) }}
+      GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+      HAS_SYNC_PAT: ${{ secrets.SYNC_PAT != '' && 'true' || 'false' }}
+      AI_API_KEY: ${{ secrets.AI_API_KEY }}
+      AI_BASE_URL: ${{ vars.AI_BASE_URL || 'https://api.openai.com/v1' }}
+      AI_MODEL: ${{ vars.AI_MODEL || 'gpt-4o' }}
+    steps:
+      - name: Checkout fork repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Setup Go for fork contract checks
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve upstream ref and merge into sync branch
+        id: merge
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream --tags --prune main
+
+          if [ "${TARGET_INPUT}" = "latest-release" ]; then
+            UPSTREAM_REF=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)
+          elif [ "${TARGET_INPUT}" = "main" ]; then
+            UPSTREAM_REF="upstream/main"
+          else
+            UPSTREAM_REF="${TARGET_INPUT}"
+          fi
+
+          if [ -z "${UPSTREAM_REF}" ] || [ "${UPSTREAM_REF}" = "null" ]; then
+            echo "Could not resolve upstream ref for ${TARGET_INPUT}" >&2
+            exit 1
+          fi
+
+          UPSTREAM_SHA=$(git rev-parse "${UPSTREAM_REF}^{commit}")
+          echo "Resolved ${UPSTREAM_REF} -> ${UPSTREAM_SHA}"
+
+          if git merge-base --is-ancestor "${UPSTREAM_SHA}" origin/main; then
+            echo "origin/main already contains ${UPSTREAM_REF} (${UPSTREAM_SHA}). Nothing to sync."
+            echo "status=up_to_date" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          SAFE_LABEL=$(printf '%s' "${UPSTREAM_REF#upstream/}" | tr -c 'A-Za-z0-9._-' '-')
+          SAFE_LABEL="${SAFE_LABEL%-}"
+          if [ "${UPSTREAM_REF}" = "upstream/main" ]; then
+            SYNC_BRANCH="sync/upstream-main-${UPSTREAM_SHA::8}"
+          else
+            SYNC_BRANCH="sync/upstream-${SAFE_LABEL}"
+          fi
+
+          git checkout -B "${SYNC_BRANCH}" origin/main
+          if ! git merge --no-edit "${UPSTREAM_SHA}"; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            echo "status=conflict" >> "${GITHUB_OUTPUT}"
+            echo "ref=${UPSTREAM_REF}" >> "${GITHUB_OUTPUT}"
+
+            TITLE="[Upstream Sync] Merge conflict syncing ${UPSTREAM_REF}"
+            EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${TITLE}\" in:title" --json number --jq '.[0].number // empty')
+            BODY=$(printf "Automated merge of \`%s\` (\`%s\`) from \`%s\` hit conflicts in:\n\n\`\`\`\n%s\n\`\`\`\n\nResolve locally:\n\`\`\`bash\ngit fetch upstream --tags\ngit checkout -b %s origin/main\ngit merge %s\n\`\`\`" \
+              "${UPSTREAM_REF}" "${UPSTREAM_SHA::8}" "${UPSTREAM_REPO}" "${CONFLICTS}" "${SYNC_BRANCH}" "${UPSTREAM_REF}")
+            if [ -n "${EXISTING}" ]; then
+              gh issue comment "${EXISTING}" --repo "${GITHUB_REPOSITORY}" --body "${BODY}"
+            else
+              gh issue create --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" --body "${BODY}"
+            fi
+            exit 1
+          fi
+
+          echo "status=merged" >> "${GITHUB_OUTPUT}"
+          echo "ref=${UPSTREAM_REF}" >> "${GITHUB_OUTPUT}"
+          echo "sha=${UPSTREAM_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "branch=${SYNC_BRANCH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify fork ad-free & self-update invariants
+        id: invariants
+        if: steps.merge.outputs.status == 'merged'
+        run: |
+          set -euo pipefail
+          FAILURES=""
+
+          if grep -En 'MHSanaei/sponsors|donate\.sanaei\.dev' internal/web/service/panel/sponsor.go frontend/src/ -r 2>/dev/null; then
+            FAILURES="${FAILURES}\n- Found upstream sponsor/donate URL in panel or frontend sources."
+          fi
+          if grep -En 'SponsorSlot|SponsorsPage' frontend/src/pages/login/LoginPage.tsx frontend/src/pages/index/IndexPage.tsx frontend/src/routes/panelRoutes.tsx 2>/dev/null; then
+            FAILURES="${FAILURES}\n- Found sponsor UI re-mounted in LoginPage, IndexPage, or panelRoutes."
+          fi
+          if grep -En 'github\.com/MHSanaei/3x-ui|githubusercontent\.com/MHSanaei/3x-ui|github\.com/mhsanaei/3x-ui|githubusercontent\.com/mhsanaei/3x-ui' \
+              install.sh update.sh x-ui.sh internal/web/service/panel/panel.go; then
+            FAILURES="${FAILURES}\n- Found upstream MHSanaei/3x-ui update/install URL overriding fork repository URLs."
+          fi
+
+          mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+          if ! go test -count=1 ./internal/web/service/panel/... ./internal/web/; then
+            FAILURES="${FAILURES}\n- Go panel/router contract tests failed after merge."
+          fi
+
+          if [ -n "${FAILURES}" ]; then
+            printf "invariant_ok=false\n" >> "${GITHUB_OUTPUT}"
+            printf "invariant_report<<EOF\n%b\nEOF\n" "${FAILURES}" >> "${GITHUB_OUTPUT}"
+          else
+            printf "invariant_ok=true\n" >> "${GITHUB_OUTPUT}"
+            printf "invariant_report=All fork ad-free, update-URL, and Go route contract checks passed.\n" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Push sync branch and open or update PR
+        id: pr
+        if: steps.merge.outputs.status == 'merged'
+        env:
+          SYNC_BRANCH: ${{ steps.merge.outputs.branch }}
+          UPSTREAM_REF: ${{ steps.merge.outputs.ref }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.sha }}
+          INVARIANT_REPORT: ${{ steps.invariants.outputs.invariant_report }}
+        run: |
+          set -euo pipefail
+          git push -f origin "${SYNC_BRANCH}"
+
+          PR_NUM=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${SYNC_BRANCH}" --base main --state open --json number --jq '.[0].number // empty')
+          COMMIT_LOG=$(git log --oneline --no-merges "origin/main..${UPSTREAM_SHA}" | head -n 40)
+          BODY=$(printf "## Upstream Sync: \`%s\` (\`%s\`)\n\n### Fork Invariant Check\n%s\n\n### Upstream Commits (up to 40)\n\`\`\`\n%s\n\`\`\`\n" \
+            "${UPSTREAM_REF}" "${UPSTREAM_SHA::8}" "${INVARIANT_REPORT}" "${COMMIT_LOG}")
+
+          if [ -z "${PR_NUM}" ]; then
+            PR_URL=$(gh pr create --repo "${GITHUB_REPOSITORY}" \
+              --base main \
+              --head "${SYNC_BRANCH}" \
+              --title "chore(sync): merge upstream ${UPSTREAM_REF}" \
+              --body "${BODY}")
+            PR_NUM="${PR_URL##*/}"
+          else
+            gh pr edit "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" --body "${BODY}"
+          fi
+          echo "number=${PR_NUM}" >> "${GITHUB_OUTPUT}"
+
+      - name: AI review & auto-merge decision
+        if: steps.merge.outputs.status == 'merged'
+        env:
+          PR_NUM: ${{ steps.pr.outputs.number }}
+          UPSTREAM_REF: ${{ steps.merge.outputs.ref }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.sha }}
+          INVARIANT_OK: ${{ steps.invariants.outputs.invariant_ok }}
+          INVARIANT_REPORT: ${{ steps.invariants.outputs.invariant_report }}
+        run: |
+          set -euo pipefail
+
+          if [ "${INVARIANT_OK}" != "true" ]; then
+            gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" \
+              --body "### Hold for Human Review\nFork invariant check failed:\n${INVARIANT_REPORT}\n\nAuto-merge skipped."
+            exit 1
+          fi
+
+          if [ -z "${AI_API_KEY}" ]; then
+            gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" \
+              --body "### AI Review Skipped (\`AI_API_KEY\` not configured)\nFork invariant checks passed. Configure repository secret \`AI_API_KEY\` (and optional vars \`AI_BASE_URL\`, \`AI_MODEL\`) plus \`SYNC_PAT\` to enable automated AI review and auto-merge."
+            exit 0
+          fi
+
+          STAT=$(git diff --stat "origin/main...${UPSTREAM_SHA}")
+          SENSITIVE_DIFF=$(git diff "origin/main...${UPSTREAM_SHA}" -- \
+            install.sh update.sh x-ui.sh go.mod frontend/package.json \
+            .github/workflows/ internal/web/service/panel/ \
+            frontend/src/layouts/ frontend/src/routes/ frontend/src/pages/login/ frontend/src/pages/index/ \
+            | head -c 45000)
+
+          PROMPT=$(jq -n \
+            --arg ref "${UPSTREAM_REF}" \
+            --arg stat "${STAT}" \
+            --arg diff "${SENSITIVE_DIFF}" \
+            '{
+              model: env.AI_MODEL,
+              temperature: 0.1,
+              messages: [
+                {
+                  role: "system",
+                  content: "You are the security and fork-maintenance reviewer for a downstream ad-free fork (yakural/3x-ui) of MHSanaei/3x-ui. Inspect the upstream update summary and sensitive file diffs. Check for: (1) new ads, sponsor banners, donate links, or telemetry added in new places; (2) hardcoded MHSanaei/3x-ui self-update URLs in new code; (3) supply-chain risks, suspicious remote script execution, or backdoors in dependencies/scripts/workflows; (4) i18n or OpenAPI contract issues with removed sponsor UI (`menu.donate`, `menu.sponsors`, `pages.sponsors`). Start your first line with exact token VERDICT: APPROVE or VERDICT: HOLD, followed by a concise bullet-point review in Chinese."
+                },
+                {
+                  role: "user",
+                  content: ("Upstream ref: " + $ref + "\n\nDiffstat:\n" + $stat + "\n\nSensitive paths diff (truncated to 45KB):\n" + $diff)
+                }
+              ]
+            }')
+
+          RESPONSE=$(curl -fsSL --retry 3 --max-time 120 \
+            -H "Authorization: Bearer ${AI_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "${PROMPT}" \
+            "${AI_BASE_URL%/}/chat/completions")
+
+          REVIEW_TEXT=$(printf '%s' "${RESPONSE}" | jq -r '.choices[0].message.content // empty')
+          if [ -z "${REVIEW_TEXT}" ]; then
+            echo "Empty AI review response" >&2
+            exit 1
+          fi
+
+          gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" \
+            --body "$(printf "### AI Upstream Review (\`%s\`)\n\n%s" "${AI_MODEL}" "${REVIEW_TEXT}")"
+
+          FIRST_LINE=$(printf '%s\n' "${REVIEW_TEXT}" | head -n 1)
+          if [[ "${FIRST_LINE}" == *"VERDICT: APPROVE"* ]] && [ "${AUTO_MERGE}" = "true" ]; then
+            if [ "${HAS_SYNC_PAT}" != "true" ]; then
+              gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" \
+                --body "AI approved this sync, but \`SYNC_PAT\` secret is not configured (required so PR checks and tag pushes trigger GitHub Actions workflows). Please merge manually or add \`SYNC_PAT\`."
+              exit 0
+            fi
+            if ! gh pr merge "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" --auto --merge; then
+              echo "Auto-merge is not enabled in repository settings; leaving PR open for CI/manual merge."
+            fi
+          fi
+
+  # When a sync PR for a release tag (branch `sync/upstream-vX.Y.Z`) merges into main,
+  # push tag `vX.Y.Z` so `release.yml` automatically builds and publishes the release.
+  tag-merged-release:
+    name: Tag & trigger release on sync PR merge
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.merged == true
+      && startsWith(github.event.pull_request.head.ref, 'sync/upstream-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout merged main commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Push release tag to trigger release workflow
+        env:
+          BRANCH_NAME: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          set -euo pipefail
+          TAG="${BRANCH_NAME#sync/upstream-}"
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Branch ${BRANCH_NAME} is not a semver release tag (${TAG}); skipping tag push."
+            exit 0
+          fi
+          if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists; skipping."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" "${MERGE_SHA}" -m "Release ${TAG}"
+          git push origin "refs/tags/${TAG}"
