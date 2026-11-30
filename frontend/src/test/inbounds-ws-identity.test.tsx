@@ -13,6 +13,7 @@ function seedInbounds() {
     id,
     protocol: 'vless',
     tag: `in-${id}`,
+    originNodeGuid: `node-${id}`,
     enable: true,
     up: 10,
     down: 20,
@@ -33,7 +34,7 @@ function seedInbounds() {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
-  return { rows, wrapper };
+  return { queryClient, rows, wrapper };
 }
 
 async function renderInbounds() {
@@ -71,6 +72,7 @@ describe('inbound websocket merges keep unchanged state', () => {
   it('still rebuilds exactly the rows whose numbers moved', async () => {
     const { result } = await renderInbounds();
     const before = result.current.dbInbounds;
+    const countsBefore = result.current.clientCount;
 
     act(() =>
       result.current.applyClientStatsEvent({
@@ -85,8 +87,10 @@ describe('inbound websocket merges keep unchanged state', () => {
     const [first, second] = result.current.dbInbounds;
     expect(first).not.toBe(before[0]);
     expect(first.up).toBe(99);
+    expect(result.current.clientCount[1]).toBe(countsBefore[1]);
     expect(second).not.toBe(before[1]);
     expect(second.clientStats?.[0]?.up).toBe(5);
+    expect(result.current.clientCount[2]).not.toBe(countsBefore[2]);
   });
 
   it('keeps the client rollup when a traffic push repeats the same online sets', async () => {
@@ -104,4 +108,48 @@ describe('inbound websocket merges keep unchanged state', () => {
 
     expect(result.current.clientCount).toBe(rollup);
   });
+});
+
+it('reuses unaffected rollups and client metadata on large online updates', async () => {
+  const { queryClient, rows, wrapper } = seedInbounds();
+  const clients = Array.from({ length: 4000 }, (_, i) => ({
+    email: `client-${i}@x`,
+    enable: true,
+    comment: 'shared subscription',
+  }));
+  const settings = JSON.stringify({ clients });
+  queryClient.setQueryData(
+    keys.inbounds.slim(),
+    Array.from({ length: 30 }, (_, i) => ({
+      ...rows[i % 2],
+      id: i + 1,
+      tag: `large-${i + 1}`,
+      settings,
+    })),
+  );
+  const { result } = renderHook(() => useInbounds(), { wrapper });
+  await waitFor(() => expect(result.current.clientCount[30]?.clients).toBe(4000));
+  const before = result.current.clientCount;
+  act(() =>
+    result.current.applyTrafficEvent({
+      onlineByGuid: { 'node-1': [clients[0].email], 'node-2': [clients[1].email] },
+      activeInbounds: { 'node-1': ['large-1'], 'node-2': ['large-2'] },
+    }),
+  );
+  await waitFor(() => expect(result.current.clientCount[1].online).toEqual([clients[0].email]));
+  const initial = result.current.clientCount;
+  expect(initial[1].active).toBe(before[1].active);
+  expect(initial[1].online).toEqual([clients[0].email]);
+
+  act(() =>
+    result.current.applyTrafficEvent({
+      onlineByGuid: { 'node-1': [clients[2].email], 'node-2': [clients[1].email] },
+      activeInbounds: { 'node-1': ['large-1'], 'node-2': ['large-2'] },
+    }),
+  );
+  await waitFor(() => expect(result.current.clientCount[1].online).toEqual([clients[2].email]));
+  expect(result.current.clientCount[1].active).toBe(initial[1].active);
+  for (let id = 2; id <= 30; id++) {
+    expect(result.current.clientCount[id]).toBe(initial[id]);
+  }
 });

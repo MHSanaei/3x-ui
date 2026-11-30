@@ -57,6 +57,15 @@ interface ClientRollup {
   comments: Map<string, string>;
 }
 
+interface CachedClientRollup {
+  base: ClientRollup;
+  refreshAt: number;
+  online?: { emails?: Set<string>; result: ClientRollup };
+}
+
+const EMPTY_ONLINE: string[] = [];
+const EMPTY_ROLLUPS: Record<number, ClientRollup> = {};
+
 const TRACKED_PROTOCOLS: readonly string[] = [
   Protocols.VMESS,
   Protocols.VLESS,
@@ -119,16 +128,29 @@ function toGuidOnlineMap(data: Record<string, string[]>): Map<string, Set<string
   return map;
 }
 
-// Most pushes repeat the previous online sets; handing back a new Map anyway
-// re-ran the client rollup over every inbound on each traffic event.
-function sameGuidSets(a: Map<string, Set<string>>, b: Map<string, Set<string>>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, set] of b) {
-    const prev = a.get(key);
-    if (!prev || prev.size !== set.size) return false;
-    for (const value of set) if (!prev.has(value)) return false;
+function reuseGuidSets(
+  previous: Map<string, Set<string>>,
+  next: Map<string, Set<string>>,
+): Map<string, Set<string>> {
+  let changed = previous.size !== next.size;
+  for (const [guid, set] of next) {
+    const prior = previous.get(guid);
+    let same = prior?.size === set.size;
+    if (same && prior) {
+      for (const value of set) {
+        if (!prior.has(value)) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same && prior) {
+      next.set(guid, prior);
+    } else {
+      changed = true;
+    }
   }
-  return true;
+  return changed ? next : previous;
 }
 
 async function fetchLastOnlineMap(): Promise<Record<string, number>> {
@@ -250,10 +272,7 @@ export function useInbounds() {
   const [lastOnlineMap, setLastOnlineMap] = useState<Record<string, number>>({});
 
   const rollupClients = useCallback(
-    (
-      dbInbound: DBInboundInstance,
-      inbound: { clients?: { email?: string; enable?: boolean; comment?: string }[] },
-    ): ClientRollup => {
+    (dbInbound: DBInboundInstance, now: number): CachedClientRollup => {
       const clientStats = Array.isArray((dbInbound as { clientStats?: unknown }).clientStats)
         ? (
             dbInbound as unknown as {
@@ -267,29 +286,16 @@ export function useInbounds() {
             }
           ).clientStats
         : [];
-      const clients = inbound?.clients || [];
+      const settings = coerceInboundJsonField(dbInbound.settings) as {
+        clients?: { email?: string; enable?: boolean; comment?: string }[];
+      };
+      const clients = Array.isArray(settings.clients) ? settings.clients : [];
       const active: string[] = [];
       const deactive: string[] = [];
       const depleted: string[] = [];
       const expiring: string[] = [];
-      const online: string[] = [];
       const comments = new Map<string, string>();
-      const now = Date.now();
-
-      // Attribution key: the GUID of the node that physically hosts this
-      // inbound. Local inbounds carry the panel's own GUID (filled server-side);
-      // a node-managed inbound carries its origin node's GUID, or falls back to
-      // the master-local synthetic id for an old-build node without one (#4983).
-      const guid =
-        dbInbound.originNodeGuid || (dbInbound.nodeId != null ? `node:${dbInbound.nodeId}` : '');
-      const nodeOnline = onlineByGuid.get(guid);
-      // A node absent from the active map reports no per-inbound activity, so
-      // leave its inbounds ungated. When present, only mark a client online on
-      // this inbound if its tag actually carried traffic — that's what stops a
-      // multi-inbound client lighting up every inbound it's attached to.
-      const activeForNode = activeByGuid.get(guid);
-      const inboundActive =
-        activeForNode === undefined || !dbInbound.tag || activeForNode.has(dbInbound.tag);
+      let refreshAt = Infinity;
 
       if (dbInbound.enable) {
         const statsByEmail = new Map<
@@ -310,17 +316,20 @@ export function useInbounds() {
             depleted.push(client.email);
             continue;
           }
+          if (stats && stats.expiryTime > now) refreshAt = Math.min(refreshAt, stats.expiryTime);
           if (!client.enable) {
             deactive.push(client.email);
             continue;
           }
           active.push(client.email);
-          if (inboundActive && nodeOnline?.has(client.email)) online.push(client.email);
           if (stats) {
             const expiringSoon =
               (stats.expiryTime > 0 && stats.expiryTime - now < expireDiff) ||
               (stats.total > 0 && stats.total - (stats.up + stats.down) < trafficDiff);
             if (expiringSoon) expiring.push(client.email);
+            if (stats.expiryTime > now && !expiringSoon && expireDiff > 0) {
+              refreshAt = Math.min(refreshAt, Math.floor(stats.expiryTime - expireDiff) + 1);
+            }
           }
         }
       } else {
@@ -330,32 +339,107 @@ export function useInbounds() {
       }
 
       return {
-        clients: clients.length,
-        active,
-        deactive,
-        depleted,
-        expiring,
-        online,
-        comments,
+        base: {
+          clients: clients.length,
+          active,
+          deactive,
+          depleted,
+          expiring,
+          online: EMPTY_ONLINE,
+          comments,
+        },
+        refreshAt,
       };
     },
-    [onlineByGuid, activeByGuid, expireDiff, trafficDiff],
+    [expireDiff, trafficDiff],
   );
 
-  // Every write to a DBInbound row also replaces the dbInbounds array, so this
-  // recomputes on both a refetch and a WS-merged stats update.
-  const clientCount = useMemo(() => {
+  const rollupCache = useMemo(
+    () => ({ rows: new WeakMap<DBInboundInstance, CachedClientRollup>(), compute: rollupClients }),
+    [rollupClients],
+  );
+
+  const rollupForInbound = useCallback(
+    (dbInbound: DBInboundInstance, now = Date.now()) => {
+      if (!TRACKED_PROTOCOLS.includes(dbInbound.protocol)) return undefined;
+      let rollup = rollupCache.rows.get(dbInbound);
+      if (rollup === undefined || now >= rollup.refreshAt) {
+        rollup = rollupCache.compute(dbInbound, now);
+        rollupCache.rows.set(dbInbound, rollup);
+      }
+
+      const guid =
+        dbInbound.originNodeGuid || (dbInbound.nodeId != null ? `node:${dbInbound.nodeId}` : '');
+      const active = activeByGuid.get(guid);
+      const emails =
+        active && dbInbound.tag && !active.has(dbInbound.tag) ? undefined : onlineByGuid.get(guid);
+      const online = emails?.size ? emails : undefined;
+      if (rollup.online?.emails !== online || !rollup.online) {
+        const matched = online
+          ? rollup.base.active.filter((email) => online.has(email))
+          : EMPTY_ONLINE;
+        rollup.online = {
+          emails: online,
+          result: matched.length ? { ...rollup.base, online: matched } : rollup.base,
+        };
+      }
+      return rollup.online.result;
+    },
+    [rollupCache, activeByGuid, onlineByGuid],
+  );
+
+  const largeList = useMemo(
+    () =>
+      dbInbounds.reduce((size, row) => {
+        const settings = row.settings;
+        const objectClients =
+          settings && typeof settings === 'object' && !Array.isArray(settings)
+            ? settings.clients
+            : undefined;
+        return (
+          size +
+          (typeof settings === 'string' ? settings.length : 0) +
+          (Array.isArray(objectClients) ? objectClients.length * 64 : 0) +
+          row.clientStats.length * 100
+        );
+      }, 0) >
+      256 * 1024,
+    [dbInbounds],
+  );
+  const [scheduledCounts, setScheduledCounts] = useState<Record<number, ClientRollup>>();
+  useEffect(() => {
+    if (!largeList) return;
     const counts: Record<number, ClientRollup> = {};
-    for (const dbInbound of dbInbounds) {
-      const protocol = dbInbound.protocol;
-      if (!TRACKED_PROTOCOLS.includes(protocol)) continue;
-      const settings = coerceInboundJsonField(dbInbound.settings) as {
-        clients?: Array<{ email?: string; enable?: boolean; comment?: string }>;
-      };
-      counts[dbInbound.id] = rollupClients(dbInbound, { clients: settings.clients });
+    const now = Date.now();
+    let index = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    function computeSlice() {
+      const end = performance.now() + 8;
+      do {
+        const row = dbInbounds[index++];
+        const rollup = rollupForInbound(row, now);
+        if (rollup) counts[row.id] = rollup;
+      } while (index < dbInbounds.length && performance.now() < end);
+      if (index < dbInbounds.length) {
+        timer = setTimeout(computeSlice, 0);
+      } else {
+        setScheduledCounts(counts);
+      }
+    }
+    timer = setTimeout(computeSlice, 0);
+    return () => clearTimeout(timer);
+  }, [largeList, dbInbounds, rollupForInbound]);
+
+  const syncCounts = useMemo(() => {
+    if (largeList) return EMPTY_ROLLUPS;
+    const counts: Record<number, ClientRollup> = {};
+    for (const row of dbInbounds) {
+      const rollup = rollupForInbound(row);
+      if (rollup) counts[row.id] = rollup;
     }
     return counts;
-  }, [dbInbounds, rollupClients]);
+  }, [largeList, dbInbounds, rollupForInbound]);
+  const clientCount = largeList ? (scheduledCounts ?? EMPTY_ROLLUPS) : syncCounts;
 
   // Adopting fetched data during render (rather than in an effect) keeps the
   // list from painting one frame of the previous data after a refetch.
@@ -395,6 +479,7 @@ export function useInbounds() {
 
   const fetched =
     (slimQuery.data !== undefined || slimQuery.isError) &&
+    (!largeList || scheduledCounts !== undefined) &&
     (defaultsQuery.data !== undefined || defaultsQuery.isError);
   const fetchErrorSource = slimQuery.error || defaultsQuery.error;
   const fetchError = fetchErrorSource ? (fetchErrorSource as Error).message : '';
@@ -451,11 +536,11 @@ export function useInbounds() {
     }
     if (p.onlineByGuid && typeof p.onlineByGuid === 'object') {
       const next = toGuidOnlineMap(p.onlineByGuid);
-      setOnlineByGuid((prev) => (sameGuidSets(prev, next) ? prev : next));
+      setOnlineByGuid((prev) => reuseGuidSets(prev, next));
     }
     if (p.activeInbounds && typeof p.activeInbounds === 'object') {
       const next = toGuidOnlineMap(p.activeInbounds);
-      setActiveByGuid((prev) => (sameGuidSets(prev, next) ? prev : next));
+      setActiveByGuid((prev) => reuseGuidSets(prev, next));
     }
     if (p.lastOnlineMap && typeof p.lastOnlineMap === 'object') {
       setLastOnlineMap((prev) => ({ ...prev, ...p.lastOnlineMap! }));
@@ -496,104 +581,111 @@ export function useInbounds() {
     if (Array.isArray(p.nodeTraffics)) applyTraffics(p.nodeTraffics, (ib) => ib.nodeId != null);
   }, []);
 
-  const applyClientStatsEvent = useCallback((payload: unknown) => {
-    if (!payload || typeof payload !== 'object') return;
-    const p = payload as {
-      inbounds?: { id: number; up?: number; down?: number; total?: number; enable?: boolean }[];
-      clients?: {
-        email: string;
-        up?: number;
-        down?: number;
-        total?: number;
-        expiryTime?: number;
-        enable?: boolean;
-      }[];
-    };
+  const applyClientStatsEvent = useCallback(
+    (payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return;
+      const p = payload as {
+        inbounds?: { id: number; up?: number; down?: number; total?: number; enable?: boolean }[];
+        clients?: {
+          email: string;
+          up?: number;
+          down?: number;
+          total?: number;
+          expiryTime?: number;
+          enable?: boolean;
+        }[];
+      };
 
-    const byId = new Map<
-      number,
-      { id: number; up?: number; down?: number; total?: number; enable?: boolean }
-    >();
-    if (Array.isArray(p.inbounds)) {
-      for (const row of p.inbounds) {
-        if (row && row.id != null) byId.set(row.id, row);
+      const byId = new Map<
+        number,
+        { id: number; up?: number; down?: number; total?: number; enable?: boolean }
+      >();
+      if (Array.isArray(p.inbounds)) {
+        for (const row of p.inbounds) {
+          if (row && row.id != null) byId.set(row.id, row);
+        }
       }
-    }
-    const byEmail = new Map<
-      string,
-      {
-        email: string;
-        up?: number;
-        down?: number;
-        total?: number;
-        expiryTime?: number;
-        enable?: boolean;
+      const byEmail = new Map<
+        string,
+        {
+          email: string;
+          up?: number;
+          down?: number;
+          total?: number;
+          expiryTime?: number;
+          enable?: boolean;
+        }
+      >();
+      if (Array.isArray(p.clients)) {
+        for (const row of p.clients) {
+          if (row && row.email) byEmail.set(row.email, row);
+        }
       }
-    >();
-    if (Array.isArray(p.clients)) {
-      for (const row of p.clients) {
-        if (row && row.email) byEmail.set(row.email, row);
-      }
-    }
-    if (byId.size === 0 && byEmail.size === 0) return;
+      if (byId.size === 0 && byEmail.size === 0) return;
 
-    // Rows carrying an update are rebuilt rather than patched in place: the
-    // derived clientCount only recomputes when a row's identity changes.
-    let touched = false;
-    const next = dbInboundsRef.current.map((ib) => {
-      const upd = byId.get(ib.id);
-      const stats = Array.isArray(ib.clientStats) ? ib.clientStats : null;
-      let statsTouched = false;
-      const nextStats =
-        stats && byEmail.size > 0
-          ? stats.map((stat) => {
-              const su = byEmail.get(stat.email);
-              if (!su) return stat;
-              const merged = {
-                ...stat,
-                up: typeof su.up === 'number' ? su.up : stat.up,
-                down: typeof su.down === 'number' ? su.down : stat.down,
-                total: typeof su.total === 'number' ? su.total : stat.total,
-                expiryTime: typeof su.expiryTime === 'number' ? su.expiryTime : stat.expiryTime,
-                enable: typeof su.enable === 'boolean' ? su.enable : stat.enable,
-              } as ClientStats;
-              if (
-                merged.up === stat.up &&
-                merged.down === stat.down &&
-                merged.total === stat.total &&
-                merged.expiryTime === stat.expiryTime &&
-                merged.enable === stat.enable
-              ) {
-                return stat;
-              }
-              statsTouched = true;
-              return merged;
-            })
-          : null;
-      // Every push lists all inbounds' totals, so only a row whose numbers moved counts.
-      const inboundMoved =
-        !!upd &&
-        ((typeof upd.up === 'number' && upd.up !== ib.up) ||
-          (typeof upd.down === 'number' && upd.down !== ib.down) ||
-          (typeof upd.total === 'number' && upd.total !== ib.total) ||
-          (typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
-      if (!inboundMoved && !statsTouched) return ib;
-      touched = true;
-      const row = new DBInbound(ib as DBInboundInit) as DBInboundInstance;
-      if (upd) {
-        if (typeof upd.up === 'number') row.up = upd.up;
-        if (typeof upd.down === 'number') row.down = upd.down;
-        if (typeof upd.total === 'number') row.total = upd.total;
-        if (typeof upd.enable === 'boolean') row.enable = upd.enable;
-      }
-      if (statsTouched && nextStats) row.clientStats = nextStats;
-      return row;
-    });
+      // Rows carrying an update are rebuilt rather than patched in place: the
+      // derived clientCount only recomputes when a row's identity changes.
+      let touched = false;
+      const next = dbInboundsRef.current.map((ib) => {
+        const upd = byId.get(ib.id);
+        const stats = Array.isArray(ib.clientStats) ? ib.clientStats : null;
+        let statsTouched = false;
+        const nextStats =
+          stats && byEmail.size > 0
+            ? stats.map((stat) => {
+                const su = byEmail.get(stat.email);
+                if (!su) return stat;
+                const merged = {
+                  ...stat,
+                  up: typeof su.up === 'number' ? su.up : stat.up,
+                  down: typeof su.down === 'number' ? su.down : stat.down,
+                  total: typeof su.total === 'number' ? su.total : stat.total,
+                  expiryTime: typeof su.expiryTime === 'number' ? su.expiryTime : stat.expiryTime,
+                  enable: typeof su.enable === 'boolean' ? su.enable : stat.enable,
+                } as ClientStats;
+                if (
+                  merged.up === stat.up &&
+                  merged.down === stat.down &&
+                  merged.total === stat.total &&
+                  merged.expiryTime === stat.expiryTime &&
+                  merged.enable === stat.enable
+                ) {
+                  return stat;
+                }
+                statsTouched = true;
+                return merged;
+              })
+            : null;
+        // Every push lists all inbounds' totals, so only a row whose numbers moved counts.
+        const inboundMoved =
+          !!upd &&
+          ((typeof upd.up === 'number' && upd.up !== ib.up) ||
+            (typeof upd.down === 'number' && upd.down !== ib.down) ||
+            (typeof upd.total === 'number' && upd.total !== ib.total) ||
+            (typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
+        if (!inboundMoved && !statsTouched) return ib;
+        touched = true;
+        const row = new DBInbound(ib as DBInboundInit) as DBInboundInstance;
+        if (upd) {
+          if (typeof upd.up === 'number') row.up = upd.up;
+          if (typeof upd.down === 'number') row.down = upd.down;
+          if (typeof upd.total === 'number') row.total = upd.total;
+          if (typeof upd.enable === 'boolean') row.enable = upd.enable;
+        }
+        if (statsTouched && nextStats) row.clientStats = nextStats;
+        if (!statsTouched && ib.enable === row.enable) {
+          const cached = rollupCache.rows.get(ib);
+          if (cached) rollupCache.rows.set(row, cached);
+        }
+        return row;
+      });
 
-    if (!touched) return;
-    dbInboundsRef.current = next;
-    setDbInbounds(next);
-  }, []);
+      if (!touched) return;
+      dbInboundsRef.current = next;
+      setDbInbounds(next);
+    },
+    [rollupCache],
+  );
 
   const totals = useMemo(() => {
     let up = 0;

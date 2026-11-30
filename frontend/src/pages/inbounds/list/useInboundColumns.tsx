@@ -1,4 +1,4 @@
-import { useMemo, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
@@ -26,6 +26,46 @@ import {
   formatHostRemarksLabel,
 } from './helpers';
 import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry, RowAction } from './types';
+
+function ClientEmailBadge({
+  emails,
+  title,
+  color,
+}: {
+  emails: string[];
+  title: string;
+  color?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const badge = (
+    <Tag
+      color={color}
+      className="client-count-tag"
+      style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
+    >
+      {emails.length}
+    </Tag>
+  );
+  if (!emails.length) return badge;
+  return (
+    <Popover
+      title={title}
+      onOpenChange={setOpen}
+      destroyOnHidden
+      content={
+        open ? (
+          <div className="client-email-list">
+            {emails.map((email) => (
+              <div key={email}>{email}</div>
+            ))}
+          </div>
+        ) : null
+      }
+    >
+      {badge}
+    </Popover>
+  );
+}
 
 interface UseInboundColumnsParams {
   hasAnyRemark: boolean;
@@ -299,92 +339,15 @@ export function useInboundColumns({
               >
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
-              {cc.active.length > 0 ? (
-                <Popover
-                  title={t('subscription.active')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.active.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    color="green"
-                    className="client-count-tag"
-                    style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                  >
-                    {cc.active.length}
-                  </Tag>
-                </Popover>
-              ) : (
-                <Tag
-                  color="green"
-                  className="client-count-tag"
-                  style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                >
-                  0
-                </Tag>
-              )}
+              <ClientEmailBadge emails={cc.active} color="green" title={t('subscription.active')} />
               {cc.deactive.length > 0 && (
-                <Popover
-                  title={t('disabled')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.deactive.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    className="client-count-tag"
-                    style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                  >
-                    {cc.deactive.length}
-                  </Tag>
-                </Popover>
+                <ClientEmailBadge emails={cc.deactive} title={t('disabled')} />
               )}
               {cc.depleted.length > 0 && (
-                <Popover
-                  title={t('depleted')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.depleted.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    color="red"
-                    className="client-count-tag"
-                    style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                  >
-                    {cc.depleted.length}
-                  </Tag>
-                </Popover>
+                <ClientEmailBadge emails={cc.depleted} color="red" title={t('depleted')} />
               )}
               {cc.online.length > 0 && (
-                <Popover
-                  title={t('online')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.online.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    color="blue"
-                    className="client-count-tag"
-                    style={{ margin: 0, padding: '0 2px' }}
-                  >
-                    {cc.online.length}
-                  </Tag>
-                </Popover>
+                <ClientEmailBadge emails={cc.online} color="blue" title={t('online')} />
               )}
             </>
           );
