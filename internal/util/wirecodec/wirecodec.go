@@ -49,17 +49,24 @@ const (
 
 // EncodeAll/DecodeAll on these shared instances are safe for concurrent use.
 var (
-	encoderWorkers = min(maxEncoderWorkers, runtime.GOMAXPROCS(0))
-	encoderSlots   = make(chan struct{}, encoderWorkers)
-	zstdEncoder, _ = zstd.NewWriter(nil, zstd.WithWindowSize(encoderWindow),
-		zstd.WithEncoderConcurrency(encoderWorkers), zstd.WithLowerEncoderMem(true))
-	decoderWorkers = runtime.GOMAXPROCS(0)
-	zstdDecoder, _ = zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxDecodeBytes),
+	zstdEncoder, encoderWorkers = newEncoder(runtime.GOMAXPROCS(0))
+	encoderSlots                = make(chan struct{}, encoderWorkers)
+	decoderWorkers              = runtime.GOMAXPROCS(0)
+	zstdDecoder, _              = zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxDecodeBytes),
 		zstd.WithDecodeAllCapLimit(true), zstd.WithDecoderConcurrency(decoderWorkers))
 	// decodeSlots keeps callers waiting for a decoder worker from each holding an output buffer.
 	decodeSlots        = make(chan struct{}, decoderWorkers)
 	errDecodedTooLarge = errors.New("wirecodec: decompressed body exceeds limit")
 )
+
+// newEncoder builds the envelope encoder for a host with cpus CPUs and reports
+// how many workspaces it pools; they are never freed, hence the cap (#7274).
+func newEncoder(cpus int) (*zstd.Encoder, int) {
+	workers := min(maxEncoderWorkers, cpus)
+	enc, _ := zstd.NewWriter(nil, zstd.WithWindowSize(encoderWindow),
+		zstd.WithEncoderConcurrency(workers), zstd.WithLowerEncoderMem(true))
+	return enc, workers
+}
 
 // Compress zstd-compresses b.
 func Compress(b []byte) []byte {
