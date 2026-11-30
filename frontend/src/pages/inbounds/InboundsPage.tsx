@@ -1,6 +1,7 @@
 import { lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Button,
   Card,
   Col,
@@ -9,6 +10,7 @@ import {
   Modal,
   Result,
   Row,
+  Skeleton,
   Spin,
   Statistic,
   message,
@@ -89,6 +91,10 @@ export default function InboundsPage() {
     fetchError,
     dbInbounds,
     clientCount,
+    initialRollupPending,
+    rollupPending,
+    onlineStatus,
+    retryOnline,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,
@@ -728,15 +734,12 @@ export default function InboundsPage() {
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
-            <Spin
-              aria-live="off"
-              spinning={!fetched || !hostsFetched}
-              delay={200}
-              description={t('loading')}
-              size="large"
-            >
+            <div>
               {!fetched || !hostsFetched ? (
-                <div className="loading-spacer" />
+                <div role="status">
+                  <span>{t('loading')}</span>
+                  <Skeleton active />
+                </div>
               ) : fetchError || hostsError ? (
                 <Result
                   status="error"
@@ -792,32 +795,64 @@ export default function InboundsPage() {
                     </Card>
                   </Col>
 
-                  <Col span={24}>
-                    <InboundList
-                      dbInbounds={dbInbounds}
-                      clientCount={clientCount}
-                      onlineClients={onlineClients}
-                      lastOnlineMap={lastOnlineMap}
-                      inboundSpeed={inboundSpeed}
-                      expireDiff={expireDiff}
-                      trafficDiff={trafficDiff}
-                      pageSize={pageSize}
-                      isMobile={isMobile}
-                      subEnable={subSettings.enable}
-                      nodesById={nodesById}
-                      hasActiveNode={showNodeInfo}
-                      hosts={hosts}
-                      onAddInbound={onAddInbound}
-                      onGeneralAction={onGeneralAction}
-                      onRowAction={({ key, dbInbound }) =>
-                        onRowAction({ key, dbInbound: dbInbound as unknown as DBInbound })
-                      }
-                      onBulkDelete={confirmBulkDelete}
-                    />
+                  {onlineStatus !== 'ready' && (
+                    <Col span={24}>
+                      {onlineStatus === 'error' ? (
+                        <Alert
+                          type="warning"
+                          title={`${t('online')} · ${t('somethingWentWrong')}`}
+                          action={
+                            <Button size="small" onClick={() => void retryOnline()}>
+                              {t('refresh')}
+                            </Button>
+                          }
+                          showIcon
+                        />
+                      ) : (
+                        <Alert
+                          type="info"
+                          title={`${t('online')} · ${t('loading')}`}
+                          role="status"
+                        />
+                      )}
+                    </Col>
+                  )}
+                  <Col span={24} aria-busy={rollupPending}>
+                    {rollupPending && (
+                      <div role="status">
+                        <Spin size="small" /> {t('clients')} · {t('loading')}
+                      </div>
+                    )}
+                    {initialRollupPending ? (
+                      <Skeleton active />
+                    ) : (
+                      <InboundList
+                        dbInbounds={dbInbounds}
+                        clientCount={clientCount}
+                        onlineStatus={onlineStatus}
+                        onlineClients={onlineClients}
+                        lastOnlineMap={lastOnlineMap}
+                        inboundSpeed={inboundSpeed}
+                        expireDiff={expireDiff}
+                        trafficDiff={trafficDiff}
+                        pageSize={pageSize}
+                        isMobile={isMobile}
+                        subEnable={subSettings.enable}
+                        nodesById={nodesById}
+                        hasActiveNode={showNodeInfo}
+                        hosts={hosts}
+                        onAddInbound={onAddInbound}
+                        onGeneralAction={onGeneralAction}
+                        onRowAction={({ key, dbInbound }) =>
+                          onRowAction({ key, dbInbound: dbInbound as unknown as DBInbound })
+                        }
+                        onBulkDelete={confirmBulkDelete}
+                      />
+                    )}
                   </Col>
                 </Row>
               )}
-            </Spin>
+            </div>
           </Layout.Content>
         </Layout>
 

@@ -23,6 +23,7 @@ interface InboundStatsModalProps {
   hasActiveNode: boolean;
   nodesById: Map<number, NodeRecord>;
   clientCount: Record<number, ClientCountEntry>;
+  onlineStatus?: 'loading' | 'error' | 'ready';
   inboundSpeed: Record<number, InboundSpeedEntry>;
   trafficDiff: number;
   expireDiff: number;
@@ -35,6 +36,7 @@ export default function InboundStatsModal({
   hasActiveNode,
   nodesById,
   clientCount,
+  onlineStatus = 'ready',
   inboundSpeed,
   trafficDiff,
   expireDiff,
@@ -133,7 +135,7 @@ export default function InboundStatsModal({
               <Tag color="green" className="client-count-tag">
                 {clientCount[record.id].clients}
               </Tag>
-              {clientCount[record.id].online.length > 0 && (
+              {onlineStatus === 'ready' && clientCount[record.id].online.length > 0 && (
                 <Tag color="blue">
                   {clientCount[record.id].online.length} {t('online')}
                 </Tag>

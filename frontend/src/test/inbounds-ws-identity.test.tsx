@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { HttpUtil } from '@/utils';
 import { keys } from '@/api/queryKeys';
 import { useInbounds } from '@/pages/inbounds/useInbounds';
 
@@ -33,7 +34,7 @@ function seedInbounds() {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
-  return { rows, wrapper };
+  return { queryClient, rows, wrapper };
 }
 
 async function renderInbounds() {
@@ -104,4 +105,64 @@ describe('inbound websocket merges keep unchanged state', () => {
 
     expect(result.current.clientCount).toBe(rollup);
   });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it('distinguishes delayed online attribution, failure and a successful empty retry', async () => {
+  const { queryClient, wrapper } = seedInbounds();
+  queryClient.removeQueries({ queryKey: keys.clients.onlinesByGuid() });
+  queryClient.removeQueries({ queryKey: keys.clients.activeInbounds() });
+  type Response = Awaited<ReturnType<typeof HttpUtil.post>>;
+  const active = deferred<Response>();
+  const online = deferred<Response>();
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+    if (url.endsWith('/onlinesByGuid')) return online.promise;
+    if (url.endsWith('/activeInbounds')) return active.promise;
+    throw new Error(String(url));
+  });
+  try {
+    const { result } = renderHook(() => useInbounds(), { wrapper });
+    await waitFor(() => expect(result.current.dbInbounds).toHaveLength(2));
+    expect(result.current.onlineStatus).toBe('loading');
+    await act(async () => online.resolve({ success: true, msg: '', obj: {} }));
+    expect(result.current.onlineStatus).toBe('loading');
+    await act(async () => active.resolve({ success: false, msg: 'node poll failed', obj: null }));
+    await waitFor(() => expect(result.current.onlineStatus).toBe('error'));
+    post.mockResolvedValue({ success: true, msg: '', obj: {} });
+    await act(async () => result.current.retryOnline());
+    await waitFor(() => expect(result.current.onlineStatus).toBe('ready'));
+    expect(result.current.clientCount[1].online).toEqual([]);
+  } finally {
+    post.mockRestore();
+  }
+});
+
+it('keeps large client rollups pending until the scheduled work finishes', async () => {
+  const { queryClient, rows, wrapper } = seedInbounds();
+  const settings = {
+    clients: Array.from({ length: 5_000 }, (_, i) => ({
+      email: 'client-' + i + '@example.test',
+      enable: true,
+    })),
+  };
+  queryClient.setQueryData(
+    keys.inbounds.slim(),
+    rows.map((row) => ({ ...row, settings })),
+  );
+  const { result } = renderHook(() => useInbounds(), { wrapper });
+  expect(result.current.fetched).toBe(true);
+  expect(result.current.initialRollupPending).toBe(true);
+  expect(result.current.clientCount[1]).toBeUndefined();
+
+  await waitFor(() => expect(result.current.rollupPending).toBe(false));
+  expect(result.current.initialRollupPending).toBe(false);
+  expect(result.current.clientCount[1].clients).toBe(5_000);
+  expect(result.current.clientCount[2].active).toHaveLength(5_000);
 });

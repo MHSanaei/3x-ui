@@ -34,6 +34,7 @@ interface UseInboundColumnsParams {
   nodesById: Map<number, NodeRecord>;
   hostRemarksByInboundId: Map<number, string[]>;
   clientCount: Record<number, ClientCountEntry>;
+  onlineStatus?: 'loading' | 'error' | 'ready';
   inboundSpeed: Record<number, InboundSpeedEntry>;
   subEnable: boolean;
   expireDiff: number;
@@ -49,6 +50,7 @@ export function useInboundColumns({
   nodesById,
   hostRemarksByInboundId,
   clientCount,
+  onlineStatus = 'ready',
   inboundSpeed,
   subEnable,
   expireDiff,
@@ -366,7 +368,7 @@ export function useInboundColumns({
                   </Tag>
                 </Popover>
               )}
-              {cc.online.length > 0 && (
+              {onlineStatus === 'ready' && cc.online.length > 0 && (
                 <Popover
                   title={t('online')}
                   content={
@@ -477,6 +479,7 @@ export function useInboundColumns({
     nodesById,
     hostRemarksByInboundId,
     clientCount,
+    onlineStatus,
     inboundSpeed,
     subEnable,
     expireDiff,

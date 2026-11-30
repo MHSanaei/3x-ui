@@ -57,6 +57,8 @@ interface ClientRollup {
   comments: Map<string, string>;
 }
 
+const EMPTY_CLIENT_COUNTS: Record<number, ClientRollup> = {};
+
 const TRACKED_PROTOCOLS: readonly string[] = [
   Protocols.VMESS,
   Protocols.VLESS,
@@ -267,7 +269,7 @@ export function useInbounds() {
             }
           ).clientStats
         : [];
-      const clients = inbound?.clients || [];
+      const clients = Array.isArray(inbound.clients) ? inbound.clients : [];
       const active: string[] = [];
       const deactive: string[] = [];
       const depleted: string[] = [];
@@ -342,20 +344,70 @@ export function useInbounds() {
     [onlineByGuid, activeByGuid, expireDiff, trafficDiff],
   );
 
-  // Every write to a DBInbound row also replaces the dbInbounds array, so this
-  // recomputes on both a refetch and a WS-merged stats update.
-  const clientCount = useMemo(() => {
-    const counts: Record<number, ClientRollup> = {};
-    for (const dbInbound of dbInbounds) {
-      const protocol = dbInbound.protocol;
-      if (!TRACKED_PROTOCOLS.includes(protocol)) continue;
+  const collectRollup = useCallback(
+    (dbInbound: DBInboundInstance, counts: Record<number, ClientRollup>) => {
+      if (!TRACKED_PROTOCOLS.includes(dbInbound.protocol)) return;
       const settings = coerceInboundJsonField(dbInbound.settings) as {
         clients?: Array<{ email?: string; enable?: boolean; comment?: string }>;
       };
       counts[dbInbound.id] = rollupClients(dbInbound, { clients: settings.clients });
-    }
+    },
+    [rollupClients],
+  );
+
+  const chunkRollups = useMemo(
+    () =>
+      dbInbounds.reduce((size, row) => {
+        const settings = row.settings;
+        const objectClients =
+          settings && typeof settings === 'object' && !Array.isArray(settings)
+            ? settings.clients
+            : undefined;
+        return (
+          size +
+          (typeof settings === 'string' ? settings.length : 0) +
+          (Array.isArray(objectClients) ? objectClients.length * 64 : 0) +
+          row.clientStats.length * 100
+        );
+      }, 0) >
+      256 * 1024,
+    [dbInbounds],
+  );
+
+  const immediateCounts = useMemo(() => {
+    if (chunkRollups) return undefined;
+    const counts: Record<number, ClientRollup> = {};
+    for (const row of dbInbounds) collectRollup(row, counts);
     return counts;
-  }, [dbInbounds, rollupClients]);
+  }, [chunkRollups, dbInbounds, collectRollup]);
+  const [computed, setComputed] = useState<{
+    rows: DBInboundInstance[];
+    collect: typeof collectRollup;
+    counts: Record<number, ClientRollup>;
+  }>();
+  useEffect(() => {
+    if (!chunkRollups) return;
+    const counts: Record<number, ClientRollup> = {};
+    let index = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    function step() {
+      const deadline = performance.now() + 8;
+      do {
+        collectRollup(dbInbounds[index++], counts);
+      } while (index < dbInbounds.length && performance.now() < deadline);
+      if (index < dbInbounds.length) {
+        timer = setTimeout(step, 0);
+      } else {
+        setComputed({ rows: dbInbounds, collect: collectRollup, counts });
+      }
+    }
+    timer = setTimeout(step, 0);
+    return () => clearTimeout(timer);
+  }, [chunkRollups, dbInbounds, collectRollup]);
+  const clientCount = immediateCounts ?? computed?.counts ?? EMPTY_CLIENT_COUNTS;
+  const rollupPending =
+    chunkRollups && (computed?.rows !== dbInbounds || computed?.collect !== collectRollup);
+  const initialRollupPending = chunkRollups && !computed;
 
   // Adopting fetched data during render (rather than in an effect) keeps the
   // list from painting one frame of the previous data after a refetch.
@@ -392,6 +444,20 @@ export function useInbounds() {
     setSyncedLastOnline(lastOnlineQuery.data);
     setLastOnlineMap(lastOnlineQuery.data);
   }
+
+  const onlineStatus: 'loading' | 'error' | 'ready' =
+    onlinesByGuidQuery.data !== undefined && activeInboundsQuery.data !== undefined
+      ? 'ready'
+      : (onlinesByGuidQuery.isError && !onlinesByGuidQuery.isFetching) ||
+          (activeInboundsQuery.isError && !activeInboundsQuery.isFetching)
+        ? 'error'
+        : 'loading';
+  const { refetch: refetchOnlineByGuid } = onlinesByGuidQuery;
+  const { refetch: refetchActiveInbounds } = activeInboundsQuery;
+  const retryOnline = useCallback(
+    () => Promise.all([refetchOnlineByGuid(), refetchActiveInbounds()]),
+    [refetchOnlineByGuid, refetchActiveInbounds],
+  );
 
   const fetched =
     (slimQuery.data !== undefined || slimQuery.isError) &&
@@ -611,6 +677,10 @@ export function useInbounds() {
     fetchError,
     dbInbounds,
     clientCount,
+    initialRollupPending,
+    rollupPending,
+    onlineStatus,
+    retryOnline,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,
