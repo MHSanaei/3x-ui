@@ -585,6 +585,21 @@ export const EXAMPLES: Record<string, unknown> = {
     "flowOverride": "",
     "inboundId": 0
   },
+  "ClientNodeApplyOutcome": {
+    "nodeId": 7,
+    "reason": "timeout",
+    "status": "pending"
+  },
+  "ClientNodeApplyResponse": {
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ]
+  },
   "ClientNodeUsage": {
     "down": 2097152,
     "nodeId": 7,

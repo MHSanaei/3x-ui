@@ -315,7 +315,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
 	needRestart, fanoutErr := s.fanoutInboundClientAdds(inboundSvc, adds)
 	if fanoutErr != nil {
@@ -340,8 +340,9 @@ const inboundFanoutConcurrency = 4
 
 // inboundApply is one inbound's share of a client op, ready to run.
 type inboundApply struct {
-	id  int
-	run func() (bool, error)
+	id     int
+	nodeID *int
+	run    func() (bool, error)
 }
 
 // fanoutInboundApplies runs the applies with the node pushes overlapping, so a
@@ -350,8 +351,22 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	var needRestart atomic.Bool
 	errs := make([]error, len(applies))
 	sem := make(chan struct{}, inboundFanoutConcurrency)
+	indices := make([]int, len(applies))
+	order := make([]int, len(applies))
+	seen := make(map[int]int)
+	for i, apply := range applies {
+		indices[i] = i
+		nodeID := 0
+		if apply.nodeID != nil {
+			nodeID = *apply.nodeID
+		}
+		order[i] = seen[nodeID]
+		seen[nodeID]++
+	}
+	// Let each node start before scheduling more work against the same node.
+	slices.SortStableFunc(indices, func(i, k int) int { return order[i] - order[k] })
 	var wg sync.WaitGroup
-	for i := range applies {
+	for _, i := range indices {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -386,7 +401,7 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound) (bool, error) {
 	applies := make([]inboundApply, 0, len(adds))
 	for _, add := range adds {
-		applies = append(applies, inboundApply{id: add.Id, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
 			return s.AddInboundClient(inboundSvc, add)
 		}})
 	}
@@ -895,7 +910,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return false, mErr
 		}
 		data := &model.Inbound{Id: ibId, Settings: string(settingsPayload)}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			return s.UpdateInboundClient(inboundSvc, data, existing.Email)
 		}})
 	}
@@ -1059,7 +1074,8 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 	applies := make([]inboundApply, 0, len(inboundIds))
 	var delErrs []error
 	for _, ibId := range inboundIds {
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
+		inbound, getErr := inboundSvc.GetInbound(ibId)
+		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
 				continue
 			}
@@ -1074,7 +1090,7 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 		if existing.Email == "" {
 			continue
 		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, keepTraffic, true)
 			// The client is already absent from this inbound (data drift or a
 			// retried delete). Skip it — deletion stays idempotent.
@@ -1271,7 +1287,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
 	return s.fanoutInboundClientAdds(inboundSvc, adds)
 }
@@ -1396,14 +1412,15 @@ func (s *ClientService) Detach(inboundSvc *InboundService, id int, inboundIds []
 		if _, attached := have[ibId]; !attached {
 			continue
 		}
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
+		inbound, getErr := inboundSvc.GetInbound(ibId)
+		if getErr != nil {
 			return false, getErr
 		}
 		// Detach by email — the client's stable identity (see Delete).
 		if existing.Email == "" {
 			continue
 		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, true, false)
 			if errors.Is(delErr, ErrClientNotInInbound) {
 				return nr, nil

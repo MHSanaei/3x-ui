@@ -404,7 +404,7 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 	return "", nil
 }
 
-func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (bool, error) {
+func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	lock := lockInbound(data.Id)
 	defer lock.Unlock()
@@ -461,6 +461,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 	if err != nil {
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 	if err := validateTuicClientEmails(oldInbound.Protocol, clients); err != nil {
 		return false, err
 	}
@@ -725,6 +726,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 		// Large batches would be M sequential per-client RPCs; the inbound's saved
 		// settings already hold the final set, so mark dirty and let one reconcile
 		// push converge the node instead.
+		var pushErr error
 		if push && len(clients) > nodeBulkPushThreshold {
 			push = false
 		}
@@ -736,11 +738,11 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 				continue
 			}
 			if push {
-				ctx, cancel := nodePushContext()
-				err1 := rt.AddClient(ctx, oldInbound, client)
-				cancel()
-				if err1 != nil {
-					logger.Warning("Error in adding client on", rt.Name(), ":", err1)
+				pushErr = s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) error {
+					return rt.AddClient(ctx, oldInbound, client)
+				})
+				if pushErr != nil {
+					logger.Warning("Error in adding client on", rt.Name(), ":", pushErr)
 					push = false
 				}
 			}
@@ -749,12 +751,13 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 		if push && !prunedOrphans {
 			advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 		}
+		s.recordClientNodePush(*oldInbound.NodeID, (push && !prunedOrphans) || pushErr != nil, pushErr)
 	}
 
 	return needRestart, nil
 }
 
-func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (bool, error) {
+func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	defer lockInbound(data.Id).Unlock()
 
@@ -781,6 +784,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	if err != nil {
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 	if err := validateTuicClientEmails(oldInbound.Protocol, clients); err != nil {
 		return false, err
 	}
@@ -1216,16 +1220,22 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				}
 			}
 		} else if push {
-			ctx, cancel := nodePushContext()
-			err1 := rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])
-			cancel()
+			err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) error {
+				return rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])
+			})
+			s.recordClientNodePush(*oldInbound.NodeID, true, err1)
 			if err1 != nil {
 				logger.Warning("Error in updating client on", rt.Name(), ":", err1)
 			} else {
 				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 			}
+		} else {
+			s.recordClientNodePush(*oldInbound.NodeID, false, nil)
 		}
 	} else {
+		if oldInbound.NodeID != nil {
+			s.recordClientNodePush(*oldInbound.NodeID, false, nil)
+		}
 		logger.Debug("Client old email not found")
 		needRestart = true
 	}
@@ -1233,7 +1243,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	return needRestart, nil
 }
 
-func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (bool, error) {
+func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	defer lockInbound(inboundId).Unlock()
 
@@ -1242,6 +1252,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		logger.Error("Load Old Data Error")
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
@@ -1386,19 +1397,20 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 			// must remove the node's client record too, not just detach it from
 			// this inbound (#5797).
 			if push {
-				ctx, cancel := nodePushContext()
-				var err1 error
-				if fullDelete {
-					err1 = rt.DeleteClient(ctx, email)
-				} else {
-					err1 = rt.DeleteUser(ctx, oldInbound, email)
-				}
-				cancel()
+				err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) error {
+					if fullDelete {
+						return rt.DeleteClient(ctx, email)
+					}
+					return rt.DeleteUser(ctx, oldInbound, email)
+				})
+				s.recordClientNodePush(*oldInbound.NodeID, true, err1)
 				if err1 != nil {
 					logger.Warning("Error in deleting client on", rt.Name(), ":", err1)
 				} else {
 					advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 				}
+			} else {
+				s.recordClientNodePush(*oldInbound.NodeID, false, nil)
 			}
 		}
 	}

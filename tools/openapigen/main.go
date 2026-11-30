@@ -109,6 +109,8 @@ func run(root, outDir string) error {
 				"Status",
 				"HappLinkResult",
 				"ClientSlim",
+				"ClientNodeApplyResponse",
+				"ClientNodeApplyOutcome",
 				"ClientRenewalPreviewRequest",
 				"ClientRenewalPreview",
 				"ClientPageResponse",

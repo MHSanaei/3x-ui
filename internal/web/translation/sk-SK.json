@@ -476,7 +476,7 @@
         "inboundClientAddSuccess": "Klienti boli pridaní k vstupu.",
         "inboundClientDeleteSuccess": "Klient bol odstránený zo vstupu.",
         "inboundClientUpdateSuccess": "Klient na vstupe bol aktualizovaný.",
-        "savedNodeOfflineWillSync": "Uložené miestne. Príslušný server je offline alebo vypnutý. Zmena sa zosynchronizuje po jeho opätovnom pripojení.",
+        "savedNodeApplyPending": "Uložené lokálne. Zmena ešte čaká na uplatnenie na jednom alebo viacerých uzloch.",
         "resetAllClientTrafficSuccess": "Spotreba všetkých klientov bola vynulovaná.",
         "resetAllTrafficSuccess": "Všetka spotreba bola vynulovaná.",
         "resetInboundClientTrafficSuccess": "Spotreba bola vynulovaná.",

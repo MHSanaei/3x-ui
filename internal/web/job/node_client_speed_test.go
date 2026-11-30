@@ -78,8 +78,8 @@ func TestRecordNodeClientSpeed_PerNodeBaselinesAndPrune(t *testing.T) {
 	}
 	j.recordNodeClientSpeed(1, mk(0, 0))
 	j.recordNodeClientSpeed(2, mk(1_000_000, 1_000_000))
-	if len(j.tickClientSpeed) != 0 || len(j.prevClientTotals) != 2 {
-		t.Fatalf("baselines: tick=%v prev=%v", j.tickClientSpeed, j.prevClientTotals)
+	if len(j.clientSamples[1].speed) != 0 || len(j.clientSamples[2].speed) != 0 || len(j.prevClientTotals) != 2 {
+		t.Fatalf("baselines: tick=%v prev=%v", j.clientSamples, j.prevClientTotals)
 	}
 	j.pruneClientSpeedNodes([]*model.Node{{Id: 1}})
 	if _, ok := j.prevClientTotals[2]; ok || len(j.prevClientTotals) != 1 {

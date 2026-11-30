@@ -757,6 +757,21 @@ func (r *Remote) RemoveUser(ctx context.Context, ib *model.Inbound, _ string) er
 	return r.UpdateInbound(ctx, ib, ib)
 }
 
+var ErrRemoteClientApplyPending = errors.New("remote panel deferred client application")
+
+func remoteClientApplyError(env *envelope, err error) error {
+	if err != nil || env == nil {
+		return err
+	}
+	var result struct {
+		NodePending bool `json:"nodePending"`
+	}
+	if json.Unmarshal(env.Obj, &result) == nil && result.NodePending {
+		return ErrRemoteClientApplyPending
+	}
+	return nil
+}
+
 func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.Client) error {
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
@@ -766,10 +781,8 @@ func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.
 		"client":     client,
 		"inboundIds": []int{id},
 	}
-	if _, err := r.do(ctx, http.MethodPost, "panel/api/clients/add", payload); err != nil {
-		return err
-	}
-	return nil
+	env, err := r.do(ctx, http.MethodPost, "panel/api/clients/add", payload)
+	return remoteClientApplyError(env, err)
 }
 
 func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string) error {
@@ -784,10 +797,10 @@ func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string
 		return fmt.Errorf("remote DeleteUser: resolve tag %q: %w", ib.Tag, err)
 	}
 	body := map[string]any{"inboundIds": []int{id}}
-	_, err = r.do(ctx, http.MethodPost,
+	env, err := r.do(ctx, http.MethodPost,
 		"panel/api/clients/"+url.PathEscape(email)+"/detach", body)
 	if err == nil {
-		return nil
+		return remoteClientApplyError(env, nil)
 	}
 	var apiErr *remoteAPIError
 	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.msg), "not found") {
@@ -800,10 +813,10 @@ func (r *Remote) DeleteClient(ctx context.Context, email string) error {
 	if email == "" {
 		return nil
 	}
-	_, err := r.do(ctx, http.MethodPost,
+	env, err := r.do(ctx, http.MethodPost,
 		"panel/api/clients/del/"+url.PathEscape(email), nil)
 	if err == nil {
-		return nil
+		return remoteClientApplyError(env, nil)
 	}
 	var apiErr *remoteAPIError
 	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.msg), "not found") {
@@ -822,10 +835,8 @@ func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail str
 	}
 	path := "panel/api/clients/update/" + url.PathEscape(oldEmail) +
 		"?inboundIds=" + strconv.Itoa(id)
-	if _, err := r.do(ctx, http.MethodPost, path, payload); err != nil {
-		return err
-	}
-	return nil
+	env, err := r.do(ctx, http.MethodPost, path, payload)
+	return remoteClientApplyError(env, err)
 }
 
 func (r *Remote) RestartXray(ctx context.Context) error {

@@ -563,6 +563,17 @@ export interface ClientInbound {
   inboundId: number;
 }
 
+export interface ClientNodeApplyOutcome {
+  nodeId: number;
+  reason?: string;
+  status: string;
+}
+
+export interface ClientNodeApplyResponse {
+  nodePending?: boolean;
+  nodeResults: ClientNodeApplyOutcome[];
+}
+
 export interface ClientNodeUsage {
   down: number;
   nodeId: number;

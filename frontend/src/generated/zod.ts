@@ -591,6 +591,19 @@ export const ClientInboundSchema = z.object({
 });
 export type ClientInbound = z.infer<typeof ClientInboundSchema>;
 
+export const ClientNodeApplyOutcomeSchema = z.object({
+  nodeId: z.number().int(),
+  reason: z.string().optional(),
+  status: z.string(),
+});
+export type ClientNodeApplyOutcome = z.infer<typeof ClientNodeApplyOutcomeSchema>;
+
+export const ClientNodeApplyResponseSchema = z.object({
+  nodePending: z.boolean().optional(),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)),
+});
+export type ClientNodeApplyResponse = z.infer<typeof ClientNodeApplyResponseSchema>;
+
 export const ClientNodeUsageSchema = z.object({
   down: z.number().int(),
   nodeId: z.number().int(),
