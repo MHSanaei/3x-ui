@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -263,7 +264,7 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
 		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
 	})
 	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, _ *http.Request) {
@@ -298,6 +299,45 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 	mu.Unlock()
 	if got != 0 {
 		t.Fatalf("remote mutations = %d, want 0 while adopting compatible deployed inbound", got)
+	}
+}
+
+func TestReconcileNodeUsesOneCatalogForUpdatesCreatesAndDeletes(t *testing.T) {
+	setupConflictDB(t)
+	var reads, fullLists, adds, updates, deletes atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/panel/api/inbounds/catalog", "/panel/api/inbounds/list":
+			if req.URL.Path == "/panel/api/inbounds/catalog" {
+				reads.Add(1)
+			} else {
+				fullLists.Add(1)
+			}
+			fmt.Fprint(w, `{"success":true,"obj":[{"id":7,"tag":"existing"},{"id":6,"tag":"removed"}]}`)
+		case "/panel/api/inbounds/add":
+			adds.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		case "/panel/api/inbounds/update/7":
+			updates.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		case "/panel/api/inbounds/del/6":
+			deletes.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	node := reconcileTestNode(t, ts, "catalog-node", "all", nil)
+	for i, tag := range []string{"existing", "missing-a", "missing-b"} {
+		seedInboundConflictNode(t, tag, "", 12000+i, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	}
+	svc := InboundService{}
+	if err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node); err != nil {
+		t.Fatal(err)
+	}
+	if reads.Load() != 1 || fullLists.Load() != 0 || adds.Load() != 2 || updates.Load() != 1 || deletes.Load() != 1 {
+		t.Fatalf("catalog=%d full list=%d adds=%d updates=%d deletes=%d", reads.Load(), fullLists.Load(), adds.Load(), updates.Load(), deletes.Load())
 	}
 }
 

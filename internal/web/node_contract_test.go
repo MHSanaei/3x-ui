@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -134,6 +137,74 @@ func seedNodeTraffic(t *testing.T, emails ...string) {
 }
 
 const contractTag = "in-51001-tcp"
+
+func TestRemoteInboundCatalogScopeAndProjection(t *testing.T) {
+	node := startContractNode(t)
+	db := database.GetDB()
+	var user model.User
+	if err := db.Order("id ASC").First(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	owned := masterInbound("owned", true, "private")
+	owned.UserId, owned.Listen = user.Id, "127.0.0.1"
+	other := masterInbound("different owner", true, "private-other")
+	other.UserId, other.Port, other.Tag = user.Id+1, 51002, "in-51002-tcp"
+	if err := db.Create([]*model.Inbound{owned, other}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var reads, wide atomic.Int32
+	if err := db.Callback().Query().After("gorm:query").Register("test:catalog_projection", func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			reads.Add(1)
+			sql := tx.Statement.SQL.String()
+			if strings.Contains(sql, "*") || strings.Contains(sql, "settings") {
+				wide.Add(1)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeNodeAdmin, model.ApiScopeNodeSync, model.ApiScopeMonitor} {
+		t.Run(scope, func(t *testing.T) {
+			node.masterWithToken(t, scope)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, node.srv.URL+"/panel/api/inbounds/catalog", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer contract-"+scope)
+			resp, err := node.srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if scope == model.ApiScopeMonitor {
+				if resp.StatusCode != http.StatusForbidden {
+					t.Fatalf("monitor catalog status=%d, want forbidden", resp.StatusCode)
+				}
+				return
+			}
+			var envelope struct {
+				Success bool
+				Obj     []map[string]any
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != http.StatusOK || !envelope.Success || len(envelope.Obj) != 1 {
+				t.Fatalf("catalog status=%d envelope=%+v", resp.StatusCode, envelope)
+			}
+			got := envelope.Obj[0]
+			if len(got) != 6 || got["id"] != float64(owned.Id) || got["tag"] != owned.Tag ||
+				got["remark"] != owned.Remark || got["listen"] != owned.Listen ||
+				got["protocol"] != string(owned.Protocol) || got["port"] != float64(owned.Port) {
+				t.Fatalf("unexpected catalog fields: %v", got)
+			}
+		})
+	}
+	if reads.Load() != 3 || wide.Load() != 0 {
+		t.Fatalf("catalog queries = %d, wide queries = %d", reads.Load(), wide.Load())
+	}
+}
 
 func masterInbound(remark string, enable bool, clients ...string) *model.Inbound {
 	entries := make([]string, 0, len(clients))

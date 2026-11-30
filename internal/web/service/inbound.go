@@ -378,6 +378,17 @@ type InboundOption struct {
 	ShareAddrStrategy string `json:"shareAddrStrategy,omitempty"`
 }
 
+// GetInboundCatalog selects the fields needed for remote inbound lookup and reconciliation.
+func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundOption, error) {
+	catalog := make([]runtime.RemoteInboundOption, 0)
+	err := database.GetDB().Model(&model.Inbound{}).
+		Select("id", "tag", "remark", "listen", "protocol", "port").
+		Where("user_id = ?", userID).
+		Order("id ASC").
+		Find(&catalog).Error
+	return catalog, err
+}
+
 func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) {
 	db := database.GetDB()
 	var rows []struct {

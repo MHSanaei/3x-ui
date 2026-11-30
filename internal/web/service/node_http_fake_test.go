@@ -24,7 +24,7 @@ type fakeNodeHTTP struct {
 	tags map[string]int
 	hits map[string]int
 	caps string
-	// hold makes every non-list request block until the master gives up.
+	// hold makes requests outside inbound discovery block until the master gives up.
 	hold    bool
 	release chan struct{}
 }
@@ -37,7 +37,7 @@ func newFakeNodeHTTP(t *testing.T) *fakeNodeHTTP {
 		f.mu.Lock()
 		w.Header().Set(wirecodec.CapsHeader, f.caps)
 		f.mu.Unlock()
-		if strings.HasSuffix(r.URL.Path, "/inbounds/list") {
+		if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") || strings.HasSuffix(r.URL.Path, "/inbounds/list") {
 			f.mu.Lock()
 			f.hits["list"]++
 			type ent struct {

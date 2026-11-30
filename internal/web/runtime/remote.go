@@ -94,6 +94,8 @@ type Remote struct {
 	mu             sync.RWMutex
 	remoteIDByTag  map[string]int
 	adoptedAliases map[string]string
+	catalogFlight  *inboundCatalogFlight
+	catalogVersion uint64
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
@@ -123,12 +125,12 @@ type Remote struct {
 }
 
 type RemoteInboundOption struct {
-	Id       int            `json:"id"`
-	Tag      string         `json:"tag"`
-	Remark   string         `json:"remark"`
-	Listen   string         `json:"listen"`
-	Protocol model.Protocol `json:"protocol"`
-	Port     int            `json:"port"`
+	Id       int            `json:"id" example:"7"`
+	Tag      string         `json:"tag" example:"in-443"`
+	Remark   string         `json:"remark" example:"VLESS-443"`
+	Listen   string         `json:"listen" example:"127.0.0.1"`
+	Protocol model.Protocol `json:"protocol" example:"vless"`
+	Port     int            `json:"port" example:"443"`
 }
 
 func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
@@ -190,7 +192,7 @@ func (r *Remote) nodeSupports(ctx context.Context, capability string) (bool, err
 	caps := r.nodeCaps
 	r.mu.RUnlock()
 	if caps == nil {
-		if err := r.refreshRemoteIDs(ctx); err != nil {
+		if _, err := r.loadInboundCatalog(ctx, ""); err != nil {
 			return false, err
 		}
 		r.mu.RLock()
@@ -441,7 +443,7 @@ func (r *Remote) resolveRemoteID(ctx context.Context, tag string) (int, error) {
 	if id, ok := r.cacheGetTag(tag); ok {
 		return id, nil
 	}
-	if err := r.refreshRemoteIDs(ctx); err != nil {
+	if _, err := r.loadInboundCatalog(ctx, tag); err != nil {
 		return 0, err
 	}
 	if id, ok := r.cacheGetTag(tag); ok {
@@ -470,20 +472,20 @@ func stripNodeInboundTagPrefix(nodeID int, tag string) string {
 // that lives on only one of the two panels: the node may carry the bare tag
 // while the central panel stores the prefixed form, or vice versa.
 func (r *Remote) cacheGetTag(tag string) (int, bool) {
-	if id, ok := r.cacheGet(tag); ok {
-		return id, true
-	}
-	prefix := nodeInboundTagPrefix(r.node.Id)
-	if stripped, found := strings.CutPrefix(tag, prefix); found {
-		return r.cacheGet(stripped)
-	}
-	return r.cacheGet(prefix + tag)
-}
-
-func (r *Remote) cacheGet(tag string) (int, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	id, ok := r.remoteIDByTag[tag]
+	return lookupRemoteTag(r.remoteIDByTag, tag, nodeInboundTagPrefix(r.node.Id))
+}
+
+func lookupRemoteTag(ids map[string]int, tag, prefix string) (int, bool) {
+	if id, ok := ids[tag]; ok {
+		return id, true
+	}
+	if stripped, found := strings.CutPrefix(tag, prefix); found {
+		id, ok := ids[stripped]
+		return id, ok
+	}
+	id, ok := ids[prefix+tag]
 	return id, ok
 }
 
@@ -491,6 +493,7 @@ func (r *Remote) cacheSet(tag string, id int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.remoteIDByTag[tag] = id
+	r.catalogVersion++
 }
 
 func (r *Remote) cacheDel(tag string) {
@@ -498,19 +501,11 @@ func (r *Remote) cacheDel(tag string) {
 	defer r.mu.Unlock()
 	delete(r.remoteIDByTag, tag)
 	delete(r.pushedFP, tag)
-}
-
-// forgetTag drops every tag form cacheGetTag would match, once the node reports
-// none of them, so the next resolve re-reads the node instead of a deleted id.
-func (r *Remote) forgetTag(tag string) {
-	prefix := nodeInboundTagPrefix(r.node.Id)
-	bare := strings.TrimPrefix(tag, prefix)
-	r.cacheDel(bare)
-	r.cacheDel(prefix + bare)
+	r.catalogVersion++
 }
 
 func (r *Remote) ListRemoteTags(ctx context.Context) ([]string, error) {
-	if err := r.refreshRemoteIDs(ctx); err != nil {
+	if _, err := r.loadInboundCatalog(ctx, ""); err != nil {
 		return nil, err
 	}
 	r.mu.RLock()
@@ -523,52 +518,8 @@ func (r *Remote) ListRemoteTags(ctx context.Context) ([]string, error) {
 }
 
 func (r *Remote) ListInboundOptions(ctx context.Context) ([]RemoteInboundOption, error) {
-	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
-	if err != nil {
-		return nil, err
-	}
-	list, err := json_util.DecodeCappedList[RemoteInboundOption](env.Obj, maxNodeInbounds)
-	if err != nil {
-		return nil, fmt.Errorf("decode inbound list: %w", err)
-	}
-	return list, nil
-}
-
-func (r *Remote) refreshRemoteIDs(ctx context.Context) error {
-	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/list", nil)
-	if err != nil {
-		return err
-	}
-	list, err := json_util.DecodeCappedList[struct {
-		Id  int    `json:"id"`
-		Tag string `json:"tag"`
-	}](env.Obj, maxNodeInbounds)
-	if err != nil {
-		return fmt.Errorf("decode inbound list: %w", err)
-	}
-	next := make(map[string]int, len(list))
-	for _, ib := range list {
-		if ib.Tag == "" {
-			continue
-		}
-		next[ib.Tag] = ib.Id
-	}
-	r.mu.Lock()
-	// A rebuild sees only node-reported tags, so the adopted aliases must be
-	// re-applied or a later op on an adopted inbound re-creates it as a duplicate.
-	for centralTag, nodeTag := range r.adoptedAliases {
-		// A tag the node reports itself is authoritative; the alias only fills
-		// the gap left for a central tag the node knows under another name.
-		if _, reported := next[centralTag]; reported {
-			continue
-		}
-		if id, ok := next[nodeTag]; ok {
-			next[centralTag] = id
-		}
-	}
-	r.remoteIDByTag = next
-	r.mu.Unlock()
-	return nil
+	list, err := r.loadInboundCatalog(ctx, "")
+	return slices.Clone(list), err
 }
 
 func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
@@ -647,16 +598,17 @@ func (r *Remote) SetInboundSubSortIndex(ctx context.Context, ib *model.Inbound, 
 // whether a push actually happened. This turns a full-fleet reconcile from "send
 // every inbound's full settings" into "send only what changed".
 func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, existsOnNode bool) (bool, error) {
+	if !existsOnNode {
+		r.ForgetInbound(ib.Tag)
+		err := r.AddInbound(ctx, ib)
+		return err == nil, err
+	}
 	fp := wireFingerprint(wireInbound(ib, r.node.Id))
-	if existsOnNode {
-		r.mu.RLock()
-		prev, ok := r.pushedFP[ib.Tag]
-		r.mu.RUnlock()
-		if ok && prev == fp {
-			return false, nil
-		}
-	} else {
-		r.forgetTag(ib.Tag)
+	r.mu.RLock()
+	prev, ok := r.pushedFP[ib.Tag]
+	r.mu.RUnlock()
+	if ok && prev == fp {
+		return false, nil
 	}
 	if err := r.UpdateInbound(ctx, ib, ib); err != nil {
 		return false, err
@@ -697,14 +649,22 @@ func (r *Remote) ForgetInbound(tag string) {
 	bare := strings.TrimPrefix(tag, prefix)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, t := range []string{bare, prefix + bare} {
-		if alias, ok := r.adoptedAliases[t]; ok {
-			delete(r.remoteIDByTag, alias)
-			delete(r.adoptedAliases, t)
+	forget := func(t string) {
+		t = strings.TrimPrefix(t, prefix)
+		for _, form := range []string{t, prefix + t} {
+			delete(r.remoteIDByTag, form)
+			delete(r.pushedFP, form)
 		}
-		delete(r.remoteIDByTag, t)
-		delete(r.pushedFP, t)
 	}
+	for central, nodeTag := range r.adoptedAliases {
+		if strings.TrimPrefix(central, prefix) == bare || strings.TrimPrefix(nodeTag, prefix) == bare {
+			forget(central)
+			forget(nodeTag)
+			delete(r.adoptedAliases, central)
+		}
+	}
+	forget(bare)
+	r.catalogVersion++
 }
 
 // AdoptInboundAlias records a deployed alias without mutating either panel.
@@ -714,6 +674,7 @@ func (r *Remote) AdoptInboundAlias(ib *model.Inbound, remote RemoteInboundOption
 	r.remoteIDByTag[remote.Tag] = remote.Id
 	r.remoteIDByTag[ib.Tag] = remote.Id
 	r.adoptedAliases[ib.Tag] = remote.Tag
+	r.catalogVersion++
 	r.pushedFP[ib.Tag] = wireFingerprint(wireInbound(ib, r.node.Id))
 	r.mu.Unlock()
 }
