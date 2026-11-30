@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -23,6 +25,10 @@ func TestSetRemoteTraffic_PreservesPanelLocalGroupAndComment(t *testing.T) {
 	const uid = "ce8d33df-3a64-4f10-8f9b-91c3a8e0c003"
 	const wantGroup = "vip"
 	const wantComment = "renewed manually"
+	const emptyEmail = "empty@example.com"
+	const newEmail = "new@example.com"
+	const emptyID = "ce8d33df-3a64-4f10-8f9b-91c3a8e0c006"
+	const newID = "ce8d33df-3a64-4f10-8f9b-91c3a8e0c007"
 
 	id := nodeID
 	central := &model.Inbound{
@@ -32,7 +38,10 @@ func TestSetRemoteTraffic_PreservesPanelLocalGroupAndComment(t *testing.T) {
 		Enable:   true,
 		Port:     20001,
 		Protocol: model.VLESS,
-		Settings: `{"clients":[{"email":"` + email + `","id":"` + uid + `","enable":true,"group":"` + wantGroup + `","comment":"` + wantComment + `"}]}`,
+		Settings: clientsSettings(t, []model.Client{
+			{Email: email, ID: uid, Enable: true, Group: wantGroup, Comment: wantComment},
+			{Email: emptyEmail, ID: emptyID, Enable: true},
+		}),
 	}
 	if err := db.Create(central).Error; err != nil {
 		t.Fatalf("create node inbound: %v", err)
@@ -53,10 +62,29 @@ func TestSetRemoteTraffic_PreservesPanelLocalGroupAndComment(t *testing.T) {
 				Enable:   true,
 				Port:     20001,
 				Protocol: model.VLESS,
-				Settings: `{"clients":[{"email":"` + email + `","id":"` + uid + `","enable":true}]}`,
+				Settings: clientsSettings(t, []model.Client{
+					{Email: email, ID: uid, Enable: true, Comment: "stale node note", LimitIP: 3},
+					{Email: emptyEmail, ID: emptyID, Enable: true, Comment: "node note for cleared comment"},
+					{Email: newEmail, ID: newID, Enable: true, Comment: "new node note"},
+				}),
 			},
 		},
 	}
+
+	const callback = "test:node_comment_projection"
+	commentSelects := 0
+	if err := db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if selectsClientCommentsSeparately(tx) {
+			commentSelects++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Callback().Query().Remove(callback); err != nil {
+			t.Error(err)
+		}
+	})
 
 	svc := InboundService{}
 	if _, err := svc.setRemoteTrafficLocked(nodeID, snap, false, false); err != nil {
@@ -72,6 +100,21 @@ func TestSetRemoteTraffic_PreservesPanelLocalGroupAndComment(t *testing.T) {
 	}
 	if row.Comment != wantComment {
 		t.Errorf("comment was wiped by node snapshot sync: got %q, want %q", row.Comment, wantComment)
+	}
+	if row.LimitIP != 3 {
+		t.Errorf("node limit IP was not applied: got %d, want 3", row.LimitIP)
+	}
+	for clientEmail, want := range map[string]string{emptyEmail: "", newEmail: "new node note"} {
+		var record model.ClientRecord
+		if err := db.Where("email = ?", clientEmail).First(&record).Error; err != nil {
+			t.Fatalf("lookup %s: %v", clientEmail, err)
+		}
+		if record.Comment != want {
+			t.Errorf("%s comment = %q, want %q", clientEmail, record.Comment, want)
+		}
+	}
+	if commentSelects != 0 {
+		t.Errorf("node sync issued %d separate client comment SELECTs, want 0", commentSelects)
 	}
 }
 
@@ -92,7 +135,7 @@ func TestSyncInbound_KeepsGroupWhenIncomingEmpty(t *testing.T) {
 	const uid = "ce8d33df-3a64-4f10-8f9b-91c3a8e0c004"
 	const wantGroup = "vip"
 
-	withGroup := model.Client{Email: email, ID: uid, Enable: true, Group: wantGroup}
+	withGroup := model.Client{Email: email, ID: uid, Enable: true, Group: wantGroup, Comment: "clear on next save"}
 	if err := svc.SyncInbound(nil, ib.Id, []model.Client{withGroup}); err != nil {
 		t.Fatalf("SyncInbound (set group): %v", err)
 	}
@@ -108,6 +151,9 @@ func TestSyncInbound_KeepsGroupWhenIncomingEmpty(t *testing.T) {
 	}
 	if row.Group != wantGroup {
 		t.Errorf("group must survive a group-less settings rebuild (it is managed via the Groups page, not Xray settings): got %q, want %q", row.Group, wantGroup)
+	}
+	if row.Comment != "" {
+		t.Errorf("ordinary SyncInbound can clear a comment, got %q", row.Comment)
 	}
 }
 

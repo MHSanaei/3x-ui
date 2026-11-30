@@ -106,7 +106,12 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 // SyncInbound makes the inbound's client records and links match clients
 // exactly: links for clients no longer in the set are removed.
 func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.Client) error {
-	return s.syncInboundClients(tx, inboundId, clients, nil, true)
+	return s.syncInboundClients(tx, inboundId, clients, nil, inboundClientSyncOptions{prune: true})
+}
+
+// syncNodeInbound imports comments for new clients and leaves existing comments owned by the master.
+func (s *ClientService) syncNodeInbound(tx *gorm.DB, inboundId int, clients []model.Client) error {
+	return s.syncInboundClients(tx, inboundId, clients, nil, inboundClientSyncOptions{prune: true, preserveComment: true})
 }
 
 // withClientSyncSavepoint lets a caller continue only after a failed sync is undone.
@@ -132,10 +137,15 @@ func withClientSyncSavepoint(tx *gorm.DB, sync func() error) (rejected, fatal er
 // the whole point being that a one-client edit must not rewrite the inbound's
 // entire membership set (#6252).
 func (s *ClientService) ApplyInboundClientDelta(tx *gorm.DB, inboundId int, changed []model.Client, detachEmails []string) error {
-	return s.syncInboundClients(tx, inboundId, changed, detachEmails, false)
+	return s.syncInboundClients(tx, inboundId, changed, detachEmails, inboundClientSyncOptions{})
 }
 
-func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients []model.Client, detachEmails []string, prune bool) error {
+type inboundClientSyncOptions struct {
+	prune           bool
+	preserveComment bool
+}
+
+func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients []model.Client, detachEmails []string, opts inboundClientSyncOptions) error {
 	if err := validateClientsRenewal(clients); err != nil {
 		return err
 	}
@@ -165,7 +175,7 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 	if err := tx.Select("protocol", "node_id").Where("id = ?", inboundId).Take(&inbound).Error; err != nil {
 		return err
 	}
-	if err := s.validateProtocolClients(tx, inbound.Protocol, inboundId, clients, detachEmails, prune); err != nil {
+	if err := s.validateProtocolClients(tx, inbound.Protocol, inboundId, clients, detachEmails, opts.prune); err != nil {
 		return err
 	}
 
@@ -239,6 +249,9 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		}
 
 		before := *row
+		if opts.preserveComment {
+			incoming.Comment = row.Comment
+		}
 		applyClientRecordMerge(row, incoming)
 		_, outranked := onLowerTunnel[row.Id]
 		_, wireguardOutranked := onLowerWireguard[row.Id]
@@ -255,8 +268,16 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		}
 		// Keep GORM's save hooks and serializers while writing the agreed timestamp once.
 		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(preservedUpdatedAt) }})
-		if err := save.Save(row).Error; err != nil {
-			return err
+		if opts.preserveComment {
+			// Omit the column to preserve concurrent edits. Explicit selection prevents a fallback insert.
+			save = save.Select("*").Omit("comment")
+		}
+		result := save.Save(row)
+		if result.Error != nil {
+			return result.Error
+		}
+		if opts.preserveComment && result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
 		}
 	}
 
@@ -303,7 +324,7 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		wantedIds = append(wantedIds, id)
 	}
 
-	relinked, err := s.reconcileInboundLinks(tx, inboundId, wantedFlow, wantedIds, detachEmails, prune)
+	relinked, err := s.reconcileInboundLinks(tx, inboundId, wantedFlow, wantedIds, detachEmails, opts.prune)
 	if err != nil {
 		return err
 	}
