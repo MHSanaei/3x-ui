@@ -400,7 +400,7 @@ export function useInbounds() {
           size +
           (typeof settings === 'string' ? settings.length : 0) +
           (Array.isArray(objectClients) ? objectClients.length * 64 : 0) +
-          row.clientStats.length * 100
+          (Array.isArray(row.clientStats) ? row.clientStats.length * 100 : 0)
         );
       }, 0) >
       256 * 1024,

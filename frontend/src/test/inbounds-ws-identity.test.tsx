@@ -153,3 +153,16 @@ it('reuses unaffected rollups and client metadata on large online updates', asyn
     expect(result.current.clientCount[id]).toBe(initial[id]);
   }
 });
+
+it('loads inbounds whose clientStats is null in the slim response', () => {
+  const { rows, queryClient, wrapper } = seedInbounds();
+  queryClient.setQueryData(keys.inbounds.slim(), [
+    { ...rows[0], protocol: 'mixed', settings: '{}', clientStats: null },
+    { ...rows[1], settings: '{"clients":[]}', clientStats: null },
+  ]);
+  const { result } = renderHook(() => useInbounds(), { wrapper });
+  expect(result.current.fetched).toBe(true);
+  expect(result.current.dbInbounds.map((row) => row.id)).toEqual([1, 2]);
+  expect(result.current.clientCount[1]).toBeUndefined();
+  expect(result.current.clientCount[2].clients).toBe(0);
+});
