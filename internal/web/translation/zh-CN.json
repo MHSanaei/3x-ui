@@ -139,9 +139,12 @@
     "abuse": {
       "account": "账号", "accounts": "账号", "upload": "上传", "download": "下载",
       "connections": "连接数", "blocked": "拦截数", "sourceIPs": "来源 IP",
-      "bandwidth": "账号带宽 · 最近一小时", "bandwidthHint": "Mbps 速率按 Xray 每五秒一次的流量轮询取平均。",
-      "ports": "目标端口", "bans": "IP 封禁", "ban": "封禁 IP", "unban": "解封 IP",
-      "confirmBan": "封禁 {{ip}}？", "confirmUnban": "解封 {{ip}}？",
+      "bandwidth": "账号带宽", "bandwidthHint": "Mbps；按所选时间间隔计算平均速率。", "noBandwidth": "所选时间内暂无带宽数据",
+      "time": "时间", "period": "统计周期", "periods": { "5m": "5 分钟", "15m": "15 分钟", "30m": "半小时", "1h": "1 小时", "1d": "1 天", "1w": "1 周", "1mo": "1 个月" },
+      "total": "合计", "selectAccounts": "选择要显示的账号", "onlineAccounts": "当前在线账号", "online": "实时在线", "onlineNow": "{count} 个来源 IP",
+      "visits": "访问次数", "accountTargets": "{account} 的访问目标", "allowedTargets": "放行", "blockedTargets": "拦截", "accountPorts": "该账号的目标端口（前 30）", "target": "目标地址", "port": "端口", "lastSeen": "最后访问",
+      "ports": "目标端口", "otherPorts": "其他", "portDetails": "明细", "bans": "IP 封禁", "ban": "封禁 IP", "unban": "解封 IP",
+      "confirmBan": "封禁 {ip}？", "confirmUnban": "解封 {ip}？",
       "logOff": "请先开启 Xray 访问日志。",
       "statsOff": "请在 Xray 配置中开启日志统计后开始采集。",
       "bansUnavailable": "本机的 3x-ipl fail2ban 监狱不可用。"

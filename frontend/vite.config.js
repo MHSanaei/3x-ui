@@ -276,6 +276,7 @@ export default defineConfig({
             || SWAGGER_ONLY_DEPS.some((dep) => id.includes(`/node_modules/${dep}/`))
           ) return 'vendor-swagger';
           if (id.includes('/node_modules/uplot/')) return 'vendor-uplot';
+          if (id.includes('/node_modules/echarts/') || id.includes('/node_modules/zrender/')) return 'vendor-echarts';
           if (id.includes('dayjs')) return 'vendor-dayjs';
           return 'vendor';
         },

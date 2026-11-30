@@ -11,11 +11,11 @@ import (
 )
 
 type abuseBanRequest struct {
-	IP string `json:"ip" binding:"required"`
+	IP string `json:"ip" form:"ip" binding:"required"`
 }
 
 type abuseSettingsRequest struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool `json:"enabled" form:"enabled"`
 }
 
 func registerAbuseRoutes(api *gin.RouterGroup) {
@@ -32,7 +32,7 @@ func registerAbuseRoutes(api *gin.RouterGroup) {
 	})
 	abuse.POST("/settings", func(c *gin.Context) {
 		var input abuseSettingsRequest
-		if err := c.ShouldBindJSON(&input); err != nil {
+		if err := c.ShouldBind(&input); err != nil {
 			jsonObj(c, nil, err)
 			return
 		}
@@ -53,7 +53,20 @@ func registerAbuseRoutes(api *gin.RouterGroup) {
 		jsonObj(c, result, err)
 	})
 	abuse.GET("/bandwidth", func(c *gin.Context) {
-		result, err := service.GetAbuseBandwidth(c.Query("email"))
+		result, err := service.GetAbuseBandwidth(c.QueryArray("email"), c.DefaultQuery("period", "1h"))
+		jsonObj(c, result, err)
+	})
+	abuse.GET("/account", func(c *gin.Context) {
+		hours := 24
+		if raw := c.Query("hours"); raw != "" {
+			var err error
+			hours, err = strconv.Atoi(raw)
+			if err != nil {
+				jsonObj(c, nil, fmt.Errorf("invalid time window"))
+				return
+			}
+		}
+		result, err := service.GetAbuseAccountDetails(c.Query("email"), hours)
 		jsonObj(c, result, err)
 	})
 	abuse.GET("/bans", func(c *gin.Context) {
@@ -62,7 +75,7 @@ func registerAbuseRoutes(api *gin.RouterGroup) {
 	})
 	abuse.POST("/ban", func(c *gin.Context) {
 		var input abuseBanRequest
-		if err := c.ShouldBindJSON(&input); err != nil {
+		if err := c.ShouldBind(&input); err != nil {
 			jsonObj(c, nil, fmt.Errorf("invalid IP address"))
 			return
 		}
@@ -74,7 +87,7 @@ func registerAbuseRoutes(api *gin.RouterGroup) {
 	})
 	abuse.POST("/unban", func(c *gin.Context) {
 		var input abuseBanRequest
-		if err := c.ShouldBindJSON(&input); err != nil {
+		if err := c.ShouldBind(&input); err != nil {
 			jsonObj(c, nil, fmt.Errorf("invalid IP address"))
 			return
 		}

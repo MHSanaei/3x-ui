@@ -139,9 +139,12 @@
     "abuse": {
       "account": "Account", "accounts": "Accounts", "upload": "Upload", "download": "Download",
       "connections": "Connections", "blocked": "Blocked", "sourceIPs": "Source IPs",
-      "bandwidth": "Account bandwidth · last hour", "bandwidthHint": "Mbps averaged over each five-second Xray traffic poll.",
-      "ports": "Destination ports", "bans": "IP bans", "ban": "Ban IP", "unban": "Unban IP",
-      "confirmBan": "Ban {{ip}}?", "confirmUnban": "Unban {{ip}}?",
+      "bandwidth": "Account bandwidth", "bandwidthHint": "Mbps averaged over the selected time interval.", "noBandwidth": "No bandwidth data in this time range",
+      "time": "Time", "period": "Time range", "periods": { "5m": "5 minutes", "15m": "15 minutes", "30m": "30 minutes", "1h": "1 hour", "1d": "1 day", "1w": "1 week", "1mo": "1 month" },
+      "total": "Total", "selectAccounts": "Select accounts to show", "onlineAccounts": "Online accounts now", "online": "Online now", "onlineNow": "{count} source IPs",
+      "visits": "Visits", "accountTargets": "Destinations for {account}", "allowedTargets": "Allowed", "blockedTargets": "Blocked", "accountPorts": "Top 30 destination ports for this account", "target": "Destination", "port": "Port", "lastSeen": "Last seen",
+      "ports": "Destination ports", "otherPorts": "Other", "portDetails": "Details", "bans": "IP bans", "ban": "Ban IP", "unban": "Unban IP",
+      "confirmBan": "Ban {ip}?", "confirmUnban": "Unban {ip}?",
       "logOff": "Enable the Xray access log to collect usage statistics.",
       "statsOff": "Enable Log statistics under Xray Configs to start collecting.",
       "bansUnavailable": "The 3x-ipl fail2ban jail is unavailable on this server."

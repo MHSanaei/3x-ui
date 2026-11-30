@@ -45,6 +45,7 @@
     "antd": "^6.7.1",
     "codemirror": "^6.0.2",
     "dayjs": "^1.11.23",
+    "echarts": "^6.1.0",
     "i18next": "^27.2.4",
     "otpauth": "^9.6.0",
     "persian-calendar-suite": "^1.5.6",

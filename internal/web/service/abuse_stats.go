@@ -26,7 +26,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const abuseRetention = 14 * 24 * time.Hour
+const abuseRetention = 31 * 24 * time.Hour
 
 var abuseCollectMu sync.Mutex
 
@@ -41,6 +41,8 @@ type AbuseAccount struct {
 	CumulativeDown int64  `json:"cumulativeDown"`
 	WindowUp       int64  `json:"windowUp"`
 	WindowDown     int64  `json:"windowDown"`
+	Online         bool   `json:"online"`
+	OnlineIPs      int    `json:"onlineIps"`
 }
 
 type AbuseTrend struct {
@@ -54,6 +56,7 @@ type AbuseSource struct {
 	Users       string `json:"users"`
 	Connections int64  `json:"connections"`
 	LastSeen    int64  `json:"lastSeen"`
+	CanBan      bool   `json:"canBan"`
 }
 
 type AbusePort struct {
@@ -64,21 +67,40 @@ type AbusePort struct {
 
 type AbuseBandwidthPoint struct {
 	Second   int64   `json:"second"`
+	Email    string  `json:"email"`
 	UpMbps   float64 `json:"upMbps"`
 	DownMbps float64 `json:"downMbps"`
 }
 
+type AbuseTarget struct {
+	Address     string `json:"address"`
+	Network     string `json:"network"`
+	Port        int    `json:"port"`
+	Connections int64  `json:"connections"`
+	Blocked     int64  `json:"blocked"`
+	LastSeen    int64  `json:"lastSeen"`
+}
+
+type AbuseAccountDetails struct {
+	Targets        []AbuseTarget `json:"targets"`
+	AllowedTargets []AbuseTarget `json:"allowedTargets"`
+	BlockedTargets []AbuseTarget `json:"blockedTargets"`
+	Ports          []AbusePort   `json:"ports"`
+}
+
 type AbuseSummary struct {
-	WindowHours  int            `json:"windowHours"`
-	GeneratedAt  int64          `json:"generatedAt"`
-	LogEnabled   bool           `json:"logEnabled"`
-	StatsEnabled bool           `json:"statsEnabled"`
-	Connections  int64          `json:"connections"`
-	Blocked      int64          `json:"blocked"`
-	Accounts     []AbuseAccount `json:"accounts"`
-	Trend        []AbuseTrend   `json:"trend"`
-	Sources      []AbuseSource  `json:"sources"`
-	Ports        []AbusePort    `json:"ports"`
+	WindowHours     int            `json:"windowHours"`
+	GeneratedAt     int64          `json:"generatedAt"`
+	LogEnabled      bool           `json:"logEnabled"`
+	StatsEnabled    bool           `json:"statsEnabled"`
+	Connections     int64          `json:"connections"`
+	Blocked         int64          `json:"blocked"`
+	OnlineAvailable bool           `json:"onlineAvailable"`
+	OnlineAccounts  int            `json:"onlineAccounts"`
+	Accounts        []AbuseAccount `json:"accounts"`
+	Trend           []AbuseTrend   `json:"trend"`
+	Sources         []AbuseSource  `json:"sources"`
+	Ports           []AbusePort    `json:"ports"`
 }
 
 func abuseDBPath() string {
@@ -105,7 +127,7 @@ func openAbuseDB() (*sql.DB, error) {
 	for _, statement := range []string{
 		`CREATE TABLE IF NOT EXISTS abuse_events (
 			id TEXT PRIMARY KEY, ts INTEGER NOT NULL, email TEXT NOT NULL,
-			source_ip TEXT NOT NULL, target_hash TEXT NOT NULL,
+			source_ip TEXT NOT NULL, target_hash TEXT NOT NULL, target_addr TEXT NOT NULL DEFAULT '',
 			network TEXT NOT NULL, port INTEGER NOT NULL, blocked INTEGER NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS abuse_events_ts ON abuse_events(ts)`,
 		`CREATE INDEX IF NOT EXISTS abuse_events_email_ts ON abuse_events(email, ts)`,
@@ -121,6 +143,17 @@ func openAbuseDB() (*sql.DB, error) {
 		`CREATE INDEX IF NOT EXISTS abuse_traffic_samples_ts ON abuse_traffic_samples(ts)`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	var hasTarget int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('abuse_events') WHERE name='target_addr'`).Scan(&hasTarget); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if hasTarget == 0 {
+		if _, err := db.Exec(`ALTER TABLE abuse_events ADD COLUMN target_addr TEXT NOT NULL DEFAULT ''`); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
@@ -149,7 +182,7 @@ func splitLogAddress(value string) (string, int, string, bool) {
 	return strings.ToLower(host), port, network, true
 }
 
-func accessEvent(line string, now time.Time) (id string, ts int64, email, sourceIP, targetHash, network string, port, blocked int, ok bool) {
+func accessEvent(line string, now time.Time) (id string, ts int64, email, sourceIP, targetHash, targetAddr, network string, port, blocked int, ok bool) {
 	entry := parseAccessLogFields(line)
 	if entry.DateTime.IsZero() || entry.Email == "" || entry.ToAddress == "" || entry.FromAddress == "" {
 		return
@@ -178,6 +211,7 @@ func accessEvent(line string, now time.Time) (id string, ts int64, email, source
 	email = entry.Email
 	sourceIP = addr.Unmap().String()
 	targetHash = hashText(target)
+	targetAddr = target
 	network = targetNetwork
 	port = targetPort
 	if entry.Outbound == "blocked" {
@@ -203,11 +237,11 @@ func scanAbuseLines(reader io.Reader, tx *sql.Tx, now time.Time) (int64, error) 
 		}
 		consumed += int64(len(line))
 		if len(line) <= 16384 {
-			id, ts, email, source, target, network, port, blocked, ok := accessEvent(strings.TrimSpace(line), now)
+			id, ts, email, source, targetHash, targetAddr, network, port, blocked, ok := accessEvent(strings.TrimSpace(line), now)
 			if ok {
 				if _, err := tx.Exec(`INSERT OR IGNORE INTO abuse_events
-					(id,ts,email,source_ip,target_hash,network,port,blocked) VALUES (?,?,?,?,?,?,?,?)`,
-					id, ts, email, source, target, network, port, blocked); err != nil {
+					(id,ts,email,source_ip,target_hash,target_addr,network,port,blocked) VALUES (?,?,?,?,?,?,?,?,?)`,
+					id, ts, email, source, targetHash, targetAddr, network, port, blocked); err != nil {
 					return consumed, err
 				}
 			}
@@ -384,7 +418,7 @@ func RecordAbuseTraffic(rows []*xray.ClientTraffic) error {
 	return tx.Commit()
 }
 
-// InitializeAbuseStats starts a new recording window without importing old logs.
+// InitializeAbuseStats resumes collection at the current log position.
 func InitializeAbuseStats() error {
 	abuseCollectMu.Lock()
 	defer abuseCollectMu.Unlock()
@@ -397,7 +431,11 @@ func InitializeAbuseStats() error {
 		return err
 	}
 	defer db.Close()
-	for _, table := range []string{"abuse_events", "abuse_cursor", "abuse_seen_files", "abuse_traffic_clock", "abuse_traffic_samples"} {
+	return initializeAbuseStatsAt(db, path)
+}
+
+func initializeAbuseStatsAt(db *sql.DB, path string) error {
+	for _, table := range []string{"abuse_cursor", "abuse_seen_files", "abuse_traffic_clock"} {
 		if _, err := db.Exec(`DELETE FROM ` + table); err != nil {
 			return err
 		}
@@ -583,6 +621,8 @@ func GetAbuseSummary(hours int) (*AbuseSummary, error) {
 			sourceRows.Close()
 			return nil, err
 		}
+		_, itemErr := validAbuseIP(item.IP)
+		item.CanBan = itemErr == nil
 		result.Sources = append(result.Sources, item)
 	}
 	if err := sourceRows.Close(); err != nil {
@@ -604,13 +644,130 @@ func GetAbuseSummary(hours int) (*AbuseSummary, error) {
 	if err := portRows.Close(); err != nil {
 		return nil, err
 	}
+	if users, available, err := (&XrayService{}).GetOnlineUsers(); err == nil && available {
+		result.OnlineAvailable = true
+		online := make(map[string]int, len(users))
+		for _, user := range users {
+			online[user.Email] = len(user.IPs)
+		}
+		for index := range result.Accounts {
+			if count, ok := online[result.Accounts[index].Email]; ok {
+				result.Accounts[index].Online = true
+				result.Accounts[index].OnlineIPs = count
+				result.OnlineAccounts++
+			}
+		}
+	}
 	return result, nil
 }
 
-func GetAbuseBandwidth(email string) ([]AbuseBandwidthPoint, error) {
-	if email == "" || len(email) > 256 {
-		return nil, fmt.Errorf("invalid account")
+func GetAbuseAccountDetails(email string, hours int) (*AbuseAccountDetails, error) {
+	if email == "" || len(email) > 256 || (hours != 24 && hours != 168) {
+		return nil, fmt.Errorf("invalid account or window")
 	}
+	if err := CollectAbuseStats(); err != nil {
+		return nil, err
+	}
+	db, err := openAbuseDB()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	result := &AbuseAccountDetails{
+		Targets: []AbuseTarget{}, AllowedTargets: []AbuseTarget{},
+		BlockedTargets: []AbuseTarget{}, Ports: []AbusePort{},
+	}
+	since := time.Now().Add(-time.Duration(hours) * time.Hour).Unix()
+	rows, err := db.Query(`SELECT target_addr,network,port,COUNT(*),SUM(blocked),MAX(ts)
+		FROM abuse_events WHERE email=? AND ts>=? AND target_addr<>''
+		GROUP BY target_addr,network,port ORDER BY COUNT(*) DESC LIMIT 100`, email, since)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var item AbuseTarget
+		if err := rows.Scan(&item.Address, &item.Network, &item.Port, &item.Connections, &item.Blocked, &item.LastSeen); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		result.Targets = append(result.Targets, item)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	result.AllowedTargets, err = queryAbuseTargetsByStatus(db, email, since, 0)
+	if err != nil {
+		return nil, err
+	}
+	result.BlockedTargets, err = queryAbuseTargetsByStatus(db, email, since, 1)
+	if err != nil {
+		return nil, err
+	}
+	rows, err = db.Query(`SELECT network,port,COUNT(*) FROM abuse_events
+		WHERE email=? AND ts>=? GROUP BY network,port ORDER BY COUNT(*) DESC LIMIT 30`, email, since)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var item AbusePort
+		if err := rows.Scan(&item.Network, &item.Port, &item.Connections); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		result.Ports = append(result.Ports, item)
+	}
+	return result, rows.Close()
+}
+
+func queryAbuseTargetsByStatus(db *sql.DB, email string, since int64, blocked int) ([]AbuseTarget, error) {
+	rows, err := db.Query(`SELECT target_addr,network,port,COUNT(*),MAX(ts)
+		FROM abuse_events WHERE email=? AND ts>=? AND target_addr<>'' AND blocked=?
+		GROUP BY target_addr,network,port ORDER BY COUNT(*) DESC,MAX(ts) DESC LIMIT 100`,
+		email, since, blocked)
+	if err != nil {
+		return nil, err
+	}
+	result := []AbuseTarget{}
+	for rows.Next() {
+		var item AbuseTarget
+		if err := rows.Scan(&item.Address, &item.Network, &item.Port, &item.Connections, &item.LastSeen); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if blocked == 1 {
+			item.Blocked = item.Connections
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	return result, rows.Close()
+}
+
+func abuseBandwidthWindow(period string) (time.Duration, int64, error) {
+	switch period {
+	case "5m":
+		return 5 * time.Minute, 5, nil
+	case "15m":
+		return 15 * time.Minute, 5, nil
+	case "30m":
+		return 30 * time.Minute, 5, nil
+	case "1h":
+		return time.Hour, 5, nil
+	case "1d":
+		return 24 * time.Hour, 60, nil
+	case "1w":
+		return 7 * 24 * time.Hour, 300, nil
+	case "1mo":
+		return 30 * 24 * time.Hour, 1800, nil
+	default:
+		return 0, 0, fmt.Errorf("unsupported bandwidth window")
+	}
+}
+
+func GetAbuseBandwidth(emails []string, period string) ([]AbuseBandwidthPoint, error) {
 	enabled, err := (&SettingService{}).GetAbuseStatsEnable()
 	if err != nil || !enabled {
 		return []AbuseBandwidthPoint{}, err
@@ -620,8 +777,32 @@ func GetAbuseBandwidth(email string) ([]AbuseBandwidthPoint, error) {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT ts,up,down,seconds FROM abuse_traffic_samples
-		WHERE email=? AND ts>=? ORDER BY ts`, email, time.Now().Add(-time.Hour).Unix())
+	return queryAbuseBandwidth(db, emails, period, time.Now())
+}
+
+func queryAbuseBandwidth(db *sql.DB, emails []string, period string, now time.Time) ([]AbuseBandwidthPoint, error) {
+	window, bucket, err := abuseBandwidthWindow(period)
+	if err != nil {
+		return nil, err
+	}
+	if len(emails) == 0 || len(emails) > 20 {
+		return nil, fmt.Errorf("select 1 to 20 accounts")
+	}
+	unique := make(map[string]struct{}, len(emails))
+	for _, email := range emails {
+		if email == "" || len(email) > 256 {
+			return nil, fmt.Errorf("invalid account")
+		}
+		unique[email] = struct{}{}
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(unique)), ",")
+	args := []any{bucket, bucket, now.Add(-window).Unix()}
+	for email := range unique {
+		args = append(args, email)
+	}
+	rows, err := db.Query(`SELECT (ts/?)*? AS bucket,email,SUM(up),SUM(down),SUM(seconds)
+		FROM abuse_traffic_samples WHERE ts>=? AND email IN (`+placeholders+`)
+		GROUP BY bucket,email ORDER BY bucket,email`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -630,11 +811,11 @@ func GetAbuseBandwidth(email string) ([]AbuseBandwidthPoint, error) {
 	for rows.Next() {
 		var point AbuseBandwidthPoint
 		var up, down, seconds int64
-		if err := rows.Scan(&point.Second, &up, &down, &seconds); err != nil {
+		if err := rows.Scan(&point.Second, &point.Email, &up, &down, &seconds); err != nil {
 			return nil, err
 		}
-		if seconds < 1 {
-			seconds = 5
+		if seconds < bucket {
+			seconds = bucket
 		}
 		point.UpMbps = float64(up) * 8 / float64(seconds) / 1e6
 		point.DownMbps = float64(down) * 8 / float64(seconds) / 1e6
