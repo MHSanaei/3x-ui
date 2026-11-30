@@ -194,6 +194,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL inbound migration contention
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestMigrationRequirementsRejectsLiveNodeMergePostgres$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-inbound-migration.log || true)
+          if [ "$passed" -ne 1 ]; then
+            echo "expected the PostgreSQL inbound migration contention test to pass, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail

@@ -2038,7 +2038,9 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 
 	restoreHostBoundSettings(keptSettings)
 
-	s.inboundService.MigrateDB()
+	if err := s.inboundService.MigrateDB(); err != nil {
+		return common.NewErrorf("Imported DB but inbound migration failed: %v; the previous database was kept at %s", err, fallbackPath)
+	}
 
 	xrayStopped = false
 	if err = s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
@@ -2286,10 +2288,11 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 	}
 	restoreHostBoundSettings(keptSettings)
 
-	s.inboundService.MigrateDB()
-
 	if runErr != nil {
 		return common.NewErrorf("pg_restore failed (database left unchanged): %v: %s", runErr, strings.TrimSpace(stderr.String()))
+	}
+	if err := s.inboundService.MigrateDB(); err != nil {
+		return common.NewErrorf("Restored DB but inbound migration failed: %v", err)
 	}
 
 	xrayStopped = false
@@ -2360,10 +2363,11 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 	if migrateErr == nil {
 		restoreHostBoundSettings(keptSettings)
 	}
-	s.inboundService.MigrateDB()
-
 	if migrateErr != nil {
 		return common.NewErrorf("Importing the SQLite data into PostgreSQL failed: %v; the import runs in a single transaction, so the database was left unchanged", migrateErr)
+	}
+	if err := s.inboundService.MigrateDB(); err != nil {
+		return common.NewErrorf("Imported DB but inbound migration failed: %v", err)
 	}
 
 	xrayStopped = false

@@ -13,11 +13,17 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
 func (s *InboundService) MigrationRemoveOrphanedTraffics() {
-	db := database.GetDB()
+	if err := removeOrphanedMigrationTraffics(database.GetDB()); err != nil {
+		logger.Warning("MigrationRemoveOrphanedTraffics failed:", err)
+	}
+}
+
+func removeOrphanedMigrationTraffics(db *gorm.DB) error {
 	query := fmt.Sprintf(
 		"DELETE FROM client_traffics WHERE email NOT IN (SELECT email FROM clients) AND email NOT IN (SELECT %s %s)",
 		database.JSONFieldText("client.value", "email"),
@@ -25,33 +31,47 @@ func (s *InboundService) MigrationRemoveOrphanedTraffics() {
 	)
 	result := db.Exec(query)
 	if result.Error != nil {
-		logger.Warning("MigrationRemoveOrphanedTraffics failed:", result.Error)
-		return
+		return result.Error
 	}
 	if result.RowsAffected > 0 {
 		logger.Infof("MigrationRemoveOrphanedTraffics: removed %d orphaned client_traffics row(s)", result.RowsAffected)
 	}
+	return nil
 }
 
-func (s *InboundService) MigrationRequirements() (err error) {
+func runInboundMigration(migrate func(*gorm.DB) error) error {
 	db := database.GetDB()
-	tx := db.Begin()
-	defer func() {
-		if err == nil {
-			if commitErr := tx.Commit().Error; commitErr != nil {
-				err = commitErr
-				return
-			}
-			if !database.IsPostgres() {
-				if dbErr := db.Exec(`VACUUM "main"`).Error; dbErr != nil {
-					logger.Warningf("VACUUM failed: %v", dbErr)
+	started := time.Now()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if tx.Name() == database.DialectPostgres {
+			// Take maintenance locks before touching any of these tables. NOWAIT
+			// also protects against writers in another process or an older panel.
+			err := tx.Exec(`LOCK TABLE inbounds, client_traffics, clients, client_inbounds, client_groups,
+				nodes, api_tokens, outbound_subscriptions IN ACCESS EXCLUSIVE MODE NOWAIT`).Error
+			if err != nil {
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+					return fmt.Errorf("database is busy; retry the inbound migration after active database work has stopped: %w", err)
 				}
+				return fmt.Errorf("lock inbound migration tables: %w", err)
 			}
-		} else {
-			tx.Rollback()
 		}
-	}()
+		return migrate(tx)
+	})
+	logger.Debugf("inbound migration: tx_ms=%d committed=%t", time.Since(started).Milliseconds(), err == nil)
+	if err == nil && db.Name() == database.DialectSQLite {
+		if vacuumErr := db.Exec(`VACUUM "main"`).Error; vacuumErr != nil {
+			logger.Warningf("VACUUM failed: %v", vacuumErr)
+		}
+	}
+	return err
+}
 
+func (s *InboundService) MigrationRequirements() error {
+	return runInboundMigration(s.migrationRequirements)
+}
+
+func (s *InboundService) migrationRequirements(tx *gorm.DB) (err error) {
 	if tx.Migrator().HasColumn(&model.Inbound{}, "all_time") {
 		if err = tx.Migrator().DropColumn(&model.Inbound{}, "all_time"); err != nil {
 			return
@@ -286,12 +306,16 @@ func (s *InboundService) MigrationRequirements() (err error) {
 	return err
 }
 
-func (s *InboundService) MigrateDB() {
-	if err := s.MigrationRequirements(); err != nil {
-		logger.Errorf("MigrationRequirements failed: %v", err)
-	}
-	s.MigrationRemoveOrphanedTraffics()
-	s.MigrationRestoreVisionFlow()
+func (s *InboundService) MigrateDB() error {
+	return runInboundMigration(func(tx *gorm.DB) error {
+		if err := s.migrationRequirements(tx); err != nil {
+			return fmt.Errorf("inbound migration requirements: %w", err)
+		}
+		if err := removeOrphanedMigrationTraffics(tx); err != nil {
+			return fmt.Errorf("remove orphaned traffic during migration: %w", err)
+		}
+		return s.migrationRestoreVisionFlow(tx)
+	})
 }
 
 // MigrationRestoreVisionFlow repairs VLESS inbounds whose clients lost their
@@ -302,37 +326,36 @@ func (s *InboundService) MigrateDB() {
 // Vision. Idempotent: once a client carries the flow it is skipped, so this is a
 // no-op on healthy installs and on subsequent boots.
 func (s *InboundService) MigrationRestoreVisionFlow() {
-	db := database.GetDB()
+	if err := runInboundMigration(s.migrationRestoreVisionFlow); err != nil {
+		logger.Warning("MigrationRestoreVisionFlow failed:", err)
+	}
+}
+
+func (s *InboundService) migrationRestoreVisionFlow(tx *gorm.DB) error {
 	var inbounds []*model.Inbound
-	if err := db.Model(&model.Inbound{}).
+	if err := tx.Model(&model.Inbound{}).
 		Where("protocol = ?", model.VLESS).
 		Find(&inbounds).Error; err != nil {
-		logger.Warning("MigrationRestoreVisionFlow: load inbounds failed:", err)
-		return
+		return fmt.Errorf("load VLESS inbounds for flow migration: %w", err)
 	}
 	for _, ib := range inbounds {
 		if ib.DisableFlow {
 			continue
 		}
-		restored, changed := s.restoreVisionFlowForEligibleInbound(nil, ib.Settings, ib.StreamSettings, ib.Protocol)
+		restored, changed := s.restoreVisionFlowForEligibleInbound(tx, ib.Settings, ib.StreamSettings, ib.Protocol)
 		if !changed {
 			continue
 		}
 		clients, err := s.GetClients(&model.Inbound{Settings: restored})
 		if err != nil {
-			logger.Warning("MigrationRestoreVisionFlow: parse clients for inbound", ib.Id, "failed:", err)
-			continue
+			return fmt.Errorf("parse clients for inbound %d during flow migration: %w", ib.Id, err)
 		}
-		err = db.Transaction(func(tx *gorm.DB) error {
-			if e := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", restored).Error; e != nil {
-				return e
-			}
-			return s.clientService.SyncInbound(tx, ib.Id, clients)
-		})
-		if err != nil {
-			logger.Warning("MigrationRestoreVisionFlow: update inbound", ib.Id, "failed:", err)
-			continue
+		if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", restored).Error; err != nil {
+			return fmt.Errorf("update inbound %d during flow migration: %w", ib.Id, err)
 		}
-		logger.Info("MigrationRestoreVisionFlow: restored XTLS Vision flow on inbound", ib.Id)
+		if err := s.clientService.SyncInbound(tx, ib.Id, clients); err != nil {
+			return fmt.Errorf("sync inbound %d during flow migration: %w", ib.Id, err)
+		}
 	}
+	return nil
 }
