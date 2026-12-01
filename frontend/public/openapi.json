@@ -2395,6 +2395,24 @@
         ],
         "type": "object"
       },
+      "ClientEmailSuggestions": {
+        "properties": {
+          "emails": {
+            "example": [
+              "alice@example.com",
+              "bob@example.com"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "emails"
+        ],
+        "type": "object"
+      },
       "ClientInbound": {
         "properties": {
           "clientId": {
@@ -10078,6 +10096,58 @@
                     "maxId": 0,
                     "scopeToken": "",
                     "total": 120
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/userSuggestions": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Return up to 50 client emails for the routing rule user picker.",
+        "operationId": "get_panel_api_clients_userSuggestions",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Optional case-insensitive substring. Percent and underscore are literal.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/ClientEmailSuggestions"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "emails": [
+                      "alice@example.com",
+                      "bob@example.com"
+                    ]
                   }
                 }
               }

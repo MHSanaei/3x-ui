@@ -112,6 +112,7 @@ func run(root, outDir string) error {
 				"ClientRenewalPreviewRequest",
 				"ClientRenewalPreview",
 				"ClientPageResponse",
+				"ClientEmailSuggestions",
 				"AttachCandidate",
 				"AttachCandidatePage",
 				"AttachSelectionResult",

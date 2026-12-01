@@ -579,6 +579,12 @@ export const EXAMPLES: Record<string, unknown> = {
     "oldValue": "10737418240",
     "source": "panel"
   },
+  "ClientEmailSuggestions": {
+    "emails": [
+      "alice@example.com",
+      "bob@example.com"
+    ]
+  },
   "ClientInbound": {
     "clientId": 0,
     "createdAt": 0,
