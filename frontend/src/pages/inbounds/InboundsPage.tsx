@@ -155,8 +155,10 @@ export default function InboundsPage() {
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [formDbInbound, setFormDbInbound] = useState<DBInbound | null>(null);
 
-  const [infoOpen, setInfoOpen] = useState(false);
-  const [infoDbInbound, setInfoDbInbound] = useState<DBInbound | null>(null);
+  const [infoTarget, setInfoTarget] = useState<{
+    inbound: DBInbound;
+    projectInbound: (detail: DBInbound) => DBInbound;
+  } | null>(null);
 
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachSource, setAttachSource] = useState<DBInbound | null>(null);
@@ -198,8 +200,8 @@ export default function InboundsPage() {
   );
 
   const infoNodeAddress = useMemo(
-    () => hostOverrideFor(infoDbInbound),
-    [infoDbInbound, hostOverrideFor],
+    () => hostOverrideFor(infoTarget?.inbound ?? null),
+    [infoTarget, hostOverrideFor],
   );
 
   const openText = useCallback(
@@ -301,14 +303,6 @@ export default function InboundsPage() {
       return dbInbound;
     },
     [dbInbounds, projectChildThroughMaster],
-  );
-
-  const projectInfoInbound = useCallback(
-    (inbound: DBInbound) => {
-      inbound.fallbackParent = infoDbInbound?.fallbackParent ?? null;
-      return checkFallback(inbound);
-    },
-    [checkFallback, infoDbInbound?.fallbackParent],
   );
 
   const exportInboundLinks = useCallback(
@@ -638,8 +632,14 @@ export default function InboundsPage() {
           openEdit(target);
           break;
         case 'showInfo':
-          setInfoDbInbound(target);
-          setInfoOpen(true);
+          // Keep the fallback context for this open dialog across traffic pushes.
+          setInfoTarget({
+            inbound: target,
+            projectInbound: (detail) => {
+              detail.fallbackParent = target.fallbackParent;
+              return checkFallback(detail);
+            },
+          });
           break;
         case 'export':
           exportInboundLinks(target);
@@ -684,6 +684,7 @@ export default function InboundsPage() {
     },
     [
       hydrateInbound,
+      checkFallback,
       openEdit,
       exportInboundLinks,
       exportInboundSubs,
@@ -810,14 +811,14 @@ export default function InboundsPage() {
             availableNodesFetched={nodesFetched}
           />
         </LazyMount>
-        {infoOpen && infoDbInbound && (
-          <LazyMount when={infoOpen}>
+        {infoTarget && (
+          <LazyMount when>
             <InboundInfoModal
-              open={infoOpen}
-              onClose={() => setInfoOpen(false)}
-              key={infoDbInbound.id}
-              inboundID={infoDbInbound.id}
-              projectInbound={projectInfoInbound}
+              open
+              onClose={() => setInfoTarget(null)}
+              key={infoTarget.inbound.id}
+              inboundID={infoTarget.inbound.id}
+              projectInbound={infoTarget.projectInbound}
               expireDiff={expireDiff}
               trafficDiff={trafficDiff}
               ipLimitEnable={ipLimitEnable}
