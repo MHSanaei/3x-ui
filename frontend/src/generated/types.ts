@@ -717,6 +717,40 @@ export interface ClientsSummary {
   total: number;
 }
 
+export interface DetachCandidate {
+  comment: string;
+  email: string;
+  enable: boolean;
+  id: number;
+  inScope: boolean;
+}
+
+export interface DetachCandidatePage {
+  attached: number;
+  items: DetachCandidate[];
+  total: number;
+}
+
+export interface DetachJobStatus {
+  error?: string;
+  processed: number;
+  result?: DetachSelectionResult | null;
+  running: boolean;
+  total: number;
+}
+
+export interface DetachScopeSummary {
+  scopeToken: string;
+  total: number;
+}
+
+export interface DetachSelectionResult {
+  detached: number;
+  errors: number;
+  nodePending?: boolean;
+  skipped: number;
+}
+
 export interface ExternalLinkInput {
   enable?: boolean | null;
   expiryTime?: number;

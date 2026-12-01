@@ -381,6 +381,8 @@
       "detachClientsResult": "已分離 {detached},已略過 {skipped}。",
       "detachClientsResultMixed": "已分離 {detached},已略過 {skipped},錯誤 {errors}。",
       "detachClientsSelectLabel": "要分離的客戶端",
+      "detachSelectAll": "選取所有已關聯的用戶端",
+      "detachNodePending": "節點將同步這些變更。",
       "exportLinksTitle": "匯出入站連結",
       "exportSubsTitle": "匯出訂閱連結",
       "exportAllLinksTitle": "匯出所有入站連結",

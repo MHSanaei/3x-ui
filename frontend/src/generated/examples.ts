@@ -817,6 +817,43 @@ export const EXAMPLES: Record<string, unknown> = {
     "onlineCount": 1,
     "total": 2000
   },
+  "DetachCandidate": {
+    "comment": "",
+    "email": "",
+    "enable": false,
+    "id": 0,
+    "inScope": false
+  },
+  "DetachCandidatePage": {
+    "attached": 0,
+    "items": [
+      {
+        "comment": "",
+        "email": "",
+        "enable": false,
+        "id": 0,
+        "inScope": false
+      }
+    ],
+    "total": 0
+  },
+  "DetachJobStatus": {
+    "error": "",
+    "processed": 0,
+    "result": null,
+    "running": false,
+    "total": 0
+  },
+  "DetachScopeSummary": {
+    "scopeToken": "",
+    "total": 0
+  },
+  "DetachSelectionResult": {
+    "detached": 0,
+    "errors": 0,
+    "nodePending": false,
+    "skipped": 0
+  },
   "ExternalLinkInput": {
     "enable": true,
     "expiryTime": 0,

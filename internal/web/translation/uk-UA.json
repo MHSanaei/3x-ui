@@ -381,6 +381,8 @@
       "detachClientsResult": "Від'єднано {detached}, пропущено {skipped}.",
       "detachClientsResultMixed": "Від'єднано {detached}, пропущено {skipped}, помилок {errors}.",
       "detachClientsSelectLabel": "Клієнти для від'єднання",
+      "detachSelectAll": "Вибрати всіх прив’язаних клієнтів",
+      "detachNodePending": "Вузол синхронізує ці зміни.",
       "exportLinksTitle": "Експортувати посилання вхідних",
       "exportSubsTitle": "Експортувати посилання підписок",
       "exportAllLinksTitle": "Експортувати всі посилання вхідних",

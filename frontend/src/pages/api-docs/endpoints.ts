@@ -1774,16 +1774,70 @@ export const sections: readonly Section[] = [
         responseSchema: 'AttachJobStatus',
       },
       {
+        method: 'GET',
+        path: '/panel/api/clients/detachCandidates',
+        summary:
+          'Read up to 100 clients currently attached to one inbound. Search matches email or comment. The response includes filtered and attached totals, and marks candidates belonging to an optional frozen scope.',
+        params: [
+          { name: 'inboundId', in: 'query', type: 'integer', desc: 'Source inbound ID.' },
+          {
+            name: 'page',
+            in: 'query',
+            type: 'integer',
+            desc: '1-indexed page, defaults to 1.',
+            optional: true,
+          },
+          {
+            name: 'search',
+            in: 'query',
+            type: 'string',
+            desc: 'Email or comment substring.',
+            optional: true,
+          },
+          {
+            name: 'scopeToken',
+            in: 'query',
+            type: 'string',
+            desc: 'Token from the freeze endpoint.',
+            optional: true,
+          },
+        ],
+        responseSchema: 'DetachCandidatePage',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/clients/detachCandidates/freeze',
+        summary:
+          'Freeze up to 100,000 current memberships of one inbound and return their count and an opaque token. Search does not narrow this selection. Tokens expire after 15 minutes and are held in a bounded in-memory history.',
+        body: '{\n  "inboundId": 7\n}',
+        responseSchema: 'DetachScopeSummary',
+      },
+      {
         method: 'POST',
         path: '/panel/api/clients/bulkDetach',
         summary:
-          "Mirror of bulkAttach: detach many existing clients from many inbounds in one call. For each email, intersects the client's current inbounds with the requested set and detaches from those only; (email, inbound) pairs where the client is not currently attached are silently no-ops. Emails not attached to any of the requested inbounds are reported under skipped. Client records are kept even if they become orphaned — use bulkDel for full removal. Returns per-email detached/skipped/errors lists and triggers a single Xray restart if any target inbound was running.",
+          'Detach client memberships while keeping records and traffic. Legacy email requests accept multiple inbounds and return detached/skipped/errors lists. Scoped requests take exactly one inbound and either explicit clientIds or a frozen allMatching scopeToken with excludedClientIds. Supply a requestId UUID and reuse it with the same payload when retrying. The scoped response is {jobId}. Poll GET /bulkDetach/:id for progress and counts. Changed memberships are skipped and newly attached clients stay outside a frozen scope.',
         params: [
           {
             name: 'emails',
             in: 'body (json)',
             type: 'string[]',
-            desc: 'Emails of existing clients to detach.',
+            desc: 'Emails of existing clients to detach. Use either emails or selection.',
+            optional: true,
+          },
+          {
+            name: 'selection',
+            in: 'body (json)',
+            type: 'object',
+            desc: 'Explicit IDs or a frozen scope with exclusions.',
+            optional: true,
+          },
+          {
+            name: 'requestId',
+            in: 'body (json)',
+            type: 'string',
+            desc: 'UUID required for scoped requests. Retries are idempotent while job history is retained.',
+            optional: true,
           },
           {
             name: 'inboundIds',
@@ -1795,6 +1849,16 @@ export const sections: readonly Section[] = [
         body: '{\n  "emails": ["alice", "bob"],\n  "inboundIds": [7, 9]\n}',
         response:
           '{\n  "success": true,\n  "obj": {\n    "detached": ["alice", "bob"],\n    "skipped": [],\n    "errors": []\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/bulkDetach/:id',
+        summary:
+          'Poll a scoped detachment job. A completed result reports detached, skipped and failed client counts and whether node reconciliation is pending. Jobs are retained in a bounded in-memory history for up to 15 minutes after completion.',
+        params: [
+          { name: 'id', in: 'path', type: 'string', desc: 'Job ID returned by bulkDetach.' },
+        ],
+        responseSchema: 'DetachJobStatus',
       },
       {
         method: 'POST',

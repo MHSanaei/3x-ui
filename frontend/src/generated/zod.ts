@@ -756,6 +756,45 @@ export const ClientsSummarySchema = z.object({
 });
 export type ClientsSummary = z.infer<typeof ClientsSummarySchema>;
 
+export const DetachCandidateSchema = z.object({
+  comment: z.string(),
+  email: z.string(),
+  enable: z.boolean(),
+  id: z.number().int(),
+  inScope: z.boolean(),
+});
+export type DetachCandidate = z.infer<typeof DetachCandidateSchema>;
+
+export const DetachCandidatePageSchema = z.object({
+  attached: z.number().int(),
+  items: z.array(z.lazy(() => DetachCandidateSchema)),
+  total: z.number().int(),
+});
+export type DetachCandidatePage = z.infer<typeof DetachCandidatePageSchema>;
+
+export const DetachJobStatusSchema = z.object({
+  error: z.string().optional(),
+  processed: z.number().int(),
+  result: z.lazy(() => DetachSelectionResultSchema).nullable().optional(),
+  running: z.boolean(),
+  total: z.number().int(),
+});
+export type DetachJobStatus = z.infer<typeof DetachJobStatusSchema>;
+
+export const DetachScopeSummarySchema = z.object({
+  scopeToken: z.string(),
+  total: z.number().int(),
+});
+export type DetachScopeSummary = z.infer<typeof DetachScopeSummarySchema>;
+
+export const DetachSelectionResultSchema = z.object({
+  detached: z.number().int(),
+  errors: z.number().int(),
+  nodePending: z.boolean().optional(),
+  skipped: z.number().int(),
+});
+export type DetachSelectionResult = z.infer<typeof DetachSelectionResultSchema>;
+
 export const ExternalLinkInputSchema = z.object({
   enable: z.boolean().nullable().optional(),
   expiryTime: z.number().int().optional(),

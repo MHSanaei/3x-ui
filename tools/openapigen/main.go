@@ -115,6 +115,10 @@ func run(root, outDir string) error {
 				"AttachCandidate",
 				"AttachCandidatePage",
 				"AttachSelectionResult",
+				"DetachCandidate",
+				"DetachCandidatePage",
+				"DetachScopeSummary",
+				"DetachSelectionResult",
 				"BulkAdjustResult",
 				"BulkAdjustReport",
 				"BulkExternalLinksResult",
@@ -149,7 +153,7 @@ func run(root, outDir string) error {
 		},
 		{
 			Path:        resolveRel(root, "internal/web/controller"),
-			StructAllow: setOf("TgBotCapabilities", "AttachJobStatus"),
+			StructAllow: setOf("TgBotCapabilities", "AttachJobStatus", "DetachJobStatus"),
 		},
 		{
 			Path:        resolveRel(root, "internal/amneziawg"),

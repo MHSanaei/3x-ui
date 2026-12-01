@@ -381,6 +381,8 @@
       "detachClientsResult": "已分离 {detached},已跳过 {skipped}。",
       "detachClientsResultMixed": "已分离 {detached},已跳过 {skipped},错误 {errors}。",
       "detachClientsSelectLabel": "要分离的客户端",
+      "detachSelectAll": "选择所有已关联的客户端",
+      "detachNodePending": "节点将同步这些更改。",
       "exportLinksTitle": "导出入站链接",
       "exportSubsTitle": "导出订阅链接",
       "exportAllLinksTitle": "导出所有入站链接",
