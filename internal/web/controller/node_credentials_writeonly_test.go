@@ -21,7 +21,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 )
 
-func newNodeCredentialTestEngine(t *testing.T) *gin.Engine {
+func newNodeCredentialTestEngine(t testing.TB) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	dbDir := t.TempDir()

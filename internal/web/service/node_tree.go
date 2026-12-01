@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -202,81 +204,35 @@ func (s *NodeService) GetNodeTreeView() ([]*NodeView, error) {
 // this only changes behaviour once a transitive node exists.
 func (s *NodeService) recountByGuid(nodes []*model.Node, selfGuid string) {
 	db := database.GetDB()
-	type ibRow struct {
-		Id             int
-		NodeID         *int   `gorm:"column:node_id"`
-		OriginNodeGuid string `gorm:"column:origin_node_guid"`
+	ambiguous := ambiguousNodeGuids(nodes, selfGuid)
+	// Resolve attribution before DISTINCT so two origins on the same relay
+	// stay separate, and the same origin through different relays merges.
+	fallback := "NULLIF(origin_node_guid, '') IS NULL"
+	var args []any
+	if len(ambiguous) != 0 {
+		fallback = "(" + fallback + " OR origin_node_guid IN ?)"
+		args = append(args, slices.Collect(maps.Keys(ambiguous)))
 	}
-	var ibRows []ibRow
-	if err := db.Table("inbounds").Select("id, node_id, origin_node_guid").Scan(&ibRows).Error; err != nil {
+	buckets := db.Table("inbounds").Select(
+		"id AS inbound_id, node_id, CASE WHEN node_id IS NOT NULL AND "+fallback+
+			" THEN ? || CAST(node_id AS TEXT) ELSE COALESCE(NULLIF(origin_node_guid, ''), ?) END AS bucket",
+		append(args, syntheticNodeGuidPrefix, selfGuid)...,
+	)
+	counts, err := loadNodeDashboardCounts[string](db, buckets, time.Now().UnixMilli())
+	if err != nil {
 		return
 	}
-	ambiguous := ambiguousNodeGuids(nodes, selfGuid)
-	effByInbound := make(map[int]string, len(ibRows))
-	inboundCountByGuid := make(map[string]int)
-	for _, r := range ibRows {
-		guid := r.OriginNodeGuid
-		if guid == "" {
-			if r.NodeID != nil {
-				guid = synthNodeGuid(*r.NodeID)
-			} else {
-				guid = selfGuid
-			}
-		} else if r.NodeID != nil {
-			// Origin still holds an ambiguous GUID (cloned server / master-shared,
-			// not yet re-attributed): bucket under the hosting node's unique id so
-			// the clones don't merge.
-			if _, bad := ambiguous[guid]; bad {
-				guid = synthNodeGuid(*r.NodeID)
-			}
-		}
-		effByInbound[r.Id] = guid
-		inboundCountByGuid[guid]++
-	}
-
-	// Classify by EMAIL (not the stale client_traffics.inbound_id) and bucket
-	// each client under its inbound's effective attribution GUID, deduping a
-	// client attached to several inbounds under the same GUID.
-	depletedByGuid := make(map[string]int)
-	disabledByGuid := make(map[string]int)
-	activeByGuid := make(map[string]int)
-	if statuses, err := s.nodeClientStatuses(); err == nil {
-		seen := make(map[string]map[int]struct{})
-		for _, st := range statuses {
-			guid, ok := effByInbound[st.InboundID]
-			if !ok {
-				continue
-			}
-			clientsSeen := seen[guid]
-			if clientsSeen == nil {
-				clientsSeen = make(map[int]struct{})
-				seen[guid] = clientsSeen
-			}
-			if _, dup := clientsSeen[st.ClientID]; dup {
-				continue
-			}
-			clientsSeen[st.ClientID] = struct{}{}
-			switch {
-			case st.Depleted:
-				depletedByGuid[guid]++
-			case st.Disabled:
-				disabledByGuid[guid]++
-			default:
-				activeByGuid[guid]++
-			}
-		}
-	}
-
 	onlineByGuid := s.onlineEmailsByGuid()
 	onlineTotals := (&InboundService{}).GetNodeOnlineTotals()
 	for _, n := range nodes {
 		guid := effectiveNodeGuid(n, ambiguous)
-		n.InboundCount = inboundCountByGuid[guid]
+		row := counts[guid]
+		n.InboundCount = row.InboundCount
 		n.OnlineCount = len(onlineByGuid[guid])
 		// Keyed by node id, so a transitive sub-node (id 0) never has one.
 		n.OnlineTotalCount = onlineTotals[n.Id]
-		n.DepletedCount = depletedByGuid[guid]
-		n.DisabledCount = disabledByGuid[guid]
-		n.ActiveCount = activeByGuid[guid]
+		n.DepletedCount = row.DepletedCount
+		n.DisabledCount = row.DisabledCount
+		n.ActiveCount = row.ActiveCount
 	}
 }

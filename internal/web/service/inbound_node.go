@@ -1876,12 +1876,14 @@ func (s *InboundService) panelGuid() string {
 	return guid
 }
 
+const syntheticNodeGuidPrefix = "node:"
+
 // synthNodeGuid is the stable per-node fallback identity for a directly-attached
 // node whose panel hasn't reported a panelGuid yet (old build). Node ids are
 // master-local, so this only composes for direct nodes — exactly the pre-#4983
 // flat-topology case where an old-build node appears.
 func synthNodeGuid(nodeID int) string {
-	return fmt.Sprintf("node:%d", nodeID)
+	return fmt.Sprintf(syntheticNodeGuidPrefix+"%d", nodeID)
 }
 
 // mergeEmails returns the deduped union of two email slices.

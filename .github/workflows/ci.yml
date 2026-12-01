@@ -194,6 +194,12 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node dashboard status aggregation
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNodeDashboardAggregatesClientStatuses$' -count=1 -v | tee /tmp/postgres-node-dashboard.log
+          grep -q '^--- PASS: TestNodeDashboardAggregatesClientStatuses ' /tmp/postgres-node-dashboard.log
+
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail

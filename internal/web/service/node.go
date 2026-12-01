@@ -168,122 +168,27 @@ func (s *NodeService) enrichDashboardStats(db *gorm.DB, nodes []*model.Node) {
 	for _, n := range nodes {
 		n.OnlineTotalCount = onlineTotals[n.Id]
 	}
-	type inboundRow struct {
-		Id     int
-		NodeID int `gorm:"column:node_id"`
-	}
-	var inboundRows []inboundRow
-	if err := db.Table("inbounds").
-		Select("id, node_id").
-		Where("node_id IS NOT NULL").
-		Scan(&inboundRows).Error; err != nil {
+	buckets := db.Table("inbounds").Select("id AS inbound_id, node_id, node_id AS bucket").
+		Where("node_id IS NOT NULL")
+	counts, err := loadNodeDashboardCounts[int](db, buckets, time.Now().UnixMilli())
+	if err != nil || len(counts) == 0 {
 		return
-	}
-	if len(inboundRows) == 0 {
-		return
-	}
-	inboundsByNode := make(map[int][]int, len(nodes))
-	for _, row := range inboundRows {
-		inboundsByNode[row.NodeID] = append(inboundsByNode[row.NodeID], row.Id)
-	}
-
-	s.populateClientCounts(db, nodes)
-
-	depletedByNode := make(map[int]int)
-	disabledByNode := make(map[int]int)
-	activeByNode := make(map[int]int)
-	statuses, _ := s.nodeClientStatuses()
-	seen := make(map[int]map[int]struct{}, len(nodes))
-	for _, st := range statuses {
-		clientsSeen := seen[st.NodeID]
-		if clientsSeen == nil {
-			clientsSeen = make(map[int]struct{})
-			seen[st.NodeID] = clientsSeen
-		}
-		if _, dup := clientsSeen[st.ClientID]; dup {
-			// A client attached to several inbounds of one node counts once,
-			// matching the distinct ClientCount above.
-			continue
-		}
-		clientsSeen[st.ClientID] = struct{}{}
-		switch {
-		case st.Depleted:
-			depletedByNode[st.NodeID]++
-		case st.Disabled:
-			disabledByNode[st.NodeID]++
-		default:
-			activeByNode[st.NodeID]++
-		}
 	}
 	onlineByGuid := s.onlineEmailsByGuid()
 	selfGuid, _ := (&SettingService{}).GetPanelGuid()
 	ambiguous := ambiguousNodeGuids(nodes, selfGuid)
 	for _, n := range nodes {
-		n.InboundCount = len(inboundsByNode[n.Id])
-		n.DepletedCount = depletedByNode[n.Id]
-		n.DisabledCount = disabledByNode[n.Id]
-		n.ActiveCount = activeByNode[n.Id]
+		row := counts[n.Id]
+		n.InboundCount = row.InboundCount
+		n.ClientCount = row.ClientCount
+		n.DepletedCount = row.DepletedCount
+		n.DisabledCount = row.DisabledCount
+		n.ActiveCount = row.ActiveCount
 		// Online is attributed to the node that physically hosts the client
 		// (by GUID): a client on a sub-node counts under the sub-node, not
 		// the intermediate node it syncs through (#4983).
 		n.OnlineCount = len(onlineByGuid[effectiveNodeGuid(n, ambiguous)])
 	}
-}
-
-// nodeClientStatus is one node-hosted client's classification, carrying enough
-// identity for callers to bucket it by node id or by attribution GUID.
-type nodeClientStatus struct {
-	InboundID int
-	NodeID    int
-	ClientID  int
-	Depleted  bool
-	Disabled  bool
-}
-
-// nodeClientStatuses classifies every client attached to a node-hosted inbound as
-// depleted / disabled / active, matching client_traffics by EMAIL rather than by
-// inbound_id. client_traffics.inbound_id goes stale after an inbound is
-// delete+recreated, so filtering by it silently drops most rows; the
-// client_inbounds -> clients join is the reliable client set and the email join
-// pulls each client's live counters. Precedence matches the inbound page:
-// depleted (expired/exhausted) wins over disabled.
-func (s *NodeService) nodeClientStatuses() ([]nodeClientStatus, error) {
-	type row struct {
-		InboundID  int   `gorm:"column:inbound_id"`
-		NodeID     int   `gorm:"column:node_id"`
-		ClientID   int   `gorm:"column:client_id"`
-		Enable     bool  `gorm:"column:enable"`
-		Total      int64 `gorm:"column:total"`
-		Up         int64 `gorm:"column:up"`
-		Down       int64 `gorm:"column:down"`
-		ExpiryTime int64 `gorm:"column:expiry_time"`
-	}
-	var rows []row
-	if err := database.GetDB().Table("inbounds").
-		Select("inbounds.id AS inbound_id, inbounds.node_id AS node_id, clients.id AS client_id, " +
-			"clients.enable AS enable, ct.total AS total, ct.up AS up, ct.down AS down, ct.expiry_time AS expiry_time").
-		Joins("JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id").
-		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-		Joins("LEFT JOIN client_traffics ct ON ct.email = clients.email").
-		Where("inbounds.node_id IS NOT NULL").
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	now := time.Now().UnixMilli()
-	out := make([]nodeClientStatus, 0, len(rows))
-	for _, r := range rows {
-		st := nodeClientStatus{InboundID: r.InboundID, NodeID: r.NodeID, ClientID: r.ClientID}
-		expired := r.ExpiryTime > 0 && r.ExpiryTime <= now
-		exhausted := r.Total > 0 && r.Up+r.Down >= r.Total
-		switch {
-		case expired || exhausted:
-			st.Depleted = true
-		case !r.Enable:
-			st.Disabled = true
-		}
-		out = append(out, st)
-	}
-	return out, nil
 }
 
 func (s *NodeService) onlineEmailsByGuid() map[string]map[string]struct{} {
