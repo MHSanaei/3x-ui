@@ -801,12 +801,20 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 	var err1 error
 	var err2 error
 	if s.httpServer != nil {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err1 = s.httpServer.Shutdown(shutdownCtx)
-		shutdownCancel()
+		err1 = runPanelStopPhase("http drain", func() error {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer shutdownCancel()
+			return s.httpServer.Shutdown(shutdownCtx)
+		})
+		if err1 != nil && !stopXray {
+			return fmt.Errorf("drain old panel HTTP requests: %w", err1)
+		}
 	}
 	if s.cron != nil {
-		<-s.cron.Stop().Done()
+		_ = runPanelStopPhase("cron drain", func() error {
+			<-s.cron.Stop().Done()
+			return nil
+		})
 	}
 	if stopXray {
 		tuic.GetManager().StopAll()
@@ -830,9 +838,12 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 		s.tgbotService.Stop()
 	}
 	if s.bus != nil {
-		s.bus.Stop()
+		_ = runPanelStopPhase("event subscribers", func() error {
+			s.bus.Stop()
+			return nil
+		})
 	}
-	if err := service.PersistSystemMetrics(); err != nil {
+	if err := runPanelStopPhase("system metrics", service.PersistSystemMetrics); err != nil {
 		logger.Warning("persist system metrics on shutdown failed:", err)
 	}
 	if stopXray {
@@ -852,6 +863,14 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 		}
 	}
 	return common.Combine(err1, err2)
+}
+
+func runPanelStopPhase(name string, run func() error) error {
+	started := time.Now()
+	logger.Infof("panel stop phase=%s state=started", name)
+	err := run()
+	logger.Infof("panel stop phase=%s state=finished duration=%s error=%v", name, time.Since(started), err)
+	return err
 }
 
 // GetCtx returns the server's context for cancellation and deadline management.

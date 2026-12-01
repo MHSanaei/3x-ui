@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -161,7 +162,7 @@ func runWebServer() {
 
 		monitor, err := tunnelmonitor.New(monitorCfg, func(_ context.Context) error {
 			logger.Warning("Tunnel health monitor threshold reached, restarting xray-core")
-			return server.RestartXray(service.XrayOriginTunnelHealth)
+			return (&service.XrayService{}).RestartXrayFrom(true, service.XrayOriginTunnelHealth)
 		})
 		if err != nil {
 			logger.Warning("Tunnel health monitor disabled: ", err)
@@ -176,31 +177,40 @@ func runWebServer() {
 		case syscall.SIGHUP:
 			logger.Info("Received SIGHUP signal. Restarting servers...")
 
-			err := server.StopPanelOnly()
-			if err != nil {
-				logger.Debug("Error stopping web server:", err)
+			var nextWeb *web.Server
+			var nextSub *sub.Server
+			restartXray, err := runPanelRestart(sigCh, panelRestartTimeout,
+				panelRestartPhase{"panel shutdown", server.StopPanelOnly},
+				panelRestartPhase{"subscription shutdown", subServer.Stop},
+				panelRestartPhase{"panel startup", func() error {
+					nextWeb = web.NewServer(sub.NewLinkProvider())
+					global.SetWebServer(nextWeb)
+					return nextWeb.StartPanelOnly()
+				}},
+				panelRestartPhase{"subscription startup", func() error {
+					nextSub = sub.NewServer()
+					global.SetSubServer(nextSub)
+					return nextSub.Start()
+				}},
+			)
+			if errors.Is(err, errPanelRestartInterrupted) {
+				log.Print(err)
+				return
 			}
-			err = subServer.Stop()
 			if err != nil {
-				logger.Debug("Error stopping sub server:", err)
+				if errors.Is(err, context.DeadlineExceeded) {
+					logPanelRestartStacks()
+				}
+				log.Fatalf("Panel restart failed, exiting for supervisor recovery: %v", err)
 			}
-
-			server = web.NewServer(sub.NewLinkProvider())
-			global.SetWebServer(server)
-			err = server.StartPanelOnly()
-			if err != nil {
-				log.Fatalf("Error restarting web server: %v", err)
-			}
+			server, subServer = nextWeb, nextSub
 			log.Println("Web server restarted successfully.")
-
-			sub.SetDistFS(web.EmbeddedDist())
-			subServer = sub.NewServer()
-			global.SetSubServer(subServer)
-			err = subServer.Start()
-			if err != nil {
-				log.Fatalf("Error restarting sub server: %v", err)
-			}
 			log.Println("Sub server restarted successfully.")
+			if restartXray {
+				if err := server.RestartXray(service.XrayOriginSignal); err != nil {
+					logger.Error("Failed to restart xray-core:", err)
+				}
+			}
 		case sys.SIGUSR1:
 			logger.Info("Received USR1 signal, restarting xray-core...")
 			err := server.RestartXray(service.XrayOriginSignal)
