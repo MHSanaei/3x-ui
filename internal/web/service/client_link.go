@@ -103,10 +103,25 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 	}
 }
 
+type clientSyncOptions struct {
+	prune                   bool
+	preserveExistingComment bool
+}
+
 // SyncInbound makes the inbound's client records and links match clients
 // exactly: links for clients no longer in the set are removed.
 func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.Client) error {
-	return s.syncInboundClients(tx, inboundId, clients, nil, true)
+	return s.syncInboundClients(tx, inboundId, clients, nil, clientSyncOptions{prune: true})
+}
+
+// syncInboundPreserveComments mirrors SyncInbound for node snapshot merges: it
+// preserves existing ClientRecord.Comment values directly during merge without a
+// separate SELECT email, comment pre-query (#7296).
+func (s *ClientService) syncInboundPreserveComments(tx *gorm.DB, inboundId int, clients []model.Client) error {
+	return s.syncInboundClients(tx, inboundId, clients, nil, clientSyncOptions{
+		prune:                   true,
+		preserveExistingComment: true,
+	})
 }
 
 // withClientSyncSavepoint lets a caller continue only after a failed sync is undone.
@@ -132,10 +147,10 @@ func withClientSyncSavepoint(tx *gorm.DB, sync func() error) (rejected, fatal er
 // the whole point being that a one-client edit must not rewrite the inbound's
 // entire membership set (#6252).
 func (s *ClientService) ApplyInboundClientDelta(tx *gorm.DB, inboundId int, changed []model.Client, detachEmails []string) error {
-	return s.syncInboundClients(tx, inboundId, changed, detachEmails, false)
+	return s.syncInboundClients(tx, inboundId, changed, detachEmails, clientSyncOptions{})
 }
 
-func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients []model.Client, detachEmails []string, prune bool) error {
+func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients []model.Client, detachEmails []string, opts clientSyncOptions) error {
 	if err := validateClientsRenewal(clients); err != nil {
 		return err
 	}
@@ -165,7 +180,7 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 	if err := tx.Select("protocol", "node_id").Where("id = ?", inboundId).Take(&inbound).Error; err != nil {
 		return err
 	}
-	if err := s.validateProtocolClients(tx, inbound.Protocol, inboundId, clients, detachEmails, prune); err != nil {
+	if err := s.validateProtocolClients(tx, inbound.Protocol, inboundId, clients, detachEmails, opts.prune); err != nil {
 		return err
 	}
 
@@ -240,6 +255,9 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 
 		before := *row
 		applyClientRecordMerge(row, incoming)
+		if opts.preserveExistingComment {
+			row.Comment = before.Comment
+		}
 		_, outranked := onLowerTunnel[row.Id]
 		_, wireguardOutranked := onLowerWireguard[row.Id]
 		keepLinkOwnedFields(row, &before, isTunnel && !outranked, inbound.Protocol == model.WireGuard && !wireguardOutranked)
@@ -303,7 +321,7 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		wantedIds = append(wantedIds, id)
 	}
 
-	relinked, err := s.reconcileInboundLinks(tx, inboundId, wantedFlow, wantedIds, detachEmails, prune)
+	relinked, err := s.reconcileInboundLinks(tx, inboundId, wantedFlow, wantedIds, detachEmails, opts.prune)
 	if err != nil {
 		return err
 	}

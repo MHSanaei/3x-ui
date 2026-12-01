@@ -1477,33 +1477,6 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				syncFailedInbounds[c.Id] = struct{}{}
 				continue
 			}
-			localEmails := make([]string, 0, len(filtered))
-			for i := range filtered {
-				if filtered[i].Email != "" {
-					localEmails = append(localEmails, filtered[i].Email)
-				}
-			}
-			commentByEmail := make(map[string]string, len(localEmails))
-			for _, batch := range chunkStrings(localEmails, sqlInChunk) {
-				var localMeta []struct {
-					Email   string
-					Comment string `gorm:"column:comment"`
-				}
-				if err := tx.Table("clients").
-					Select("email, comment").
-					Where("email IN ?", batch).
-					Find(&localMeta).Error; err != nil {
-					continue
-				}
-				for _, m := range localMeta {
-					commentByEmail[m.Email] = m.Comment
-				}
-			}
-			for i := range filtered {
-				if cmt, ok := commentByEmail[filtered[i].Email]; ok {
-					filtered[i].Comment = cmt
-				}
-			}
 			p, adopt := pendingAdopts[c.Id]
 			_, isNew := newInboundIDs[c.Id]
 			adoptedSettings := p.wireSettings
@@ -1528,7 +1501,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 						return err
 					}
 				}
-				return s.clientService.SyncInbound(tx, c.Id, filtered)
+				return s.clientService.syncInboundPreserveComments(tx, c.Id, filtered)
 			})
 			if err != nil {
 				return false, err
