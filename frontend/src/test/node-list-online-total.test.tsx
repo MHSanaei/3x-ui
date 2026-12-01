@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
@@ -70,11 +70,9 @@ describe('NodeList online total', () => {
     expect(screen.queryByText(/\d \/ \d/)).toBeNull();
   });
 
-  it('shows synced / total in the mobile stats dialog', async () => {
+  it('shows synced / total directly on the mobile row', () => {
     renderNode({ onlineCount: 3, onlineTotalCount: 12 }, true);
 
-    await userEvent.click(screen.getByRole('button', { name: 'More Information' }));
-
-    expect(within(await screen.findByRole('dialog')).getByText('3 / 12 Online')).toBeTruthy();
+    expect(screen.getByText('3 / 12')).toBeTruthy();
   });
 });

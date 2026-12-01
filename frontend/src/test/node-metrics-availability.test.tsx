@@ -38,7 +38,6 @@ describe('node metric availability', () => {
           onRestart={noop}
         />,
       );
-      if (isMobile) fireEvent.click(screen.getByRole('button', { name: 'More Information' }));
       expect(screen.queryByText('0.0%')).toBeNull();
       expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
     },
@@ -49,9 +48,7 @@ describe('node metric availability', () => {
       name: 'edge',
       status: 'online',
       enable: true,
-      cpuPct: 0,
-      memPct: 44.4,
-      uptimeSecs: 0,
+      telemetry: { sampledAt: Date.now(), cpuPct: 0 },
     });
     renderWithProviders(
       <NodeList
@@ -70,9 +67,8 @@ describe('node metric availability', () => {
       />,
     );
     expect(screen.getByText('0.0%')).not.toBeNull();
-    const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
-    const cells = within(screen.getAllByRole('row')[1]).getAllByRole('cell');
-    expect(cells[headers.indexOf('Uptime')].textContent).toBe('-');
+    const cell = within(screen.getAllByRole('row')[1]).getByText(/Uptime/);
+    expect(cell.textContent).toBe('Uptime · —');
   });
 });
 
@@ -99,8 +95,7 @@ describe('node network speed', () => {
         enable: true,
         status: 'online',
         lastHeartbeat: Math.floor(Date.now() / 1000),
-        netDown: 2048,
-        netUp: 0,
+        telemetry: { sampledAt: Date.now(), netDown: 2048, netUp: 0 },
       });
       function Fixture() {
         const [record, setRecord] = useState(node);
@@ -109,7 +104,10 @@ describe('node network speed', () => {
             <button
               type="button"
               onClick={() =>
-                setRecord({ ...record, lastHeartbeat: (node.lastHeartbeat ?? 0) - 120 })
+                setRecord({
+                  ...record,
+                  telemetry: { sampledAt: Date.now() - 120_000, netDown: 2048, netUp: 0 },
+                })
               }
             >
               Age sample
@@ -119,10 +117,8 @@ describe('node network speed', () => {
         );
       }
       renderWithProviders(<Fixture />);
-      if (isMobile) fireEvent.click(screen.getByRole('button', { name: 'More Information' }));
       expect(screen.getByLabelText(/^download .*2\.00 KB\/s$/i).textContent).toContain('2.00 KB/s');
       expect(screen.getByLabelText(/^upload .*0 B\/s$/i).textContent).toContain('0 B/s');
-      // A heartbeat cache update must also refresh the open mobile stats dialog.
       fireEvent.click(screen.getByText('Age sample'));
       expect(screen.getByLabelText(/^download .*—$/i).textContent).toContain('—');
     },

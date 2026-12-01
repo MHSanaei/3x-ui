@@ -15,8 +15,6 @@ export default function NodeNetworkSpeed({
   node: NodeRecord;
   receivedAt?: number;
 }) {
-  const { t } = useTranslation();
-  const { token } = theme.useToken();
   const expiration =
     receivedAt && node.heartbeatAgeMillis != null
       ? receivedAt + HEARTBEAT_FRESHNESS_MS - node.heartbeatAgeMillis
@@ -40,15 +38,26 @@ export default function NodeNetworkSpeed({
   };
   const fresh = useSyncExternalStore(subscribe, isFresh);
   const available = node.enable && node.status === 'online' && !node.transitive && fresh;
+  return (
+    <NetworkSpeedValues
+      up={available && !node.unavailableMetrics?.includes('netUp') ? node.netUp : undefined}
+      down={available && !node.unavailableMetrics?.includes('netDown') ? node.netDown : undefined}
+    />
+  );
+}
+
+export function NetworkSpeedValues({ up, down }: { up?: number | null; down?: number | null }) {
+  const { t } = useTranslation();
+  const { token } = theme.useToken();
   const directions = [
     {
-      key: 'netDown' as const,
+      rate: down,
       label: t('pages.index.download'),
       Icon: ArrowDownOutlined,
       color: token.colorTextTertiary,
     },
     {
-      key: 'netUp' as const,
+      rate: up,
       label: t('pages.index.upload'),
       Icon: ArrowUpOutlined,
       color: token.colorPrimary,
@@ -56,18 +65,13 @@ export default function NodeNetworkSpeed({
   ];
   return (
     <span className="node-network-speed">
-      {directions.map(({ key, label, Icon, color }) => {
-        const rate = node[key];
+      {directions.map(({ rate, label, Icon, color }) => {
         const value =
-          available &&
-          !node.unavailableMetrics?.includes(key) &&
-          typeof rate === 'number' &&
-          Number.isFinite(rate) &&
-          rate >= 0
+          typeof rate === 'number' && Number.isFinite(rate) && rate >= 0
             ? SizeFormatter.speedFormat(rate)
             : '—';
         return (
-          <Tooltip key={key} title={label}>
+          <Tooltip key={label} title={label}>
             <span
               role="img"
               aria-label={label + ' ' + value}

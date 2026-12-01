@@ -362,7 +362,9 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	// check client ips from log file every 10 sec
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
 
-	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, job.NewNodeHeartbeatJob())
+	nodeHeartbeat := job.NewNodeHeartbeatJob()
+	nodeHeartbeat.SetLocalStatusSource(s.api.LastStatus)
+	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, nodeHeartbeat)
 
 	_, _ = s.cron.AddJob(cadenceNodeTraffic, job.NewNodeTrafficSyncJob())
 

@@ -69,6 +69,12 @@ func BroadcastNodes(nodes any) {
 	}
 }
 
+func BroadcastNodesOverview(overview any) {
+	if hub := GetHub(); hub != nil {
+		hub.Broadcast(MessageTypeNodesOverview, overview)
+	}
+}
+
 // BroadcastOutbounds broadcasts outbounds list update to all connected clients.
 func BroadcastOutbounds(outbounds any) {
 	if hub := GetHub(); hub != nil {

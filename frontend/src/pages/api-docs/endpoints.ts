@@ -2053,6 +2053,13 @@ export const sections: readonly Section[] = [
         responseSchemaArray: true,
       },
       {
+        method: 'GET',
+        path: '/panel/api/nodes/overview',
+        summary:
+          'Read the local panel, unique fleet client counts and sampled remote host telemetry.',
+        responseSchema: 'NodeOverview',
+      },
+      {
         method: 'POST',
         path: '/panel/api/nodes/mtls/ca',
         summary:

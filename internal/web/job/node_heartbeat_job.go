@@ -31,6 +31,7 @@ type NodeHeartbeatJob struct {
 	settingService service.SettingService
 	running        sync.Mutex
 	health         map[int]nodeHealth
+	localStatus    func() *service.Status
 }
 
 type nodeHealth struct {
@@ -47,6 +48,10 @@ func NewNodeHeartbeatJob() *NodeHeartbeatJob {
 	return &NodeHeartbeatJob{}
 }
 
+func (j *NodeHeartbeatJob) SetLocalStatusSource(read func() *service.Status) {
+	j.localStatus = read
+}
+
 func (j *NodeHeartbeatJob) Run() {
 	if !j.running.TryLock() {
 		return
@@ -59,9 +64,6 @@ func (j *NodeHeartbeatJob) Run() {
 		return
 	}
 	j.nodeService.RetainEnabledNodeDescendants(nodes)
-	if len(nodes) == 0 {
-		return
-	}
 
 	sem := make(chan struct{}, nodeHeartbeatConcurrency)
 	var wg sync.WaitGroup
@@ -89,12 +91,17 @@ func (j *NodeHeartbeatJob) Run() {
 	if !websocket.HasClients() {
 		return
 	}
-	updated, err := j.nodeService.GetNodeTreeView()
+	var local *service.Status
+	if j.localStatus != nil {
+		local = j.localStatus()
+	}
+	updated, err := j.nodeService.GetNodeOverview(local)
 	if err != nil {
 		logger.Warning("node heartbeat: load nodes for broadcast failed:", err)
 		return
 	}
-	websocket.BroadcastNodes(updated)
+	websocket.BroadcastNodes(updated.Nodes)
+	websocket.BroadcastNodesOverview(updated)
 }
 
 func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
