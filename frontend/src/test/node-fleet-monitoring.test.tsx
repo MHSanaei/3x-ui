@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
 import NodeList from '@/pages/nodes/NodeList';
 import type { NodeRecord } from '@/schemas/node';
@@ -25,11 +26,13 @@ const actions = {
   onRestart: noop,
 };
 
-it('keeps the master visible on an empty install and adds the summary for a disabled remote', () => {
+it('shows monitoring only while a node is configured and keeps Add Node available', async () => {
+  const onAdd = vi.fn();
   function list(nodes: NodeRecord[]) {
     return (
       <NodeList
         {...actions}
+        onAdd={onAdd}
         nodes={nodes}
         master={{ counts }}
         fleet={counts}
@@ -39,9 +42,13 @@ it('keeps the master visible on an empty install and adds the summary for a disa
     );
   }
   const view = renderWithProviders(list([]));
+  expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.queryByRole('searchbox')).toBeNull();
   expect(screen.queryByText('All nodes')).toBeNull();
-  expect(screen.getByRole('rowheader', { name: 'Master' })).toBeTruthy();
+  expect(screen.queryByRole('rowheader', { name: 'Master' })).toBeNull();
   expect(screen.queryByRole('switch')).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: /add node/i }));
+  expect(onAdd).toHaveBeenCalledOnce();
   view.rerender(list([{ id: 1, name: 'disabled edge', enable: false, status: 'online' }]));
   const rows = screen.getAllByRole('row');
   expect(rows[1].textContent).toContain('All nodes');
@@ -51,6 +58,9 @@ it('keeps the master visible on an empty install and adds the summary for a disa
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'unmatched' } });
   expect(screen.getAllByRole('row')).toHaveLength(3);
   expect(screen.getByText('0/2 reporting')).toBeTruthy();
+  view.rerender(list([]));
+  expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.queryByText(/totals use reporting nodes/)).toBeNull();
 });
 
 it('expires only the stale host and keeps weighted RAM and live byte rates separate', () => {

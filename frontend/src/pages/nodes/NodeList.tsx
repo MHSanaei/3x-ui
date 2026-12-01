@@ -521,13 +521,15 @@ export default function NodeList({
   const [filter, setFilter] = useState('all');
   const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
   const [showAddress, setShowAddress] = useState(false);
+  const hasNodes = nodes.length > 0;
   const samples = useMemo(
-    () => [master?.telemetry, ...nodes.map((node) => node.telemetry)],
+    () => (nodes.length ? [master?.telemetry, ...nodes.map((node) => node.telemetry)] : []),
     [master, nodes],
   );
   const now = useTelemetryClock(samples, nodesUpdatedAt);
 
   const rows = useMemo<FleetRow[]>(() => {
+    if (!nodes.length) return [];
     const masterTelemetry = freshTelemetry(master?.telemetry, now, nodesUpdatedAt);
     const remote = nodes.map((node): FleetRow & { kind: 'remote' } => ({
       kind: 'remote',
@@ -539,7 +541,7 @@ export default function NodeList({
           : undefined,
     }));
     const results: FleetRow[] = [];
-    if (fleet && nodes.length) {
+    if (fleet) {
       const reported = remote.filter((row) => reportingSample(row.telemetry));
       const reportedSamples = [masterTelemetry, ...reported.map((row) => row.telemetry)].filter(
         reportingSample,
@@ -1025,7 +1027,7 @@ export default function NodeList({
       <header className="nodes-heading">
         <div>
           <h1>{t('menu.nodes')}</h1>
-          <p>{t('pages.nodes.fleet.subtitle')}</p>
+          {hasNodes && <p>{t('pages.nodes.fleet.subtitle')}</p>}
         </div>
         <div className="nodes-heading-actions">
           <Button
@@ -1045,53 +1047,60 @@ export default function NodeList({
           </Button>
         </div>
       </header>
-      <div className="nodes-toolbar">
-        <Input
-          type="search"
-          prefix={<SearchOutlined aria-hidden />}
-          aria-label={t('search')}
-          placeholder={t('pages.nodes.fleet.searchNodes')}
-          allowClear
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-        <Select
-          aria-label={t('pages.nodes.status')}
-          options={filterOptions}
-          value={filter}
-          onChange={setFilter}
-        />
-        {selectedIds.length > 0 && (
-          <Button icon={<CloudDownloadOutlined aria-hidden />} onClick={onUpdateSelected}>
-            {t('pages.nodes.updateSelected', { count: selectedIds.length })}
-          </Button>
-        )}
-        <span className="node-registered">
-          {t('pages.nodes.fleet.registered', { remotes: nodes.length, total: nodes.length + 1 })}
-        </span>
-      </div>
-      {table}
-      <div className="nodes-footnote">
-        <span>
-          {t('pages.nodes.fleet.footnote', {
-            coverage: summary
-              ? summary.reporting + '/' + summary.registered
-              : rows.some((row) => row.kind === 'master' && reportingSample(row.telemetry))
-                ? '1/1'
-                : '0/1',
-          })}
-        </span>
-        <button
-          type="button"
-          className="node-icon-action"
-          aria-label={t('pages.index.toggleIpVisibility')}
-          aria-pressed={showAddress}
-          title={t('pages.index.toggleIpVisibility')}
-          onClick={() => setShowAddress((visible) => !visible)}
-        >
-          {showAddress ? <EyeOutlined aria-hidden /> : <EyeInvisibleOutlined aria-hidden />}
-        </button>
-      </div>
+      {hasNodes && (
+        <>
+          <div className="nodes-toolbar">
+            <Input
+              type="search"
+              prefix={<SearchOutlined aria-hidden />}
+              aria-label={t('search')}
+              placeholder={t('pages.nodes.fleet.searchNodes')}
+              allowClear
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <Select
+              aria-label={t('pages.nodes.status')}
+              options={filterOptions}
+              value={filter}
+              onChange={setFilter}
+            />
+            {selectedIds.length > 0 && (
+              <Button icon={<CloudDownloadOutlined aria-hidden />} onClick={onUpdateSelected}>
+                {t('pages.nodes.updateSelected', { count: selectedIds.length })}
+              </Button>
+            )}
+            <span className="node-registered">
+              {t('pages.nodes.fleet.registered', {
+                remotes: nodes.length,
+                total: nodes.length + 1,
+              })}
+            </span>
+          </div>
+          {table}
+          <div className="nodes-footnote">
+            <span>
+              {t('pages.nodes.fleet.footnote', {
+                coverage: summary
+                  ? summary.reporting + '/' + summary.registered
+                  : rows.some((row) => row.kind === 'master' && reportingSample(row.telemetry))
+                    ? '1/1'
+                    : '0/1',
+              })}
+            </span>
+            <button
+              type="button"
+              className="node-icon-action"
+              aria-label={t('pages.index.toggleIpVisibility')}
+              aria-pressed={showAddress}
+              title={t('pages.index.toggleIpVisibility')}
+              onClick={() => setShowAddress((visible) => !visible)}
+            >
+              {showAddress ? <EyeOutlined aria-hidden /> : <EyeInvisibleOutlined aria-hidden />}
+            </button>
+          </div>
+        </>
+      )}
     </section>
   );
 }

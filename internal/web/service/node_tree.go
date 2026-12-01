@@ -135,7 +135,7 @@ func (s *NodeService) GetNodeTree() ([]*model.Node, error) {
 
 func (s *NodeService) getNodeTreeWithCounts() ([]*model.Node, NodeFleetCounts, NodeFleetCounts, error) {
 	nodes, err := s.ListOperational()
-	if err != nil {
+	if err != nil || len(nodes) == 0 {
 		return nodes, NodeFleetCounts{}, NodeFleetCounts{}, err
 	}
 	selfGuid, _ := (&SettingService{}).GetPanelGuid()

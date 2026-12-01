@@ -17,6 +17,26 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
+func TestNodeOverviewWithoutNodesSkipsFleetReads(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	if err := db.Create(&model.ClientRecord{Email: "standalone@example.test"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	queries := recordExecutedSQL(t, db)
+	view, err := (&NodeService{}).GetNodeOverview(&Status{T: time.Now(), CpuCores: 4, LogicalPro: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*queries) != 1 {
+		t.Fatalf("standalone overview should only read the nodes table, queried %v", *queries)
+	}
+	if view.Nodes == nil || len(view.Nodes) != 0 ||
+		view.Master != (NodeMasterView{}) || view.Fleet != (NodeFleetCounts{}) {
+		t.Fatalf("standalone overview should be empty: %+v", view)
+	}
+}
+
 func TestNodeHeartbeatPublishesTelemetry(t *testing.T) {
 	svc, node, response := availabilityNodeFixture(t, `{"success":true,"obj":{"cpu":0,"cpuCores":4,"logicalPro":8,"mem":{"current":0,"total":4294967296},"tcpCount":0,"udpCount":7,"loads":[0,0.25,1.5],"netIO":{"up":0,"down":100}}}`)
 	read := func() map[string]any {

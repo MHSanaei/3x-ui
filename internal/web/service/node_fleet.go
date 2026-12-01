@@ -39,7 +39,7 @@ func (s *NodeService) GetNodeOverview(local *Status) (*NodeOverview, error) {
 		return nil, err
 	}
 	overview := &NodeOverview{Nodes: nodeTreeViews(nodes), Master: NodeMasterView{Counts: master}, Fleet: fleet}
-	if local != nil {
+	if len(nodes) > 0 && local != nil {
 		overview.Master.XrayVersion = local.Xray.Version
 		overview.Master.PanelVersion = local.PanelVersion
 		overview.Master.XrayState = string(local.Xray.State)
