@@ -1202,6 +1202,8 @@
       "addToGroupEmpty": "Tidak ada klien lain untuk ditambahkan.",
       "addToGroupResult": "{count} klien ditambahkan ke {name}.",
       "removeFromGroup": "Hapus klien…",
+      "selectAllMatching": "Pilih semua klien yang cocok",
+      "selectionLimit": "Batasi pilihan atau pengecualian hingga {count}.",
       "removeFromGroupTitle": "Hapus klien dari grup «{name}»",
       "removeFromGroupDesc": "Pilih anggota untuk dihapus dari grup ini. Klien tetap dipertahankan (gunakan «Hapus klien di grup» untuk menghapus sepenuhnya).",
       "removeFromGroupResult": "{count} klien dihapus dari {name}.",

@@ -509,7 +509,22 @@ export const EXAMPLES: Record<string, unknown> = {
   "BulkAdjustResult": {
     "adjusted": 2,
     "externalLinks": null,
-    "skipped": []
+    "skipped": [],
+    "skippedCount": 0
+  },
+  "BulkDeleteReport": {
+    "email": "",
+    "reason": ""
+  },
+  "BulkDeleteResult": {
+    "deleted": 0,
+    "skipped": [
+      {
+        "email": "",
+        "reason": ""
+      }
+    ],
+    "skippedCount": 0
   },
   "BulkExternalLinksResult": {
     "added": 4,
@@ -876,6 +891,42 @@ export const EXAMPLES: Record<string, unknown> = {
     "file": "geosite.dat",
     "reason": "categoryMissing",
     "token": "geosite:blabla"
+  },
+  "GroupClientPage": {
+    "items": [
+      {
+        "comment": "Example client",
+        "email": "alice",
+        "enable": true,
+        "group": "staff",
+        "id": 1,
+        "inScope": true,
+        "subId": "example-sub-id"
+      }
+    ],
+    "maxId": 0,
+    "scopeToken": "",
+    "total": 120
+  },
+  "GroupClientRow": {
+    "comment": "Example client",
+    "email": "alice",
+    "enable": true,
+    "group": "staff",
+    "id": 1,
+    "inScope": true,
+    "subId": "example-sub-id"
+  },
+  "GroupClientSelection": {
+    "clientIds": [
+      0
+    ],
+    "excludedClientIds": [
+      0
+    ],
+    "mode": "allMatching",
+    "scopeToken": "",
+    "search": ""
   },
   "HappLinkResult": {
     "encryptedLink": "happ://crypt5/example"

@@ -296,6 +296,7 @@ type inboundApplyOutcome struct {
 // BulkAdjustResult reports changed clients and per-client skip reasons.
 // ExternalLinks contains row counts only for append requests.
 type BulkAdjustResult struct {
+	SkippedCount  int                      `json:"skippedCount,omitempty" example:"0"`
 	Adjusted      int                      `json:"adjusted" example:"2"`
 	Skipped       []BulkAdjustReport       `json:"skipped,omitempty" example:"[]"`
 	ExternalLinks *BulkExternalLinksResult `json:"externalLinks,omitempty"`
@@ -879,8 +880,9 @@ func (s *ClientService) bulkAdjustInboundClients(
 // BulkDeleteResult mirrors BulkAdjustResult: total deleted plus per-email
 // skip reasons when an email could not be processed.
 type BulkDeleteResult struct {
-	Deleted int                `json:"deleted"`
-	Skipped []BulkDeleteReport `json:"skipped,omitempty"`
+	SkippedCount int                `json:"skippedCount,omitempty" example:"0"`
+	Deleted      int                `json:"deleted"`
+	Skipped      []BulkDeleteReport `json:"skipped,omitempty"`
 }
 
 type BulkDeleteReport struct {

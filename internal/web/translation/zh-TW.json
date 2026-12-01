@@ -1202,6 +1202,8 @@
       "addToGroupEmpty": "沒有其他可加入的客戶端。",
       "addToGroupResult": "已將 {count} 個客戶端加入 {name}。",
       "removeFromGroup": "移除客戶端…",
+      "selectAllMatching": "選取所有相符的用戶端",
+      "selectionLimit": "選取或排除的項目最多為 {count} 個。",
       "removeFromGroupTitle": "從群組「{name}」移除客戶端",
       "removeFromGroupDesc": "選擇要從此群組移除的成員。客戶端本身保留(用「刪除群組中的客戶端」完全移除)。",
       "removeFromGroupResult": "已從 {name} 移除 {count} 個客戶端。",

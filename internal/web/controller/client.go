@@ -399,6 +399,8 @@ func (a *ClientController) resetAllTraffics(c *gin.Context) {
 }
 
 type bulkAdjustRequest struct {
+	Group         string                      `json:"group"`
+	ScopeToken    string                      `json:"scopeToken"`
 	Emails        []string                    `json:"emails"`
 	AddDays       int                         `json:"addDays"`
 	AddBytes      int64                       `json:"addBytes"`
@@ -414,21 +416,29 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
+	emails, err := a.resolveGroupBulkEmails(c, req.Emails, req.Group, req.ScopeToken)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
 	var result service.BulkAdjustResult
 	var needRestart bool
-	var err error
 	if req.ExternalLinks != nil {
 		if req.AddDays != 0 || req.AddBytes != 0 || req.Flow != "" || req.LimitHwid != nil || req.AdTag != "" {
 			jsonMsg(c, "append external links separately from other adjustments", errors.New("externalLinks cannot be combined with other adjustments"))
 			return
 		}
-		result, err = a.clientService.BulkAppendExternalLinks(req.Emails, req.ExternalLinks)
+		result, err = a.clientService.BulkAppendExternalLinks(emails, req.ExternalLinks)
 	} else {
-		result, needRestart, err = a.clientService.BulkAdjust(&a.inboundService, req.Emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag)
+		result, needRestart, err = a.clientService.BulkAdjust(&a.inboundService, emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag)
 	}
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if req.Group != "" && len(result.Skipped) > 0 {
+		result.SkippedCount = len(result.Skipped)
+		result.Skipped = result.Skipped[:min(len(result.Skipped), 20)]
 	}
 	jsonObj(c, result, nil)
 	if needRestart {
@@ -438,8 +448,20 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 }
 
 type bulkDeleteRequest struct {
+	Group       string   `json:"group"`
+	ScopeToken  string   `json:"scopeToken"`
 	Emails      []string `json:"emails"`
 	KeepTraffic bool     `json:"keepTraffic"`
+}
+
+func (a *ClientController) resolveGroupBulkEmails(c *gin.Context, emails []string, group, scopeToken string) ([]string, error) {
+	if group == "" && scopeToken == "" {
+		return emails, nil
+	}
+	if len(emails) != 0 || strings.TrimSpace(group) == "" {
+		return nil, errors.New("use either emails or a group scope")
+	}
+	return a.clientService.GroupOperationEmails(c.Request.Context(), group, scopeToken)
 }
 
 type bulkAttachRequest struct {
@@ -503,10 +525,19 @@ func (a *ClientController) bulkDelete(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	result, needRestart, err := a.clientService.BulkDelete(&a.inboundService, req.Emails, req.KeepTraffic)
+	emails, err := a.resolveGroupBulkEmails(c, req.Emails, req.Group, req.ScopeToken)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	result, needRestart, err := a.clientService.BulkDelete(&a.inboundService, emails, req.KeepTraffic)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if req.Group != "" && len(result.Skipped) > 0 {
+		result.SkippedCount = len(result.Skipped)
+		result.Skipped = result.Skipped[:min(len(result.Skipped), 20)]
 	}
 	jsonObj(c, result, nil)
 	if needRestart {

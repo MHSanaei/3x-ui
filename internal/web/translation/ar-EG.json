@@ -1202,6 +1202,8 @@
       "addToGroupEmpty": "لا يوجد عملاء آخرون للإضافة.",
       "addToGroupResult": "تمت إضافة {count} عميل إلى {name}.",
       "removeFromGroup": "إزالة عملاء…",
+      "selectAllMatching": "تحديد كل العملاء المطابقين",
+      "selectionLimit": "الحد الأقصى للاختيارات أو الاستثناءات هو {count}.",
       "removeFromGroupTitle": "إزالة عملاء من المجموعة «{name}»",
       "removeFromGroupDesc": "اختر الأعضاء لإزالتهم من هذه المجموعة. يُحفظ العملاء (استخدم «حذف عملاء المجموعة» للإزالة الكاملة).",
       "removeFromGroupResult": "تمت إزالة {count} عميل من {name}.",

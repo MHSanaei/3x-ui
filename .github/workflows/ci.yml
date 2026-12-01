@@ -144,6 +144,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL paged group client workflows
+        run: |
+          set -o pipefail
+          go test ./internal/web/controller -run '^Test(GroupClientPageAndFrozenWriteHTTP|GroupBulkOperationsRespectFrozenMembersHTTP|GroupBulkAddResolvesInboundMembershipHTTP|GroupSubscriptionExportAndPagingHTTP|GroupAdjustCapsReportedSkipsWithoutChangingExplicitResponses)$' -count=1 -v | tee /tmp/postgres-group-clients.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-group-clients.log || true)
+          if [ "$passed" -ne 5 ]; then
+            echo "expected 5 passing PostgreSQL group client tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL global-traffic heartbeat regressions
         run: |
           set -o pipefail

@@ -173,7 +173,7 @@ export default function InboundsPage() {
   const [detachSource, setDetachSource] = useState<DBInbound | null>(null);
 
   const [groupOpen, setGroupOpen] = useState(false);
-  const [groupSource, setGroupSource] = useState<DBInbound | null>(null);
+  const [groupSourceID, setGroupSourceID] = useState<number | null>(null);
 
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloneSource, setCloneSource] = useState<DBInbound | null>(null);
@@ -646,7 +646,6 @@ export default function InboundsPage() {
         'clipboard',
         'clone',
         'attachClients',
-        'addToGroup',
       ];
       let target = dbInbound;
       if (hydratingKeys.includes(key)) {
@@ -693,7 +692,7 @@ export default function InboundsPage() {
           setDetachOpen(true);
           break;
         case 'addToGroup':
-          setGroupSource(target);
+          setGroupSourceID(target.id);
           setGroupOpen(true);
           break;
         case 'clone':
@@ -874,14 +873,17 @@ export default function InboundsPage() {
             source={detachSource}
           />
         </LazyMount>
-        <LazyMount when={groupOpen}>
-          <AddClientsToGroupModal
-            open={groupOpen}
-            onClose={() => setGroupOpen(false)}
-            onAdded={refresh}
-            source={groupSource}
-          />
-        </LazyMount>
+        {groupSourceID !== null && (
+          <LazyMount when={groupOpen}>
+            <AddClientsToGroupModal
+              open={groupOpen}
+              onClose={() => setGroupOpen(false)}
+              onAdded={refresh}
+              inboundId={groupSourceID}
+              count={clientCount[groupSourceID]?.clients ?? 0}
+            />
+          </LazyMount>
+        )}
         <LazyMount when={cloneOpen}>
           <CloneInboundModal
             open={cloneOpen}
