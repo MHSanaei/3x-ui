@@ -2571,6 +2571,12 @@
       "routingScriptActive": "已在“{section}”中设置路由脚本，因此 Xray 会忽略这些规则。"
     },
     "hosts": {
+      "addressActions": {
+        "edit": "编辑 {address}",
+        "copy": "复制 {address}",
+        "single": "请输入一个地址。",
+        "duplicate": "此地址已在列表中。"
+      },
       "addHost": "添加主机",
       "editHost": "编辑主机",
       "selectInbound": "选择一个入站",

@@ -2571,6 +2571,12 @@
       "routingScriptActive": "Skrip routing diatur di {section}, jadi Xray mengabaikan aturan ini."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Edit {address}",
+        "copy": "Salin {address}",
+        "single": "Masukkan satu alamat.",
+        "duplicate": "Alamat ini sudah ada dalam daftar."
+      },
       "addHost": "Tambah Host",
       "editHost": "Ubah Host",
       "selectInbound": "Pilih sebuah inbound",

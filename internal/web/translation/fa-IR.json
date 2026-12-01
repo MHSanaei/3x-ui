@@ -2571,6 +2571,12 @@
       "routingScriptActive": "یک اسکریپت مسیریابی در بخش {section} تنظیم شده است، بنابراین Xray این قوانین را نادیده می‌گیرد."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "ویرایش {address}",
+        "copy": "کپی {address}",
+        "single": "فقط یک نشانی وارد کنید.",
+        "duplicate": "این نشانی از قبل در فهرست است."
+      },
       "addHost": "افزودن میزبان",
       "editHost": "ویرایش میزبان",
       "selectInbound": "یک اینباند انتخاب کنید",

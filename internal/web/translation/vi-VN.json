@@ -2571,6 +2571,12 @@
       "routingScriptActive": "Một script định tuyến đã được đặt trong {section}, nên Xray bỏ qua các quy tắc này."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Sửa {address}",
+        "copy": "Sao chép {address}",
+        "single": "Nhập một địa chỉ.",
+        "duplicate": "Địa chỉ này đã có trong danh sách."
+      },
       "addHost": "Thêm Host",
       "editHost": "Sửa Host",
       "selectInbound": "Chọn một inbound",

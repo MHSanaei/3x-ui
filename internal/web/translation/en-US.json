@@ -1211,6 +1211,12 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Edit {address}",
+        "copy": "Copy {address}",
+        "single": "Enter one address.",
+        "duplicate": "This address is already in the list."
+      },
       "addHost": "Add Host",
       "editHost": "Edit Host",
       "selectInbound": "Select an inbound",

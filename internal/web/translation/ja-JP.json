@@ -2571,6 +2571,12 @@
       "routingScriptActive": "{section} でルーティングスクリプトが設定されているため、Xray はこれらのルールを無視します。"
     },
     "hosts": {
+      "addressActions": {
+        "edit": "{address} を編集",
+        "copy": "{address} をコピー",
+        "single": "アドレスを1件入力してください。",
+        "duplicate": "このアドレスはすでに一覧にあります。"
+      },
       "addHost": "ホストを追加",
       "editHost": "ホストを編集",
       "selectInbound": "インバウンドを選択",
