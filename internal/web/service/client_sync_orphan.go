@@ -25,13 +25,19 @@ func clientRecordExists(tx *gorm.DB, email string) bool {
 	return n > 0
 }
 
-func markSyncOrphan(tx *gorm.DB, email string, nodeID int, nowMs int64) error {
-	if email == "" {
-		return nil
+func markDetachedSyncOrphans(tx *gorm.DB, ids []int, nodeID int, nowMs int64) (bool, error) {
+	marked := false
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		result := tx.Model(&model.ClientRecord{}).
+			Where("id IN ? AND email <> '' AND sync_orphaned_at = 0", batch).
+			Where("NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
+			Updates(map[string]any{"sync_orphaned_at": nowMs, "sync_orphaned_by": nodeID})
+		if result.Error != nil {
+			return false, result.Error
+		}
+		marked = marked || result.RowsAffected > 0
 	}
-	return tx.Model(&model.ClientRecord{}).
-		Where("email = ? AND sync_orphaned_at = 0", email).
-		Updates(map[string]any{"sync_orphaned_at": nowMs, "sync_orphaned_by": nodeID}).Error
+	return marked, nil
 }
 
 // A client that is attached again is not orphaned, whatever an earlier merge
