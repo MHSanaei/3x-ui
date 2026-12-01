@@ -16,8 +16,10 @@ files are distributed under CC BY-SA 4.0 as well.
 
 `ghostlane.svg` is the mark of
 [Ghostlane](https://github.com/ghostlane-project/ghostlane), drawn by the app's
-authors for this page as line art in `currentColor` so the page can tint it. It
-is offered under the MIT licence, like the app.
+authors for this page as line art in `currentColor` so the page can tint it.
+Copyright (c) 2026 Ghostlane contributors, licensed under the
+[MIT licence](https://github.com/ghostlane-project/ghostlane/blob/main/LICENSE),
+like the app.
 
 ## App icons
 
