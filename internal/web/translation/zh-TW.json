@@ -19,6 +19,7 @@
   "regenerate": "重新產生",
   "jsonEditor": "JSON 編輯器",
   "downloadImage": "下載圖片",
+  "qrTooLong": "內容過長，無法顯示為 QR 碼。請複製或下載檔案。",
   "sort": "排序",
   "remark": "備註",
   "enable": "啟用",

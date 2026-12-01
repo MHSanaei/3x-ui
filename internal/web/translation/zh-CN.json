@@ -19,6 +19,7 @@
   "regenerate": "重新生成",
   "jsonEditor": "JSON 编辑器",
   "downloadImage": "下载图片",
+  "qrTooLong": "内容过长，无法显示为二维码。请复制或下载文件。",
   "sort": "排序",
   "remark": "备注",
   "enable": "启用",

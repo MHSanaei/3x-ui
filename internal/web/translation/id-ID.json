@@ -19,6 +19,7 @@
   "regenerate": "Buat Ulang",
   "jsonEditor": "Editor JSON",
   "downloadImage": "Unduh Gambar",
+  "qrTooLong": "Terlalu panjang untuk ditampilkan sebagai kode QR. Salin atau unduh filenya.",
   "sort": "Urutkan",
   "remark": "Catatan",
   "enable": "Aktifkan",

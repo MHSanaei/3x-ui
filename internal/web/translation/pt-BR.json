@@ -19,6 +19,7 @@
   "regenerate": "Regenerar",
   "jsonEditor": "Editor JSON",
   "downloadImage": "Baixar imagem",
+  "qrTooLong": "Longo demais para exibir como código QR. Copie ou baixe o arquivo.",
   "sort": "Ordenar",
   "remark": "Observação",
   "enable": "Ativado",

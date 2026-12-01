@@ -19,6 +19,7 @@
   "regenerate": "Vygenerovať znova",
   "jsonEditor": "Editor JSON",
   "downloadImage": "Stiahnuť obrázok",
+  "qrTooLong": "Príliš dlhé na zobrazenie ako QR kód. Skopírujte ho alebo stiahnite súbor.",
   "sort": "Zoradiť",
   "remark": "Názov",
   "enable": "Zapnuté",

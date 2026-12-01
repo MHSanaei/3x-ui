@@ -19,6 +19,7 @@
   "regenerate": "إعادة التوليد",
   "jsonEditor": "محرر JSON",
   "downloadImage": "تنزيل الصورة",
+  "qrTooLong": "طويل جدًا لعرضه كرمز QR. انسخه أو نزّل الملف بدلًا من ذلك.",
   "sort": "ترتيب",
   "remark": "ملاحظة",
   "enable": "مفعل",

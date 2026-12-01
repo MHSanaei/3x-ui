@@ -19,6 +19,7 @@
   "regenerate": "Yeniden Oluştur",
   "jsonEditor": "JSON Düzenleyici",
   "downloadImage": "Resmi İndir",
+  "qrTooLong": "QR kodu olarak gösterilemeyecek kadar uzun. Kopyalayın veya dosyayı indirin.",
   "sort": "Sırala",
   "remark": "Açıklama",
   "enable": "Etkin",

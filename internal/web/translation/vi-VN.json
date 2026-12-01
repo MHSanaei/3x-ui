@@ -19,6 +19,7 @@
   "regenerate": "Tạo lại",
   "jsonEditor": "Trình chỉnh sửa JSON",
   "downloadImage": "Tải hình ảnh",
+  "qrTooLong": "Quá dài để hiển thị dưới dạng mã QR. Hãy sao chép hoặc tải tệp xuống.",
   "sort": "Sắp xếp",
   "remark": "Ghi chú",
   "enable": "Kích hoạt",

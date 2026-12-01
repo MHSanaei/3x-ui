@@ -19,6 +19,7 @@
   "regenerate": "再生成",
   "jsonEditor": "JSON エディター",
   "downloadImage": "画像をダウンロード",
+  "qrTooLong": "QR コードで表示するには長すぎます。コピーするか、ファイルをダウンロードしてください。",
   "sort": "並べ替え",
   "remark": "備考",
   "enable": "有効化",
