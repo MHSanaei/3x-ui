@@ -21,7 +21,6 @@ function renderSubNode(fields: Partial<NodeRecord>) {
   renderWithProviders(
     <NodeList
       nodes={nodes}
-      isMobile={false}
       selectedIds={[]}
       onSelectionChange={noop}
       onAdd={noop}

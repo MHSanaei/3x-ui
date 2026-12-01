@@ -1276,13 +1276,13 @@
       "deleteConfirmTitle": "\"{name}\" düğümü silinsin mi?",
       "deleteConfirmContent": "Bu işlem düğüm izlemeyi durdurur. Uzak panelin kendisi etkilenmez.",
       "fleet": {
-        "subtitle": "Bu paneli ve uzak düğümlerini izleyin.",
+        "subtitle": "Ana düğümü ve bağlı tüm düğümleri tek bir görünümde izleyin.",
         "allNodes": "Tüm düğümler",
         "master": "Ana düğüm",
         "thisPanel": "Bu panel",
         "fleetScope": "Ana düğüm + {remotes} uzak düğüm",
         "reporting": "{live}/{total} veri gönderiyor",
-        "registered": "{shown}/{total} kayıtlı düğüm",
+        "registered": "{remotes} uzak düğüm  ·  {total} toplam",
         "allStatuses": "Tüm durumlar",
         "open": "Aç",
         "hardware": "CPU / RAM",
@@ -1297,7 +1297,16 @@
         "hostMetrics": "Hızlar ve bağlantılar ana makine bazında toplanır.",
         "runtime": "Çalışma zamanı",
         "mixed": "Karma",
-        "history": "Geçmiş"
+        "history": "Geçmiş",
+        "node": "Düğüm",
+        "searchNodes": "Düğüm ara…",
+        "panel": "Panel",
+        "uptimeShort": "Çalışma",
+        "uptimeVaries": "Çalışma süresi düğüme göre değişir",
+        "clientRecords": "{records} istemci kaydı",
+        "acrossNodes": "{total} düğümde",
+        "connectionDetails": "Bağlantı ayrıntıları",
+        "footnote": "Toplamlara veri gönderen düğümler dahildir ({coverage}). 1, 5 ve 15 dakikalık yükler toplanır. Son sinyali ve gecikmeyi görmek için durumun üzerine gelin."
       },
       "statusValues": {
         "online": "Çevrimiçi",

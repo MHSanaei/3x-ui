@@ -1276,13 +1276,13 @@
       "deleteConfirmTitle": "تحذف النود \"{name}\"؟",
       "deleteConfirmContent": "ده هيوقّف مراقبة النود. البانل البعيد نفسه مش هيتأثر.",
       "fleet": {
-        "subtitle": "راقب هذه اللوحة والعُقد البعيدة.",
+        "subtitle": "راقب العقدة الرئيسية وسائر العقد المتصلة في عرض واحد.",
         "allNodes": "جميع العُقد",
         "master": "الرئيسية",
         "thisPanel": "هذه اللوحة",
         "fleetScope": "الرئيسية + {remotes} عُقد بعيدة",
         "reporting": "{live} من {total} ترسل بيانات",
-        "registered": "{shown} من {total} عُقد مسجلة",
+        "registered": "{remotes} عقدة بعيدة  ·  {total} إجمالاً",
         "allStatuses": "جميع الحالات",
         "open": "فتح",
         "hardware": "المعالج / الذاكرة",
@@ -1297,7 +1297,16 @@
         "hostMetrics": "تُجمع السرعات والاتصالات لكل مضيف.",
         "runtime": "وقت التشغيل",
         "mixed": "إصدارات متعددة",
-        "history": "السجل"
+        "history": "السجل",
+        "node": "العقدة",
+        "searchNodes": "البحث عن العقد…",
+        "panel": "اللوحة",
+        "uptimeShort": "مدة العمل",
+        "uptimeVaries": "تختلف مدة العمل حسب العقدة",
+        "clientRecords": "{records} سجل عميل",
+        "acrossNodes": "عبر {total} عقدة",
+        "connectionDetails": "تفاصيل الاتصال",
+        "footnote": "تُجمع القيم من العقد التي ترسل بيانات ({coverage}). الحمل في ١ و٥ و١٥ دقيقة، ويُجمع عبر العقد المبلِّغة. مرّر المؤشر فوق الحالة لعرض آخر اتصال وزمن الاستجابة."
       },
       "statusValues": {
         "online": "متصل",

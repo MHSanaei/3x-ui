@@ -2,7 +2,6 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, within } from 'storybook/test';
 import { ConfigProvider } from 'antd';
 import { useState } from 'react';
-import { useMediaQuery } from '@/hooks/useMediaQuery';
 import type { NodeRecord } from '@/schemas/node';
 import NodeList from './NodeList';
 
@@ -16,9 +15,8 @@ const counts = {
 };
 const noop = () => {};
 
-function Fixture({ compact, rtl }: { compact?: boolean; rtl?: boolean }) {
+function Fixture({ rtl }: { rtl?: boolean }) {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const { isMobile } = useMediaQuery(1080);
   const [now] = useState(Date.now);
   const nodes: NodeRecord[] = [
     {
@@ -84,7 +82,6 @@ function Fixture({ compact, rtl }: { compact?: boolean; rtl?: boolean }) {
       <div dir={rtl ? 'rtl' : 'ltr'} className="nodes-story">
         <NodeList
           nodes={nodes}
-          isMobile={compact ?? isMobile}
           selectedIds={selectedIds}
           onSelectionChange={setSelectedIds}
           master={{
@@ -144,7 +141,7 @@ export const Desktop: Story = {
     await expect(within(row).getByText('20.0%')).toBeVisible();
     await expect(within(row).queryByRole('checkbox')).toBeNull();
     await expect(
-      within(canvas.getByRole('row', { name: /This panel/ })).queryByRole('switch'),
+      within(canvas.getByRole('row', { name: /Master/ })).queryByRole('switch'),
     ).toBeNull();
     const edge = canvas.getByRole('row', { name: /Finland edge/ });
     const link = within(edge).getByRole('link', { name: 'Open' });
@@ -152,15 +149,13 @@ export const Desktop: Story = {
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     const status = within(edge).getByRole('button', { name: 'Online' });
     await userEvent.click(status);
-    await expect(
-      await within(canvasElement.ownerDocument.body).findByText(/Latency · 42 ms/),
-    ).toBeVisible();
+    await expect(await within(canvasElement.ownerDocument.body).findByText('42 ms')).toBeVisible();
     const input = canvas.getByRole('searchbox', { name: 'Search' });
     await userEvent.click(input);
     for (const viewport of [1280, 1440, 1664, 1920]) {
       const container = canvas.getByRole('region', { name: 'Nodes' });
       container.style.width = `${viewport - 260}px`;
-      const table = container.querySelector('.ant-table-content') as HTMLElement;
+      const table = container.querySelector('.nodes-table-scroll') as HTMLElement;
       await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
       container.style.width = '';
     }
@@ -171,5 +166,4 @@ export const Desktop: Story = {
   },
 };
 
-export const Mobile: Story = { args: { compact: true } };
 export const RTL: Story = { args: { rtl: true }, globals: { theme: 'light' } };

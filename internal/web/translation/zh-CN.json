@@ -1276,13 +1276,13 @@
       "deleteConfirmTitle": "删除节点 \"{name}\"？",
       "deleteConfirmContent": "这将停止监控该节点。远程面板本身不受影响。",
       "fleet": {
-        "subtitle": "监控本面板和远程节点。",
+        "subtitle": "集中监控主节点与所有已连接的节点。",
         "allNodes": "所有节点",
         "master": "主节点",
         "thisPanel": "本面板",
         "fleetScope": "主节点 + {remotes} 个远程节点",
         "reporting": "{live}/{total} 正在上报",
-        "registered": "{shown}/{total} 个已注册节点",
+        "registered": "{remotes} 个远程节点  ·  共 {total} 个",
         "allStatuses": "所有状态",
         "open": "打开",
         "hardware": "CPU / 内存",
@@ -1297,7 +1297,16 @@
         "hostMetrics": "速率和连接数按主机汇总。",
         "runtime": "运行状态",
         "mixed": "多个版本",
-        "history": "历史"
+        "history": "历史",
+        "node": "节点",
+        "searchNodes": "搜索节点…",
+        "panel": "面板",
+        "uptimeShort": "运行",
+        "uptimeVaries": "运行时长因节点而异",
+        "clientRecords": "{records} 条客户端记录",
+        "acrossNodes": "分布于 {total} 个节点",
+        "connectionDetails": "连接详情",
+        "footnote": "总计仅包括正在上报的节点 ({coverage})。负载按 1、5 和 15 分钟展示，并在上报节点之间求和。将鼠标悬停在状态上可查看心跳和延迟。"
       },
       "statusValues": {
         "online": "在线",

@@ -1276,13 +1276,13 @@
       "deleteConfirmTitle": "Hapus node \"{name}\"?",
       "deleteConfirmContent": "Ini menghentikan pemantauan node. Panel jarak jauh itu sendiri tidak terpengaruh.",
       "fleet": {
-        "subtitle": "Pantau panel ini dan node jarak jauhnya.",
+        "subtitle": "Pantau node utama dan semua node terhubung dalam satu tampilan.",
         "allNodes": "Semua node",
         "master": "Utama",
         "thisPanel": "Panel ini",
         "fleetScope": "Utama + {remotes} node jarak jauh",
         "reporting": "{live}/{total} melapor",
-        "registered": "{shown}/{total} node terdaftar",
+        "registered": "{remotes} node jarak jauh  ·  {total} total",
         "allStatuses": "Semua status",
         "open": "Buka",
         "hardware": "CPU / RAM",
@@ -1297,7 +1297,16 @@
         "hostMetrics": "Laju dan koneksi dijumlahkan per host.",
         "runtime": "Runtime",
         "mixed": "Campuran",
-        "history": "Riwayat"
+        "history": "Riwayat",
+        "node": "Node",
+        "searchNodes": "Cari node…",
+        "panel": "Panel",
+        "uptimeShort": "Aktif",
+        "uptimeVaries": "Waktu aktif berbeda menurut node",
+        "clientRecords": "{records} catatan klien",
+        "acrossNodes": "Di {total} node",
+        "connectionDetails": "Detail koneksi",
+        "footnote": "Total berasal dari node yang melapor ({coverage}). Beban 1, 5, dan 15 menit dijumlahkan antar node. Arahkan ke status untuk melihat heartbeat dan latensi."
       },
       "statusValues": {
         "online": "Online",

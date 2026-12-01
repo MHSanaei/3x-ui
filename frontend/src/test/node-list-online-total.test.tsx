@@ -9,10 +9,7 @@ import { renderWithProviders } from './test-utils';
 
 const noop = () => {};
 
-function renderNode(
-  counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>,
-  isMobile = false,
-) {
+function renderNode(counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>) {
   const node: NodeRecord = {
     id: 1,
     name: 'edge',
@@ -25,7 +22,6 @@ function renderNode(
   renderWithProviders(
     <NodeList
       nodes={[node]}
-      isMobile={isMobile}
       selectedIds={[]}
       onSelectionChange={noop}
       onAdd={noop}
@@ -67,12 +63,6 @@ describe('NodeList online total', () => {
     renderNode(counts);
 
     expect(screen.getByText('7')).toBeTruthy();
-    expect(screen.queryByText(/\d \/ \d/)).toBeNull();
-  });
-
-  it('shows synced / total directly on the mobile row', () => {
-    renderNode({ onlineCount: 3, onlineTotalCount: 12 }, true);
-
-    expect(screen.getByText('3 / 12')).toBeTruthy();
+    expect(screen.queryByText(/^\d+ \/ \d+$/)).toBeNull();
   });
 });

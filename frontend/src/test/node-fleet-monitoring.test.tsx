@@ -40,7 +40,7 @@ it('keeps the master visible on an empty install and adds the summary for a disa
   }
   const view = renderWithProviders(list([]));
   expect(screen.queryByText('All nodes')).toBeNull();
-  expect(screen.getByRole('row', { name: /This panel/ })).toBeTruthy();
+  expect(screen.getByRole('rowheader', { name: 'Master' })).toBeTruthy();
   expect(screen.queryByRole('switch')).toBeNull();
   view.rerender(list([{ id: 1, name: 'disabled edge', enable: false, status: 'online' }]));
   const rows = screen.getAllByRole('row');
@@ -98,7 +98,7 @@ it('expires only the stale host and keeps weighted RAM and live byte rates separ
       />,
     );
     const fleet = () => within(screen.getByRole('row', { name: /All nodes/ }));
-    expect(fleet().getByText(/10.00 GB \/ 24.00 GB · 41.7%/)).toBeTruthy();
+    expect(fleet().getByText(/10 GB \/ 24 GB · 41.7%/)).toBeTruthy();
     expect(fleet().getByText('30.0%')).toBeTruthy();
     expect(fleet().getByLabelText(/download 3.00 KB\/s/i)).toBeTruthy();
     act(() => vi.advanceTimersByTime(501));

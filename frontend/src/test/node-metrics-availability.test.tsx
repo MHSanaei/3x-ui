@@ -8,40 +8,36 @@ import { renderWithProviders } from './test-utils';
 const noop = () => {};
 
 describe('node metric availability', () => {
-  it.each([false, true])(
-    'does not present unavailable CPU as measured zero (mobile=%s)',
-    (isMobile) => {
-      const node = NodeRecordSchema.parse({
-        id: 1,
-        name: 'edge',
-        status: 'online',
-        enable: true,
-        cpuPct: 0,
-        memPct: 44.4,
-        uptimeSecs: 0,
-        unavailableMetrics: ['cpu', 'uptime'],
-      });
-      renderWithProviders(
-        <NodeList
-          nodes={[node]}
-          isMobile={isMobile}
-          selectedIds={[]}
-          onSelectionChange={noop}
-          onAdd={noop}
-          onMtls={noop}
-          onEdit={noop}
-          onDelete={noop}
-          onProbe={noop}
-          onToggleEnable={noop}
-          onUpdateNode={noop}
-          onUpdateSelected={noop}
-          onRestart={noop}
-        />,
-      );
-      expect(screen.queryByText('0.0%')).toBeNull();
-      expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
-    },
-  );
+  it('does not present unavailable CPU as measured zero', () => {
+    const node = NodeRecordSchema.parse({
+      id: 1,
+      name: 'edge',
+      status: 'online',
+      enable: true,
+      cpuPct: 0,
+      memPct: 44.4,
+      uptimeSecs: 0,
+      unavailableMetrics: ['cpu', 'uptime'],
+    });
+    renderWithProviders(
+      <NodeList
+        nodes={[node]}
+        selectedIds={[]}
+        onSelectionChange={noop}
+        onAdd={noop}
+        onMtls={noop}
+        onEdit={noop}
+        onDelete={noop}
+        onProbe={noop}
+        onToggleEnable={noop}
+        onUpdateNode={noop}
+        onUpdateSelected={noop}
+        onRestart={noop}
+      />,
+    );
+    expect(screen.queryByText('0.0%')).toBeNull();
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  });
   it('keeps a measured zero CPU and an unprobed uptime apart', () => {
     const node = NodeRecordSchema.parse({
       id: 1,
@@ -67,8 +63,8 @@ describe('node metric availability', () => {
       />,
     );
     expect(screen.getByText('0.0%')).not.toBeNull();
-    const cell = within(screen.getAllByRole('row')[1]).getByText(/Uptime/);
-    expect(cell.textContent).toBe('Uptime · —');
+    const cell = within(screen.getAllByRole('row')[1]).getByTitle('Uptime');
+    expect(cell.textContent).toBe('Up —');
   });
 });
 
@@ -86,43 +82,40 @@ describe('node network speed', () => {
     onUpdateSelected: noop,
     onRestart: noop,
   };
-  it.each([false, true])(
-    'renders current directions and preserves measured zero (mobile=%s)',
-    (isMobile) => {
-      const node = NodeRecordSchema.parse({
-        id: 1,
-        name: 'edge',
-        enable: true,
-        status: 'online',
-        lastHeartbeat: Math.floor(Date.now() / 1000),
-        telemetry: { sampledAt: Date.now(), netDown: 2048, netUp: 0 },
-      });
-      function Fixture() {
-        const [record, setRecord] = useState(node);
-        return (
-          <>
-            <button
-              type="button"
-              onClick={() =>
-                setRecord({
-                  ...record,
-                  telemetry: { sampledAt: Date.now() - 120_000, netDown: 2048, netUp: 0 },
-                })
-              }
-            >
-              Age sample
-            </button>
-            <NodeList {...controls} nodes={[record]} isMobile={isMobile} />
-          </>
-        );
-      }
-      renderWithProviders(<Fixture />);
-      expect(screen.getByLabelText(/^download .*2\.00 KB\/s$/i).textContent).toContain('2.00 KB/s');
-      expect(screen.getByLabelText(/^upload .*0 B\/s$/i).textContent).toContain('0 B/s');
-      fireEvent.click(screen.getByText('Age sample'));
-      expect(screen.getByLabelText(/^download .*—$/i).textContent).toContain('—');
-    },
-  );
+  it('renders current directions and preserves measured zero', () => {
+    const node = NodeRecordSchema.parse({
+      id: 1,
+      name: 'edge',
+      enable: true,
+      status: 'online',
+      lastHeartbeat: Math.floor(Date.now() / 1000),
+      telemetry: { sampledAt: Date.now(), netDown: 2048, netUp: 0 },
+    });
+    function Fixture() {
+      const [record, setRecord] = useState(node);
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() =>
+              setRecord({
+                ...record,
+                telemetry: { sampledAt: Date.now() - 120_000, netDown: 2048, netUp: 0 },
+              })
+            }
+          >
+            Age sample
+          </button>
+          <NodeList {...controls} nodes={[record]} />
+        </>
+      );
+    }
+    renderWithProviders(<Fixture />);
+    expect(screen.getByLabelText(/^download .*2\.00 KB\/s$/i).textContent).toContain('2.00 KB/s');
+    expect(screen.getByLabelText(/^upload .*0 B\/s$/i).textContent).toContain('0 B/s');
+    fireEvent.click(screen.getByText('Age sample'));
+    expect(screen.getByLabelText(/^download .*—$/i).textContent).toContain('—');
+  });
 
   it.each([-120, 120])('expires throughput with %s seconds of clock skew', (skew) => {
     vi.useFakeTimers();

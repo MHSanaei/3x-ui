@@ -1,21 +1,18 @@
-import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Badge,
+  Checkbox,
   Button,
   Dropdown,
   Input,
   Select,
-  Space,
   Switch,
-  Table,
   Tag,
   Tooltip,
-  Typography,
   theme,
 } from 'antd';
 import type { BadgeProps } from 'antd';
-import type { ColumnType } from 'antd/es/table';
 import {
   ApartmentOutlined,
   CloudDownloadOutlined,
@@ -24,7 +21,8 @@ import {
   ExclamationCircleOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
-  ExportOutlined,
+  LockOutlined,
+  InfoCircleOutlined,
   SearchOutlined,
   MoreOutlined,
   PlusOutlined,
@@ -55,7 +53,6 @@ interface NodeListProps {
   fleet?: NodeFleetCounts;
   nodesUpdatedAt?: number;
   loading?: boolean;
-  isMobile?: boolean;
   latestVersion?: string;
   selectedIds: number[];
   onSelectionChange: (ids: number[]) => void;
@@ -213,9 +210,7 @@ function OnlineTag({ node }: { node: Pick<NodeRecord, 'onlineCount' | 'onlineTot
       : t('online');
   return (
     <Tooltip title={title}>
-      <Tag color="blue" style={{ color: 'var(--ant-color-text)' }}>
-        {counts.label}
-      </Tag>
+      <Tag className="node-count-online">{counts.label}</Tag>
     </Tooltip>
   );
 }
@@ -245,22 +240,27 @@ function HealthStatus({
   relativeTime: (ts?: number) => string;
 }) {
   const { t } = useTranslation();
-  const status = node.enable === false ? 'disabled' : node.status;
+  const status = node.enable === false && node.status !== 'offline' ? 'disabled' : node.status;
   const { tip, iconColor } = statusIssue(node);
   return (
     <Tooltip
+      classNames={{ root: 'node-status-popup' }}
+      color="#2b2d32"
       trigger={['hover', 'focus', 'click']}
       title={
         <div className="node-status-tooltip">
+          <h3>{t('pages.nodes.fleet.connectionDetails')}</h3>
           {node.id !== undefined && (
-            <>
+            <dl>
               <div>
-                {t('pages.nodes.lastHeartbeat')} · {relativeTime(node.lastHeartbeat)}
+                <dt>{t('pages.nodes.latency')}</dt>
+                <dd>{node.latencyMs ? node.latencyMs + ' ms' : '—'}</dd>
               </div>
               <div>
-                {t('pages.nodes.latency')} · {node.latencyMs ? node.latencyMs + ' ms' : '—'}
+                <dt>{t('pages.nodes.lastHeartbeat')}</dt>
+                <dd>{relativeTime(node.lastHeartbeat)}</dd>
               </div>
-            </>
+            </dl>
           )}
           {node.xrayState && (
             <div>
@@ -271,24 +271,55 @@ function HealthStatus({
         </div>
       }
     >
-      <button type="button" className="node-status-button">
+      <button
+        type="button"
+        className="node-status-button"
+        data-status={status}
+        aria-label={
+          status === 'online' && !hasXrayProblem(status, node.xrayState)
+            ? t('pages.nodes.statusValues.online')
+            : undefined
+        }
+      >
         <StatusDot status={status} xrayState={node.xrayState} />
         {status === 'disabled' ? (
           t('disabled')
         ) : (
           <StatusLabel status={status} xrayState={node.xrayState} />
         )}
-        {tip && <ExclamationCircleOutlined style={{ color: iconColor }} aria-label={tip} />}
+        {tip ? (
+          <ExclamationCircleOutlined style={{ color: iconColor }} aria-label={tip} />
+        ) : (
+          <InfoCircleOutlined className="node-status-info" aria-hidden />
+        )}
       </button>
     </Tooltip>
   );
 }
 
-function Hardware({ sample, fleet }: { sample?: NodeTelemetry; fleet: boolean }) {
-  const { t } = useTranslation();
+function Hardware({
+  sample,
+  fleet,
+  system,
+}: {
+  sample?: NodeTelemetry;
+  fleet: boolean;
+  system: boolean;
+}) {
+  const { t, i18n } = useTranslation();
   const total = sample?.memTotalBytes;
   const used = sample?.memUsedBytes;
   const hasMemory = used != null && total != null && total > 0 && used <= total;
+  const memorySize = (value: number) => {
+    if (!total || total < SizeFormatter.ONE_GB) return SizeFormatter.sizeFormat(value);
+    const useTB = total >= SizeFormatter.ONE_TB;
+    return new Intl.NumberFormat(i18n.language, {
+      maximumFractionDigits: 1,
+      style: 'unit',
+      unit: useTB ? 'terabyte' : 'gigabyte',
+      unitDisplay: 'short',
+    }).format(value / (useTB ? SizeFormatter.ONE_TB : SizeFormatter.ONE_GB));
+  };
   return (
     <div className="node-cell-stack node-hardware">
       <div className="node-cpu">
@@ -302,15 +333,14 @@ function Hardware({ sample, fleet }: { sample?: NodeTelemetry; fleet: boolean })
         RAM{' '}
         {hasMemory ? (
           <bdi>
-            {SizeFormatter.sizeFormat(used)} / {SizeFormatter.sizeFormat(total)} ·{' '}
-            {formatPct((100 * used) / total)}
+            {memorySize(used)} / {memorySize(total)} · {formatPct((100 * used) / total)}
           </bdi>
         ) : (
           '—'
         )}
       </div>
-      {hasMemory && (
-        <span className="node-muted">
+      {system && hasMemory && (
+        <span className="node-memory-detail">
           {sample?.memAvailableBytes != null
             ? t('pages.nodes.fleet.availableMemory', {
                 size: SizeFormatter.sizeFormat(sample?.memAvailableBytes),
@@ -328,14 +358,14 @@ function Connections({ sample, fleet }: { sample?: NodeTelemetry; fleet: boolean
   const { t, i18n } = useTranslation();
   const count = new Intl.NumberFormat(i18n.language);
   return (
-    <div className="node-cell-stack">
+    <div className="node-cell-stack node-connections">
       <span>
         TCP <bdi>{sample?.tcpCount == null ? '—' : count.format(sample.tcpCount)}</bdi>
       </span>
       <span>
         UDP <bdi>{sample?.udpCount == null ? '—' : count.format(sample.udpCount)}</bdi>
       </span>
-      <span title={t('pages.nodes.fleet.loadWindow')}>
+      <span className="node-connection-load" title={t('pages.nodes.fleet.loadWindow')}>
         {fleet ? t('pages.nodes.fleet.loadSum') : t('pages.nodes.fleet.load')}{' '}
         <bdi>
           {[sample?.load1, sample?.load5, sample?.load15]
@@ -363,31 +393,25 @@ function ClientCounts({
   const { t } = useTranslation();
   return (
     <div className="node-client-counts">
-      <span>
+      <Tag className="node-count-total">
         <TeamOutlined aria-hidden /> {counts.clientCount ?? 0}
-      </span>
-      <Space size={2} wrap>
-        {!!counts.activeCount && (
-          <Tooltip title={t('subscription.active')}>
-            <Tag color="green" style={{ color: 'var(--ant-color-text)' }}>
-              {counts.activeCount}
-            </Tag>
-          </Tooltip>
-        )}
-        {!!counts.disabledCount && (
-          <Tooltip title={t('disabled')}>
-            <Tag>{counts.disabledCount}</Tag>
-          </Tooltip>
-        )}
-        {!!counts.depletedCount && (
-          <Tooltip title={t('depleted')}>
-            <Tag color="red" style={{ color: 'var(--ant-color-text)' }}>
-              {counts.depletedCount}
-            </Tag>
-          </Tooltip>
-        )}
-        <OnlineTag node={counts} />
-      </Space>
+      </Tag>
+      {!!counts.activeCount && (
+        <Tooltip title={t('subscription.active')}>
+          <Tag className="node-count-active">{counts.activeCount}</Tag>
+        </Tooltip>
+      )}
+      {!!counts.disabledCount && (
+        <Tooltip title={t('disabled')}>
+          <Tag className="node-count-disabled">{counts.disabledCount}</Tag>
+        </Tooltip>
+      )}
+      {!!counts.depletedCount && (
+        <Tooltip title={t('depleted')}>
+          <Tag className="node-count-depleted">{counts.depletedCount}</Tag>
+        </Tooltip>
+      )}
+      <OnlineTag node={counts} />
     </div>
   );
 }
@@ -427,18 +451,46 @@ function sampleVersions(
   ];
 }
 
-function MobileHistory({ node }: { node: NodeRecord }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+const columnWidths = [
+  { key: 'actions', px: 148 },
+  { key: 'enabled', px: 52 },
+  { key: 'node', px: 118 },
+  { key: 'address', px: 54 },
+  { key: 'status', px: 104 },
+  { key: 'hardware', px: 160 },
+  { key: 'traffic', px: 120 },
+  { key: 'connections', px: 125 },
+  { key: 'runtime', px: 145 },
+  { key: 'clients', px: 200 },
+];
+
+function RowAction({
+  label,
+  icon,
+  disabled,
+  danger,
+  onClick,
+}: {
+  label: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  danger?: boolean;
+  onClick: () => void;
+}) {
   return (
-    <details className="node-card-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>{t('pages.nodes.fleet.history')}</summary>
-      {open && <NodeHistoryPanel node={node} />}
-    </details>
+    <button
+      type="button"
+      className={'node-icon-action' + (danger ? ' node-icon-delete' : '')}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {icon}
+    </button>
   );
 }
 
-const editable = (row: FleetRow) => row.kind === 'remote' && !row.node.transitive;
 const canSelect = (row: FleetRow) =>
   row.kind === 'remote' && !row.node.transitive && isUpdateEligible(row.node);
 
@@ -448,7 +500,6 @@ export default function NodeList({
   fleet,
   nodesUpdatedAt,
   loading = false,
-  isMobile = false,
   latestVersion = '',
   selectedIds,
   onSelectionChange,
@@ -463,11 +514,12 @@ export default function NodeList({
   onRestart,
   restartingIds = noRestarts,
 }: NodeListProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { token } = theme.useToken();
   const relativeTime = useRelativeTime();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
+  const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
   const [showAddress, setShowAddress] = useState(false);
   const samples = useMemo(
     () => [master?.telemetry, ...nodes.map((node) => node.telemetry)],
@@ -548,327 +600,403 @@ export default function NodeList({
     [nodes],
   );
 
-  const columns = useMemo<ColumnType<FleetRow>[]>(
-    () => [
-      {
-        title: t('pages.nodes.actions'),
-        width: '5%',
-        render: (_, row) => {
-          if (row.kind !== 'remote') return '—';
-          const node = row.node;
-          if (!editable(row))
-            return (
-              <Tooltip
-                title={t('pages.nodes.subNodeTip', {
-                  parent: nameByGuid.get(node.parentGuid) || '-',
-                })}
-              >
-                <ApartmentOutlined aria-label={t('pages.nodes.subNode')} />
-              </Tooltip>
-            );
-          const items = [
-            {
-              key: 'probe',
-              label: t('pages.nodes.probe'),
-              icon: <ThunderboltOutlined aria-hidden />,
-              onClick: () => onProbe(node),
-            },
-            {
-              key: 'edit',
-              label: t('edit'),
-              icon: <EditOutlined aria-hidden />,
-              onClick: () => onEdit(node),
-            },
-            ...(isUpdateEligible(node)
-              ? [
-                  {
-                    key: 'update',
-                    label: t('pages.nodes.updatePanel'),
-                    icon: <CloudDownloadOutlined aria-hidden />,
-                    onClick: () => onUpdateNode(node),
-                  },
-                ]
-              : []),
-            ...(['xray', 'panel'] as const).map((target) => ({
-              key: 'restart-' + target,
-              label:
-                target === 'xray' ? t('pages.nodes.restartXray') : t('pages.nodes.restartPanel'),
-              icon: <ReloadOutlined aria-hidden />,
-              disabled: !node.enable || restartingIds.has(node.id),
-              onClick: () => onRestart(node, target),
-            })),
-            {
-              key: 'delete',
-              label: t('delete'),
-              danger: true,
-              icon: <DeleteOutlined aria-hidden />,
-              onClick: () => onDelete(node),
-            },
-          ];
-          return (
-            <Dropdown trigger={['click']} menu={{ items }}>
-              <Button
-                type="text"
-                size="small"
-                icon={<MoreOutlined aria-hidden />}
-                aria-label={t('more')}
-              />
-            </Dropdown>
-          );
-        },
-      },
-      {
-        title: t('pages.nodes.enable'),
-        width: '7%',
-        render: (_, row) =>
-          row.kind === 'remote' && editable(row) ? (
-            <Switch
-              size="small"
-              checked={!!row.node.enable}
-              aria-label={t('pages.nodes.enable')}
-              onChange={(value) => onToggleEnable(row.node, value)}
-            />
-          ) : (
-            '—'
-          ),
-      },
-      {
-        title: t('pages.nodes.name'),
-        width: '12%',
-        render: (_, row) => (
-          <div
-            className={
-              'node-cell-stack name-cell' +
-              (row.kind === 'remote' && row.node.transitive ? ' node-child-name' : '')
-            }
-          >
-            <span className="name">
-              {row.kind === 'fleet'
-                ? t('pages.nodes.fleet.allNodes')
-                : row.kind === 'master'
-                  ? t('pages.nodes.fleet.master')
-                  : row.node.name}
-            </span>
-            <span className="node-muted">
-              {row.kind === 'fleet'
-                ? t('pages.nodes.fleet.fleetScope', { remotes: row.registered - 1 })
-                : row.kind === 'master'
-                  ? t('pages.nodes.fleet.thisPanel')
-                  : row.node.remark}
-            </span>
-          </div>
-        ),
-      },
-      {
-        title: t('pages.nodes.address'),
-        width: '6%',
-        render: (_, row) => {
-          const url =
-            row.kind === 'remote'
-              ? panelUrl(row.node)
-              : row.kind === 'master'
-                ? withBasePath('/panel/')
-                : undefined;
-          return url ? (
-            <Tooltip title={showAddress ? url : undefined}>
-              <a href={url} target="_blank" rel="noopener noreferrer" className="node-open-link">
-                {t('pages.nodes.fleet.open')} <ExportOutlined aria-hidden />
-              </a>
-            </Tooltip>
-          ) : (
-            '—'
-          );
-        },
-      },
-      {
-        title: t('pages.nodes.status'),
-        width: '10%',
-        render: (_, row) =>
-          row.kind === 'fleet' ? (
-            <Tooltip
-              trigger={['hover', 'focus', 'click']}
-              title={
-                <div>
-                  <div>
-                    {t('pages.nodes.cpu')} · {row.cpuHosts}/{row.registered}
-                  </div>
-                  <div>
-                    RAM · {row.memoryHosts}/{row.registered}
-                  </div>
-                  <div>{t('pages.nodes.fleet.hostMetrics')}</div>
-                </div>
-              }
-            >
-              <button type="button" className="node-status-button">
-                <Badge status={row.reporting === row.registered ? 'success' : 'warning'} />
-                {t('pages.nodes.fleet.reporting', { live: row.reporting, total: row.registered })}
-              </button>
-            </Tooltip>
-          ) : (
-            <HealthStatus
-              node={
-                row.kind === 'remote'
-                  ? row.node
-                  : {
-                      ...row.host,
-                      status: row.telemetry ? 'online' : 'unknown',
+  const table = useMemo(() => {
+    const nf = new Intl.NumberFormat(i18n.language);
+    const headers = [
+      t('pages.nodes.actions'),
+      t('pages.nodes.enable'),
+      t('pages.nodes.fleet.node'),
+      t('pages.nodes.address'),
+      t('pages.nodes.status'),
+      t('pages.nodes.fleet.hardware'),
+      t('pages.inbounds.traffic'),
+      t('pages.nodes.fleet.connections'),
+      t('pages.nodes.fleet.runtime'),
+      t('clients'),
+    ];
+    const selectableIds = rows
+      .filter(canSelect)
+      .map((row) => (row.kind === 'remote' ? row.node.id : 0));
+    const allSelected =
+      selectableIds.length > 0 && selectableIds.every((id) => selectedIds.includes(id));
+    const toggleAll = () => {
+      if (allSelected) onSelectionChange(selectedIds.filter((id) => !selectableIds.includes(id)));
+      else onSelectionChange([...new Set([...selectedIds, ...selectableIds])]);
+    };
+    return (
+      <div className="nodes-table-card" aria-busy={loading}>
+        <div className="nodes-table-scroll">
+          <table className="node-fleet-table">
+            <colgroup>
+              {columnWidths.map((width) => (
+                <col key={width.key} style={{ width: (width.px / 1226) * 100 + '%' }} />
+              ))}
+            </colgroup>
+            <thead>
+              <tr>
+                {headers.map((title, index) => (
+                  <th
+                    key={columnWidths[index].key}
+                    scope="col"
+                    title={
+                      columnWidths[index].key === 'traffic'
+                        ? t('pages.nodes.networkSpeed')
+                        : undefined
                     }
-              }
-              relativeTime={relativeTime}
-            />
-          ),
-      },
-      {
-        title: t('pages.nodes.fleet.hardware'),
-        width: '15%',
-        render: (_, row) => <Hardware sample={row.telemetry} fleet={row.kind === 'fleet'} />,
-      },
-      {
-        title: t('pages.nodes.networkSpeed'),
-        width: '9%',
-        render: (_, row) => (
-          <NetworkSpeedValues up={row.telemetry?.netUp} down={row.telemetry?.netDown} />
-        ),
-      },
-      {
-        title: t('pages.nodes.fleet.connections'),
-        width: '10%',
-        render: (_, row) => <Connections sample={row.telemetry} fleet={row.kind === 'fleet'} />,
-      },
-      {
-        title: t('pages.nodes.fleet.runtime'),
-        width: '10%',
-        render: (_, row) => {
-          if (row.kind === 'fleet') {
-            const version = (values: string[]) =>
-              values.length > 1 ? t('pages.nodes.fleet.mixed') : values[0] || '—';
-            return (
-              <div className="node-cell-stack">
-                <span>
-                  {t('pages.nodes.xrayVersion')} · {version(row.xrayVersions)}
-                </span>
-                <span>
-                  {t('pages.nodes.panelVersion')} · {version(row.panelVersions)}
-                </span>
-              </div>
-            );
-          }
-          const host = row.kind === 'remote' ? row.node : row.host;
-          const canUpdate =
-            row.kind === 'remote' &&
-            !row.node.transitive &&
-            isUpdateEligible(row.node) &&
-            isPanelUpdateAvailable(latestVersion, host.panelVersion || '');
-          return (
-            <div className="node-cell-stack">
-              <span>
-                {t('pages.nodes.xrayVersion')} · <bdi>{host.xrayVersion || '—'}</bdi>
-              </span>
-              <span>
-                {t('pages.nodes.panelVersion')} · <bdi>{host.panelVersion || '—'}</bdi>
-              </span>
-              <span>
-                {t('pages.nodes.uptime')} ·{' '}
-                <bdi>
-                  {formatUptime(row.telemetry?.uptimeSecs, row.telemetry?.uptimeSecs != null)}
-                </bdi>
-              </span>
-              {canUpdate && row.kind === 'remote' && (
-                <Button
-                  className="node-update-available"
-                  type="text"
-                  size="small"
-                  onClick={() => onUpdateNode(row.node)}
-                >
-                  {t('pages.nodes.updateAvailable')}
-                </Button>
-              )}
-            </div>
-          );
-        },
-      },
-      {
-        title: t('clients'),
-        width: '8%',
-        render: (_, row) => (
-          <ClientCounts
-            counts={
-              row.kind === 'remote'
-                ? row.node
-                : row.kind === 'master'
-                  ? row.host.counts
-                  : row.counts
-            }
-          />
-        ),
-      },
-    ],
-    [
-      t,
-      nameByGuid,
-      latestVersion,
-      onDelete,
-      onEdit,
-      onProbe,
-      onRestart,
-      onToggleEnable,
-      onUpdateNode,
-      relativeTime,
-      restartingIds,
-      showAddress,
-    ],
-  );
+                  >
+                    {index === 0 && selectableIds.length > 0 ? (
+                      <Tooltip title={t('pages.clients.selectAll')} trigger={['hover', 'focus']}>
+                        <button
+                          type="button"
+                          className="node-actions-heading"
+                          aria-label={title + ' · ' + t('pages.clients.selectAll')}
+                          aria-pressed={allSelected}
+                          onClick={toggleAll}
+                        >
+                          {title}
+                        </button>
+                      </Tooltip>
+                    ) : (
+                      title
+                    )}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const remote = row.kind === 'remote' ? row.node : undefined;
+                const managed = remote && !remote.transitive ? remote : undefined;
+                const isFleet = row.kind === 'fleet';
+                const name = isFleet
+                  ? t('pages.nodes.fleet.allNodes')
+                  : row.kind === 'master'
+                    ? t('pages.nodes.fleet.master')
+                    : row.node.name || t('pages.nodes.statusValues.unknown');
+                const host =
+                  row.kind === 'remote' ? row.node : row.kind === 'master' ? row.host : undefined;
+                const url = remote
+                  ? panelUrl(remote)
+                  : row.kind === 'master'
+                    ? withBasePath('/panel/')
+                    : undefined;
+                const expanded = managed != null && opened.has(managed.id);
+                return (
+                  <Fragment key={row.key}>
+                    <tr className={'node-row-' + row.kind}>
+                      <td>
+                        {managed ? (
+                          <div className="node-actions">
+                            <button
+                              type="button"
+                              className="node-expander"
+                              aria-expanded={expanded}
+                              aria-label={t('pages.nodes.fleet.history') + ' · ' + managed.name}
+                              onClick={() =>
+                                setOpened((existing) => {
+                                  const next = new Set(existing);
+                                  if (next.has(managed.id)) next.delete(managed.id);
+                                  else next.add(managed.id);
+                                  return next;
+                                })
+                              }
+                            >
+                              {expanded ? '−' : '+'}
+                            </button>
+                            <Checkbox
+                              checked={selectedIds.includes(managed.id)}
+                              disabled={!canSelect(row)}
+                              aria-label={t('pages.nodes.actions') + ' · ' + managed.name}
+                              onChange={(event) =>
+                                onSelectionChange(
+                                  event.target.checked
+                                    ? [...new Set([...selectedIds, managed.id])]
+                                    : selectedIds.filter((id) => id !== managed.id),
+                                )
+                              }
+                            />
+                            <RowAction
+                              label={t('pages.nodes.probe')}
+                              icon={<ThunderboltOutlined aria-hidden />}
+                              onClick={() => onProbe(managed)}
+                            />
+                            <RowAction
+                              label={t('pages.nodes.updatePanel')}
+                              icon={<CloudDownloadOutlined aria-hidden />}
+                              disabled={!isUpdateEligible(managed)}
+                              onClick={() => onUpdateNode(managed)}
+                            />
+                            <RowAction
+                              label={t('edit')}
+                              icon={<EditOutlined aria-hidden />}
+                              onClick={() => onEdit(managed)}
+                            />
+                            <Dropdown
+                              trigger={['click']}
+                              menu={{
+                                items: (['xray', 'panel'] as const).map((target) => ({
+                                  key: target,
+                                  label:
+                                    target === 'xray'
+                                      ? t('pages.nodes.restartXray')
+                                      : t('pages.nodes.restartPanel'),
+                                  icon: <ReloadOutlined aria-hidden />,
+                                  disabled: !managed.enable || restartingIds.has(managed.id),
+                                  onClick: () => onRestart(managed, target),
+                                })),
+                              }}
+                            >
+                              <button
+                                type="button"
+                                aria-label={t('more')}
+                                className="node-icon-action"
+                              >
+                                <MoreOutlined aria-hidden />
+                              </button>
+                            </Dropdown>
+                            <RowAction
+                              label={t('delete')}
+                              icon={<DeleteOutlined aria-hidden />}
+                              danger
+                              onClick={() => onDelete(managed)}
+                            />
+                          </div>
+                        ) : remote ? (
+                          <Tooltip
+                            trigger={['hover', 'focus', 'click']}
+                            title={t('pages.nodes.subNodeTip', {
+                              parent: nameByGuid.get(remote.parentGuid) || '-',
+                            })}
+                          >
+                            <button
+                              type="button"
+                              className="node-system-action node-readonly-action"
+                            >
+                              <ApartmentOutlined aria-hidden />
+                              {t('pages.nodes.subNode')}
+                            </button>
+                          </Tooltip>
+                        ) : (
+                          <span className="node-system-action">
+                            {isFleet ? (
+                              <span className="node-sigma" aria-hidden>
+                                Σ
+                              </span>
+                            ) : (
+                              <LockOutlined aria-hidden />
+                            )}
+                            <span className="node-system-badge">
+                              {isFleet ? t('all') : t('pages.nodes.fleet.master')}
+                            </span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="node-enabled">
+                        {managed ? (
+                          <Switch
+                            size="small"
+                            checked={!!managed.enable}
+                            aria-label={t('pages.nodes.enable')}
+                            onChange={(enable) => onToggleEnable(managed, enable)}
+                          />
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <th scope="row" className="node-name-cell" aria-label={name}>
+                        <div className="node-name">
+                          <span title={remote?.name}>{name}</span>
+                          <small title={remote?.remark}>
+                            {isFleet
+                              ? t('pages.nodes.fleet.fleetScope', { remotes: row.registered - 1 })
+                              : row.kind === 'master'
+                                ? t('pages.nodes.fleet.thisPanel')
+                                : remote?.remark}
+                          </small>
+                        </div>
+                      </th>
+                      <td>
+                        {url ? (
+                          <Tooltip
+                            title={showAddress ? url : undefined}
+                            trigger={['hover', 'focus']}
+                          >
+                            <a
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="node-open-link"
+                            >
+                              {t('pages.nodes.fleet.open')} <span aria-hidden>↗</span>
+                            </a>
+                          </Tooltip>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td>
+                        {isFleet ? (
+                          <Tooltip
+                            trigger={['hover', 'focus', 'click']}
+                            title={
+                              <div className="node-status-tooltip">
+                                <div>
+                                  {t('pages.nodes.fleet.reporting', {
+                                    live: row.reporting,
+                                    total: row.registered,
+                                  })}
+                                </div>
+                                <div>
+                                  {t('pages.nodes.cpu')} · {row.cpuHosts}/{row.registered}
+                                </div>
+                                <div>
+                                  RAM · {row.memoryHosts}/{row.registered}
+                                </div>
+                                <div>{t('pages.nodes.fleet.hostMetrics')}</div>
+                              </div>
+                            }
+                          >
+                            <button
+                              type="button"
+                              className="node-status-button"
+                              data-status={row.reporting ? 'online' : 'unknown'}
+                            >
+                              <StatusDot status={row.reporting ? 'online' : 'unknown'} />
+                              {t('pages.nodes.fleet.reporting', {
+                                live: row.reporting,
+                                total: row.registered,
+                              })}
+                            </button>
+                          </Tooltip>
+                        ) : (
+                          <HealthStatus
+                            node={
+                              remote ?? {
+                                xrayState: host?.xrayState,
+                                xrayError: host?.xrayError,
+                                status: row.telemetry ? 'online' : 'unknown',
+                              }
+                            }
+                            relativeTime={relativeTime}
+                          />
+                        )}
+                      </td>
+                      <td>
+                        <Hardware sample={row.telemetry} fleet={isFleet} system={!remote} />
+                      </td>
+                      <td>
+                        <NetworkSpeedValues
+                          up={row.telemetry?.netUp}
+                          down={row.telemetry?.netDown}
+                          uploadFirst
+                        />
+                      </td>
+                      <td>
+                        <Connections sample={row.telemetry} fleet={isFleet} />
+                      </td>
+                      <td>
+                        {isFleet ? (
+                          <div className="node-cell-stack node-runtime">
+                            <strong>
+                              {row.panelVersions.length > 1 || row.xrayVersions.length > 1
+                                ? t('pages.nodes.fleet.mixed')
+                                : [row.xrayVersions[0], row.panelVersions[0]]
+                                    .filter(Boolean)
+                                    .join(' / ') || '—'}
+                            </strong>
+                            <small>{t('pages.nodes.fleet.uptimeVaries')}</small>
+                          </div>
+                        ) : (
+                          <div className="node-cell-stack node-runtime">
+                            <span title={t('pages.nodes.xrayVersion')}>
+                              Xray <bdi>{host?.xrayVersion || '—'}</bdi>
+                            </span>
+                            <span className="node-panel-line" title={t('pages.nodes.panelVersion')}>
+                              {t('pages.nodes.fleet.panel')} <bdi>{host?.panelVersion || '—'}</bdi>
+                              {managed &&
+                                isUpdateEligible(managed) &&
+                                isPanelUpdateAvailable(
+                                  latestVersion,
+                                  managed.panelVersion || '',
+                                ) && (
+                                  <RowAction
+                                    label={t('pages.nodes.updateAvailable')}
+                                    icon={<CloudDownloadOutlined aria-hidden />}
+                                    onClick={() => onUpdateNode(managed)}
+                                  />
+                                )}
+                            </span>
+                            <small title={t('pages.nodes.uptime')}>
+                              {t('pages.nodes.fleet.uptimeShort')}{' '}
+                              <bdi>
+                                {formatUptime(
+                                  row.telemetry?.uptimeSecs,
+                                  row.telemetry?.uptimeSecs != null,
+                                )}
+                              </bdi>
+                            </small>
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {row.kind === 'remote' ? (
+                          <ClientCounts counts={row.node} />
+                        ) : (
+                          <div className="node-cell-stack node-system-clients">
+                            <strong>
+                              {t('pages.nodes.fleet.clientRecords', {
+                                records: nf.format(
+                                  isFleet ? row.counts.clientCount : row.host.counts.clientCount,
+                                ),
+                              })}
+                            </strong>
+                            <small>
+                              {isFleet
+                                ? t('pages.nodes.fleet.acrossNodes', { total: row.registered })
+                                : nf.format(row.host.counts.inboundCount) +
+                                  ' ' +
+                                  t('pages.nodes.inboundTags')}
+                            </small>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                    {expanded && managed && (
+                      <tr className="node-history-row">
+                        <td colSpan={headers.length}>
+                          <NodeHistoryPanel node={managed} />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }, [
+    i18n.language,
+    latestVersion,
+    loading,
+    nameByGuid,
+    onDelete,
+    onEdit,
+    onProbe,
+    onRestart,
+    onSelectionChange,
+    onToggleEnable,
+    onUpdateNode,
+    opened,
+    relativeTime,
+    restartingIds,
+    rows,
+    selectedIds,
+    showAddress,
+    t,
+  ]);
 
-  const hasSelectable = rows.some(canSelect);
-  const nodeTable = useMemo(
-    () => (
-      <Table<FleetRow>
-        dataSource={rows}
-        columns={columns}
-        tableLayout="fixed"
-        className="node-fleet-table"
-        pagination={false}
-        loading={loading}
-        size="small"
-        rowKey="key"
-        rowClassName={(row) => 'node-row-' + row.kind}
-        rowSelection={
-          hasSelectable
-            ? {
-                columnWidth: 32,
-                selectedRowKeys: selectedIds,
-                renderCell: (_checked, row, _index, checkbox) => (editable(row) ? checkbox : null),
-                getCheckboxProps: (row) => ({ disabled: !canSelect(row) }),
-                onChange: (keys) =>
-                  onSelectionChange(
-                    keys.filter(
-                      (key): key is number =>
-                        typeof key === 'number' &&
-                        rows.some((row) => row.key === key && canSelect(row)),
-                    ),
-                  ),
-              }
-            : undefined
-        }
-        expandable={
-          rows.some(editable)
-            ? {
-                columnWidth: 30,
-                columnTitle: (
-                  <span className="node-visually-hidden">{t('pages.nodes.fleet.history')}</span>
-                ),
-                expandedRowRender: (row) =>
-                  row.kind === 'remote' && <NodeHistoryPanel node={row.node} />,
-                rowExpandable: editable,
-              }
-            : undefined
-        }
-      />
-    ),
-    [columns, hasSelectable, loading, onSelectionChange, rows, selectedIds, t],
-  );
-
-  const addressLabel = t('pages.index.toggleIpVisibility');
   const filterOptions = [
     { value: 'all', label: t('pages.nodes.fleet.allStatuses') },
     { value: 'online', label: t('pages.nodes.statusValues.online') },
@@ -876,6 +1004,7 @@ export default function NodeList({
     { value: 'disabled', label: t('disabled') },
     { value: 'unknown', label: t('pages.nodes.statusValues.unknown') },
   ];
+  const summary = rows.find((row) => row.kind === 'fleet');
 
   return (
     <section
@@ -883,40 +1012,45 @@ export default function NodeList({
       aria-label={t('menu.nodes')}
       style={
         {
-          fontFamily: token.fontFamily,
-          fontSize: token.fontSize,
-          color: token.colorText,
           '--node-text': token.colorText,
           '--node-muted': token.colorTextSecondary,
           '--node-border': token.colorBorderSecondary,
-          '--node-fleet-bg': token.colorPrimaryBg,
-          '--node-master-bg': token.colorSuccessBg,
           '--node-surface': token.colorBgContainer,
-          '--node-radius': token.borderRadius + 'px',
-          '--node-online-dot': token.colorSuccess,
+          '--node-header-bg': token.colorFillQuaternary,
+          '--node-fleet-bg': token.colorFillSecondary,
+          '--node-accent': token.colorPrimary,
         } as CSSProperties
       }
     >
       <header className="nodes-heading">
         <div>
-          <Typography.Title level={2}>{t('menu.nodes')}</Typography.Title>
-          <Typography.Text type="secondary">{t('pages.nodes.fleet.subtitle')}</Typography.Text>
+          <h1>{t('menu.nodes')}</h1>
+          <p>{t('pages.nodes.fleet.subtitle')}</p>
         </div>
-        <Space wrap>
-          <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={onAdd}>
+        <div className="nodes-heading-actions">
+          <Button
+            type="primary"
+            className="nodes-add"
+            icon={<PlusOutlined aria-hidden />}
+            onClick={onAdd}
+          >
             {t('pages.nodes.addNode')}
           </Button>
-          <Button icon={<SafetyCertificateOutlined aria-hidden />} onClick={onMtls}>
+          <Button
+            className="nodes-mtls"
+            icon={<SafetyCertificateOutlined aria-hidden />}
+            onClick={onMtls}
+          >
             {t('pages.nodes.mtls.title')}
           </Button>
-        </Space>
+        </div>
       </header>
       <div className="nodes-toolbar">
         <Input
           type="search"
           prefix={<SearchOutlined aria-hidden />}
           aria-label={t('search')}
-          placeholder={t('search')}
+          placeholder={t('pages.nodes.fleet.searchNodes')}
           allowClear
           value={search}
           onChange={(event) => setSearch(event.target.value)}
@@ -927,54 +1061,37 @@ export default function NodeList({
           value={filter}
           onChange={setFilter}
         />
-        <span className="node-muted">
-          {t('pages.nodes.fleet.registered', {
-            shown: rows.filter((row) => row.kind === 'remote').length,
-            total: nodes.length,
-          })}
-        </span>
-        <Button
-          type="text"
-          aria-label={addressLabel}
-          aria-pressed={showAddress}
-          title={addressLabel}
-          icon={showAddress ? <EyeOutlined aria-hidden /> : <EyeInvisibleOutlined aria-hidden />}
-          onClick={() => setShowAddress((visible) => !visible)}
-        />
         {selectedIds.length > 0 && (
           <Button icon={<CloudDownloadOutlined aria-hidden />} onClick={onUpdateSelected}>
             {t('pages.nodes.updateSelected', { count: selectedIds.length })}
           </Button>
         )}
+        <span className="node-registered">
+          {t('pages.nodes.fleet.registered', { remotes: nodes.length, total: nodes.length + 1 })}
+        </span>
       </div>
-      {isMobile ? (
-        <div className="node-cards">
-          {rows.map((row) => (
-            <article className={'node-card node-row-' + row.kind} key={row.key}>
-              <div className="node-card-heading">
-                {columns.slice(2, 5).map((column, index) => (
-                  <div key={index}>{column.render?.(null, row, index) as ReactNode}</div>
-                ))}
-                {editable(row) && (
-                  <Space>
-                    {columns.slice(0, 2).map((column, index) => (
-                      <span key={index}>{column.render?.(null, row, index) as ReactNode}</span>
-                    ))}
-                  </Space>
-                )}
-              </div>
-              <div className="node-card-metrics">
-                {columns.slice(5).map((column, index) => (
-                  <div key={index}>{column.render?.(null, row, index) as ReactNode}</div>
-                ))}
-              </div>
-              {row.kind === 'remote' && editable(row) && <MobileHistory node={row.node} />}
-            </article>
-          ))}
-        </div>
-      ) : (
-        nodeTable
-      )}
+      {table}
+      <div className="nodes-footnote">
+        <span>
+          {t('pages.nodes.fleet.footnote', {
+            coverage: summary
+              ? summary.reporting + '/' + summary.registered
+              : rows.some((row) => row.kind === 'master' && reportingSample(row.telemetry))
+                ? '1/1'
+                : '0/1',
+          })}
+        </span>
+        <button
+          type="button"
+          className="node-icon-action"
+          aria-label={t('pages.index.toggleIpVisibility')}
+          aria-pressed={showAddress}
+          title={t('pages.index.toggleIpVisibility')}
+          onClick={() => setShowAddress((visible) => !visible)}
+        >
+          {showAddress ? <EyeOutlined aria-hidden /> : <EyeInvisibleOutlined aria-hidden />}
+        </button>
+      </div>
     </section>
   );
 }

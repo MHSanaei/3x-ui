@@ -15,7 +15,6 @@ import {
   message,
 } from 'antd';
 import { useTheme } from '@/hooks/useTheme';
-import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useNodeOverviewQuery } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { useNodeMutations } from '@/api/queries/useNodeMutations';
@@ -59,7 +58,6 @@ function UpdateChannelChoice({ onChange }: { onChange: (dev: boolean) => void })
 export default function NodesPage() {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
-  const { isMobile } = useMediaQuery(1080);
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
   useEffect(() => {
@@ -356,7 +354,6 @@ export default function NodesPage() {
                   fleet={fleet}
                   nodesUpdatedAt={nodesUpdatedAt}
                   loading={loading}
-                  isMobile={isMobile}
                   latestVersion={latestVersion}
                   selectedIds={selectedIds}
                   onSelectionChange={setSelectedIds}

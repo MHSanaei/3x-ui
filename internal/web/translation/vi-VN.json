@@ -1276,13 +1276,13 @@
       "deleteConfirmTitle": "Xóa nút \"{name}\"?",
       "deleteConfirmContent": "Việc này dừng giám sát nút. Panel từ xa không bị ảnh hưởng.",
       "fleet": {
-        "subtitle": "Giám sát bảng điều khiển này và các nút từ xa.",
+        "subtitle": "Giám sát nút chính và tất cả các nút đã kết nối trong một chế độ xem.",
         "allNodes": "Tất cả nút",
         "master": "Nút chính",
         "thisPanel": "Bảng điều khiển này",
         "fleetScope": "Nút chính + {remotes} nút từ xa",
         "reporting": "{live}/{total} đang báo cáo",
-        "registered": "{shown}/{total} nút đã đăng ký",
+        "registered": "{remotes} nút từ xa  ·  {total} tổng cộng",
         "allStatuses": "Mọi trạng thái",
         "open": "Mở",
         "hardware": "CPU / RAM",
@@ -1297,7 +1297,16 @@
         "hostMetrics": "Tốc độ và kết nối được cộng theo từng máy chủ.",
         "runtime": "Môi trường chạy",
         "mixed": "Nhiều phiên bản",
-        "history": "Lịch sử"
+        "history": "Lịch sử",
+        "node": "Nút",
+        "searchNodes": "Tìm nút…",
+        "panel": "Bảng điều khiển",
+        "uptimeShort": "Đã chạy",
+        "uptimeVaries": "Thời gian chạy tùy theo nút",
+        "clientRecords": "{records} hồ sơ máy khách",
+        "acrossNodes": "Trên {total} nút",
+        "connectionDetails": "Chi tiết kết nối",
+        "footnote": "Tổng chỉ tính các nút đang báo cáo ({coverage}). Tải 1, 5 và 15 phút được cộng trên các nút. Di chuột qua trạng thái để xem lần liên lạc cuối và độ trễ."
       },
       "statusValues": {
         "online": "Trực tuyến",

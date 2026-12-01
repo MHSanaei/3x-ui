@@ -1276,13 +1276,13 @@
       "deleteConfirmTitle": "ノード「{name}」を削除しますか？",
       "deleteConfirmContent": "ノードの監視を停止します。リモートパネル自体には影響しません。",
       "fleet": {
-        "subtitle": "このパネルとリモートノードを監視します。",
+        "subtitle": "マスターと接続中の全ノードをまとめて監視します。",
         "allNodes": "全ノード",
         "master": "マスター",
         "thisPanel": "このパネル",
         "fleetScope": "マスターとリモート {remotes} 台",
         "reporting": "{live}/{total} 台が報告中",
-        "registered": "登録済み {shown}/{total} 台",
+        "registered": "リモート {remotes} 台  ·  合計 {total} 台",
         "allStatuses": "すべての状態",
         "open": "開く",
         "hardware": "CPU / RAM",
@@ -1297,7 +1297,16 @@
         "hostMetrics": "転送速度と接続数はホストごとの値を合計しています。",
         "runtime": "実行環境",
         "mixed": "混在",
-        "history": "履歴"
+        "history": "履歴",
+        "node": "ノード",
+        "searchNodes": "ノードを検索…",
+        "panel": "パネル",
+        "uptimeShort": "稼働",
+        "uptimeVaries": "稼働時間はノードによって異なります",
+        "clientRecords": "クライアント登録数 {records}",
+        "acrossNodes": "{total} 台のノード",
+        "connectionDetails": "接続の詳細",
+        "footnote": "集計対象は報告中のノードです ({coverage})。1、5、15 分の負荷は報告中のノードの合計です。状態にカーソルを合わせると最終応答と遅延を確認できます。"
       },
       "statusValues": {
         "online": "オンライン",
