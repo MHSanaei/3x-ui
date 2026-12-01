@@ -812,6 +812,7 @@
         "auth": "Auth",
         "noKernelTun": "非カーネル TUN",
         "keepAlive": "Keep alive",
+        "exportAllPeers": "すべてのピアをエクスポート",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Peer {n} 設定"
       },

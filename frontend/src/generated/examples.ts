@@ -1061,6 +1061,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "sortOrder": 0,
     "xver": 0
   },
+  "InboundInfoPage": {
+    "inbound": null,
+    "peerOffset": 50,
+    "totalPeers": 120
+  },
   "InboundOption": {
     "awgServer": null,
     "enable": true,

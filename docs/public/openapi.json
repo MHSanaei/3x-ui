@@ -4046,6 +4046,31 @@
         ],
         "type": "object"
       },
+      "InboundInfoPage": {
+        "properties": {
+          "inbound": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Inbound"
+              }
+            ],
+            "nullable": true
+          },
+          "peerOffset": {
+            "example": 50,
+            "type": "integer"
+          },
+          "totalPeers": {
+            "example": 120,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "peerOffset",
+          "totalPeers"
+        ],
+        "type": "object"
+      },
       "InboundOption": {
         "properties": {
           "awgServer": {
@@ -7089,6 +7114,104 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/info": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Load inbound information and the first compatible client or a page of up to 50 tunnel peers.",
+        "operationId": "get_panel_api_inbounds_id_info",
+        "description": "Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundInfoPage"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "inbound": null,
+                    "peerOffset": 50,
+                    "totalPeers": 120
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/peerExport": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Stream the source pages for a WireGuard or AmneziaWG peer export.",
+        "operationId": "get_panel_api_inbounds_id_peerExport",
+        "description": "Returns newline-delimited InboundInfoPage objects from one stored snapshot. Each contains at most 50 peers. Export consumers must check offsets and the total before publishing a completed download.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ordered peer pages from one inbound snapshot.",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid inbound or no tunnel peers available for export."
           }
         }
       }

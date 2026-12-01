@@ -813,6 +813,7 @@
         "auth": "Overenie",
         "noKernelTun": "TUN v používateľskom priestore",
         "keepAlive": "Udržiavanie spojenia",
+        "exportAllPeers": "Exportovať všetky uzly",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Konfigurácia peeru {n}"
       },

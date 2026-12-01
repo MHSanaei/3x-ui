@@ -967,6 +967,13 @@ export const InboundFallbackSchema = z.object({
 });
 export type InboundFallback = z.infer<typeof InboundFallbackSchema>;
 
+export const InboundInfoPageSchema = z.object({
+  inbound: z.lazy(() => InboundSchema).nullable().optional(),
+  peerOffset: z.number().int(),
+  totalPeers: z.number().int(),
+});
+export type InboundInfoPage = z.infer<typeof InboundInfoPageSchema>;
+
 export const InboundOptionSchema = z.object({
   awgServer: z.lazy(() => ServerSettingsSchema).nullable().optional(),
   enable: z.boolean(),

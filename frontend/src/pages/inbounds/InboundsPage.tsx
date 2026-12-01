@@ -50,7 +50,7 @@ import { InboundList } from './list';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
 const CloneInboundModal = lazy(() => import('./CloneInboundModal'));
-const InboundInfoModal = lazy(() => import('./info/InboundInfoModal'));
+const InboundInfoModal = lazy(() => import('./info/PagedInboundInfoModal'));
 const AttachClientsModal = lazy(() => import('./clients/AttachClientsModal'));
 const AttachExistingClientsModal = lazy(() => import('./clients/AttachExistingClientsModal'));
 const DetachClientsModal = lazy(() => import('./clients/DetachClientsModal'));
@@ -72,12 +72,6 @@ type RowAction =
   | 'clone';
 
 type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
-
-interface ClientMatchTarget {
-  id?: string;
-  email?: string;
-  password?: string;
-}
 
 export default function InboundsPage() {
   const { t } = useTranslation();
@@ -163,7 +157,6 @@ export default function InboundsPage() {
 
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoDbInbound, setInfoDbInbound] = useState<DBInbound | null>(null);
-  const [infoClientIndex, setInfoClientIndex] = useState(0);
 
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachSource, setAttachSource] = useState<DBInbound | null>(null);
@@ -310,25 +303,13 @@ export default function InboundsPage() {
     [dbInbounds, projectChildThroughMaster],
   );
 
-  const findClientIndex = useCallback((dbInbound: DBInbound, client: ClientMatchTarget | null) => {
-    if (!client) return 0;
-    const settings = coerceInboundJsonField(dbInbound.settings) as {
-      clients?: ClientMatchTarget[];
-    };
-    const clients = settings.clients || [];
-    const idx = clients.findIndex((c) => {
-      if (!c) return false;
-      switch (dbInbound.protocol) {
-        case 'trojan':
-        case 'shadowsocks':
-        case 'masque':
-          return c.password === client.password && c.email === client.email;
-        default:
-          return c.id === client.id && c.email === client.email;
-      }
-    });
-    return idx >= 0 ? idx : 0;
-  }, []);
+  const projectInfoInbound = useCallback(
+    (inbound: DBInbound) => {
+      inbound.fallbackParent = infoDbInbound?.fallbackParent ?? null;
+      return checkFallback(inbound);
+    },
+    [checkFallback, infoDbInbound?.fallbackParent],
+  );
 
   const exportInboundLinks = useCallback(
     (dbInbound: DBInbound) => {
@@ -640,7 +621,6 @@ export default function InboundsPage() {
       // and then operate on the rehydrated record.
       const hydratingKeys: RowAction[] = [
         'edit',
-        'showInfo',
         'export',
         'subs',
         'clipboard',
@@ -658,8 +638,7 @@ export default function InboundsPage() {
           openEdit(target);
           break;
         case 'showInfo':
-          setInfoDbInbound(checkFallback(target));
-          setInfoClientIndex(findClientIndex(target, null));
+          setInfoDbInbound(target);
           setInfoOpen(true);
           break;
         case 'export':
@@ -706,8 +685,6 @@ export default function InboundsPage() {
     [
       hydrateInbound,
       openEdit,
-      checkFallback,
-      findClientIndex,
       exportInboundLinks,
       exportInboundSubs,
       exportInboundClipboard,
@@ -833,22 +810,25 @@ export default function InboundsPage() {
             availableNodesFetched={nodesFetched}
           />
         </LazyMount>
-        <LazyMount when={infoOpen}>
-          <InboundInfoModal
-            open={infoOpen}
-            onClose={() => setInfoOpen(false)}
-            dbInbound={infoDbInbound}
-            clientIndex={infoClientIndex}
-            expireDiff={expireDiff}
-            trafficDiff={trafficDiff}
-            ipLimitEnable={ipLimitEnable}
-            tgBotEnable={tgBotEnable}
-            subSettings={subSettings}
-            hosts={hosts}
-            lastOnlineMap={lastOnlineMap}
-            nodeAddress={infoNodeAddress}
-          />
-        </LazyMount>
+        {infoOpen && infoDbInbound && (
+          <LazyMount when={infoOpen}>
+            <InboundInfoModal
+              open={infoOpen}
+              onClose={() => setInfoOpen(false)}
+              key={infoDbInbound.id}
+              inboundID={infoDbInbound.id}
+              projectInbound={projectInfoInbound}
+              expireDiff={expireDiff}
+              trafficDiff={trafficDiff}
+              ipLimitEnable={ipLimitEnable}
+              tgBotEnable={tgBotEnable}
+              subSettings={subSettings}
+              hosts={hosts}
+              lastOnlineMap={lastOnlineMap}
+              nodeAddress={infoNodeAddress}
+            />
+          </LazyMount>
+        )}
         <LazyMount when={attachOpen}>
           <AttachClientsModal
             open={attachOpen}

@@ -812,6 +812,7 @@
         "auth": "Auth",
         "noKernelTun": "TUN без kernel",
         "keepAlive": "Keep alive",
+        "exportAllPeers": "Експортувати всіх пірів",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Конфіг Peer {n}"
       },

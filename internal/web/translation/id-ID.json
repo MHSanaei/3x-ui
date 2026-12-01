@@ -812,6 +812,7 @@
         "auth": "Auth",
         "noKernelTun": "TUN tanpa kernel",
         "keepAlive": "Keep alive",
+        "exportAllPeers": "Ekspor semua peer",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Konfig Peer {n}"
       },

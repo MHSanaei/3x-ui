@@ -812,6 +812,7 @@
         "auth": "Auth",
         "noKernelTun": "Çekirdeksiz TUN",
         "keepAlive": "Canlı tut",
+        "exportAllPeers": "Tüm eşleri dışa aktar",
         "peerNumber": "Eş {n}",
         "peerNumberConfig": "Peer {n} Yapılandırması"
       },

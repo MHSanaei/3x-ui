@@ -813,6 +813,7 @@
         "auth": "Auth",
         "noKernelTun": "No-kernel TUN",
         "keepAlive": "Keep alive",
+        "exportAllPeers": "Export all peers",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Peer {n} config"
       },

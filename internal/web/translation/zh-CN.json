@@ -812,6 +812,7 @@
         "auth": "认证",
         "noKernelTun": "非内核 TUN",
         "keepAlive": "Keep alive",
+        "exportAllPeers": "导出所有对等端",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Peer {n} 配置"
       },

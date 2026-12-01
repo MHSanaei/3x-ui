@@ -912,6 +912,12 @@ export interface InboundFallback {
   xver: number;
 }
 
+export interface InboundInfoPage {
+  inbound?: Inbound | null;
+  peerOffset: number;
+  totalPeers: number;
+}
+
 export interface InboundOption {
   awgServer?: ServerSettings | null;
   enable: boolean;
