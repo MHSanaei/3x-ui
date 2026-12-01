@@ -811,6 +811,8 @@
         "followRedirect": "Yönlendirmeyi Takip Et",
         "auth": "Auth",
         "noKernelTun": "Çekirdeksiz TUN",
+        "clientAllowedIPs": "İstemci AllowedIPs",
+        "clientAllowedIPsHint": "İstemcinin tünel üzerinden gönderdiği rotalar; indirilen yapılandırmaların ve QR kodlarının AllowedIPs satırına yazılır. Virgülle ayrılmış IP veya CIDR; boş = tüm trafik (0.0.0.0/0, ::/0).",
         "keepAlive": "Canlı tut",
         "peerNumber": "Eş {n}",
         "peerNumberConfig": "Peer {n} Yapılandırması"

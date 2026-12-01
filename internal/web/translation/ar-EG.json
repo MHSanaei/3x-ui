@@ -811,6 +811,8 @@
         "followRedirect": "FollowRedirect",
         "auth": "Auth",
         "noKernelTun": "TUN بدون نواة",
+        "clientAllowedIPs": "AllowedIPs للعميل",
+        "clientAllowedIPsHint": "المسارات التي يرسلها العميل عبر النفق، تُكتب في AllowedIPs ضمن الإعدادات المنزّلة ورموز QR. عناوين IP أو CIDR مفصولة بفواصل؛ الفراغ = كل حركة المرور (0.0.0.0/0, ::/0).",
         "keepAlive": "Keep alive",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "تكوين Peer {n}"

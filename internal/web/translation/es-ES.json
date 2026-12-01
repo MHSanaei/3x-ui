@@ -811,6 +811,8 @@
         "followRedirect": "FollowRedirect",
         "auth": "Auth",
         "noKernelTun": "TUN sin kernel",
+        "clientAllowedIPs": "AllowedIPs del cliente",
+        "clientAllowedIPsHint": "Rutas que el cliente envía por el túnel; se escriben en AllowedIPs de las configuraciones descargadas y los códigos QR. IPs o CIDR separados por comas; vacío = todo el tráfico (0.0.0.0/0, ::/0).",
         "keepAlive": "Keep alive",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Config Peer {n}"

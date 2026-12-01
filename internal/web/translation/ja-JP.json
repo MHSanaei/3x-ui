@@ -811,6 +811,8 @@
         "followRedirect": "FollowRedirect",
         "auth": "Auth",
         "noKernelTun": "非カーネル TUN",
+        "clientAllowedIPs": "クライアント AllowedIPs",
+        "clientAllowedIPsHint": "クライアントがトンネル経由で送る経路。ダウンロードする設定と QR コードの AllowedIPs に書き込まれます。IP または CIDR をカンマ区切りで指定。空欄 = 全トラフィック (0.0.0.0/0, ::/0)。",
         "keepAlive": "Keep alive",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Peer {n} 設定"

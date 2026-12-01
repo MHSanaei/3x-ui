@@ -812,6 +812,8 @@
         "followRedirect": "Sledovať presmerovanie",
         "auth": "Overenie",
         "noKernelTun": "TUN v používateľskom priestore",
+        "clientAllowedIPs": "AllowedIPs klienta",
+        "clientAllowedIPsHint": "Trasy, ktoré klient posiela cez tunel; zapisujú sa do AllowedIPs v stiahnutých konfiguráciách a QR kódoch. IP alebo CIDR oddelené čiarkami; prázdne = všetka prevádzka (0.0.0.0/0, ::/0).",
         "keepAlive": "Udržiavanie spojenia",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Konfigurácia peeru {n}"

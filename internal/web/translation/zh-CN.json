@@ -811,6 +811,8 @@
         "followRedirect": "FollowRedirect",
         "auth": "认证",
         "noKernelTun": "非内核 TUN",
+        "clientAllowedIPs": "客户端 AllowedIPs",
+        "clientAllowedIPsHint": "客户端经隧道发送的路由，写入下载配置和二维码的 AllowedIPs。以逗号分隔的 IP 或 CIDR；留空 = 全部流量 (0.0.0.0/0, ::/0)。",
         "keepAlive": "Keep alive",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Peer {n} 配置"

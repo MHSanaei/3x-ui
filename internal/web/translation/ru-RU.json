@@ -812,6 +812,8 @@
         "followRedirect": "FollowRedirect",
         "auth": "Auth",
         "noKernelTun": "TUN без kernel",
+        "clientAllowedIPs": "AllowedIPs клиента",
+        "clientAllowedIPsHint": "Маршруты, которые клиент отправляет через туннель; записываются в AllowedIPs скачиваемых конфигов и QR-кодов. IP или CIDR через запятую; пусто = весь трафик (0.0.0.0/0, ::/0).",
         "keepAlive": "Keep alive",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Конфиг Peer {n}"

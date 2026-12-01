@@ -811,6 +811,8 @@
         "followRedirect": "FollowRedirect",
         "auth": "Auth",
         "noKernelTun": "TUN tanpa kernel",
+        "clientAllowedIPs": "AllowedIPs klien",
+        "clientAllowedIPsHint": "Rute yang dikirim klien melalui tunnel, ditulis ke AllowedIPs pada konfigurasi unduhan dan kode QR. IP atau CIDR dipisahkan koma; kosong = semua lalu lintas (0.0.0.0/0, ::/0).",
         "keepAlive": "Keep alive",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Konfig Peer {n}"

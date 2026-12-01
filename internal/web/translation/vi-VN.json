@@ -811,6 +811,8 @@
         "followRedirect": "FollowRedirect",
         "auth": "Auth",
         "noKernelTun": "TUN không kernel",
+        "clientAllowedIPs": "AllowedIPs của client",
+        "clientAllowedIPsHint": "Các tuyến client gửi qua đường hầm, ghi vào AllowedIPs của cấu hình tải về và mã QR. IP hoặc CIDR phân tách bằng dấu phẩy; để trống = toàn bộ lưu lượng (0.0.0.0/0, ::/0).",
         "keepAlive": "Keep alive",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Cấu hình Peer {n}"
