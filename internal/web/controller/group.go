@@ -3,7 +3,9 @@ package controller
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -260,12 +262,45 @@ func (a *GroupController) exportSubLinks(c *gin.Context) {
 		return
 	}
 
-	c.Header("Content-Type", "text/plain; charset=utf-8")
-	c.Header("Content-Disposition", `attachment; filename="sub-links.txt"`)
-	c.Header("Cache-Control", "no-store")
-	out := bufio.NewWriter(c.Writer)
+	serveGroupSubscriptionExport(c, links, func(visit func(email, subID string) error) error {
+		return a.clientService.WalkGroupSubscriptionClients(c.Request.Context(), group, visit)
+	})
+}
+
+func serveGroupSubscriptionExport(c *gin.Context, links service.PanelSubscriptionLinks, walk func(func(email, subID string) error) error) {
+	file, err := os.CreateTemp("", "x-ui-group-links-*.txt")
+	if err != nil {
+		groupSubscriptionExportFailed(c, err)
+		return
+	}
+	defer func() {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+	}()
+
+	// Stage the output so a mid-query failure cannot publish a partial download.
+	if err := writeGroupSubscriptionExport(file, links, walk); err != nil {
+		groupSubscriptionExportFailed(c, err)
+		return
+	}
+	size, err := file.Seek(0, io.SeekCurrent)
+	if err == nil {
+		_, err = file.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		groupSubscriptionExportFailed(c, err)
+		return
+	}
+	c.DataFromReader(http.StatusOK, size, "text/plain; charset=utf-8", file, map[string]string{
+		"Content-Disposition": `attachment; filename="sub-links.txt"`,
+		"Cache-Control":       "no-store",
+	})
+}
+
+func writeGroupSubscriptionExport(dst io.Writer, links service.PanelSubscriptionLinks, walk func(func(email, subID string) error) error) error {
+	out := bufio.NewWriter(dst)
 	first := true
-	err = a.clientService.WalkGroupSubscriptionClients(c.Request.Context(), group, func(email, subID string) error {
+	err := walk(func(email, subID string) error {
 		if !first {
 			if err := out.WriteByte('\n'); err != nil {
 				return err
@@ -281,14 +316,15 @@ func (a *GroupController) exportSubLinks(c *gin.Context) {
 		}
 		return nil
 	})
-	if err == nil {
-		err = out.Flush()
+	if err != nil {
+		return err
 	}
-	if err != nil && c.Request.Context().Err() == nil {
+	return out.Flush()
+}
+
+func groupSubscriptionExportFailed(c *gin.Context, err error) {
+	if c.Request.Context().Err() == nil {
 		logger.Warning("group subscription export failed:", err)
-		if !c.Writer.Written() {
-			c.Header("Content-Disposition", "")
-			c.String(http.StatusInternalServerError, "%s", I18nWeb(c, "somethingWentWrong"))
-		}
+		c.String(http.StatusInternalServerError, "%s", I18nWeb(c, "somethingWentWrong"))
 	}
 }

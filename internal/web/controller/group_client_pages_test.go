@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -230,6 +231,37 @@ func TestGroupAdjustCapsReportedSkipsWithoutChangingExplicitResponses(t *testing
 	}
 }
 
+func TestGroupSubscriptionExportRejectsFailedReadBeforeSendingFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	t.Setenv("TEMP", dir)
+
+	router := gin.New()
+	router.GET("/export", func(c *gin.Context) {
+		links := service.PanelSubscriptionLinks{Enable: true, URI: "https://sub.example.test/plain/"}
+		serveGroupSubscriptionExport(c, links, func(visit func(string, string) error) error {
+			for i := range 300 {
+				if err := visit(fmt.Sprintf("client-%03d", i), "example-id"); err != nil {
+					return err
+				}
+			}
+			return errors.New("injected client query failure after reading several pages")
+		})
+	})
+	req := httptest.NewRequest(http.MethodGet, "/export", nil)
+	out := httptest.NewRecorder()
+	router.ServeHTTP(out, req)
+	if out.Code != http.StatusInternalServerError || out.Header().Get("Content-Disposition") != "" ||
+		strings.Contains(out.Body.String(), "https://sub.example.test") {
+		t.Fatalf("failed export sent HTTP %d, disposition %q, and %d bytes", out.Code, out.Header().Get("Content-Disposition"), out.Body.Len())
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("temporary export leaked after failure: %v (%v)", files, err)
+	}
+}
+
 func TestGroupSubscriptionExportAndPagingHTTP(t *testing.T) {
 	sizes := []int{1000}
 	if os.Getenv("XUI_SCALE_TEST") != "" {
@@ -276,7 +308,8 @@ func testGroupSubscriptionExportAndPaging(t *testing.T, size int) {
 	}
 	out := groupAPIRequest(router, http.MethodGet, "/groups/subLinks/export?group=staff", "")
 	lines := strings.Split(out.Body.String(), "\n")
-	if out.Code != http.StatusOK || out.Header().Get("Cache-Control") != "no-store" || len(lines) != total {
+	if out.Code != http.StatusOK || out.Header().Get("Cache-Control") != "no-store" || len(lines) != total ||
+		out.Header().Get("Content-Length") != fmt.Sprint(out.Body.Len()) {
 		t.Fatalf("export returned HTTP %d and %d rows, want %d rows", out.Code, len(lines), total)
 	}
 	for index, line := range lines {
