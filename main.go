@@ -170,33 +170,27 @@ func runWebServer() {
 			go monitor.Run(monitorCtx)
 		}
 	}
-	for {
-		sig := <-sigCh
-
-		switch sig {
+	for shutdown := false; !shutdown; {
+		switch <-sigCh {
 		case syscall.SIGHUP:
 			logger.Info("Received SIGHUP signal. Restarting servers...")
 
 			var nextWeb *web.Server
 			var nextSub *sub.Server
-			restartXray, err := runPanelRestart(sigCh, panelRestartTimeout,
+			pending, err := runPanelRestart(sigCh, panelRestartTimeout,
 				panelRestartPhase{"panel shutdown", server.StopPanelOnly},
-				panelRestartPhase{"subscription shutdown", subServer.Stop},
-				panelRestartPhase{"panel startup", func() error {
+				panelRestartPhase{"subscription shutdown", subServer.StopWithContext},
+				panelRestartPhase{"panel startup", func(context.Context) error {
 					nextWeb = web.NewServer(sub.NewLinkProvider())
 					global.SetWebServer(nextWeb)
 					return nextWeb.StartPanelOnly()
 				}},
-				panelRestartPhase{"subscription startup", func() error {
+				panelRestartPhase{"subscription startup", func(context.Context) error {
 					nextSub = sub.NewServer()
 					global.SetSubServer(nextSub)
 					return nextSub.Start()
 				}},
 			)
-			if errors.Is(err, errPanelRestartInterrupted) {
-				log.Print(err)
-				return
-			}
 			if err != nil {
 				if errors.Is(err, context.DeadlineExceeded) {
 					logPanelRestartStacks()
@@ -206,7 +200,8 @@ func runWebServer() {
 			server, subServer = nextWeb, nextSub
 			log.Println("Web server restarted successfully.")
 			log.Println("Sub server restarted successfully.")
-			if restartXray {
+			shutdown = pending.shutdown
+			if pending.restartXray && !shutdown {
 				if err := server.RestartXray(service.XrayOriginSignal); err != nil {
 					logger.Error("Failed to restart xray-core:", err)
 				}
@@ -219,22 +214,20 @@ func runWebServer() {
 			}
 
 		default:
-			if stopTunnelHealthMonitor != nil {
-				stopTunnelHealthMonitor()
-			}
-
-			// --- FIX FOR TELEGRAM BOT CONFLICT (409) on full shutdown ---
-			tgbot.StopBot()
-			// ------------------------------------------------------------
-
-			if err := server.Stop(); err != nil {
-				logger.Error("Server shutdown failed:", err)
-			}
-			_ = subServer.Stop()
-			log.Println("Shutting down servers.")
-			return
+			shutdown = true
 		}
 	}
+
+	if stopTunnelHealthMonitor != nil {
+		stopTunnelHealthMonitor()
+	}
+	// Stop polling before process exit to avoid Telegram 409 conflicts.
+	tgbot.StopBot()
+	if err := server.Stop(); err != nil {
+		logger.Error("Server shutdown failed:", err)
+	}
+	_ = subServer.Stop()
+	log.Println("Shutting down servers.")
 }
 
 // resetSetting resets all panel settings to their default values.

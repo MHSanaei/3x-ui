@@ -789,22 +789,22 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 
 // Stop gracefully shuts down the web server, stops Xray, cron jobs, and Telegram bot.
 func (s *Server) Stop() error {
-	return s.stop(true, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.stop(ctx, true, true)
 }
 
-func (s *Server) StopPanelOnly() error {
-	return s.stop(false, true)
+func (s *Server) StopPanelOnly(ctx context.Context) error {
+	return s.stop(ctx, false, true)
 }
 
-func (s *Server) stop(stopXray bool, stopTgBot bool) error {
+func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error {
 	s.cancel()
 	var err1 error
 	var err2 error
 	if s.httpServer != nil {
 		err1 = runPanelStopPhase("http drain", func() error {
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer shutdownCancel()
-			return s.httpServer.Shutdown(shutdownCtx)
+			return s.httpServer.Shutdown(ctx)
 		})
 		if err1 != nil && !stopXray {
 			return fmt.Errorf("drain old panel HTTP requests: %w", err1)

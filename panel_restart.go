@@ -15,16 +15,20 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/sys"
 )
 
-const panelRestartTimeout = 45 * time.Second
-
-var errPanelRestartInterrupted = errors.New("panel restart interrupted by shutdown")
+// Each listener can take up to 30 seconds to drain ordinary HTTP traffic.
+const panelRestartTimeout = 75 * time.Second
 
 type panelRestartPhase struct {
 	name string
-	run  func() error
+	run  func(context.Context) error
 }
 
-func runPanelRestart(signals <-chan os.Signal, budget time.Duration, phases ...panelRestartPhase) (bool, error) {
+type panelRestartSignals struct {
+	shutdown    bool
+	restartXray bool
+}
+
+func runPanelRestart(signals <-chan os.Signal, budget time.Duration, phases ...panelRestartPhase) (panelRestartSignals, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	var phase atomic.Pointer[panelRestartPhase]
@@ -39,7 +43,7 @@ func runPanelRestart(signals <-chan os.Signal, budget time.Duration, phases ...p
 			phase.Store(step)
 			started := time.Now()
 			log.Printf("panel restart phase=%s state=started", step.name)
-			err := step.run()
+			err := step.run(ctx)
 			log.Printf("panel restart phase=%s state=finished duration=%s error=%v", step.name, time.Since(started), err)
 			if err != nil {
 				result <- fmt.Errorf("%s: %w", step.name, err)
@@ -49,7 +53,7 @@ func runPanelRestart(signals <-chan os.Signal, budget time.Duration, phases ...p
 		result <- ctx.Err()
 	}()
 
-	restartXray := false
+	var pending panelRestartSignals
 	phaseName := func() string {
 		if current := phase.Load(); current != nil {
 			return current.name
@@ -60,11 +64,11 @@ func runPanelRestart(signals <-chan os.Signal, budget time.Duration, phases ...p
 		select {
 		case err := <-result:
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return false, fmt.Errorf("%s exceeded the %s panel restart deadline: %w", phaseName(), budget, ctx.Err())
+				return pending, fmt.Errorf("%s exceeded the %s panel restart deadline: %w", phaseName(), budget, ctx.Err())
 			}
-			return restartXray, err
+			return pending, err
 		case <-ctx.Done():
-			return false, fmt.Errorf("%s exceeded the %s panel restart deadline: %w", phaseName(), budget, ctx.Err())
+			return pending, fmt.Errorf("%s exceeded the %s panel restart deadline: %w", phaseName(), budget, ctx.Err())
 		case sig, ok := <-signals:
 			if !ok {
 				signals = nil
@@ -74,9 +78,11 @@ func runPanelRestart(signals <-chan os.Signal, budget time.Duration, phases ...p
 			case syscall.SIGHUP:
 				continue
 			case sys.SIGUSR1:
-				restartXray = true
+				pending.restartXray = true
 			default:
-				return false, fmt.Errorf("%w during %s (%s)", errPanelRestartInterrupted, phaseName(), sig)
+				// Let the current restart finish within its existing deadline,
+				// then let the signal loop stop the new generation gracefully.
+				pending.shutdown = true
 			}
 		}
 	}
