@@ -229,11 +229,8 @@ func (a *ClientController) beginBulkDetach(c *gin.Context, req bulkDetachRequest
 	err := detachJobs.start(req.RequestID, req.InboundIds[0], *req.Selection, func(plan *service.DetachPlan, progress func(int)) (*service.DetachSelectionResult, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		result, restart, err := a.clientService.ApplyDetachPlan(ctx, plan, progress)
-		if restart {
-			a.xrayService.SetToNeedRestart()
-		}
-		if err == nil {
+		result, err := a.clientService.ApplyDetachPlan(ctx, plan, progress)
+		if err == nil || (result != nil && result.Detached > 0) {
 			notifyClientsChanged()
 		}
 		return result, err

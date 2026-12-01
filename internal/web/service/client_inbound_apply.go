@@ -25,12 +25,17 @@ import (
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
 // client: it drops the credential only, so the restart is queued here, not left to a config diff.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
+	on := restartAfterClientRemoval()
+	if on && removalLeavesXraySessions(inbound) {
+		pendingXraySessionDrop.Store(true)
+	}
+	return on
+}
+
+func restartAfterClientRemoval() bool {
 	on, err := (&SettingService{}).GetRestartXrayOnClientDisable()
 	if err != nil {
 		logger.Warning("get RestartXrayOnClientDisable failed:", err)
-	}
-	if on && removalLeavesXraySessions(inbound) {
-		pendingXraySessionDrop.Store(true)
 	}
 	return on
 }

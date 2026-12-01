@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,76 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
+
+type scopedDetachRuntimeProbe struct {
+	fakeNodeRuntime
+	removed []string
+	updated *model.Inbound
+}
+
+func (p *scopedDetachRuntimeProbe) RemoveUser(_ context.Context, _ *model.Inbound, email string) error {
+	p.removed = append(p.removed, email)
+	return nil
+}
+
+func (p *scopedDetachRuntimeProbe) UpdateInbound(_ context.Context, _, next *model.Inbound) error {
+	p.updated = next
+	return nil
+}
+
+func TestScopedDetachAppliesLocalRuntimeBeforeReturning(t *testing.T) {
+	for _, protocol := range []model.Protocol{model.VLESS, model.TUIC} {
+		t.Run(string(protocol), func(t *testing.T) {
+			cleanup, err := testpg.IsolatePackage("scoped_detach_runtime")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(cleanup)
+			setupBulkDB(t)
+			probe := &scopedDetachRuntimeProbe{}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(probe)
+			clients := []model.Client{
+				{Email: "detach-live@test", ID: "c10b9d71-71ac-42b5-bc9d-a2697d9dbfa1", Enable: true},
+				{Email: "keep-live@test", ID: "c10b9d71-71ac-42b5-bc9d-a2697d9dbfa2", Enable: true},
+			}
+			inbound := mkInbound(t, 24004, protocol, clientsSettings(t, clients))
+			svc := &ClientService{}
+			if err := svc.SyncInbound(nil, inbound.Id, clients); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range clients {
+				traffic := xray.ClientTraffic{Email: c.Email, InboundId: inbound.Id, Enable: true}
+				if err := database.GetDB().Create(&traffic).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec, err := svc.GetRecordByEmail(nil, clients[0].Email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := NewDetachPlan(inbound.Id, DetachSelection{Mode: "explicit", ClientIDs: []int{rec.Id}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := svc.ApplyDetachPlan(t.Context(), plan, nil); err != nil || result.Detached != 1 {
+				t.Fatalf("detach = %+v, err %v", result, err)
+			}
+			if protocol == model.VLESS {
+				if !slices.Equal(probe.removed, []string{clients[0].Email}) {
+					t.Fatalf("live core removals = %v", probe.removed)
+				}
+			} else {
+				if probe.updated == nil {
+					t.Fatal("local TUIC listener still has its old config")
+				}
+				remaining, err := (&InboundService{}).GetClients(probe.updated)
+				if err != nil || !slices.Equal(emailsOf(remaining), []string{clients[1].Email}) {
+					t.Fatalf("runtime clients = %v, err %v", emailsOf(remaining), err)
+				}
+			}
+		})
+	}
+}
 
 func TestScopedDetachMembershipAndPagination(t *testing.T) {
 	cleanup, err := testpg.IsolatePackage("scoped_detach")
@@ -99,7 +170,7 @@ func TestScopedDetachMembershipAndPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	var processed int
-	result, _, err := svc.ApplyDetachPlan(ctx, plan, func(n int) { processed = n })
+	result, err := svc.ApplyDetachPlan(ctx, plan, func(n int) { processed = n })
 	if err != nil || result.Detached != 121 || result.Skipped != 3 || result.Errors != 0 || processed != 124 {
 		t.Fatalf("scoped apply: %+v, processed %d, error %v", result, processed, err)
 	}
@@ -164,21 +235,21 @@ func TestScopedDetachQueuesOfflineNodeAndRollsBackInvalidSettings(t *testing.T) 
 	if err := db.Model(source).Update("settings", "{}").Error; err != nil {
 		t.Fatal(err)
 	}
-	failed, _, err := svc.ApplyDetachPlan(t.Context(), plan, nil)
+	failed, err := svc.ApplyDetachPlan(t.Context(), plan, nil)
 	if err == nil || failed.Detached != 0 || failed.Errors != 1 {
 		t.Fatalf("malformed settings should fail atomically: %+v, error %v", failed, err)
 	}
 	if err := db.Model(source).Update("settings", validSettings).Error; err != nil {
 		t.Fatal(err)
 	}
-	res, restart, err := svc.ApplyDetachPlan(t.Context(), plan, nil)
-	if err != nil || res.Detached != 1 || !res.NodePending || restart {
-		t.Fatalf("offline detach result: %+v, restart=%v, error %v", res, restart, err)
+	res, err := svc.ApplyDetachPlan(t.Context(), plan, nil)
+	if err != nil || res.Detached != 1 || !res.NodePending {
+		t.Fatalf("offline detach result: %+v, error %v", res, err)
 	}
 	if err := db.First(&node, node.Id).Error; err != nil || !node.ConfigDirty {
 		t.Fatalf("node was not queued for reconciliation: %+v, error %v", node, err)
 	}
-	retry, _, err := svc.ApplyDetachPlan(t.Context(), plan, nil)
+	retry, err := svc.ApplyDetachPlan(t.Context(), plan, nil)
 	if err != nil || retry.Detached != 0 || retry.Skipped != 1 {
 		t.Fatalf("retry = %+v, error %v", retry, err)
 	}

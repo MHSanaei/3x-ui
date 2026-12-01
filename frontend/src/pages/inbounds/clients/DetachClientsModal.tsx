@@ -212,6 +212,12 @@ function DetachClientPicker({
           if (!status.running) {
             setJobId(undefined);
             requestId.current = undefined;
+            if (status.error && status.result?.detached) {
+              messages.warning(status.error);
+              onDetached?.();
+              onClose();
+              return;
+            }
             if (status.result) {
               const { detached, skipped, errors, nodePending } = status.result;
               if (errors > 0)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const (
@@ -202,11 +203,11 @@ func (p *DetachPlan) Total() int { return len(p.ids) }
 
 // ApplyDetachPlan updates the source settings once, even for a large selection.
 // SQL lookup/delta batches are bounded and commit with the same membership check.
-func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, progress func(int)) (*DetachSelectionResult, bool, error) {
+func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, progress func(int)) (*DetachSelectionResult, error) {
 	defer lockInbound(p.inboundID).Unlock()
 	result := &DetachSelectionResult{}
-	var restart bool
-	var inbound model.Inbound
+	var previous, inbound model.Inbound
+	var removedEnabled []string
 	err := runSerializedTx(func(tx *gorm.DB) error {
 		if p.generation != database.ConnectionGeneration() || (p.scope != nil && !p.scope.matches(p.inboundID)) {
 			return errors.New("client detachment selection expired")
@@ -241,10 +242,12 @@ func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, prog
 		if len(emails) == 0 {
 			return nil
 		}
-		settings, removedEnabled, err := detachClientSettings(inbound.Settings, emails)
+		settings, removed, err := detachClientSettings(inbound.Settings, emails)
 		if err != nil {
 			return err
 		}
+		previous = inbound
+		removedEnabled = removed
 		if settings != inbound.Settings {
 			if err := tx.Model(&inbound).Update("settings", settings).Error; err != nil {
 				return err
@@ -257,50 +260,95 @@ func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, prog
 			result.NodePending = true
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
-		restart = removedEnabled && inbound.Enable
 		return nil
 	})
 	if err != nil {
-		return &DetachSelectionResult{Skipped: result.Skipped, Errors: p.Total() - result.Skipped}, false, err
+		return &DetachSelectionResult{Skipped: result.Skipped, Errors: p.Total() - result.Skipped}, err
 	}
 	if result.Detached > 0 {
 		InvalidateSubData()
 	}
-	if restart {
-		endDroppedClientSessions(&inbound)
+	if inbound.NodeID == nil && inbound.Enable && len(removedEnabled) > 0 {
+		if err := applyLocalScopedDetach(ctx, &previous, &inbound, removedEnabled); err != nil {
+			(&XrayService{}).SetToNeedReconcile()
+			return result, fmt.Errorf("memberships detached, but the local runtime has not applied the change: %w", err)
+		}
 	}
-	return result, restart, nil
+	return result, nil
 }
 
-func detachClientSettings(raw string, emails map[string]struct{}) (string, bool, error) {
+// Apply runtime changes after commit so the traffic writer stays free during RPC.
+func applyLocalScopedDetach(ctx context.Context, previous, inbound *model.Inbound, emails []string) error {
+	inbounds := &InboundService{}
+	core := &XrayService{}
+	rt, err := inbounds.runtimeFor(inbound)
+	if servedOutsideXray(inbound.Protocol) {
+		if err != nil {
+			return err
+		}
+		next, err := inbounds.buildInboundForLocalRuntime(database.GetDB(), inbound)
+		if err != nil {
+			return err
+		}
+		return rt.UpdateInbound(ctx, previous, next)
+	}
+
+	dropSessions := removalLeavesXraySessions(inbound) && restartAfterClientRemoval()
+	if err == nil && len(emails) <= nodeBulkPushThreshold && inbound.Protocol != model.WireGuard {
+		for _, email := range emails {
+			err = rt.RemoveUser(ctx, inbound, email)
+			if err != nil && !xray.IsMissingUserErr(err) {
+				break
+			}
+			err = nil
+		}
+		if err == nil && !dropSessions {
+			return nil
+		}
+	}
+	if !core.IsXrayRunning() {
+		return nil
+	}
+	// Large selections and failed live removals reconcile before the job finishes.
+	err = core.restartXrayFrom(false, XrayOriginConfigChange, "", dropSessions)
+	if err != nil && dropSessions {
+		pendingXraySessionDrop.Store(true)
+	}
+	return err
+}
+
+func detachClientSettings(raw string, emails map[string]struct{}) (string, []string, error) {
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
-		return "", false, err
+		return "", nil, err
 	}
 	var clients []json.RawMessage
 	if err := json.Unmarshal(settings["clients"], &clients); err != nil {
-		return "", false, fmt.Errorf("read inbound clients: %w", err)
+		return "", nil, fmt.Errorf("read inbound clients: %w", err)
 	}
 	kept := make([]json.RawMessage, 0, len(clients))
-	removedEnabled := false
+	var removedEnabled []string
 	for _, client := range clients {
 		var identity struct {
 			Email  string
 			Enable json.RawMessage
 		}
 		err := json.Unmarshal(client, &identity)
-		if _, remove := emails[strings.TrimSpace(identity.Email)]; err == nil && remove {
-			removedEnabled = removedEnabled || string(identity.Enable) == "true"
+		email := strings.TrimSpace(identity.Email)
+		if _, remove := emails[email]; err == nil && remove {
+			if string(identity.Enable) == "true" && len(removedEnabled) <= nodeBulkPushThreshold {
+				removedEnabled = append(removedEnabled, email)
+			}
 			continue
 		}
 		kept = append(kept, client)
 	}
 	if len(kept) == len(clients) {
-		return raw, false, nil
+		return raw, nil, nil
 	}
 	values, err := json.Marshal(kept)
 	if err != nil {
-		return "", false, err
+		return "", nil, err
 	}
 	settings["clients"] = values
 	out, err := json.Marshal(settings)
