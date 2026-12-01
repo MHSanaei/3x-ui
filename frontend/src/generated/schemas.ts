@@ -4097,6 +4097,10 @@ export const SCHEMAS: Record<string, unknown> = {
         ],
         "nullable": true
       },
+      "wgClientAllowedIPs": {
+        "description": "WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).",
+        "type": "string"
+      },
       "wgDns": {
         "type": "string"
       },
@@ -5592,6 +5596,10 @@ export const SCHEMAS: Record<string, unknown> = {
   "ServerSettings": {
     "description": "ServerSettings is the \"server\" block of an AmneziaWG inbound's Settings\nJSON: the interface-level configuration shared by every client/peer. The\nlisten port is deliberately not duplicated here — it lives on the inbound\nrow itself (Inbound.Port), like every other protocol.",
     "properties": {
+      "clientAllowedIPs": {
+        "description": "ClientAllowedIPs is the export-only [Peer] AllowedIPs of client configs\n(#7072); blank keeps the full tunnel. Never touches server-side peers.",
+        "type": "string"
+      },
       "contentPaddingAddition": {
         "type": "string"
       },

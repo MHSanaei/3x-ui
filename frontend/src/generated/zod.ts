@@ -986,6 +986,7 @@ export const InboundOptionSchema = z.object({
   tag: z.string(),
   tlsFlowCapable: z.boolean(),
   tuicServer: z.lazy(() => TuicServerSettingsSchema).nullable().optional(),
+  wgClientAllowedIPs: z.string().optional(),
   wgDns: z.string().optional(),
   wgMtu: z.number().int().optional(),
   wgPublicKey: z.string().optional(),
@@ -1337,6 +1338,7 @@ export const RealityWatchStatusSchema = z.object({
 export type RealityWatchStatus = z.infer<typeof RealityWatchStatusSchema>;
 
 export const ServerSettingsSchema = z.object({
+  clientAllowedIPs: z.string().optional(),
   contentPaddingAddition: z.string().optional(),
   disableCookies: z.boolean(),
   externalInterface: z.string().optional(),

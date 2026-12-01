@@ -259,6 +259,29 @@ func TestAmneziaWGConfigTextPeerFieldOrder(t *testing.T) {
 	})
 }
 
+// #7072: the exported [Peer] AllowedIPs follows the inbound's list, while the
+// client's own allowedIPs stays its tunnel Address.
+func TestAmneziaWGConfigTextClientAllowedIPs(t *testing.T) {
+	client := &model.Client{PrivateKey: "clientPriv", AllowedIPs: []string{"10.8.1.2/32"}}
+	cases := []struct{ name, value, want string }{
+		{"blank keeps the full tunnel", "", "AllowedIPs = 0.0.0.0/0, ::/0\n"},
+		{"whitespace keeps the full tunnel", "  ", "AllowedIPs = 0.0.0.0/0, ::/0\n"},
+		{"split list", " 10.0.0.0/8, 172.16.0.0/12, ::/0 ", "AllowedIPs = 10.0.0.0/8, 172.16.0.0/12, ::/0\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &amneziawg.ServerSettings{PublicKey: "serverPub", ClientAllowedIPs: tc.value}
+			conf := amneziaWGConfigText(server, client, "203.0.113.7", 51820, "remark")
+			if !strings.Contains(conf, tc.want) {
+				t.Fatalf("want %q in config\n%s", tc.want, conf)
+			}
+			if !strings.Contains(conf, "Address = 10.8.1.2/32\n") {
+				t.Fatalf("tunnel address changed\n%s", conf)
+			}
+		})
+	}
+}
+
 // A value carrying a line break would add a line such as a root PostUp to the
 // subscriber's .conf; a node reports server fields that no save path validated.
 func TestAmneziaWGConfigTextRejectsLineBreakInAnyValue(t *testing.T) {

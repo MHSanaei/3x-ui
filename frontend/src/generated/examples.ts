@@ -1080,6 +1080,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
     "tuicServer": null,
+    "wgClientAllowedIPs": "",
     "wgDns": "",
     "wgMtu": 0,
     "wgPublicKey": ""
@@ -1444,6 +1445,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "target": "old.example.com:443"
   },
   "ServerSettings": {
+    "clientAllowedIPs": "",
     "contentPaddingAddition": "",
     "disableCookies": false,
     "externalInterface": "",
