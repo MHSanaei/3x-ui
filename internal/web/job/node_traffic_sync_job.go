@@ -114,9 +114,6 @@ func (j *NodeTrafficSyncJob) Run() {
 		return
 	}
 	j.inboundService.RetainSyncedNodeOnlineClients(nodes)
-	if err := j.inboundService.RetainNodeSnapshotCaches(nodes); err != nil {
-		logger.Warning("node traffic sync: prune snapshot caches failed:", err)
-	}
 
 	present := make(map[int]bool, len(nodes))
 	for _, node := range nodes {
@@ -131,6 +128,10 @@ func (j *NodeTrafficSyncJob) Run() {
 	j.clientSpeedMu.Lock()
 	j.pruneClientSpeedNodes(nodes)
 	j.clientSpeedMu.Unlock()
+	// Cache pruning waits on the traffic writer, so keep it off the dispatch path.
+	j.startPeriodicWorker("node-traffic-maintenance", &j.maintaining, func() {
+		j.maintainTraffic(nodes)
+	})
 	if len(nodes) == 0 {
 		return
 	}
@@ -177,7 +178,6 @@ func (j *NodeTrafficSyncJob) Run() {
 		})
 	}
 
-	j.startPeriodicWorker("node-traffic-maintenance", &j.maintaining, j.maintainTraffic)
 	j.startPeriodicWorker("node-traffic-publish", &j.publishing, j.publishTraffic)
 }
 
@@ -205,7 +205,13 @@ func (j *NodeTrafficSyncJob) startPeriodicWorker(name string, busy *bool, work f
 	})
 }
 
-func (j *NodeTrafficSyncJob) maintainTraffic() {
+func (j *NodeTrafficSyncJob) maintainTraffic(nodes []*model.Node) {
+	if err := j.inboundService.RetainNodeSnapshotCaches(nodes); err != nil {
+		logger.Warning("node traffic sync: prune snapshot caches failed:", err)
+	}
+	if len(nodes) == 0 {
+		return
+	}
 	_, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
 	if err != nil {
 		logger.Warning("node traffic sync: depletion check failed:", err)
