@@ -12,6 +12,13 @@ tint them to its theme, the stroke width is raised from 1 to 2 so they stay
 legible at tile size, and the style classes and ids were removed. These modified
 files are distributed under CC BY-SA 4.0 as well.
 
+## Line icons — the app's own (MIT)
+
+`ghostlane.svg` is the mark of
+[Ghostlane](https://github.com/ghostlane-project/ghostlane), drawn by the app's
+authors for this page as line art in `currentColor` so the page can tint it. It
+is offered under the MIT licence, like the app.
+
 ## App icons
 
 The remaining files are each app's own icon, downscaled to 96 px, used only to
