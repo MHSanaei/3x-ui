@@ -70,7 +70,7 @@ func TestNodeClientIpRefreshBatchesWrites(t *testing.T) {
 }
 
 func TestNodeClientIpBatchRetriesConcurrentChange(t *testing.T) {
-	for _, change := range []string{"insert", "update", "refresh before delete", "delete before refresh"} {
+	for _, change := range []string{"insert", "insert in batch", "update", "refresh before delete", "delete before refresh"} {
 		t.Run(change, func(t *testing.T) {
 			setupClientIpTestDB(t)
 			db := database.GetDB()
@@ -84,7 +84,8 @@ func TestNodeClientIpBatchRetriesConcurrentChange(t *testing.T) {
 				incoming.Timestamp = first.Timestamp
 			}
 
-			if change != "insert" {
+			inserting := change == "insert" || change == "insert in batch"
+			if !inserting {
 				row := model.NodeClientIp{NodeGuid: "edge", Email: "a@x", Ips: rawClientIpBlob(t, first)}
 				if err := db.Create(&row).Error; err != nil {
 					t.Fatal(err)
@@ -109,7 +110,7 @@ func TestNodeClientIpBatchRetriesConcurrentChange(t *testing.T) {
 					tx.AddError(db.Exec("DELETE FROM node_client_ips WHERE node_guid = ? AND email = ?", "edge", "a@x").Error)
 					return
 				}
-				if change == "insert" {
+				if inserting {
 					tx.AddError(db.Exec("INSERT INTO node_client_ips (node_guid, email, ips) VALUES (?, ?, ?)", "edge", "a@x", blob).Error)
 					return
 				}
@@ -119,7 +120,11 @@ func TestNodeClientIpBatchRetriesConcurrentChange(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
 
-			if err := svc.RecordLocalClientIps("edge", map[string][]model.ClientIpEntry{"a@x": {incoming}}); err != nil {
+			report := map[string][]model.ClientIpEntry{"a@x": {incoming}}
+			if change == "insert in batch" {
+				report["z@x"] = []model.ClientIpEntry{incoming}
+			}
+			if err := svc.RecordLocalClientIps("edge", report); err != nil {
 				t.Fatal(err)
 			}
 			tree, err := svc.GetClientIpsByGuid()
@@ -132,6 +137,9 @@ func TestNodeClientIpBatchRetriesConcurrentChange(t *testing.T) {
 			}
 			if got := tree["edge"]["a@x"]; !wrote || !slices.Equal(got, want) {
 				t.Fatalf("saved after concurrent %s = %v, want %v (writer ran: %t)", change, got, want, wrote)
+			}
+			if change == "insert in batch" && !slices.Equal(tree["edge"]["z@x"], report["z@x"]) {
+				t.Fatalf("uncontested row = %v, want %v", tree["edge"]["z@x"], report["z@x"])
 			}
 		})
 	}

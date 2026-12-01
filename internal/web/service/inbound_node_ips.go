@@ -154,13 +154,15 @@ func applyNodeClientIpChanges(tx *gorm.DB, guid string, changes []nodeClientIpCh
 				Columns:   []clause.Column{{Name: "node_guid"}, {Name: "email"}},
 				DoNothing: len(expected) == 0,
 			}
+			// For DO NOTHING, GORM skips nonzero RETURNING fields in the
+			// input slice. Only the generated ID starts out unset.
+			returning := clause.Returning{Columns: []clause.Column{{Name: "id"}}}
 			if !conflict.DoNothing {
 				conflict.DoUpdates = clause.AssignmentColumns([]string{"ips"})
 				conflict.Where = clause.Where{Exprs: []clause.Expression{clause.Or(expected...)}}
+				returning.Columns = append(returning.Columns, clause.Column{Name: "email"})
 			}
-			result = tx.Clauses(conflict, clause.Returning{
-				Columns: []clause.Column{{Name: "id"}, {Name: "email"}},
-			}).Create(&rows)
+			result = tx.Clauses(conflict, returning).Create(&rows)
 		}
 		if result.Error != nil {
 			return result.Error
