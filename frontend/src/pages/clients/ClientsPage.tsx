@@ -567,8 +567,14 @@ export default function ClientsPage() {
   useEffect(() => {
     rowsByEmail.current = clientsByEmail;
   }, [clientsByEmail]);
-  const { selectedRowKeys, setSelectedRowKeys, selectedClients } =
-    useClientSelection(clientsByEmail);
+  const {
+    selectedRowKeys,
+    setSelectedRowKeys,
+    selectedClients,
+    selectPage,
+    pageAllSelected,
+    pageSomeSelected,
+  } = useClientSelection(clientsByEmail);
 
   const onlineSet = useMemo(() => new Set(onlines || []), [onlines]);
   const inboundsById = useMemo(() => {
@@ -737,11 +743,13 @@ export default function ClientsPage() {
         cancelText: t('cancel'),
         onOk: async () => {
           const msg = await remove(row.email);
-          if (msg?.success) messageApi.success(t('pages.clients.toasts.deleted'));
+          if (!msg?.success) return;
+          setSelectedRowKeys((prev) => prev.filter((email) => email !== row.email));
+          messageApi.success(t('pages.clients.toasts.deleted'));
         },
       });
     },
-    [modal, t, remove, messageApi],
+    [modal, t, remove, messageApi, setSelectedRowKeys],
   );
 
   const onResetTraffic = useCallback(
@@ -1298,15 +1306,6 @@ export default function ClientsPage() {
     });
   }
 
-  function selectAll(checked: boolean) {
-    setSelectedRowKeys(checked ? filteredClients.map((c) => c.email) : []);
-  }
-
-  const allSelected =
-    filteredClients.length > 0 && selectedRowKeys.length === filteredClients.length;
-  const someSelected =
-    selectedRowKeys.length > 0 && selectedRowKeys.length < filteredClients.length;
-
   const isOnlyBucket = (bucket: string) =>
     filters.buckets.length === 1 && filters.buckets[0] === bucket;
 
@@ -1771,9 +1770,9 @@ export default function ClientsPage() {
                             {filteredClients.length > 0 && (
                               <div className="card-bulk-bar">
                                 <Checkbox
-                                  checked={allSelected}
-                                  indeterminate={someSelected}
-                                  onChange={(e) => selectAll(e.target.checked)}
+                                  checked={pageAllSelected}
+                                  indeterminate={pageSomeSelected}
+                                  onChange={(e) => selectPage(e.target.checked)}
                                 >
                                   {t('pages.clients.selectAll')}
                                 </Checkbox>

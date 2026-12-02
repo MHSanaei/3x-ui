@@ -14,6 +14,21 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
     pageRowsRef.current = pageRows;
   }, [pageRows]);
 
+  // An edit (e.g. a regenerated subId) must not leave a stale remembered record.
+  const [refreshedFrom, setRefreshedFrom] = useState(pageRows);
+  if (refreshedFrom !== pageRows) {
+    setRefreshedFrom(pageRows);
+    let next: Map<string, ClientRecord | undefined> | null = null;
+    for (const [email, remembered] of selection) {
+      const fresh = pageRows.get(email);
+      if (fresh && fresh !== remembered) {
+        next ??= new Map(selection);
+        next.set(email, fresh);
+      }
+    }
+    if (next) setSelection(next);
+  }
+
   const selectedRowKeys = useMemo(() => [...selection.keys()], [selection]);
 
   const setSelectedRowKeys = useCallback((next: SetStateAction<string[]>) => {
@@ -27,6 +42,18 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
     });
   }, []);
 
+  const selectPage = useCallback(
+    (checked: boolean) => {
+      setSelectedRowKeys((prev) => {
+        if (!checked) return prev.filter((email) => !pageRowsRef.current.has(email));
+        const next = new Set(prev);
+        for (const email of pageRowsRef.current.keys()) next.add(email);
+        return [...next];
+      });
+    },
+    [setSelectedRowKeys],
+  );
+
   const selectedClients = useMemo(() => {
     const out: ClientRecord[] = [];
     for (const [email, remembered] of selection) {
@@ -36,5 +63,17 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
     return out;
   }, [selection, pageRows]);
 
-  return { selectedRowKeys, setSelectedRowKeys, selectedClients };
+  let selectedOnPage = 0;
+  for (const email of pageRows.keys()) if (selection.has(email)) selectedOnPage++;
+  const pageAllSelected = pageRows.size > 0 && selectedOnPage === pageRows.size;
+  const pageSomeSelected = selectedOnPage > 0 && !pageAllSelected;
+
+  return {
+    selectedRowKeys,
+    setSelectedRowKeys,
+    selectedClients,
+    selectPage,
+    pageAllSelected,
+    pageSomeSelected,
+  };
 }

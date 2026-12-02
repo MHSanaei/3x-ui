@@ -35,3 +35,32 @@ it('prefers the current page record over the one remembered at selection', () =>
 
   expect(result.current.selectedClients.map((c) => c.subId)).toEqual(['new']);
 });
+
+it('exports the edited record after the operator leaves the page it was edited on', () => {
+  const { result, rerender } = renderHook(({ rows }) => useClientSelection(rows), {
+    initialProps: { rows: page({ email: 'alice', subId: 'old' }) },
+  });
+
+  act(() => result.current.setSelectedRowKeys(['alice']));
+  rerender({ rows: page({ email: 'alice', subId: 'regenerated' }) });
+  rerender({ rows: page({ email: 'bob', subId: 'sub-b' }) });
+
+  expect(result.current.selectedClients.map((c) => c.subId)).toEqual(['regenerated']);
+});
+
+it('selects and clears only the visible page, keeping other pages picks', () => {
+  const { result, rerender } = renderHook(({ rows }) => useClientSelection(rows), {
+    initialProps: { rows: page({ email: 'alice', subId: 'a' }, { email: 'amy', subId: 'm' }) },
+  });
+
+  act(() => result.current.setSelectedRowKeys(['alice', 'amy']));
+  rerender({ rows: page({ email: 'bob', subId: 'b' }, { email: 'bea', subId: 'e' }) });
+  expect([result.current.pageAllSelected, result.current.pageSomeSelected]).toEqual([false, false]);
+
+  act(() => result.current.selectPage(true));
+  expect(result.current.selectedRowKeys).toEqual(['alice', 'amy', 'bob', 'bea']);
+  expect(result.current.pageAllSelected).toBe(true);
+
+  act(() => result.current.selectPage(false));
+  expect(result.current.selectedRowKeys).toEqual(['alice', 'amy']);
+});
