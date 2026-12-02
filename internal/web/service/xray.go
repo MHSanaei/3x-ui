@@ -202,8 +202,6 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		xrayConfig.OutboundConfigs = forceUserspaceWireGuardTun(xrayConfig.OutboundConfigs)
 	}
 
-	_, _, _ = s.inboundService.AddTraffic(nil, nil)
-
 	inbounds, err := s.inboundService.GetAllInbounds()
 	if err != nil {
 		return nil, err
@@ -1555,6 +1553,13 @@ func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
 // dropSessions replaces a running core whatever its config says: only a new process
 // ends the sessions of clients the API has already removed.
 func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, dropSessions bool) error {
+	if !isForce && isManuallyStopped.Load() {
+		return nil
+	}
+	// Committed traffic maintenance can take the Xray lock to update the live snapshot.
+	if _, _, err := s.inboundService.AddTraffic(nil, nil); err != nil {
+		logger.Warning("traffic maintenance before Xray restart failed:", err)
+	}
 	lock.Lock()
 	defer lock.Unlock()
 	logger.Debug("restart Xray, force:", isForce)

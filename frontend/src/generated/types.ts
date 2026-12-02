@@ -499,13 +499,67 @@ export interface BulkAdjustReport {
 export interface BulkAdjustResult {
   adjusted: number;
   externalLinks?: BulkExternalLinksResult | null;
+  nodePending?: boolean;
+  nodeResults?: ClientNodeApplyOutcome[];
   skipped?: BulkAdjustReport[];
+}
+
+export interface BulkAttachResult {
+  attached: string[];
+  errors: string[];
+  nodePending?: boolean;
+  nodeResults?: ClientNodeApplyOutcome[];
+  skipped: string[];
+}
+
+export interface BulkCreateReport {
+  email: string;
+  reason: string;
+}
+
+export interface BulkCreateResult {
+  created: number;
+  nodePending?: boolean;
+  nodeResults?: ClientNodeApplyOutcome[];
+  skipped?: BulkCreateReport[];
+}
+
+export interface BulkDeleteReport {
+  email: string;
+  reason: string;
+}
+
+export interface BulkDeleteResult {
+  deleted: number;
+  nodePending?: boolean;
+  nodeResults?: ClientNodeApplyOutcome[];
+  skipped?: BulkDeleteReport[];
+}
+
+export interface BulkDetachResult {
+  detached: string[];
+  errors: string[];
+  nodePending?: boolean;
+  nodeResults?: ClientNodeApplyOutcome[];
+  skipped: string[];
 }
 
 export interface BulkExternalLinksResult {
   added: number;
   errors: number;
   skipped: number;
+}
+
+export interface BulkSetEnableReport {
+  email: string;
+  reason: string;
+}
+
+export interface BulkSetEnableResult {
+  changed: number;
+  nodePending?: boolean;
+  nodeResults?: ClientNodeApplyOutcome[];
+  skipped?: BulkSetEnableReport[];
 }
 
 export interface Client {
@@ -561,6 +615,17 @@ export interface ClientInbound {
   createdAt: number;
   flowOverride: string;
   inboundId: number;
+}
+
+export interface ClientNodeApplyOutcome {
+  nodeId: number;
+  reason?: string;
+  status: string;
+}
+
+export interface ClientNodeApplyResponse {
+  nodePending?: boolean;
+  nodeResults?: ClientNodeApplyOutcome[];
 }
 
 export interface ClientNodeUsage {

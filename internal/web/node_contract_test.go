@@ -2,12 +2,14 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,18 +228,49 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}},
 				{"AddClient attaches one client", []string{"AddClient"}, func() error {
-					return master.AddClient(ctx, masterInbound("updated", false), model.Client{
+					_, err := master.AddClient(ctx, masterInbound("updated", false), model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true,
 					})
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); !strings.Contains(strings.Join(got, ","), "c3") {
 						t.Fatalf("node clients = %v, want c3 among them", got)
 					}
 				}},
+				{"AddClientGroup attaches one client to two inbounds", []string{"AddClientGroup"}, func() error {
+					second := masterInbound("grouped", false)
+					second.Tag, second.Port = "in-51002-tcp", 51002
+					if err := master.AddInbound(ctx, second); err != nil {
+						return err
+					}
+					client, err := json.Marshal(model.Client{
+						Email: "grouped", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000004", SubID: "s-grouped", Enable: true,
+					})
+					if err != nil {
+						return err
+					}
+					_, ack, err := master.AddClientGroup(ctx, []string{contractTag, second.Tag}, client)
+					if err == nil && !slices.Equal(ack, []bool{true, true}) {
+						return fmt.Errorf("acknowledged inbounds %v, want both", ack)
+					}
+					return err
+				}, func(t *testing.T) {
+					for _, tag := range []string{contractTag, "in-51002-tcp"} {
+						inbound, ok := nodeRow(t, tag)
+						if !ok {
+							t.Fatalf("node has no inbound %s", tag)
+						}
+						clients, err := (&service.InboundService{}).GetClients(inbound)
+						if err != nil || !slices.ContainsFunc(clients, func(c model.Client) bool { return c.Email == "grouped" }) {
+							t.Fatalf("node inbound %s received no grouped client, err=%v", tag, err)
+						}
+					}
+				}},
 				{"UpdateUser changes the client's limits", []string{"UpdateUser"}, func() error {
-					return master.UpdateUser(ctx, masterInbound("updated", false), "c3", model.Client{
+					_, err := master.UpdateUser(ctx, masterInbound("updated", false), "c3", model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true, TotalGB: 5 << 30,
 					})
+					return err
 				}, func(t *testing.T) {
 					var ct xray.ClientTraffic
 					database.GetDB().Where("email = ?", "c3").First(&ct)
@@ -357,14 +390,16 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}, nil},
 				{"DeleteUser detaches the client from the inbound", []string{"DeleteUser"}, func() error {
-					return master.DeleteUser(ctx, masterInbound("updated", false), "c3")
+					_, err := master.DeleteUser(ctx, masterInbound("updated", false), "c3")
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c3") {
 						t.Fatalf("node clients = %v, want c3 gone", got)
 					}
 				}},
 				{"DeleteClient removes the client everywhere", []string{"DeleteClient"}, func() error {
-					return master.DeleteClient(ctx, "c2")
+					_, err := master.DeleteClient(ctx, "c2")
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c2") {
 						t.Fatalf("node clients = %v, want c2 gone", got)
@@ -417,14 +452,15 @@ func TestMasterNodeContract(t *testing.T) {
 
 // Remote methods that never reach the node, or that this table must not run.
 var remoteMethodsOutsideContract = map[string]string{
-	"Name":                  "local label",
-	"RecordAdoptedInbound":  "local fingerprint bookkeeping",
-	"AdoptInboundAlias":     "local alias bookkeeping",
-	"AdoptedInboundAliases": "local alias bookkeeping",
-	"AdvancePushedInbound":  "local fingerprint bookkeeping",
-	"ForgetPushedInbound":   "local fingerprint bookkeeping",
-	"ForgetInbound":         "local bookkeeping for an inbound the node no longer has",
-	"UpdatePanel":           "replaces the node binary; node-sync is denied it on purpose (#6201)",
+	"Name":                        "local label",
+	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
+	"AdoptInboundAlias":           "local alias bookkeeping",
+	"AdoptedInboundAliases":       "local alias bookkeeping",
+	"AdvancePushedInbound":        "local fingerprint bookkeeping",
+	"PreparePushedInboundAdvance": "local fingerprint bookkeeping",
+	"ForgetPushedInbound":         "local fingerprint bookkeeping",
+	"ForgetInbound":               "local bookkeeping for an inbound the node no longer has",
+	"UpdatePanel":                 "replaces the node binary; node-sync is denied it on purpose (#6201)",
 }
 
 // A Remote method with no cell is how activeInbounds and bulkResetTraffic

@@ -29,6 +29,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type HeartbeatPatch struct {
@@ -851,41 +852,36 @@ func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 }
 
 func (s *NodeService) Delete(id int) error {
-	db := database.GetDB()
-	// Refuse to delete a node that still owns inbounds: dropping the node row
-	// while inbounds keep its node_id leaves orphaned, dangling references that
-	// confuse node sync, subscriptions and cleanup. The operator must detach or
-	// remove those inbounds first. (DB-002)
-	var attached int64
-	if err := db.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
-		return err
-	}
-	if attached > 0 {
-		return common.NewError(fmt.Sprintf("cannot delete node: %d inbound(s) still attached to it; detach or delete them first", attached))
-	}
-	// Capture the node's guid before deleting the row so we can drop its per-node
-	// IP attribution. NodeClientIp is keyed by the node's attribution key, which
-	// is its guid normally but its node-unique key for a cloned/ambiguous-guid
-	// node (see effectiveNodeKey) — so we purge both below.
-	var guid string
-	var n model.Node
-	if err := db.Select("guid").Where("id = ?", id).First(&n).Error; err == nil {
-		guid = n.Guid
-	}
-	// Delete the node row and its per-node child rows atomically. Remove the
-	// children (traffic baselines, IP attribution) before the parent node row so
-	// the ordering already matches a future ON DELETE constraint. Delete stays
-	// tolerant of a missing node row so it can still clean up orphaned baselines.
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	// Order the attachment check with snapshot adoption on the shared writer.
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var attached int64
+		if err := tx.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
+			return err
+		}
+		if attached > 0 {
+			return common.NewError(fmt.Sprintf("cannot delete node: %d inbound(s) still attached to it; detach or delete them first", attached))
+		}
+		var n model.Node
+		// Match the attribution reporter's node-before-attribution order.
+		reporter := tx.Select("guid").Where("id = ?", id)
+		if tx.Name() == database.DialectPostgres {
+			reporter = reporter.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := reporter.First(&n).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingReset{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingClientDelete{}).Error; err != nil {
+			return err
+		}
 		guids := []string{synthNodeGuid(id)}
-		if guid != "" {
-			guids = append(guids, guid)
+		if n.Guid != "" {
+			guids = append(guids, n.Guid)
 		}
 		if err := tx.Where("node_guid IN ?", guids).Delete(&model.NodeClientIp{}).Error; err != nil {
 			return err
@@ -904,8 +900,9 @@ func (s *NodeService) Delete(id int) error {
 }
 
 func (s *NodeService) SetEnable(id int, enable bool) error {
-	db := database.GetDB()
-	if err := db.Model(model.Node{}).Where("id = ?", id).Update("enable", enable).Error; err != nil {
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		return tx.Model(model.Node{}).Where("id = ?", id).Update("enable", enable).Error
+	}); err != nil {
 		return err
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
@@ -1076,11 +1073,12 @@ func (s *NodeService) MarkNodeDirtyTx(tx *gorm.DB, id int) error {
 	if tx == nil {
 		return errors.New("nil db transaction")
 	}
+	now := time.Now().UnixMilli()
 	return tx.Model(model.Node{}).
 		Where("id = ?", id).
 		Updates(map[string]any{
 			"config_dirty":    true,
-			"config_dirty_at": time.Now().UnixMilli(),
+			"config_dirty_at": gorm.Expr(database.GreatestExpr("COALESCE(config_dirty_at, 0) + 1", "?"), now),
 		}).Error
 }
 

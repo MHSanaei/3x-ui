@@ -390,6 +390,19 @@ merged with GUID-based baselines to avoid double counting after resets.
 `model.NodeClientTraffic`, `model.ClientGlobalTraffic` (cross-master totals).
 A client reset is queued per hosting node in `model.NodePendingReset` (`service/node_reset_queue.go`)
 and replayed by the node sync until the node accepts it.
+
+Client mutations reserve node dispatch turns when their local transactions commit. The writer and
+inbound mutex are released before dispatch waits. Conflicting inbounds are ordered, independent
+inbounds can use any of four live slots on a node, and full deletion and reconciliation use an
+exclusive node turn. Each live push waits up to four seconds for its turn and then receives up to
+four seconds for the whole RPC batch. A saturated delta is left dirty for reconciliation. Full
+deletions are stored in the transactional node outbox and retried until the direct peer confirms
+deletion or absence. HTTP requests can also include validation, writer waits and multiple waves of
+inbound work. A direct acknowledgment can report downstream work pending alongside these results.
+
+Node traffic polls run independently within the shared worker limit. The publisher sums the latest
+valid speed sample from every eligible node. Display samples expire after two five-second windows
+and leave the cumulative counter baseline available for the next poll.
 Periodic resets: `job/periodic_traffic_reset_job.go` (keyed off `Inbound.TrafficReset`).
 
 Cross-panel totals are stored per master GUID and hosted email, separately from local

@@ -3,6 +3,7 @@ package job
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/op/go-logging"
@@ -45,10 +46,13 @@ func TestBackgroundNodeJobs_SkipNodeDashboardStatQueries(t *testing.T) {
 		t.Fatalf("create client_traffic: %v", err)
 	}
 
+	var mu sync.Mutex
 	var queries []string
 	recordSQL := func(tx *gorm.DB) {
 		if sql := tx.Statement.SQL.String(); sql != "" {
+			mu.Lock()
 			queries = append(queries, sql)
+			mu.Unlock()
 		}
 	}
 	const cbName = "test:job-node-enum-sql"
@@ -67,7 +71,10 @@ func TestBackgroundNodeJobs_SkipNodeDashboardStatQueries(t *testing.T) {
 		_ = db.Callback().Raw().Remove(cbName)
 	})
 
-	NewNodeTrafficSyncJob().Run()
+	job := NewNodeTrafficSyncJob()
+	job.Run()
+	job.workers.Wait()
+	job.Close()
 	NewNodeHeartbeatJob().Run()
 
 	for _, q := range queries {

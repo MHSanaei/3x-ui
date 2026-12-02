@@ -363,9 +363,9 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 	})
 }
 
-func (l *Local) AddClient(ctx context.Context, ib *model.Inbound, client model.Client) error {
+func (l *Local) AddClient(ctx context.Context, ib *model.Inbound, client model.Client) (ClientApplyResult, error) {
 	if !client.Enable {
-		return nil
+		return ClientApplyResult{}, nil
 	}
 	user := map[string]any{
 		"email":            client.Email,
@@ -380,34 +380,34 @@ func (l *Local) AddClient(ctx context.Context, ib *model.Inbound, client model.C
 		"keepAlive":        wgKeepAlive(client.KeepAliveSeconds()),
 		"wireguardDevices": client.WireguardDevices,
 	}
-	return l.AddUser(ctx, ib, user)
+	return ClientApplyResult{}, l.AddUser(ctx, ib, user)
 }
 
-func (l *Local) DeleteUser(ctx context.Context, ib *model.Inbound, email string) error {
+func (l *Local) DeleteUser(ctx context.Context, ib *model.Inbound, email string) (ClientApplyResult, error) {
 	if email == "" {
-		return nil
+		return ClientApplyResult{}, nil
 	}
 	if err := l.RemoveUser(ctx, ib, email); err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			return nil
+			return ClientApplyResult{}, nil
 		}
-		return err
+		return ClientApplyResult{}, err
 	}
-	return nil
+	return ClientApplyResult{}, nil
 }
 
-func (l *Local) DeleteClient(context.Context, string) error {
-	return nil
+func (l *Local) DeleteClient(context.Context, string) (ClientApplyResult, error) {
+	return ClientApplyResult{}, nil
 }
 
-func (l *Local) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) error {
+func (l *Local) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {
 	if oldEmail != "" {
 		if err := l.RemoveUser(ctx, ib, oldEmail); err != nil && !strings.Contains(err.Error(), "not found") {
-			return err
+			return ClientApplyResult{}, err
 		}
 	}
 	if !payload.Enable {
-		return nil
+		return ClientApplyResult{}, nil
 	}
 	user := map[string]any{
 		"email":            payload.Email,
@@ -422,7 +422,7 @@ func (l *Local) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail stri
 		"keepAlive":        wgKeepAlive(payload.KeepAliveSeconds()),
 		"wireguardDevices": payload.WireguardDevices,
 	}
-	return l.AddUser(ctx, ib, user)
+	return ClientApplyResult{}, l.AddUser(ctx, ib, user)
 }
 
 func wgKeepAlive(seconds int) string {
