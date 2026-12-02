@@ -137,6 +137,7 @@ type Server struct {
 
 	bus                  *eventbus.Bus
 	cron                 *cron.Cron
+	nodeTrafficJob       *job.NodeTrafficSyncJob
 	discordNotifyEntryID cron.EntryID
 	wechatNotifyEntryID  cron.EntryID
 	cpuAlarmEntryID      cron.EntryID
@@ -364,7 +365,8 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, job.NewNodeHeartbeatJob())
 
-	_, _ = s.cron.AddJob(cadenceNodeTraffic, job.NewNodeTrafficSyncJob())
+	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
+	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
 
 	// Outbound subscription auto-refresh (respects per-sub updateInterval)
 	_, _ = s.cron.AddJob(cadenceOutboundSub, job.NewOutboundSubscriptionJob())
@@ -813,6 +815,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 	if s.cron != nil {
 		_ = runPanelStopPhase("cron drain", func() error {
 			<-s.cron.Stop().Done()
+			return nil
+		})
+	}
+	if s.nodeTrafficJob != nil {
+		_ = runPanelStopPhase("node traffic drain", func() error {
+			s.nodeTrafficJob.Close()
 			return nil
 		})
 	}

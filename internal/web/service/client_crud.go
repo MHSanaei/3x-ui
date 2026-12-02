@@ -315,7 +315,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
 	needRestart, fanoutErr := s.fanoutInboundClientAdds(inboundSvc, adds)
 	if fanoutErr != nil {
@@ -340,8 +340,9 @@ const inboundFanoutConcurrency = 4
 
 // inboundApply is one inbound's share of a client op, ready to run.
 type inboundApply struct {
-	id  int
-	run func() (bool, error)
+	id     int
+	nodeID *int
+	run    func() (bool, error)
 }
 
 // fanoutInboundApplies runs the applies with the node pushes overlapping, so a
@@ -350,8 +351,9 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	var needRestart atomic.Bool
 	errs := make([]error, len(applies))
 	sem := make(chan struct{}, inboundFanoutConcurrency)
+	indices := nodeFairOrder(len(applies), func(i int) *int { return applies[i].nodeID })
 	var wg sync.WaitGroup
-	for i := range applies {
+	for _, i := range indices {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -386,18 +388,57 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound) (bool, error) {
 	applies := make([]inboundApply, 0, len(adds))
 	for _, add := range adds {
-		applies = append(applies, inboundApply{id: add.Id, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
 			return s.AddInboundClient(inboundSvc, add)
 		}})
 	}
 	return fanoutInboundApplies(applies)
 }
 
+// Give each node a turn before admitting a second inbound from any node.
+func nodeFairOrder(count int, nodeAt func(int) *int) []int {
+	indices := make([]int, count)
+	order := make([]int, count)
+	seen := make(map[int]int)
+	for i := range indices {
+		indices[i] = i
+		nodeID := 0
+		if id := nodeAt(i); id != nil {
+			nodeID = *id
+		}
+		order[i] = seen[nodeID]
+		seen[nodeID]++
+	}
+	slices.SortStableFunc(indices, func(i, k int) int { return order[i] - order[k] })
+	return indices
+}
+
+func fanoutClientInboundResults[T any](inboundIDs []int, limit int, run func(int) T) ([]T, []error) {
+	if limit < 2 || len(inboundIDs) <= limit {
+		return fanoutInboundResults(inboundIDs, limit, run)
+	}
+	db := database.GetDB()
+	nodes := make(map[int]*int, len(inboundIDs))
+	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+		var rows []model.Inbound
+		if err := db.Select("id", "node_id").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			logger.Warning("Cannot order bulk client applies across nodes:", err)
+			return fanoutInboundResults(inboundIDs, limit, run)
+		}
+		for _, row := range rows {
+			nodes[row.Id] = row.NodeID
+		}
+	}
+	return fanoutInboundResults(inboundIDs, limit, run, nodeFairOrder(len(inboundIDs), func(i int) *int {
+		return nodes[inboundIDs[i]]
+	})...)
+}
+
 // fanoutInboundResults runs one job per inbound with the node pushes
 // overlapping, so a bulk op costs one RPC round-trip instead of one per node.
 // limit is the caller's own cap: an op that allocates tunnel addresses passes 1,
 // because allocation reads a cross-inbound used-set before it writes.
-func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T) ([]T, []error) {
+func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T, order ...int) ([]T, []error) {
 	if limit < 1 {
 		limit = 1
 	}
@@ -405,7 +446,11 @@ func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T)
 	errs := make([]error, len(inboundIds))
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
-	for i := range inboundIds {
+	for pos := range inboundIds {
+		i := pos
+		if len(order) != 0 {
+			i = order[pos]
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -895,7 +940,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return false, mErr
 		}
 		data := &model.Inbound{Id: ibId, Settings: string(settingsPayload)}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			return s.UpdateInboundClient(inboundSvc, data, existing.Email)
 		}})
 	}
@@ -1059,7 +1104,8 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 	applies := make([]inboundApply, 0, len(inboundIds))
 	var delErrs []error
 	for _, ibId := range inboundIds {
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
+		inbound, getErr := inboundSvc.GetInbound(ibId)
+		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
 				continue
 			}
@@ -1074,7 +1120,7 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 		if existing.Email == "" {
 			continue
 		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, keepTraffic, true)
 			// The client is already absent from this inbound (data drift or a
 			// retried delete). Skip it — deletion stays idempotent.
@@ -1271,7 +1317,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
 	return s.fanoutInboundClientAdds(inboundSvc, adds)
 }
@@ -1396,14 +1442,15 @@ func (s *ClientService) Detach(inboundSvc *InboundService, id int, inboundIds []
 		if _, attached := have[ibId]; !attached {
 			continue
 		}
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
+		inbound, getErr := inboundSvc.GetInbound(ibId)
+		if getErr != nil {
 			return false, getErr
 		}
 		// Detach by email — the client's stable identity (see Delete).
 		if existing.Email == "" {
 			continue
 		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, true, false)
 			if errors.Is(delErr, ErrClientNotInInbound) {
 				return nr, nil

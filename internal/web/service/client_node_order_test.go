@@ -32,14 +32,14 @@ type blockedClientPushRuntime struct {
 	expired        atomic.Bool
 }
 
-func (r *blockedClientPushRuntime) AddClient(ctx context.Context, _ *model.Inbound, client model.Client) error {
+func (r *blockedClientPushRuntime) AddClient(ctx context.Context, _ *model.Inbound, client model.Client) (runtime.ClientApplyResult, error) {
 	r.calls <- "add " + client.Email
 	if client.Email != r.blockedEmail {
-		return nil
+		return runtime.ClientApplyResult{}, nil
 	}
 	if r.waitForTimeout {
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > nodeClientPushTimeout {
-			return errors.New("push timeout was not enforced")
+			return runtime.ClientApplyResult{}, errors.New("push timeout was not enforced")
 		}
 		// Give the node a shorter deadline so this case exercises RPC ordering
 		// and the queue-expiry regression can test the separate wait budget.
@@ -47,24 +47,24 @@ func (r *blockedClientPushRuntime) AddClient(ctx context.Context, _ *model.Inbou
 		defer cancel()
 		<-call.Done()
 		r.expired.Store(errors.Is(call.Err(), context.DeadlineExceeded))
-		return call.Err()
+		return runtime.ClientApplyResult{}, call.Err()
 	}
 	select {
 	case <-r.release:
-		return nil
+		return runtime.ClientApplyResult{}, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return runtime.ClientApplyResult{}, ctx.Err()
 	}
 }
 
-func (r *blockedClientPushRuntime) UpdateUser(_ context.Context, _ *model.Inbound, email string, client model.Client) error {
+func (r *blockedClientPushRuntime) UpdateUser(_ context.Context, _ *model.Inbound, email string, client model.Client) (runtime.ClientApplyResult, error) {
 	r.calls <- "update " + email + " " + client.Comment
-	return nil
+	return runtime.ClientApplyResult{}, nil
 }
 
-func (r *blockedClientPushRuntime) DeleteUser(_ context.Context, _ *model.Inbound, email string) error {
+func (r *blockedClientPushRuntime) DeleteUser(_ context.Context, _ *model.Inbound, email string) (runtime.ClientApplyResult, error) {
 	r.calls <- "detach " + email
-	return nil
+	return runtime.ClientApplyResult{}, nil
 }
 
 func (r *blockedClientPushRuntime) UpdateInbound(_ context.Context, _ *model.Inbound, inbound *model.Inbound) error {

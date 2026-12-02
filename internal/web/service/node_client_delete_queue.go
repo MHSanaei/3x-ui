@@ -51,7 +51,7 @@ func sameNodeClientDelete(db *gorm.DB, row model.NodePendingClientDelete) *gorm.
 
 // applyNodeClientDelete runs under the node-wide turn. Later attached clients
 // push after this turn or are restored by the dirty generation on reconcile.
-func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.NodePendingClientDelete) error {
+func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.NodePendingClientDelete) (runtime.ClientApplyResult, bool, error) {
 	db := database.GetDB().WithContext(ctx)
 	var target struct {
 		Desired bool
@@ -63,16 +63,19 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 		Joins("LEFT JOIN clients ON clients.email = node_pending_client_deletes.email").
 		Limit(1).Scan(&target)
 	if result.Error != nil || result.RowsAffected == 0 {
-		return result.Error
+		return runtime.ClientApplyResult{}, false, result.Error
 	}
 	// Only a desired attachment on this node supersedes its pending delete.
 	// Recreating the email elsewhere must not leave the old node record behind.
+	var applied runtime.ClientApplyResult
 	if !target.Desired {
-		if err := rt.DeleteClient(ctx, row.Email); err != nil {
-			return err
+		var err error
+		applied, err = rt.DeleteClient(ctx, row.Email)
+		if err != nil {
+			return applied, false, err
 		}
 	}
-	return sameNodeClientDelete(db, row).Delete(&model.NodePendingClientDelete{}).Error
+	return applied, !target.Desired, sameNodeClientDelete(db, row).Delete(&model.NodePendingClientDelete{}).Error
 }
 
 const nodeClientDeletePage = 200
@@ -93,7 +96,7 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 	defer cancel()
 	var firstErr error
 	for _, row := range rows {
-		if err := applyNodeClientDelete(sendCtx, rt, row); err != nil {
+		if _, _, err := applyNodeClientDelete(sendCtx, rt, row); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}

@@ -135,7 +135,7 @@ func advancePushedInbound(rt runtime.Runtime, prevSettings, pushedSettings strin
 // whole batch, instead of repeating the full per-client cycle. It mirrors the
 // semantics of DelInboundClientByEmail for each removed client. needRestart is
 // the OR across all removals.
-func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId int, recs []*model.ClientRecord, keepTraffic bool) (bool, error) {
+func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId int, recs []*model.ClientRecord, keepTraffic bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	if len(recs) == 0 {
 		return false, nil
@@ -148,6 +148,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		logger.Error("Load Old Data Error")
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
@@ -285,23 +286,25 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	if oldInbound.NodeID != nil {
 		rt, push, _, perr := inboundSvc.nodePushPlan(oldInbound)
 		if perr != nil {
-			return needRestart, perr
+			logger.Warning("Node client detach deferred:", perr)
+			s.recordClientNodeDeferred(oldInbound.NodeID)
+			return needRestart, nil
 		}
 		if push && len(targets) <= nodeBulkPushThreshold {
-			mutation.push(rt, oldInbound, func(ctx context.Context) bool {
+			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
 				for _, target := range targets {
 					if target.email == "" {
 						continue
 					}
-					err := rt.DeleteUser(ctx, oldInbound, target.email)
-					if err != nil {
-						logger.Warning("Error in deleting client on", rt.Name(), ":", err)
+					if !batch.acknowledge(rt.DeleteUser(ctx, oldInbound, target.email)) {
 						return false
 					}
 				}
 				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 				return true
 			})
+		} else {
+			s.recordClientNodeDeferred(oldInbound.NodeID)
 		}
 		return needRestart, nil
 	}
@@ -392,7 +395,7 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 	return "", nil
 }
 
-func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (bool, error) {
+func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(data.Id)
 	defer mutation.close()
@@ -449,6 +452,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 	if err != nil {
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 	if err := validateTuicClientEmails(oldInbound.Protocol, clients); err != nil {
 		return false, err
 	}
@@ -707,15 +711,13 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 			}
 		}
 	} else if push && len(clients) <= nodeBulkPushThreshold {
-		mutation.push(rt, oldInbound, func(ctx context.Context) bool {
+		mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
 			for _, client := range clients {
 				// Older nodes coerce enable=true. Reconcile the rest of this batch.
 				if !client.Enable {
 					return false
 				}
-				err1 := rt.AddClient(ctx, oldInbound, client)
-				if err1 != nil {
-					logger.Warning("Error in adding client on", rt.Name(), ":", err1)
+				if !batch.acknowledge(rt.AddClient(ctx, oldInbound, client)) {
 					return false
 				}
 			}
@@ -725,12 +727,14 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 			}
 			return !prunedOrphans
 		})
+	} else {
+		s.recordClientNodeDeferred(oldInbound.NodeID)
 	}
 
 	return needRestart, nil
 }
 
-func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (bool, error) {
+func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(data.Id)
 	defer mutation.close()
@@ -758,6 +762,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	if err != nil {
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 	if err := validateTuicClientEmails(oldInbound.Protocol, clients); err != nil {
 		return false, err
 	}
@@ -1190,16 +1195,18 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				}
 			}
 		} else if push {
-			mutation.push(rt, oldInbound, func(ctx context.Context) bool {
-				if err := rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0]); err != nil {
-					logger.Warning("Error in updating client on", rt.Name(), ":", err)
+			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
+				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])) {
 					return false
 				}
 				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 				return true
 			})
+		} else {
+			s.recordClientNodeDeferred(oldInbound.NodeID)
 		}
 	} else {
+		s.recordClientNodeDeferred(oldInbound.NodeID)
 		logger.Debug("Client old email not found")
 		needRestart = true
 	}
@@ -1207,7 +1214,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 	return needRestart, nil
 }
 
-func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (bool, error) {
+func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundId)
 	defer mutation.close()
@@ -1217,6 +1224,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		logger.Error("Load Old Data Error")
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
@@ -1367,24 +1375,26 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 			// must remove the node's client record too, not just detach it from
 			// this inbound (#5797).
 			if push {
-				mutation.push(rt, oldInbound, func(ctx context.Context) bool {
-					var err error
+				mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
 					if fullDelete {
+						complete := len(pending) > 0
 						for _, row := range pending {
-							err = applyNodeClientDelete(ctx, rt, row)
+							result, attempted, err := applyNodeClientDelete(ctx, rt, row)
+							if !batch.acknowledge(result, err) {
+								return false
+							}
+							complete = complete && attempted
 						}
-					} else {
-						err = rt.DeleteUser(ctx, oldInbound, email)
+						return complete
 					}
-					if err != nil {
-						logger.Warning("Error in deleting client on", rt.Name(), ":", err)
+					if !batch.acknowledge(rt.DeleteUser(ctx, oldInbound, email)) {
 						return false
 					}
-					if !fullDelete {
-						advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-					}
+					advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 					return true
 				})
+			} else {
+				s.recordClientNodeDeferred(oldInbound.NodeID)
 			}
 		}
 	}
