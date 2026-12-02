@@ -509,6 +509,11 @@ jobs:
           bash scripts/test/ip-ssl-entrypoint-test.sh
           IP_SSL_LINUX_TEST=1 bash scripts/test/ip-ssl-listener-test.sh
           bash scripts/test/ip-ssl-certificate-test.sh
+      - name: IP certificate lifecycle with upstream acme.sh (offline orders)
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/acme-3.1.5.sh" https://raw.githubusercontent.com/acmesh-official/acme.sh/d5fc938d80e266dba3239f54cf4665432f17c00b/acme.sh
+          curl -fsSLo "$RUNNER_TEMP/acme-3.1.6.sh" https://raw.githubusercontent.com/acmesh-official/acme.sh/807da6498377ee5e0cf43a78091f46f12dc59a89/acme.sh
+          bash scripts/test/ip-ssl-acme-lifecycle-test.sh "$RUNNER_TEMP/acme-3.1.5.sh" "$RUNNER_TEMP/acme-3.1.6.sh"
       - name: Installer panel port regression tests
         run: bash deploy/test/installer-panel-port.sh
 
