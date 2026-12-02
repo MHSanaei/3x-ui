@@ -204,8 +204,8 @@ func nodeClientIpSnapshot(row model.NodeClientIp) clause.Expression {
 // ErrIneligibleNodeIPReport identifies work invalidated while in flight.
 var ErrIneligibleNodeIPReport = errors.New("node IP report is no longer eligible")
 
-// PostgreSQL keeps the reporter stable through commit. SQLite write
-// transactions already begin IMMEDIATE before checking eligibility.
+// Keep the reporter stable through commit. The flat PostgreSQL merge calls
+// this after its IP writes. Attribution and node deletion lock the node first.
 func lockOnlineNodeIPReporter(tx *gorm.DB, reporter *model.Node) error {
 	var current model.Node
 	query := tx.Select("id", "guid", "scheme", "address", "port", "base_path").

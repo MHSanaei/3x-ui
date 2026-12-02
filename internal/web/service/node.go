@@ -862,7 +862,7 @@ func (s *NodeService) Delete(id int) error {
 			return common.NewError(fmt.Sprintf("cannot delete node: %d inbound(s) still attached to it; detach or delete them first", attached))
 		}
 		var n model.Node
-		// Match the reporter-before-attribution lock order of IP sync.
+		// Match the attribution reporter's node-before-attribution order.
 		reporter := tx.Select("guid").Where("id = ?", id)
 		if tx.Name() == database.DialectPostgres {
 			reporter = reporter.Clauses(clause.Locking{Strength: "UPDATE"})

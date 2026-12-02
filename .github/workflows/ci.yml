@@ -134,6 +134,17 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL IP reporter lock order and lifecycle
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestPostgres(NodeIPReporterClientLockOrder|FlatIPReporterLifecycleCommit|PolledAttributionSurvivesConcurrentPrune)$' -count=1 -v | tee /tmp/postgres-ip-reporter-locks.log
+          for test in NodeIPReporterClientLockOrder FlatIPReporterLifecycleCommit PolledAttributionSurvivesConcurrentPrune; do
+            if ! grep -q -- "^--- PASS: TestPostgres${test} " /tmp/postgres-ip-reporter-locks.log; then
+              echo "expected PostgreSQL reporter test TestPostgres${test} to pass" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL Xray traffic retry
         run: |
           set -o pipefail

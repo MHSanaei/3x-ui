@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -103,7 +105,7 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []mode
 	if tx.Error != nil {
 		return tx.Error
 	}
-	if reporter != nil {
+	if reporter != nil && tx.Name() != database.DialectPostgres {
 		if err := lockOnlineNodeIPReporter(tx, reporter); err != nil {
 			tx.Rollback()
 			return err
@@ -147,6 +149,9 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []mode
 			}
 			current = &model.InboundClientIps{}
 			if err := tx.Where("client_email = ?", incoming.ClientEmail).First(current).Error; err != nil {
+				if reporter != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+					continue
+				}
 				tx.Rollback()
 				return err
 			}
@@ -155,7 +160,21 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []mode
 
 		// check_client_ip_job rewrites this blob too; an unconditional Update loses
 		// whichever writer commits second and its remote IPs with it (#6587).
-		if err := mergeExistingClientIps(tx, current, incomingEntries, cutoff); err != nil {
+		err := mergeExistingClientIps(tx, current, incomingEntries, cutoff)
+		// The observation belongs to the email in the report. A concurrent
+		// delete or rename can remove it while the poll waits for the row.
+		if reporter != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	// Client mutations lock flat IP rows before marking the node dirty.
+	// Take the PostgreSQL reporter lock last and roll back obsolete reports.
+	if reporter != nil && tx.Name() == database.DialectPostgres {
+		if err := lockOnlineNodeIPReporter(tx, reporter); err != nil {
 			tx.Rollback()
 			return err
 		}
@@ -181,6 +200,7 @@ func CasUpdateInboundClientIps(tx *gorm.DB, id int, expectedIps, newIps string) 
 
 // Seed the first CAS from the preload; only a competing write requires a re-read.
 func mergeExistingClientIps(tx *gorm.DB, current *model.InboundClientIps, incoming []model.ClientIpEntry, cutoff int64) error {
+	email := current.ClientEmail
 	for attempt := range ClientIpCasRetries {
 		var oldEntries []model.ClientIpEntry
 		if current.Ips != "" {
@@ -191,7 +211,7 @@ func mergeExistingClientIps(tx *gorm.DB, current *model.InboundClientIps, incomi
 		if current.Ips == mergedStr {
 			return nil
 		}
-		ok, err := CasUpdateInboundClientIps(tx, current.Id, current.Ips, mergedStr)
+		ok, err := CasUpdateInboundClientIps(tx.Where("client_email = ?", email), current.Id, current.Ips, mergedStr)
 		if err != nil {
 			return err
 		}
@@ -200,7 +220,7 @@ func mergeExistingClientIps(tx *gorm.DB, current *model.InboundClientIps, incomi
 			return nil
 		}
 		if attempt+1 < ClientIpCasRetries {
-			if err := tx.Where("id = ?", current.Id).First(current).Error; err != nil {
+			if err := tx.Where("id = ? AND client_email = ?", current.Id, email).First(current).Error; err != nil {
 				return err
 			}
 		}
@@ -212,6 +232,11 @@ func (s *InboundService) UpdateClientIPs(tx *gorm.DB, oldEmail string, newEmail 
 	// The caller only renames onto a free identity, so a row already sitting on
 	// newEmail is stale tracking data — drop it instead of failing the edit.
 	if oldEmail != newEmail {
+		if tx.Name() == database.DialectPostgres {
+			if _, err := lockFlatClientIPRows(tx, []string{oldEmail, newEmail}); err != nil {
+				return err
+			}
+		}
 		if err := tx.Where("client_email = ?", newEmail).Delete(model.InboundClientIps{}).Error; err != nil {
 			return err
 		}
@@ -225,13 +250,38 @@ func (s *InboundService) DelClientIPs(tx *gorm.DB, email string) error {
 
 func (s *InboundService) delClientIPsByEmails(tx *gorm.DB, emails []string) error {
 	const chunk = 400
+	postgres := tx.Name() == database.DialectPostgres
+	if postgres {
+		emails = slices.Clone(emails)
+		slices.Sort(emails)
+	}
 	for start := 0; start < len(emails); start += chunk {
 		end := min(start+chunk, len(emails))
-		if err := tx.Where("client_email IN ?", emails[start:end]).Delete(model.InboundClientIps{}).Error; err != nil {
+		query := tx.Where("client_email IN ?", emails[start:end])
+		if postgres {
+			ids, err := lockFlatClientIPRows(tx, emails[start:end])
+			if err != nil {
+				return err
+			}
+			if len(ids) == 0 {
+				continue
+			}
+			query = tx.Where("id IN ?", ids)
+		}
+		if err := query.Delete(model.InboundClientIps{}).Error; err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Acquire flat IP row locks in the same byte order as the scanner and poller.
+// The planner may visit a multi-row DELETE's targets in heap order instead.
+func lockFlatClientIPRows(tx *gorm.DB, emails []string) ([]int, error) {
+	var ids []int
+	err := tx.Model(&model.InboundClientIps{}).Where("client_email IN ?", emails).
+		Order(`client_email COLLATE "C"`).Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &ids).Error
+	return ids, err
 }
 
 func (s *InboundService) GetInboundClientIps(clientEmail string) (string, error) {
