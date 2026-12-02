@@ -12142,7 +12142,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Create many clients in one call. Body is a JSON array of {client, inboundIds} payloads — the same shape /add accepts. Items are processed sequentially; per-email skip reasons are returned for items that fail (e.g., duplicate email). Triggers a single Xray restart at the end if any inbound was running.",
+        "summary": "Create many clients in one call. The body is an array of {client, inboundIds} payloads. An item may include subIdPrefix to allocate a numbered subscription ID on the panel. Leave client.subId empty on that item. The result includes per-email skip reasons.",
         "operationId": "post_panel_api_clients_bulkCreate",
         "requestBody": {
           "required": true,
