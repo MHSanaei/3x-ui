@@ -10,15 +10,17 @@ import (
 // It defines how Xray accepts incoming connections including protocol, port, and settings.
 type InboundConfig struct {
 	// TuicRelay owns client revocation outside Xray; its user edits must not restart the core.
-	TuicRelay      bool                 `json:"-"`
-	TuicInboundID  int                  `json:"-"`
-	Listen         json_util.RawMessage `json:"listen"` // listen cannot be an empty string
-	Port           int                  `json:"port"`
-	Protocol       string               `json:"protocol"`
-	Settings       json_util.RawMessage `json:"settings"`
-	StreamSettings json_util.RawMessage `json:"streamSettings,omitempty"`
-	Tag            string               `json:"tag"`
-	Sniffing       json_util.RawMessage `json:"sniffing,omitempty"`
+	TuicRelay           bool                 `json:"-"`
+	TuicInboundID       int                  `json:"-"`
+	TrafficInboundID    int                  `json:"-"`
+	TrafficRoutingUsers []string             `json:"-"`
+	Listen              json_util.RawMessage `json:"listen"` // listen cannot be an empty string
+	Port                int                  `json:"port"`
+	Protocol            string               `json:"protocol"`
+	Settings            json_util.RawMessage `json:"settings"`
+	StreamSettings      json_util.RawMessage `json:"streamSettings,omitempty"`
+	Tag                 string               `json:"tag"`
+	Sniffing            json_util.RawMessage `json:"sniffing,omitempty"`
 }
 
 // Equals compares two InboundConfig instances for deep equality.

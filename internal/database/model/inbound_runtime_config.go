@@ -20,6 +20,7 @@ func (i *Inbound) GenXrayRuntimeInboundConfig() *xray.InboundConfig {
 	if i.ScopedTrafficEmail("user") == "user" {
 		return config
 	}
+	config.TrafficInboundID = i.Id
 	var settings map[string]json.RawMessage
 	if json.Unmarshal(config.Settings, &settings) != nil {
 		return config

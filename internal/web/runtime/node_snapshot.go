@@ -56,7 +56,7 @@ func (c NodeClientTraffic) traffic() xray.ClientTraffic {
 	return xray.ClientTraffic{Id: c.ID, InboundId: c.InboundID, Email: c.Email, Enable: c.Enable, Up: c.Up, Down: c.Down, Total: c.Total, ExpiryTime: c.ExpiryTime, Reset: c.Reset, ResetDay: c.ResetDay, ResetWeekday: c.ResetWeekday, ResetMax: c.ResetMax, ResetCount: c.ResetCount, LastOnline: c.LastOnline}
 }
 
-// NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.
+// NodeClientInboundTraffic identifies one measured pair and carries its period and lifetime counters.
 type NodeClientInboundTraffic struct {
 	InboundID    int    `json:"inboundId"`
 	Email        string `json:"email"`
@@ -67,6 +67,7 @@ type NodeClientInboundTraffic struct {
 	LifetimeDown int64  `json:"lifetimeDown"`
 }
 
+// NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.
 type NodeTrafficSnapshotV1 struct {
 	Version              int                        `json:"version" example:"1"`
 	Revision             string                     `json:"revision" example:"0000000000000000000000000000000000000000000000000000000000000001"`
@@ -74,13 +75,14 @@ type NodeTrafficSnapshotV1 struct {
 	InboundTraffic       []NodeInboundTraffic       `json:"inboundTraffic"`
 	Clients              []NodeClientTraffic        `json:"clients"`
 	ClientInboundTraffic []NodeClientInboundTraffic `json:"clientInboundTraffic,omitempty"`
+	InboundTrafficEpoch  string                     `json:"inboundTrafficEpoch,omitempty"`
 	OnlineEmails         []string                   `json:"onlineEmails"`
 	OnlineTree           map[string][]string        `json:"onlineTree"`
 	ActiveInboundTree    map[string][]string        `json:"activeInboundTree"`
 	LastOnlineMap        map[string]int64           `json:"lastOnlineMap"`
 }
 
-func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
+func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (snapshot *TrafficSnapshot, err error) {
 	select {
 	case r.snapshotGate <- struct{}{}:
 	case <-ctx.Done():
@@ -90,6 +92,12 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	fetchedAt := time.Now().UnixNano()
+	defer func() {
+		if snapshot != nil {
+			snapshot.FetchedAt = fetchedAt
+		}
+	}()
 	r.mu.RLock()
 	supported := slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot)
 	capsEpoch := r.snapshotCapsEpoch
@@ -185,7 +193,10 @@ func (w *NodeTrafficSnapshotV1) expand(structure *NodeSnapshotStructure) (*Traff
 	if structure.Inbounds == nil || structure.Attachments == nil {
 		return nil, fmt.Errorf("incomplete traffic snapshot structure")
 	}
-	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ClientInboundTraffic: w.ClientInboundTraffic}
+	if len(w.InboundTrafficEpoch) > 64 {
+		return nil, fmt.Errorf("invalid snapshot inbound traffic epoch")
+	}
+	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ClientInboundTraffic: w.ClientInboundTraffic, InboundTrafficEpoch: w.InboundTrafficEpoch}
 	byID := make(map[int]*model.Inbound, len(structure.Inbounds))
 	seen := make(map[int]map[string]bool, len(structure.Inbounds))
 	for _, ib := range structure.Inbounds {

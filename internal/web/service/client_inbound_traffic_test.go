@@ -2,6 +2,9 @@ package service
 
 import (
 	"testing"
+	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -69,6 +72,13 @@ func TestClientInboundTrafficKeepsHistoryAndCountsEachReceiptOnce(t *testing.T) 
 	if err != nil || len(rows) != 2 || rows[0].Up+rows[0].Down != 100*mib || rows[1].Down != 50*mib {
 		t.Fatalf("manual adjustment overwrote measured bytes: %+v: %v", rows, err)
 	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return svc.deleteInboundRow(tx, first.Id) }); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = svc.ClientInboundTraffic(client.Id)
+	if err != nil || len(rows) != 2 || rows[0].Attachment != "deleted" || rows[0].InboundName != "First" {
+		t.Fatalf("deleted inbound must keep its measured row and name: %+v: %v", rows, err)
+	}
 	if _, err := (&ClientService{}).BulkResetTraffic(svc, []string{client.Email}); err != nil {
 		t.Fatal(err)
 	}
@@ -76,32 +86,77 @@ func TestClientInboundTrafficKeepsHistoryAndCountsEachReceiptOnce(t *testing.T) 
 	if err != nil || len(rows) != 1 || rows[0].InboundID != second.Id || rows[0].Down != 0 || rows[0].StartedAt == 0 {
 		t.Fatalf("client reset must retain only the active pair at a confirmed zero: %+v: %v", rows, err)
 	}
+	var deleted int64
+	if err := db.Model(&model.ClientInboundTraffic{}).Where("inbound_id = ?", first.Id).Count(&deleted).Error; err != nil || deleted != 0 {
+		t.Fatalf("reset kept deleted inbound rows: %d: %v", deleted, err)
+	}
+}
+
+func TestClientInboundTrafficDoesNotFollowReusedClientID(t *testing.T) {
+	db := initTrafficTestDB(t)
+	resetTrafficWriterForTest(t)
+	client := model.ClientRecord{Email: "deleted-usage-client"}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	previous := model.ClientInboundTraffic{ClientID: client.Id, InboundID: 901, Up: 100, StartedAt: 100, Period: 100}
+	if err := db.Create(&previous).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	if _, err := (&ClientService{}).Delete(svc, client.Id, true); err != nil {
+		t.Fatal(err)
+	}
+	newClient := model.ClientRecord{Id: client.Id, Email: "replacement-usage-client"}
+	if err := db.Create(&newClient).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, err := svc.ClientInboundTraffic(newClient.Id)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("replacement client inherited the deleted client's breakdown: %+v: %v", rows, err)
+	}
 }
 
 func TestNodeInboundUsageDiscardsStaleSamplesAcrossReset(t *testing.T) {
 	var row model.ClientInboundTraffic
 	baseline := runtime.NodeClientInboundTraffic{Period: 11, Up: 900, LifetimeUp: 900}
-	if !applyRemoteInboundUsage(&row, baseline, 100, false) || row.Up != 0 || row.StartedAt != 100 {
+	if !applyRemoteInboundUsage(&row, baseline, 100, "epoch", false, false) || row.Up != 0 || row.StartedAt != 100 {
 		t.Fatalf("first remote observation did not establish a baseline: %+v", row)
 	}
 	next := runtime.NodeClientInboundTraffic{Period: 11, Up: 1000, LifetimeUp: 1000}
 	for range 2 {
-		if !applyRemoteInboundUsage(&row, next, 200, false) || row.Up != 100 || row.StartedAt != 100 {
+		if !applyRemoteInboundUsage(&row, next, 200, "epoch", true, false) || row.Up != 100 || row.StartedAt != 100 {
 			t.Fatalf("remote sample was not applied exactly once: %+v", row)
 		}
 	}
 	row.Up, row.StartedAt, row.AwaitingReset = 0, 300, true
-	if applyRemoteInboundUsage(&row, next, 400, false) || !row.AwaitingReset || row.Synchronized != 200 {
+	if applyRemoteInboundUsage(&row, next, 400, "epoch", true, false) || !row.AwaitingReset || row.Synchronized != 200 {
 		t.Fatalf("old period cleared the pending state: %+v", row)
 	}
 	newPeriod := runtime.NodeClientInboundTraffic{Period: 12, Up: 50, LifetimeUp: 1250}
 	for range 2 {
-		if !applyRemoteInboundUsage(&row, newPeriod, 500, false) || row.Up != 50 || row.AwaitingReset || row.Synchronized != 500 {
+		if !applyRemoteInboundUsage(&row, newPeriod, 500, "epoch", true, false) || row.Up != 50 || row.AwaitingReset || row.Synchronized != 500 {
 			t.Fatalf("new period traffic was not applied exactly once: %+v", row)
 		}
 	}
-	if applyRemoteInboundUsage(&row, next, 600, false) || row.Up != 50 || row.Synchronized != 500 {
+	if applyRemoteInboundUsage(&row, next, 600, "epoch", true, false) || row.Up != 50 || row.Synchronized != 500 {
 		t.Fatalf("a reordered snapshot rolled back the new period: %+v", row)
+	}
+}
+
+func TestNodeInboundUsageRebaselinesAfterDatabaseRestore(t *testing.T) {
+	row := model.ClientInboundTraffic{
+		Up: 100, StartedAt: 100, Period: 100, SourceEpoch: "before", SourcePeriod: 11, SourceUp: 1000, AwaitingReset: true,
+	}
+	restored := runtime.NodeClientInboundTraffic{Period: 4, LifetimeUp: 40}
+	if !applyRemoteInboundUsage(&row, restored, 200, "restored", false, false) || row.Up != 100 || row.AwaitingReset {
+		t.Fatalf("restore did not replace the baseline while keeping measured usage: %+v", row)
+	}
+	restored.LifetimeUp += 25
+	for range 2 {
+		if !applyRemoteInboundUsage(&row, restored, 201, "restored", true, false) || row.Up != 125 || row.StartedAt != 100 {
+			t.Fatalf("traffic after restore did not reach the existing breakdown exactly once: %+v", row)
+		}
 	}
 }
 
@@ -126,20 +181,23 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 	if err := db.Create(&client).Error; err != nil {
 		t.Fatal(err)
 	}
-	sync := func(raw, bytes int64, period int64) {
+	fetchedAt := time.Now().UnixNano()
+	sync := func(raw, bytes int64, period int64, epoch string) {
 		t.Helper()
 		snap := &runtime.TrafficSnapshot{
+			FetchedAt: fetchedAt, InboundTrafficEpoch: epoch,
 			Inbounds: []*model.Inbound{{Id: remoteInboundID, Tag: tag, Settings: inbound.Settings,
 				ClientStats: []xray.ClientTraffic{{Email: email, Enable: true, Up: raw}}}},
 		}
 		if period > 0 {
 			snap.ClientInboundTraffic = []runtime.NodeClientInboundTraffic{{
-				InboundID: remoteInboundID, Email: email, Period: period, Up: raw, LifetimeUp: bytes,
+				InboundID: remoteInboundID, Email: email, Period: period, Up: min(raw, bytes), LifetimeUp: bytes,
 			}}
 		}
 		if _, err := svc.setRemoteTrafficLocked(nodeID, snap, false, false); err != nil {
 			t.Fatal(err)
 		}
+		fetchedAt = time.Now().UnixNano()
 	}
 	assertUsage := func(shared, pair int64, started, awaiting bool) {
 		t.Helper()
@@ -151,23 +209,97 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 			t.Fatalf("pair usage is %+v, want bytes=%d started=%t awaiting=%t: %v", rows, pair, started, awaiting, err)
 		}
 	}
-	sync(900, 0, 0)
+	sync(900, 0, 0, "")
 	assertUsage(900, 0, false, false)
-	sync(900, 900, 10)
-	sync(1000, 1000, 10)
+	// An empty capable snapshot proves that the pair had no measured bytes yet.
+	sync(900, 0, 0, "boot")
+	sync(1000, 100, 10, "boot")
 	svc = &InboundService{}
-	sync(1000, 1000, 10)
+	sync(1000, 100, 10, "boot")
 	assertUsage(1000, 100, true, false)
 	if _, err := (&ClientService{}).BulkResetTraffic(svc, []string{email}); err != nil {
 		t.Fatal(err)
 	}
-	sync(1300, 1300, 10)
+	sync(1300, 400, 10, "boot")
 	assertUsage(0, 0, true, true)
-	if err := db.Where("email = ?", email).Delete(&model.NodePendingReset{}).Error; err != nil {
+	sync(1305, 405, 10, "boot")
+	assertUsage(5, 0, true, true)
+	var pending []model.NodePendingReset
+	if err := db.Where("email = ?", email).Find(&pending).Error; err != nil || len(pending) != 1 {
+		t.Fatalf("pending node reset = %+v: %v", pending, err)
+	}
+	if err := settleNodeResets(db, pending); err != nil {
 		t.Fatal(err)
 	}
+	// This request was initiated before the reset acknowledgement.
+	sync(1310, 410, 10, "boot")
+	assertUsage(5, 0, true, true)
+	// A downgraded node still charges shared usage while the pair awaits a new period.
+	sync(25, 0, 0, "")
+	assertUsage(30, 0, true, true)
 	for range 2 {
-		sync(50, 1350, 11)
-		assertUsage(50, 50, true, false)
+		sync(50, 460, 11, "boot")
+		assertUsage(55, 50, true, false)
+	}
+}
+
+func TestNodeSharedQuotaChargesAfterAwaitedAttachmentIsRemoved(t *testing.T) {
+	db := initTrafficTestDB(t)
+	resetTrafficWriterForTest(t)
+	const email = "remote-quota@example.com"
+	const nodeID = 1
+	createNodeInboundWithClient(t, db, nodeID, "awaited", 10001, email)
+	createNodeInboundWithClient(t, db, nodeID, "remaining", 10002, email)
+	var inbounds []model.Inbound
+	if err := db.Where("tag IN ?", []string{"awaited", "remaining"}).Order("port").Find(&inbounds).Error; err != nil || len(inbounds) != 2 {
+		t.Fatalf("test inbounds = %+v: %v", inbounds, err)
+	}
+	client, err := (&ClientService{}).GetRecordByEmail(db, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := xray.ClientTraffic{InboundId: inbounds[0].Id, Email: email, Enable: true, Up: 100}
+	if err := db.Create(&stat).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInboundTraffic{
+		ClientID: client.Id, InboundID: inbounds[0].Id, Up: 100, StartedAt: 1, Period: 1, SourcePeriod: 2, SourceUp: 100,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	if _, err := (&ClientService{}).BulkResetTraffic(svc, []string{email}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&model.ClientInbound{}, "client_id = ? AND inbound_id = ?", client.Id, inbounds[0].Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	emptySettings := `{"clients":[]}`
+	if err := db.Model(&inbounds[0]).Update("settings", emptySettings).Error; err != nil {
+		t.Fatal(err)
+	}
+	var pending []model.NodePendingReset
+	if err := db.Where("email = ?", email).Find(&pending).Error; err != nil || len(pending) != 1 {
+		t.Fatalf("pending node reset = %+v: %v", pending, err)
+	}
+	if err := settleNodeResets(db, pending); err != nil {
+		t.Fatal(err)
+	}
+	for _, bytes := range []int64{30, 50, 50} {
+		snap := &runtime.TrafficSnapshot{
+			FetchedAt: time.Now().UnixNano(), InboundTrafficEpoch: "unchanged-node",
+			Inbounds: []*model.Inbound{
+				{Id: 901, Port: 10001, Tag: "awaited", Settings: emptySettings},
+				{Id: 902, Port: 10002, Tag: "remaining", Settings: inbounds[1].Settings,
+					ClientStats: []xray.ClientTraffic{{Email: email, Up: bytes, Enable: true}}},
+			},
+			ClientInboundTraffic: []runtime.NodeClientInboundTraffic{{InboundID: 902, Email: email, Up: bytes, LifetimeUp: bytes, Period: 3}},
+		}
+		if _, err := svc.setRemoteTrafficLocked(nodeID, snap, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.First(&stat, stat.Id).Error; err != nil || stat.Up != bytes {
+			t.Fatalf("remaining inbound charged %d, want %d: %v", stat.Up, bytes, err)
+		}
 	}
 }

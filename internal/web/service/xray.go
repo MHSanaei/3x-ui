@@ -515,7 +515,11 @@ func (s *XrayService) getXrayConfig(scopeTraffic bool) (*xray.Config, error) {
 
 	xrayConfig.RouterConfig = dropRefusedScript(xrayConfig.RouterConfig, "routing", routingScriptRefused)
 	if scopeTraffic {
-		xrayConfig.RouterConfig = xray.ScopeRoutingUsers(xrayConfig.RouterConfig, xrayConfig.InboundConfigs)
+		routing, hasRegexpUsers := xray.ScopeRoutingUsers(xrayConfig.RouterConfig, xrayConfig.InboundConfigs)
+		if hasRegexpUsers {
+			xrayConfig.TrafficRoutingTemplate = xrayConfig.RouterConfig
+		}
+		xrayConfig.RouterConfig = routing
 	}
 	xrayConfig.DNSConfig = dropRefusedScript(xrayConfig.DNSConfig, "dns", dnsScriptRefused)
 	if excludedClients > 0 {
@@ -860,13 +864,15 @@ func injectAmneziawgnetSocksWithIdentity(cfg *xray.Config, inbounds []*model.Inb
 		}
 
 		existingTags[inbound.Tag] = struct{}{}
+		trafficInboundID, _ := xray.SplitScopedClientEmail(emails[0])
 		cfg.InboundConfigs = append(cfg.InboundConfigs, xray.InboundConfig{
-			Listen:   json_util.RawMessage(`"127.0.0.1"`),
-			Port:     amneziawgnet.SOCKSPortForInbound(inbound.Id),
-			Protocol: "socks",
-			Settings: json_util.RawMessage(settings),
-			Sniffing: json_util.RawMessage(amneziawgEgressSniffingSettings),
-			Tag:      inbound.Tag,
+			TrafficInboundID: trafficInboundID,
+			Listen:           json_util.RawMessage(`"127.0.0.1"`),
+			Port:             amneziawgnet.SOCKSPortForInbound(inbound.Id),
+			Protocol:         "socks",
+			Settings:         json_util.RawMessage(settings),
+			Sniffing:         json_util.RawMessage(amneziawgEgressSniffingSettings),
+			Tag:              inbound.Tag,
 		})
 	}
 }
@@ -1545,6 +1551,21 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 	if process == nil || !process.IsRunning() {
 		return nil, ErrXrayNotRunning
 	}
+	config := process.GetConfig()
+	if req.InboundTag == "" && len(config.TrafficRoutingTemplate) > 0 {
+		req.InboundTag = xray.ScopedRoutingProbeTag
+	}
+	for _, inbound := range config.InboundConfigs {
+		if inbound.Tag != req.InboundTag || inbound.TrafficInboundID == 0 {
+			continue
+		}
+		if inbound.Protocol == "socks" {
+			req.Email = xray.ScopedRelayEmail(inbound.TrafficInboundID, req.Email)
+		} else {
+			req.Email = xray.ScopedClientEmail(inbound.TrafficInboundID, req.Email)
+		}
+		break
+	}
 	if err := s.xrayAPI.Init(process.GetAPIPort()); err != nil {
 		return nil, err
 	}
@@ -1619,6 +1640,7 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 		event.NewPID = oldPID
 		configUnchanged := process.GetConfig().Equals(xrayConfig)
 		if !isForce && !dropSessions && configUnchanged && pendingXrayRestart.Load() == nil {
+			process.SetConfig(xrayConfig)
 			logger.Debug("It does not need to restart Xray")
 			return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
 		}
@@ -1800,7 +1822,11 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		*failure = hotApplyFailure{step: "plan_hot_diff", err: err}
 		return hotFailed, err
 	}
-	*failure = applyXrayHotDiff(&hotAPI, ordinary)
+	var routingBeforeHandlers []byte
+	if len(effective.TrafficRoutingTemplate) > 0 {
+		routingBeforeHandlers = oldCfg.RouterConfig
+	}
+	*failure = applyXrayHotDiff(&hotAPI, ordinary, routingBeforeHandlers)
 	if failure.step != "" {
 		relayErr = errors.Join(relayErr, staged.rollback(&hotAPI))
 		intermediate.InboundConfigs = oldCfg.InboundConfigs
@@ -1821,7 +1847,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	return hotApplied, nil
 }
 
-func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure {
+func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff, previousRouting []byte) (failure hotApplyFailure) {
 	// Removals first so changed handlers and port swaps never collide with
 	// the additions that follow.
 	for _, u := range diff.RemovedUsers {
@@ -1855,6 +1881,16 @@ func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure 
 			return hotApplyFailure{step: "add_outbound", err: err}
 		}
 	}
+	if diff.RoutingConfig != nil && previousRouting != nil {
+		if err := hotAPI.ApplyRoutingConfig(diff.RoutingConfig); err != nil {
+			return hotApplyFailure{step: "apply_routing", err: err}
+		}
+		defer func() {
+			if failure.step != "" {
+				failure.err = errors.Join(failure.err, hotAPI.ApplyRoutingConfig(previousRouting))
+			}
+		}()
+	}
 	for _, ib := range diff.AddedInbounds {
 		if err := addInboundReconciling(hotAPI, ib); err != nil {
 			return hotApplyFailure{step: "add_inbound", err: err}
@@ -1865,7 +1901,7 @@ func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure 
 			return hotApplyFailure{step: "add_user", subject: "[" + u.Email + "] to [" + u.Tag + "]", err: err}
 		}
 	}
-	if diff.RoutingConfig != nil {
+	if diff.RoutingConfig != nil && previousRouting == nil {
 		if err := hotAPI.ApplyRoutingConfig(diff.RoutingConfig); err != nil {
 			return hotApplyFailure{step: "apply_routing", err: err}
 		}

@@ -163,6 +163,7 @@ func run(root, outDir string) error {
 				"HwidSlotStatus",
 				"ClientUsageHistory",
 				"ClientNodeUsage",
+				"ClientInboundUsage",
 				"SubBalancerWithProblems",
 				"SubBalancerProblem",
 			),

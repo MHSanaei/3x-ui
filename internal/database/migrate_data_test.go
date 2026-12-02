@@ -12,6 +12,59 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+func TestPostgresSequenceResyncKeepsTrafficIDs(t *testing.T) {
+	dsn := os.Getenv("XUI_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("requires a disposable PostgreSQL database")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []any{&model.ClientRecord{}, &model.Inbound{}, &model.ClientInboundTraffic{}}
+	if err := db.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	client := model.ClientRecord{Email: "sequence-resync-client"}
+	inbounds := []model.Inbound{
+		{Tag: "sequence-resync-current", Port: 10300, Protocol: model.VLESS},
+		{Tag: "sequence-resync-deleted", Port: 10301, Protocol: model.VLESS},
+	}
+	for _, value := range []any{&client, &inbounds} {
+		if err := db.Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.ClientInboundTraffic{ClientID: client.Id, InboundID: inbounds[1].Id, Up: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&inbounds[1]).Error; err != nil {
+		t.Fatal(err)
+	}
+	// An older version may have moved the sequence below an id retained in history.
+	if err := db.Exec("SELECT setval(pg_get_serial_sequence('inbounds', 'id'), ?, true)", inbounds[0].Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	removed := model.ClientRecord{Email: "sequence-resync-deleted"}
+	if err := db.Create(&removed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&removed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := resyncPostgresSequences(db, models); err != nil {
+		t.Fatal(err)
+	}
+	nextInbound := model.Inbound{Tag: "sequence-resync-next", Port: 10302, Protocol: model.VLESS}
+	if err := db.Create(&nextInbound).Error; err != nil || nextInbound.Id <= inbounds[1].Id {
+		t.Fatalf("new inbound id %d reuses historical id %d: %v", nextInbound.Id, inbounds[1].Id, err)
+	}
+	nextClient := model.ClientRecord{Email: "sequence-resync-next"}
+	if err := db.Create(&nextClient).Error; err != nil || nextClient.Id <= removed.Id {
+		t.Fatalf("new client id %d reuses deleted id %d: %v", nextClient.Id, removed.Id, err)
+	}
+}
+
 func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
 	dsn := os.Getenv("XUI_TEST_PG_DSN")
 	if dsn == "" {
@@ -40,6 +93,14 @@ func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
 	if err := src.CreateInBatches(links, 200).Error; err != nil {
 		t.Fatalf("seed client_inbounds: %v", err)
 	}
+	usage := model.ClientInboundTraffic{ClientID: 1, InboundID: 1, Up: 100, StartedAt: 100, SourceEpoch: "test-epoch"}
+	if err := src.Create(&usage).Error; err != nil {
+		t.Fatalf("seed client inbound usage: %v", err)
+	}
+	snapshot := model.NodeInboundUsageSnapshot{NodeID: 1, Epoch: "test-epoch", FetchedAt: 1796181398241000000}
+	if err := src.Create(&snapshot).Error; err != nil {
+		t.Fatalf("seed snapshot state: %v", err)
+	}
 	if sqlDB, err := src.DB(); err == nil {
 		sqlDB.Close() // flush before MigrateData reopens the file
 	}
@@ -66,6 +127,14 @@ func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
 	}
 	if err := dst.Model(&model.NodePendingClientDelete{}).Count(&got).Error; err != nil || got != 0 {
 		t.Fatalf("migrated pending delete rows = %d, want 0 (%v)", got, err)
+	}
+	var copiedUsage model.ClientInboundTraffic
+	if err := dst.Take(&copiedUsage, "client_id = ? AND inbound_id = ?", 1, 1).Error; err != nil || copiedUsage != usage {
+		t.Fatalf("migrated client usage = %+v, want %+v: %v", copiedUsage, usage, err)
+	}
+	var copiedSnapshot model.NodeInboundUsageSnapshot
+	if err := dst.Take(&copiedSnapshot, "node_id = ?", 1).Error; err != nil || copiedSnapshot != snapshot {
+		t.Fatalf("migrated node snapshot state = %+v, want %+v: %v", copiedSnapshot, snapshot, err)
 	}
 }
 

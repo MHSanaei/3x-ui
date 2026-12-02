@@ -770,6 +770,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 
 	nodeBaselines := make(map[string]nodeTrafficCounter)
 	dippedWhileFrozen := make(map[string]bool)
+	staleResetEmails := make(map[string]bool)
 	var baselineRows []model.NodeClientTraffic
 	if err := readDB.Model(&model.NodeClientTraffic{}).
 		Where("node_id = ?", nodeID).
@@ -778,6 +779,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	}
 	for i := range baselineRows {
 		nodeBaselines[baselineRows[i].Email] = nodeTrafficCounter{Up: baselineRows[i].Up, Down: baselineRows[i].Down}
+		if snap.FetchedAt > 0 && snap.FetchedAt <= baselineRows[i].ResetAcknowledgedAt {
+			staleResetEmails[baselineRows[i].Email] = true
+		}
 		if baselineRows[i].DippedWhileFrozen {
 			dippedWhileFrozen[baselineRows[i].Email] = true
 		}
@@ -1264,12 +1268,6 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			delete(dippedWhileFrozen, email)
 		}
 	}
-	pairCounters := mappedNodeUsage(snap, tagToCentral)
-	pairResets, err := remoteInboundUsageResets(tx, nodeID, pairCounters, owedResets)
-	if err != nil {
-		return false, err
-	}
-	observedReset := make(map[string]bool, len(pairResets))
 	renewedWithNode := make(map[string]bool)
 	for _, snapIb := range snap.Inbounds {
 		if snapIb == nil {
@@ -1299,6 +1297,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				continue
 			}
 			snapEmails[cs.Email] = struct{}{}
+			if staleResetEmails[cs.Email] {
+				continue
+			}
 
 			// Node-wide total, not this inbound's possibly-stale copy (#5274).
 			canon := nodeEmailTotals[cs.Email]
@@ -1306,8 +1307,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			// pre-reset counters: only usage may move for this client.
 			_, owed := owedResets[cs.Email]
 			_, onlyUsage := usageOnly[strings.ToLower(cs.Email)]
-			newPeriod, waitingForPeriod := pairResets[cs.Email]
-			clientFrozen := lifecycleFrozen || owed || onlyUsage || (waitingForPeriod && !newPeriod)
+			clientFrozen := lifecycleFrozen || owed || onlyUsage
 
 			base, seen := nodeBaselines[cs.Email]
 			var deltaUp, deltaDown int64
@@ -1321,13 +1321,6 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			}
 			// A dip seen while frozen stays owed until an unfrozen tick judges it.
 			counterDipped := dippedWhileFrozen[cs.Email] || (seen && (canon.Up < base.Up || canon.Down < base.Down))
-			if waitingForPeriod && !newPeriod {
-				deltaUp, deltaDown = 0, 0
-			} else if newPeriod && !observedReset[cs.Email] {
-				deltaUp, deltaDown = canon.Up, canon.Down
-				counterDipped = false
-				observedReset[cs.Email] = true
-			}
 
 			if _, rowExists := statByEmail[cs.Email]; !rowExists {
 				if dirty {
@@ -1621,10 +1614,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 	}
 
-	if err := mergeRemoteInboundUsage(tx, nodeID, now, pairCounters, owedResets, renewedWithNode); err != nil {
-		return false, err
-	}
-	if err := recordNodeUsageResetAccounting(tx, nodeID, observedReset); err != nil {
+	if err := mergeRemoteInboundUsage(tx, nodeID, now, snap, tagToCentral, owedResets, staleResetEmails, renewedWithNode); err != nil {
 		return false, err
 	}
 	if err := tx.Commit().Error; err != nil {

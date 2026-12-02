@@ -11,15 +11,16 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+// ClientInboundUsage reports measured traffic, in bytes, for one inbound in the client's current period.
 type ClientInboundUsage struct {
-	InboundID      int    `json:"inboundId"`
-	InboundName    string `json:"inboundName"`
-	Up             int64  `json:"up"`
-	Down           int64  `json:"down"`
-	StartedAt      int64  `json:"startedAt"`
-	SynchronizedAt int64  `json:"synchronizedAt"`
-	AwaitingReset  bool   `json:"awaitingReset"`
-	Attachment     string `json:"attachment"`
+	InboundID      int    `json:"inboundId" example:"5"`
+	InboundName    string `json:"inboundName" example:"Frankfurt"`
+	Up             int64  `json:"up" example:"1048576"`
+	Down           int64  `json:"down" example:"52428800"`
+	StartedAt      int64  `json:"startedAt" example:"1796181398241"` // Unix milliseconds. Zero before an exact source is available.
+	SynchronizedAt int64  `json:"synchronizedAt" example:"0"`        // Unix milliseconds. Zero before accepting a node snapshot.
+	AwaitingReset  bool   `json:"awaitingReset" example:"false"`
+	Attachment     string `json:"attachment" example:"attached"` // Attached, detached, or deleted, in lower case.
 }
 
 func (s *InboundService) ClientInboundTraffic(clientID int) ([]ClientInboundUsage, error) {
@@ -55,6 +56,7 @@ type inboundUsageIdentity struct {
 	InboundID   int
 	InboundName string
 	Email       string
+	Measured    bool
 }
 
 func addLocalInboundUsage(tx *gorm.DB, traffics []*xray.ClientTraffic) error {
@@ -78,13 +80,16 @@ func addLocalInboundUsage(tx *gorm.DB, traffics []*xray.ClientTraffic) error {
 	now := time.Now().UnixMilli()
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var pairs []inboundUsageIdentity
-		if err := inboundUsageIdentities(tx).Where("i.node_id IS NULL AND c.email IN ?", batch).Scan(&pairs).Error; err != nil {
+		if err := inboundUsageIdentities(tx).
+			Select("ci.client_id, ci.inbound_id, c.email, COALESCE(NULLIF(i.remark, ''), i.tag) AS inbound_name, COALESCE(t.started_at > 0, FALSE) AS measured").
+			Joins("LEFT JOIN client_inbound_traffics t ON t.client_id = ci.client_id AND t.inbound_id = ci.inbound_id").
+			Where("i.node_id IS NULL AND c.email IN ?", batch).Scan(&pairs).Error; err != nil {
 			return err
 		}
 		rows := make([]model.ClientInboundTraffic, 0, len(pairs))
 		for _, pair := range pairs {
 			delta, ok := deltas[inboundUsageKey{pair.InboundID, pair.Email}]
-			if !ok {
+			if !ok || (pair.Measured && delta.up == 0 && delta.down == 0) {
 				continue
 			}
 			rows = append(rows, model.ClientInboundTraffic{
@@ -139,18 +144,30 @@ func resetClientInboundUsage(tx *gorm.DB, emails []string) error {
 	const linked = "EXISTS (SELECT 1 FROM client_inbounds ci WHERE ci.client_id = client_inbound_traffics.client_id AND ci.inbound_id = client_inbound_traffics.inbound_id)"
 	updates := map[string]any{
 		"up": 0, "down": 0,
-		"started_at":     gorm.Expr("CASE WHEN started_at > 0 AND "+linked+" THEN ? ELSE 0 END", now),
-		"period":         gorm.Expr(database.GreatestExpr("period + 1", "?"), now),
+		"started_at":     gorm.Expr("CASE WHEN started_at > 0 AND "+linked+" THEN CAST(? AS BIGINT) ELSE 0 END", now),
+		"period":         gorm.Expr(database.GreatestExpr("period + 1", "CAST(? AS BIGINT)"), now),
 		"awaiting_reset": gorm.Expr("FALSE"),
 	}
+	reset := func(query *gorm.DB) error {
+		if err := query.Session(&gorm.Session{}).Where("NOT EXISTS (SELECT 1 FROM inbounds WHERE id = client_inbound_traffics.inbound_id)").
+			Delete(&model.ClientInboundTraffic{}).Error; err != nil {
+			return err
+		}
+		return query.Updates(updates).Error
+	}
 	if emails == nil {
-		return tx.Model(&model.ClientInboundTraffic{}).Where("1 = 1").Updates(updates).Error
+		return reset(tx.Model(&model.ClientInboundTraffic{}).Where("1 = 1"))
 	}
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		ids := tx.Model(&model.ClientRecord{}).Select("id").Where("email IN ?", batch)
-		if err := tx.Model(&model.ClientInboundTraffic{}).Where("client_id IN (?)", ids).Updates(updates).Error; err != nil {
+		if err := reset(tx.Model(&model.ClientInboundTraffic{}).Where("client_id IN (?)", ids)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func deleteClientInboundUsage(tx *gorm.DB, query string, args ...any) error {
+	clients := tx.Model(&model.ClientRecord{}).Select("id").Where(query, args...)
+	return tx.Where("client_id IN (?)", clients).Delete(&model.ClientInboundTraffic{}).Error
 }

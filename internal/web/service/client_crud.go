@@ -1216,6 +1216,9 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 				return err
 			}
 		}
+		if err := deleteClientInboundUsage(tx, "id = ?", id); err != nil {
+			return err
+		}
 		return tx.Delete(&model.ClientRecord{}, id).Error
 	}); err != nil {
 		withdrawClientTombstones(existing.Email)

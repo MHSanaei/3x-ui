@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -12,7 +14,7 @@ func markInboundUsageAwaitingReset(tx *gorm.DB, emails []string) error {
 	update := func(ids *gorm.DB) error {
 		return tx.Model(&model.ClientInboundTraffic{}).
 			Where("source_period > 0 AND EXISTS (SELECT 1 FROM client_inbounds ci JOIN inbounds i ON i.id = ci.inbound_id WHERE i.node_id IS NOT NULL AND ci.inbound_id = client_inbound_traffics.inbound_id AND ci.client_id = client_inbound_traffics.client_id)").
-			Where("client_id IN (?)", ids).Updates(map[string]any{"awaiting_reset": true, "source_reset_accounted": false}).Error
+			Where("client_id IN (?)", ids).Update("awaiting_reset", true).Error
 	}
 	clients := tx.Model(&model.ClientRecord{}).Select("id")
 	if emails == nil {
@@ -42,49 +44,29 @@ func mappedNodeUsage(snap *runtime.TrafficSnapshot, central map[string]*model.In
 	return byPair
 }
 
-func remoteInboundUsageResets(
-	tx *gorm.DB, nodeID int, counters map[inboundUsageKey]runtime.NodeClientInboundTraffic, owed map[string]struct{},
-) (map[string]bool, error) {
-	var rows []struct {
-		Email        string
-		InboundID    int
-		SourcePeriod int64
-	}
-	err := tx.Table("client_inbound_traffics t").Select("c.email, t.inbound_id, t.source_period").
-		Joins("JOIN clients c ON c.id = t.client_id").Joins("JOIN inbounds i ON i.id = t.inbound_id").
-		Where("i.node_id = ? AND t.awaiting_reset = ? AND t.source_reset_accounted = ?", nodeID, true, false).Scan(&rows).Error
-	states := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		_, pending := owed[row.Email]
-		newPeriod := counters[inboundUsageKey{row.InboundID, row.Email}].Period > row.SourcePeriod
-		states[row.Email] = states[row.Email] || (!pending && newPeriod)
-	}
-	return states, err
-}
-
-func recordNodeUsageResetAccounting(tx *gorm.DB, nodeID int, observed map[string]bool) error {
-	if len(observed) == 0 {
-		return nil
-	}
-	emails := make([]string, 0, len(observed))
-	for email := range observed {
-		emails = append(emails, email)
-	}
-	inbounds := tx.Model(&model.Inbound{}).Select("id").Where("node_id = ?", nodeID)
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
-		clients := tx.Model(&model.ClientRecord{}).Select("id").Where("email IN ?", batch)
-		if err := tx.Model(&model.ClientInboundTraffic{}).Where("awaiting_reset = ?", true).
-			Where("inbound_id IN (?) AND client_id IN (?)", inbounds, clients).Update("source_reset_accounted", true).Error; err != nil {
+func mergeRemoteInboundUsage(
+	tx *gorm.DB, nodeID int, now int64, snap *runtime.TrafficSnapshot, central map[string]*model.Inbound,
+	owed map[string]struct{}, staleResetEmails, renewed map[string]bool,
+) error {
+	epoch := snap.InboundTrafficEpoch
+	var knownEpoch bool
+	if epoch != "" {
+		var previous model.NodeInboundUsageSnapshot
+		err := tx.Where("node_id = ?", nodeID).Take(&previous).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if snap.FetchedAt > 0 && snap.FetchedAt <= previous.FetchedAt {
+			return nil
+		}
+		knownEpoch = epoch == previous.Epoch
+		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&model.NodeInboundUsageSnapshot{
+			NodeID: nodeID, Epoch: epoch, FetchedAt: snap.FetchedAt,
+		}).Error; err != nil {
 			return err
 		}
 	}
-	return nil
-}
-
-func mergeRemoteInboundUsage(
-	tx *gorm.DB, nodeID int, now int64, counters map[inboundUsageKey]runtime.NodeClientInboundTraffic, owed map[string]struct{},
-	renewed map[string]bool,
-) error {
+	counters := mappedNodeUsage(snap, central)
 	if len(counters) == 0 {
 		return nil
 	}
@@ -104,12 +86,12 @@ func mergeRemoteInboundUsage(
 	updates := make([]model.ClientInboundTraffic, 0, len(pairs))
 	for _, pair := range pairs {
 		counter, ok := counters[inboundUsageKey{pair.InboundID, pair.Email}]
-		if _, pending := owed[pair.Email]; !ok || pending {
+		if _, pending := owed[pair.Email]; !ok || pending || staleResetEmails[pair.Email] {
 			continue
 		}
 		row := byID[pairID{pair.ClientID, pair.InboundID}]
 		row.ClientID, row.InboundID, row.InboundName = pair.ClientID, pair.InboundID, pair.InboundName
-		if applyRemoteInboundUsage(&row, counter, now, renewed[pair.Email]) {
+		if applyRemoteInboundUsage(&row, counter, now, epoch, knownEpoch, renewed[pair.Email]) {
 			updates = append(updates, row)
 		}
 	}
@@ -121,19 +103,28 @@ func mergeRemoteInboundUsage(
 	}).CreateInBatches(updates, 60).Error
 }
 
-func applyRemoteInboundUsage(row *model.ClientInboundTraffic, counter runtime.NodeClientInboundTraffic, now int64, renewed bool) bool {
-	if counter.Period < row.SourcePeriod || counter.LifetimeUp < row.SourceUp || counter.LifetimeDown < row.SourceDown {
+func applyRemoteInboundUsage(
+	row *model.ClientInboundTraffic, counter runtime.NodeClientInboundTraffic, now int64, epoch string, knownEpoch, renewed bool,
+) bool {
+	regressed := counter.Period < row.SourcePeriod || counter.LifetimeUp < row.SourceUp || counter.LifetimeDown < row.SourceDown
+	newEpoch := epoch != "" && row.SourceEpoch != epoch
+	if regressed && !newEpoch {
 		return false
 	}
-	if row.AwaitingReset && counter.Period == row.SourcePeriod {
+	samePeriodAfterReset := row.AwaitingReset && counter.Period == row.SourcePeriod
+	if samePeriodAfterReset && !newEpoch && !regressed {
 		return false
 	}
 	var up, down int64
 	switch {
+	case regressed || samePeriodAfterReset:
+		// A restored database starts a new baseline. Preserve measured usage already on the master.
 	case (row.AwaitingReset || renewed) && counter.Period > row.SourcePeriod:
 		up, down = counter.Up, counter.Down
 	case row.SourcePeriod > 0:
 		up, down = counter.LifetimeUp-row.SourceUp, counter.LifetimeDown-row.SourceDown
+	case knownEpoch:
+		up, down = counter.Up, counter.Down
 	}
 	row.Up, row.Down = addUsageBytes(row.Up, up), addUsageBytes(row.Down, down)
 	row.LifetimeUp, row.LifetimeDown = addUsageBytes(row.LifetimeUp, up), addUsageBytes(row.LifetimeDown, down)
@@ -144,6 +135,7 @@ func applyRemoteInboundUsage(row *model.ClientInboundTraffic, counter runtime.No
 		row.Period = now
 	}
 	row.SourcePeriod, row.SourceUp, row.SourceDown = counter.Period, counter.LifetimeUp, counter.LifetimeDown
+	row.SourceEpoch = epoch
 	row.Synchronized, row.AwaitingReset = now, false
 	return true
 }

@@ -88,6 +88,7 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 		InboundTraffic       json.RawMessage `json:"inboundTraffic"`
 		Clients              json.RawMessage `json:"clients"`
 		ClientInboundTraffic json.RawMessage `json:"clientInboundTraffic"`
+		InboundTrafficEpoch  string          `json:"inboundTrafficEpoch"`
 		OnlineEmails         json.RawMessage `json:"onlineEmails"`
 		OnlineTree           json.RawMessage `json:"onlineTree"`
 		ActiveInboundTree    json.RawMessage `json:"activeInboundTree"`
@@ -98,6 +99,7 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 		return wire, err
 	}
 	wire.Version, wire.Revision = fields.Version, fields.Revision
+	wire.InboundTrafficEpoch = fields.InboundTrafficEpoch
 	if len(fields.Structure) > 0 && !bytes.Equal(bytes.TrimSpace(fields.Structure), []byte("null")) {
 		var structure struct {
 			Inbounds    json.RawMessage `json:"inbounds"`

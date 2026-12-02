@@ -116,10 +116,8 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 			if err := bulk.ResetClientTraffics(ctx, emails); err != nil {
 				return err
 			}
-			for i := range batch {
-				if err := settleNodeReset(db, &batch[i]); err != nil {
-					return err
-				}
+			if err := settleNodeResets(db, batch); err != nil {
+				return err
 			}
 			continue
 		}
@@ -136,7 +134,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 				}
 				continue
 			}
-			if err := settleNodeReset(db, &batch[i]); err != nil {
+			if err := settleNodeResets(db, batch[i:i+1]); err != nil {
 				return err
 			}
 		}
@@ -144,9 +142,29 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	return failed
 }
 
-// settleNodeReset drops a delivered row unless it was re-queued while it was being sent.
-func settleNodeReset(db *gorm.DB, row *model.NodePendingReset) error {
-	return db.Where("id = ? AND queued_at = ?", row.Id, row.QueuedAt).Delete(&model.NodePendingReset{}).Error
+// A successful reset establishes a zero baseline for shared usage independently of per-inbound data.
+func settleNodeResets(db *gorm.DB, rows []model.NodePendingReset) error {
+	return submitTrafficWrite(func() error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			now := time.Now().UnixNano()
+			for _, row := range rows {
+				deleted := tx.Where("id = ? AND queued_at = ?", row.Id, row.QueuedAt).Delete(&model.NodePendingReset{})
+				if deleted.Error != nil {
+					return deleted.Error
+				}
+				if deleted.RowsAffected == 0 {
+					continue
+				}
+				if err := tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
+					DoUpdates: clause.AssignmentColumns([]string{"up", "down", "dipped_while_frozen", "reset_acknowledged_at"}),
+				}).Create(&model.NodeClientTraffic{NodeId: row.NodeId, Email: row.Email, ResetAcknowledgedAt: now}).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
 }
 
 // deliverNodeResetsNow tries each node once right after a reset commits; what

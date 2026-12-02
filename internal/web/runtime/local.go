@@ -23,13 +23,20 @@ import (
 )
 
 type LocalDeps struct {
-	APIPort          func() int
-	SetNeedRestart   func()
-	RequestReconcile func()
+	APIPort                 func() int
+	SetNeedRestart          func()
+	RequestReconcile        func()
+	ApplyWithTrafficRouting func(*xray.XrayAPI, TrafficRoutingChange, func() error) error
 	// InboundApplied and InboundRemoved report what an op changed in the running core,
 	// so the config snapshot a reconcile diffs against stays true.
 	InboundApplied func(*xray.InboundConfig)
 	InboundRemoved func(tag string)
+}
+
+type TrafficRoutingChange struct {
+	Inbound *xray.InboundConfig
+	Tag     string
+	Alias   string
 }
 
 type Local struct {
@@ -110,7 +117,11 @@ func (l *Local) AddInbound(_ context.Context, ib *model.Inbound) error {
 		return err
 	}
 	err = l.withAPI(func(api *xray.XrayAPI) error {
-		return api.AddInbound(body)
+		apply := func() error { return api.AddInbound(body) }
+		if l.deps.ApplyWithTrafficRouting == nil {
+			return apply()
+		}
+		return l.deps.ApplyWithTrafficRouting(api, TrafficRoutingChange{Inbound: config}, apply)
 	})
 	if err == nil && l.deps.InboundApplied != nil {
 		l.deps.InboundApplied(config)
@@ -311,42 +322,55 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
+	var alias string
 	if email, _ := userMap["email"].(string); email != "" {
 		userMap = maps.Clone(userMap)
-		userMap["email"] = ib.ScopedTrafficEmail(email)
+		scoped := ib.ScopedTrafficEmail(email)
+		userMap["email"] = scoped
+		if scoped != email {
+			alias = scoped
+		}
 	}
 	return l.withAPI(func(api *xray.XrayAPI) error {
-		if ib.Protocol == model.WireGuard {
-			if keepAlive, ok := userMap["keepAlive"].(string); ok {
-				userMap = maps.Clone(userMap)
-				delete(userMap, "keepAlive")
-				if keepAlive != "" {
-					value := model.KeepAliveValue(keepAlive)
-					if err := value.Validate(false); err != nil {
-						return err
-					}
-					userMap["keepAlive"] = value.Seconds()
-				}
-			}
-			data, err := json.Marshal(userMap)
-			if err != nil {
-				return err
-			}
-			var client model.Client
-			if err := json.Unmarshal(data, &client); err != nil {
-				return err
-			}
-			for _, peer := range model.WireguardClients(client) {
-				user := model.WireguardPeerFromClient(peer)
-				user["keepAlive"] = wgKeepAlive(peer.KeepAliveSeconds())
-				if err := api.AddUser(string(ib.Protocol), ib.Tag, user); err != nil {
-					return err
-				}
-			}
-			return nil
+		apply := func() error { return addLocalUser(api, ib, userMap) }
+		if alias == "" || l.deps.ApplyWithTrafficRouting == nil {
+			return apply()
 		}
-		return api.AddUser(string(ib.Protocol), ib.Tag, userMap)
+		return l.deps.ApplyWithTrafficRouting(api, TrafficRoutingChange{Tag: ib.Tag, Alias: alias}, apply)
 	})
+}
+
+func addLocalUser(api *xray.XrayAPI, ib *model.Inbound, userMap map[string]any) error {
+	if ib.Protocol != model.WireGuard {
+		return api.AddUser(string(ib.Protocol), ib.Tag, userMap)
+	}
+	if keepAlive, ok := userMap["keepAlive"].(string); ok {
+		userMap = maps.Clone(userMap)
+		delete(userMap, "keepAlive")
+		if keepAlive != "" {
+			value := model.KeepAliveValue(keepAlive)
+			if err := value.Validate(false); err != nil {
+				return err
+			}
+			userMap["keepAlive"] = value.Seconds()
+		}
+	}
+	data, err := json.Marshal(userMap)
+	if err != nil {
+		return err
+	}
+	var client model.Client
+	if err := json.Unmarshal(data, &client); err != nil {
+		return err
+	}
+	for _, peer := range model.WireguardClients(client) {
+		user := model.WireguardPeerFromClient(peer)
+		user["keepAlive"] = wgKeepAlive(peer.KeepAliveSeconds())
+		if err := api.AddUser(string(ib.Protocol), ib.Tag, user); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) error {

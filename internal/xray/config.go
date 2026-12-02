@@ -9,22 +9,23 @@ import (
 // Config represents the complete Xray configuration structure.
 // It contains all sections of an Xray config file including inbounds, outbounds, routing, etc.
 type Config struct {
-	LogConfig        json_util.RawMessage `json:"log"`
-	RouterConfig     json_util.RawMessage `json:"routing"`
-	DNSConfig        json_util.RawMessage `json:"dns,omitempty"`
-	InboundConfigs   []InboundConfig      `json:"inbounds"`
-	OutboundConfigs  json_util.RawMessage `json:"outbounds"`
-	Transport        json_util.RawMessage `json:"transport,omitempty"`
-	Policy           json_util.RawMessage `json:"policy"`
-	API              json_util.RawMessage `json:"api"`
-	Stats            json_util.RawMessage `json:"stats"`
-	Reverse          json_util.RawMessage `json:"reverse,omitempty"`
-	FakeDNS          json_util.RawMessage `json:"fakedns,omitempty"`
-	Observatory      json_util.RawMessage `json:"observatory,omitempty"`
-	BurstObservatory json_util.RawMessage `json:"burstObservatory,omitempty"`
-	Metrics          json_util.RawMessage `json:"metrics"`
-	Geodata          json_util.RawMessage `json:"geodata,omitempty"`
-	Env              json_util.RawMessage `json:"env,omitempty"`
+	LogConfig              json_util.RawMessage `json:"log"`
+	RouterConfig           json_util.RawMessage `json:"routing"`
+	TrafficRoutingTemplate json_util.RawMessage `json:"-"`
+	DNSConfig              json_util.RawMessage `json:"dns,omitempty"`
+	InboundConfigs         []InboundConfig      `json:"inbounds"`
+	OutboundConfigs        json_util.RawMessage `json:"outbounds"`
+	Transport              json_util.RawMessage `json:"transport,omitempty"`
+	Policy                 json_util.RawMessage `json:"policy"`
+	API                    json_util.RawMessage `json:"api"`
+	Stats                  json_util.RawMessage `json:"stats"`
+	Reverse                json_util.RawMessage `json:"reverse,omitempty"`
+	FakeDNS                json_util.RawMessage `json:"fakedns,omitempty"`
+	Observatory            json_util.RawMessage `json:"observatory,omitempty"`
+	BurstObservatory       json_util.RawMessage `json:"burstObservatory,omitempty"`
+	Metrics                json_util.RawMessage `json:"metrics"`
+	Geodata                json_util.RawMessage `json:"geodata,omitempty"`
+	Env                    json_util.RawMessage `json:"env,omitempty"`
 }
 
 // Equals compares two Config instances for deep equality.

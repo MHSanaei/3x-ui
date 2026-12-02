@@ -81,6 +81,27 @@ const bulkClientNodeApplyDescription =
 const inboundBody =
   '{\n  "enable": true,\n  "remark": "VLESS-443",\n  "listen": "",\n  "port": 443,\n  "protocol": "vless",\n  "expiryTime": 0,\n  "total": 0,\n  "settings": {\n    "clients": [{ "id": "...", "email": "user1" }],\n    "decryption": "none"\n  },\n  "streamSettings": {\n    "network": "tcp",\n    "security": "reality",\n    "realitySettings": { "show": false, "dest": "..." }\n  },\n  "sniffing": {\n    "enabled": true,\n    "destOverride": ["http", "tls"]\n  }\n}';
 
+const includeInboundTraffic: EndpointParam = {
+  name: 'includeInboundTraffic',
+  in: 'query',
+  type: 'integer',
+  enum: [1],
+  optional: true,
+  desc: 'Set to 1 to return measured usage for each inbound in obj.inboundTraffic.',
+};
+
+const clientLookupPayload = {
+  type: 'object',
+  properties: {
+    client: { $ref: '#/components/schemas/ClientRecord' },
+    inboundIds: { type: 'array', items: { type: 'integer' } },
+    externalLinks: { type: 'array', items: { type: 'object' } },
+    usedTraffic: { type: 'integer', format: 'int64' },
+    tunnelAllowedIPs: { type: 'object', additionalProperties: { type: 'string' } },
+    inboundTraffic: { type: 'array', items: { $ref: '#/components/schemas/ClientInboundUsage' } },
+  },
+};
+
 const outboundSubscriptionBodyParams: EndpointParam[] = [
   {
     name: 'remark',
@@ -1311,9 +1332,9 @@ export const sections: readonly Section[] = [
           'Fetch one client by email, including the inbound IDs and external config IDs it is attached to.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+          includeInboundTraffic,
         ],
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ]\n  }\n}',
+        responseObjectSchema: clientLookupPayload,
       },
       {
         method: 'GET',
@@ -1324,9 +1345,9 @@ export const sections: readonly Section[] = [
           'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+          includeInboundTraffic,
         ],
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ]\n  }\n}',
+        responseObjectSchema: clientLookupPayload,
       },
       {
         method: 'GET',

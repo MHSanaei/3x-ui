@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -37,6 +38,8 @@ func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int,
 func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*runtime.NodeTrafficSnapshotV1, error) {
 	result := &runtime.NodeTrafficSnapshotV1{Version: 1, Clients: make([]runtime.NodeClientTraffic, 0), InboundTraffic: make([]runtime.NodeInboundTraffic, 0)}
 	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
+		generation := database.ConnectionGeneration()
+		result.InboundTrafficEpoch = nodeSnapshotBootID + "/" + strconv.FormatUint(generation, 10)
 		var versions []snapshotInboundVersion
 		if err := tx.Table("inbounds").Select("id, snapshot_revision, up, down").Where("user_id = ?", userID).Order("id").Scan(&versions).Error; err != nil {
 			return err
@@ -59,7 +62,7 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 		}
 		hash := sha256.New()
 		encoder := json.NewEncoder(hash)
-		for _, value := range []any{nodeSnapshotBootID, database.ConnectionGeneration(), guid, userID, memberships} {
+		for _, value := range []any{nodeSnapshotBootID, generation, guid, userID, memberships} {
 			if err := encoder.Encode(value); err != nil {
 				return err
 			}

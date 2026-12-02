@@ -702,6 +702,16 @@ export const EXAMPLES: Record<string, unknown> = {
     "flowOverride": "",
     "inboundId": 0
   },
+  "ClientInboundUsage": {
+    "attachment": "attached",
+    "awaitingReset": false,
+    "down": 52428800,
+    "inboundId": 5,
+    "inboundName": "Frankfurt",
+    "startedAt": 1796181398241,
+    "synchronizedAt": 0,
+    "up": 1048576
+  },
   "ClientNodeApplyOutcome": {
     "nodeId": 7,
     "reason": "timeout",
@@ -1568,6 +1578,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "up": 0
       }
     ],
+    "inboundTrafficEpoch": "",
     "lastOnlineMap": {},
     "onlineEmails": [
       ""

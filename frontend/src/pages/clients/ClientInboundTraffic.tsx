@@ -1,19 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { keys } from '@/api/queryKeys';
+import type { ClientInboundUsage } from '@/generated/zod';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { HttpUtil, IntlUtil, SizeFormatter } from '@/utils';
-
-interface InboundUsage {
-  inboundId: number;
-  inboundName: string;
-  up: number;
-  down: number;
-  startedAt: number;
-  synchronizedAt: number;
-  awaitingReset: boolean;
-  attachment: 'attached' | 'detached' | 'deleted';
-}
 
 export default function ClientInboundTraffic({ email }: { email: string }) {
   const { t } = useTranslation();
@@ -22,7 +12,7 @@ export default function ClientInboundTraffic({ email }: { email: string }) {
     queryKey: keys.clients.inboundTraffic(email),
     refetchInterval: 5000,
     queryFn: async () => {
-      const response = await HttpUtil.get<{ inboundTraffic: InboundUsage[] }>(
+      const response = await HttpUtil.get<{ inboundTraffic: ClientInboundUsage[] }>(
         '/panel/api/clients/get',
         { email, includeInboundTraffic: 1 },
         { silent: true },

@@ -323,6 +323,9 @@ func (s *ClientService) DeleteOrphans() (int, error) {
 			}
 		}
 		for _, batch := range chunkInts(ids, sqlInChunk) {
+			if e := deleteClientInboundUsage(tx, "id IN ?", batch); e != nil {
+				return e
+			}
 			if e := tx.Where("id IN ?", batch).Delete(&model.ClientRecord{}).Error; e != nil {
 				return e
 			}

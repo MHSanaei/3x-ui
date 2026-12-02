@@ -89,6 +89,7 @@ func allModels() []any {
 		&model.HostTombstone{},
 		&model.NodeClientTraffic{},
 		&model.ClientInboundTraffic{},
+		&model.NodeInboundUsageSnapshot{},
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
@@ -301,9 +302,12 @@ func initModels() error {
 	if err := migrateClientEmailLowerIndex(); err != nil {
 		return err
 	}
+	if err := db.Exec("DELETE FROM client_inbound_traffics WHERE NOT EXISTS (SELECT 1 FROM clients WHERE id = client_inbound_traffics.client_id)").Error; err != nil {
+		return err
+	}
 	if IsPostgres() {
 		if err := resyncPostgresSequences(db, models); err != nil {
-			log.Printf("Error resyncing postgres sequences: %v", err)
+			return fmt.Errorf("resync PostgreSQL sequences: %w", err)
 			return err
 		}
 	}

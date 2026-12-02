@@ -57,6 +57,8 @@ func migrationModels() []any {
 		&model.Host{},
 		&model.HostTombstone{},
 		&model.NodeClientTraffic{},
+		&model.ClientInboundTraffic{},
+		&model.NodeInboundUsageSnapshot{},
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
@@ -341,8 +343,7 @@ func resetPostgresSequences(dst *gorm.DB) error {
 	return resyncPostgresSequences(dst, migrationModels())
 }
 
-// resyncPostgresSequences sets each model's id sequence to MAX(id); idempotent. Id-less
-// composite-PK tables are skipped — Postgres rejects MAX(id) at parse time and logs it (#5665).
+// resyncPostgresSequences repairs ids after import. Client and inbound ids also name live traffic sources.
 func resyncPostgresSequences(db *gorm.DB, models []any) error {
 	for _, m := range models {
 		t, ok := tableWithIdColumn(db, m)
@@ -351,11 +352,21 @@ func resyncPostgresSequences(db *gorm.DB, models []any) error {
 		}
 		// t comes from the trusted model set parsed by GORM, not user input, so
 		// interpolating it as an identifier is safe. We ignore errors per-table.
-		_ = db.Exec(
-			`SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE((SELECT MAX(id) FROM "`+t+`"), 1), true)
-			 WHERE pg_get_serial_sequence(?, 'id') IS NOT NULL`,
-			t, t,
-		).Error
+		maximum := `COALESCE((SELECT MAX(id) FROM "` + t + `"), 1)`
+		args := []any{t}
+		if t == "clients" || t == "inbounds" {
+			maximum = `GREATEST(` + maximum + `, pg_sequence_last_value(pg_get_serial_sequence(?, 'id')::regclass))`
+			args = append(args, t)
+		}
+		if t == "inbounds" && db.Migrator().HasTable(&model.ClientInboundTraffic{}) {
+			maximum = `GREATEST(` + maximum + `, (SELECT MAX(inbound_id) FROM client_inbound_traffics))`
+		}
+		if err := db.Exec(`SELECT setval(pg_get_serial_sequence(?, 'id'), `+maximum+`, true)
+			WHERE pg_get_serial_sequence(?, 'id') IS NOT NULL`, append(args, t)...).Error; err != nil {
+			if t == "clients" || t == "inbounds" {
+				return err
+			}
+		}
 	}
 	return nil
 }

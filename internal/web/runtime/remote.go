@@ -993,6 +993,8 @@ func (r *Remote) ResetInboundTraffic(ctx context.Context, ib *model.Inbound) err
 }
 
 type TrafficSnapshot struct {
+	FetchedAt            int64
+	InboundTrafficEpoch  string
 	ClientInboundTraffic []NodeClientInboundTraffic
 	StructuralRevision   string
 	Inbounds             []*model.Inbound

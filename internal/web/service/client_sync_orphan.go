@@ -92,6 +92,9 @@ func (s *ClientService) ReapSyncOrphans() (int, error) {
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, batch); err != nil {
 				return err
 			}
+			if err := deleteClientInboundUsage(tx, "email IN ?", batch); err != nil {
+				return err
+			}
 			if err := tx.Where("email IN ?", batch).Delete(&model.ClientRecord{}).Error; err != nil {
 				return err
 			}

@@ -623,6 +623,17 @@ export interface ClientInbound {
   inboundId: number;
 }
 
+export interface ClientInboundUsage {
+  attachment: string;
+  awaitingReset: boolean;
+  down: number;
+  inboundId: number;
+  inboundName: string;
+  startedAt: number;
+  synchronizedAt: number;
+  up: number;
+}
+
 export interface ClientNodeApplyOutcome {
   nodeId: number;
   reason?: string;
@@ -1285,6 +1296,7 @@ export interface NodeTrafficSnapshotV1 {
   clientInboundTraffic?: NodeClientInboundTraffic[];
   clients: NodeClientTraffic[];
   inboundTraffic: NodeInboundTraffic[];
+  inboundTrafficEpoch?: string;
   lastOnlineMap: Record<string, number>;
   onlineEmails: string[];
   onlineTree: Record<string, string[]>;
