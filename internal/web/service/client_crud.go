@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -203,6 +204,11 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 // Create applies the client to every requested inbound: one failing inbound no
 // longer aborts the others, so the error can name several and needRestart holds.
 func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
+	return s.CreateWithContext(context.Background(), inboundSvc, payload)
+}
+
+// CreateWithContext applies the request context to delivery after the local commits.
+func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
 	if payload == nil {
 		return false, common.NewError("empty payload")
 	}
@@ -317,21 +323,19 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		}
 		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
-	needRestart, fanoutErr := s.fanoutInboundClientAdds(inboundSvc, adds)
-	if fanoutErr != nil {
-		// Never on a failed create: this retrims the devices of an email that
-		// already existed, and a create the panel reported as failed must not.
-		return needRestart, fanoutErr
-	}
-	// nil means omitted and preserves the stored binding.
-	if client.ClientHostRuleIds != nil {
-		if err := database.GetDB().Model(&model.ClientRecord{}).
+	pushes := make([]queuedClientCreate, len(adds))
+	needRestart, saveErr := s.fanoutInboundClientAdds(inboundSvc, adds, pushes)
+	// Finish create metadata before remote delivery can overlap a later rename.
+	if saveErr == nil && client.ClientHostRuleIds != nil {
+		saveErr = database.GetDB().Model(&model.ClientRecord{}).
 			Where("email = ?", client.Email).
-			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error; err != nil {
-			return needRestart, err
-		}
+			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error
 	}
-	return needRestart, s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	if saveErr == nil {
+		saveErr = s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	}
+	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
+	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
 }
 
 // inboundFanoutConcurrency caps how many inbounds one client op applies at
@@ -384,12 +388,15 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	return needRestart.Load(), errors.Join(errs...)
 }
 
-// fanoutInboundClientAdds applies one payload per inbound.
-func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound) (bool, error) {
+func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound, pushes []queuedClientCreate) (bool, error) {
 	applies := make([]inboundApply, 0, len(adds))
-	for _, add := range adds {
+	for i, add := range adds {
+		var queued *queuedClientCreate
+		if pushes != nil {
+			queued = &pushes[i]
+		}
 		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
-			return s.AddInboundClient(inboundSvc, add)
+			return s.addInboundClient(inboundSvc, add, queued)
 		}})
 	}
 	return fanoutInboundApplies(applies)
@@ -1143,6 +1150,18 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		// A later create can commit while this delete's node turn is waiting.
+		var attached []int
+		if err := tx.Table("client_inbounds").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("clients.id = ? OR clients.email = ?", id, existing.Email).
+			Limit(1).Pluck("client_inbounds.client_id", &attached).Error; err != nil {
+			return err
+		}
+		if len(attached) != 0 {
+			return nil
+		}
 		if existing.Email != "" {
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{existing.Email}); err != nil {
 				return err
@@ -1319,7 +1338,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		}
 		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
-	return s.fanoutInboundClientAdds(inboundSvc, adds)
+	return s.fanoutInboundClientAdds(inboundSvc, adds, nil)
 }
 
 func (s *ClientService) CreateOne(inboundSvc *InboundService, inboundId int, client model.Client) (bool, error) {

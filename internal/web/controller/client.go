@@ -269,7 +269,7 @@ func (a *ClientController) create(c *gin.Context) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
-	needRestart, err := clientSvc.Create(&a.inboundService, &payload)
+	needRestart, err := clientSvc.CreateWithContext(c.Request.Context(), &a.inboundService, &payload)
 	// Flagged before the error check: a partly-applied create leaves clients
 	// committed on the inbounds that succeeded, and those still need the restart.
 	if needRestart {
