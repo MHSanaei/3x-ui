@@ -254,6 +254,9 @@ if ! live_is new || [[ ! -f "$state/current/reload-pending" ]]; then fail 'reloa
 [[ "$(stat -Lc %a "$cert_dir/privkey.pem")" == 600 ]] || fail 'private key permissions changed'
 [[ "$(stat -Lc %a "$cert_dir/fullchain.pem")" == 644 ]] || fail 'certificate permissions changed'
 [[ ! -e "$legacy/$ipv4" && ! -e "$legacy/${ipv4}_ecc" ]] || fail 'old cron can still target live paths'
+mkdir "$legacy/$ipv4"
+cp "$TEMP/old.pem" "$legacy/$ipv4/fullchain.cer"
+printf "Le_Alt='no'\n" > "$legacy/$ipv4/$ipv4.conf"
 [[ "$(grep -cx 'arg=--listen-v4' "$ACME_LOG")" == 1 && "$(grep -cx 'arg=--listen-v6' "$ACME_LOG")" == 1 ]] || fail 'dual-stack flags absent'
 [[ "$(grep -cx "arg=$ipv6" "$ACME_LOG")" == 1 ]] || fail 'IPv6 SAN duplicated or missing'
 grep -Fq '/unrelated-cron' "$CRON_FILE" || fail 'crontab lost an unrelated entry'
@@ -365,6 +368,7 @@ if wait "$failed_pid"; then fail 'injected promotion failure reported success'; 
 wait "$waiting_pid" || { cat "$TEMP/waiting-promotion"; fail 'second promotion failed'; }
 unset -f mv
 live_is later || fail 'rollback overwrote a newer promotion'
+cmp "$TEMP/old.pem" "$legacy/$ipv4/fullchain.cer" || fail 'an unrelated certificate using the same IP was retired'
 printf 'PASS: a failed promotion cannot roll back another operation on the same paths\n'
 
 before=$(wc -l < "$ACME_LOG")

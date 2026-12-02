@@ -223,6 +223,15 @@ ip_ssl_shell_quote() {
     printf "'%s'" "$value"
 }
 
+ip_ssl_enable_openrc_cron() {
+    [[ "$1" == alpine ]] || return 0
+    if rc-service crond status >/dev/null 2>&1; then return 0; fi
+    if ! rc-update add dcron default || ! rc-service dcron start; then
+        printf 'Could not enable the OpenRC cron service for IP certificate renewal.\n' >&2
+        return 1
+    fi
+}
+
 # The public paths always resolve through one generation pointer after migration.
 ip_ssl_link() {
     local state="$1" target="$2" link="$3"
@@ -287,12 +296,14 @@ ip_ssl_retire_legacy() {
             fi
         done <<< "$destinations"
     done
-    # The requested entries can also be unfinished orders with no destinations.
+    # Retire unfinished orders for this IP. A completed cert without saved
+    # destinations may be in use directly by another service.
     for name in "$ipv4" "${ipv4}_ecc"; do
         entry="$home/$name"
         conf="$entry/$ipv4.conf"
         [[ -d "$entry" && ! -L "$entry" ]] || continue
-        if [[ ! -f "$conf" ]] || ! grep -Eq "^Le_(Real(Cert|Key|CACert|FullChain)Path|ReloadCmd|DeployHook)='[^']+" "$conf"; then
+        [[ ! -s "$entry/fullchain.cer" && ! -s "$entry/$ipv4.cer" ]] || continue
+        if [[ ! -f "$conf" ]] || ! grep -Eq "^Le_(Real(Cert|Key|CACert|FullChain)Path|(Pre|Post|Renew|Deploy)Hook|ReloadCmd)='[^']+" "$conf"; then
             retire+=("$name")
         fi
     done

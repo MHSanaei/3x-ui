@@ -119,8 +119,9 @@ uses `/root/cert/ip/fullchain.pem` (mode `644`) and `/root/cert/ip/privkey.pem`
 previous generation and its renewal schedule. If reloading the panel fails
 after activation, the valid certificate stays installed and reload is retried.
 
-The root crontab checks the versioned local renewal helper hourly. Manual setup
-and cron share a file lock for the same panel paths, even when the primary IP
+The root crontab checks the versioned local renewal helper hourly. On Alpine,
+IP setup enables the OpenRC cron service when no `crond` service is running.
+Manual setup and cron share a file lock for the same panel paths, even when the primary IP
 changes. The first successful setup retires legacy acme.sh renewal entries for
 those paths. Existing domain certificates and the ACME account are retained.
 Renew managed IP certificates from the `x-ui` menu. Standard acme.sh cron

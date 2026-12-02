@@ -48,7 +48,14 @@ printf 'PASS: installer consent, explicit configuration, no unattended prompts, 
 
 setup_ip_certificate() { return 1; }
 systemctl() { :; }
-rc-service() { :; }
+rc-service() {
+    case "$*" in
+        'x-ui stop') : ;;
+        'crond status') [[ "${CROND_RUNNING:-0}" == 1 ]] ;;
+        'dcron start') printf 'rc-service %s\n' "$*" >> "$TEMP/cron" ;;
+        *) return 1 ;;
+    esac
+}
 NONINTERACTIVE=1
 export XUI_SSL_IPV6='2001:4860::1'
 for release in ubuntu alpine; do
@@ -58,3 +65,11 @@ for release in ubuntu alpine; do
     [[ "$SSL_HOST" == 198.51.100.8 ]] || fail 'the installer lost its access host after a failed certificate'
 done
 printf 'PASS: a failed IP certificate is reported and the installer carries on on systemd/OpenRC\n'
+
+rc-update() { printf 'rc-update %s\n' "$*" >> "$TEMP/cron"; }
+ip_ssl_enable_openrc_cron ubuntu
+CROND_RUNNING=1 ip_ssl_enable_openrc_cron alpine
+[[ ! -e "$TEMP/cron" ]] || fail 'an existing cron service was disturbed'
+ip_ssl_enable_openrc_cron alpine
+[[ "$(cat "$TEMP/cron")" == $'rc-update add dcron default\nrc-service dcron start' ]] || fail 'Alpine cron was not enabled and started'
+printf 'PASS: IP setup keeps an existing daemon and enables Alpine cron when needed\n'
