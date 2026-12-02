@@ -364,7 +364,6 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
 
 	nodeHeartbeat := job.NewNodeHeartbeatJob()
-	nodeHeartbeat.SetLocalStatusSource(s.api.LastStatus)
 	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, nodeHeartbeat)
 
 	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()

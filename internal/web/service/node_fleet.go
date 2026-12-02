@@ -34,7 +34,7 @@ type NodeOverview struct {
 }
 
 func (s *NodeService) GetNodeOverview(local *Status) (*NodeOverview, error) {
-	nodes, master, fleet, err := s.getNodeTreeWithCounts()
+	nodes, master, fleet, err := s.getNodeTreeWithCounts(true)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ type nodeFleetStatsRow struct {
 	NodeFleetCounts
 }
 
-func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string) (NodeFleetCounts, NodeFleetCounts, error) {
+func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overview bool) (NodeFleetCounts, NodeFleetCounts, error) {
 	ambiguous := ambiguousNodeGuids(nodes, selfGUID)
 	// Always reserve the local GUID, including when an old topology advertises a loop.
 	ambiguous[selfGUID] = struct{}{}
@@ -73,6 +73,11 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string) (Node
 		ambiguousGUIDs = append(ambiguousGUIDs, guid)
 	}
 	slices.Sort(ambiguousGUIDs)
+	fleetClients, fleetInbounds := "", ""
+	if overview {
+		fleetClients = "UNION ALL SELECT 1, '', id FROM clients"
+		fleetInbounds = "UNION ALL SELECT 1, '', COUNT(*) FROM hosted"
+	}
 	var rows []nodeFleetStatsRow
 	err := database.GetDB().Raw(`
 		WITH hosted AS (
@@ -83,12 +88,13 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string) (Node
 				ELSE 'node:' || CAST(i.node_id AS TEXT)
 			END AS host
 			FROM inbounds i LEFT JOIN nodes n ON n.id = i.node_id
+			WHERE (? OR i.node_id IS NOT NULL)
 		), memberships AS (
 			SELECT DISTINCT hosted.host, ci.client_id
 			FROM hosted JOIN client_inbounds ci ON ci.inbound_id = hosted.id
 		), scoped AS (
 			SELECT 0 AS fleet, host, client_id FROM memberships
-			UNION ALL SELECT 1, '', id FROM clients
+			`+fleetClients+`
 		), classified AS (
 			SELECT s.fleet, s.host, CASE
 				WHEN (ct.expiry_time > 0 AND ct.expiry_time <= ?)
@@ -105,11 +111,11 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string) (Node
 			FROM classified GROUP BY fleet, host
 		), inbound_counts AS (
 			SELECT 0 AS fleet, host, COUNT(*) AS inbound_count FROM hosted GROUP BY host
-			UNION ALL SELECT 1, '', COUNT(*) FROM hosted
+			`+fleetInbounds+`
 		)
 		SELECT i.fleet, i.host, i.inbound_count, c.client_count, c.active_count, c.disabled_count, c.depleted_count
 		FROM inbound_counts i LEFT JOIN clients_by_host c ON c.fleet = i.fleet AND c.host = i.host
-	`, ambiguousGUIDs, ambiguousGUIDs, time.Now().UnixMilli()).Scan(&rows).Error
+	`, ambiguousGUIDs, ambiguousGUIDs, overview, time.Now().UnixMilli()).Scan(&rows).Error
 	if err != nil {
 		return NodeFleetCounts{}, NodeFleetCounts{}, err
 	}
@@ -126,9 +132,11 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string) (Node
 	master := byHost[""]
 	online := s.onlineEmailsByGuid()
 	uniqueOnline := make(map[string]struct{})
-	if process := currentXrayProcess(); process != nil {
-		for _, email := range process.GetLocalOnlineClients() {
-			uniqueOnline[email] = struct{}{}
+	if overview {
+		if process := currentXrayProcess(); process != nil {
+			for _, email := range process.GetLocalOnlineClients() {
+				uniqueOnline[email] = struct{}{}
+			}
 		}
 	}
 	master.OnlineCount = len(uniqueOnline)
@@ -143,8 +151,10 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string) (Node
 		node.DepletedCount = stats.DepletedCount
 		node.OnlineCount = len(online[guid])
 		node.OnlineTotalCount = totalOnline[node.Id]
-		for email := range online[guid] {
-			uniqueOnline[email] = struct{}{}
+		if overview {
+			for email := range online[guid] {
+				uniqueOnline[email] = struct{}{}
+			}
 		}
 	}
 	fleet.OnlineCount = len(uniqueOnline)

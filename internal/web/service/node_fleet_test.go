@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +174,20 @@ func TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients(t *testing.T) {
 	}
 	if len(want) != 0 || overview.Master.Telemetry == nil || *overview.Master.Telemetry.Load15 != 3 {
 		t.Fatalf("missing view rows or master sample: %+v, missing=%v", overview.Master, want)
+	}
+
+	queries := recordExecutedSQL(t, db)
+	tree, err := (&NodeService{}).GetNodeTree()
+	if err != nil || len(tree) != 3 {
+		t.Fatalf("unexpected node tree: %v, %v", tree, err)
+	}
+	if strings.Contains(strings.Join(*queries, "\n"), "id FROM clients") {
+		t.Fatalf("node listing should skip the fleet aggregate: %v", *queries)
+	}
+	for i, node := range tree {
+		if node.ClientCount != overview.Nodes[i].ClientCount {
+			t.Errorf("wrong list count for %s: %d", node.Name, node.ClientCount)
+		}
 	}
 }
 

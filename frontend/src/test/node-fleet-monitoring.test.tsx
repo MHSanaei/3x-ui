@@ -26,15 +26,16 @@ const actions = {
   onRestart: noop,
 };
 
-it('shows monitoring only while a node is configured and keeps Add Node available', async () => {
+it('hides Master and All nodes without a remote, even with fresh Master telemetry', async () => {
   const onAdd = vi.fn();
+  const sampledAt = Date.now();
   function list(nodes: NodeRecord[]) {
     return (
       <NodeList
         {...actions}
         onAdd={onAdd}
         nodes={nodes}
-        master={{ counts }}
+        master={{ counts, telemetry: { sampledAt, cpuPct: 31 } }}
         fleet={counts}
         selectedIds={[]}
         onSelectionChange={noop}
@@ -52,12 +53,12 @@ it('shows monitoring only while a node is configured and keeps Add Node availabl
   view.rerender(list([{ id: 1, name: 'disabled edge', enable: false, status: 'online' }]));
   const rows = screen.getAllByRole('row');
   expect(rows[1].textContent).toContain('All nodes');
-  expect(rows[1].textContent).toContain('0/2 reporting');
+  expect(rows[1].textContent).toContain('1/2 reporting');
   expect(rows[2].textContent).toContain('Master');
   expect(rows[3].textContent).toContain('disabled edge');
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'unmatched' } });
   expect(screen.getAllByRole('row')).toHaveLength(3);
-  expect(screen.getByText('0/2 reporting')).toBeTruthy();
+  expect(screen.getByText('1/2 reporting')).toBeTruthy();
   view.rerender(list([]));
   expect(screen.queryByRole('table')).toBeNull();
   expect(screen.queryByText(/totals use reporting nodes/)).toBeNull();

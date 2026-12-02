@@ -117,7 +117,7 @@ func TestRecountByGuid_SplitsClonedNodesWithSharedGuid(t *testing.T) {
 	}
 
 	nodes := []*model.Node{n1, n2, n3}
-	if _, _, err := svc.countNodeFleet(nodes, selfGuid); err != nil {
+	if _, _, err := svc.countNodeFleet(nodes, selfGuid, false); err != nil {
 		t.Fatal(err)
 	}
 

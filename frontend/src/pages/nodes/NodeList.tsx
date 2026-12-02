@@ -529,6 +529,7 @@ export default function NodeList({
   const now = useTelemetryClock(samples, nodesUpdatedAt);
 
   const rows = useMemo<FleetRow[]>(() => {
+    // Fleet monitoring, including Master, is shown only after a remote is registered.
     if (!nodes.length) return [];
     const masterTelemetry = freshTelemetry(master?.telemetry, now, nodesUpdatedAt);
     const remote = nodes.map((node): FleetRow & { kind: 'remote' } => ({
@@ -793,7 +794,7 @@ export default function NodeList({
                           </span>
                         )}
                       </td>
-                      <td className="node-enabled">
+                      <td className="node-enabled" data-label={headers[1]}>
                         {managed ? (
                           <Switch
                             size="small"
@@ -817,7 +818,7 @@ export default function NodeList({
                           </small>
                         </div>
                       </th>
-                      <td>
+                      <td data-label={headers[3]}>
                         {url ? (
                           <Tooltip
                             title={showAddress ? url : undefined}
@@ -836,7 +837,7 @@ export default function NodeList({
                           '—'
                         )}
                       </td>
-                      <td>
+                      <td data-label={headers[4]}>
                         {isFleet ? (
                           <Tooltip
                             trigger={['hover', 'focus', 'click']}
@@ -883,20 +884,20 @@ export default function NodeList({
                           />
                         )}
                       </td>
-                      <td>
+                      <td data-label={headers[5]}>
                         <Hardware sample={row.telemetry} fleet={isFleet} system={!remote} />
                       </td>
-                      <td>
+                      <td data-label={headers[6]}>
                         <NetworkSpeedValues
                           up={row.telemetry?.netUp}
                           down={row.telemetry?.netDown}
                           uploadFirst
                         />
                       </td>
-                      <td>
+                      <td data-label={headers[7]}>
                         <Connections sample={row.telemetry} fleet={isFleet} />
                       </td>
-                      <td>
+                      <td data-label={headers[8]}>
                         {isFleet ? (
                           <div className="node-cell-stack node-runtime">
                             <strong>
@@ -940,7 +941,7 @@ export default function NodeList({
                           </div>
                         )}
                       </td>
-                      <td>
+                      <td data-label={headers[9]}>
                         {row.kind === 'remote' ? (
                           <ClientCounts counts={row.node} />
                         ) : (

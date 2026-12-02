@@ -129,11 +129,11 @@ func cachedDescendants() []model.NodeSummary {
 // nodes are read-only projections (Id == 0). Used by the Nodes page and the
 // heartbeat broadcast — never for probing/syncing, which stay on ListOperational.
 func (s *NodeService) GetNodeTree() ([]*model.Node, error) {
-	nodes, _, _, err := s.getNodeTreeWithCounts()
+	nodes, _, _, err := s.getNodeTreeWithCounts(false)
 	return nodes, err
 }
 
-func (s *NodeService) getNodeTreeWithCounts() ([]*model.Node, NodeFleetCounts, NodeFleetCounts, error) {
+func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeFleetCounts, NodeFleetCounts, error) {
 	nodes, err := s.ListOperational()
 	if err != nil || len(nodes) == 0 {
 		return nodes, NodeFleetCounts{}, NodeFleetCounts{}, err
@@ -181,7 +181,7 @@ func (s *NodeService) getNodeTreeWithCounts() ([]*model.Node, NodeFleetCounts, N
 		})
 	}
 	all := append(nodes, transitive...)
-	master, fleet, err := s.countNodeFleet(all, selfGuid)
+	master, fleet, err := s.countNodeFleet(all, selfGuid, overview)
 	return all, master, fleet, err
 }
 

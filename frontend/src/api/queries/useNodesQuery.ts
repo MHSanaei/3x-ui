@@ -18,7 +18,11 @@ async function fetchNodeOverview() {
 const emptyNodes: NodeRecord[] = [];
 
 export function useNodeOverviewQuery() {
-  const query = useQuery({ queryKey: keys.nodes.overview(), queryFn: fetchNodeOverview });
+  const query = useQuery({
+    queryKey: keys.nodes.overview(),
+    queryFn: fetchNodeOverview,
+    refetchInterval: 5_000,
+  });
   return {
     nodes: query.data?.nodes ?? emptyNodes,
     master: query.data?.master,
