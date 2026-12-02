@@ -137,14 +137,23 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 		return nil
 	}
 	nodeID := n.Id
+	turn := reserveNodeConfigTurn(nodeID, 0, nodeFullReconcile)
+	defer turn.release()
+	if !turn.wait(ctx) {
+		return ctx.Err()
+	}
+	var errs []error
+	if err := deliverNodeClientDeletes(ctx, nodeID, rt); err != nil {
+		errs = append(errs, err)
+	}
 	db := database.GetDB()
 	var inbounds []*model.Inbound
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	remoteInbounds, err := rt.ListInboundOptions(ctx)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	remoteTags := make([]string, 0, len(remoteInbounds))
 	remoteTagSet := make(map[string]struct{}, len(remoteTags))
@@ -154,7 +163,6 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	}
 	prefix := nodeTagPrefix(&nodeID)
 	desiredTags := make(map[string]struct{}, len(inbounds)*2)
-	var errs []error
 	for _, ib := range inbounds {
 		desiredTags[ib.Tag] = struct{}{}
 		// existsOnNode: does the node already report this inbound under any of the

@@ -1,11 +1,14 @@
 package service
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 // TestResetTrafficAcrossNodesPushesConcurrently covers the panel's per-client
@@ -73,12 +76,11 @@ func TestNodePushGivesUpBeforeTheRemoteTimeout(t *testing.T) {
 // TestBulkDeleteStopsPushingToAHungNode pins the batch circuit-break: once one
 // push times out, the rest of the batch defers to the reconcile as well.
 func TestBulkDeleteStopsPushingToAHungNode(t *testing.T) {
-	setupBulkDB(t)
-	startSerializedWriter(t)
+	setupClientNodeOrderDB(t)
 	useTestRuntimeManager(t)
 
 	f := newFakeNodeHTTP(t)
-	realNodeInbound(t, f, 53200, []model.Client{
+	ib := realNodeInbound(t, f, 53200, []model.Client{
 		{Email: "b1@x", ID: "66666666-1111-2222-3333-444444444441", SubID: "sub-b1", Enable: true},
 		{Email: "b2@x", ID: "66666666-1111-2222-3333-444444444442", SubID: "sub-b2", Enable: true},
 		{Email: "b3@x", ID: "66666666-1111-2222-3333-444444444443", SubID: "sub-b3", Enable: true},
@@ -95,5 +97,22 @@ func TestBulkDeleteStopsPushingToAHungNode(t *testing.T) {
 	}
 	if elapsed >= 2*nodeClientPushTimeout {
 		t.Fatalf("deleting 3 clients took %v against a hung node, want a single %v deadline, not one per client", elapsed, nodeClientPushTimeout)
+	}
+	if err := database.CloseDB(); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitDB(filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")); err != nil {
+		t.Fatal(err)
+	}
+	f.setHold(false)
+	var node model.Node
+	if err := database.GetDB().First(&node, *ib.NodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&InboundService{}).ReconcileNode(t.Context(), runtime.NewRemote(&node, nil), &node); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.hitCount("/clients/del/"); got != 4 {
+		t.Fatalf("delete requests including replay after reopening = %d, want 4 (one timed out, then all three retried)", got)
 	}
 }
