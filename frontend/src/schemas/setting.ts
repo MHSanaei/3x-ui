@@ -113,6 +113,7 @@ export const AllSettingFieldsSchema = z
     subJsonObservatory: z.string().optional(),
     subHideSettings: z.boolean().optional(),
     subHappAutoDetect: z.boolean().optional(),
+    subHappGhostlane: z.boolean().optional(),
     subHappProviderId: z.string().optional(),
     subHappNewUrl: z.string().optional(),
     subHappFallbackUrl: z.string().optional(),

@@ -137,6 +137,7 @@ var defaultValueMap = map[string]string{
 	"subRoutingRules":             "",
 	"subHideSettings":             "false",
 	"subHappAutoDetect":           "false",
+	"subHappGhostlane":            "false",
 	"subHappProviderId":           "",
 	"subHappNewUrl":               "",
 	"subHappFallbackUrl":          "",
@@ -1047,6 +1048,10 @@ func (s *SettingService) GetSubHideSettings() (bool, error) {
 
 func (s *SettingService) GetSubHappAutoDetect() (bool, error) {
 	return s.getBool("subHappAutoDetect")
+}
+
+func (s *SettingService) GetSubHappGhostlane() (bool, error) {
+	return s.getBool("subHappGhostlane")
 }
 
 func (s *SettingService) GetSubHappProviderId() (string, error) {

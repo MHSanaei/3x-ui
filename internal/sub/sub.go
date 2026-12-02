@@ -256,6 +256,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 
 	happCfg := HappConfig{}
 	happCfg.AutoDetect, _ = s.settingService.GetSubHappAutoDetect()
+	happCfg.Ghostlane, _ = s.settingService.GetSubHappGhostlane()
 	happCfg.ProviderId, _ = s.settingService.GetSubHappProviderId()
 	happCfg.NewUrl, _ = s.settingService.GetSubHappNewUrl()
 	happCfg.FallbackUrl, _ = s.settingService.GetSubHappFallbackUrl()

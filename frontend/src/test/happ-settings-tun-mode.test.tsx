@@ -90,4 +90,26 @@ describe('Happ TUN Mode select', () => {
 
     expect(updateSetting).toHaveBeenCalledWith({ subHappAutoDetect: true });
   });
+
+  it('renders the Ghostlane switch off by default and triggers update', () => {
+    const updateSetting = vi.fn();
+    const allSetting = new AllSetting();
+    expect(allSetting.subHappGhostlane).toBe(false);
+
+    renderWithProviders(
+      <HappSettingsContent
+        allSetting={allSetting}
+        updateSetting={updateSetting}
+        isMobile={false}
+        remoteSourceBadge={() => null}
+      />,
+    );
+
+    const switchBtn = document.querySelectorAll('.ant-switch')[1];
+    if (!switchBtn) throw new Error('switch not found');
+    expect(switchBtn.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(switchBtn);
+
+    expect(updateSetting).toHaveBeenCalledWith({ subHappGhostlane: true });
+  });
 });

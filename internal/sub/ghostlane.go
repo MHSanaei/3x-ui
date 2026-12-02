@@ -9,6 +9,10 @@ import (
 // Ghostlane identifies itself as Ghostlane/<version> (olcbox).
 var ghostlaneUserAgentRegex = regexp.MustCompile(`(?i)^ghostlane/`)
 
+// ghostlaneOffHeaders are the controls Ghostlane keeps until told otherwise: a
+// missing header leaves the last value in place, so a cleared one is sent as 0.
+var ghostlaneOffHeaders = []string{"Sub-Info-Text", "Sub-Expire", "Notification-Subs-Expire"}
+
 // IsGhostlaneClient checks if the client user-agent identifies as Ghostlane.
 func IsGhostlaneClient(userAgent string) bool {
 	return ghostlaneUserAgentRegex.MatchString(userAgent)
@@ -17,8 +21,11 @@ func IsGhostlaneClient(userAgent string) bool {
 // ApplyGhostlaneHeaders sends Ghostlane the Happ headers it reads: the new and fallback
 // URLs, the info block and the expiry notice. The rest of the Happ tab stays Happ-only.
 func ApplyGhostlaneHeaders(c *gin.Context, cfg HappConfig, isGhostlane bool) {
+	if c == nil || c.Writer == nil || !cfg.Ghostlane || !isGhostlane {
+		return
+	}
 	ApplyHappHeaders(c, HappConfig{
-		AutoDetect:          cfg.AutoDetect,
+		AutoDetect:          true,
 		NewUrl:              cfg.NewUrl,
 		FallbackUrl:         cfg.FallbackUrl,
 		SubInfoColor:        cfg.SubInfoColor,
@@ -28,5 +35,11 @@ func ApplyGhostlaneHeaders(c *gin.Context, cfg HappConfig, isGhostlane bool) {
 		SubExpire:           cfg.SubExpire,
 		SubExpireButtonLink: cfg.SubExpireButtonLink,
 		NotificationExpire:  cfg.NotificationExpire,
-	}, isGhostlane)
+	}, true)
+	header := c.Writer.Header()
+	for _, name := range ghostlaneOffHeaders {
+		if header.Get(name) == "" {
+			header.Set(name, "0")
+		}
+	}
 }

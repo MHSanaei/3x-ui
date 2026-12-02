@@ -64,6 +64,17 @@ export default function HappSettingsContent({
 
       <SettingListItem
         paddings="small"
+        title={t('pages.settings.subHappGhostlane')}
+        description={t('pages.settings.subHappGhostlaneDesc')}
+      >
+        <Switch
+          checked={allSetting.subHappGhostlane}
+          onChange={(v) => updateSetting({ subHappGhostlane: v })}
+        />
+      </SettingListItem>
+
+      <SettingListItem
+        paddings="small"
         title={t('pages.settings.happLinkEnable')}
         description={t('pages.settings.happLinkEnableDesc')}
       >

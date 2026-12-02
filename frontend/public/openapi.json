@@ -342,6 +342,9 @@
           "subHappFallbackUrl": {
             "type": "string"
           },
+          "subHappGhostlane": {
+            "type": "boolean"
+          },
           "subHappLocalProxyAuth": {
             "type": "string"
           },
@@ -789,6 +792,7 @@
           "subHappExcludeApns",
           "subHappExcludeRoutes",
           "subHappFallbackUrl",
+          "subHappGhostlane",
           "subHappLocalProxyAuth",
           "subHappNewUrl",
           "subHappNoLimit",
@@ -1249,6 +1253,9 @@
           "subHappFallbackUrl": {
             "type": "string"
           },
+          "subHappGhostlane": {
+            "type": "boolean"
+          },
           "subHappLocalProxyAuth": {
             "type": "string"
           },
@@ -1706,6 +1713,7 @@
           "subHappExcludeApns",
           "subHappExcludeRoutes",
           "subHappFallbackUrl",
+          "subHappGhostlane",
           "subHappLocalProxyAuth",
           "subHappNewUrl",
           "subHappNoLimit",

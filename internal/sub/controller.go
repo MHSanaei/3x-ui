@@ -1048,8 +1048,8 @@ func (a *SUBController) ApplyCommonHeaders(
 	// The off values undo a previously pushed setting, so they ride the same
 	// opt-in as every other Happ header rather than reaching every Happ client.
 	happManaged := a.happConfig.AutoDetect && c.Request != nil && IsHappClient(c.GetHeader("User-Agent"))
-	// Ghostlane reads Happ's standard headers by the same names, so it rides the same opt-in.
-	ghostlaneManaged := a.happConfig.AutoDetect && c.Request != nil && IsGhostlaneClient(c.GetHeader("User-Agent"))
+	// Ghostlane reads Happ's standard headers by the same names, behind an opt-in of its own.
+	ghostlaneManaged := a.happConfig.Ghostlane && c.Request != nil && IsGhostlaneClient(c.GetHeader("User-Agent"))
 	if profileEnableRouting {
 		c.Writer.Header().Set("Routing-Enable", "true")
 	} else if happManaged || ghostlaneManaged {

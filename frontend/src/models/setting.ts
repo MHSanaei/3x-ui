@@ -103,6 +103,7 @@ export class AllSetting {
   subThemeDir = '';
   subHideSettings = false;
   subHappAutoDetect = false;
+  subHappGhostlane = false;
   subHappProviderId = '';
   subHappNewUrl = '';
   subHappFallbackUrl = '';

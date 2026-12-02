@@ -99,6 +99,7 @@ export interface AllSetting {
   subHappExcludeApns: boolean;
   subHappExcludeRoutes: string;
   subHappFallbackUrl: string;
+  subHappGhostlane: boolean;
   subHappLocalProxyAuth: string;
   subHappNewUrl: string;
   subHappNoLimit: boolean;
@@ -315,6 +316,7 @@ export interface AllSettingView {
   subHappExcludeApns: boolean;
   subHappExcludeRoutes: string;
   subHappFallbackUrl: string;
+  subHappGhostlane: boolean;
   subHappLocalProxyAuth: string;
   subHappNewUrl: string;
   subHappNoLimit: boolean;

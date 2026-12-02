@@ -1,11 +1,15 @@
 package sub
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 func TestIsGhostlaneClient(t *testing.T) {
@@ -37,9 +41,10 @@ func TestIsGhostlaneClient(t *testing.T) {
 
 // ghostlaneHappConfig fills every field of the Happ tab, so a header that
 // should not reach Ghostlane has a value to leak.
-func ghostlaneHappConfig(autoDetect bool) HappConfig {
+func ghostlaneHappConfig(autoDetect, ghostlane bool) HappConfig {
 	return HappConfig{
 		AutoDetect:          autoDetect,
+		Ghostlane:           ghostlane,
 		ProviderId:          "pid-test-123",
 		NewUrl:              "https://new.example.com/sub",
 		FallbackUrl:         "https://backup.example.com/sub",
@@ -98,6 +103,8 @@ var happOnlyHeaders = []string{
 	"Per-App-Proxy-List",
 }
 
+const ghostlaneUserAgent = "Ghostlane/1.0.509 (olcbox)"
+
 func ghostlaneRequestHeaders(t *testing.T, cfg HappConfig, userAgent string) http.Header {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -112,8 +119,27 @@ func ghostlaneRequestHeaders(t *testing.T, cfg HappConfig, userAgent string) htt
 	return recorder.Header()
 }
 
+// expectNoHeaders fails for every listed header the response carries.
+func expectNoHeaders(t *testing.T, h http.Header, names []string, why string) {
+	t.Helper()
+	for _, name := range names {
+		if _, ok := h[http.CanonicalHeaderKey(name)]; ok {
+			t.Errorf("%s = %q emitted %s", name, h.Get(name), why)
+		}
+	}
+}
+
+// ghostlaneManagedHeaders are all the headers the Ghostlane opt-in can add.
+func ghostlaneManagedHeaders() []string {
+	names := []string{"Routing-Enable", "Hide-Settings"}
+	for name := range ghostlaneReadHeaders {
+		names = append(names, name)
+	}
+	return names
+}
+
 func TestApplyCommonHeaders_GhostlaneClientHeaders(t *testing.T) {
-	h := ghostlaneRequestHeaders(t, ghostlaneHappConfig(true), "Ghostlane/1.0.509 (olcbox)")
+	h := ghostlaneRequestHeaders(t, ghostlaneHappConfig(true, true), ghostlaneUserAgent)
 
 	for name, want := range ghostlaneReadHeaders {
 		if got := h.Get(name); got != want {
@@ -126,21 +152,17 @@ func TestApplyCommonHeaders_GhostlaneClientHeaders(t *testing.T) {
 	if got := h.Get("Hide-Settings"); got != "0" {
 		t.Errorf("Hide-Settings = %q, want 0 for Ghostlane with disabled hideSettings", got)
 	}
-	for _, name := range happOnlyHeaders {
-		if _, ok := h[http.CanonicalHeaderKey(name)]; ok {
-			t.Errorf("%s = %q emitted to Ghostlane, want it Happ-only", name, h.Get(name))
-		}
-	}
+	expectNoHeaders(t, h, happOnlyHeaders, "to Ghostlane, want it Happ-only")
 }
 
 func TestApplyCommonHeaders_GhostlaneKeepsEnabledRouting(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	controller := &SUBController{happConfig: ghostlaneHappConfig(true)}
+	controller := &SUBController{happConfig: ghostlaneHappConfig(true, true)}
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/sub/test", nil)
-	ctx.Request.Header.Set("User-Agent", "Ghostlane/1.0.509 (olcbox)")
+	ctx.Request.Header.Set("User-Agent", ghostlaneUserAgent)
 
 	controller.ApplyCommonHeaders(ctx, "", "", "MyTitle", "", "", "", true, "happ://routing/onadd/existing-rules", true)
 
@@ -153,17 +175,119 @@ func TestApplyCommonHeaders_GhostlaneKeepsEnabledRouting(t *testing.T) {
 	}
 }
 
-func TestApplyCommonHeaders_GhostlaneAutoDetectOff(t *testing.T) {
-	h := ghostlaneRequestHeaders(t, ghostlaneHappConfig(false), "Ghostlane/1.0.509 (olcbox)")
+// An install that configured the tab for Happ before the Ghostlane switch
+// existed upgrades with the switch off: Ghostlane must get nothing from it.
+func TestApplyCommonHeaders_GhostlaneOffByDefault(t *testing.T) {
+	h := ghostlaneRequestHeaders(t, ghostlaneHappConfig(true, false), ghostlaneUserAgent)
 
-	names := []string{"Routing-Enable", "Hide-Settings"}
-	for name := range ghostlaneReadHeaders {
-		names = append(names, name)
-	}
-	names = append(names, happOnlyHeaders...)
-	for _, name := range names {
-		if _, ok := h[http.CanonicalHeaderKey(name)]; ok {
-			t.Errorf("%s = %q emitted to Ghostlane when AutoDetect is false", name, h.Get(name))
+	expectNoHeaders(t, h, append(ghostlaneManagedHeaders(), happOnlyHeaders...), "to Ghostlane with its switch off")
+}
+
+// The Ghostlane switch stands alone: it does not need Happ auto-detection.
+func TestApplyCommonHeaders_GhostlaneWithoutHapp(t *testing.T) {
+	h := ghostlaneRequestHeaders(t, ghostlaneHappConfig(false, true), ghostlaneUserAgent)
+
+	for name, want := range ghostlaneReadHeaders {
+		if got := h.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
 		}
+	}
+	expectNoHeaders(t, h, happOnlyHeaders, "to Ghostlane, want it Happ-only")
+}
+
+// Ghostlane keeps a control until it is told otherwise, so a banner or expiry
+// setting cleared after it was sent must be answered with an explicit off.
+func TestApplyCommonHeaders_GhostlaneClearedSettingsAreWithdrawn(t *testing.T) {
+	cfg := ghostlaneHappConfig(true, true)
+
+	sent := ghostlaneRequestHeaders(t, cfg, ghostlaneUserAgent)
+	for _, name := range ghostlaneOffHeaders {
+		if got := sent.Get(name); got == "" || got == "0" {
+			t.Fatalf("%s = %q on the first response, want the configured value", name, got)
+		}
+	}
+
+	cfg.SubInfoText = ""
+	cfg.SubExpire = false
+	cfg.NotificationExpire = false
+	cleared := ghostlaneRequestHeaders(t, cfg, ghostlaneUserAgent)
+	for _, name := range ghostlaneOffHeaders {
+		if got := cleared.Get(name); got != "0" {
+			t.Errorf("%s = %q after it was cleared, want 0", name, got)
+		}
+	}
+	expectNoHeaders(t, cleared, []string{"Sub-Info-Color", "Sub-Info-Button-Text", "Sub-Info-Button-Link", "Sub-Expire-Button-Link"}, "for a cleared control")
+	for _, name := range []string{"New-Url", "Fallback-Url"} {
+		if got := cleared.Get(name); got != ghostlaneReadHeaders[name] {
+			t.Errorf("%s = %q, want %q", name, got, ghostlaneReadHeaders[name])
+		}
+	}
+}
+
+// An install that saved its Happ tab before the Ghostlane switch existed has no
+// row for it: the upgrade must leave Ghostlane out until the switch is saved on.
+func TestInitRouter_GhostlaneFollowsItsSavedSwitch(t *testing.T) {
+	oldFS, oldMode := distFS, gin.Mode()
+	oldWriter, oldErrorWriter := gin.DefaultWriter, gin.DefaultErrorWriter
+	SetDistFS(testDistFS)
+	gin.DefaultWriter, gin.DefaultErrorWriter = io.Discard, io.Discard
+	t.Cleanup(func() {
+		SetDistFS(oldFS)
+		gin.SetMode(oldMode)
+		gin.DefaultWriter, gin.DefaultErrorWriter = oldWriter, oldErrorWriter
+	})
+	const newURL = "https://new.example.com/sub"
+
+	for _, tc := range []struct {
+		name  string
+		saved string
+		on    bool
+	}{
+		{name: "upgraded install with no saved switch"},
+		{name: "switch saved on", saved: "true", on: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initSubDB(t)
+			seedInfoEndpointSub(t, "ghost-sub", "ghost@example.com")
+			settings := []model.Setting{
+				{Key: "subPath", Value: "/sub/"},
+				{Key: "subHappAutoDetect", Value: "true"},
+				{Key: "subHappNewUrl", Value: newURL},
+				{Key: "subHappSubInfoText", Value: "Welcome"},
+			}
+			if tc.saved != "" {
+				settings = append(settings, model.Setting{Key: "subHappGhostlane", Value: tc.saved})
+			}
+			for _, setting := range settings {
+				if err := database.GetDB().Where("key = ?", setting.Key).Delete(&model.Setting{}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := database.GetDB().Create(&setting).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			router, err := (&Server{}).initRouter()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "https://sub.example.com/sub/ghost-sub", nil)
+			req.Header.Set("User-Agent", ghostlaneUserAgent)
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("status = %d; body=%s", resp.Code, resp.Body.String())
+			}
+
+			ghostlane := resp.Header()
+			if tc.on {
+				for name, want := range map[string]string{"New-Url": newURL, "Sub-Info-Text": "Welcome", "Sub-Expire": "0"} {
+					if got := ghostlane.Get(name); got != want {
+						t.Errorf("%s = %q to Ghostlane, want %q", name, got, want)
+					}
+				}
+			} else {
+				expectNoHeaders(t, ghostlane, ghostlaneManagedHeaders(), "to Ghostlane with its switch not saved on")
+			}
+		})
 	}
 }

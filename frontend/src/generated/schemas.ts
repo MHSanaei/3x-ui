@@ -316,6 +316,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappFallbackUrl": {
         "type": "string"
       },
+      "subHappGhostlane": {
+        "type": "boolean"
+      },
       "subHappLocalProxyAuth": {
         "type": "string"
       },
@@ -763,6 +766,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappExcludeApns",
       "subHappExcludeRoutes",
       "subHappFallbackUrl",
+      "subHappGhostlane",
       "subHappLocalProxyAuth",
       "subHappNewUrl",
       "subHappNoLimit",
@@ -1223,6 +1227,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappFallbackUrl": {
         "type": "string"
       },
+      "subHappGhostlane": {
+        "type": "boolean"
+      },
       "subHappLocalProxyAuth": {
         "type": "string"
       },
@@ -1680,6 +1687,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappExcludeApns",
       "subHappExcludeRoutes",
       "subHappFallbackUrl",
+      "subHappGhostlane",
       "subHappLocalProxyAuth",
       "subHappNewUrl",
       "subHappNoLimit",

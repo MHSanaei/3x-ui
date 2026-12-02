@@ -12,6 +12,7 @@ var happUserAgentRegex = regexp.MustCompile(`(?i)\bhapp\b`)
 // HappConfig holds all Happ client customization parameters.
 type HappConfig struct {
 	AutoDetect          bool
+	Ghostlane           bool
 	ProviderId          string
 	NewUrl              string
 	FallbackUrl         string
