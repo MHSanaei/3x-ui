@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1279,9 +1282,76 @@ type BulkCreateReport struct {
 	Reason string `json:"reason"`
 }
 
+// Keep the prefix lookup and the writes ordered across bulk requests to this panel.
+// A prefixed batch cannot allocate from the same snapshot as another bulk create.
+var bulkCreateSubIDMu sync.Mutex
+
 func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, bool, error) {
+	if slices.ContainsFunc(payloads, func(payload ClientCreatePayload) bool {
+		return payload.SubIDPrefix != "" || strings.Contains(payload.Client.SubID, "-")
+	}) {
+		bulkCreateSubIDMu.Lock()
+		defer bulkCreateSubIDMu.Unlock()
+	}
+	if slices.ContainsFunc(payloads, func(payload ClientCreatePayload) bool {
+		return payload.SubIDPrefix != ""
+	}) {
+		var err error
+		payloads, err = allocateBulkSubIDs(database.GetDB(), payloads)
+		if err != nil {
+			return BulkCreateResult{}, false, err
+		}
+	}
 	result, _, needRestart, err := s.bulkCreate(inboundSvc, payloads)
 	return result, needRestart, err
+}
+
+func allocateBulkSubIDs(db *gorm.DB, payloads []ClientCreatePayload) ([]ClientCreatePayload, error) {
+	payloads = slices.Clone(payloads)
+	taken := make(map[string]bool, len(payloads))
+	for _, item := range payloads {
+		if item.Client.SubID != "" {
+			if item.SubIDPrefix != "" {
+				return nil, common.NewError("subId and subIdPrefix cannot both be set")
+			}
+			taken[item.Client.SubID] = true
+		}
+	}
+	nextSuffix := make(map[string]int)
+	escape := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+	for i := range payloads {
+		prefix := payloads[i].SubIDPrefix
+		if prefix == "" {
+			continue
+		}
+		n := nextSuffix[prefix]
+		if n == 0 {
+			if err := validateClientSubID(prefix + "-1"); err != nil {
+				return nil, err
+			}
+			var existing []string
+			if err := db.Model(&model.ClientRecord{}).
+				Where("sub_id LIKE ? ESCAPE '!'", escape.Replace(prefix)+"-%").
+				Pluck("sub_id", &existing).Error; err != nil {
+				return nil, err
+			}
+			for _, subID := range existing {
+				taken[subID] = true
+			}
+			n = 1
+		}
+		for {
+			subID := prefix + "-" + strconv.Itoa(n)
+			n++
+			if !taken[subID] {
+				payloads[i].Client.SubID = subID
+				taken[subID] = true
+				nextSuffix[prefix] = n
+				break
+			}
+		}
+	}
+	return payloads, nil
 }
 
 // bulkCreate also returns the payload indexes that inserted a new client record;
