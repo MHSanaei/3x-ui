@@ -295,7 +295,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	// shared credentials on the first inbound and every later one reuses them.
 	adds := make([]*model.Inbound, 0, len(payload.InboundIds))
 	for _, ibId := range payload.InboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		inbound, getErr := getInboundForClientPreparation(ibId, client.Secret == "")
 		if getErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
@@ -317,7 +317,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(clientForInbound, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInbound}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
@@ -336,6 +336,23 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	}
 	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
 	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
+}
+
+// getInboundForClientPreparation returns the settings blob only for protocols
+// that need it to prepare the client before any writes.
+func getInboundForClientPreparation(id int, generateSecret bool) (*model.Inbound, error) {
+	protocolsWithSettings := []model.Protocol{model.Shadowsocks, model.AmneziaWG}
+	if generateSecret {
+		protocolsWithSettings = append(protocolsWithSettings, model.MTProto)
+	}
+	var inbound model.Inbound
+	if err := database.GetDB().Select(
+		"id, node_id, protocol, enable, listen, CASE WHEN protocol IN ? THEN settings ELSE '' END AS settings",
+		protocolsWithSettings,
+	).First(&inbound, id).Error; err != nil {
+		return nil, err
+	}
+	return &inbound, nil
 }
 
 // inboundFanoutConcurrency caps how many inbounds one client op applies at
@@ -396,7 +413,7 @@ func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds
 			queued = &pushes[i]
 		}
 		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
-			return s.addInboundClient(inboundSvc, add, queued)
+			return s.addInboundClient(inboundSvc, add, true, queued)
 		}})
 	}
 	return fanoutInboundApplies(applies)
@@ -603,7 +620,7 @@ func mtprotoDomainFromSettings(settings string) string {
 }
 
 func clientWithInboundFlow(c model.Client, ib *model.Inbound) model.Client {
-	if ib.DisableFlow || !inboundCanEnableTlsFlow(string(ib.Protocol), ib.StreamSettings, ib.Settings) {
+	if c.Flow != "" && (ib.DisableFlow || !inboundCanEnableTlsFlow(string(ib.Protocol), ib.StreamSettings, ib.Settings)) {
 		c.Flow = ""
 	}
 	return c
@@ -893,7 +910,18 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		requestedFlow := updated.Flow
+		if keepInboundFlows {
+			requestedFlow = inboundFlows[ibId]
+		}
+
+		var inbound *model.Inbound
+		var getErr error
+		if requestedFlow == "" {
+			inbound, getErr = getInboundForClientPreparation(ibId, updated.Secret == "")
+		} else {
+			inbound, getErr = inboundSvc.GetInbound(ibId)
+		}
 		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
 				if err := database.GetDB().
@@ -915,9 +943,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		if inbound.Protocol == model.WireGuard && tunnelCount > 1 {
 			clientForInbound.WireguardDevices = nil
 		}
-		if keepInboundFlows {
-			clientForInbound.Flow = inboundFlows[ibId]
-		}
+		clientForInbound.Flow = requestedFlow
 		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok {
 			clientForInbound.AllowedIPs = ips
 		} else if tunnelCount > 1 && (inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG) {
@@ -1332,7 +1358,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		if err := s.fillProtocolDefaults(&copyClient, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(copyClient, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {copyClient}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}

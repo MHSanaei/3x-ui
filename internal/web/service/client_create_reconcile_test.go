@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,13 +438,16 @@ func TestGroupedCreateReconcilesUnsentRebasedSettings(t *testing.T) {
 		ID: "bbbbbbbb-1111-2222-3333-555555555555", SubID: "group-rebased",
 	}
 	db := database.GetDB()
-	var reads atomic.Int32
+	var inject sync.Once
 	const callback = "test:concurrent-settings-before-grouped-write"
 	if err := db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		read, ok := tx.Statement.Dest.(*model.Inbound)
-		if ok && read.Id == changed.Id && reads.Add(1) == 3 {
-			_ = tx.AddError(db.Model(&model.Inbound{}).Where("id = ?", changed.Id).
-				Update("settings", `{"clients":[],"decryption":"none"}`).Error)
+		if ok && read.Id == changed.Id && read.Settings == changed.Settings {
+			// VLESS preparation omits settings. The first full read is under the mutation lock.
+			inject.Do(func() {
+				_ = tx.AddError(db.Model(&model.Inbound{}).Where("id = ?", changed.Id).
+					Update("settings", `{"clients":[],"decryption":"none"}`).Error)
+			})
 		}
 	}); err != nil {
 		t.Fatal(err)
