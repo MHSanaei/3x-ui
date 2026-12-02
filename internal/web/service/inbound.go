@@ -271,8 +271,7 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 // for the edit/info/qr/export/clone flows that need it.
 func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	db := database.GetDB()
-	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
+	inbounds, err := loadSlimInboundRows(db, userId)
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -283,14 +282,11 @@ func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	s.annotateLocalOriginGuid(inbounds)
 	// Top up stats rows owned by sibling inbounds (multi-attached clients)
 	// so the list's depleted/expiring badges see every client; the UUID/SubId
-	// enrichment stays skipped. Must run before slimming strips the settings.
+	// enrichment stays skipped.
 	s.backfillClientStats(db, inbounds)
 	// Slim feeds the panel UI only (masters poll the full list), so the badge
 	// math may see the cross-panel totals a master pushed.
 	s.overlayInboundsClientStats(db, inbounds)
-	for _, ib := range inbounds {
-		ib.Settings = slimSettingsClients(ib.Settings)
-	}
 	return inbounds, nil
 }
 
