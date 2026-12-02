@@ -144,7 +144,7 @@ const trafficPayloadSchema = {
       type: 'object',
       additionalProperties: { ...stringArray, nullable: true },
       description:
-        'Empty lists mean no active tags, absent GUIDs mean no usable report, and null denotes legacy nodes without per-inbound activity. An empty tag marks a partial report. Unlisted inbounds stay unknown.',
+        'Empty lists mean no active tags, absent GUIDs mean no usable report, and null denotes legacy nodes without per-inbound activity. The reserved NUL tag (U+0000) marks a partial report. Unlisted inbounds stay unknown.',
     },
     lastOnlineMap: timestampMap,
   },

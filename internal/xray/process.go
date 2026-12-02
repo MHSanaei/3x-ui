@@ -507,7 +507,7 @@ func mergeNodeOnlineTrees(trees map[int]map[string][]string, inboundActivity boo
 				out[guid] = make([]string, 0, len(values))
 			}
 			for _, value := range values {
-				if value == "" && !inboundActivity {
+				if value == "" {
 					continue
 				}
 				if _, ok := dedup[value]; ok {
@@ -552,8 +552,9 @@ func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 }
 
 // PartialInboundActivityTag marks a report whose listed tags are known but
-// whose other inbounds are unknown. A real inbound cannot be addressed by an empty tag.
-const PartialInboundActivityTag = ""
+// whose other inbounds are unknown. Use a reserved nonempty value so older
+// panels that drop empty tags can still forward it.
+const PartialInboundActivityTag = "\x00"
 
 // HasFreshXrayOnlineSample reports whether this core has a usable Xray sample.
 func (p *Process) HasFreshXrayOnlineSample(now, graceMs int64) bool {
@@ -612,7 +613,7 @@ func refreshOnlineObservations(last *map[string]int64, active []string, now, gra
 		*last = make(map[string]int64, len(active))
 	}
 	for _, value := range active {
-		if value != "" {
+		if value != "" && value != PartialInboundActivityTag {
 			(*last)[value] = now
 		}
 	}

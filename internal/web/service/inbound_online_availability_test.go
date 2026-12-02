@@ -45,7 +45,7 @@ func TestInboundOnlineAvailabilityDistinguishesEmptyFromMissing(t *testing.T) {
 	assertEmpty(svc.GetActiveInboundsByGuid(), guid)
 
 	// A recently observed sidecar remains attributable while the Xray sample
-	// is stale. The empty tag marks this as a partial report.
+	// is stale. The reserved tag marks this as a partial report.
 	now := time.Now().UnixMilli()
 	process.RecordXrayOnlineSample([]string{"xray@example"}, []string{"xray"}, now-onlineGracePeriodMs, onlineGracePeriodMs)
 	svc.RefreshLocalOnlineClients([]string{"sidecar@example"}, []string{"sidecar"})
@@ -53,7 +53,7 @@ func TestInboundOnlineAvailabilityDistinguishesEmptyFromMissing(t *testing.T) {
 		t.Fatalf("partial report lost the sidecar or retained expired Xray clients: %v", got)
 	}
 	tags := svc.GetActiveInboundsByGuid()[guid]
-	if len(tags) != 2 || !slices.Contains(tags, "sidecar") || !slices.Contains(tags, "") {
+	if len(tags) != 2 || !slices.Contains(tags, "sidecar") || !slices.Contains(tags, xray.PartialInboundActivityTag) {
 		t.Fatalf("want only the sidecar tag and the partial report marker, got %v", tags)
 	}
 	if got := svc.GetOnlineClients(); !slices.Equal(got, []string{"sidecar@example"}) {

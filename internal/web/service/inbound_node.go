@@ -1799,7 +1799,7 @@ func (s *InboundService) GetOnlineClientsByGuid() map[string][]string {
 // the grace window, keyed by the panelGuid of the node that physically hosts
 // each inbound. An absent GUID means the node did not supply usable activity
 // data; an empty slice means idle and nil denotes a confirmed legacy node.
-// An empty tag marks a partial report: unlisted inbounds remain unknown.
+// The reserved NUL tag marks a partial report: unlisted inbounds remain unknown.
 func (s *InboundService) GetActiveInboundsByGuid() map[string][]string {
 	process := currentXrayProcess()
 	if process == nil {
@@ -1978,6 +1978,9 @@ func normalizeActiveInboundTreeTags(tree map[string][]string, tagToCentral map[s
 		out[guid] = []string{}
 		seen := make(map[string]struct{}, len(tags))
 		for _, tag := range tags {
+			if tag == "" {
+				continue
+			}
 			if central, ok := tagToCentral[tag]; tag != xray.PartialInboundActivityTag && ok && central != nil && central.Tag != "" {
 				tag = central.Tag
 			}

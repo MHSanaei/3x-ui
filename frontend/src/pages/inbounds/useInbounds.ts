@@ -311,7 +311,7 @@ export function useInbounds() {
       } else if (nodeOnline !== undefined && activeForNode !== undefined && dbInbound.tag) {
         inboundActive = activeForNode.has(dbInbound.tag);
         // A partial report only vouches for the listed sidecar inbounds.
-        if (inboundActive || !activeForNode.has('')) onlineAttribution = 'inbound';
+        if (inboundActive || !activeForNode.has('\0')) onlineAttribution = 'inbound';
       }
 
       if (dbInbound.enable) {
