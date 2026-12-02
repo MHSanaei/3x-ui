@@ -314,7 +314,7 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		wantedIds = append(wantedIds, id)
 	}
 
-	relinked, detached, err := s.reconcileInboundLinks(tx, inboundId, wantedFlow, wantedIds, detachEmails, prune)
+	relinked, detached, err := s.reconcileInboundLinks(tx, inboundId, inbound.NodeID, wantedFlow, wantedIds, detachEmails, prune)
 	if err != nil {
 		return err
 	}
@@ -372,8 +372,8 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 }
 
 // reconcileInboundLinks writes only the client_inbounds rows that differ and returns
-// affected and detached client IDs. prune also removes links absent from wantedFlow, as only a full sync may.
-func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wantedFlow map[int]string, wantedIds []int, detachEmails []string, prune bool) (relinked, detached []int, err error) {
+// affected and detached client IDs. Only full sync prunes links absent from wantedFlow.
+func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, nodeID *int, wantedFlow map[int]string, wantedIds []int, detachEmails []string, prune bool) (relinked, detached []int, err error) {
 	var current []model.ClientInbound
 	if prune {
 		if err := tx.Where("inbound_id = ?", inboundId).Find(&current).Error; err != nil {
@@ -460,6 +460,19 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wanted
 			DoUpdates: clause.AssignmentColumns([]string{"flow_override"}),
 		}).CreateInBatches(toInsert, 200).Error; err != nil {
 			return nil, nil, err
+		}
+		if nodeID != nil {
+			reattached := make([]int, 0, len(toInsert))
+			for _, link := range toInsert {
+				reattached = append(reattached, link.ClientId)
+			}
+			for _, batch := range chunkInts(reattached, sqlInChunk) {
+				emails := tx.Model(&model.ClientRecord{}).Select("email").Where("id IN ?", batch)
+				if err := tx.Where("node_id = ? AND email IN (?)", *nodeID, emails).
+					Delete(&model.NodePendingClientDelete{}).Error; err != nil {
+					return nil, nil, err
+				}
+			}
 		}
 	}
 

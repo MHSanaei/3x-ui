@@ -241,7 +241,7 @@ func (a *SettingController) restartPanel(c *gin.Context) {
 	}
 	answer.NextPort, _ = a.settingService.GetListenPort()
 	err := a.panelService.RestartPanel(time.Second * 3)
-	jsonMsgObj(c, I18nWeb(c, "pages.settings.restartPanelSuccess"), answer, err)
+	jsonMsgObj(c, I18nWeb(c, "pages.settings.restartPanelAccepted"), answer, err)
 }
 
 // getDefaultXrayConfig retrieves the default Xray configuration.
