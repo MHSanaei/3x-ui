@@ -704,6 +704,7 @@
         "maxClientVerBelowMin": "Макс. версия клиента не должна быть ниже минимальной версии клиента",
         "shortIds": "Short IDs",
         "realityTargetHint": "Обязательно. Должно содержать порт (например, example.com:443). Без порта Xray-core не запускается.",
+        "realityMlkemNote": "Xray-core v26.9.8+ отклоняет REALITY-рукопожатия клиентов, которые не отправляют key share X25519MLKEM768; в журнале появляется «REALITY: authentication failed». Обновите такие клиенты или, в написанной вручную конфигурации Mihomo/Clash, задайте support-x25519mlkem768: true в reality-opts.",
         "realityTargetRequired": "Цель REALITY обязательна",
         "tlsCertificateRequired": "Перед сохранением импортируйте сертификат TLS или укажите путь к его файлу",
         "tlsPrivateKeyRequired": "Перед сохранением импортируйте закрытый ключ TLS или укажите путь к его файлу",
