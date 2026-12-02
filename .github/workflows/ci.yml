@@ -165,6 +165,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL client inbound read regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(ClientCreate(ReadsInboundSettingsOnlyForMutation|ClearsFlowOnIneligibleInbound|PreservesSettingsBasedDefaults)|UpdateInboundClientReadsSettingsOnceBeforeCommit|Slim(Create(UsesLockedFlowForGroupedDelivery|HealthyTargetsProgressWithBlockedPeer|ProjectionPreservesNodeIDAndProtocolSettings)|AttachUsesLockedFlowAndPreservesRawAdd|UpdateRebasesConcurrentSettings))$' -count=1 -v | tee /tmp/postgres-client-inbound-reads.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-client-inbound-reads.log || true)
+          if [ "$passed" -ne 9 ]; then
+            echo "expected 9 passing PostgreSQL client inbound read tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL global-traffic heartbeat regressions
         run: |
           set -o pipefail
