@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -60,32 +61,54 @@ func (b *trafficMutationBatch) markNodesTx(tx *gorm.DB) error {
 	return nil
 }
 
-// applyTrafficRemotePlans is bounded like every per-client node push: the nodes are
-// already dirty, so an offline or slow one defers to the reconcile.
-func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePlan) bool {
+// Reserve on the writer after maintenance commits so a newer client edit cannot pass it.
+func reserveTrafficRemoteTurns(plans []trafficInboundUpdatePlan) []*nodeConfigTurn {
+	if len(plans) == 0 {
+		return nil
+	}
+	turns := make([]*nodeConfigTurn, len(plans))
+	for i := range plans {
+		ib := &plans[i].newInbound
+		if ib.NodeID != nil {
+			turns[i] = reserveNodeConfigTurn(*ib.NodeID, ib.Id, nodeClientDelta)
+		}
+	}
+	return turns
+}
+
+// The wait and pushes share one budget per node. Dirty state covers a skipped push.
+func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePlan, turns []*nodeConfigTurn) bool {
 	byNode := make(map[int][]int)
 	var nodeIDs []int
 	for i := range plans {
-		nodeID := 0
-		if plans[i].newInbound.NodeID != nil {
-			nodeID = *plans[i].newInbound.NodeID
+		id := plans[i].newInbound.NodeID
+		if id == nil || turns[i] == nil {
+			continue
 		}
+		nodeID := *id
 		if _, seen := byNode[nodeID]; !seen {
 			nodeIDs = append(nodeIDs, nodeID)
 		}
 		byNode[nodeID] = append(byNode[nodeID], i)
 	}
 	failed, panics := fanoutInboundResults(nodeIDs, nodeFanoutConcurrency, func(n int) bool {
-		// One budget per node, not per inbound: a node choosing how many inbounds it reports
-		// must not choose how long the sync job waits on it before serving other nodes.
 		ctx, cancel := nodePushContext()
 		defer cancel()
 		indexes := byNode[nodeIDs[n]]
 		nodeFailed, nodePanics := fanoutInboundResults(indexes, inboundFanoutConcurrency, func(k int) bool {
-			plan := &plans[indexes[k]]
+			index := indexes[k]
+			turn := turns[index]
+			defer turn.release()
+			if !turn.wait(ctx) {
+				return false
+			}
+			plan := &plans[index]
 			rt, push, _, err := s.nodePushPlan(&plan.newInbound)
 			if err == nil && push {
 				err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
+				if remote, ok := rt.(*runtime.Remote); ok && err != nil {
+					remote.ForgetPushedInbound(plan.newInbound.Tag)
+				}
 			}
 			if err != nil {
 				logger.Debug("traffic post-commit remote apply failed:", err)
@@ -102,10 +125,16 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 }
 
 func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool {
-	if b == nil {
+	if b == nil || len(b.localPlans) == 0 {
 		return false
 	}
 	needRestart := false
+	process := currentXrayProcess()
+	var original *xray.Config
+	if process != nil {
+		original = process.GetConfig()
+	}
+	var removed map[string]map[string]struct{}
 	for i := range b.localPlans {
 		plan := &b.localPlans[i]
 		if plan.inbound.Protocol == model.MTProto {
@@ -130,6 +159,15 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 				if err != nil && strings.Contains(err.Error(), "not found") {
 					err = nil
 				}
+				if err == nil && original != nil && removalLeavesXraySessions(&plan.inbound) {
+					if removed == nil {
+						removed = make(map[string]map[string]struct{})
+					}
+					if removed[plan.inbound.Tag] == nil {
+						removed[plan.inbound.Tag] = make(map[string]struct{})
+					}
+					removed[plan.inbound.Tag][plan.email] = struct{}{}
+				}
 			case trafficDisableInbound:
 				err = rt.DelInbound(context.Background(), &plan.inbound)
 				if xray.IsMissingHandlerErr(err) {
@@ -141,6 +179,16 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 			logger.Debug("traffic post-commit runtime apply failed:", err)
 			needRestart = true
 		}
+	}
+	if len(removed) > 0 {
+		// A restart or reconcile may have replaced the snapshot while an API
+		// call was running. Only amend the snapshot we applied against.
+		lock.Lock()
+		if process == currentXrayProcess() && process.IsRunning() &&
+			process.GetConfig() == original && process.DropInboundUsers(removed) {
+			persistHotConfig(process)
+		}
+		lock.Unlock()
 	}
 	return needRestart
 }

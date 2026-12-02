@@ -390,6 +390,19 @@ merged with GUID-based baselines to avoid double counting after resets.
 `model.NodeClientTraffic`, `model.ClientGlobalTraffic` (cross-master totals).
 A client reset is queued per hosting node in `model.NodePendingReset` (`service/node_reset_queue.go`)
 and replayed by the node sync until the node accepts it.
+
+Client mutations reserve node dispatch turns when their local transactions commit. The writer and
+inbound mutex are released before dispatch waits. Conflicting inbounds are ordered, independent
+inbounds can use any of four live slots on a node, and full deletion and reconciliation use an
+exclusive node turn. Each live push waits up to four seconds for its turn and then receives up to
+four seconds for the whole RPC batch. A saturated delta is left dirty for reconciliation. Full
+deletions are stored in the transactional node outbox and retried until the direct peer confirms
+deletion or absence. HTTP requests can also include validation, writer waits and multiple waves of
+inbound work. A direct acknowledgment can report downstream work pending alongside these results.
+
+Node traffic polls run independently within the shared worker limit. The publisher sums the latest
+valid speed sample from every eligible node. Display samples expire after two five-second windows
+and leave the cumulative counter baseline available for the next poll.
 Periodic resets: `job/periodic_traffic_reset_job.go` (keyed off `Inbound.TrafficReset`).
 
 Cross-panel totals are stored per master GUID and hosted email, separately from local
@@ -418,7 +431,7 @@ All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` me
 | `@every 10s`        | `mtproto_job`                                                                                    | Reconcile `mtg` sidecars against enabled MTProto inbounds                             |
 | `@every 10s`        | `amneziawg_job`                                                                                  | Reconcile embedded AmneziaWG interfaces against enabled local inbounds                |
 | `@every 5m`         | `outbound_subscription_job`                                                                      | Refresh outbound provider configs                                                     |
-| `@every 5m`         | `reap_sync_orphans_job`                                                                          | Delete sync-orphaned clients, then the history of emails no client holds              |
+| `@every 5m`         | `reap_sync_orphans_job`                                                                          | Repair legacy activation expiries, then reap sync orphans and unowned history         |
 | `@every 10m`        | `clear_logs_job` (`PruneXrayLogsJob`)                                                            | Truncate Xray access/error logs once either exceeds 64 MiB                            |
 | `@hourly`           | `warp_ip_job`, `periodic_traffic_reset_job("hourly")`                                            | WARP IP rotation; traffic resets                                                      |
 | `@daily`            | `clear_logs_job`, `periodic_traffic_reset_job("daily")`, `periodic_traffic_reset_job("monthly")` | IP-limit and Xray access/error log cleanup; daily resets and due monthly resets       |

@@ -4,9 +4,15 @@ import (
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
 func TestMigrateNodeClientTrafficDippedWhileFrozenColumn(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("node_frozen_dip_migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
 	initMigrateDB(t)
 	tx := GetDB().Begin()
 	if tx.Error != nil {

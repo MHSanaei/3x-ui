@@ -151,6 +151,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "minimum": 1,
         "type": "integer"
       },
+      "nodeTrafficFetchTimeout": {
+        "example": 4,
+        "type": "integer"
+      },
       "outboundDownThreshold": {
         "maximum": 100,
         "minimum": 1,
@@ -184,6 +188,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "remarkTemplate": {
         "type": "string"
+      },
+      "restartXrayOnClientDepleted": {
+        "nullable": true,
+        "type": "boolean"
       },
       "restartXrayOnClientDisable": {
         "type": "boolean"
@@ -707,6 +715,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "networkTrafficInterface",
       "networkTrafficMode",
       "nodeDownThreshold",
+      "nodeTrafficFetchTimeout",
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
@@ -1049,6 +1058,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "minimum": 1,
         "type": "integer"
       },
+      "nodeTrafficFetchTimeout": {
+        "example": 4,
+        "type": "integer"
+      },
       "outboundDownThreshold": {
         "maximum": 100,
         "minimum": 1,
@@ -1082,6 +1095,10 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "remarkTemplate": {
         "type": "string"
+      },
+      "restartXrayOnClientDepleted": {
+        "nullable": true,
+        "type": "boolean"
       },
       "restartXrayOnClientDisable": {
         "type": "boolean"
@@ -1615,6 +1632,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "networkTrafficInterface",
       "networkTrafficMode",
       "nodeDownThreshold",
+      "nodeTrafficFetchTimeout",
       "outboundDownThreshold",
       "pageSize",
       "panelOutbound",
@@ -2070,6 +2088,16 @@ export const SCHEMAS: Record<string, unknown> = {
         ],
         "nullable": true
       },
+      "nodePending": {
+        "example": true,
+        "type": "boolean"
+      },
+      "nodeResults": {
+        "items": {
+          "$ref": "#/components/schemas/ClientNodeApplyOutcome"
+        },
+        "type": "array"
+      },
       "skipped": {
         "example": [],
         "items": {
@@ -2080,6 +2108,170 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "required": [
       "adjusted"
+    ],
+    "type": "object"
+  },
+  "BulkAttachResult": {
+    "description": "BulkAttachResult reports the outcome of a bulk attach across target inbounds.",
+    "properties": {
+      "attached": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "errors": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "nodePending": {
+        "example": true,
+        "type": "boolean"
+      },
+      "nodeResults": {
+        "items": {
+          "$ref": "#/components/schemas/ClientNodeApplyOutcome"
+        },
+        "type": "array"
+      },
+      "skipped": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "attached",
+      "errors",
+      "skipped"
+    ],
+    "type": "object"
+  },
+  "BulkCreateReport": {
+    "properties": {
+      "email": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "email",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "BulkCreateResult": {
+    "description": "BulkCreateResult mirrors BulkAdjustResult for the create flow.",
+    "properties": {
+      "created": {
+        "type": "integer"
+      },
+      "nodePending": {
+        "example": true,
+        "type": "boolean"
+      },
+      "nodeResults": {
+        "items": {
+          "$ref": "#/components/schemas/ClientNodeApplyOutcome"
+        },
+        "type": "array"
+      },
+      "skipped": {
+        "items": {
+          "$ref": "#/components/schemas/BulkCreateReport"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "created"
+    ],
+    "type": "object"
+  },
+  "BulkDeleteReport": {
+    "properties": {
+      "email": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "email",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "BulkDeleteResult": {
+    "description": "BulkDeleteResult mirrors BulkAdjustResult: total deleted plus per-email\nskip reasons when an email could not be processed.",
+    "properties": {
+      "deleted": {
+        "type": "integer"
+      },
+      "nodePending": {
+        "example": true,
+        "type": "boolean"
+      },
+      "nodeResults": {
+        "items": {
+          "$ref": "#/components/schemas/ClientNodeApplyOutcome"
+        },
+        "type": "array"
+      },
+      "skipped": {
+        "items": {
+          "$ref": "#/components/schemas/BulkDeleteReport"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "deleted"
+    ],
+    "type": "object"
+  },
+  "BulkDetachResult": {
+    "description": "BulkDetachResult reports the outcome of a bulk detach across target inbounds.",
+    "properties": {
+      "detached": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "errors": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "nodePending": {
+        "example": true,
+        "type": "boolean"
+      },
+      "nodeResults": {
+        "items": {
+          "$ref": "#/components/schemas/ClientNodeApplyOutcome"
+        },
+        "type": "array"
+      },
+      "skipped": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "detached",
+      "errors",
+      "skipped"
     ],
     "type": "object"
   },
@@ -2102,6 +2294,48 @@ export const SCHEMAS: Record<string, unknown> = {
       "added",
       "errors",
       "skipped"
+    ],
+    "type": "object"
+  },
+  "BulkSetEnableReport": {
+    "properties": {
+      "email": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "email",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "BulkSetEnableResult": {
+    "properties": {
+      "changed": {
+        "type": "integer"
+      },
+      "nodePending": {
+        "example": true,
+        "type": "boolean"
+      },
+      "nodeResults": {
+        "items": {
+          "$ref": "#/components/schemas/ClientNodeApplyOutcome"
+        },
+        "type": "array"
+      },
+      "skipped": {
+        "items": {
+          "$ref": "#/components/schemas/BulkSetEnableReport"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "changed"
     ],
     "type": "object"
   },
@@ -2373,6 +2607,42 @@ export const SCHEMAS: Record<string, unknown> = {
       "flowOverride",
       "inboundId"
     ],
+    "type": "object"
+  },
+  "ClientNodeApplyOutcome": {
+    "properties": {
+      "nodeId": {
+        "example": 7,
+        "type": "integer"
+      },
+      "reason": {
+        "example": "timeout",
+        "type": "string"
+      },
+      "status": {
+        "example": "pending",
+        "type": "string"
+      }
+    },
+    "required": [
+      "nodeId",
+      "status"
+    ],
+    "type": "object"
+  },
+  "ClientNodeApplyResponse": {
+    "properties": {
+      "nodePending": {
+        "example": true,
+        "type": "boolean"
+      },
+      "nodeResults": {
+        "items": {
+          "$ref": "#/components/schemas/ClientNodeApplyOutcome"
+        },
+        "type": "array"
+      }
+    },
     "type": "object"
   },
   "ClientNodeUsage": {
@@ -4543,6 +4813,105 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "NodeClientTraffic": {
+    "properties": {
+      "down": {
+        "example": 2097152,
+        "format": "int64",
+        "type": "integer"
+      },
+      "email": {
+        "example": "user1",
+        "type": "string"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "example": 1735689600000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "id": {
+        "example": 14825,
+        "type": "integer"
+      },
+      "inboundId": {
+        "example": 1,
+        "type": "integer"
+      },
+      "lastOnline": {
+        "example": 1735680000000,
+        "format": "int64",
+        "type": "integer"
+      },
+      "reset": {
+        "type": "integer"
+      },
+      "resetCount": {
+        "type": "integer"
+      },
+      "resetDay": {
+        "type": "integer"
+      },
+      "resetMax": {
+        "type": "integer"
+      },
+      "resetWeekday": {
+        "type": "integer"
+      },
+      "total": {
+        "example": 10737418240,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 1048576,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "down",
+      "email",
+      "enable",
+      "expiryTime",
+      "id",
+      "inboundId",
+      "lastOnline",
+      "reset",
+      "resetCount",
+      "resetDay",
+      "resetMax",
+      "resetWeekday",
+      "total",
+      "up"
+    ],
+    "type": "object"
+  },
+  "NodeInboundTraffic": {
+    "properties": {
+      "down": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "up": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "down",
+      "id",
+      "up"
+    ],
+    "type": "object"
+  },
   "NodeMutationRequest": {
     "description": "NodeMutationRequest is the node write/probe contract. ApiToken is accepted\nonly as input. On update, nil means keep the stored token; replacement and\nclearing are explicit and mutually exclusive.",
     "properties": {
@@ -4630,6 +4999,124 @@ export const SCHEMAS: Record<string, unknown> = {
       "remark",
       "scheme",
       "tlsVerifyMode"
+    ],
+    "type": "object"
+  },
+  "NodeSnapshotAttachment": {
+    "properties": {
+      "email": {
+        "example": "user1",
+        "type": "string"
+      },
+      "inboundId": {
+        "example": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "email",
+      "inboundId"
+    ],
+    "type": "object"
+  },
+  "NodeSnapshotStructure": {
+    "properties": {
+      "attachments": {
+        "items": {
+          "$ref": "#/components/schemas/NodeSnapshotAttachment"
+        },
+        "type": "array"
+      },
+      "inbounds": {
+        "items": {
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/Inbound"
+            }
+          ],
+          "nullable": true
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "attachments",
+      "inbounds"
+    ],
+    "type": "object"
+  },
+  "NodeTrafficSnapshotV1": {
+    "description": "NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.",
+    "properties": {
+      "activeInboundTree": {
+        "additionalProperties": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": "object"
+      },
+      "clients": {
+        "items": {
+          "$ref": "#/components/schemas/NodeClientTraffic"
+        },
+        "type": "array"
+      },
+      "inboundTraffic": {
+        "items": {
+          "$ref": "#/components/schemas/NodeInboundTraffic"
+        },
+        "type": "array"
+      },
+      "lastOnlineMap": {
+        "additionalProperties": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "type": "object"
+      },
+      "onlineEmails": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "onlineTree": {
+        "additionalProperties": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": "object"
+      },
+      "revision": {
+        "example": "0000000000000000000000000000000000000000000000000000000000000001",
+        "type": "string"
+      },
+      "structure": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeSnapshotStructure"
+          }
+        ],
+        "nullable": true
+      },
+      "version": {
+        "example": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "activeInboundTree",
+      "clients",
+      "inboundTraffic",
+      "lastOnlineMap",
+      "onlineEmails",
+      "onlineTree",
+      "revision",
+      "version"
     ],
     "type": "object"
   },

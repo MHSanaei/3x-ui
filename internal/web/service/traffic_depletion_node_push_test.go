@@ -131,7 +131,10 @@ func (h *hangingRestartRuntime) RestartXray(ctx context.Context) error {
 // not hold the traffic poll that disabled its client.
 func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 	setupConflictDB(t)
-	setRestartOnClientDisable(t, true)
+	setRestartOnClientDisable(t, false)
+	if err := (&SettingService{}).saveSetting("restartXrayOnClientDepleted", "true"); err != nil {
+		t.Fatal(err)
+	}
 	nodeID, _ := setupNodeRuntime(t)
 	hanging := &hangingRestartRuntime{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	runtime.GetManager().SetRuntimeOverride(nodeID, hanging)

@@ -226,18 +226,20 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}},
 				{"AddClient attaches one client", []string{"AddClient"}, func() error {
-					return master.AddClient(ctx, masterInbound("updated", false), model.Client{
+					_, err := master.AddClient(ctx, masterInbound("updated", false), model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true,
 					})
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); !strings.Contains(strings.Join(got, ","), "c3") {
 						t.Fatalf("node clients = %v, want c3 among them", got)
 					}
 				}},
 				{"UpdateUser changes the client's limits", []string{"UpdateUser"}, func() error {
-					return master.UpdateUser(ctx, masterInbound("updated", false), "c3", model.Client{
+					_, err := master.UpdateUser(ctx, masterInbound("updated", false), "c3", model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true, TotalGB: 5 << 30,
 					})
+					return err
 				}, func(t *testing.T) {
 					var ct xray.ClientTraffic
 					database.GetDB().Where("email = ?", "c3").First(&ct)
@@ -278,8 +280,16 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}},
 				{"FetchTrafficSnapshot reads every part of the snapshot", []string{"FetchTrafficSnapshot"}, func() error {
-					_, err := master.FetchTrafficSnapshot(ctx)
-					return err
+					for i := range 3 {
+						snapshot, err := master.FetchTrafficSnapshot(ctx)
+						if err != nil {
+							return err
+						}
+						if i > 0 && snapshot.StructuralRevision == "" {
+							return fmt.Errorf("node did not negotiate compact snapshots")
+						}
+					}
+					return nil
 				}, nil},
 				{"PushGlobalClientTraffics is accepted", []string{"PushGlobalClientTraffics"}, func() error {
 					return master.PushGlobalClientTraffics(ctx, "master-guid", []*xray.ClientTraffic{{Email: "c0", Up: 1, Down: 2}})
@@ -349,14 +359,16 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}, nil},
 				{"DeleteUser detaches the client from the inbound", []string{"DeleteUser"}, func() error {
-					return master.DeleteUser(ctx, masterInbound("updated", false), "c3")
+					_, err := master.DeleteUser(ctx, masterInbound("updated", false), "c3")
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c3") {
 						t.Fatalf("node clients = %v, want c3 gone", got)
 					}
 				}},
 				{"DeleteClient removes the client everywhere", []string{"DeleteClient"}, func() error {
-					return master.DeleteClient(ctx, "c2")
+					_, err := master.DeleteClient(ctx, "c2")
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c2") {
 						t.Fatalf("node clients = %v, want c2 gone", got)

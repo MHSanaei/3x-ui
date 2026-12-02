@@ -2,9 +2,14 @@ package service
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
+	"syscall"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -19,11 +24,94 @@ type bindConflict struct {
 	listenB string
 	port    int
 	shared  transportBits
+	// refusal is why the kernel will not give one inbound its socket; empty for a pair.
+	refusal string
 }
 
 func (c bindConflict) String() string {
+	if c.refusal != "" {
+		return fmt.Sprintf("inbound %q cannot bind %s:%d (%s): %s",
+			c.tagA, displayListen(c.listen), c.port, transportTagSuffix(c.shared), c.refusal)
+	}
 	return fmt.Sprintf("inbounds %q and %q both bind %s:%d (%s)",
 		c.tagA, c.tagB, displayListen(c.listen), c.port, transportTagSuffix(c.shared))
+}
+
+// unbindableSockets reports sockets newCfg adds that the kernel will not give the core.
+// Sockets the running config serves are the core's own and are never probed.
+func unbindableSockets(newCfg, runningCfg *xray.Config) []bindConflict {
+	if newCfg == nil {
+		return nil
+	}
+	var conflicts []bindConflict
+	for i := range newCfg.InboundConfigs {
+		ib := &newCfg.InboundConfigs[i]
+		bind := bindAddr{listen: configListen(ib.Listen), v6only: streamV6Only(string(ib.StreamSettings))}
+		wanted := configTransports(ib)
+		if runningCfg != nil {
+			for j := range runningCfg.InboundConfigs {
+				running := &runningCfg.InboundConfigs[j]
+				runningBind := bindAddr{listen: configListen(running.Listen), v6only: streamV6Only(string(running.StreamSettings))}
+				if running.Port == ib.Port && listenOverlaps(bind, runningBind) {
+					wanted &^= configTransports(running)
+				}
+			}
+		}
+		conflict := bindConflict{tagA: ib.Tag, listen: bind.listen, port: ib.Port}
+		for _, transport := range []transportBits{transportTCP, transportUDP} {
+			if wanted&transport == 0 {
+				continue
+			}
+			if refusal := bindRefusal(bind, ib.Port, transport, xray.InboundUsesTproxy(ib)); refusal != "" {
+				conflict.shared |= transport
+				conflict.refusal = refusal
+			}
+		}
+		if conflict.refusal != "" {
+			conflicts = append(conflicts, conflict)
+		}
+	}
+	slices.SortFunc(conflicts, func(a, b bindConflict) int {
+		return cmp.Or(cmp.Compare(a.port, b.port), cmp.Compare(a.tagA, b.tagA))
+	})
+	return conflicts
+}
+
+// bindRefusal binds the socket the way the core will and lets it go again. It names the
+// failures the core, as the panel's child, is sure to share; any other is the core's to report.
+func bindRefusal(bind bindAddr, port int, transport transportBits, transparent bool) string {
+	host := bind.listen
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	suffix := ""
+	if bind.v6only {
+		suffix = "6"
+	}
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	listen := net.ListenConfig{Control: coreListenControl}
+	var err error
+	if transport == transportUDP {
+		var conn net.PacketConn
+		if conn, err = listen.ListenPacket(context.Background(), "udp"+suffix, address); err == nil {
+			_ = conn.Close()
+		}
+	} else {
+		var listener net.Listener
+		if listener, err = listen.Listen(context.Background(), "tcp"+suffix, address); err == nil {
+			_ = listener.Close()
+		}
+	}
+	switch {
+	case errors.Is(err, syscall.EADDRINUSE):
+		return "another process holds it"
+	// IP_TRANSPARENT lets a tproxy inbound bind an address the host does not hold.
+	case errors.Is(err, syscall.EADDRNOTAVAIL) && !transparent:
+		return "this host has no such address"
+	case errors.Is(err, syscall.EACCES):
+		return "the panel may not bind it"
+	}
+	return ""
 }
 
 // bindConflicts reports inbounds of newCfg whose sockets collide. A collision the

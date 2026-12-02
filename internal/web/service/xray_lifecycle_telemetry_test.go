@@ -35,9 +35,11 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	first := startFakeCore(t)
 	stopped := isManuallyStopped.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
+	depletion := pendingXraySessionDrop.Swap(false)
 	t.Cleanup(func() {
 		isManuallyStopped.Store(stopped)
 		pendingXrayRestart.Store(pending)
+		pendingXraySessionDrop.Store(depletion)
 	})
 
 	svc := new(XrayService)
@@ -185,6 +187,7 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := new(XrayService)
+	useFreeXrayAPIPort(t)
 	template, err := svc.settingService.GetXrayConfigTemplate()
 	if err != nil {
 		t.Fatal(err)
@@ -194,12 +197,6 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.RouterConfig = []byte("{\"domainStrategy\":\"AsIs\",\"rules\":[]}")
-	// This test serves the core's gRPC API itself; the template's port may belong to a real core here.
-	for i := range cfg.InboundConfigs {
-		if cfg.InboundConfigs[i].Tag == "api" {
-			cfg.InboundConfigs[i].Port = freeLoopbackPort(t)
-		}
-	}
 	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, cfg))); err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +216,20 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 	go func() { _ = core.Serve(listener) }()
 	t.Cleanup(core.Stop)
 
+	// The log buffer is shared by the package: only the lines this restart adds are judged.
+	rejections := func() (entries, causes []string) {
+		for _, line := range logger.GetLogs(10240, "INFO") {
+			if strings.Contains(line, "xray_lifecycle event=restarted") && strings.Contains(line, "reason=hot_apply_failed") {
+				entries = append(entries, line)
+			}
+			if strings.Contains(line, "hot apply: apply_routing failed:") && strings.Contains(line, privateDetail) {
+				causes = append(causes, line)
+			}
+		}
+		return entries, causes
+	}
+	entriesBefore, causesBefore := rejections()
+
 	previous := *first.GetConfig()
 	var routing map[string]json.RawMessage
 	if err := json.Unmarshal(previous.RouterConfig, &routing); err != nil {
@@ -233,28 +244,21 @@ func TestXrayLifecycleIdentifiesRejectedHotApply(t *testing.T) {
 	if first.IsRunning() || first == currentXrayProcess() {
 		t.Fatal("rejected hot apply did not fall back to a core restart")
 	}
-	lifecycleEntries, causes := 0, 0
-	for _, line := range logger.GetLogs(10240, "INFO") {
-		if strings.Contains(line, "xray_lifecycle event=restarted") && strings.Contains(line, "reason=hot_apply_failed") {
-			lifecycleEntries++
-			for _, field := range []string{"hot_apply_step=apply_routing", "hot_apply_code=InvalidArgument"} {
-				if !strings.Contains(line, field) {
-					t.Errorf("lifecycle entry lacks %q: %s", field, line)
-				}
-			}
-			if strings.Contains(line, privateDetail) {
-				t.Fatalf("lifecycle entry exposed a private error: %s", line)
-			}
-		}
-		// The fixed-field entry cannot say what the core refused; the operator needs its words.
-		if strings.Contains(line, "hot apply: apply_routing failed:") && strings.Contains(line, privateDetail) {
-			causes++
+	entries, causes := rejections()
+	if len(entries) != len(entriesBefore)+1 {
+		t.Fatalf("lifecycle entries added by the failed hot apply = %d, want 1", len(entries)-len(entriesBefore))
+	}
+	// GetLogs returns the newest line first.
+	for _, field := range []string{"hot_apply_step=apply_routing", "hot_apply_code=InvalidArgument"} {
+		if !strings.Contains(entries[0], field) {
+			t.Errorf("lifecycle entry lacks %q: %s", field, entries[0])
 		}
 	}
-	if lifecycleEntries != 1 {
-		t.Fatalf("lifecycle entries for the failed hot apply = %d, want 1", lifecycleEntries)
+	if strings.Contains(entries[0], privateDetail) {
+		t.Fatalf("lifecycle entry exposed a private error: %s", entries[0])
 	}
-	if causes != 1 {
-		t.Fatalf("log lines carrying the core's refusal = %d, want 1", causes)
+	// The fixed-field entry cannot say what the core refused; the operator needs its words.
+	if len(causes) != len(causesBefore)+1 {
+		t.Fatalf("log lines carrying the core's refusal = %d, want 1", len(causes)-len(causesBefore))
 	}
 }
