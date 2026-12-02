@@ -36,6 +36,13 @@ it('prefers the current page record over the one remembered at selection', () =>
   expect(result.current.selectedClients.map((c) => c.subId)).toEqual(['new']);
 });
 
+// While the list loads, useClients hands back a fresh empty array every render.
+it('settles when the page rows are rebuilt on every render', () => {
+  const { result, rerender } = renderHook(() => useClientSelection(new Map()));
+  rerender();
+  expect(result.current.selectedRowKeys).toEqual([]);
+});
+
 it('exports the edited record after the operator leaves the page it was edited on', () => {
   const { result, rerender } = renderHook(({ rows }) => useClientSelection(rows), {
     initialProps: { rows: page({ email: 'alice', subId: 'old' }) },

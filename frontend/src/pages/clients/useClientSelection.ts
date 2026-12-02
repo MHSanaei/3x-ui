@@ -15,19 +15,16 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
   }, [pageRows]);
 
   // An edit (e.g. a regenerated subId) must not leave a stale remembered record.
-  const [refreshedFrom, setRefreshedFrom] = useState(pageRows);
-  if (refreshedFrom !== pageRows) {
-    setRefreshedFrom(pageRows);
-    let next: Map<string, ClientRecord | undefined> | null = null;
-    for (const [email, remembered] of selection) {
-      const fresh = pageRows.get(email);
-      if (fresh && fresh !== remembered) {
-        next ??= new Map(selection);
-        next.set(email, fresh);
-      }
+  // Keyed on record identity, not pageRows, which is rebuilt every render while loading.
+  let refreshed: Map<string, ClientRecord | undefined> | null = null;
+  for (const [email, remembered] of selection) {
+    const fresh = pageRows.get(email);
+    if (fresh && fresh !== remembered) {
+      refreshed ??= new Map(selection);
+      refreshed.set(email, fresh);
     }
-    if (next) setSelection(next);
   }
+  if (refreshed) setSelection(refreshed);
 
   const selectedRowKeys = useMemo(() => [...selection.keys()], [selection]);
 
