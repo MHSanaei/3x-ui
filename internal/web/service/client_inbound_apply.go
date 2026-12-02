@@ -731,7 +731,10 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 				}
 				previous := *oldInbound
 				previous.Settings = prevSettings
-				queued.prepare(mutation.turn, remote, &previous, oldInbound, string(raw), prunedOrphans)
+				pushed := *oldInbound
+				// The add RPC omits unrelated settings merged by the write transaction.
+				pushed.Settings = string(newSettings)
+				queued.prepare(mutation.turn, remote, &previous, &pushed, string(raw), prunedOrphans)
 				mutation.turn = nil
 			}
 			return needRestart, nil

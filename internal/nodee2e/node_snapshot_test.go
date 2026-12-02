@@ -3,6 +3,7 @@ package nodee2e
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,9 +12,14 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 func TestNodeSnapshotVersionCompatibility(t *testing.T) {
@@ -155,9 +161,34 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				if got := clientAdds.Load(); got != 1 {
 					t.Fatalf("node-sync received %d add requests, want one", got)
 				}
+				var tags []string
 				for _, port := range []int{inboundPort, secondaryPort} {
 					if ib, ok := node.inboundOnPort(port); !ok || ib.client(email) == nil {
 						t.Fatalf("node did not apply the grouped client on port %d", port)
+					} else {
+						tags = append(tags, ib.Tag)
+					}
+				}
+				admin := runtime.NewRemote(&model.Node{
+					Name: "matrix-admin", Scheme: "http", Address: address.Hostname(), Port: port,
+					BasePath: "/", ApiToken: node.token, Enable: true, AllowPrivateAddress: true,
+				}, nil)
+				const adminEmail = "matrix-admin-create"
+				raw, err := json.Marshal(vlessClient(adminEmail))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				if _, ack, err := admin.AddClientGroup(ctx, tags, raw); err != nil || !slices.Equal(ack, []bool{true, true}) {
+					t.Fatalf("admin grouped add acknowledged %v, err=%v", ack, err)
+				}
+				if got := clientAdds.Load(); got != 2 {
+					t.Fatalf("admin sent %d add requests, want one", got-1)
+				}
+				for _, port := range []int{inboundPort, secondaryPort} {
+					if ib, ok := node.inboundOnPort(port); !ok || ib.client(adminEmail) == nil {
+						t.Fatalf("admin grouped client absent on port %d", port)
 					}
 				}
 			}

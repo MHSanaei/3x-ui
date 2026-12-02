@@ -1156,6 +1156,18 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		// A later create can commit while this delete's node turn is waiting.
+		var attached []int
+		if err := tx.Table("client_inbounds").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("clients.id = ? OR clients.email = ?", id, existing.Email).
+			Limit(1).Pluck("client_inbounds.client_id", &attached).Error; err != nil {
+			return err
+		}
+		if len(attached) != 0 {
+			return nil
+		}
 		if existing.Email != "" {
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{existing.Email}); err != nil {
 				return err

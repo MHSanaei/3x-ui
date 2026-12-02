@@ -132,6 +132,7 @@ func TestCreateSplitsFlowAndSendsResolvedInbounds(t *testing.T) {
 	fake.mu.Lock()
 	pushes := slices.Clone(fake.clientAdds)
 	fake.mu.Unlock()
+	slices.SortFunc(pushes, func(a, b ClientCreatePayload) int { return a.InboundIds[0] - b.InboundIds[0] })
 	if len(pushes) != 2 || !slices.Equal(pushes[0].InboundIds, []int{121}) || !slices.Equal(pushes[1].InboundIds, []int{122}) ||
 		pushes[0].Client.Flow != "" || pushes[1].Client.Flow != flow {
 		t.Fatalf("wrong delivery for mixed flow and missing tag: %+v", pushes)
@@ -181,6 +182,7 @@ func TestCreateUsesEffectiveAllowedIPsOnRemote(t *testing.T) {
 	fake.mu.Lock()
 	pushes := slices.Clone(fake.clientAdds)
 	fake.mu.Unlock()
+	slices.SortFunc(pushes, func(a, b ClientCreatePayload) int { return a.InboundIds[0] - b.InboundIds[0] })
 	if len(pushes) != 2 {
 		t.Fatalf("node received %d add requests, want 2 distinct tunnel payloads", len(pushes))
 	}

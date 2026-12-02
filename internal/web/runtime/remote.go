@@ -823,7 +823,7 @@ func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.
 	if err != nil {
 		return ClientApplyResult{}, fmt.Errorf("remote AddClient: resolve tag %q: %w", ib.Tag, err)
 	}
-	return r.postClientAdd(ctx, []int{id}, client)
+	return remoteClientApplyResult(r.postClientAdd(ctx, []int{id}, client))
 }
 
 // AddClientGroup returns the subset of tags acknowledged by one existing add RPC.
@@ -857,17 +857,25 @@ func (r *Remote) AddClientGroup(ctx context.Context, tags []string, client json.
 	if len(ids) == 0 {
 		return ClientApplyResult{}, nil, unresolved
 	}
-	result, err := r.postClientAdd(ctx, ids, client)
+	env, err := r.postClientAdd(ctx, ids, client)
 	if err != nil {
-		return result, nil, errors.Join(err, unresolved)
+		return ClientApplyResult{}, nil, errors.Join(err, unresolved)
 	}
-	return result, acknowledged, unresolved
+	var ack struct {
+		NodePending bool `json:"nodePending"`
+	}
+	// Legacy success replies omit obj or send null.
+	if len(env.Obj) != 0 {
+		if err := json.Unmarshal(env.Obj, &ack); err != nil {
+			return ClientApplyResult{}, nil, errors.Join(fmt.Errorf("decode grouped client add acknowledgment: %w", err), unresolved)
+		}
+	}
+	return ClientApplyResult{DownstreamPending: ack.NodePending}, acknowledged, unresolved
 }
 
-func (r *Remote) postClientAdd(ctx context.Context, ids []int, client any) (ClientApplyResult, error) {
+func (r *Remote) postClientAdd(ctx context.Context, ids []int, client any) (*envelope, error) {
 	payload := map[string]any{"client": client, "inboundIds": ids}
-	env, err := r.do(ctx, http.MethodPost, "panel/api/clients/add", payload)
-	return remoteClientApplyResult(env, err)
+	return r.do(ctx, http.MethodPost, "panel/api/clients/add", payload)
 }
 
 func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string) (ClientApplyResult, error) {

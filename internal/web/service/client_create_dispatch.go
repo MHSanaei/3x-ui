@@ -3,6 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -11,15 +14,17 @@ import (
 )
 
 type queuedClientCreate struct {
-	turn    *nodeConfigTurn
-	remote  *runtime.Remote
-	tag     string
-	client  string
-	advance func()
+	turn     *nodeConfigTurn
+	remote   *runtime.Remote
+	tag      string
+	client   string
+	advance  func()
+	queuedAt time.Time
 }
 
 func (q *queuedClientCreate) prepare(turn *nodeConfigTurn, remote *runtime.Remote, previous, inbound *model.Inbound, client string, prunedOrphans bool) {
 	q.turn, q.remote, q.tag, q.client = turn, remote, inbound.Tag, client
+	q.queuedAt = time.Now()
 	if !prunedOrphans {
 		q.advance = remote.PreparePushedInboundAdvance(previous, inbound)
 	}
@@ -43,17 +48,19 @@ func (s *ClientService) pushClientCreates(parent context.Context, pushes []queue
 	}
 
 	applies := make([]inboundApply, 0, len(byNode))
+	// Reserve one delivery slot per admitted node. Extra groups use spare capacity.
+	spare := make(chan struct{}, max(0, inboundFanoutConcurrency-len(byNode)))
 	for _, nodeID := range nodeOrder {
 		group := byNode[nodeID]
 		applies = append(applies, inboundApply{id: group[0].turn.inboundID, nodeID: &nodeID, run: func() (bool, error) {
-			s.pushClientCreatesOnNode(ctx, group)
+			s.pushClientCreatesOnNode(ctx, spare, group)
 			return false, nil
 		}})
 	}
 	return fanoutInboundApplies(applies)
 }
 
-func (s *ClientService) pushClientCreatesOnNode(ctx context.Context, pending []*queuedClientCreate) {
+func (s *ClientService) pushClientCreatesOnNode(ctx context.Context, spare chan struct{}, pending []*queuedClientCreate) {
 	queue := pending[0].turn.queue
 	nodeID := pending[0].turn.nodeID
 	defer func() {
@@ -61,6 +68,9 @@ func (s *ClientService) pushClientCreatesOnNode(ctx context.Context, pending []*
 			push.turn.release()
 		}
 	}()
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	primary := make(chan struct{}, 1)
 	for len(pending) > 0 {
 		if err := ctx.Err(); err != nil {
 			s.recordClientNodePush(nodeID, true, runtime.ClientApplyResult{}, err)
@@ -98,12 +108,43 @@ func (s *ClientService) pushClientCreatesOnNode(ctx context.Context, pending []*
 		}
 		// Release ready lanes before waiting for lanes behind a node-wide turn.
 		for _, batch := range batches {
-			s.applyClientCreateBatch(ctx, nodeID, queue, batch)
-			for _, push := range batch {
-				push.turn.release()
+			slot := reserveClientCreateSlot(ctx, primary, spare)
+			if slot == nil {
+				s.recordClientNodePush(nodeID, true, runtime.ClientApplyResult{}, ctx.Err())
+				return
+			}
+			run := func() {
+				defer func() { <-slot }()
+				defer func() {
+					for _, push := range batch {
+						push.turn.release()
+					}
+				}()
+				s.applyClientCreateBatch(ctx, nodeID, queue, batch)
+			}
+			if len(batches) == 1 && len(waiting) == 0 {
+				run()
+			} else {
+				workers.Go(run)
 			}
 		}
 		pending = waiting
+	}
+}
+
+func reserveClientCreateSlot(ctx context.Context, primary, spare chan struct{}) chan struct{} {
+	select {
+	case primary <- struct{}{}:
+		return primary
+	default:
+	}
+	select {
+	case primary <- struct{}{}:
+		return primary
+	case spare <- struct{}{}:
+		return spare
+	case <-ctx.Done():
+		return nil
 	}
 }
 
@@ -117,6 +158,16 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 		return
 	}
 	defer queue.releaseLive()
+	defer func() {
+		if panicValue := recover(); panicValue != nil {
+			for _, push := range batch {
+				push.remote.ForgetPushedInbound(push.tag)
+			}
+			err := fmt.Errorf("panic applying grouped client create: %v", panicValue)
+			s.recordClientNodePush(nodeID, true, runtime.ClientApplyResult{}, err)
+			logger.Errorf("%v for node %d\n%s", err, nodeID, debug.Stack())
+		}
+	}()
 	tags := make([]string, len(batch))
 	for i, push := range batch {
 		tags[i] = push.tag
@@ -137,5 +188,6 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 		push.advance()
 		s.recordClientNodePush(nodeID, true, result, nil)
 	}
-	logger.Debugf("client create node apply: node_id=%d inbounds=%d rpc_ms=%d", nodeID, len(tags), time.Since(started).Milliseconds())
+	logger.Debugf("client create node apply: node_id=%d inbounds=%d queue_wait_ms=%d rpc_ms=%d",
+		nodeID, len(tags), started.Sub(batch[0].queuedAt).Milliseconds(), time.Since(started).Milliseconds())
 }
