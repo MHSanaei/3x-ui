@@ -17,8 +17,12 @@ import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
+import { useQuery } from '@tanstack/react-query';
+import { z } from 'zod';
 
-import { RandomUtil, SizeFormatter } from '@/utils';
+import { HttpUtil, RandomUtil, SizeFormatter } from '@/utils';
+import { keys } from '@/api/queryKeys';
+import { parseMsg } from '@/utils/zodValidate';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
@@ -26,7 +30,16 @@ import { FormField } from '@/components/form/rhf';
 import { useClients, type InboundOption } from '@/hooks/useClients';
 import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
 import ClientRenewalFields from './ClientRenewalFields';
-import { ClientBulkAddFormSchema, type ClientBulkAddFormValues } from '@/schemas/client';
+import {
+  ClientBulkAddFormSchema,
+  ClientRecordSchema,
+  type ClientBulkAddFormValues,
+} from '@/schemas/client';
+
+const ClientRecordListSchema = z
+  .array(ClientRecordSchema)
+  .nullable()
+  .transform((value) => value ?? []);
 
 const FLOW_OPTIONS = Object.values(TLS_FLOW_CONTROL);
 
@@ -85,6 +98,27 @@ export default function ClientBulkAddModal({
   const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
   const { bulkCreate } = useClients({ list: false });
+
+  // SubIds already in use on the panel, so a suffixed ID never reuses one
+  // from an earlier batch (#7358). The paged list in useClients holds one
+  // page only, so fetch the full list here, only while the modal is open.
+  const existingSubIdsQuery = useQuery({
+    queryKey: keys.clients.all(),
+    queryFn: async () => {
+      const msg = await HttpUtil.get('/panel/api/clients/list', undefined, { silent: true });
+      if (!msg?.success) throw new Error(msg?.msg || 'Failed to load clients');
+      const validated = parseMsg(msg, ClientRecordListSchema, 'clients/list');
+      return validated.obj ?? [];
+    },
+    enabled: open,
+    staleTime: 30_000,
+  });
+  const existingSubIds = useMemo(() => {
+    // parseMsg returns the raw payload when validation fails, so the
+    // list may not be an array; treat that as no known subIds.
+    const rows = Array.isArray(existingSubIdsQuery.data) ? existingSubIdsQuery.data : [];
+    return new Set(rows.map((c) => c.subId).filter((s): s is string => !!s));
+  }, [existingSubIdsQuery.data]);
 
   const methods = useForm<ClientBulkAddFormValues>({ defaultValues: EMPTY });
   const inboundIds = useWatch({ control: methods.control, name: 'inboundIds' });
@@ -192,15 +226,25 @@ export default function ClientBulkAddModal({
 
     setSaving(true);
     try {
-      const subIdFor = (index: number) => {
+      // Suffixes skip IDs already in use, so reusing a prefix continues
+      // after them instead of half-creating the batch again (#7358).
+      const takenSubIds = new Set(existingSubIds);
+      const subIdFor = () => {
         if (!current.subId) return RandomUtil.randomLowerAndNum(16);
         if (emails.length === 1) return current.subId;
-        return `${current.subId}-${index + 1}`;
+        let n = 1;
+        let candidate = `${current.subId}-${n}`;
+        while (takenSubIds.has(candidate)) {
+          n += 1;
+          candidate = `${current.subId}-${n}`;
+        }
+        takenSubIds.add(candidate);
+        return candidate;
       };
-      const payloads = emails.map((email, index) => ({
+      const payloads = emails.map((email) => ({
         client: {
           email,
-          subId: subIdFor(index),
+          subId: subIdFor(),
           id: RandomUtil.randomUUID(),
           password: ss2022Method
             ? RandomUtil.randomShadowsocksPassword(ss2022Method)
