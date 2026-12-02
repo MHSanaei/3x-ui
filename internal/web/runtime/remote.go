@@ -847,8 +847,12 @@ func (r *Remote) DeleteClient(ctx context.Context, email string) error {
 		return nil
 	}
 	var apiErr *remoteAPIError
-	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.msg), "not found") {
-		return nil
+	if errors.As(err, &apiErr) {
+		absent := fmt.Sprintf("client %q not found in any inbound or client record", email)
+		message := strings.TrimSpace(apiErr.msg)
+		if message == absent || strings.HasSuffix(message, " ("+absent+")") {
+			return nil
+		}
 	}
 	return err
 }

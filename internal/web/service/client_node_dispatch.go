@@ -186,7 +186,7 @@ func (m *inboundClientMutation) push(rt runtime.Runtime, inbound *model.Inbound,
 	defer cancel()
 	complete := false
 	defer func() {
-		if remote, ok := rt.(*runtime.Remote); ok && !complete {
+		if remote, ok := rt.(*runtime.Remote); ok && !complete && m.turn.work != nodeFullClientDelete {
 			remote.ForgetPushedInbound(inbound.Tag)
 		}
 	}()

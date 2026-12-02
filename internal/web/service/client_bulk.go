@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -1189,8 +1190,16 @@ func (s *ClientService) bulkDelInboundClients(
 		}
 	}
 
-	// Serialize against the traffic poll to avoid the cross-transaction
-	// lock-order deadlock on inbounds/client_records (runSerializedTx).
+	var dispatchEmails []string
+	if oldInbound.NodeID != nil {
+		for email := range wantedEmails {
+			if _, skip := res.perEmailSkipped[email]; !skip {
+				dispatchEmails = append(dispatchEmails, email)
+			}
+		}
+		slices.Sort(dispatchEmails)
+	}
+	var pending []model.NodePendingClientDelete
 	txErr := mutation.commit(oldInbound, nodeFullClientDelete, func(tx *gorm.DB) error {
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
 			return err
@@ -1202,7 +1211,8 @@ func (s *ClientService) bulkDelInboundClients(
 		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
 			return err
 		}
-		return nil
+		pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, dispatchEmails)
+		return err
 	})
 	if txErr != nil {
 		for email := range wantedEmails {
@@ -1234,13 +1244,7 @@ func (s *ClientService) bulkDelInboundClients(
 			}
 		}
 	} else {
-		dispatchEmails := make([]string, 0, len(wantedEmails))
-		for email := range wantedEmails {
-			if _, skip := res.perEmailSkipped[email]; !skip {
-				dispatchEmails = append(dispatchEmails, email)
-			}
-		}
-		if len(dispatchEmails) > nodeBulkPushThreshold {
+		if len(pending) == 0 || len(pending) > nodeBulkPushThreshold {
 			return res
 		}
 		rt, push, _, perr := inboundSvc.nodePushPlan(oldInbound)
@@ -1248,9 +1252,8 @@ func (s *ClientService) bulkDelInboundClients(
 			logger.Warning("BulkDelete: node runtime lookup after commit failed:", perr)
 		} else if push {
 			mutation.push(rt, oldInbound, func(ctx context.Context) bool {
-				for _, email := range dispatchEmails {
-					err := rt.DeleteClient(ctx, email)
-					if err != nil {
+				for _, row := range pending {
+					if err := applyNodeClientDelete(ctx, rt, row); err != nil {
 						logger.Warning("Error in deleting client on", rt.Name(), ":", err)
 						return false
 					}

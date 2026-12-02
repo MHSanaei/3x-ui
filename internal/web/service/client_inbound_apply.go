@@ -1245,7 +1245,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		}
 	}
 
-	if !found {
+	if !found && (!fullDelete || oldInbound.NodeID == nil) {
 		return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 	}
 	db := database.GetDB()
@@ -1295,6 +1295,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 
 	// Persist the deletion atomically, serialized against the traffic poll to
 	// avoid the cross-transaction lock-order deadlock (runSerializedTx).
+	var pending []model.NodePendingClientDelete
 	work := nodeClientDelta
 	if fullDelete {
 		work = nodeFullClientDelete
@@ -1316,6 +1317,10 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 			return e
 		}
 		if err := s.ApplyInboundClientDelta(tx, inboundId, nil, []string{email}); err != nil {
+			return err
+		}
+		if fullDelete {
+			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email})
 			return err
 		}
 		return nil
@@ -1365,7 +1370,9 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 				mutation.push(rt, oldInbound, func(ctx context.Context) bool {
 					var err error
 					if fullDelete {
-						err = rt.DeleteClient(ctx, email)
+						for _, row := range pending {
+							err = applyNodeClientDelete(ctx, rt, row)
+						}
 					} else {
 						err = rt.DeleteUser(ctx, oldInbound, email)
 					}
@@ -1373,7 +1380,9 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 						logger.Warning("Error in deleting client on", rt.Name(), ":", err)
 						return false
 					}
-					advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
+					if !fullDelete {
+						advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
+					}
 					return true
 				})
 			}

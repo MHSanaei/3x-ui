@@ -452,7 +452,7 @@ func TestReconcileDoesNotOvertakeCommittedClientState(t *testing.T) {
 	}
 }
 
-func TestNodeWideDeleteInvalidatesSettingsSentByQueuedReconcile(t *testing.T) {
+func TestNodeWideDeleteSkipsReattachmentSentByQueuedReconcile(t *testing.T) {
 	setupClientNodeOrderDB(t)
 	mgr := useTestRuntimeManager(t)
 	const primaryTag, blockerTag, recreatedTag = "in-46013", "in-46014", "in-46015"
@@ -564,16 +564,134 @@ func TestNodeWideDeleteInvalidatesSettingsSentByQueuedReconcile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if adds.Load() != 1 || deletes.Load() != 1 || hasClient.Load() {
-		t.Fatalf("expected one add then reconcile and full delete, got adds=%d deletes=%d client=%t", adds.Load(), deletes.Load(), hasClient.Load())
+	if adds.Load() != 1 || deletes.Load() != 0 || !hasClient.Load() {
+		t.Fatalf("queued delete touched the reattachment: adds=%d deletes=%d client=%t", adds.Load(), deletes.Load(), hasClient.Load())
 	}
 	if err := inboundSvc.ReconcileNode(ctx, remote, node); err != nil {
 		t.Fatal(err)
 	}
-	if !hasClient.Load() || recreatedUpdates.Load() != 2 {
-		t.Fatalf("reconcile failed to restore recreated client on sibling inbound (pushes=%d)", recreatedUpdates.Load())
+	if !hasClient.Load() || recreatedUpdates.Load() != 1 {
+		t.Fatalf("reconcile unnecessarily re-sent the reattachment (pushes=%d)", recreatedUpdates.Load())
 	}
 	if blockerUpdates.Load() != 1 {
 		t.Fatalf("reconcile re-sent unrelated inbound (pushes=%d)", blockerUpdates.Load())
+	}
+}
+
+func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
+	for _, mode := range []string{"expired queue", "lost acknowledgment", "recreated client"} {
+		t.Run(mode, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			mgr := useTestRuntimeManager(t)
+			const email = "durable-delete@example.test"
+			const tag = "in-46019"
+			var remoteRecord, remoteLink, dropAck atomic.Bool
+			var deletes atomic.Int32
+			remoteRecord.Store(true)
+			remoteLink.Store(true)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				response := map[string]any{"success": true}
+				switch r.URL.Path {
+				case "/panel/api/inbounds/list":
+					response["obj"] = []map[string]any{{"id": 1, "tag": tag}}
+				case "/panel/api/inbounds/update/1":
+					if err := r.ParseForm(); err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					remoteLink.Store(strings.Contains(r.Form.Get("settings"), email))
+				case "/panel/api/clients/add":
+					remoteLink.Store(true)
+					remoteRecord.Store(true)
+				case "/panel/api/clients/del/" + email:
+					deletes.Add(1)
+					remoteLink.Store(false)
+					if !remoteRecord.Swap(false) {
+						response["success"] = false
+						response["msg"] = fmt.Sprintf("Error (client %q not found in any inbound or client record)", email)
+					}
+					if dropAck.CompareAndSwap(true, false) {
+						<-r.Context().Done()
+						return
+					}
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(response)
+			}))
+			t.Cleanup(server.Close)
+			node := reconcileTestNode(t, server, "durable-client-delete", "all", nil)
+			remote := runtime.NewRemote(node, nil)
+			mgr.SetRuntimeOverride(node.Id, remote)
+			client := model.Client{Email: email, ID: uuid.NewString(), SubID: "durable-delete", Enable: true}
+			inbound := nodeInbound(t, node.Id, 46019, []model.Client{client})
+			inboundSvc, clientSvc := &InboundService{}, &ClientService{}
+			record := lookupClientRecord(t, email)
+
+			if mode == "expired queue" {
+				earlier := reserveNodeConfigTurn(node.Id, inbound.Id, nodeClientDelta)
+				defer earlier.release()
+				start := time.Now()
+				if _, err := clientSvc.Delete(inboundSvc, record.Id, false); err != nil {
+					t.Fatal(err)
+				}
+				if elapsed := time.Since(start); elapsed >= 2*nodeClientPushTimeout || deletes.Load() != 0 {
+					t.Fatalf("delete ignored its queue budget: elapsed=%v RPCs=%d", elapsed, deletes.Load())
+				}
+				earlier.release()
+			} else {
+				if err := database.GetDB().Model(node).Update("status", "offline").Error; err != nil {
+					t.Fatal(err)
+				}
+				if _, err := clientSvc.Delete(inboundSvc, record.Id, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := database.GetDB().Model(node).Update("status", "online").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if _, err := clientSvc.GetRecordByEmail(nil, email); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("master still has the deleted record: %v", err)
+			}
+			if !remoteRecord.Load() || !remoteLink.Load() {
+				t.Fatal("fixture deleted the node client before delivery")
+			}
+			wantCalls := int32(1)
+			if mode == "recreated client" {
+				client.ID = uuid.NewString()
+				if _, err := clientSvc.AddInboundClient(inboundSvc, &model.Inbound{
+					Id: inbound.Id, Protocol: inbound.Protocol, Settings: clientsSettings(t, []model.Client{client}),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := lookupClientRecord(t, email); got.Id == record.Id {
+					t.Fatal("test did not create a new client incarnation")
+				}
+				wantCalls = 0
+			}
+			if mode == "lost acknowledgment" {
+				dropAck.Store(true)
+				ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+				err := inboundSvc.ReconcileNode(ctx, remote, node)
+				cancel()
+				if !errors.Is(err, context.DeadlineExceeded) || remoteRecord.Load() || remoteLink.Load() {
+					t.Fatalf("expected remote commit with an uncertain reply: %v", err)
+				}
+				wantCalls = 2
+			}
+			if err := inboundSvc.ReconcileNode(t.Context(), remote, node); err != nil {
+				t.Fatal(err)
+			}
+			wantPresent := mode == "recreated client"
+			if deletes.Load() != wantCalls || remoteRecord.Load() != wantPresent || remoteLink.Load() != wantPresent {
+				t.Fatalf("node after replay: RPCs=%d record=%v membership=%v", deletes.Load(), remoteRecord.Load(), remoteLink.Load())
+			}
+			var pending int64
+			if err := database.GetDB().Model(&model.NodePendingClientDelete{}).Where("node_id = ?", node.Id).Count(&pending).Error; err != nil || pending != 0 {
+				t.Fatalf("pending deletes after reconciliation: %d (%v)", pending, err)
+			}
+		})
 	}
 }
