@@ -14,9 +14,8 @@ func IsGhostlaneClient(userAgent string) bool {
 	return ghostlaneUserAgentRegex.MatchString(userAgent)
 }
 
-// ApplyGhostlaneHeaders sends Ghostlane the Happ headers it reads by the same
-// names: the new and fallback URLs, the info block and the expiry notice. The
-// rest of the Happ tab configures Happ itself and stays Happ-only.
+// ApplyGhostlaneHeaders sends Ghostlane the Happ headers it reads: the new and fallback
+// URLs, the info block and the expiry notice. The rest of the Happ tab stays Happ-only.
 func ApplyGhostlaneHeaders(c *gin.Context, cfg HappConfig, isGhostlane bool) {
 	ApplyHappHeaders(c, HappConfig{
 		AutoDetect:          cfg.AutoDetect,

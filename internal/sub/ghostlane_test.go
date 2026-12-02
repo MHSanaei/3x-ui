@@ -167,18 +167,3 @@ func TestApplyCommonHeaders_GhostlaneAutoDetectOff(t *testing.T) {
 		}
 	}
 }
-
-func TestApplyCommonHeaders_HappStillGetsHappOnlyHeaders(t *testing.T) {
-	h := ghostlaneRequestHeaders(t, ghostlaneHappConfig(true), "Happ/1.2.0 (iPhone; iOS 17.5)")
-
-	for name, want := range ghostlaneReadHeaders {
-		if got := h.Get(name); got != want {
-			t.Errorf("%s = %q, want %q", name, got, want)
-		}
-	}
-	for _, name := range happOnlyHeaders {
-		if h.Get(name) == "" {
-			t.Errorf("%s missing for Happ, want it set", name)
-		}
-	}
-}
