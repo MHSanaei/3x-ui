@@ -39,17 +39,20 @@ var nodeKeptSharedKeys = []string{"flow", "privateKey", "publicKey", "allowedIPs
 
 type clientLinkScope struct{ here, elsewhere bool }
 
-func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot) (*nodeClientClaims, error) {
-	claims := &nodeClientClaims{
-		refused:     map[string]string{},
-		shared:      map[string]*model.ClientRecord{},
-		storedSubID: map[string]string{},
-		usageOnly:   map[string]struct{}{},
+type nodeClaimInputs struct {
+	subIDByEmail map[string]string
+	refused      map[string]string
+	sharesSubID  map[string]struct{}
+}
+
+func readNodeClaimInputs(snap *runtime.TrafficSnapshot) nodeClaimInputs {
+	inputs := nodeClaimInputs{
+		subIDByEmail: map[string]string{},
+		refused:      map[string]string{},
+		sharesSubID:  map[string]struct{}{},
 	}
-	subIDByEmail := map[string]string{}
 	// A subId selects a whole subscription, so within one snapshot it may name one client only.
 	firstEmailBySub := map[string]string{}
-	sharesSubID := map[string]struct{}{}
 	for _, snapIb := range snap.Inbounds {
 		if snapIb == nil {
 			continue
@@ -64,28 +67,38 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot
 				continue
 			}
 			if c.Email != strings.TrimSpace(c.Email) {
-				claims.refused[c.Email] = "its email carries surrounding white space"
+				inputs.refused[c.Email] = "its email carries surrounding white space"
 				continue
 			}
-			if _, seen := subIDByEmail[c.Email]; !seen {
+			if _, seen := inputs.subIDByEmail[c.Email]; !seen {
 				var subID string
 				_ = json.Unmarshal(c.SubID, &subID)
-				subIDByEmail[c.Email] = subID
+				inputs.subIDByEmail[c.Email] = subID
 				if first, taken := firstEmailBySub[subID]; subID != "" && taken && !strings.EqualFold(first, c.Email) {
-					sharesSubID[c.Email] = struct{}{}
+					inputs.sharesSubID[c.Email] = struct{}{}
 				} else if subID != "" && !taken {
 					firstEmailBySub[subID] = c.Email
 				}
 			}
 		}
 	}
-	if len(subIDByEmail) == 0 {
+	return inputs
+}
+
+func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs) (*nodeClientClaims, error) {
+	claims := &nodeClientClaims{
+		refused:     inputs.refused,
+		shared:      map[string]*model.ClientRecord{},
+		storedSubID: map[string]string{},
+		usageOnly:   map[string]struct{}{},
+	}
+	if len(inputs.subIDByEmail) == 0 {
 		logRefusedClaims(nodeID, claims.refused)
 		return claims, nil
 	}
 
-	reported := make([]string, 0, len(subIDByEmail))
-	for email := range subIDByEmail {
+	reported := make([]string, 0, len(inputs.subIDByEmail))
+	for email := range inputs.subIDByEmail {
 		reported = append(reported, email)
 	}
 	// SQLite's LOWER folds ASCII only, so a non-ASCII capital is matched by its spellings too.
@@ -104,8 +117,8 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot
 		byLower[strings.ToLower(records[i].Email)] = records[i].Email
 	}
 
-	subIDs := make([]string, 0, len(subIDByEmail))
-	for _, subID := range subIDByEmail {
+	subIDs := make([]string, 0, len(inputs.subIDByEmail))
+	for _, subID := range inputs.subIDByEmail {
 		if subID != "" {
 			subIDs = append(subIDs, subID)
 		}
@@ -132,7 +145,7 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot
 		holdersBySub[h.SubID] = append(holdersBySub[h.SubID], h)
 	}
 	subIDTaken := func(email, subID string) bool {
-		if _, shared := sharesSubID[email]; shared {
+		if _, shared := inputs.sharesSubID[email]; shared {
 			return true
 		}
 		for _, h := range holdersBySub[subID] {
@@ -143,7 +156,7 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot
 		return false
 	}
 
-	for email, subID := range subIDByEmail {
+	for email, subID := range inputs.subIDByEmail {
 		rec, exact := byEmail[email]
 		if !exact {
 			if _, variant := byLower[strings.ToLower(email)]; variant {

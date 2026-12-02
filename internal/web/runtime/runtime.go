@@ -6,6 +6,11 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
+// ClientApplyResult describes an acknowledged mutation. The direct peer retries its own downstream nodes.
+type ClientApplyResult struct {
+	DownstreamPending bool
+}
+
 type Runtime interface {
 	Name() string
 
@@ -19,16 +24,16 @@ type Runtime interface {
 	// Per-client operations that route through the node's clients API on
 	// Remote (instead of pushing the whole inbound) so the node applies
 	// per-user xray API calls without a DelInbound+AddInbound cycle.
-	UpdateUser(ctx context.Context, ib *model.Inbound, email string, payload model.Client) error
-	DeleteUser(ctx context.Context, ib *model.Inbound, email string) error
-	AddClient(ctx context.Context, ib *model.Inbound, client model.Client) error
+	UpdateUser(ctx context.Context, ib *model.Inbound, email string, payload model.Client) (ClientApplyResult, error)
+	DeleteUser(ctx context.Context, ib *model.Inbound, email string) (ClientApplyResult, error)
+	AddClient(ctx context.Context, ib *model.Inbound, client model.Client) (ClientApplyResult, error)
 
 	// DeleteClient removes the client identified by email entirely from the
 	// runtime's own store: on Remote it hits the node's full-delete endpoint
 	// (record, attachments, traffic), unlike DeleteUser which only detaches
 	// from one inbound and leaves the node's client record behind. Local has
 	// no client store of its own, so it is a no-op there.
-	DeleteClient(ctx context.Context, email string) error
+	DeleteClient(ctx context.Context, email string) (ClientApplyResult, error)
 
 	RestartXray(ctx context.Context) error
 

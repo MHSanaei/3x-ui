@@ -314,9 +314,9 @@ func (s *ClientService) DeleteOrphans() (int, error) {
 				if e := tx.Where("email IN ?", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
 					return e
 				}
-				if e := tx.Where("client_email IN ?", batch).Delete(&model.InboundClientIps{}).Error; e != nil {
-					return e
-				}
+			}
+			if e := (&InboundService{}).delClientIPsByEmails(tx, emails); e != nil {
+				return e
 			}
 			if e := clearGlobalTraffic(tx, emails...); e != nil {
 				return e
