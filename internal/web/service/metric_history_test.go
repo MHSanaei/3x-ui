@@ -1,8 +1,14 @@
 package service
 
 import (
+	"encoding/gob"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -164,4 +170,148 @@ func TestAggregateMissingMetricIsEmpty(t *testing.T) {
 	if out := h.aggregate("nope", 2, 60); len(out) != 0 {
 		t.Fatalf("expected empty result for unknown metric, got %d points", len(out))
 	}
+}
+
+func setupSystemMetricsStore(t *testing.T) string {
+	t.Helper()
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	old := systemMetrics
+	systemMetrics = newMetricHistory()
+	t.Cleanup(func() { systemMetrics = old })
+	return systemMetricsStorePath()
+}
+
+func statMetricsFile(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+func assertRestoredCPU(t *testing.T, want []MetricSample) {
+	t.Helper()
+	systemMetrics = newMetricHistory()
+	RestoreSystemMetrics()
+	s := systemMetrics.series["cpu"]
+	if s == nil {
+		t.Fatal("CPU series missing from restored snapshot")
+	}
+	if got := s.tiers[0].readSamples(); !slices.Equal(got, want) {
+		t.Fatalf("restored CPU samples = %v, want %v", got, want)
+	}
+}
+
+func TestPersistSystemMetricsRoundTrip(t *testing.T) {
+	path := setupSystemMetricsStore(t)
+	systemMetrics.append("cpu", time.Unix(0, 0), 2)
+	systemMetrics.append("cpu", time.Unix(2, 0), 4)
+	if err := PersistSystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	first := statMetricsFile(t, path)
+	if err := PersistSystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	if after := statMetricsFile(t, path); !os.SameFile(first, after) || !first.ModTime().Equal(after.ModTime()) {
+		t.Fatal("unchanged metrics file was rewritten")
+	}
+
+	systemMetrics.append("cpu", time.Unix(4, 0), 8)
+	if err := PersistSystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	updated := statMetricsFile(t, path)
+	if os.SameFile(first, updated) {
+		t.Fatal("new data did not replace the metrics file")
+	}
+	assertRestoredCPU(t, []MetricSample{{T: 0, V: 2}, {T: 2, V: 4}})
+	if err := PersistSystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	if after := statMetricsFile(t, path); !os.SameFile(updated, after) || !updated.ModTime().Equal(after.ModTime()) {
+		t.Fatal("restoring a tiered snapshot caused a rewrite")
+	}
+}
+
+func TestPersistSystemMetricsRetriesAfterRenameFailure(t *testing.T) {
+	path := setupSystemMetricsStore(t)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	systemMetrics.append("cpu", time.Unix(0, 0), 2)
+	systemMetrics.append("cpu", time.Unix(2, 0), 4)
+
+	var linkErr *os.LinkError
+	if err := PersistSystemMetrics(); !errors.As(err, &linkErr) || linkErr.Op != "rename" {
+		t.Fatalf("persist with directory at destination = %v, want rename error", err)
+	}
+	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("temporary snapshot still present after failed rename: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := PersistSystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	assertRestoredCPU(t, []MetricSample{{T: 0, V: 2}})
+}
+
+func TestRestoreSystemMetricsLegacyGob(t *testing.T) {
+	path := setupSystemMetricsStore(t)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := []MetricSample{{T: 0, V: 2}, {T: 2, V: 4}}
+	encodeErr := gob.NewEncoder(f).Encode(map[string][]MetricSample{"cpu": legacy})
+	closeErr := f.Close()
+	if err := errors.Join(encodeErr, closeErr); err != nil {
+		t.Fatal(err)
+	}
+
+	assertRestoredCPU(t, legacy)
+	systemMetrics.append("cpu", time.Unix(4, 0), 8)
+	if err := PersistSystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	assertRestoredCPU(t, legacy)
+}
+
+func TestPersistSystemMetricsConcurrent(t *testing.T) {
+	setupSystemMetricsStore(t)
+	const sampleCount = 100
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			<-start
+			for range sampleCount {
+				if err := PersistSystemMetrics(); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		<-start
+		for i := range sampleCount + 1 {
+			systemMetrics.append("cpu", time.Unix(int64(i*2), 0), float64(i))
+			runtime.Gosched()
+		}
+	})
+	close(start)
+	wg.Wait()
+
+	if err := PersistSystemMetrics(); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]MetricSample, sampleCount)
+	for i := range want {
+		want[i] = MetricSample{T: int64(i * 2), V: float64(i)}
+	}
+	assertRestoredCPU(t, want)
 }

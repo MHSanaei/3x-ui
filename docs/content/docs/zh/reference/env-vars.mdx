@@ -28,6 +28,7 @@ icon: Variable
 | Variable                 | Default | Description                                                              |
 | ------------------------ | ------- | ------------------------------------------------------------------------ |
 | `XUI_PORT`               | —       | 覆盖面板端口（1–65535）。优先级高于已存储的设置。                       |
+| `XUI_METRICS_PERSIST_INTERVAL` | `15m` | 将有变化的系统指标写入 `system_metrics.gob` 的间隔（最短为 `1m`）。设为 `0`、`off` 或 `disabled` 时仅在正常关闭时保存。无效值会记录警告并回退到 `15m`。 |
 | `XUI_INIT_WEB_BASE_PATH` | `/`     | **首次**启动时的初始 Web 根路径（例如 `/panel`）。                       |
 | `XUI_ENABLE_FAIL2BAN`    | `true`  | 启用基于 Fail2ban 的 IP 限制强制执行。                                  |
 | `XUI_SKIP_HSTS`          | `false` | 跳过 HSTS 标头——当 TLS 由反向代理终结时设为 `true`。                    |

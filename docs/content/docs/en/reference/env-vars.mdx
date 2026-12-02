@@ -29,6 +29,7 @@ The default SQLite database path is `/etc/x-ui/x-ui.db`. See
 | Variable                 | Default | Description                                                              |
 | ------------------------ | ------- | ------------------------------------------------------------------------ |
 | `XUI_PORT`               | —       | Override the panel port (1–65535). Takes precedence over the stored setting. |
+| `XUI_METRICS_PERSIST_INTERVAL` | `15m` | Interval between writes of changed system metrics to `system_metrics.gob` (minimum `1m`). Use `0`, `off`, or `disabled` to save only on graceful shutdown. Invalid values log a warning and use `15m`. |
 | `XUI_INIT_WEB_BASE_PATH` | `/`     | Initial web base path on **first** launch (e.g. `/panel`).               |
 | `XUI_ENABLE_FAIL2BAN`    | `true`  | Enable Fail2ban-based IP-limit enforcement.                              |
 | `XUI_SKIP_HSTS`          | `false` | Skip the HSTS header — set `true` when TLS is terminated by a reverse proxy. |

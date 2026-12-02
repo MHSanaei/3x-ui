@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
@@ -19,6 +20,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 
 	"github.com/gin-gonic/gin"
+	"github.com/robfig/cron/v3"
 )
 
 var filenameRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-.]+$`)
@@ -102,11 +104,18 @@ func (a *ServerController) startTask() {
 		a.xrayMetricsService.Sample(time.Now())
 		websocket.BroadcastStatus(status)
 	})
-	_, _ = c.AddFunc("@every 1m", func() {
+	interval, err := config.GetMetricsPersistInterval()
+	if err != nil {
+		logger.Warningf("%v; using %s", err, interval)
+	}
+	if interval == 0 {
+		return
+	}
+	c.Schedule(cron.Every(interval), cron.FuncJob(func() {
 		if err := service.PersistSystemMetrics(); err != nil {
 			logger.Warning("persist system metrics failed:", err)
 		}
-	})
+	}))
 }
 
 // status returns the current server status information.

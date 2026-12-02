@@ -121,8 +121,12 @@ func (s *series) pickTier(spanSeconds int64) *tierBuf {
 // arbitrary strings. Three singletons live below: system-wide host metrics,
 // per-node metrics, and xray expvar metrics.
 type metricHistory struct {
-	mu     sync.Mutex
-	series map[string]*series
+	mu                sync.Mutex
+	series            map[string]*series
+	revision          uint64
+	persistedRevision uint64
+
+	persistMu sync.Mutex
 }
 
 func newMetricHistory() *metricHistory {
@@ -139,13 +143,17 @@ func (h *metricHistory) append(metric string, t time.Time, v float64) {
 		h.series[metric] = s
 	}
 	s.add(t.Unix(), v)
+	h.revision++
 }
 
 // drop removes the entire history for one metric. Used when a node is deleted so
 // its old samples don't linger forever in the singleton.
 func (h *metricHistory) drop(metric string) {
 	h.mu.Lock()
-	delete(h.series, metric)
+	if _, ok := h.series[metric]; ok {
+		delete(h.series, metric)
+		h.revision++
+	}
 	h.mu.Unlock()
 }
 
@@ -232,6 +240,10 @@ type persistedSeries struct {
 func (h *metricHistory) snapshot() map[string]persistedSeries {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.snapshotLocked()
+}
+
+func (h *metricHistory) snapshotLocked() map[string]persistedSeries {
 	out := make(map[string]persistedSeries, len(h.series))
 	for k, s := range h.series {
 		ps := persistedSeries{Tiers: make([]persistedTier, len(s.tiers))}
@@ -301,26 +313,45 @@ func systemMetricsStorePath() string {
 	return filepath.Join(config.GetDBFolderPath(), "system_metrics.gob")
 }
 
-// PersistSystemMetrics writes the host time-series to disk via a temp file +
-// rename so a crash mid-write can't corrupt the previous snapshot. Called on a
-// timer and at shutdown.
+// PersistSystemMetrics writes changed host history through a temporary file and
+// rename. Periodic saves and shutdown share the same writer.
 func PersistSystemMetrics() error {
+	h := systemMetrics
+	h.persistMu.Lock()
+	defer h.persistMu.Unlock()
+
+	h.mu.Lock()
+	revision := h.revision
+	if revision == h.persistedRevision {
+		h.mu.Unlock()
+		return nil
+	}
+	data := h.snapshotLocked()
+	h.mu.Unlock()
+
 	path := systemMetricsStorePath()
 	tmp := path + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
-	if err := gob.NewEncoder(f).Encode(systemMetrics.snapshot()); err != nil {
+	defer os.Remove(tmp)
+	if err := gob.NewEncoder(f).Encode(data); err != nil {
 		f.Close()
-		os.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+
+	// Samples appended during I/O belong to the next snapshot.
+	h.mu.Lock()
+	h.persistedRevision = revision
+	h.mu.Unlock()
+	return nil
 }
 
 // RestoreSystemMetrics loads a previously persisted host time-series on startup.

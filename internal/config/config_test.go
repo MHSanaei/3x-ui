@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestGetPanelVersion(t *testing.T) {
@@ -75,6 +76,36 @@ func TestGetPortOverride(t *testing.T) {
 			}
 			if (err != nil) != tt.wantErr {
 				t.Errorf("error = %v, wantErr %t", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestGetMetricsPersistInterval(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "default", want: 15 * time.Minute},
+		{name: "whitespace", value: "  ", want: 15 * time.Minute},
+		{name: "minimum", value: "1m", want: time.Minute},
+		{name: "custom", value: "30m", want: 30 * time.Minute},
+		{name: "custom with spaces", value: " 5m ", want: 5 * time.Minute},
+		{name: "zero", value: "0"},
+		{name: "off", value: "off"},
+		{name: "disabled", value: " DISABLED "},
+		{name: "too short", value: "59s", want: 15 * time.Minute, wantErr: true},
+		{name: "negative", value: "-1m", want: 15 * time.Minute, wantErr: true},
+		{name: "invalid", value: "never", want: 15 * time.Minute, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XUI_METRICS_PERSIST_INTERVAL", tt.value)
+			got, err := GetMetricsPersistInterval()
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Fatalf("GetMetricsPersistInterval() = (%s, %v), want (%s, error=%t)", got, err, tt.want, tt.wantErr)
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 //go:embed version
@@ -124,6 +125,28 @@ func GetPortOverride() (port int, configured bool, err error) {
 	}
 
 	return port, true, nil
+}
+
+// GetMetricsPersistInterval returns zero to disable periodic persistence, or
+// the default interval and a validation error if the configured value is invalid.
+func GetMetricsPersistInterval() (time.Duration, error) {
+	const defaultInterval = 15 * time.Minute
+	value := strings.ToLower(strings.TrimSpace(os.Getenv("XUI_METRICS_PERSIST_INTERVAL")))
+	switch value {
+	case "":
+		return defaultInterval, nil
+	case "0", "off", "disabled":
+		return 0, nil
+	}
+
+	interval, err := time.ParseDuration(value)
+	if err != nil {
+		return defaultInterval, fmt.Errorf("parse XUI_METRICS_PERSIST_INTERVAL: %w", err)
+	}
+	if interval < time.Minute {
+		return defaultInterval, fmt.Errorf("XUI_METRICS_PERSIST_INTERVAL must be at least 1m")
+	}
+	return interval, nil
 }
 
 // GetBinFolderPath returns the path to the binary folder, defaulting to "bin" if not set via XUI_BIN_FOLDER.
