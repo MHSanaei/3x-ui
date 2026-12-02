@@ -120,3 +120,31 @@ it('renders even when storage is blocked', async () => {
   expect(rangeControl()).toBeTruthy();
   await waitFor(() => expect(historyRequests()).toContain('/panel/api/server/history/cpu/2'));
 });
+
+it('applies a new range and updates its charts when saving the preference is blocked', async () => {
+  window.localStorage.setItem(key, '30');
+  const originalSetItem = Storage.prototype.setItem;
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    name,
+    value,
+  ) {
+    if (name === key) throw new DOMException('Storage blocked', 'QuotaExceededError');
+    originalSetItem.call(this, name, value);
+  });
+  renderWithProviders(<IndexPage />);
+  await waitFor(() => expect(historyRequests()).toEqual(['/panel/api/server/overviewHistory/30']));
+
+  fireEvent.mouseDown(rangeControl());
+  fireEvent.click(await screen.findByRole('option', { name: '1h' }));
+
+  expect(setItem).toHaveBeenCalledWith(key, '60');
+  expect(window.localStorage.getItem(key)).toBe('30');
+  expect(
+    await within(screen.getByRole('group', { name: 'CPU' })).findAllByText('60%'),
+  ).toHaveLength(2);
+  expect(historyRequests()).toEqual([
+    '/panel/api/server/overviewHistory/30',
+    '/panel/api/server/overviewHistory/60',
+  ]);
+});
