@@ -325,23 +325,17 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	}
 	pushes := make([]queuedClientCreate, len(adds))
 	needRestart, saveErr := s.fanoutInboundClientAdds(inboundSvc, adds, pushes)
-	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
-	needRestart = needRestart || remoteRestart
-	fanoutErr := errors.Join(saveErr, pushErr)
-	if fanoutErr != nil {
-		// Never on a failed create: this retrims the devices of an email that
-		// already existed, and a create the panel reported as failed must not.
-		return needRestart, fanoutErr
-	}
-	// nil means omitted and preserves the stored binding.
-	if client.ClientHostRuleIds != nil {
-		if err := database.GetDB().Model(&model.ClientRecord{}).
+	// Finish create metadata before remote delivery can overlap a later rename.
+	if saveErr == nil && client.ClientHostRuleIds != nil {
+		saveErr = database.GetDB().Model(&model.ClientRecord{}).
 			Where("email = ?", client.Email).
-			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error; err != nil {
-			return needRestart, err
-		}
+			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error
 	}
-	return needRestart, s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	if saveErr == nil {
+		saveErr = s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	}
+	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
+	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
 }
 
 // inboundFanoutConcurrency caps how many inbounds one client op applies at

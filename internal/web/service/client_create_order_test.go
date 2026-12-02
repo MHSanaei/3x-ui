@@ -102,6 +102,15 @@ func TestGroupedCreateOrdersLaterClientMutations(t *testing.T) {
 				}
 			})
 			after := waitCommit(before)
+			if change == "update" || change == "rename" {
+				for {
+					stored, ok := settingsClient(t, ibs[0].Id, updateEmail)
+					if ok && stored.Comment == "committed later" {
+						break
+					}
+					after = waitCommit(after)
+				}
+			}
 			if strings.HasPrefix(change, "delete") {
 				for {
 					links, err := svc.GetInboundIdsForRecord(original.Id)
