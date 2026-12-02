@@ -579,7 +579,7 @@ func TestNodeWideDeleteSkipsReattachmentSentByQueuedReconcile(t *testing.T) {
 }
 
 func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
-	for _, mode := range []string{"expired queue", "lost acknowledgment", "recreated client"} {
+	for _, mode := range []string{"expired queue", "lost acknowledgment", "recreated client", "recreated on another node"} {
 		t.Run(mode, func(t *testing.T) {
 			setupClientNodeOrderDB(t)
 			mgr := useTestRuntimeManager(t)
@@ -659,6 +659,31 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 				t.Fatal("fixture deleted the node client before delivery")
 			}
 			wantCalls := int32(1)
+			var otherNode *model.Node
+			var otherInbound *model.Inbound
+			var otherRuntime *fakeNodeRuntime
+			if mode == "recreated on another node" {
+				otherNode = &model.Node{Name: "other-delete-node", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true, Status: "online"}
+				if err := database.GetDB().Create(otherNode).Error; err != nil {
+					t.Fatal(err)
+				}
+				otherRuntime = &fakeNodeRuntime{}
+				mgr.SetRuntimeOverride(otherNode.Id, otherRuntime)
+				otherInbound = nodeInbound(t, otherNode.Id, 46020, nil)
+				client.ID = uuid.NewString()
+				if _, err := clientSvc.AddInboundClient(inboundSvc, &model.Inbound{
+					Id: otherInbound.Id, Protocol: otherInbound.Protocol, Settings: clientsSettings(t, []model.Client{client}),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := lookupClientRecord(t, email); got.Id == record.Id {
+					t.Fatal("test did not create a new client incarnation on the other node")
+				}
+				var pending int64
+				if err := database.GetDB().Model(&model.NodePendingClientDelete{}).Where("node_id = ? AND email = ?", node.Id, email).Count(&pending).Error; err != nil || pending != 1 {
+					t.Fatalf("recreation on another node must keep the original pending delete: %d (%v)", pending, err)
+				}
+			}
 			if mode == "recreated client" {
 				client.ID = uuid.NewString()
 				if _, err := clientSvc.AddInboundClient(inboundSvc, &model.Inbound{
@@ -687,6 +712,18 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 			wantPresent := mode == "recreated client"
 			if deletes.Load() != wantCalls || remoteRecord.Load() != wantPresent || remoteLink.Load() != wantPresent {
 				t.Fatalf("node after replay: RPCs=%d record=%v membership=%v", deletes.Load(), remoteRecord.Load(), remoteLink.Load())
+			}
+			if otherNode != nil {
+				current, err := inboundSvc.GetInbound(otherInbound.Id)
+				if err != nil || !strings.Contains(current.Settings, email) {
+					t.Fatalf("reconcile changed the other node's desired client: %v", err)
+				}
+				if otherRuntime.addClient.Load() != 1 || otherRuntime.deleteClient.Load() != 0 {
+					t.Fatalf("other node RPCs: adds=%d deletes=%d", otherRuntime.addClient.Load(), otherRuntime.deleteClient.Load())
+				}
+				if got := lookupClientRecord(t, email); got.Id == record.Id {
+					t.Fatal("reconcile did not preserve the new client record")
+				}
 			}
 			var pending int64
 			if err := database.GetDB().Model(&model.NodePendingClientDelete{}).Where("node_id = ?", node.Id).Count(&pending).Error; err != nil || pending != 0 {

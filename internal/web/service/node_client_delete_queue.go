@@ -54,11 +54,10 @@ func sameNodeClientDelete(db *gorm.DB, row model.NodePendingClientDelete) *gorm.
 func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.NodePendingClientDelete) error {
 	db := database.GetDB().WithContext(ctx)
 	var target struct {
-		ClientId int
-		Desired  bool
+		Desired bool
 	}
 	result := sameNodeClientDelete(db, row).
-		Select("COALESCE(clients.id, 0) AS client_id, EXISTS (" +
+		Select("EXISTS (" +
 			"SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id " +
 			"WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = node_pending_client_deletes.node_id) AS desired").
 		Joins("LEFT JOIN clients ON clients.email = node_pending_client_deletes.email").
@@ -66,8 +65,9 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 	if result.Error != nil || result.RowsAffected == 0 {
 		return result.Error
 	}
-	superseded := target.Desired || (target.ClientId != 0 && target.ClientId != row.ClientId)
-	if !superseded {
+	// Only a desired attachment on this node supersedes its pending delete.
+	// Recreating the email elsewhere must not leave the old node record behind.
+	if !target.Desired {
 		if err := rt.DeleteClient(ctx, row.Email); err != nil {
 			return err
 		}
