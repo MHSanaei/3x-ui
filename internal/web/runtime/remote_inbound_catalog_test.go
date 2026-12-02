@@ -144,6 +144,66 @@ func TestRemoteInboundCatalogLegacyFallbackSeedsCache(t *testing.T) {
 	}
 }
 
+func TestRemoteInboundCatalogSurvivesSettingsOnlyPushes(t *testing.T) {
+	var reads atomic.Int32
+	started := make(chan chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/panel/api/inbounds/catalog":
+			reads.Add(1)
+			resume := make(chan struct{})
+			select {
+			case started <- resume:
+			case <-req.Context().Done():
+				return
+			}
+			select {
+			case <-resume:
+				fmt.Fprint(w, `{"success":true,"obj":[{"id":7,"tag":"warm"},{"id":8,"tag":"cold"}]}`)
+			case <-req.Context().Done():
+			}
+		case "/panel/api/inbounds/update/7":
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	r.cacheSet("warm", 7)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		id, err := r.resolveRemoteID(ctx, "cold")
+		if err == nil && id != 8 {
+			err = fmt.Errorf("cold lookup resolved ID %d, want 8", id)
+		}
+		done <- err
+	}()
+
+	for {
+		select {
+		case resume := <-started:
+			before := &model.Inbound{Tag: "warm", Protocol: model.VLESS, Settings: `{"clients":[]}`}
+			after := *before
+			after.Settings = fmt.Sprintf(`{"clients":[{"email":"client-%d@example.test"}]}`, reads.Load())
+			err := r.UpdateInbound(ctx, before, &after)
+			close(resume)
+			if err != nil {
+				t.Fatal(err)
+			}
+		case err := <-done:
+			if err != nil || reads.Load() != 1 {
+				t.Fatalf("lookup during settings-only updates: reads=%d, err=%v", reads.Load(), err)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
 func TestRemoteInboundCatalogDoesNotRestoreDeletedAlias(t *testing.T) {
 	var gets atomic.Int32
 	started := make(chan struct{})

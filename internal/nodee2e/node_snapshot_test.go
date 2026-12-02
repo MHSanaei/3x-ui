@@ -3,6 +3,7 @@ package nodee2e
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,9 +12,14 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 func TestNodeSnapshotVersionCompatibility(t *testing.T) {
@@ -39,7 +45,7 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 			token := node.mintToken("snapshot-link", "node-sync")
 			master.start()
 			node.start()
-			var catalogs, lists, compact, full, unchanged atomic.Int32
+			var catalogs, lists, compact, full, unchanged, clientAdds atomic.Int32
 			target, err := url.Parse(node.url())
 			if err != nil {
 				t.Fatal(err)
@@ -90,6 +96,8 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 					lists.Add(1)
 				case "/panel/api/inbounds/trafficSnapshot":
 					compact.Add(1)
+				case "/panel/api/clients/add":
+					clientAdds.Add(1)
 				}
 				proxy.ServeHTTP(w, req)
 			}))
@@ -103,6 +111,7 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			inboundPort := freePort(t)
+			secondaryPort := freePort(t)
 			var source inboundView
 			if err := json.Unmarshal(node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("matrix", inboundPort, nil, vlessClient("matrix-first"))), &source); err != nil {
 				t.Fatal(err)
@@ -121,6 +130,9 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				if got := lists.Swap(0); catalogs.Load() != 1 || got != wantLists {
 					t.Fatalf("node options used catalog=%d and full list=%d, want 1 and %d", catalogs.Load(), got, wantLists)
 				}
+			}
+			if version.master == current {
+				node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("matrix-secondary", secondaryPort, nil))
 			}
 			master.call(http.MethodPost, "/panel/api/nodes/add", params)
 			eventually(t, settleTimeout, "version pair synchronizes and reaches steady state", func() (bool, string) {
@@ -152,6 +164,50 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				master.stop()
 				master.start()
 				eventually(t, settleTimeout, "master restart reacquires complete structure", func() (bool, string) { return full.Load() > before, fmt.Sprint(full.Load()) })
+			}
+			if version.master == current {
+				first, hasFirst := master.inboundOnPort(inboundPort)
+				second, hasSecond := master.inboundOnPort(secondaryPort)
+				if !hasFirst || !hasSecond {
+					t.Fatal("master did not adopt both inbounds")
+				}
+				const email = "matrix-shared-create"
+				master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
+					"client": map[string]any{"email": email, "enable": true}, "inboundIds": []int{first.Id, second.Id},
+				})
+				if got := clientAdds.Load(); got != 1 {
+					t.Fatalf("node-sync received %d add requests, want one", got)
+				}
+				var tags []string
+				for _, port := range []int{inboundPort, secondaryPort} {
+					if ib, ok := node.inboundOnPort(port); !ok || ib.client(email) == nil {
+						t.Fatalf("node did not apply the grouped client on port %d", port)
+					} else {
+						tags = append(tags, ib.Tag)
+					}
+				}
+				admin := runtime.NewRemote(&model.Node{
+					Name: "matrix-admin", Scheme: "http", Address: address.Hostname(), Port: port,
+					BasePath: "/", ApiToken: node.token, Enable: true, AllowPrivateAddress: true,
+				}, nil)
+				const adminEmail = "matrix-admin-create"
+				raw, err := json.Marshal(vlessClient(adminEmail))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				if _, ack, err := admin.AddClientGroup(ctx, tags, raw); err != nil || !slices.Equal(ack, []bool{true, true}) {
+					t.Fatalf("admin grouped add acknowledged %v, err=%v", ack, err)
+				}
+				if got := clientAdds.Load(); got != 2 {
+					t.Fatalf("admin sent %d add requests, want one", got-1)
+				}
+				for _, port := range []int{inboundPort, secondaryPort} {
+					if ib, ok := node.inboundOnPort(port); !ok || ib.client(adminEmail) == nil {
+						t.Fatalf("admin grouped client absent on port %d", port)
+					}
+				}
 			}
 		})
 	}

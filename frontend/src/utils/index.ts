@@ -45,7 +45,7 @@ export class HttpUtil {
         typeof msg.obj === 'object' &&
         (msg.obj as { nodePending?: unknown }).nodePending === true
       ) {
-        getMessage().warning(i18next.t('pages.inbounds.toasts.savedNodeOfflineWillSync'));
+        getMessage().warning(i18next.t('pages.inbounds.toasts.savedNodeApplyPending'));
       }
       return;
     }

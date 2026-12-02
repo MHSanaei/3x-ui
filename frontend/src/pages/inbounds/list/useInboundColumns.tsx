@@ -1,5 +1,6 @@
-import { useMemo, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
+import { onlineStatusLabel } from './onlineStatusLabel';
 import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
 
@@ -27,6 +28,49 @@ import {
 } from './helpers';
 import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry, RowAction } from './types';
 
+function ClientEmailBadge({
+  emails,
+  title,
+  color,
+  suffix,
+}: {
+  emails: string[];
+  title: string;
+  color?: string;
+  suffix?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const badge = (
+    <Tag
+      color={color}
+      className="client-count-tag"
+      style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
+    >
+      {emails.length}
+      {suffix && ` ${suffix}`}
+    </Tag>
+  );
+  if (!emails.length) return badge;
+  return (
+    <Popover
+      title={title}
+      onOpenChange={setOpen}
+      destroyOnHidden
+      content={
+        open ? (
+          <div className="client-email-list">
+            {emails.map((email) => (
+              <div key={email}>{email}</div>
+            ))}
+          </div>
+        ) : null
+      }
+    >
+      {badge}
+    </Popover>
+  );
+}
+
 interface UseInboundColumnsParams {
   hasAnyRemark: boolean;
   hasAnySubSortIndex: boolean;
@@ -34,6 +78,7 @@ interface UseInboundColumnsParams {
   nodesById: Map<number, NodeRecord>;
   hostRemarksByInboundId: Map<number, string[]>;
   clientCount: Record<number, ClientCountEntry>;
+  clientCountsPending: boolean;
   inboundSpeed: Record<number, InboundSpeedEntry>;
   subEnable: boolean;
   expireDiff: number;
@@ -49,6 +94,7 @@ export function useInboundColumns({
   nodesById,
   hostRemarksByInboundId,
   clientCount,
+  clientCountsPending,
   inboundSpeed,
   subEnable,
   expireDiff,
@@ -69,7 +115,9 @@ export function useInboundColumns({
     };
 
     const clientTotal = (record: DBInboundRecord) =>
-      (clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0;
+      clientCountsPending
+        ? 0
+        : ((clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0);
 
     const speedTotal = (record: DBInboundRecord) => {
       const speed = inboundSpeed[record.id];
@@ -289,8 +337,11 @@ export function useInboundColumns({
         width: 200,
         sorter: (a, b) => clientTotal(a) - clientTotal(b),
         render: (_, record) => {
+          if (clientCountsPending) return t('loading');
           const cc = clientCount[record.id] || fallbackClientCount(record);
           if (!cc) return null;
+          const onlineScope =
+            cc.onlineAttribution === 'node' ? `(${t('pages.inbounds.node')})` : undefined;
           return (
             <>
               <Tag
@@ -299,92 +350,25 @@ export function useInboundColumns({
               >
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
-              {cc.active.length > 0 ? (
-                <Popover
-                  title={t('subscription.active')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.active.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    color="green"
-                    className="client-count-tag"
-                    style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                  >
-                    {cc.active.length}
-                  </Tag>
-                </Popover>
-              ) : (
-                <Tag
-                  color="green"
-                  className="client-count-tag"
-                  style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                >
-                  0
-                </Tag>
-              )}
+              <ClientEmailBadge emails={cc.active} color="green" title={t('subscription.active')} />
               {cc.deactive.length > 0 && (
-                <Popover
-                  title={t('disabled')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.deactive.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    className="client-count-tag"
-                    style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                  >
-                    {cc.deactive.length}
-                  </Tag>
-                </Popover>
+                <ClientEmailBadge emails={cc.deactive} title={t('disabled')} />
               )}
               {cc.depleted.length > 0 && (
-                <Popover
-                  title={t('depleted')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.depleted.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    color="red"
-                    className="client-count-tag"
-                    style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
-                  >
-                    {cc.depleted.length}
-                  </Tag>
-                </Popover>
+                <ClientEmailBadge emails={cc.depleted} color="red" title={t('depleted')} />
+              )}
+              {cc.onlineAttribution && cc.online.length === 0 && (
+                <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
+                  {t('online')}: {onlineStatusLabel(cc, t)}
+                </Tag>
               )}
               {cc.online.length > 0 && (
-                <Popover
-                  title={t('online')}
-                  content={
-                    <div className="client-email-list">
-                      {cc.online.map((e) => (
-                        <div key={e}>{e}</div>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Tag
-                    color="blue"
-                    className="client-count-tag"
-                    style={{ margin: 0, padding: '0 2px' }}
-                  >
-                    {cc.online.length}
-                  </Tag>
-                </Popover>
+                <ClientEmailBadge
+                  emails={cc.online}
+                  color="blue"
+                  title={`${t('online')}${onlineScope ? ` ${onlineScope}` : ''}`}
+                  suffix={onlineScope}
+                />
               )}
             </>
           );
@@ -477,6 +461,7 @@ export function useInboundColumns({
     nodesById,
     hostRemarksByInboundId,
     clientCount,
+    clientCountsPending,
     inboundSpeed,
     subEnable,
     expireDiff,

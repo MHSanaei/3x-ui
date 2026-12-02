@@ -91,7 +91,13 @@ func (r *Remote) refreshInboundCatalog(ctx context.Context, flight *inboundCatal
 	}
 }
 
-func (r *Remote) fetchInboundCatalog(ctx context.Context) ([]RemoteInboundOption, map[string]int, error) {
+func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundOption, ids map[string]int, err error) {
+	// Fetching runs on the shared worker, outside each caller's panic boundary.
+	defer func() {
+		if cause := recover(); cause != nil {
+			list, ids, err = nil, nil, fmt.Errorf("fetch inbound catalog: panic: %v", cause)
+		}
+	}()
 	env, err := r.do(ctx, http.MethodGet, "panel/api/inbounds/catalog", nil)
 	var status *remoteHTTPError
 	legacy := errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed)
@@ -104,11 +110,11 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) ([]RemoteInboundOption
 	if !legacy && !bytes.HasPrefix(bytes.TrimSpace(env.Obj), []byte("[")) {
 		return nil, nil, errors.New("decode inbound list: catalog must be an array")
 	}
-	list, err := json_util.DecodeCappedList[RemoteInboundOption](env.Obj, maxNodeInbounds)
+	list, err = json_util.DecodeCappedList[RemoteInboundOption](env.Obj, maxNodeInbounds)
 	if err != nil {
 		return nil, nil, fmt.Errorf("decode inbound list: %w", err)
 	}
-	ids := make(map[string]int, len(list))
+	ids = make(map[string]int, len(list))
 	for _, ib := range list {
 		if ib.Id <= 0 || ib.Tag == "" {
 			return nil, nil, errors.New("decode inbound list: entry missing a valid ID or tag")
