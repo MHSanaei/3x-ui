@@ -76,7 +76,10 @@ func TestNodeTrafficSyncPushesOnlyHostedClientIps(t *testing.T) {
 		}
 	}
 
-	NewNodeTrafficSyncJob().Run()
+	job := NewNodeTrafficSyncJob()
+	job.Run()
+	job.workers.Wait()
+	job.Close()
 
 	for _, email := range []string{"a@node", "b@node"} {
 		if got := pushed[email]; !slices.Equal(got, []string{email}) {
