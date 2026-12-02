@@ -176,7 +176,8 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 									full.Add(1)
 								case "/panel/api/inbounds/trafficSnapshot":
 									var snap *noderuntime.NodeTrafficSnapshotV1
-									snap, err = nodeTrafficSnapshot(measured, 1, req.URL.Query().Get("revision"), guid)
+									query := req.URL.Query()
+									snap, err = nodeTrafficSnapshot(measured, 1, query.Get("revision"), guid, query.Get(noderuntime.NodeSnapshotBreakdownParam) == "1")
 									value = snap
 									if err == nil && snap.Structure != nil {
 										full.Add(1)

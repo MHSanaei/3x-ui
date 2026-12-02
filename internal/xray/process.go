@@ -354,7 +354,7 @@ func (p *Process) DropInbound(tag string) {
 	})
 }
 
-// DropInboundUsers records successful per-user removals from the running core.
+// DropInboundUsers records successful removals by their panel email.
 // The remaining settings and clients retain their existing values and order.
 func (p *Process) DropInboundUsers(removed map[string]map[string]struct{}) bool {
 	changed := false
@@ -381,7 +381,14 @@ func (p *Process) DropInboundUsers(removed map[string]map[string]struct{}) bool 
 				if json.Unmarshal(client, &address) != nil {
 					return false
 				}
-				_, remove := emails[address.Email]
+				email := address.Email
+				if id, scopedEmail := SplitScopedClientEmail(email); id > 0 && id == inbound.TrafficInboundID {
+					email = scopedEmail
+				}
+				_, remove := emails[email]
+				if remove {
+					inbound.rememberTrafficRoutingUser(address.Email)
+				}
 				return remove
 			})
 			if len(clients) == count {

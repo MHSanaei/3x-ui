@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"regexp"
@@ -22,6 +23,52 @@ func (c *Config) ScopeTrafficRouting(template []byte) {
 	if hasRegexp {
 		c.TrafficRoutingTemplate = template
 	}
+}
+
+// WithRetainedTrafficRoutingUsers keeps identities admitted by the same live
+// inbound. Removing a credential can leave a Mux connection in the core. The
+// routing-only identities are discarded when a fresh core starts.
+func (c *Config) WithRetainedTrafficRoutingUsers(previous *Config) *Config {
+	before := make(map[string]*InboundConfig, len(previous.InboundConfigs))
+	for i := range previous.InboundConfigs {
+		inbound := &previous.InboundConfigs[i]
+		if inbound.TrafficInboundID > 0 {
+			before[inbound.Tag] = inbound
+		}
+	}
+	result := c
+	for i := range c.InboundConfigs {
+		inbound := &c.InboundConfigs[i]
+		old := before[inbound.Tag]
+		if old == nil || old.TrafficInboundID != inbound.TrafficInboundID ||
+			(len(old.TrafficRoutingUsers) == 0 && bytes.Equal(old.Settings, inbound.Settings)) {
+			continue
+		}
+		known := make(map[string]bool)
+		for _, user := range inboundRoutingUsers(inbound) {
+			known[user] = true
+		}
+		var retained []string
+		for _, user := range inboundRoutingUsers(old) {
+			if id, _ := SplitScopedClientEmail(user); id == inbound.TrafficInboundID && !known[user] {
+				retained = append(retained, user)
+				known[user] = true
+			}
+		}
+		if len(retained) == 0 {
+			continue
+		}
+		if result == c {
+			copy := *c
+			copy.InboundConfigs = slices.Clone(c.InboundConfigs)
+			result = &copy
+		}
+		result.InboundConfigs[i].TrafficRoutingUsers = append(slices.Clone(inbound.TrafficRoutingUsers), retained...)
+	}
+	if result != c && len(result.TrafficRoutingTemplate) > 0 {
+		result.ScopeTrafficRouting(result.TrafficRoutingTemplate)
+	}
+	return result
 }
 
 func scopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]byte, bool, map[string]string) {

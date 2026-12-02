@@ -1636,11 +1636,16 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 	wasRunning := process != nil && process.IsRunning()
 	if wasRunning {
 		event.NewPID = oldPID
-		configUnchanged := process.GetConfig().Equals(xrayConfig)
+		oldCfg := process.GetConfig()
+		configUnchanged := oldCfg.Equals(xrayConfig)
 		if !isForce && !dropSessions && configUnchanged && pendingXrayRestart.Load() == nil {
-			process.SetConfig(xrayConfig)
-			logger.Debug("It does not need to restart Xray")
-			return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
+			current := xrayConfig.WithRetainedTrafficRoutingUsers(oldCfg)
+			if oldCfg.Equals(current) {
+				process.SetConfig(current)
+				logger.Debug("It does not need to restart Xray")
+				return repairUnavailableTuicRelays(current, process.GetAPIPort())
+			}
+			configUnchanged = false
 		}
 		// A config the core cannot bind never replaces one that works: its failed
 		// start exits the core, and the watchdog would then loop on it forever.
@@ -1753,6 +1758,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		}
 	}()
 	oldCfg := process.GetConfig()
+	newCfg = newCfg.WithRetainedTrafficRoutingUsers(oldCfg)
 	diff, ok := xray.ComputeHotDiff(oldCfg, newCfg)
 	if !ok {
 		return hotUnsupported, nil

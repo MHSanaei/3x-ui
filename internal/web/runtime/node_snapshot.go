@@ -82,6 +82,11 @@ type NodeTrafficSnapshotV1 struct {
 	LastOnlineMap        map[string]int64           `json:"lastOnlineMap"`
 }
 
+const NodeSnapshotBreakdownParam = "includeInboundTraffic"
+
+// MaxNodeSnapshotResponseBytes is the largest response the remote node client accepts.
+const MaxNodeSnapshotResponseBytes = maxRemoteResponseBytes
+
 func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (snapshot *TrafficSnapshot, err error) {
 	select {
 	case r.snapshotGate <- struct{}{}:
@@ -111,7 +116,11 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (snapshot *TrafficSna
 		r.snapshotUnsupportedUntil = time.Time{}
 	}
 	if supported && time.Now().After(r.snapshotUnsupportedUntil) {
-		snap, err := r.fetchCompactSnapshot(ctx)
+		snap, err := r.fetchCompactSnapshot(ctx, true)
+		if errors.Is(err, errRemoteResponseTooLarge) {
+			// Use the same revision and resume quota synchronization without the optional breakdown.
+			snap, err = r.fetchCompactSnapshot(ctx, false)
+		}
 		if err == nil {
 			return snap, nil
 		}
@@ -138,8 +147,11 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (snapshot *TrafficSna
 	return snap, err
 }
 
-func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
+func (r *Remote) fetchCompactSnapshot(ctx context.Context, includeBreakdown bool) (*TrafficSnapshot, error) {
 	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision)
+	if includeBreakdown {
+		path += "&" + NodeSnapshotBreakdownParam + "=1"
+	}
 	env, err := r.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err

@@ -74,7 +74,7 @@ func TestNodeSnapshotScale(t *testing.T) {
 							}
 							return rows
 						}
-						snap, err := nodeTrafficSnapshot(measured, 1, revision, "scale-node")
+						snap, err := nodeTrafficSnapshot(measured, 1, revision, "scale-node", true)
 						if err != nil {
 							t.Fatal(err)
 						}

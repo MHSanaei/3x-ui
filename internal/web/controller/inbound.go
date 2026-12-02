@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -10,7 +11,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
@@ -543,7 +546,7 @@ func (a *InboundController) setFallbacks(c *gin.Context) {
 
 func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(c.Request.Context(), user.Id, c.Query("revision"))
+	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(c.Request.Context(), user.Id, c.Query("revision"), c.Query(runtime.NodeSnapshotBreakdownParam) == "1")
 	if err != nil {
 		jsonObj(c, nil, err)
 		return
@@ -553,5 +556,24 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
 	}
 	snapshot.ActiveInboundTree = a.inboundService.GetActiveInboundsByGuid()
-	jsonObj(c, snapshot, nil)
+	body, err := marshalNodeTrafficSnapshot(snapshot, runtime.MaxNodeSnapshotResponseBytes)
+	if err != nil {
+		jsonObj(c, nil, err)
+		return
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+}
+
+func marshalNodeTrafficSnapshot(snapshot *runtime.NodeTrafficSnapshotV1, limit int) ([]byte, error) {
+	reply := entity.Msg{Success: true, Obj: snapshot}
+	body, err := json.Marshal(reply)
+	if err != nil || len(body) <= limit ||
+		(len(snapshot.ClientInboundTraffic) == 0 && snapshot.InboundTrafficEpoch == "") {
+		return body, err
+	}
+	aggregate := *snapshot
+	aggregate.ClientInboundTraffic = nil
+	aggregate.InboundTrafficEpoch = ""
+	reply.Obj = &aggregate
+	return json.Marshal(reply)
 }

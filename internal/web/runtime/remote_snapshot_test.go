@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,6 +51,56 @@ func TestRemoteSnapshotNegotiatesUnchangedStructure(t *testing.T) {
 	}
 	if full != 1 || compact != 2 {
 		t.Fatalf("full=%d compact=%d, want 1 full then 2 compact snapshots", full, compact)
+	}
+}
+
+func TestRemoteSnapshotRetriesOversizedBreakdownWithSameRevision(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		if req.URL.Path != "/panel/api/inbounds/trafficSnapshot" {
+			t.Errorf("unexpected request %s", req.URL.Path)
+		}
+		tick := calls.Add(1)
+		query := req.URL.Query()
+		if (query.Get(NodeSnapshotBreakdownParam) == "1") != (tick != 3) ||
+			(query.Get("revision") == "rev") != (tick > 1) {
+			t.Errorf("request %d has unexpected query %s", tick, req.URL.RawQuery)
+		}
+		if tick == 2 {
+			w.Header().Set("Content-Length", strconv.Itoa(maxRemoteResponseBytes+1))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		structure, breakdown := "null", ""
+		if tick == 1 {
+			structure = `{"inbounds":[{"id":7,"tag":"edge"}],"attachments":[]}`
+		}
+		if tick != 3 {
+			breakdown = `,"clientInboundTraffic":[{"inboundId":7,"email":"test","period":1,"up":10,"lifetimeUp":10}],"inboundTrafficEpoch":"epoch"`
+		}
+		fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"rev","structure":%s,"clients":[{"id":1,"inboundId":7,"email":"test","up":%d}],"inboundTraffic":[{"id":7}]%s}}`, structure, tick, breakdown)
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	var revision string
+	for _, up := range []int64{1, 3, 4} {
+		snapshot, err := remote.FetchTrafficSnapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if revision == "" {
+			revision = snapshot.StructuralRevision
+		}
+		if snapshot.StructuralRevision != revision || len(snapshot.Inbounds) != 1 ||
+			snapshot.Inbounds[0].Tag != "edge" || len(snapshot.Inbounds[0].ClientStats) != 1 ||
+			snapshot.Inbounds[0].ClientStats[0].Up != up || (snapshot.InboundTrafficEpoch != "") != (up != 3) {
+			t.Fatalf("unexpected snapshot: %+v", snapshot)
+		}
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("got %d requests, want 4", calls.Load())
 	}
 }
 

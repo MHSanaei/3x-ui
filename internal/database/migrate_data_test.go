@@ -2,6 +2,7 @@ package database
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -11,6 +12,81 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
+
+func TestTransfersWithPreBreakdownSchema(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := dir + "/legacy.db"
+	open := func(t *testing.T, dialector gorm.Dialector) *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Discard})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		return db
+	}
+	src := open(t, sqlite.Open(srcPath))
+	for _, m := range migrationModels() {
+		switch m.(type) {
+		case *model.ClientInboundTraffic, *model.NodeInboundUsageSnapshot:
+			continue
+		}
+		if err := src.AutoMigrate(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setting := model.Setting{Key: "legacy-setting", Value: "retained"}
+	if err := src.Create(&setting).Error; err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, dest *gorm.DB) {
+		t.Helper()
+		var got model.Setting
+		if err := dest.Where("key = ?", setting.Key).Take(&got).Error; err != nil || got != setting {
+			t.Fatalf("copied setting = %+v, want %+v: %v", got, setting, err)
+		}
+		for _, m := range []any{&model.ClientInboundTraffic{}, &model.NodeInboundUsageSnapshot{}} {
+			var count int64
+			if err := dest.Model(m).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("destination %T has %d rows: %v", m, count, err)
+			}
+		}
+	}
+	t.Run("sqlite source", func(t *testing.T) {
+		dest := open(t, sqlite.Open(dir+"/copy.db"))
+		if err := copyAllModels(src, dest); err != nil {
+			t.Fatal(err)
+		}
+		check(t, dest)
+		missing := open(t, sqlite.Open(dir+"/missing.db"))
+		if _, err := copyTable(missing, dest, &model.Setting{}); err == nil || !strings.Contains(err.Error(), "no such table: settings") {
+			t.Fatalf("missing required table yielded %v", err)
+		}
+	})
+	t.Run("postgres round trip", func(t *testing.T) {
+		dsn := os.Getenv("XUI_TEST_PG_DSN")
+		if dsn == "" {
+			t.Skip("requires a disposable PostgreSQL database")
+		}
+		if err := MigrateData(srcPath, dsn); err != nil {
+			t.Fatal(err)
+		}
+		postgresDB := open(t, postgres.Open(dsn))
+		check(t, postgresDB)
+		if err := postgresDB.Migrator().DropTable(&model.ClientInboundTraffic{}, &model.NodeInboundUsageSnapshot{}); err != nil {
+			t.Fatal(err)
+		}
+		path := dir + "/export.db"
+		if err := ExportPostgresToSQLite(dsn, path); err != nil {
+			t.Fatal(err)
+		}
+		check(t, open(t, sqlite.Open(path)))
+	})
+}
 
 func TestPostgresSequenceResyncKeepsTrafficIDs(t *testing.T) {
 	dsn := os.Getenv("XUI_TEST_PG_DSN")

@@ -49,7 +49,7 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 	if err := db.Create(&usage).Error; err != nil {
 		t.Fatal(err)
 	}
-	first, err := nodeTrafficSnapshot(db, 1, "", "node")
+	first, err := nodeTrafficSnapshot(db, 1, "", "node", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,15 +58,30 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 	if err := db.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("up", 20).Error; err != nil {
 		t.Fatal(err)
 	}
-	second, err := nodeTrafficSnapshot(measured, 1, first.Revision, "node")
+	second, err := nodeTrafficSnapshot(measured, 1, first.Revision, "node", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Structure != nil || second.Revision != first.Revision || second.InboundTraffic[0].Up != 20 {
 		t.Fatalf("unchanged structure/counters: %+v", second)
 	}
-	if len(second.ClientInboundTraffic) != 1 || second.ClientInboundTraffic[0].LifetimeUp != 10 {
+	if second.InboundTrafficEpoch == "" || len(second.ClientInboundTraffic) != 1 || second.ClientInboundTraffic[0].LifetimeUp != 10 {
 		t.Fatalf("missing attached client counters in the unchanged snapshot: %+v", second.ClientInboundTraffic)
+	}
+	log.statements = nil
+	legacy, err := nodeTrafficSnapshot(measured, 1, first.Revision, "node", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Structure != nil || legacy.Revision != first.Revision || legacy.InboundTraffic[0].Up != 20 ||
+		len(legacy.Clients) != 1 || legacy.Clients[0].Up != 10 ||
+		len(legacy.ClientInboundTraffic) != 0 || legacy.InboundTrafficEpoch != "" {
+		t.Fatalf("unexpected snapshot without breakdown: %+v", legacy)
+	}
+	for _, q := range log.statements {
+		if strings.Contains(strings.ToLower(q), "client_inbound_traffics") {
+			t.Fatalf("legacy poll loaded the optional breakdown: %s", q)
+		}
 	}
 	for _, q := range log.statements {
 		lower := strings.ToLower(q)
@@ -87,7 +102,7 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 			if err := db.Exec(change.sql, change.args...).Error; err != nil {
 				t.Fatal(err)
 			}
-			changed, err := nodeTrafficSnapshot(db, 1, second.Revision, "node")
+			changed, err := nodeTrafficSnapshot(db, 1, second.Revision, "node", true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -249,7 +264,7 @@ func TestNodeSnapshotCanceledReadReleasesConnection(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled read returned %v", err)
 	}
-	snapshot, err := nodeTrafficSnapshot(db, 1, "", "node")
+	snapshot, err := nodeTrafficSnapshot(db, 1, "", "node", true)
 	if err != nil || snapshot.Structure == nil || len(snapshot.InboundTraffic) != 0 {
 		t.Fatalf("cancellation leaked transaction: %+v %v", snapshot, err)
 	}
@@ -261,14 +276,14 @@ func TestNodeSnapshotReopenInvalidatesCatalog(t *testing.T) {
 	if err := database.GetDB().Create(&model.Inbound{Tag: "reopen", UserId: 1, Settings: `{"clients":[]}`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	before, err := nodeTrafficSnapshot(database.GetDB(), 1, "", "node")
+	before, err := nodeTrafficSnapshot(database.GetDB(), 1, "", "node", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := database.InitDB(file); err != nil {
 		t.Fatal(err)
 	}
-	after, err := nodeTrafficSnapshot(database.GetDB(), 1, before.Revision, "node")
+	after, err := nodeTrafficSnapshot(database.GetDB(), 1, before.Revision, "node", true)
 	if err != nil {
 		t.Fatal(err)
 	}

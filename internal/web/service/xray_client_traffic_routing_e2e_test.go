@@ -9,10 +9,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/xtls/xray-core/app/proxyman/command"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -32,9 +34,10 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 	previous, _ := xrayState.snapshot()
 	t.Cleanup(func() { xrayState.replace(previous) })
 	apiPort := freeLoopbackPort(t)
+	aliceID, muxID := uuid.NewString(), uuid.NewString()
 	inbound := model.Inbound{
 		Id: 42, Port: freeLoopbackPort(t), Tag: "managed", Listen: "127.0.0.1", Protocol: model.VLESS,
-		Settings: fmt.Sprintf(`{"decryption":"none","clients":[{"id":%q,"email":"alice"}]}`, uuid.NewString()),
+		Settings: fmt.Sprintf(`{"decryption":"none","clients":[{"id":%q,"email":"alice"},{"id":%q,"email":"mux-retained"}]}`, aliceID, muxID),
 	}
 	scopedRelayPort := freeLoopbackPort(t)
 	scopedRelayUser := xray.ScopedRelayEmail(73, "relay-ok-scoped")
@@ -51,10 +54,13 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 			{"type":"field","user":"regexp:^relay-ok-raw$","outboundTag":"direct"},
 			{"type":"field","inboundTag":["managed"],"user":["vip-exact-exception"],"outboundTag":"direct"},
 			{"type":"field","inboundTag":["managed"],"user":"regexp:^only-managed-","outboundTag":"vip"},
+			{"type":"field","user":"regexp:^mux-retained$","outboundTag":"direct"},
 			{"type":"field","ruleTag":"vip","user":"regexp:^vip-","outboundTag":"vip"}
 		]}`),
 		OutboundConfigs: []byte(`[
-			{"protocol":"blackhole","tag":"numeric"}, {"protocol":"freedom","tag":"direct"}, {"protocol":"blackhole","tag":"vip"},
+			{"protocol":"blackhole","tag":"numeric"},
+			{"protocol":"freedom","tag":"direct","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}},
+			{"protocol":"blackhole","tag":"vip"},
 			{"protocol":"loopback","tag":"loop-tagged","settings":{"inboundTag":"second-pass"}},
 			{"protocol":"loopback","tag":"loop-untagged","settings":{}}
 		]`),
@@ -167,4 +173,85 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 	if err := local.AddInbound(t.Context(), &retryInbound); err != nil {
 		t.Fatalf("retry after temporary startup error: %v", err)
 	}
+
+	t.Run("open VLESS Mux session keeps its route after user removal", func(t *testing.T) {
+		setupConflictDB(t)
+		if err := svc.settingService.SetRestartXrayOnClientDisable(false); err != nil {
+			t.Fatal(err)
+		}
+		alias := xray.ScopedClientEmail(inbound.Id, "mux-retained")
+		route, err := api.TestRoute(xray.RouteTestRequest{InboundTag: inbound.Tag, Email: alias})
+		if err != nil || route.OutboundTag != "direct" {
+			t.Fatalf("initial route for %s = %+v: %v", alias, route, err)
+		}
+		proxyPort := freeLoopbackPort(t)
+		clientCore := xray.NewTestProcess(&xray.Config{
+			LogConfig: []byte(`{"loglevel":"warning"}`),
+			InboundConfigs: []xray.InboundConfig{{
+				Listen: []byte(`"127.0.0.1"`), Port: proxyPort, Protocol: "socks", Settings: []byte(`{}`),
+			}},
+			OutboundConfigs: []byte(fmt.Sprintf(`[{"protocol":"vless","settings":{"vnext":[{"address":"127.0.0.1","port":%d,"users":[{"id":%q,"encryption":"none"}]}]},"mux":{"enabled":true,"concurrency":8}}]`, inbound.Port, muxID)),
+		}, filepath.Join(dir, "client.json"))
+		if err := clientCore.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = clientCore.Stop() })
+		streaming := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "connected")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}))
+		t.Cleanup(streaming.Close)
+		proxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", proxyPort)}
+		transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
+		t.Cleanup(transport.CloseIdleConnections)
+		client := &http.Client{Transport: transport, Timeout: 4 * time.Second}
+		var active *http.Response
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			var err error
+			active, err = client.Get(streaming.URL)
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("first Mux stream failed: %v (client: %s, server: %s)", err,
+					clientCore.GetResult(), process.GetResult())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		defer active.Body.Close()
+
+		desired := *process.GetConfig()
+		desired.InboundConfigs = slices.Clone(desired.InboundConfigs)
+		inactive := inbound
+		inactive.Settings = fmt.Sprintf(`{"decryption":"none","clients":[{"id":%q,"email":"alice"}]}`, aliceID)
+		for i := range desired.InboundConfigs {
+			if desired.InboundConfigs[i].Tag == inbound.Tag {
+				desired.InboundConfigs[i] = *inactive.GenXrayRuntimeInboundConfig()
+			}
+		}
+		desired.ScopeTrafficRouting(desired.TrafficRoutingTemplate)
+		if applied, err := svc.tryHotApply(process, &desired); !applied || err != nil {
+			t.Fatalf("hot removal applied=%v, error=%v", applied, err)
+		}
+		users, err := (*api.HandlerServiceClient).GetInboundUsers(t.Context(), &command.GetInboundUserRequest{Tag: inbound.Tag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range users.Users {
+			if user.Email == alias {
+				t.Fatal("hot removal left the credential active")
+			}
+		}
+		response, err := client.Get(echo.URL)
+		if err != nil {
+			t.Fatalf("new stream on open Mux session lost its route: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || string(body) != "routed through loopback" {
+			t.Fatalf("new Mux stream response = %q: %v", body, err)
+		}
+	})
 }

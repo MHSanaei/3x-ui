@@ -2,6 +2,7 @@ package xray
 
 import (
 	"bytes"
+	"slices"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 )
@@ -21,6 +22,12 @@ type InboundConfig struct {
 	StreamSettings      json_util.RawMessage `json:"streamSettings,omitempty"`
 	Tag                 string               `json:"tag"`
 	Sniffing            json_util.RawMessage `json:"sniffing,omitempty"`
+}
+
+func (c *InboundConfig) rememberTrafficRoutingUser(alias string) {
+	if id, _ := SplitScopedClientEmail(alias); id > 0 && id == c.TrafficInboundID && !slices.Contains(c.TrafficRoutingUsers, alias) {
+		c.TrafficRoutingUsers = append(slices.Clone(c.TrafficRoutingUsers), alias)
+	}
 }
 
 // Equals compares two InboundConfig instances for deep equality.

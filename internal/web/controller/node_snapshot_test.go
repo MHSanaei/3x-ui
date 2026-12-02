@@ -11,7 +11,52 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
+
+func TestNodeTrafficSnapshotDropsOversizedBreakdown(t *testing.T) {
+	snapshot := &runtime.NodeTrafficSnapshotV1{
+		Version: 1, Revision: "revision",
+		Structure: &runtime.NodeSnapshotStructure{
+			Inbounds: []*model.Inbound{{Id: 7}},
+		},
+		Clients:              []runtime.NodeClientTraffic{{ID: 1, InboundID: 7, Email: "test", Up: 40}},
+		InboundTraffic:       []runtime.NodeInboundTraffic{{ID: 7, Up: 40}},
+		ClientInboundTraffic: []runtime.NodeClientInboundTraffic{{InboundID: 7, Email: "test", Up: 40}},
+		InboundTrafficEpoch:  "epoch",
+		OnlineEmails:         []string{"test"},
+	}
+	full, err := marshalNodeTrafficSnapshot(snapshot, runtime.MaxNodeSnapshotResponseBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []int{len(full), len(full) - 1} {
+		body, err := marshalNodeTrafficSnapshot(snapshot, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply struct {
+			Success bool                          `json:"success"`
+			Obj     runtime.NodeTrafficSnapshotV1 `json:"obj"`
+		}
+		if err := json.Unmarshal(body, &reply); err != nil {
+			t.Fatal(err)
+		}
+		got := reply.Obj
+		if !reply.Success || len(body) > limit || got.Revision != snapshot.Revision ||
+			got.Structure == nil || len(got.Clients) != 1 || got.Clients[0].Up != 40 ||
+			len(got.InboundTraffic) != 1 || got.InboundTraffic[0].Up != 40 || len(got.OnlineEmails) != 1 {
+			t.Fatalf("missing aggregate data at limit %d: %s", limit, body)
+		}
+		wantBreakdown := limit == len(full)
+		if (len(got.ClientInboundTraffic) == 1) != wantBreakdown || (got.InboundTrafficEpoch == "epoch") != wantBreakdown {
+			t.Fatalf("unexpected breakdown at limit %d: %s", limit, body)
+		}
+	}
+	if snapshot.InboundTrafficEpoch != "epoch" || len(snapshot.ClientInboundTraffic) != 1 {
+		t.Fatal("serialization changed the original snapshot")
+	}
+}
 
 func TestNodeTrafficSnapshotScopeAndRevision(t *testing.T) {
 	router, api := newAPIAuthTestEngine(t)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -304,6 +305,9 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 			q = q.Order(order)
 		}
 		if err := q.Find(batchPtr.Interface()).Error; err != nil {
+			if offset == 0 && missingOptionalMigrationTable(mdl, table, err) {
+				return 0, nil
+			}
 			return total, err
 		}
 		slice := batchPtr.Elem()
@@ -332,6 +336,19 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 		}
 	}
 	return total, nil
+}
+
+func missingOptionalMigrationTable(mdl any, table string, err error) bool {
+	switch mdl.(type) {
+	case *model.ClientInboundTraffic, *model.NodeInboundUsageSnapshot:
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			return pgErr.Code == "42P01" // undefined_table
+		}
+		return err.Error() == "no such table: "+table
+	default:
+		return false
+	}
 }
 
 // truncatePostgresTables empties every migrated table on dst in a single
