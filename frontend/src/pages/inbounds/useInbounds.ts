@@ -54,6 +54,7 @@ interface ClientRollup {
   depleted: string[];
   expiring: string[];
   online: string[];
+  onlineAttribution: 'pending' | 'unavailable' | 'inbound' | 'node' | 'unsupported';
   comments: Map<string, string>;
 }
 
@@ -101,12 +102,12 @@ async function fetchOnlineClientsByGuid(): Promise<Record<string, string[]>> {
 // Pairs with the per-node online map so a client attached to several inbounds
 // is only marked online on the ones that actually moved bytes — Xray's
 // user-level stat can't attribute traffic to a single inbound on its own.
-async function fetchActiveInboundsByNode(): Promise<Record<string, string[]>> {
+async function fetchActiveInboundsByNode(): Promise<Record<string, string[] | null>> {
   const msg = await HttpUtil.post('/panel/api/clients/activeInbounds', undefined, { silent: true });
   if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch activeInbounds');
   const validated = parseMsg(msg, ActiveInboundsByNodeSchema, 'clients/activeInbounds');
   return validated.obj && typeof validated.obj === 'object'
-    ? (validated.obj as Record<string, string[]>)
+    ? (validated.obj as Record<string, string[] | null>)
     : {};
 }
 
@@ -119,13 +120,28 @@ function toGuidOnlineMap(data: Record<string, string[]>): Map<string, Set<string
   return map;
 }
 
+function toActiveInboundMap(
+  data: Record<string, string[] | null>,
+): Map<string, Set<string> | null> {
+  const map = new Map<string, Set<string> | null>();
+  for (const [key, tags] of Object.entries(data)) {
+    if (tags === null) map.set(key, null);
+    else if (Array.isArray(tags)) map.set(key, new Set(tags));
+  }
+  return map;
+}
+
 // Most pushes repeat the previous online sets; handing back a new Map anyway
 // re-ran the client rollup over every inbound on each traffic event.
-function sameGuidSets(a: Map<string, Set<string>>, b: Map<string, Set<string>>): boolean {
+function sameGuidSets(
+  a: ReadonlyMap<string, Set<string> | null>,
+  b: ReadonlyMap<string, Set<string> | null>,
+): boolean {
   if (a.size !== b.size) return false;
   for (const [key, set] of b) {
     const prev = a.get(key);
-    if (!prev || prev.size !== set.size) return false;
+    if (prev === set) continue;
+    if (!prev || !set || prev.size !== set.size) return false;
     for (const value of set) if (!prev.has(value)) return false;
   }
   return true;
@@ -240,12 +256,11 @@ export function useInbounds() {
   // hosts it, attributing a sub-node's clients to that sub-node (#4983).
   const [onlineByGuid, setOnlineByGuid] = useState<Map<string, Set<string>>>(() => new Map());
 
-  // Recently-active inbound tags keyed by the hosting node's panelGuid. A GUID
-  // missing from this map means "no per-inbound activity reported" (e.g. remote
-  // nodes), so the rollup leaves that node's inbounds ungated and falls back to
-  // the email signal. A present GUID gates: a client only counts online on an
-  // inbound whose tag carried traffic this window.
-  const [activeByGuid, setActiveByGuid] = useState<Map<string, Set<string>>>(() => new Map());
+  // An explicit empty set is an idle node. A missing set has no usable activity sample.
+  const [activeByGuid, setActiveByGuid] = useState<Map<string, Set<string> | null>>(
+    () => new Map(),
+  );
+  const onlinePending = onlinesByGuidQuery.isPending || activeInboundsQuery.isPending;
 
   const [lastOnlineMap, setLastOnlineMap] = useState<Record<string, number>>({});
 
@@ -283,13 +298,21 @@ export function useInbounds() {
       const guid =
         dbInbound.originNodeGuid || (dbInbound.nodeId != null ? `node:${dbInbound.nodeId}` : '');
       const nodeOnline = onlineByGuid.get(guid);
-      // A node absent from the active map reports no per-inbound activity, so
-      // leave its inbounds ungated. When present, only mark a client online on
-      // this inbound if its tag actually carried traffic — that's what stops a
-      // multi-inbound client lighting up every inbound it's attached to.
       const activeForNode = activeByGuid.get(guid);
-      const inboundActive =
-        activeForNode === undefined || !dbInbound.tag || activeForNode.has(dbInbound.tag);
+      let onlineAttribution: ClientRollup['onlineAttribution'] = onlinePending
+        ? 'pending'
+        : 'unavailable';
+      let inboundActive = false;
+      if (!dbInbound.enable) {
+        onlineAttribution = 'inbound';
+      } else if (activeForNode === null) {
+        onlineAttribution = nodeOnline === undefined ? 'unsupported' : 'node';
+        inboundActive = true;
+      } else if (nodeOnline !== undefined && activeForNode !== undefined && dbInbound.tag) {
+        inboundActive = activeForNode.has(dbInbound.tag);
+        // A partial report only vouches for the listed sidecar inbounds.
+        if (inboundActive || !activeForNode.has('\0')) onlineAttribution = 'inbound';
+      }
 
       if (dbInbound.enable) {
         const statsByEmail = new Map<
@@ -336,10 +359,11 @@ export function useInbounds() {
         depleted,
         expiring,
         online,
+        onlineAttribution,
         comments,
       };
     },
-    [onlineByGuid, activeByGuid, expireDiff, trafficDiff],
+    [onlineByGuid, activeByGuid, onlinePending, expireDiff, trafficDiff],
   );
 
   // Every write to a DBInbound row also replaces the dbInbounds array, so this
@@ -384,7 +408,7 @@ export function useInbounds() {
   const [syncedActiveInbounds, setSyncedActiveInbounds] = useState<unknown>();
   if (activeInboundsQuery.data && activeInboundsQuery.data !== syncedActiveInbounds) {
     setSyncedActiveInbounds(activeInboundsQuery.data);
-    setActiveByGuid(toGuidOnlineMap(activeInboundsQuery.data));
+    setActiveByGuid(toActiveInboundMap(activeInboundsQuery.data));
   }
 
   const [syncedLastOnline, setSyncedLastOnline] = useState<unknown>();
@@ -443,7 +467,7 @@ export function useInbounds() {
       nodeTraffics?: TrafficDelta[];
       onlineClients?: string[];
       onlineByGuid?: Record<string, string[]>;
-      activeInbounds?: Record<string, string[]>;
+      activeInbounds?: Record<string, string[] | null>;
       lastOnlineMap?: Record<string, number>;
     };
     if (Array.isArray(p.onlineClients)) {
@@ -454,7 +478,7 @@ export function useInbounds() {
       setOnlineByGuid((prev) => (sameGuidSets(prev, next) ? prev : next));
     }
     if (p.activeInbounds && typeof p.activeInbounds === 'object') {
-      const next = toGuidOnlineMap(p.activeInbounds);
+      const next = toActiveInboundMap(p.activeInbounds);
       setActiveByGuid((prev) => (sameGuidSets(prev, next) ? prev : next));
     }
     if (p.lastOnlineMap && typeof p.lastOnlineMap === 'object') {

@@ -194,3 +194,43 @@ func TestRemoteSnapshotRejectsTruncatedUnchangedCounters(t *testing.T) {
 		t.Fatalf("partial counters could reach full merge: %+v %v", partial, err)
 	}
 }
+
+func TestLegacySnapshotOnlyUnsupportedActivityEnablesNodeWideAttribution(t *testing.T) {
+	for _, code := range []int{200, 404, 405, 403, 500} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/panel/api/inbounds/list", "/panel/api/clients/onlines":
+					fmt.Fprint(w, `{"success":true,"obj":[]}`)
+				case "/panel/api/clients/onlinesByGuid":
+					http.NotFound(w, req)
+				case "/panel/api/clients/activeInbounds":
+					if code == http.StatusOK {
+						fmt.Fprint(w, `{"success":true,"obj":{"online-guid":[],"legacy-descendant":null}}`)
+					} else {
+						w.WriteHeader(code)
+					}
+				default:
+					fmt.Fprint(w, `{"success":true,"obj":{}}`)
+				}
+			}))
+			defer server.Close()
+			remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+			snapshot, err := remote.FetchTrafficSnapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := code == 404 || code == 405; snapshot.LegacyInboundActivity != want {
+				t.Fatalf("legacy activity=%v, want %v", snapshot.LegacyInboundActivity, want)
+			}
+			if code == http.StatusOK {
+				if idle := snapshot.ActiveInboundTree["online-guid"]; idle == nil || len(idle) != 0 {
+					t.Fatalf("lost successful idle sample: %v", snapshot.ActiveInboundTree)
+				}
+				if legacy, present := snapshot.ActiveInboundTree["legacy-descendant"]; !present || legacy != nil {
+					t.Fatalf("lost confirmed legacy descendant: %v", snapshot.ActiveInboundTree)
+				}
+			}
+		})
+	}
+}

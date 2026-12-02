@@ -1,5 +1,6 @@
 import { useMemo, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
+import { onlineStatusLabel } from './onlineStatusLabel';
 import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
 
@@ -366,9 +367,18 @@ export function useInboundColumns({
                   </Tag>
                 </Popover>
               )}
+              {cc.onlineAttribution && cc.online.length === 0 && (
+                <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
+                  {t('online')}: {onlineStatusLabel(cc, t)}
+                </Tag>
+              )}
               {cc.online.length > 0 && (
                 <Popover
-                  title={t('online')}
+                  title={
+                    cc.onlineAttribution === 'node'
+                      ? `${t('online')} (${t('pages.inbounds.node')})`
+                      : t('online')
+                  }
                   content={
                     <div className="client-email-list">
                       {cc.online.map((e) => (
@@ -383,6 +393,7 @@ export function useInboundColumns({
                     style={{ margin: 0, padding: '0 2px' }}
                   >
                     {cc.online.length}
+                    {cc.onlineAttribution === 'node' && ` (${t('pages.inbounds.node')})`}
                   </Tag>
                 </Popover>
               )}
