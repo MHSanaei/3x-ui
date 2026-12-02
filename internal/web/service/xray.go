@@ -515,7 +515,7 @@ func (s *XrayService) getXrayConfig(scopeTraffic bool) (*xray.Config, error) {
 
 	xrayConfig.RouterConfig = dropRefusedScript(xrayConfig.RouterConfig, "routing", routingScriptRefused)
 	if scopeTraffic {
-		routing, hasRegexpUsers := xray.ScopeRoutingUsers(xrayConfig.RouterConfig, xrayConfig.InboundConfigs)
+		routing, hasRegexpUsers := xray.ScopeRoutingUsers(xrayConfig.RouterConfig, xrayConfig.OutboundConfigs, xrayConfig.InboundConfigs)
 		if hasRegexpUsers {
 			xrayConfig.TrafficRoutingTemplate = xrayConfig.RouterConfig
 		}

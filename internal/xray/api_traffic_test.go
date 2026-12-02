@@ -19,6 +19,11 @@ type fakeStatsServer struct {
 	rounds [][]*statsService.Stat
 	calls  map[string]int
 	fail   map[string]error
+	users  []*statsService.UserStat
+}
+
+func (f *fakeStatsServer) GetUsersStats(context.Context, *statsService.GetUsersStatsRequest) (*statsService.GetUsersStatsResponse, error) {
+	return &statsService.GetUsersStatsResponse{Users: f.users}, nil
 }
 
 // QueryStats answers each pattern from its own round counter and, like the core, matches
@@ -129,6 +134,38 @@ func TestGetTrafficSeparatesClientsBeforeMergingByEmail(t *testing.T) {
 	merged := MergeClientTrafficByEmail(samples)
 	if len(merged) != 1 || merged[0].Up != 100 || merged[0].Down != 50 {
 		t.Fatalf("existing per-email consumer got %+v", merged)
+	}
+}
+
+func TestTrafficAndOnlineUsersKeepNamesThatResembleAnAlias(t *testing.T) {
+	const raw = "~3xui-42:ordinary"
+	scoped := ScopedClientEmail(1, raw)
+	rawStat := "user>>>" + raw + ">>>traffic>>>uplink"
+	scopedStat := "user>>>" + scoped + ">>>traffic>>>uplink"
+	api := startFakeStatsServer(t, &fakeStatsServer{
+		rounds: [][]*statsService.Stat{{stat(rawStat, 10), stat(scopedStat, 20)}, {stat(rawStat, 11), stat(scopedStat, 22)}},
+		users:  []*statsService.UserStat{{Email: raw}, {Email: scoped}},
+	})
+	if _, baseline, err := api.GetTraffic(); err != nil || len(baseline) != 1 || baseline[0].TrafficInboundID != 1 {
+		t.Fatalf("only the generated alias should have a source at baseline: %+v, %v", baseline, err)
+	}
+	_, samples, err := api.GetTraffic()
+	if err != nil || len(samples) != 2 {
+		t.Fatalf("traffic: %+v, %v", samples, err)
+	}
+	byInbound := make(map[int]int64)
+	for _, sample := range samples {
+		if sample.Email != raw {
+			t.Fatalf("ordinary name changed to %q", sample.Email)
+		}
+		byInbound[sample.TrafficInboundID] = sample.Up
+	}
+	if byInbound[0] != 1 || byInbound[1] != 2 {
+		t.Fatalf("misattributed traffic: %v", byInbound)
+	}
+	online, err := api.GetOnlineUsers()
+	if err != nil || len(online) != 2 || online[0].Email != raw || online[1].Email != raw {
+		t.Fatalf("misattributed online users: %+v, %v", online, err)
 	}
 }
 

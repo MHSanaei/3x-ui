@@ -1,7 +1,12 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,23 +36,39 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 		Id: 42, Port: freeLoopbackPort(t), Tag: "managed", Listen: "127.0.0.1", Protocol: model.VLESS,
 		Settings: fmt.Sprintf(`{"decryption":"none","clients":[{"id":%q,"email":"alice"}]}`, uuid.NewString()),
 	}
+	scopedRelayPort := freeLoopbackPort(t)
+	scopedRelayUser := xray.ScopedRelayEmail(73, "relay-ok-scoped")
+	rawRelayPort := freeLoopbackPort(t)
+	const rawRelayUser = "relay-ok-raw"
 	config := &xray.Config{
 		LogConfig: []byte(`{"loglevel":"warning"}`),
 		TrafficRoutingTemplate: []byte(`{"rules":[
 			{"type":"field","inboundTag":["api"],"outboundTag":"api"},
+			{"type":"field","inboundTag":["scoped-relay"],"outboundTag":"loop-tagged"},
+			{"type":"field","inboundTag":["raw-relay"],"outboundTag":"loop-untagged"},
 			{"type":"field","ruleTag":"numeric","user":["regexp:42"],"outboundTag":"numeric"},
+			{"type":"field","inboundTag":["second-pass"],"user":"regexp:^relay-ok-scoped$","outboundTag":"direct"},
+			{"type":"field","user":"regexp:^relay-ok-raw$","outboundTag":"direct"},
 			{"type":"field","ruleTag":"vip","user":"regexp:^vip-","outboundTag":"vip"}
 		]}`),
-		OutboundConfigs: []byte(`[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"numeric"},{"protocol":"blackhole","tag":"vip"}]`),
-		API:             []byte(`{"tag":"api","services":["HandlerService","RoutingService"]}`),
+		OutboundConfigs: []byte(`[
+			{"protocol":"blackhole","tag":"numeric"}, {"protocol":"freedom","tag":"direct"}, {"protocol":"blackhole","tag":"vip"},
+			{"protocol":"loopback","tag":"loop-tagged","settings":{"inboundTag":"second-pass"}},
+			{"protocol":"loopback","tag":"loop-untagged","settings":{}}
+		]`),
+		API: []byte(`{"tag":"api","services":["HandlerService","RoutingService"]}`),
 		InboundConfigs: []xray.InboundConfig{
 			{Listen: []byte(`"127.0.0.1"`), Port: apiPort, Protocol: "tunnel", Tag: "api", Settings: []byte(`{"rewriteAddress":"127.0.0.1"}`)},
 			*inbound.GenXrayRuntimeInboundConfig(),
 			{Listen: []byte(`"127.0.0.1"`), Port: freeLoopbackPort(t), Protocol: "socks", Tag: "raw", Settings: []byte(`{"auth":"password","accounts":[{"user":"test42","pass":"placeholder"}]}`)},
 			{Listen: []byte(`"127.0.0.1"`), Port: freeLoopbackPort(t), Protocol: "socks", Settings: []byte(`{"auth":"password","accounts":[{"user":"test42","pass":"placeholder"}]}`)},
+			{Listen: []byte(`"127.0.0.1"`), Port: scopedRelayPort, Protocol: "socks", Tag: "scoped-relay", TrafficInboundID: 73,
+				Settings: []byte(fmt.Sprintf(`{"auth":"password","accounts":[{"user":%q,"pass":"placeholder"}]}`, scopedRelayUser))},
+			{Listen: []byte(`"127.0.0.1"`), Port: rawRelayPort, Protocol: "socks", Tag: "raw-relay",
+				Settings: []byte(fmt.Sprintf(`{"auth":"password","users":[{"user":%q,"pass":"placeholder"}]}`, rawRelayUser))},
 		},
 	}
-	config.RouterConfig, _ = xray.ScopeRoutingUsers(config.TrafficRoutingTemplate, config.InboundConfigs)
+	config.RouterConfig, _ = xray.ScopeRoutingUsers(config.TrafficRoutingTemplate, config.OutboundConfigs, config.InboundConfigs)
 	untaggedInbound := config.InboundConfigs[3].Tag
 	if untaggedInbound == "" {
 		t.Fatal("untagged inbound cannot match the core's inboundTag condition")
@@ -80,11 +101,32 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 	assertRoute("managed", "alice", "")
 	assertRoute("raw", "test42", "numeric")
 	assertRoute(untaggedInbound, "test42", "numeric")
+	assertRoute("second-pass", xray.ScopedClientEmail(inbound.Id, "alice"), "")
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "routed through loopback")
+	}))
+	t.Cleanup(echo.Close)
+	for port, user := range map[int]string{scopedRelayPort: scopedRelayUser, rawRelayPort: rawRelayUser} {
+		proxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", port), User: url.UserPassword(user, "placeholder")}
+		transport := &http.Transport{Proxy: http.ProxyURL(proxy)}
+		t.Cleanup(transport.CloseIdleConnections)
+		client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
+		response, err := client.Get(echo.URL)
+		if err != nil {
+			t.Fatalf("SOCKS relay %d did not route through loopback: %v", port, err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || string(body) != "routed through loopback" {
+			t.Fatalf("response through relay %d = %q: %v", port, body, err)
+		}
+	}
 	local := runtime.NewLocal(svc.LocalRuntimeDeps())
 	if err := local.AddUser(t.Context(), &inbound, map[string]any{"id": uuid.NewString(), "email": "vip-bob"}); err != nil {
 		t.Fatal(err)
 	}
 	assertRoute("managed", "vip-bob", "vip")
+	assertRoute("second-pass", xray.ScopedClientEmail(inbound.Id, "vip-bob"), "vip")
 	assertRoute("raw", "vip-unscoped", "vip")
 	assertRoute("", "vip-probe", "vip")
 	assertRoute("managed", "alice", "")
@@ -96,4 +138,21 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRoute("new-managed", "vip-zara", "vip")
+
+	retryInbound := model.Inbound{
+		Id: 52, Port: freeLoopbackPort(t), Tag: "retry-managed", Listen: "127.0.0.1", Protocol: model.VLESS,
+		Settings: fmt.Sprintf(`{"decryption":"none","clients":[{"id":%q,"email":"plain"}]}`, uuid.NewString()),
+	}
+	previousConfig := process.GetConfig()
+	startFailure := errors.New("test: temporary bind failure")
+	change := runtime.TrafficRoutingChange{Inbound: retryInbound.GenXrayRuntimeInboundConfig()}
+	if err := svc.applyWithTrafficRouting(nil, change, func() error { return startFailure }); !errors.Is(err, startFailure) {
+		t.Fatalf("temporary startup error = %v", err)
+	}
+	if process.GetConfig() != previousConfig {
+		t.Fatal("failed inbound was recorded in the running config")
+	}
+	if err := local.AddInbound(t.Context(), &retryInbound); err != nil {
+		t.Fatalf("retry after temporary startup error: %v", err)
+	}
 }

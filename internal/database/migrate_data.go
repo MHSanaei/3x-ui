@@ -252,7 +252,24 @@ func copyAllModels(src, dst *gorm.DB) error {
 			return fmt.Errorf("copy %T: %w", m, err)
 		}
 	}
+	if dst.Dialector.Name() == "sqlite" {
+		return resyncSQLiteInboundSequence(dst)
+	}
 	return nil
+}
+
+// SQLite advances its sequence during the copy of live inbounds. Retained
+// traffic can also reserve ids, including when there are no live inbounds.
+func resyncSQLiteInboundSequence(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`UPDATE sqlite_sequence SET seq = (SELECT MAX(inbound_id) FROM client_inbound_traffics)
+			WHERE name = 'inbounds' AND seq < (SELECT MAX(inbound_id) FROM client_inbound_traffics)`).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO sqlite_sequence (name, seq)
+			SELECT 'inbounds', MAX(inbound_id) FROM client_inbound_traffics
+			HAVING MAX(inbound_id) > 0 AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'inbounds')`).Error
+	})
 }
 
 func copyTable(src, dst *gorm.DB, mdl any) (int, error) {

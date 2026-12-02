@@ -8,7 +8,9 @@ import (
 	"sync"
 )
 
-const clientTrafficPrefix = "~3xui-"
+// Panel client names cannot contain a slash. Keep generated traffic identities
+// out of that namespace, including the shortened SOCKS relay identities.
+const clientTrafficPrefix = "/3xui-"
 
 var longRelayEmails sync.Map
 

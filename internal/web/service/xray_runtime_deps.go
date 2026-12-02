@@ -69,7 +69,7 @@ func (s *XrayService) applyWithTrafficRouting(
 			inbound.TrafficRoutingUsers = append(slices.Clone(inbound.TrafficRoutingUsers), change.Alias)
 		}
 	}
-	next.RouterConfig, _ = xray.ScopeRoutingUsers(current.TrafficRoutingTemplate, next.InboundConfigs)
+	next.RouterConfig, _ = xray.ScopeRoutingUsers(current.TrafficRoutingTemplate, next.OutboundConfigs, next.InboundConfigs)
 	changed := !bytes.Equal(next.RouterConfig, current.RouterConfig)
 	if changed {
 		if err := api.ApplyRoutingConfig(next.RouterConfig); err != nil {
@@ -78,11 +78,13 @@ func (s *XrayService) applyWithTrafficRouting(
 		balancerOverrides.reapply(process, api, &next)
 	}
 	if err := apply(); err != nil {
-		if changed && change.Inbound != nil {
-			if restore := api.ApplyRoutingConfig(current.RouterConfig); restore != nil {
-				return errors.Join(err, restore)
+		if change.Inbound != nil {
+			if changed {
+				if restore := api.ApplyRoutingConfig(current.RouterConfig); restore != nil {
+					return errors.Join(err, restore)
+				}
+				balancerOverrides.reapply(process, api, current)
 			}
-			balancerOverrides.reapply(process, api, current)
 			return err
 		}
 		// A multi-peer add can partially succeed. Keep its routing until reconcile.

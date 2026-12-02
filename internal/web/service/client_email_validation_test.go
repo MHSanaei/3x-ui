@@ -12,6 +12,7 @@ func TestValidateClientEmail(t *testing.T) {
 		"alice.",
 		"alice..example",
 		"имя",
+		"~3xui-42:ordinary",
 	}
 	for _, email := range valid {
 		if err := validateClientEmail(email); err != nil {
@@ -24,6 +25,7 @@ func TestValidateClientEmail(t *testing.T) {
 		"..",
 		"i6dui/",
 		"a/b",
+		"/3xui-42:ordinary",
 		"client with spaces",
 		"back\\slash",
 		"tab\there",

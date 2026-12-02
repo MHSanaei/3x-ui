@@ -45,6 +45,9 @@ func TestCopyAllModelsIntoSQLite(t *testing.T) {
 	if err := src.Create(&xray.ClientTraffic{InboundId: 1, Email: "a@b.c", Enable: true, Up: 10, Down: 20}).Error; err != nil {
 		t.Fatalf("seed traffic: %v", err)
 	}
+	if err := src.Create(&model.ClientInboundTraffic{ClientID: 1, InboundID: 2, Up: 100}).Error; err != nil {
+		t.Fatalf("seed traffic of a deleted inbound: %v", err)
+	}
 
 	dst, err := gorm.Open(sqlite.Open(dstPath), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
@@ -79,6 +82,37 @@ func TestCopyAllModelsIntoSQLite(t *testing.T) {
 	}
 	if ct.Up != 10 || ct.Down != 20 || !ct.Enable {
 		t.Errorf("traffic mismatch: %+v", ct)
+	}
+	var retained model.ClientInboundTraffic
+	if err := dst.Take(&retained, "inbound_id = ?", 2).Error; err != nil || retained.Up != 100 {
+		t.Fatalf("deleted inbound traffic was lost: %+v, %v", retained, err)
+	}
+	newInbound := model.Inbound{UserId: 1, Port: 444, Protocol: "vless", Tag: "inbound-444"}
+	if err := dst.Create(&newInbound).Error; err != nil || newInbound.Id <= retained.InboundID {
+		t.Fatalf("new inbound id %d can reuse retained traffic id %d: %v", newInbound.Id, retained.InboundID, err)
+	}
+}
+
+func TestResyncSQLiteInboundSequenceWithoutLiveInbounds(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "panel.db")), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeGorm(db)
+	if err := db.AutoMigrate(&model.Inbound{}, &model.ClientInboundTraffic{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInboundTraffic{ClientID: 1, InboundID: 42, Up: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := resyncSQLiteInboundSequence(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbound := model.Inbound{Port: 1080, Protocol: "vless", Tag: "new"}
+	if err := db.Create(&inbound).Error; err != nil || inbound.Id != 43 {
+		t.Fatalf("new inbound = %+v, want id 43: %v", inbound, err)
 	}
 }
 

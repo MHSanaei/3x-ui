@@ -308,8 +308,9 @@ func initModels() error {
 	if IsPostgres() {
 		if err := resyncPostgresSequences(db, models); err != nil {
 			return fmt.Errorf("resync PostgreSQL sequences: %w", err)
-			return err
 		}
+	} else if err := resyncSQLiteInboundSequence(db); err != nil {
+		return fmt.Errorf("resync SQLite inbound sequence: %w", err)
 	}
 	if err := ensureClientInboundIncarnationTrigger(); err != nil {
 		return err

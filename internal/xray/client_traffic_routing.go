@@ -15,7 +15,7 @@ const ScopedRoutingProbeTag = "~3xui-routing-probe"
 
 // ScopeRoutingUsers rewrites routing for the running config. It assigns private tags
 // to untagged template inbounds when Xray needs to distinguish raw and scoped users.
-func ScopeRoutingUsers(config []byte, inbounds []InboundConfig) ([]byte, bool) {
+func ScopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]byte, bool) {
 	var routing map[string]json.RawMessage
 	var rules []map[string]json.RawMessage
 	if json.Unmarshal(config, &routing) != nil || json.Unmarshal(routing["rules"], &rules) != nil {
@@ -23,6 +23,7 @@ func ScopeRoutingUsers(config []byte, inbounds []InboundConfig) ([]byte, bool) {
 	}
 	var scoped map[string][]string
 	var whole []string
+	var loopbackUsers []string
 	var projected []map[string]json.RawMessage
 	var changed, regexpRules bool
 	usedTags := make(map[string]bool)
@@ -36,6 +37,7 @@ func ScopeRoutingUsers(config []byte, inbounds []InboundConfig) ([]byte, bool) {
 	if regexpRules {
 		tagUntaggedRoutingInbounds(inbounds)
 	}
+	loopbacks := routingLoopbackTags(outbounds)
 	for _, rule := range rules {
 		users := routingStringList(rule["user"])
 		if len(users) == 0 {
@@ -48,7 +50,14 @@ func ScopeRoutingUsers(config []byte, inbounds []InboundConfig) ([]byte, bool) {
 				inbound := &inbounds[i]
 				whole = append(whole, inbound.Tag)
 				if inbound.TrafficInboundID > 0 {
-					scoped[inbound.Tag] = inboundRoutingAliases(inbound)
+					scoped[inbound.Tag] = inboundRoutingUsers(inbound)
+				}
+				if len(loopbacks) > 0 {
+					if aliases, ok := scoped[inbound.Tag]; ok {
+						loopbackUsers = append(loopbackUsers, aliases...)
+					} else {
+						loopbackUsers = append(loopbackUsers, inboundRoutingUsers(inbound)...)
+					}
 				}
 			}
 		}
@@ -58,7 +67,7 @@ func ScopeRoutingUsers(config []byte, inbounds []InboundConfig) ([]byte, bool) {
 				continue
 			}
 			changed = true
-			projected = append(projected, scopeRegexpRoutingRule(rule, users, whole, scoped, usedTags)...)
+			projected = append(projected, scopeRegexpRoutingRule(rule, users, whole, scoped, loopbacks, loopbackUsers, usedTags)...)
 			continue
 		}
 		expanded := slices.Clone(users)
@@ -122,19 +131,43 @@ func routingStringList(raw json.RawMessage) []string {
 }
 
 func hasRegexpRoutingUser(users []string) bool {
-	return slices.ContainsFunc(users, func(user string) bool {
-		return len(user) > len("regexp:") && strings.HasPrefix(user, "regexp:")
-	})
+	return slices.ContainsFunc(users, isRegexpRoutingUser)
+}
+
+func isRegexpRoutingUser(user string) bool {
+	return len(user) > len("regexp:") && strings.HasPrefix(user, "regexp:")
+}
+
+func routingLoopbackTags(outbounds []byte) map[string]bool {
+	var entries []struct {
+		Protocol string `json:"protocol"`
+		Settings struct {
+			InboundTag string `json:"inboundTag"`
+		} `json:"settings"`
+	}
+	if json.Unmarshal(outbounds, &entries) != nil {
+		return nil
+	}
+	tags := make(map[string]bool)
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Protocol, "loopback") {
+			tags[entry.Settings.InboundTag] = true
+		}
+	}
+	return tags
 }
 
 func scopeRegexpRoutingRule(rule map[string]json.RawMessage, users, allTags []string,
-	scoped map[string][]string, usedTags map[string]bool,
+	scoped map[string][]string, loopbacks map[string]bool, loopbackUsers []string, usedTags map[string]bool,
 ) []map[string]json.RawMessage {
 	tags := routingStringList(rule["inboundTag"])
+	explicitTags := len(tags) > 0
 	var rawTags []string
-	if len(tags) == 0 {
+	if !explicitTags {
 		tags = allTags
-		rawTags = append(rawTags, ScopedRoutingProbeTag)
+		if !loopbacks[ScopedRoutingProbeTag] {
+			rawTags = append(rawTags, ScopedRoutingProbeTag)
+		}
 	}
 	var patterns []*regexp.Regexp
 	literals := make(map[string]bool)
@@ -147,19 +180,41 @@ func scopeRegexpRoutingRule(rule map[string]json.RawMessage, users, allTags []st
 			literals[user] = true
 		}
 	}
-	var scopedTags, matched []string
+	var matchedTags, matched, loopbackMatchTags []string
+	appendMatches := func(names []string) bool {
+		before := len(matched)
+		for _, name := range names {
+			_, email := SplitScopedClientEmail(name)
+			if literals[email] || slices.ContainsFunc(patterns, func(p *regexp.Regexp) bool { return p.MatchString(email) }) {
+				if isRegexpRoutingUser(name) {
+					name = "regexp:^" + regexp.QuoteMeta(name) + "$"
+				}
+				matched = append(matched, name)
+			}
+		}
+		return len(matched) > before
+	}
 	for _, tag := range tags {
+		if loopbacks[tag] {
+			if explicitTags && tag != "" {
+				loopbackMatchTags = append(loopbackMatchTags, tag)
+			}
+			continue
+		}
 		aliases, isScoped := scoped[tag]
 		if !isScoped {
 			rawTags = append(rawTags, tag)
 			continue
 		}
-		for _, alias := range aliases {
-			_, email := SplitScopedClientEmail(alias)
-			if literals[email] || slices.ContainsFunc(patterns, func(p *regexp.Regexp) bool { return p.MatchString(email) }) {
-				matched = append(matched, alias)
-				scopedTags = append(scopedTags, tag)
-			}
+		if appendMatches(aliases) {
+			matchedTags = append(matchedTags, tag)
+		}
+	}
+	// A loopback keeps the original user and replaces only the tag. A loopback
+	// tag can carry both raw and scoped users, so compare their original names.
+	if (!explicitTags && len(loopbacks) > 0) || len(loopbackMatchTags) > 0 {
+		if appendMatches(loopbackUsers) {
+			matchedTags = append(matchedTags, loopbackMatchTags...)
 		}
 	}
 	var projected []map[string]json.RawMessage
@@ -171,9 +226,13 @@ func scopeRegexpRoutingRule(rule map[string]json.RawMessage, users, allTags []st
 	if len(matched) > 0 {
 		aliasRule := maps.Clone(rule)
 		slices.Sort(matched)
-		slices.Sort(scopedTags)
 		aliasRule["user"], _ = json.Marshal(slices.Compact(matched))
-		aliasRule["inboundTag"], _ = json.Marshal(slices.Compact(scopedTags))
+		if explicitTags {
+			slices.Sort(matchedTags)
+			aliasRule["inboundTag"], _ = json.Marshal(slices.Compact(matchedTags))
+		} else {
+			delete(aliasRule, "inboundTag")
+		}
 		var tag string
 		if len(rawTags) > 0 && json.Unmarshal(aliasRule["ruleTag"], &tag) == nil && tag != "" {
 			tag += "-scoped"
@@ -188,29 +247,35 @@ func scopeRegexpRoutingRule(rule map[string]json.RawMessage, users, allTags []st
 	return projected
 }
 
-func inboundRoutingAliases(inbound *InboundConfig) []string {
-	aliases := slices.Clone(inbound.TrafficRoutingUsers)
-	var settings map[string]json.RawMessage
+func inboundRoutingUsers(inbound *InboundConfig) []string {
+	type account struct {
+		Email string `json:"email"`
+		User  string `json:"user"`
+	}
+	users := slices.Clone(inbound.TrafficRoutingUsers)
+	var settings struct {
+		Email    string    `json:"email"`
+		Accounts []account `json:"accounts"`
+		Clients  []account `json:"clients"`
+		Peers    []account `json:"peers"`
+		Users    []account `json:"users"`
+	}
 	if json.Unmarshal(inbound.Settings, &settings) != nil {
-		return aliases
+		return users
 	}
-	for _, key := range []string{"clients", "peers", "accounts"} {
-		var entries []struct {
-			Email string `json:"email"`
-			User  string `json:"user"`
-		}
-		if json.Unmarshal(settings[key], &entries) != nil {
-			continue
-		}
+	if settings.Email != "" {
+		users = append(users, settings.Email)
+	}
+	for _, entries := range [][]account{settings.Accounts, settings.Clients, settings.Peers, settings.Users} {
 		for _, entry := range entries {
-			alias := entry.Email
-			if key == "accounts" {
-				alias = entry.User
+			name := entry.Email
+			if name == "" {
+				name = entry.User
 			}
-			if id, _ := SplitScopedClientEmail(alias); id == inbound.TrafficInboundID {
-				aliases = append(aliases, alias)
+			if name != "" {
+				users = append(users, name)
 			}
 		}
 	}
-	return aliases
+	return users
 }
