@@ -2578,6 +2578,8 @@
         "udpRelayMode": "Režim preposielania UDP",
         "udpRelayModeHint": "Režim UDP klienta. Server podporuje oba.",
         "zeroRttHandshake": "Nadviazanie spojenia Zero-RTT",
+        "disableSni": "Vypnúť SNI",
+        "disableSniHint": "Tip pre klienta: zdieľacie odkazy žiadajú klientov, aby neposielali SNI. Server to nemôže vynútiť.",
         "logLevel": "Úroveň záznamov",
         "logLevelHint": "Najnižšia úroveň zaznamenávania tohto vstupu.",
         "maxIdleTime": "Najdlhší čas nečinnosti (s)",

@@ -119,6 +119,7 @@ export const TuicServerOptionSchema = z
     authentication_timeout: z.number().optional(),
     max_udp_relay_packet_size: z.number().optional(),
     sni: z.string().optional(),
+    disable_sni: z.boolean().optional(),
   })
   .loose();
 

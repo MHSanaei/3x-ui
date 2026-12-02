@@ -2457,6 +2457,8 @@
         "udpRelayMode": "Mode Relai UDP",
         "udpRelayModeHint": "Mode UDP klien. Server mendukung keduanya.",
         "zeroRttHandshake": "Jabat Tangan 0-RTT",
+        "disableSni": "Nonaktifkan SNI",
+        "disableSniHint": "Petunjuk klien: tautan berbagi meminta klien tidak mengirim SNI. Server tidak dapat memaksakannya.",
         "logLevel": "Tingkat Log",
         "logLevelHint": "Level log minimum untuk inbound ini.",
         "maxIdleTime": "Waktu Diam Maks (dtk)",

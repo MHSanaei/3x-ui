@@ -87,6 +87,47 @@ func TestGenTuicLinkExplicitParams(t *testing.T) {
 	}
 }
 
+func TestGenTuicLinkClientTLSHints(t *testing.T) {
+	const client = `"clients":[{"uuid":"11111111-1111-1111-1111-111111111111","password":"testpassword","email":"user@test"}]`
+	cases := []struct {
+		name          string
+		server        string
+		wantZeroRTT   string
+		wantNoSNI     string
+		zeroRTTAbsent bool
+	}{
+		{name: "defaults enable 0-RTT and keep SNI", server: `{"certificate":"/c","private_key":"/k"}`, wantZeroRTT: "1"},
+		{name: "0-RTT off is omitted", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":false}`, zeroRTTAbsent: true},
+		{name: "disable_sni is exported", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":false,"disable_sni":true}`, zeroRTTAbsent: true, wantNoSNI: "1"},
+		{name: "both on", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":true,"disable_sni":true}`, wantZeroRTT: "1", wantNoSNI: "1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound := &model.Inbound{
+				Listen:   "198.51.100.1",
+				Port:     8443,
+				Protocol: model.TUIC,
+				Settings: `{"server":` + tc.server + `,` + client + `}`,
+			}
+			u, err := url.Parse((&SubService{}).genTuicLink(inbound, "user@test"))
+			if err != nil {
+				t.Fatalf("link does not parse: %v", err)
+			}
+			q := u.Query()
+			if tc.zeroRTTAbsent {
+				if q.Has("zero_rtt_handshake") {
+					t.Fatalf("zero_rtt_handshake = %q, want it omitted", q.Get("zero_rtt_handshake"))
+				}
+			} else if q.Get("zero_rtt_handshake") != tc.wantZeroRTT {
+				t.Fatalf("zero_rtt_handshake = %q, want %q", q.Get("zero_rtt_handshake"), tc.wantZeroRTT)
+			}
+			if q.Get("disable_sni") != tc.wantNoSNI {
+				t.Fatalf("disable_sni = %q, want %q", q.Get("disable_sni"), tc.wantNoSNI)
+			}
+		})
+	}
+}
+
 func TestGenTuicLinkExternalProxyFanOut(t *testing.T) {
 	inbound := &model.Inbound{
 		Listen:         "0.0.0.0",

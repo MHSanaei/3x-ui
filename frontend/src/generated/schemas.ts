@@ -6212,6 +6212,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "congestion_control": {
         "type": "string"
       },
+      "disable_sni": {
+        "type": "boolean"
+      },
       "log_level": {
         "type": "string"
       },

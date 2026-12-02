@@ -2457,6 +2457,8 @@
         "udpRelayMode": "UDP 转发模式",
         "udpRelayModeHint": "客户端 UDP 模式。服务器支持两种模式。",
         "zeroRttHandshake": "0-RTT 握手",
+        "disableSni": "禁用 SNI",
+        "disableSniHint": "客户端提示：分享链接会要求客户端不发送 SNI。服务器无法强制执行。",
         "logLevel": "日志级别",
         "logLevelHint": "此入站的最低日志级别。",
         "maxIdleTime": "最大空闲时间 (秒)",

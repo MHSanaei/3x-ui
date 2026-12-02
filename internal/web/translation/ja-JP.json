@@ -2457,6 +2457,8 @@
         "udpRelayMode": "UDP リレーモード",
         "udpRelayModeHint": "クライアントの UDP モード。サーバーは両方に対応。",
         "zeroRttHandshake": "0-RTT ハンドシェイク",
+        "disableSni": "SNI を無効化",
+        "disableSniHint": "クライアント向けのヒント: 共有リンクでクライアントに SNI を送らないよう依頼します。サーバー側では強制できません。",
         "logLevel": "ログレベル",
         "logLevelHint": "このインバウンドの最低ログレベル。",
         "maxIdleTime": "最大アイドル時間 (秒)",

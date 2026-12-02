@@ -361,6 +361,7 @@ export function createDefaultTuicInboundSettings(): TuicInboundSettings {
       authentication_timeout: 3,
       max_udp_relay_packet_size: 1500,
       sni: '',
+      disable_sni: false,
     },
     clients: [],
   };
