@@ -52,6 +52,9 @@ func queueNodeResets(tx *gorm.DB, emails []string) ([]int, error) {
 	if len(pairs) == 0 {
 		return nil, nil
 	}
+	if err := markInboundUsageAwaitingReset(tx, emails); err != nil {
+		return nil, err
+	}
 	now := time.Now().UnixNano()
 	rows := make([]model.NodePendingReset, 0, len(pairs))
 	nodes := make(map[int]struct{})

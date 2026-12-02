@@ -181,6 +181,20 @@ func TestAggregateTuicClientTrafficPreservesStableIdentityAcrossEmailRename(t *t
 	}
 }
 
+func TestAggregateTuicClientTrafficKeepsOneTrafficIDOnTwoInbounds(t *testing.T) {
+	got := aggregateTuicClientTraffic([]tuic.ClientTrafficDelta{
+		{Email: "shared", TrafficID: 3, InboundID: 4, Up: 10},
+		{Email: "shared", TrafficID: 3, InboundID: 5, Up: 20},
+	}, nil)
+	byInbound := make(map[int]int64)
+	for _, row := range got {
+		byInbound[row.TrafficInboundID] = row.Up
+	}
+	if len(got) != 2 || byInbound[4] != 10 || byInbound[5] != 20 {
+		t.Fatalf("TUIC samples lost their inbound identity: %+v", got)
+	}
+}
+
 func TestTuicSpeedSampleIntervalUsesElapsedPollTime(t *testing.T) {
 	current := time.Date(2026, time.October, 3, 12, 0, 10, 0, time.UTC)
 	previous := current.Add(-12 * time.Second)

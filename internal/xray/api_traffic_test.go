@@ -101,6 +101,37 @@ func TestGetTrafficFirstPollIsBaselineOnly(t *testing.T) {
 	}
 }
 
+func TestGetTrafficSeparatesClientsBeforeMergingByEmail(t *testing.T) {
+	first := "user>>>" + ScopedClientEmail(1, "shared") + ">>>traffic>>>uplink"
+	second := "user>>>" + ScopedClientEmail(2, "shared") + ">>>traffic>>>downlink"
+	api := startFakeStats(t, [][]*statsService.Stat{
+		{stat(first, 900), stat(second, 400)},
+		{stat(first, 1000), stat(second, 450)},
+	})
+	_, baseline, err := api.GetTraffic()
+	if err != nil || len(baseline) != 2 || !baseline[0].TrafficObservationOnly || !baseline[1].TrafficObservationOnly {
+		t.Fatalf("expected confirmed zero deltas on baseline: %+v, %v", baseline, err)
+	}
+	_, samples, err := api.GetTraffic()
+	if err != nil || len(samples) != 2 {
+		t.Fatalf("pair samples: %+v, %v", samples, err)
+	}
+	byInbound := make(map[int]int64)
+	for _, sample := range samples {
+		if sample.Email != "shared" {
+			t.Fatalf("sample leaked the core identity: %q", sample.Email)
+		}
+		byInbound[sample.TrafficInboundID] = sample.Up + sample.Down
+	}
+	if byInbound[1] != 100 || byInbound[2] != 50 {
+		t.Fatalf("samples were misattributed: %v", byInbound)
+	}
+	merged := MergeClientTrafficByEmail(samples)
+	if len(merged) != 1 || merged[0].Up != 100 || merged[0].Down != 50 {
+		t.Fatalf("existing per-email consumer got %+v", merged)
+	}
+}
+
 // TestGetTrafficCountsNewStatFromZero is the regression for a new client's
 // traffic being dropped: xray creates a counter on first use, so a name that
 // appears after the baseline poll starts at zero and every byte in it is new.

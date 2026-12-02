@@ -1764,17 +1764,6 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 			needRestart = true
 		}
 	}
-	if !database.IsPostgres() {
-		var count int64
-		if err := db.Model(&model.Inbound{}).Count(&count).Error; err != nil {
-			return needRestart, nodePush, err
-		}
-		if count == 0 {
-			if err := db.Exec("DELETE FROM sqlite_sequence WHERE name = ?", "inbounds").Error; err != nil {
-				return needRestart, nodePush, err
-			}
-		}
-	}
 	// Drop the egress SOCKS bridge a routed mtproto inbound left in the config.
 	if mtprotoRoutesThroughXray(&ib) {
 		needRestart = true
@@ -1782,9 +1771,13 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	return needRestart, nodePush, nil
 }
 
-// deleteInboundRow removes an inbound and every row keyed by its id; SQLite
-// hands a freed id out again, so anything left behind binds to the next inbound.
+// Measured traffic keeps the deleted inbound's ID and final name until reset.
 func (s *InboundService) deleteInboundRow(tx *gorm.DB, id int) error {
+	name := tx.Model(&model.Inbound{}).Select("COALESCE(NULLIF(remark, ''), tag)").Where("id = ?", id)
+	if err := tx.Model(&model.ClientInboundTraffic{}).Where("inbound_id = ?", id).
+		Update("inbound_name", name).Error; err != nil {
+		return err
+	}
 	if err := s.clientService.DetachInbound(tx, id); err != nil {
 		return err
 	}

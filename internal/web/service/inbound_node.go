@@ -279,7 +279,10 @@ func (write nodeClientTrafficWrite) apply(tx *gorm.DB, now int64) error {
 		).Error; err != nil {
 			return err
 		}
-		return clearGlobalTraffic(tx, cs.Email)
+		if err := clearGlobalTraffic(tx, cs.Email); err != nil {
+			return err
+		}
+		return resetClientInboundUsage(tx, []string{cs.Email})
 	}
 	if write.frozen {
 		return tx.Exec(
@@ -1261,6 +1264,13 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			delete(dippedWhileFrozen, email)
 		}
 	}
+	pairCounters := mappedNodeUsage(snap, tagToCentral)
+	pairResets, err := remoteInboundUsageResets(tx, nodeID, pairCounters, owedResets)
+	if err != nil {
+		return false, err
+	}
+	observedReset := make(map[string]bool, len(pairResets))
+	renewedWithNode := make(map[string]bool)
 	for _, snapIb := range snap.Inbounds {
 		if snapIb == nil {
 			continue
@@ -1296,7 +1306,8 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			// pre-reset counters: only usage may move for this client.
 			_, owed := owedResets[cs.Email]
 			_, onlyUsage := usageOnly[strings.ToLower(cs.Email)]
-			clientFrozen := lifecycleFrozen || owed || onlyUsage
+			newPeriod, waitingForPeriod := pairResets[cs.Email]
+			clientFrozen := lifecycleFrozen || owed || onlyUsage || (waitingForPeriod && !newPeriod)
 
 			base, seen := nodeBaselines[cs.Email]
 			var deltaUp, deltaDown int64
@@ -1310,6 +1321,13 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			}
 			// A dip seen while frozen stays owed until an unfrozen tick judges it.
 			counterDipped := dippedWhileFrozen[cs.Email] || (seen && (canon.Up < base.Up || canon.Down < base.Down))
+			if waitingForPeriod && !newPeriod {
+				deltaUp, deltaDown = 0, 0
+			} else if newPeriod && !observedReset[cs.Email] {
+				deltaUp, deltaDown = canon.Up, canon.Down
+				counterDipped = false
+				observedReset[cs.Email] = true
+			}
 
 			if _, rowExists := statByEmail[cs.Email]; !rowExists {
 				if dirty {
@@ -1386,6 +1404,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				// A renewal starts a fresh quota window: adopt the node's counters
 				// and enable state, drop stale pushes (mirrors autoRenewClients).
 				trafficWrites = append(trafficWrites, nodeClientTrafficWrite{stats: cs, canon: canon, renewed: true})
+				renewedWithNode[cs.Email] = true
 				existing.Up = canon.Up
 				existing.Down = canon.Down
 				existing.Enable = cs.Enable
@@ -1602,6 +1621,12 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 	}
 
+	if err := mergeRemoteInboundUsage(tx, nodeID, now, pairCounters, owedResets, renewedWithNode); err != nil {
+		return false, err
+	}
+	if err := recordNodeUsageResetAccounting(tx, nodeID, observedReset); err != nil {
+		return false, err
+	}
 	if err := tx.Commit().Error; err != nil {
 		return false, err
 	}

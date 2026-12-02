@@ -120,6 +120,18 @@ type ClientTrafficDelta struct {
 	Down      int64
 }
 
+func (ur *UserRegistry) trafficObservations(inboundID int) []ClientTrafficDelta {
+	ur.mu.Lock()
+	defer ur.mu.Unlock()
+	observed := make([]ClientTrafficDelta, 0, len(ur.users))
+	for _, user := range ur.users {
+		observed = append(observed, ClientTrafficDelta{
+			TrafficID: user.TrafficID, Email: user.Email, UUID: user.UUIDStr, InboundID: inboundID,
+		})
+	}
+	return observed
+}
+
 // CollectTrafficDeltas drains and returns byte deltas for all users since the last call.
 func (ur *UserRegistry) CollectTrafficDeltas() []ClientTrafficDelta {
 	ur.mu.Lock()

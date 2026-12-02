@@ -1174,6 +1174,16 @@ export interface Node {
   xrayVersion: string;
 }
 
+export interface NodeClientInboundTraffic {
+  down: number;
+  email: string;
+  inboundId: number;
+  lifetimeDown: number;
+  lifetimeUp: number;
+  period: number;
+  up: number;
+}
+
 export interface NodeClientTraffic {
   down: number;
   email: string;
@@ -1272,6 +1282,7 @@ export interface NodeTelemetry {
 
 export interface NodeTrafficSnapshotV1 {
   activeInboundTree: Record<string, string[]>;
+  clientInboundTraffic?: NodeClientInboundTraffic[];
   clients: NodeClientTraffic[];
   inboundTraffic: NodeInboundTraffic[];
   lastOnlineMap: Record<string, number>;

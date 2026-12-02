@@ -50,6 +50,13 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
 			return err
 		}
+		if err := tx.Table("client_inbound_traffics t").
+			Select("t.inbound_id, c.email, t.period, t.up, t.down, t.lifetime_up, t.lifetime_down").
+			Joins("JOIN clients c ON c.id = t.client_id").
+			Where("t.inbound_id IN (?) AND t.started_at > 0", owned).Order("t.inbound_id, t.client_id").
+			Scan(&result.ClientInboundTraffic).Error; err != nil {
+			return err
+		}
 		hash := sha256.New()
 		encoder := json.NewEncoder(hash)
 		for _, value := range []any{nodeSnapshotBootID, database.ConnectionGeneration(), guid, userID, memberships} {

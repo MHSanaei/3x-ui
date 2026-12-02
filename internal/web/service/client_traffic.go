@@ -318,6 +318,9 @@ func zeroClientTraffics(tx *gorm.DB, emails, keepOff []string) (int64, error) {
 	if err := archiveClosedWindowsTx(tx, emails, trafficWindowReset); err != nil {
 		return 0, err
 	}
+	if err := resetClientInboundUsage(tx, emails); err != nil {
+		return 0, err
+	}
 	var affected int64
 	reset := map[string]any{"enable": true, "up": 0, "down": 0}
 	if emails == nil {

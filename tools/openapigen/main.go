@@ -98,7 +98,7 @@ func run(root, outDir string) error {
 		},
 		{
 			Path:        resolveRel(root, "internal/web/runtime"),
-			StructAllow: setOf("NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption"),
+			StructAllow: setOf("NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeClientInboundTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption"),
 		},
 		{
 			Path: resolveRel(root, "internal/web/service"),

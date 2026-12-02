@@ -134,7 +134,7 @@ func (m *Manager) appendPendingTrafficLocked(deltas []ClientTrafficDelta) {
 	for _, delta := range deltas {
 		key := delta.Email
 		if delta.TrafficID > 0 {
-			key = fmt.Sprintf("traffic:%d", delta.TrafficID)
+			key = fmt.Sprintf("traffic:%d:%d", delta.InboundID, delta.TrafficID)
 		}
 		if delta.TrafficID == 0 && delta.InboundID > 0 && delta.UUID != "" {
 			key = fmt.Sprintf("%d:%s", delta.InboundID, delta.UUID)
@@ -182,6 +182,18 @@ type InboundTrafficDelta struct {
 func (m *Manager) CollectClientTraffic() []ClientTrafficDelta {
 	_, clients := m.CollectAllTraffic()
 	return clients
+}
+
+func (m *Manager) ClientTrafficObservations() []ClientTrafficDelta {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var observed []ClientTrafficDelta
+	for _, mg := range m.servers {
+		if s := mg.server; s != nil && s.IsRunning() {
+			observed = append(observed, s.users.trafficObservations(s.id)...)
+		}
+	}
+	return observed
 }
 
 func (m *Manager) CollectAllTraffic() ([]InboundTrafficDelta, []ClientTrafficDelta) {

@@ -109,7 +109,7 @@ func (j *XrayTrafficJob) Run() {
 	if sample == nil {
 		return
 	}
-	traffics, clientTraffics := sample.traffics, sample.clients
+	traffics, clientTraffics := sample.traffics, xray.MergeClientTrafficByEmail(sample.clients)
 	if clientsDisabled {
 		j.xrayService.ApplyPendingDepletionRestart()
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)

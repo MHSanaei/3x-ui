@@ -77,8 +77,8 @@ func TestCollectTrafficReportsFrontedBytes(t *testing.T) {
 	}
 	for i, want := range wants {
 		clients, fronted, _, _ := mgr.CollectTraffic()
-		if len(clients) != 0 {
-			t.Fatalf("scrape %d: fronted bytes must not be attributed to a client: %+v", i+1, clients)
+		if len(clients) != 1 || clients[0].InboundID != 1 || clients[0].Up != 0 || clients[0].Down != 0 {
+			t.Fatalf("scrape %d: expected only a confirmed zero client delta: %+v", i+1, clients)
 		}
 		if !reflect.DeepEqual(fronted, want) {
 			t.Fatalf("scrape %d: fronted = %+v, want %+v", i+1, fronted, want)
@@ -108,7 +108,7 @@ func TestCollectTrafficWithoutFrontingCounters(t *testing.T) {
 	if !reflect.DeepEqual(tags, []string{"inbound-1"}) {
 		t.Fatalf("successfully polled inbounds = %v, want [inbound-1]", tags)
 	}
-	if want := []Traffic{{Tag: "inbound-1", Email: "alice", Up: 10, Down: 20}}; !reflect.DeepEqual(clients, want) {
+	if want := []Traffic{{InboundID: 1, Tag: "inbound-1", Email: "alice", Up: 10, Down: 20}}; !reflect.DeepEqual(clients, want) {
 		t.Fatalf("clients = %+v, want %+v", clients, want)
 	}
 	if len(fronted) != 0 {

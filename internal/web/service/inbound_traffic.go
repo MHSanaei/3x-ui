@@ -167,10 +167,14 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	if len(traffics) == 0 {
 		return nil
 	}
-	traffics, err = canonicalizeClientTraffic(tx, traffics)
+	traffics, err = resolveTuicClientTraffic(tx, traffics)
 	if err != nil {
-		return fmt.Errorf("resolve client traffic identities: %w", err)
+		return fmt.Errorf("resolve TUIC traffic identities: %w", err)
 	}
+	if err = addLocalInboundUsage(tx, traffics); err != nil {
+		return fmt.Errorf("record client traffic by inbound: %w", err)
+	}
+	traffics = xray.MergeClientTrafficByEmail(traffics)
 
 	emails := make([]string, 0, len(traffics))
 	for _, traffic := range traffics {
@@ -254,42 +258,44 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	return nil
 }
 
-func canonicalizeClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, error) {
-	byEmail := make(map[string]*xray.ClientTraffic, len(traffics))
+func resolveTuicClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, error) {
+	ids := make(map[int]struct{})
+	for _, traffic := range traffics {
+		if traffic != nil && traffic.TuicTrafficID > 0 {
+			ids[traffic.TuicTrafficID] = struct{}{}
+		}
+	}
+	if len(ids) == 0 {
+		return traffics, nil
+	}
+	emails := make(map[int]string, len(ids))
+	for batch := range slices.Chunk(slices.Sorted(maps.Keys(ids)), sqlInChunk) {
+		var owners []xray.ClientTraffic
+		if err := tx.Select("id, email").Where("id IN ?", batch).Find(&owners).Error; err != nil {
+			return nil, err
+		}
+		for _, owner := range owners {
+			emails[owner.Id] = owner.Email
+		}
+	}
+	resolved := make([]*xray.ClientTraffic, 0, len(traffics))
 	for _, traffic := range traffics {
 		if traffic == nil {
 			continue
 		}
-		email := traffic.Email
-		if traffic.TuicTrafficID > 0 {
-			var owner xray.ClientTraffic
-			err := tx.Select("email").Where("id = ?", traffic.TuicTrafficID).Take(&owner).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			email = owner.Email
-		}
-		current := byEmail[email]
-		if current == nil {
-			copy := *traffic
-			copy.Email = email
-			copy.TuicUUID = ""
-			copy.TuicInboundId = 0
-			byEmail[email] = &copy
+		if traffic.TuicTrafficID <= 0 {
+			resolved = append(resolved, traffic)
 			continue
 		}
-		current.Up += traffic.Up
-		current.Down += traffic.Down
-		current.Enable = current.Enable || traffic.Enable
+		email, found := emails[traffic.TuicTrafficID]
+		if !found {
+			continue
+		}
+		copy := *traffic
+		copy.Email = email
+		resolved = append(resolved, &copy)
 	}
-	result := make([]*xray.ClientTraffic, 0, len(byEmail))
-	for _, traffic := range byEmail {
-		result = append(result, traffic)
-	}
-	return result, nil
+	return resolved, nil
 }
 
 func (s *InboundService) adjustTraffics(tx *gorm.DB, dbClientTraffics []*xray.ClientTraffic) ([]*xray.ClientTraffic, map[string]int64, error) {
@@ -625,6 +631,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	if err = archiveClosedWindowsTx(tx, renewedEmails, trafficWindowRenew); err != nil {
 		return false, 0, err
 	}
+	if err = resetClientInboundUsage(tx, renewedEmails); err != nil {
+		return false, 0, err
+	}
 	if err = logClientChangesTx(tx, renewedExpiries); err != nil {
 		return false, 0, err
 	}
@@ -635,6 +644,9 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	// A renewed client starts a fresh quota window: drop the cross-panel rows
 	// too, or the stale pushed totals would re-deplete it immediately.
 	if err = clearGlobalTraffic(tx, renewedEmails...); err != nil {
+		return false, 0, err
+	}
+	if _, err = queueNodeResets(tx, renewedEmails); err != nil {
 		return false, 0, err
 	}
 	mutationBatch.renewedEmails = append(mutationBatch.renewedEmails, renewedEmails...)
@@ -902,6 +914,9 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 			return err
 		}
 		if err := archiveClosedWindowsTx(tx, []string{clientEmail}, trafficWindowReset); err != nil {
+			return err
+		}
+		if err := resetClientInboundUsage(tx, []string{clientEmail}); err != nil {
 			return err
 		}
 		if err := tx.Save(traffic).Error; err != nil {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // EgressBasePort is the loopback port the panel's SOCKS5 egress server tries
@@ -286,7 +287,7 @@ func (s *socks5EgressServer) handleConn(conn net.Conn) {
 		if _, err := io.ReadFull(conn, uname); err != nil {
 			return
 		}
-		user = string(uname)
+		_, user = xray.SplitScopedClientEmail(string(uname))
 		var plen [1]byte
 		if _, err := io.ReadFull(conn, plen[:]); err != nil {
 			return

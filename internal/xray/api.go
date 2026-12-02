@@ -56,7 +56,7 @@ import (
 // so recompiling these per call is wasted work.
 var (
 	trafficRegex       = regexp.MustCompile(`(inbound|outbound)>>>([^>]+)>>>traffic>>>(downlink|uplink)`)
-	clientTrafficRegex = regexp.MustCompile(`user>>>([^>]+)>>>traffic>>>(downlink|uplink)`)
+	clientTrafficRegex = regexp.MustCompile(`^user>>>(.+)>>>traffic>>>(downlink|uplink)$`)
 )
 
 // statsFamilies are polled one query each: outbound counters are named after third-party
@@ -1171,6 +1171,11 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 			lastValue, ok := x.StatsLastValues[stat.Name]
 			x.StatsLastValues[stat.Name] = stat.Value
 			if baselinePass {
+				if matches := clientTrafficRegex.FindStringSubmatch(stat.Name); len(matches) == 3 {
+					if id, _ := SplitScopedClientEmail(matches[1]); id > 0 {
+						processClientTraffic(matches, 0, emailTrafficMap)
+					}
+				}
 				continue
 			}
 			if !ok || stat.Value < lastValue {
@@ -1206,7 +1211,12 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 		x.StatsLastValues = pruned
 	}
 
-	return mapToSlice(tagTrafficMap), mapToSlice(emailTrafficMap), nil
+	clients := mapToSlice(emailTrafficMap)
+	for _, traffic := range clients {
+		traffic.TrafficInboundID, traffic.Email = SplitScopedClientEmail(traffic.Email)
+		traffic.TrafficObservationOnly = traffic.TrafficInboundID > 0 && traffic.Up == 0 && traffic.Down == 0
+	}
+	return mapToSlice(tagTrafficMap), clients, nil
 }
 
 // OnlineIP is one source address of a live connection, with the unix time (seconds)
@@ -1254,7 +1264,8 @@ func (x *XrayAPI) GetOnlineUsers() ([]OnlineUser, error) {
 			}
 			ips = append(ips, OnlineIP{IP: entry.GetIp(), LastSeen: entry.GetLastSeen()})
 		}
-		users = append(users, OnlineUser{Email: u.GetEmail(), IPs: ips})
+		_, email := SplitScopedClientEmail(u.GetEmail())
+		users = append(users, OnlineUser{Email: email, IPs: ips})
 	}
 	return users, nil
 }

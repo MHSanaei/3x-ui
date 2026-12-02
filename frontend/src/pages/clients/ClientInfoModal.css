@@ -33,6 +33,13 @@
   margin-left: 6px;
 }
 
+.client-inbound-traffic {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;

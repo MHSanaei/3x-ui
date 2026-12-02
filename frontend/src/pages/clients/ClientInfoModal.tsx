@@ -22,6 +22,7 @@ import { LinkTags, linkMetaText, parseLinkParts } from '@/lib/xray/link-label';
 import { QrPanel } from '@/pages/inbounds/qr';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
 import ConfigBlock from '@/components/clients/ConfigBlock';
+import ClientInboundTraffic from './ClientInboundTraffic';
 import {
   buildWireguardDeviceConfigs,
   findWireguardInbounds,
@@ -422,6 +423,7 @@ export default function ClientInfoModal({
                       {SizeFormatter.sizeFormat(used)} /{' '}
                       {totalBytes > 0 ? SizeFormatter.sizeFormat(totalBytes) : '∞'}
                     </span>
+                    {open && <ClientInboundTraffic email={client.email} />}
                   </td>
                 </tr>
                 <tr>

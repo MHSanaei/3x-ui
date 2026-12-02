@@ -1273,7 +1273,7 @@ func (s *ServerService) UpdateXray(version string) error {
 	}
 	defer os.Remove(staged)
 
-	xrayConfig, err := s.xrayService.GetXrayConfig()
+	xrayConfig, err := s.xrayService.getXrayConfig(true)
 	if err != nil {
 		return err
 	}
@@ -1382,7 +1382,7 @@ func parseAccessLogFields(line string) LogEntry {
 		} else if strings.HasSuffix(part, "]") {
 			entry.Outbound = part[:len(part)-1]
 		} else if part == "email:" && i+1 < len(parts) {
-			entry.Email = parts[i+1]
+			_, entry.Email = xray.SplitScopedClientEmail(parts[i+1])
 		}
 	}
 

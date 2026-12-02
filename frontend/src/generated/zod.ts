@@ -1260,6 +1260,17 @@ export const NodeSchema = z.object({
 });
 export type Node = z.infer<typeof NodeSchema>;
 
+export const NodeClientInboundTrafficSchema = z.object({
+  down: z.number().int(),
+  email: z.string(),
+  inboundId: z.number().int(),
+  lifetimeDown: z.number().int(),
+  lifetimeUp: z.number().int(),
+  period: z.number().int(),
+  up: z.number().int(),
+});
+export type NodeClientInboundTraffic = z.infer<typeof NodeClientInboundTrafficSchema>;
+
 export const NodeClientTrafficSchema = z.object({
   down: z.number().int(),
   email: z.string(),
@@ -1367,6 +1378,7 @@ export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
 export const NodeTrafficSnapshotV1Schema = z.object({
   activeInboundTree: z.record(z.string(), z.array(z.string())),
+  clientInboundTraffic: z.array(z.lazy(() => NodeClientInboundTrafficSchema)).optional(),
   clients: z.array(z.lazy(() => NodeClientTrafficSchema)),
   inboundTraffic: z.array(z.lazy(() => NodeInboundTrafficSchema)),
   lastOnlineMap: z.record(z.string(), z.number().int()),

@@ -5088,6 +5088,47 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "NodeClientInboundTraffic": {
+    "description": "NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.",
+    "properties": {
+      "down": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "email": {
+        "type": "string"
+      },
+      "inboundId": {
+        "type": "integer"
+      },
+      "lifetimeDown": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "lifetimeUp": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "period": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "down",
+      "email",
+      "inboundId",
+      "lifetimeDown",
+      "lifetimeUp",
+      "period",
+      "up"
+    ],
+    "type": "object"
+  },
   "NodeClientTraffic": {
     "properties": {
       "down": {
@@ -5519,7 +5560,6 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "NodeTrafficSnapshotV1": {
-    "description": "NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.",
     "properties": {
       "activeInboundTree": {
         "additionalProperties": {
@@ -5529,6 +5569,12 @@ export const SCHEMAS: Record<string, unknown> = {
           "type": "array"
         },
         "type": "object"
+      },
+      "clientInboundTraffic": {
+        "items": {
+          "$ref": "#/components/schemas/NodeClientInboundTraffic"
+        },
+        "type": "array"
       },
       "clients": {
         "items": {

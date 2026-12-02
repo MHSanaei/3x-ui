@@ -65,11 +65,13 @@ func rollUpMtprotoTraffic(
 	inboundDown := make(map[string]int64)
 	for _, d := range deltas {
 		clientTraffics = append(clientTraffics, &xray.ClientTraffic{
-			Email: d.Email,
-			Up:    d.Up,
-			Down:  d.Down,
+			Email:                  d.Email,
+			Up:                     d.Up,
+			Down:                   d.Down,
+			TrafficInboundID:       d.InboundID,
+			TrafficObservationOnly: d.Up == 0 && d.Down == 0,
 		})
-		if !routedTags[d.Tag] {
+		if !routedTags[d.Tag] && (d.Up > 0 || d.Down > 0) {
 			inboundUp[d.Tag] += d.Up
 			inboundDown[d.Tag] += d.Down
 		}

@@ -123,10 +123,11 @@ func (inst Instance) secretsFingerprint() string {
 // Traffic is a per-client traffic delta scraped from an mtg /stats endpoint. Tag
 // is the owning inbound's tag and Email is the client the bytes belong to.
 type Traffic struct {
-	Tag   string
-	Email string
-	Up    int64
-	Down  int64
+	InboundID int
+	Tag       string
+	Email     string
+	Up        int64
+	Down      int64
 }
 
 // FrontedTraffic is what an mtg process relayed to its fronting target since the
@@ -475,13 +476,11 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string, []str
 			if u.Connections > 0 {
 				online = append(online, email)
 			}
-			prev, had := s.last[email]
-			if !had {
-				continue
+			var up, down int64
+			if prev, had := s.last[email]; had {
+				up, down = now.since(prev)
 			}
-			if du, dd := now.since(prev); du > 0 || dd > 0 {
-				out = append(out, Traffic{Tag: s.tag, Email: email, Up: du, Down: dd})
-			}
+			out = append(out, Traffic{InboundID: s.id, Tag: s.tag, Email: email, Up: up, Down: down})
 		}
 		// mtg counts fronted bytes from zero at start, the same point this baseline begins.
 		frontedNow := stats.Fronting.counters()

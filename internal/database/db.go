@@ -88,6 +88,7 @@ func allModels() []any {
 		&model.Host{},
 		&model.HostTombstone{},
 		&model.NodeClientTraffic{},
+		&model.ClientInboundTraffic{},
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},

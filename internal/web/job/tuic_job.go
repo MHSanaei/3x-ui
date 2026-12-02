@@ -47,7 +47,7 @@ func (j *TuicJob) Run() {
 	_, clientDeltas := mgr.CollectAllTraffic()
 	onlineEmails, activeTags := mgr.GetActiveClients(30 * time.Second)
 
-	clientTraffics := aggregateTuicClientTraffic(clientDeltas, onlineEmails)
+	clientTraffics := aggregateTuicClientTraffic(append(clientDeltas, mgr.ClientTrafficObservations()...), onlineEmails)
 	sampledAt := time.Now()
 	sampleInterval := tuicSpeedSampleInterval(j.lastSpeedSample, sampledAt)
 
@@ -67,7 +67,7 @@ func (j *TuicJob) Run() {
 		}
 	}
 	if persisted {
-		websocket.BroadcastTraffic(tuicSpeedPayload(clientTraffics, sampleInterval))
+		websocket.BroadcastTraffic(tuicSpeedPayload(xray.MergeClientTrafficByEmail(clientTraffics), sampleInterval))
 		j.lastSpeedSample = sampledAt
 	}
 
@@ -111,14 +111,17 @@ func aggregateTuicClientTraffic(clientDeltas []tuic.ClientTrafficDelta, onlineEm
 	for _, cd := range clientDeltas {
 		key := cd.Email
 		if cd.TrafficID > 0 {
-			key = fmt.Sprintf("traffic:%d", cd.TrafficID)
+			key = fmt.Sprintf("traffic:%d:%d", cd.InboundID, cd.TrafficID)
 		}
 		if cd.TrafficID == 0 && cd.InboundID > 0 && cd.UUID != "" {
 			key = fmt.Sprintf("tuic:%d:%s", cd.InboundID, cd.UUID)
 		}
 		traffic := clientTrafficMap[key]
 		if traffic == nil {
-			traffic = &xray.ClientTraffic{Email: cd.Email, TuicTrafficID: cd.TrafficID, TuicUUID: cd.UUID, TuicInboundId: cd.InboundID}
+			traffic = &xray.ClientTraffic{
+				Email: cd.Email, TuicTrafficID: cd.TrafficID, TuicUUID: cd.UUID, TuicInboundId: cd.InboundID,
+				TrafficInboundID: cd.InboundID,
+			}
 			clientTrafficMap[key] = traffic
 		}
 		traffic.Up += cd.Up
@@ -136,6 +139,7 @@ func aggregateTuicClientTraffic(clientDeltas []tuic.ClientTrafficDelta, onlineEm
 
 	clientTraffics := make([]*xray.ClientTraffic, 0, len(clientTrafficMap))
 	for _, ct := range clientTrafficMap {
+		ct.TrafficObservationOnly = ct.TrafficInboundID > 0 && ct.Up == 0 && ct.Down == 0
 		clientTraffics = append(clientTraffics, ct)
 	}
 	return clientTraffics

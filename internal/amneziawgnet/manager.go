@@ -277,8 +277,9 @@ func (m *Manager) ensureLocked(d Desired) error {
 // needs threading through Desired/DeviceOptions for this.
 func socksRelayForInstance(inst amneziawg.Instance) SocksRelay {
 	return SocksRelay{
-		Addr:     fmt.Sprintf("127.0.0.1:%d", SOCKSPortForInbound(inst.Id)),
-		Password: SocksPassword(),
+		InboundID: inst.Id,
+		Addr:      fmt.Sprintf("127.0.0.1:%d", SOCKSPortForInbound(inst.Id)),
+		Password:  SocksPassword(),
 	}
 }
 

@@ -223,6 +223,14 @@ func (a *ClientController) get(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
+	if c.Query("includeInboundTraffic") == "1" {
+		breakdown, err := a.inboundService.ClientInboundTraffic(rec.Id)
+		if err != nil {
+			jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+			return
+		}
+		payload["inboundTraffic"] = breakdown
+	}
 	jsonObj(c, payload, nil)
 }
 

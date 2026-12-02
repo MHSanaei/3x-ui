@@ -174,6 +174,10 @@ func RemoveIndex(s []any, index int) []any {
 
 // GetXrayConfig retrieves and builds the Xray configuration from settings and inbounds.
 func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
+	return s.getXrayConfig(false)
+}
+
+func (s *XrayService) getXrayConfig(scopeTraffic bool) (*xray.Config, error) {
 	templateConfig, err := s.settingService.GetXrayConfigTemplate()
 	if err != nil {
 		return nil, err
@@ -429,7 +433,12 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 			}
 		}
 
-		inboundConfig := inbound.GenXrayInboundConfig()
+		var inboundConfig *xray.InboundConfig
+		if scopeTraffic {
+			inboundConfig = inbound.GenXrayRuntimeInboundConfig()
+		} else {
+			inboundConfig = inbound.GenXrayInboundConfig()
+		}
 		xrayConfig.InboundConfigs = append(xrayConfig.InboundConfigs, *inboundConfig)
 	}
 	xrayConfig.InboundConfigs = dropInboundsRefusedByXDrive(xrayConfig.InboundConfigs)
@@ -469,7 +478,11 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	// hop. Whether it goes anywhere beyond Xray's default routing is up to
 	// whatever rules the admin adds through the stock Routing page, exactly
 	// like routing any other protocol.
-	injectAmneziawgnetSocks(xrayConfig, inbounds)
+	if scopeTraffic {
+		injectAmneziawgnetSocksWithIdentity(xrayConfig, inbounds, xray.ScopedRelayEmail)
+	} else {
+		injectAmneziawgnetSocks(xrayConfig, inbounds)
+	}
 	tuicInstances := configuredTuicInstances(inbounds)
 	if err := injectTuicRelay(xrayConfig, tuicInstances); err != nil {
 		return nil, err
@@ -501,6 +514,9 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	}
 
 	xrayConfig.RouterConfig = dropRefusedScript(xrayConfig.RouterConfig, "routing", routingScriptRefused)
+	if scopeTraffic {
+		xrayConfig.RouterConfig = xray.ScopeRoutingUsers(xrayConfig.RouterConfig, xrayConfig.InboundConfigs)
+	}
 	xrayConfig.DNSConfig = dropRefusedScript(xrayConfig.DNSConfig, "dns", dnsScriptRefused)
 	if excludedClients > 0 {
 		logger.Infof("Xray config generated: excluded %d disabled client entries across %d inbounds", excludedClients, excludedInbounds)
@@ -800,6 +816,10 @@ const amneziawgEgressSniffingSettings = `{"enabled":true,"destOverride":["http",
 // (internal/web/service/inbound_traffic.go's addClientTraffic) match by
 // exact tag -- reusing it isn't a style choice.
 func injectAmneziawgnetSocks(cfg *xray.Config, inbounds []*model.Inbound) {
+	injectAmneziawgnetSocksWithIdentity(cfg, inbounds, func(_ int, email string) string { return email })
+}
+
+func injectAmneziawgnetSocksWithIdentity(cfg *xray.Config, inbounds []*model.Inbound, identity func(int, string) string) {
 	existingTags := make(map[string]struct{}, len(cfg.InboundConfigs))
 	for i := range cfg.InboundConfigs {
 		existingTags[cfg.InboundConfigs[i].Tag] = struct{}{}
@@ -826,7 +846,7 @@ func injectAmneziawgnetSocks(cfg *xray.Config, inbounds []*model.Inbound) {
 		emails := make([]string, 0, len(inst.Peers))
 		for _, p := range inst.Peers {
 			if p.Email != "" {
-				emails = append(emails, p.Email)
+				emails = append(emails, identity(inbound.Id, p.Email))
 			}
 		}
 		if len(emails) == 0 {
@@ -1583,7 +1603,7 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 		event.Log(event.Event == "start_failed" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
 	}()
 
-	xrayConfig, err := s.GetXrayConfig()
+	xrayConfig, err := s.getXrayConfig(true)
 	if err != nil {
 		if previous != nil && previous.IsRunning() {
 			xrayState.holdBack(fmt.Sprintf("config refused: %v", err))

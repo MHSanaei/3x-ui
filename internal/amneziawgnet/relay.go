@@ -23,11 +23,13 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // SocksRelay describes the loopback SOCKS5 inbound decapsulated AmneziaWG
 // traffic gets relayed into.
 type SocksRelay struct {
+	InboundID int
 	// Addr is the SOCKS5 inbound's own address, e.g. "127.0.0.1:11500".
 	Addr string
 	// Password is shared across every account. This traffic never leaves
@@ -90,7 +92,7 @@ func (r SocksRelay) dialUpstream(email string, dest netip.AddrPort) (net.Conn, e
 		conn.Close()
 		return nil, err
 	}
-	auth := &proxy.Auth{User: email, Password: r.Password}
+	auth := &proxy.Auth{User: xray.ScopedRelayEmail(r.InboundID, email), Password: r.Password}
 	dialer, err := proxy.SOCKS5("tcp", r.Addr, auth, dialedConn{conn})
 	if err != nil {
 		conn.Close()
@@ -456,7 +458,7 @@ func (u *UDPRelay) Handle(src, dst netip.AddrPort, email string, payload []byte)
 		if !u.slots.acquire(email) {
 			return
 		}
-		fresh, err := newSocks5UDPSession(u.relay.Addr, email, u.relay.Password)
+		fresh, err := newSocks5UDPSession(u.relay.Addr, xray.ScopedRelayEmail(u.relay.InboundID, email), u.relay.Password)
 		if err != nil {
 			u.slots.release(email)
 			logger.Warningf("amneziawgnet: UDPRelay: SOCKS5 associate for %q: %v", email, err)

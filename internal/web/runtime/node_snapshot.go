@@ -57,16 +57,27 @@ func (c NodeClientTraffic) traffic() xray.ClientTraffic {
 }
 
 // NodeTrafficSnapshotV1 carries complete counters every tick; only unchanged structure is omitted.
+type NodeClientInboundTraffic struct {
+	InboundID    int    `json:"inboundId"`
+	Email        string `json:"email"`
+	Period       int64  `json:"period"`
+	Up           int64  `json:"up"`
+	Down         int64  `json:"down"`
+	LifetimeUp   int64  `json:"lifetimeUp"`
+	LifetimeDown int64  `json:"lifetimeDown"`
+}
+
 type NodeTrafficSnapshotV1 struct {
-	Version           int                    `json:"version" example:"1"`
-	Revision          string                 `json:"revision" example:"0000000000000000000000000000000000000000000000000000000000000001"`
-	Structure         *NodeSnapshotStructure `json:"structure,omitempty"`
-	InboundTraffic    []NodeInboundTraffic   `json:"inboundTraffic"`
-	Clients           []NodeClientTraffic    `json:"clients"`
-	OnlineEmails      []string               `json:"onlineEmails"`
-	OnlineTree        map[string][]string    `json:"onlineTree"`
-	ActiveInboundTree map[string][]string    `json:"activeInboundTree"`
-	LastOnlineMap     map[string]int64       `json:"lastOnlineMap"`
+	Version              int                        `json:"version" example:"1"`
+	Revision             string                     `json:"revision" example:"0000000000000000000000000000000000000000000000000000000000000001"`
+	Structure            *NodeSnapshotStructure     `json:"structure,omitempty"`
+	InboundTraffic       []NodeInboundTraffic       `json:"inboundTraffic"`
+	Clients              []NodeClientTraffic        `json:"clients"`
+	ClientInboundTraffic []NodeClientInboundTraffic `json:"clientInboundTraffic,omitempty"`
+	OnlineEmails         []string                   `json:"onlineEmails"`
+	OnlineTree           map[string][]string        `json:"onlineTree"`
+	ActiveInboundTree    map[string][]string        `json:"activeInboundTree"`
+	LastOnlineMap        map[string]int64           `json:"lastOnlineMap"`
 }
 
 func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
@@ -174,7 +185,7 @@ func (w *NodeTrafficSnapshotV1) expand(structure *NodeSnapshotStructure) (*Traff
 	if structure.Inbounds == nil || structure.Attachments == nil {
 		return nil, fmt.Errorf("incomplete traffic snapshot structure")
 	}
-	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap}
+	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ClientInboundTraffic: w.ClientInboundTraffic}
 	byID := make(map[int]*model.Inbound, len(structure.Inbounds))
 	seen := make(map[int]map[string]bool, len(structure.Inbounds))
 	for _, ib := range structure.Inbounds {
@@ -207,6 +218,19 @@ func (w *NodeTrafficSnapshotV1) expand(structure *NodeSnapshotStructure) (*Traff
 	}
 	if len(totals) != len(byID) {
 		return nil, fmt.Errorf("missing snapshot inbound counters")
+	}
+	type inboundClient struct {
+		inboundID int
+		email     string
+	}
+	measured := make(map[inboundClient]bool, len(w.ClientInboundTraffic))
+	for _, counter := range w.ClientInboundTraffic {
+		key := inboundClient{counter.InboundID, counter.Email}
+		if byID[counter.InboundID] == nil || counter.Email == "" || measured[key] || counter.Period <= 0 ||
+			counter.Up < 0 || counter.Down < 0 || counter.LifetimeUp < counter.Up || counter.LifetimeDown < counter.Down {
+			return nil, fmt.Errorf("invalid snapshot client inbound counters")
+		}
+		measured[key] = true
 	}
 	stats := make(map[string]xray.ClientTraffic, len(w.Clients))
 	clientIDs := make(map[int]bool, len(w.Clients))

@@ -104,7 +104,7 @@ func (l *Local) AddInbound(_ context.Context, ib *model.Inbound) error {
 		}
 		return err
 	}
-	config := ib.GenXrayInboundConfig()
+	config := ib.GenXrayRuntimeInboundConfig()
 	body, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
@@ -125,7 +125,7 @@ func (l *Local) CheckAddInbound(ib *model.Inbound) error {
 	case model.MTProto, model.AmneziaWG, model.TUIC:
 		return nil
 	}
-	body, err := json.MarshalIndent(ib.GenXrayInboundConfig(), "", "  ")
+	body, err := json.MarshalIndent(ib.GenXrayRuntimeInboundConfig(), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -311,6 +311,10 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
+	if email, _ := userMap["email"].(string); email != "" {
+		userMap = maps.Clone(userMap)
+		userMap["email"] = ib.ScopedTrafficEmail(email)
+	}
 	return l.withAPI(func(api *xray.XrayAPI) error {
 		if ib.Protocol == model.WireGuard {
 			if keepAlive, ok := userMap["keepAlive"].(string); ok {
@@ -355,6 +359,7 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
+	email = ib.ScopedTrafficEmail(email)
 	return l.withAPI(func(api *xray.XrayAPI) error {
 		if ib.Protocol == model.WireGuard {
 			return api.RemoveWireguardUsers(ib.Tag, email)

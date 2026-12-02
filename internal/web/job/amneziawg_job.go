@@ -247,10 +247,17 @@ func collectKernelTrafficWith(inboundService *service.InboundService, kernel []a
 					continue
 				}
 				traffics = append(traffics, &xray.ClientTraffic{
-					InboundId: id,
-					Email:     email,
-					Up:        delta.Up,
-					Down:      delta.Down,
+					TrafficInboundID: id,
+					Email:            email,
+					Up:               delta.Up,
+					Down:             delta.Down,
+				})
+			}
+		}
+		for _, stat := range stats {
+			if email := emails[stat.PublicKey]; email != "" {
+				traffics = append(traffics, &xray.ClientTraffic{
+					Email: email, TrafficInboundID: id, TrafficObservationOnly: true,
 				})
 			}
 		}

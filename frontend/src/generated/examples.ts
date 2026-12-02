@@ -1395,6 +1395,15 @@ export const EXAMPLES: Record<string, unknown> = {
     "xrayState": "",
     "xrayVersion": "25.10.31"
   },
+  "NodeClientInboundTraffic": {
+    "down": 0,
+    "email": "",
+    "inboundId": 0,
+    "lifetimeDown": 0,
+    "lifetimeUp": 0,
+    "period": 0,
+    "up": 0
+  },
   "NodeClientTraffic": {
     "down": 2097152,
     "email": "user1",
@@ -1523,6 +1532,17 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "NodeTrafficSnapshotV1": {
     "activeInboundTree": {},
+    "clientInboundTraffic": [
+      {
+        "down": 0,
+        "email": "",
+        "inboundId": 0,
+        "lifetimeDown": 0,
+        "lifetimeUp": 0,
+        "period": 0,
+        "up": 0
+      }
+    ],
     "clients": [
       {
         "down": 2097152,

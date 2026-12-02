@@ -993,10 +993,11 @@ func (r *Remote) ResetInboundTraffic(ctx context.Context, ib *model.Inbound) err
 }
 
 type TrafficSnapshot struct {
-	StructuralRevision string
-	Inbounds           []*model.Inbound
-	OnlineEmails       []string
-	ManagedAliases     []string
+	ClientInboundTraffic []NodeClientInboundTraffic
+	StructuralRevision   string
+	Inbounds             []*model.Inbound
+	OnlineEmails         []string
+	ManagedAliases       []string
 	// OnlineTree is the node's GUID-keyed online subtree (its own clients under
 	// its panelGuid plus every descendant under theirs). Preferred over the flat
 	// OnlineEmails so the master can attribute deeply nested clients to the real
