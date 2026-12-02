@@ -235,6 +235,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL slim inbound cache regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestSlimInboundListReusesOnlyTheMatchingSettingsRevision$' -count=1 -v | tee /tmp/postgres-slim-inbound-cache.log
+          passed=$(grep -c -- '^--- PASS: TestSlimInboundListReusesOnlyTheMatchingSettingsRevision ' /tmp/postgres-slim-inbound-cache.log || true)
+          if [ "$passed" -ne 1 ]; then
+            echo "expected the PostgreSQL slim inbound cache regression to pass, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
