@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
@@ -165,4 +165,52 @@ it('loads inbounds whose clientStats is null in the slim response', () => {
   expect(result.current.dbInbounds.map((row) => row.id)).toEqual([1, 2]);
   expect(result.current.clientCount[1]).toBeUndefined();
   expect(result.current.clientCount[2].clients).toBe(0);
+});
+
+it('withholds large inbound rollups until they match the refetched structure', async () => {
+  const { queryClient, rows, wrapper } = seedInbounds();
+  const withClients = (count: number, remark: string) => ({
+    ...rows[0],
+    remark,
+    settings: JSON.stringify({
+      clients: Array.from({ length: count }, (_, i) => ({
+        email: `member-${i}@example.test`,
+        enable: true,
+      })),
+    }),
+  });
+  const seed = withClients(7000, 'initial');
+  queryClient.setQueryData(keys.inbounds.slim(), [seed]);
+  const displayed: { remark: string; fetched: boolean; count?: number }[] = [];
+  const { result } = renderHook(
+    () => {
+      const data = useInbounds();
+      useLayoutEffect(() => {
+        const row = data.dbInbounds[0];
+        if (row)
+          displayed.push({
+            remark: row.remark,
+            fetched: data.fetched,
+            count: data.clientCount[row.id]?.clients,
+          });
+      });
+      return data;
+    },
+    { wrapper },
+  );
+  await waitFor(() => expect(result.current.clientCount[seed.id]?.clients).toBe(7000));
+  for (const [count, remark] of [
+    [8000, 'large refetch'],
+    [1, 'small refetch'],
+    [9000, 'large again'],
+  ] as const) {
+    act(() => queryClient.setQueryData(keys.inbounds.slim(), [withClients(count, remark)]));
+    await waitFor(() => expect(result.current.clientCount[seed.id]?.clients).toBe(count));
+    expect(displayed.filter((view) => view.remark === remark)).toEqual(
+      expect.arrayContaining([{ remark, fetched: true, count }]),
+    );
+    for (const view of displayed.filter((view) => view.remark === remark)) {
+      expect(view.count).toBe(view.fetched ? count : undefined);
+    }
+  }
 });

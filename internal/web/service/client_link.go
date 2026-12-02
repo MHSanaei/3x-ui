@@ -106,7 +106,7 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 // SyncInbound makes the inbound's client records and links match clients
 // exactly: links for clients no longer in the set are removed.
 func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.Client) error {
-	return s.syncInboundClients(tx, inboundId, clients, nil, true)
+	return s.syncInboundClients(tx, inboundId, clients, nil, true, nil)
 }
 
 // withClientSyncSavepoint lets a caller continue only after a failed sync is undone.
@@ -132,10 +132,14 @@ func withClientSyncSavepoint(tx *gorm.DB, sync func() error) (rejected, fatal er
 // the whole point being that a one-client edit must not rewrite the inbound's
 // entire membership set (#6252).
 func (s *ClientService) ApplyInboundClientDelta(tx *gorm.DB, inboundId int, changed []model.Client, detachEmails []string) error {
-	return s.syncInboundClients(tx, inboundId, changed, detachEmails, false)
+	return s.syncInboundClients(tx, inboundId, changed, detachEmails, false, nil)
 }
 
-func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients []model.Client, detachEmails []string, prune bool) error {
+type nodeInboundSyncResult struct {
+	detached []int
+}
+
+func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients []model.Client, detachEmails []string, prune bool, node *nodeInboundSyncResult) error {
 	if err := validateClientsRenewal(clients); err != nil {
 		return err
 	}
@@ -239,6 +243,9 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		}
 
 		before := *row
+		if node != nil {
+			incoming.Comment = before.Comment
+		}
 		applyClientRecordMerge(row, incoming)
 		_, outranked := onLowerTunnel[row.Id]
 		_, wireguardOutranked := onLowerWireguard[row.Id]
@@ -255,6 +262,10 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		}
 		// Keep GORM's save hooks and serializers while writing the agreed timestamp once.
 		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(preservedUpdatedAt) }})
+		if node != nil {
+			// An operator can change the note while this node merge is open.
+			save = save.Omit("Comment")
+		}
 		if err := save.Save(row).Error; err != nil {
 			return err
 		}
@@ -303,7 +314,7 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		wantedIds = append(wantedIds, id)
 	}
 
-	relinked, err := s.reconcileInboundLinks(tx, inboundId, wantedFlow, wantedIds, detachEmails, prune)
+	relinked, detached, err := s.reconcileInboundLinks(tx, inboundId, inbound.NodeID, wantedFlow, wantedIds, detachEmails, prune)
 	if err != nil {
 		return err
 	}
@@ -354,22 +365,25 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 
 	// A failed validation can roll back the row while the outer transaction commits.
 	liftTombstonesOnCommit(tx, toCreate)
+	if node != nil {
+		node.detached = detached
+	}
 	return nil
 }
 
 // reconcileInboundLinks writes only the client_inbounds rows that differ and returns
-// their clients. prune also removes links absent from wantedFlow, as only a full sync may.
-func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wantedFlow map[int]string, wantedIds []int, detachEmails []string, prune bool) ([]int, error) {
+// affected and detached client IDs. Only full sync prunes links absent from wantedFlow.
+func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, nodeID *int, wantedFlow map[int]string, wantedIds []int, detachEmails []string, prune bool) (relinked, detached []int, err error) {
 	var current []model.ClientInbound
 	if prune {
 		if err := tx.Where("inbound_id = ?", inboundId).Find(&current).Error; err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else {
 		for _, batch := range chunkInts(wantedIds, sqlInChunk) {
 			var rows []model.ClientInbound
 			if err := tx.Where("inbound_id = ? AND client_id IN ?", inboundId, batch).Find(&rows).Error; err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			current = append(current, rows...)
 		}
@@ -397,7 +411,7 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wanted
 		for _, batch := range chunkStrings(detachEmails, sqlInChunk) {
 			var ids []int
 			if err := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).Pluck("id", &ids).Error; err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for _, id := range ids {
 				if _, keep := wantedFlow[id]; !keep {
@@ -421,12 +435,12 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wanted
 
 	// A restored, still-attached client must lose its legacy mark before it loses its link.
 	if err := clearSyncOrphanMarks(tx, toDelete); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, batch := range chunkInts(toDelete, sqlInChunk) {
 		if err := tx.Where("inbound_id = ? AND client_id IN ?", inboundId, batch).
 			Delete(&model.ClientInbound{}).Error; err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for flow, ids := range toUpdate {
@@ -434,7 +448,7 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wanted
 			if err := tx.Model(&model.ClientInbound{}).
 				Where("inbound_id = ? AND client_id IN ?", inboundId, batch).
 				Update("flow_override", flow).Error; err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -445,18 +459,31 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, wanted
 			Columns:   []clause.Column{{Name: "client_id"}, {Name: "inbound_id"}},
 			DoUpdates: clause.AssignmentColumns([]string{"flow_override"}),
 		}).CreateInBatches(toInsert, 200).Error; err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if nodeID != nil {
+			reattached := make([]int, 0, len(toInsert))
+			for _, link := range toInsert {
+				reattached = append(reattached, link.ClientId)
+			}
+			for _, batch := range chunkInts(reattached, sqlInChunk) {
+				emails := tx.Model(&model.ClientRecord{}).Select("email").Where("id IN ?", batch)
+				if err := tx.Where("node_id = ? AND email IN (?)", *nodeID, emails).
+					Delete(&model.NodePendingClientDelete{}).Error; err != nil {
+					return nil, nil, err
+				}
+			}
 		}
 	}
 
-	relinked := append([]int(nil), toDelete...)
+	relinked = append([]int(nil), toDelete...)
 	for _, ids := range toUpdate {
 		relinked = append(relinked, ids...)
 	}
 	for _, link := range toInsert {
 		relinked = append(relinked, link.ClientId)
 	}
-	return relinked, nil
+	return relinked, toDelete, nil
 }
 
 // keepLinkOwnedFields undoes the merge of the record fields one inbound cannot decide

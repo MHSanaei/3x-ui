@@ -558,7 +558,8 @@ export default function InboundsPage() {
 
   const confirmDelAllClients = useCallback(
     (dbInbound: DBInbound) => {
-      const count = clientCount[dbInbound.id]?.clients || 0;
+      const count = clientCount[dbInbound.id]?.clients;
+      if (count === undefined || count === 0) return;
       modal.confirm({
         title: t('pages.inbounds.delAllClientsConfirmTitle', { remark: dbInbound.remark, count }),
         content: t('pages.inbounds.delAllClientsConfirmContent'),

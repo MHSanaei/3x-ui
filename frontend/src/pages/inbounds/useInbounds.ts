@@ -243,6 +243,7 @@ export function useInbounds() {
   // dbInbounds mirrors the slim query data wrapped as DBInbound instances. The
   // WS handlers rebuild only the rows they touch, so no refetch is needed.
   const [dbInbounds, setDbInbounds] = useState<DBInboundInstance[]>([]);
+  const [inboundGeneration, setInboundGeneration] = useState(0);
   const dbInboundsRef = useRef<DBInboundInstance[]>([]);
   useEffect(() => {
     dbInboundsRef.current = dbInbounds;
@@ -406,7 +407,10 @@ export function useInbounds() {
       256 * 1024,
     [dbInbounds],
   );
-  const [scheduledCounts, setScheduledCounts] = useState<Record<number, ClientRollup>>();
+  const [scheduled, setScheduled] = useState<{
+    generation: number;
+    counts: Record<number, ClientRollup>;
+  }>();
   useEffect(() => {
     if (!largeList) return;
     const counts: Record<number, ClientRollup> = {};
@@ -423,12 +427,12 @@ export function useInbounds() {
       if (index < dbInbounds.length) {
         timer = setTimeout(computeSlice, 0);
       } else {
-        setScheduledCounts(counts);
+        setScheduled({ generation: inboundGeneration, counts });
       }
     }
     timer = setTimeout(computeSlice, 0);
     return () => clearTimeout(timer);
-  }, [largeList, dbInbounds, rollupForInbound]);
+  }, [largeList, dbInbounds, inboundGeneration, rollupForInbound]);
 
   const syncCounts = useMemo(() => {
     if (largeList) return EMPTY_ROLLUPS;
@@ -439,13 +443,19 @@ export function useInbounds() {
     }
     return counts;
   }, [largeList, dbInbounds, rollupForInbound]);
-  const clientCount = largeList ? (scheduledCounts ?? EMPTY_ROLLUPS) : syncCounts;
+  // Online and counter updates can reuse the last rollup while the next slice
+  // runs, but a refetch or hydration may have changed the client membership.
+  const rollupsReady = !largeList || scheduled?.generation === inboundGeneration;
+  const clientCount = largeList
+    ? ((rollupsReady ? scheduled?.counts : undefined) ?? EMPTY_ROLLUPS)
+    : syncCounts;
 
   // Adopting fetched data during render (rather than in an effect) keeps the
   // list from painting one frame of the previous data after a refetch.
   const [syncedSlim, setSyncedSlim] = useState<unknown>();
   if (slimQuery.data && slimQuery.data !== syncedSlim) {
     setSyncedSlim(slimQuery.data);
+    setInboundGeneration((generation) => generation + 1);
     setDbInbounds(
       (slimQuery.data as { protocol: string; id: number }[]).map(
         (row) => new DBInbound(row) as DBInboundInstance,
@@ -479,7 +489,7 @@ export function useInbounds() {
 
   const fetched =
     (slimQuery.data !== undefined || slimQuery.isError) &&
-    (!largeList || scheduledCounts !== undefined) &&
+    rollupsReady &&
     (defaultsQuery.data !== undefined || defaultsQuery.isError);
   const fetchErrorSource = slimQuery.error || defaultsQuery.error;
   const fetchError = fetchErrorSource ? (fetchErrorSource as Error).message : '';
@@ -511,6 +521,7 @@ export function useInbounds() {
     const validated = parseMsg(msg, InboundDetailSchema, `inbounds/get/${id}`);
     if (!validated.obj) return null;
     const dbInbound = new DBInbound(validated.obj) as DBInboundInstance;
+    setInboundGeneration((generation) => generation + 1);
     setDbInbounds((prev) => {
       const next = prev.map((row) =>
         (row as unknown as { id: number }).id === id ? dbInbound : row,
