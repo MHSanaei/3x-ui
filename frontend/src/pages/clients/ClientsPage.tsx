@@ -96,6 +96,7 @@ import { ClientInboundChips, ClientRowActions } from './RowCells';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
 import { emptyFilters, activeFilterCount } from './filters';
+import { useClientSelection } from './useClientSelection';
 import type { ClientFilters } from './filters';
 import './ClientsPage.css';
 
@@ -416,7 +417,6 @@ export default function ClientsPage() {
   const [bulkGroupOpen, setBulkGroupOpen] = useState(false);
   const [bulkAttachOpen, setBulkAttachOpen] = useState(false);
   const [bulkDetachOpen, setBulkDetachOpen] = useState(false);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
 
   const [textOpen, setTextOpen] = useState(false);
   const [textTitle, setTextTitle] = useState('');
@@ -567,6 +567,8 @@ export default function ClientsPage() {
   useEffect(() => {
     rowsByEmail.current = clientsByEmail;
   }, [clientsByEmail]);
+  const { selectedRowKeys, setSelectedRowKeys, selectedClients } =
+    useClientSelection(clientsByEmail);
 
   const onlineSet = useMemo(() => new Set(onlines || []), [onlines]);
   const inboundsById = useMemo(() => {
@@ -1283,6 +1285,7 @@ export default function ClientsPage() {
 
   const rowSelection = {
     selectedRowKeys,
+    preserveSelectedRowKeys: true,
     onChange: (keys: React.Key[]) => setSelectedRowKeys(keys as string[]),
   };
 
@@ -2015,7 +2018,7 @@ export default function ClientsPage() {
           <SubLinksModal
             open={subLinksOpen}
             emails={selectedRowKeys}
-            clients={clients}
+            clients={selectedClients}
             subSettings={subSettings}
             onOpenChange={setSubLinksOpen}
           />
