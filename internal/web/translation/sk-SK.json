@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "Pridajte aspoň jeden externý odkaz alebo odber.",
       "externalLinkInvalid": "Zadajte podporovaný odkaz na zdieľanie.",
       "externalSubscriptionInvalid": "Zadajte URL odberu http(s).",
+      "inboundTrafficHeading": "Prenos podľa vstupov",
       "inboundTrafficUnavailable": "Žiadne údaje",
       "inboundTrafficPending": "Čaká na synchronizáciu",
       "inboundTrafficDetached": "Odpojený",

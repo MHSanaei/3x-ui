@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "Thêm ít nhất một liên kết hoặc đăng ký ngoài.",
       "externalLinkInvalid": "Nhập liên kết chia sẻ được hỗ trợ.",
       "externalSubscriptionInvalid": "Nhập URL đăng ký http(s).",
+      "inboundTrafficHeading": "Lưu lượng theo kết nối vào",
       "inboundTrafficUnavailable": "Không có dữ liệu",
       "inboundTrafficPending": "Đang chờ đồng bộ",
       "inboundTrafficDetached": "Đã bỏ liên kết",

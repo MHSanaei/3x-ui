@@ -423,9 +423,15 @@ export default function ClientInfoModal({
                       {SizeFormatter.sizeFormat(used)} /{' '}
                       {totalBytes > 0 ? SizeFormatter.sizeFormat(totalBytes) : '∞'}
                     </span>
-                    {open && <ClientInboundTraffic email={client.email} />}
                   </td>
                 </tr>
+                {open && (
+                  <ClientInboundTraffic
+                    email={client.email}
+                    inboundsById={inboundsById}
+                    protocolColors={INBOUND_PROTOCOL_COLORS}
+                  />
+                )}
                 <tr>
                   <td>{t('remained')}</td>
                   <td>

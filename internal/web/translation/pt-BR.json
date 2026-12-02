@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "Adicione pelo menos um link ou assinatura externa.",
       "externalLinkInvalid": "Insira um link de compartilhamento compatível.",
       "externalSubscriptionInvalid": "Insira uma URL de assinatura http(s).",
+      "inboundTrafficHeading": "Tráfego por entrada",
       "inboundTrafficUnavailable": "Sem dados",
       "inboundTrafficPending": "Aguardando sincronização",
       "inboundTrafficDetached": "Desvinculada",

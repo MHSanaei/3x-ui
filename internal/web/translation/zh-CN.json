@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "请至少添加一个外部链接或订阅。",
       "externalLinkInvalid": "请输入支持的分享链接。",
       "externalSubscriptionInvalid": "请输入 http(s) 订阅地址。",
+      "inboundTrafficHeading": "按入站统计流量",
       "inboundTrafficUnavailable": "暂无数据",
       "inboundTrafficPending": "等待同步",
       "inboundTrafficDetached": "已解除关联",

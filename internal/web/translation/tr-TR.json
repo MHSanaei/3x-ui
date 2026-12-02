@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "En az bir harici bağlantı veya abonelik ekleyin.",
       "externalLinkInvalid": "Desteklenen bir paylaşım bağlantısı girin.",
       "externalSubscriptionInvalid": "Bir http(s) abonelik URL’si girin.",
+      "inboundTrafficHeading": "Gelen bağlantılara göre trafik",
       "inboundTrafficUnavailable": "Veri yok",
       "inboundTrafficPending": "Eşitleme bekleniyor",
       "inboundTrafficDetached": "Bağlantısı kaldırıldı",

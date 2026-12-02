@@ -33,11 +33,100 @@
   margin-left: 6px;
 }
 
-.client-inbound-traffic {
+.info-table .client-inbound-traffic > td:first-child {
+  white-space: normal;
+}
+
+.client-inbound-traffic-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.client-inbound-traffic-list {
   list-style: none;
-  margin: 6px 0 0;
+  margin: 0;
   padding: 0;
+  row-gap: 5px;
+  inline-size: max-content;
+  max-inline-size: min(250px, calc(100vw - 56px));
+  max-block-size: 280px;
+  overflow-y: auto;
+}
+
+.client-inbound-traffic-list,
+.client-inbound-traffic-row {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, max-content);
+  column-gap: 6px;
+}
+
+.client-inbound-traffic-list > li,
+.client-inbound-traffic-list .client-inbound-traffic-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  column-gap: inherit;
+}
+
+.client-inbound-traffic-more {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+.client-inbound-traffic-more .chip-more {
+  margin-inline-end: 0;
+}
+
+.client-inbound-traffic-row {
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   overflow-wrap: anywhere;
+}
+
+.client-inbound-traffic-list .client-inbound-traffic-row {
+  inline-size: 100%;
+}
+
+button.client-inbound-traffic-row {
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: inherit;
+}
+
+.client-inbound-traffic-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  min-inline-size: 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.client-inbound-traffic-tag {
+  margin-inline-end: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.client-inbound-traffic-amount {
+  justify-self: start;
+  min-inline-size: 0;
+  color: var(--ant-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
 }
 
 .chips {

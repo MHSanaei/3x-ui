@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "外部リンクまたはサブスクリプションを1件以上追加してください。",
       "externalLinkInvalid": "対応する共有リンクを入力してください。",
       "externalSubscriptionInvalid": "http(s)のサブスクリプションURLを入力してください。",
+      "inboundTrafficHeading": "インバウンド別の通信量",
       "inboundTrafficUnavailable": "データなし",
       "inboundTrafficPending": "同期を待機中",
       "inboundTrafficDetached": "関連付け解除済み",

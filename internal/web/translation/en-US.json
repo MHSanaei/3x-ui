@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "Add at least one external link or subscription.",
       "externalLinkInvalid": "Enter a supported share link.",
       "externalSubscriptionInvalid": "Enter an http(s) subscription URL.",
+      "inboundTrafficHeading": "Traffic by inbound",
       "inboundTrafficUnavailable": "No data",
       "inboundTrafficPending": "Awaiting synchronization",
       "inboundTrafficDetached": "Detached",

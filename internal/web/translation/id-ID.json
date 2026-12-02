@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "Tambahkan setidaknya satu tautan atau langganan eksternal.",
       "externalLinkInvalid": "Masukkan tautan berbagi yang didukung.",
       "externalSubscriptionInvalid": "Masukkan URL langganan http(s).",
+      "inboundTrafficHeading": "Trafik per inbound",
       "inboundTrafficUnavailable": "Tidak ada data",
       "inboundTrafficPending": "Menunggu sinkronisasi",
       "inboundTrafficDetached": "Dilepas",

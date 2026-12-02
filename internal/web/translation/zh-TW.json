@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "請至少新增一個外部連結或訂閱。",
       "externalLinkInvalid": "請輸入支援的分享連結。",
       "externalSubscriptionInvalid": "請輸入 http(s) 訂閱網址。",
+      "inboundTrafficHeading": "依入站統計流量",
       "inboundTrafficUnavailable": "暫無資料",
       "inboundTrafficPending": "等待同步",
       "inboundTrafficDetached": "已解除關聯",

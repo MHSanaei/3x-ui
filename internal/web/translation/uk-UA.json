@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "Додайте хоча б одне зовнішнє посилання або підписку.",
       "externalLinkInvalid": "Введіть підтримуване посилання підключення.",
       "externalSubscriptionInvalid": "Введіть URL підписки http(s).",
+      "inboundTrafficHeading": "Трафік за вхідними підключеннями",
       "inboundTrafficUnavailable": "Немає даних",
       "inboundTrafficPending": "Очікує синхронізації",
       "inboundTrafficDetached": "Відв’язано",

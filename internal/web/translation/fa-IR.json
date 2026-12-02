@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "حداقل یک لینک یا اشتراک خارجی اضافه کنید.",
       "externalLinkInvalid": "یک لینک اشتراک پشتیبانی‌شده وارد کنید.",
       "externalSubscriptionInvalid": "نشانی اشتراک با پروتکل http یا https وارد کنید.",
+      "inboundTrafficHeading": "ترافیک بر اساس ورودی",
       "inboundTrafficUnavailable": "داده‌ای موجود نیست",
       "inboundTrafficPending": "در انتظار همگام‌سازی",
       "inboundTrafficDetached": "جدا شده",

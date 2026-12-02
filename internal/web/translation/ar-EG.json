@@ -1137,6 +1137,7 @@
       "bulkAppendLinksRequired": "أضف رابطًا خارجيًا أو اشتراكًا واحدًا على الأقل.",
       "externalLinkInvalid": "أدخل رابط مشاركة مدعومًا.",
       "externalSubscriptionInvalid": "أدخل عنوان اشتراك باستخدام http أو https.",
+      "inboundTrafficHeading": "حركة المرور حسب الاتصالات الواردة",
       "inboundTrafficUnavailable": "لا توجد بيانات",
       "inboundTrafficPending": "بانتظار المزامنة",
       "inboundTrafficDetached": "غير مرتبط",
