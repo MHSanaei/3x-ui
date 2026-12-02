@@ -2,6 +2,8 @@ package job
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +26,8 @@ const (
 	nodeClientIpSyncInterval      = 10 * time.Second
 	nodeClientIpSyncTimeout       = 6 * time.Second
 	nodeGlobalPushInterval        = 30 * time.Second
+	// Match the UI speed expiry: two normal five-second polling windows.
+	nodeClientSampleTTL = 10 * time.Second
 	// nodeInboundSpeedWindowMs is the poll window node-inbound speed deltas are
 	// normalized to; it MUST match the dashboard's TRAFFIC_POLL_INTERVAL_S (5s),
 	// the fixed divisor the frontend applies to turn a delta into a rate.
@@ -36,31 +40,41 @@ type inboundSample struct {
 	up, down, at int64
 }
 
+type nodePollState struct {
+	busy                bool
+	cancel              context.CancelFunc
+	lastIP, lastGlobals time.Time
+}
+
+type nodeClientSample struct {
+	at     time.Time
+	emails []string
+	speed  []*xray.ClientTraffic
+}
+
 type NodeTrafficSyncJob struct {
 	nodeService    service.NodeService
 	inboundService service.InboundService
 	settingService service.SettingService
 	xrayService    service.XrayService
-	running        sync.Mutex
-	structural     atomicBool
-	ipSyncMu       sync.Mutex
-	lastIpSync     int64
-	globalPushMu   sync.Mutex
-	lastGlobalPush int64
-	// noGuidIpEndpoint tracks nodes (by id) whose client-IP attribution endpoint
-	// returned 404, so an old-build node is noted once instead of every cycle.
+
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	dispatch                sync.Mutex
+	closed                  bool
+	workers                 sync.WaitGroup
+	polls                   map[int]*nodePollState
+	inFlight, nextNode      int
+	maintaining, publishing bool
+	hadNodes                bool
+
+	structural       atomicBool
 	noGuidIpEndpoint sync.Map
-	// prevInboundTotals holds the previous poll's cumulative up/down (and the time
-	// the counter last changed) per node inbound tag, so the next poll can derive
-	// a per-inbound speed delta — node inbounds have no local Xray poll. Touched
-	// only from Run (serialized).
+	// Only the publisher touches the inbound speed baseline.
 	prevInboundTotals map[string]inboundSample
-	// Per-client counterpart keyed node id -> email, so a client on several nodes
-	// gets a baseline per node; guarded by clientSpeedMu as syncOne runs in parallel.
-	clientSpeedMu    sync.Mutex
-	prevClientTotals map[int]map[string]inboundSample
-	// This tick's normalized per-client deltas from every synced node.
-	tickClientSpeed []*xray.ClientTraffic
+	clientSpeedMu     sync.Mutex
+	prevClientTotals  map[int]map[string]inboundSample
+	clientSamples     map[int]nodeClientSample
 }
 
 type atomicBool struct {
@@ -83,76 +97,154 @@ func (a *atomicBool) takeAndReset() bool {
 }
 
 func NewNodeTrafficSyncJob() *NodeTrafficSyncJob {
-	return &NodeTrafficSyncJob{}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &NodeTrafficSyncJob{ctx: ctx, cancel: cancel, polls: make(map[int]*nodePollState)}
+}
+
+// Close drains polls and publication before the panel stops its traffic writer.
+func (j *NodeTrafficSyncJob) Close() {
+	j.dispatch.Lock()
+	j.closed = true
+	j.cancel()
+	j.dispatch.Unlock()
+	j.workers.Wait()
 }
 
 func (j *NodeTrafficSyncJob) Run() {
-	if !j.running.TryLock() {
+	if !j.dispatch.TryLock() {
 		return
 	}
-	defer j.running.Unlock()
-
+	defer j.dispatch.Unlock()
 	mgr := runtime.GetManager()
-	if mgr == nil {
+	if j.closed || mgr == nil {
 		return
 	}
-
 	nodes, err := j.nodeService.ListOperational()
 	if err != nil {
 		logger.Warning("node traffic sync: load nodes failed:", err)
 		return
 	}
 	j.inboundService.RetainSyncedNodeOnlineClients(nodes)
-	if err := j.inboundService.RetainNodeSnapshotCaches(nodes); err != nil {
-		logger.Warning("node traffic sync: prune snapshot caches failed:", err)
-	}
-	if len(nodes) == 0 {
-		return
-	}
 
-	// Decide once per tick whether this run also syncs client IPs, and stamp the
-	// clock before the loop so two back-to-back 5s ticks can't both qualify.
-	doIpSync := false
-	j.ipSyncMu.Lock()
-	if now := time.Now().Unix(); now-j.lastIpSync >= int64(nodeClientIpSyncInterval/time.Second) {
-		doIpSync = true
-		j.lastIpSync = now
+	present := make(map[int]*model.Node, len(nodes))
+	for _, node := range nodes {
+		present[node.Id] = node
 	}
-	j.ipSyncMu.Unlock()
-
+	for id, poll := range j.polls {
+		node := present[id]
+		if poll.busy && (node == nil || !node.Enable || node.Status != "online") {
+			poll.cancel()
+		}
+		if !poll.busy && node == nil {
+			delete(j.polls, id)
+			j.noGuidIpEndpoint.Delete(id)
+		}
+	}
 	j.clientSpeedMu.Lock()
-	j.tickClientSpeed = make([]*xray.ClientTraffic, 0)
 	j.pruneClientSpeedNodes(nodes)
 	j.clientSpeedMu.Unlock()
+	// Cache pruning waits on the traffic writer, so keep it off the dispatch path.
+	j.startPeriodicWorker("node-traffic-maintenance", &j.maintaining, func() {
+		j.maintainTraffic(nodes)
+	})
+	if len(nodes) == 0 {
+		if j.hadNodes && !j.publishing {
+			j.startPeriodicWorker("node-traffic-publish", &j.publishing, j.publishTraffic)
+			j.hadNodes = false
+		} else if websocket.HasClients() && !j.inboundService.HasFreshXrayOnlineSample() {
+			// Standalone panels also need to refresh attribution while Xray is unpolled.
+			j.startPeriodicWorker("local-online-publish", &j.publishing, func() {
+				websocket.BroadcastTraffic(map[string]any{
+					"nodeTraffics":   []*xray.Traffic{},
+					"onlineByGuid":   j.inboundService.GetOnlineClientsByGuid(),
+					"activeInbounds": j.inboundService.GetActiveInboundsByGuid(),
+				})
+			})
+		}
+		return
+	}
+	j.hadNodes = true
 
 	fetchTimeout, err := j.settingService.GetNodeTrafficFetchTimeout()
 	if err != nil || fetchTimeout < time.Second || fetchTimeout > 30*time.Second {
 		fetchTimeout = nodeTrafficSyncRequestTimeout
 	}
 
-	sem := make(chan struct{}, nodeTrafficSyncConcurrency)
-	var wg sync.WaitGroup
-	var activeMu sync.Mutex
-	var activeEmails []string
-	for _, n := range nodes {
-		if !n.Enable || n.Status != "online" {
+	now := time.Now()
+	for remaining := len(nodes); remaining > 0 && j.inFlight < nodeTrafficSyncConcurrency; remaining-- {
+		j.nextNode %= len(nodes)
+		node := nodes[j.nextNode]
+		j.nextNode++
+		if !node.Enable || node.Status != "online" {
 			continue
 		}
-		wg.Add(1)
-		sem <- struct{}{}
-		n := n
-		common.GoRecover("node-traffic-sync:"+n.Name, func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			if emails := j.syncOne(mgr, n, doIpSync, fetchTimeout); len(emails) > 0 {
-				activeMu.Lock()
-				activeEmails = append(activeEmails, emails...)
-				activeMu.Unlock()
-			}
+		state := j.polls[node.Id]
+		if state == nil {
+			state = &nodePollState{}
+			j.polls[node.Id] = state
+		}
+		if state.busy {
+			continue
+		}
+		doIPSync := now.Sub(state.lastIP) >= nodeClientIpSyncInterval
+		if doIPSync {
+			state.lastIP = now
+		}
+		pushGlobals := now.Sub(state.lastGlobals) >= nodeGlobalPushInterval
+		if pushGlobals {
+			state.lastGlobals = now
+		}
+		pollCtx, cancel := context.WithCancel(j.ctx)
+		state.busy = true
+		state.cancel = cancel
+		j.inFlight++
+		j.startWorker("node-traffic-sync:"+node.Name, func() {
+			defer func() {
+				cancel()
+				j.dispatch.Lock()
+				state.busy = false
+				state.cancel = nil
+				j.inFlight--
+				j.dispatch.Unlock()
+			}()
+			j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
 		})
 	}
-	wg.Wait()
 
+	j.startPeriodicWorker("node-traffic-publish", &j.publishing, j.publishTraffic)
+}
+
+// Worker admission is serialized with Close. The cron wrapper only sees dispatch.
+func (j *NodeTrafficSyncJob) startWorker(name string, work func()) {
+	j.workers.Add(1)
+	common.GoRecover(name, func() {
+		defer j.workers.Done()
+		work()
+	})
+}
+
+func (j *NodeTrafficSyncJob) startPeriodicWorker(name string, busy *bool, work func()) {
+	if *busy {
+		return
+	}
+	*busy = true
+	j.startWorker(name, func() {
+		defer func() {
+			j.dispatch.Lock()
+			*busy = false
+			j.dispatch.Unlock()
+		}()
+		work()
+	})
+}
+
+func (j *NodeTrafficSyncJob) maintainTraffic(nodes []*model.Node) {
+	if err := j.inboundService.RetainNodeSnapshotCaches(nodes); err != nil {
+		logger.Warning("node traffic sync: prune snapshot caches failed:", err)
+	}
+	if len(nodes) == 0 {
+		return
+	}
 	_, clientsDisabled, err := j.inboundService.AddTraffic(nil, nil)
 	if err != nil {
 		logger.Warning("node traffic sync: depletion check failed:", err)
@@ -161,9 +253,9 @@ func (j *NodeTrafficSyncJob) Run() {
 		j.xrayService.ApplyPendingDepletionRestart()
 		j.structural.set()
 	}
+}
 
-	j.maybePushGlobals(mgr, nodes)
-
+func (j *NodeTrafficSyncJob) publishTraffic() {
 	// Prune stale local-online entries (no local active emails or inbound tags
 	// to add here — only the local xray poll feeds those) so a stopped local
 	// xray's clients and inbounds still age out between traffic polls.
@@ -176,6 +268,8 @@ func (j *NodeTrafficSyncJob) Run() {
 	if !websocket.HasClients() {
 		return
 	}
+
+	activeEmails, clientSpeed := j.clientSpeedSnapshot(time.Now())
 
 	// Same snapshot-vs-delta split as the local traffic job: above the
 	// threshold a full snapshot would be dropped by the hub's payload cap, so
@@ -235,9 +329,6 @@ func (j *NodeTrafficSyncJob) Run() {
 
 	// Own source so the clients page adds it to local Xray/TUIC speed instead of
 	// overwriting it; sent even when empty so idle clients clear.
-	j.clientSpeedMu.Lock()
-	clientSpeed := j.tickClientSpeed
-	j.clientSpeedMu.Unlock()
 	websocket.BroadcastTraffic(map[string]any{
 		"clientTraffics":          clientSpeed,
 		"clientTrafficSource":     "node",
@@ -356,113 +447,132 @@ func diffClientTotals(prev map[string]inboundSample, cur map[string][2]int64, no
 	return next, deltas
 }
 
-func (j *NodeTrafficSyncJob) recordNodeClientSpeed(nodeID int, snap *runtime.TrafficSnapshot) {
+func (j *NodeTrafficSyncJob) recordNodeClientSpeed(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, now time.Time) {
 	cur := nodeClientTotals(snap)
-	now := time.Now().UnixMilli()
+	j.clientSpeedMu.Lock()
+	previous := j.prevClientTotals[nodeID]
+	j.clientSpeedMu.Unlock()
+	next, deltas := diffClientTotals(previous, cur, now.UnixMilli())
+	var emails []string
+	if snap != nil {
+		emails = append(emails, snap.OnlineEmails...)
+		for _, online := range snap.OnlineTree {
+			emails = append(emails, online...)
+		}
+	}
 	j.clientSpeedMu.Lock()
 	defer j.clientSpeedMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if j.prevClientTotals == nil {
 		j.prevClientTotals = make(map[int]map[string]inboundSample)
 	}
-	next, deltas := diffClientTotals(j.prevClientTotals[nodeID], cur, now)
 	j.prevClientTotals[nodeID] = next
-	j.tickClientSpeed = append(j.tickClientSpeed, deltas...)
+	if j.clientSamples == nil {
+		j.clientSamples = make(map[int]nodeClientSample)
+	}
+	j.clientSamples[nodeID] = nodeClientSample{at: now, emails: emails, speed: deltas}
 }
 
-// Offline nodes keep their baselines so the first poll after recovery averages
-// over the gap. Caller holds clientSpeedMu.
-func (j *NodeTrafficSyncJob) pruneClientSpeedNodes(nodes []*model.Node) {
-	if len(j.prevClientTotals) == 0 {
-		return
+func (j *NodeTrafficSyncJob) clientSpeedSnapshot(now time.Time) ([]string, []*xray.ClientTraffic) {
+	j.clientSpeedMu.Lock()
+	for id, sample := range j.clientSamples {
+		if now.Sub(sample.at) >= nodeClientSampleTTL {
+			delete(j.clientSamples, id)
+		}
 	}
+	samples := maps.Clone(j.clientSamples)
+	j.clientSpeedMu.Unlock()
+
+	var activeEmails []string
+	byEmail := make(map[string]*xray.ClientTraffic)
+	for _, sample := range samples {
+		activeEmails = append(activeEmails, sample.emails...)
+		for _, delta := range sample.speed {
+			total := byEmail[delta.Email]
+			if total == nil {
+				total = &xray.ClientTraffic{Email: delta.Email}
+				byEmail[delta.Email] = total
+			}
+			total.Up += delta.Up
+			total.Down += delta.Down
+		}
+	}
+	speed := make([]*xray.ClientTraffic, 0, len(byEmail))
+	for _, row := range byEmail {
+		speed = append(speed, row)
+	}
+	return activeEmails, speed
+}
+
+// Keep the accounting baseline across temporary outages and presentation expiry.
+// Caller holds clientSpeedMu.
+func (j *NodeTrafficSyncJob) pruneClientSpeedNodes(nodes []*model.Node) {
 	alive := make(map[int]struct{}, len(nodes))
 	for _, n := range nodes {
 		if n != nil {
 			alive[n.Id] = struct{}{}
+			if !n.Enable || n.Status != "online" {
+				delete(j.clientSamples, n.Id)
+			}
 		}
 	}
 	for id := range j.prevClientTotals {
 		if _, ok := alive[id]; !ok {
 			delete(j.prevClientTotals, id)
+			delete(j.clientSamples, id)
 		}
 	}
 }
 
-// maybePushGlobals broadcasts this panel's aggregated per-client usage to its
-// online nodes so each node can display the client's cross-panel total and
-// enforce its quota locally (see InboundService.AcceptGlobalTraffic). Scoped
-// per node to the clients that node actually hosts, and throttled — the
-// aggregates only need to reach nodes on a human timescale, not every poll.
-func (j *NodeTrafficSyncJob) maybePushGlobals(mgr *runtime.Manager, nodes []*model.Node) {
-	j.globalPushMu.Lock()
-	now := time.Now().Unix()
-	if now-j.lastGlobalPush < int64(nodeGlobalPushInterval/time.Second) {
-		j.globalPushMu.Unlock()
-		return
-	}
-	j.lastGlobalPush = now
-	j.globalPushMu.Unlock()
-
+func (j *NodeTrafficSyncJob) pushGlobals(pollCtx context.Context, node *model.Node, remote *runtime.Remote) {
 	masterGuid, err := j.settingService.GetPanelGuid()
 	if err != nil || masterGuid == "" {
 		return
 	}
-
-	sem := make(chan struct{}, nodeTrafficSyncConcurrency)
-	var wg sync.WaitGroup
-	for _, n := range nodes {
-		if !n.Enable || n.Status != "online" {
-			continue
-		}
-		remote, err := mgr.RemoteFor(n)
-		if err != nil {
-			continue
-		}
-		traffics, err := j.inboundService.GetNodeClientTraffics(n.Id)
-		if err != nil {
-			logger.Warningf("node traffic sync: load globals for %s failed: %v", n.Name, err)
-			continue
-		}
-		if len(traffics) == 0 {
-			continue
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		n, remote, traffics := n, remote, traffics
-		common.GoRecover("node-global-push:"+n.Name, func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			ctx, cancel := context.WithTimeout(context.Background(), nodeTrafficSyncRequestTimeout)
-			defer cancel()
-			if err := remote.PushGlobalClientTraffics(ctx, masterGuid, traffics); err != nil {
-				// An old-build node without the endpoint answers 404 — not worth a
-				// warning every cycle.
-				if strings.Contains(err.Error(), "HTTP 404") {
-					logger.Debugf("node traffic sync: node %s has no global-traffic endpoint (old build)", n.Name)
-				} else {
-					logger.Warningf("node traffic sync: push globals to %s failed: %v", n.Name, err)
-				}
-			}
-		})
+	traffics, err := j.inboundService.GetNodeClientTraffics(node.Id)
+	if err != nil {
+		logger.Warningf("node traffic sync: load globals for %s failed: %v", node.Name, err)
+		return
 	}
-	wg.Wait()
+	if len(traffics) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(pollCtx, nodeTrafficSyncRequestTimeout)
+	defer cancel()
+	if err := remote.PushGlobalClientTraffics(ctx, masterGuid, traffics); err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			logger.Debugf("node traffic sync: node %s has no global-traffic endpoint (old build)", node.Name)
+		} else {
+			logger.Warningf("node traffic sync: push globals to %s failed: %v", node.Name, err)
+		}
+	}
 }
 
-// syncOne pulls one node's traffic snapshot and merges it. It returns the
-// emails online on that node this tick, feeding the delta broadcast above the
-// snapshot threshold; nil on any failure path.
-func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSync bool, fetchTimeout time.Duration) []string {
+func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration) {
 	rt, err := mgr.RemoteFor(n)
 	if err != nil {
 		logger.Warningf("node traffic sync: remote lookup failed for %s: %v", n.Name, err)
-		return nil
+		return
+	}
+
+	if pushGlobals {
+		defer func() {
+			if pollCtx.Err() == nil {
+				j.pushGlobals(pollCtx, n, rt)
+			}
+		}()
 	}
 
 	justPushed := false
 	if n.ConfigDirty {
-		reconcileCtx, reconcileCancel := context.WithTimeout(context.Background(), nodeReconcileTimeout)
+		reconcileCtx, reconcileCancel := context.WithTimeout(pollCtx, nodeReconcileTimeout)
 		reconcileErr := j.inboundService.ReconcileNode(reconcileCtx, rt, n)
 		reconcileCancel()
+		if pollCtx.Err() != nil {
+			return
+		}
 		if reconcileErr != nil {
 			// The dirty flag stays set so reconcile retries next tick, but traffic
 			// accounting must keep flowing: one rejected inbound used to starve the
@@ -480,13 +590,16 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 	}
 
 	// Before the snapshot, so counters a reset just zeroed are what gets merged.
-	resetCtx, resetCancel := context.WithTimeout(context.Background(), nodeTrafficSyncRequestTimeout)
+	resetCtx, resetCancel := context.WithTimeout(pollCtx, nodeTrafficSyncRequestTimeout)
 	if resetErr := j.inboundService.DeliverNodeResets(resetCtx, n.Id, rt); resetErr != nil {
 		logger.Warningf("node traffic sync: reset delivery to %s failed, retrying next tick: %v", n.Name, resetErr)
 	}
 	resetCancel()
+	if pollCtx.Err() != nil {
+		return
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+	ctx, cancel := context.WithTimeout(pollCtx, fetchTimeout)
 	defer cancel()
 
 	fetchStarted := time.Now()
@@ -495,17 +608,21 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 	if err != nil {
 		logger.Warningf("node traffic sync: fetch from %s failed after %dms: %v", n.Name, prepareStarted.Sub(fetchStarted).Milliseconds(), err)
 		j.inboundService.ClearNodeOnlineClients(n.Id)
-		return nil
+		return
 	}
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
 	syncCanAdopt := syncCanAdoptInbounds(n, snap.ManagedAliases)
 	service.FilterNodeSnapshot(n, snap)
-	_, _, dirty, _, _ := j.nodeService.NodeSyncState(n.Id)
+	enabled, status, dirty, _, err := j.nodeService.NodeSyncState(n.Id)
+	if err != nil || !enabled || status != "online" {
+		j.inboundService.ClearNodeOnlineClients(n.Id)
+		return
+	}
 	if !dirty {
 		if pending, checkErr := j.inboundService.SnapshotHasUnadoptedInbounds(n.Id, snap); checkErr != nil {
 			logger.Warningf("node traffic sync: unadopted-inbound check for %s failed: %v", n.Name, checkErr)
 		} else if pending {
-			hostCtx, hostCancel := context.WithTimeout(context.Background(), nodeTrafficSyncRequestTimeout)
+			hostCtx, hostCancel := context.WithTimeout(pollCtx, nodeTrafficSyncRequestTimeout)
 			groups, hgErr := rt.FetchHostGroups(hostCtx)
 			hostCancel()
 			if hgErr != nil {
@@ -516,40 +633,42 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 		}
 	}
 	mergeStarted := time.Now()
-	changed, err := j.inboundService.SetRemoteTraffic(n.Id, snap, dirty, justPushed)
+	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n.Id, snap, dirty, justPushed)
 	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
 		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
 		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
 	if err != nil {
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
-		return nil
+		return
 	}
 	if changed {
 		j.structural.set()
 	}
-	j.recordNodeClientSpeed(n.Id, snap)
+	enabled, status, _, _, err = j.nodeService.NodeSyncState(n.Id)
+	if err != nil || !enabled || status != "online" || pollCtx.Err() != nil {
+		j.inboundService.ClearNodeOnlineClients(n.Id)
+		return
+	}
+	j.recordNodeClientSpeed(pollCtx, n.Id, snap, time.Now())
 	if !dirty && n.InboundsAdoptedAt == 0 && syncCanAdopt {
 		if markErr := j.nodeService.MarkNodeInboundsAdopted(n.Id); markErr != nil {
 			logger.Warningf("node traffic sync: mark inbounds adopted for %s failed: %v", n.Name, markErr)
 		}
 	}
 
-	active := make([]string, 0, len(snap.OnlineEmails))
-	active = append(active, snap.OnlineEmails...)
-	for _, emails := range snap.OnlineTree {
-		active = append(active, emails...)
-	}
-
 	if !doIpSync {
-		return active
+		return
 	}
 
-	ipCtx, ipCancel := context.WithTimeout(context.Background(), nodeClientIpSyncTimeout)
+	ipCtx, ipCancel := context.WithTimeout(pollCtx, nodeClientIpSyncTimeout)
 	defer ipCancel()
 
 	nodeIps, err := rt.FetchAllClientIps(ipCtx)
 	if err == nil && len(nodeIps) > 0 {
-		if err := j.inboundService.MergeNodeClientIps(n.Id, nodeIps); err != nil {
+		if err := j.inboundService.MergePolledNodeClientIps(ipCtx, n, nodeIps); err != nil {
+			if errors.Is(err, service.ErrIneligibleNodeIPReport) {
+				return
+			}
 			logger.Warningf("node traffic sync: merge client ips from %s failed: %v", n.Name, err)
 		}
 	} else if err != nil {
@@ -559,7 +678,7 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 	masterIps, err := j.inboundService.GetNodeInboundClientIps(n.Id)
 	if err != nil {
 		logger.Warningf("node traffic sync: load client ips for push to %s failed: %v", n.Name, err)
-		return active
+		return
 	}
 	if len(masterIps) > 0 {
 		if err := rt.PushAllClientIps(ipCtx, masterIps); err != nil {
@@ -582,12 +701,12 @@ func (j *NodeTrafficSyncJob) syncOne(mgr *runtime.Manager, n *model.Node, doIpSy
 	} else {
 		j.noGuidIpEndpoint.Delete(n.Id)
 		if len(guidTrees) > 0 {
-			if err := j.inboundService.MergeClientIpsByGuid(n, guidTrees); err != nil {
+			if err := j.inboundService.MergePolledClientIpsByGuid(ipCtx, n, guidTrees); err != nil &&
+				!errors.Is(err, service.ErrIneligibleNodeIPReport) {
 				logger.Warningf("node traffic sync: merge client ip attribution from %s failed: %v", n.Name, err)
 			}
 		}
 	}
-	return active
 }
 
 // Whether this sync can perform the "first clean adoption" that

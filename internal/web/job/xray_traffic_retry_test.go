@@ -310,6 +310,11 @@ func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testi
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell stub for the managed process")
 	}
+	cleanup, err := testpg.IsolatePackage("online_retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
 	dir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dir)
 	t.Setenv("XUI_BIN_FOLDER", dir)

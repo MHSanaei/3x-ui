@@ -1,13 +1,20 @@
 package service
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestInboundOnlineAvailabilityDistinguishesEmptyFromMissing(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("online_availability")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
 	setupConflictDB(t)
 	process := useOnlineTestProcess(t)
 	svc := &InboundService{}
@@ -19,13 +26,6 @@ func TestInboundOnlineAvailabilityDistinguishesEmptyFromMissing(t *testing.T) {
 	process.RefreshLocalOnline(nil, nil, time.Now().UnixMilli(), onlineGracePeriodMs)
 	if _, ok := svc.GetActiveInboundsByGuid()[guid]; ok {
 		t.Fatal("pruning before a local poll must not publish a known-empty result")
-	}
-	svc.RefreshLocalOnlineClients([]string{"sidecar@example"}, []string{"sidecar"})
-	if _, ok := svc.GetOnlineClientsByGuid()[guid]; ok {
-		t.Fatal("sidecar traffic must not publish a local Xray sample")
-	}
-	if _, ok := svc.GetActiveInboundsByGuid()[guid]; ok {
-		t.Fatal("sidecar tags must not mark Xray activity as available")
 	}
 	process = xray.NewTestProcess(nil, "")
 	xrayState.replace(process)
@@ -44,18 +44,24 @@ func TestInboundOnlineAvailabilityDistinguishesEmptyFromMissing(t *testing.T) {
 	assertEmpty(svc.GetOnlineClientsByGuid(), guid)
 	assertEmpty(svc.GetActiveInboundsByGuid(), guid)
 
-	// Sidecar activity remains visible in the combined list. It cannot renew
-	// a stale Xray sample for the per-GUID endpoints.
-	process.RecordXrayOnlineSample(nil, nil, time.Now().UnixMilli()-onlineGracePeriodMs, onlineGracePeriodMs)
+	// A recently observed sidecar remains attributable while the Xray sample
+	// is stale. The empty tag marks this as a partial report.
+	now := time.Now().UnixMilli()
+	process.RecordXrayOnlineSample([]string{"xray@example"}, []string{"xray"}, now-onlineGracePeriodMs, onlineGracePeriodMs)
 	svc.RefreshLocalOnlineClients([]string{"sidecar@example"}, []string{"sidecar"})
-	if _, ok := svc.GetOnlineClientsByGuid()[guid]; ok {
-		t.Fatal("a sidecar tick must not renew an expired Xray sample")
+	if got := svc.GetOnlineClientsByGuid()[guid]; !slices.Equal(got, []string{"sidecar@example"}) {
+		t.Fatalf("partial report lost the sidecar or retained expired Xray clients: %v", got)
 	}
-	if _, ok := svc.GetActiveInboundsByGuid()[guid]; ok {
-		t.Fatal("sidecar tags must not renew an expired Xray sample")
+	tags := svc.GetActiveInboundsByGuid()[guid]
+	if len(tags) != 2 || !slices.Contains(tags, "sidecar") || !slices.Contains(tags, "") {
+		t.Fatalf("want only the sidecar tag and the partial report marker, got %v", tags)
 	}
-	if got := svc.GetOnlineClients(); len(got) != 1 || got[0] != "sidecar@example" {
+	if got := svc.GetOnlineClients(); !slices.Equal(got, []string{"sidecar@example"}) {
 		t.Fatalf("combined online list lost sidecar activity: %v", got)
+	}
+	process.RefreshLocalOnline(nil, nil, now+onlineGracePeriodMs+1000, onlineGracePeriodMs)
+	if _, ok := svc.GetActiveInboundsByGuid()[guid]; ok {
+		t.Fatal("expired sidecar observations must not keep the partial report")
 	}
 
 	xrayState.replace(xray.NewTestProcess(nil, ""))

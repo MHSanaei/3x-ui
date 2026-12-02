@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,8 +150,10 @@ type process struct {
 	// traffic polls, never from remote-node
 	// snapshots — so a client connected solely to a remote node is not
 	// reported online on local inbounds.
-	onlineClients     []string
-	localXraySampleAt int64
+	onlineClients                 []string
+	localXraySampleAt             int64
+	localSidecarLastOnline        map[string]int64
+	localSidecarInboundLastActive map[string]int64
 	// localActiveInbounds is the set of THIS panel's inbound tags that
 	// carried traffic within the same grace window. Xray's user>>>email
 	// stat aggregates across every inbound a client is attached to, so an
@@ -479,19 +482,23 @@ func (p *Process) GetMergedNodeTrees() map[string][]string {
 	return mergeNodeOnlineTrees(p.nodeOnlineTrees, false)
 }
 
-func mergeNodeOnlineTrees(trees map[int]map[string][]string, includeLegacy bool) map[string][]string {
+func mergeNodeOnlineTrees(trees map[int]map[string][]string, inboundActivity bool) map[string][]string {
 	out := make(map[string][]string)
 	seen := make(map[string]map[string]struct{})
+	complete := make(map[string]struct{})
 	for _, tree := range trees {
 		for guid, values := range tree {
 			if guid == "" {
 				continue
 			}
 			if values == nil {
-				if _, known := out[guid]; includeLegacy && !known {
+				if _, known := out[guid]; inboundActivity && !known {
 					out[guid] = nil
 				}
 				continue
+			}
+			if inboundActivity && !slices.Contains(values, PartialInboundActivityTag) {
+				complete[guid] = struct{}{}
 			}
 			dedup := seen[guid]
 			if dedup == nil {
@@ -500,7 +507,7 @@ func mergeNodeOnlineTrees(trees map[int]map[string][]string, includeLegacy bool)
 				out[guid] = make([]string, 0, len(values))
 			}
 			for _, value := range values {
-				if value == "" {
+				if value == "" && !inboundActivity {
 					continue
 				}
 				if _, ok := dedup[value]; ok {
@@ -509,6 +516,11 @@ func mergeNodeOnlineTrees(trees map[int]map[string][]string, includeLegacy bool)
 				dedup[value] = struct{}{}
 				out[guid] = append(out[guid], value)
 			}
+		}
+	}
+	for guid := range complete {
+		if _, partial := seen[guid][PartialInboundActivityTag]; partial {
+			out[guid] = slices.DeleteFunc(out[guid], func(tag string) bool { return tag == PartialInboundActivityTag })
 		}
 	}
 	return out
@@ -539,15 +551,35 @@ func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 	return mergeNodeOnlineTrees(p.nodeActiveInboundTrees, true)
 }
 
-// LocalOnlineSnapshot distinguishes a recent empty sample from an unpolled
-// or stale process. Pruning the grace window does not renew the sample.
+// PartialInboundActivityTag marks a report whose listed tags are known but
+// whose other inbounds are unknown. A real inbound cannot be addressed by an empty tag.
+const PartialInboundActivityTag = ""
+
+// HasFreshXrayOnlineSample reports whether this core has a usable Xray sample.
+func (p *Process) HasFreshXrayOnlineSample(now, graceMs int64) bool {
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+	return p.hasFreshXrayOnlineSample(now, graceMs)
+}
+
+func (p *Process) hasFreshXrayOnlineSample(now, graceMs int64) bool {
+	return p.localXraySampleAt != 0 && now-p.localXraySampleAt < graceMs
+}
+
+// LocalOnlineSnapshot reports the full window when Xray is fresh. Otherwise
+// only independently observed sidecar inbounds can be attributed.
 func (p *Process) LocalOnlineSnapshot(now, graceMs int64) (emails, tags []string) {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	if p.localXraySampleAt == 0 || now-p.localXraySampleAt >= graceMs {
+	if p.hasFreshXrayOnlineSample(now, graceMs) {
+		return slices.Clone(p.onlineClients), slices.Clone(p.localActiveInbounds)
+	}
+	tags = recentOnlineObservations(p.localSidecarInboundLastActive, now, graceMs)
+	if len(tags) == 0 {
 		return nil, nil
 	}
-	return slices.Clone(p.onlineClients), slices.Clone(p.localActiveInbounds)
+	emails = recentOnlineObservations(p.localSidecarLastOnline, now, graceMs)
+	return emails, append(tags, PartialInboundActivityTag)
 }
 
 // RecordXrayOnlineSample records a successful poll, including an idle one.
@@ -563,41 +595,38 @@ func (p *Process) RecordXrayOnlineSample(activeEmails, activeInboundTags []strin
 func (p *Process) RefreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	refreshOnlineObservations(&p.localSidecarLastOnline, activeEmails, now, graceMs)
+	refreshOnlineObservations(&p.localSidecarInboundLastActive, activeInboundTags, now, graceMs)
 	p.refreshLocalOnline(activeEmails, activeInboundTags, now, graceMs)
 }
 
 func (p *Process) refreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
-	if p.localLastOnline == nil {
-		p.localLastOnline = make(map[string]int64, len(activeEmails))
-	}
-	for _, email := range activeEmails {
-		p.localLastOnline[email] = now
-	}
-	online := make([]string, 0, len(p.localLastOnline))
-	for email, ts := range p.localLastOnline {
-		if now-ts < graceMs {
-			online = append(online, email)
-		} else {
-			delete(p.localLastOnline, email)
-		}
-	}
-	p.onlineClients = online
+	refreshOnlineObservations(&p.localLastOnline, activeEmails, now, graceMs)
+	refreshOnlineObservations(&p.localInboundLastActive, activeInboundTags, now, graceMs)
+	p.onlineClients = slices.AppendSeq(make([]string, 0, len(p.localLastOnline)), maps.Keys(p.localLastOnline))
+	p.localActiveInbounds = slices.AppendSeq(make([]string, 0, len(p.localInboundLastActive)), maps.Keys(p.localInboundLastActive))
+}
 
-	if p.localInboundLastActive == nil {
-		p.localInboundLastActive = make(map[string]int64, len(activeInboundTags))
+func refreshOnlineObservations(last *map[string]int64, active []string, now, graceMs int64) {
+	if len(active) > 0 && *last == nil {
+		*last = make(map[string]int64, len(active))
 	}
-	for _, tag := range activeInboundTags {
-		p.localInboundLastActive[tag] = now
-	}
-	activeInbounds := make([]string, 0, len(p.localInboundLastActive))
-	for tag, ts := range p.localInboundLastActive {
-		if now-ts < graceMs {
-			activeInbounds = append(activeInbounds, tag)
-		} else {
-			delete(p.localInboundLastActive, tag)
+	for _, value := range active {
+		if value != "" {
+			(*last)[value] = now
 		}
 	}
-	p.localActiveInbounds = activeInbounds
+	maps.DeleteFunc(*last, func(_ string, ts int64) bool { return now-ts >= graceMs })
+}
+
+func recentOnlineObservations(last map[string]int64, now, graceMs int64) []string {
+	recent := make([]string, 0, len(last))
+	for value, ts := range last {
+		if now-ts < graceMs {
+			recent = append(recent, value)
+		}
+	}
+	return recent
 }
 
 // SetNodeOnlineTree records the GUID-keyed online subtree one direct remote

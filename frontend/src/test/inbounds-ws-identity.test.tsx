@@ -127,6 +127,10 @@ it('does not attribute shared online clients without matching inbound activity',
   expect(result.current.clientCount[1].online).toEqual([]);
   expect(result.current.clientCount[1].onlineAttribution).toBe('unavailable');
   expect(result.current.clientCount[2].onlineAttribution).toBe('unavailable');
+  publish({ 'shared-node': ['c1@x'] }, { 'shared-node': ['in-2', ''] });
+  expect(result.current.clientCount[1].onlineAttribution).toBe('unavailable');
+  expect(result.current.clientCount[2].onlineAttribution).toBe('inbound');
+  expect(result.current.clientCount[2].online).toEqual(['c1@x']);
   publish({ 'shared-node': ['c1@x'] }, { 'shared-node': [] });
   expect(result.current.clientCount[1].online).toEqual([]);
   expect(result.current.clientCount[1].onlineAttribution).toBe('inbound');

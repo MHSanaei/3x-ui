@@ -309,8 +309,9 @@ export function useInbounds() {
         onlineAttribution = nodeOnline === undefined ? 'unsupported' : 'node';
         inboundActive = true;
       } else if (nodeOnline !== undefined && activeForNode !== undefined && dbInbound.tag) {
-        onlineAttribution = 'inbound';
         inboundActive = activeForNode.has(dbInbound.tag);
+        // A partial report only vouches for the listed sidecar inbounds.
+        if (inboundActive || !activeForNode.has('')) onlineAttribution = 'inbound';
       }
 
       if (dbInbound.enable) {
