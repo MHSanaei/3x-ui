@@ -33,7 +33,7 @@ type groupedCreatePeer struct {
 func (p *groupedCreatePeer) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/inbounds/list"):
+	case strings.HasSuffix(r.URL.Path, "/inbounds/catalog"), strings.HasSuffix(r.URL.Path, "/inbounds/list"):
 		p.mu.Lock()
 		catalog := make([]runtime.RemoteInboundOption, 0, len(p.tags))
 		for tag, id := range p.tags {

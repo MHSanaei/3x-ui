@@ -155,6 +155,9 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL inbound catalog scope and projection
+        run: go test ./internal/web -run '^TestRemoteInboundCatalogScopeAndProjection$' -count=1 -v
+
       - name: PostgreSQL online attribution regressions
         run: |
           set -o pipefail

@@ -1411,6 +1411,16 @@ export const RealityWatchStatusSchema = z.object({
 });
 export type RealityWatchStatus = z.infer<typeof RealityWatchStatusSchema>;
 
+export const RemoteInboundOptionSchema = z.object({
+  id: z.number().int(),
+  listen: z.string(),
+  port: z.number().int(),
+  protocol: z.lazy(() => ProtocolSchema),
+  remark: z.string(),
+  tag: z.string(),
+});
+export type RemoteInboundOption = z.infer<typeof RemoteInboundOptionSchema>;
+
 export const ServerSettingsSchema = z.object({
   contentPaddingAddition: z.string().optional(),
   disableCookies: z.boolean(),
