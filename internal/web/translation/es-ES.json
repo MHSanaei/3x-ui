@@ -1339,7 +1339,7 @@
       "infoDesc": "Cada cambio realizado aquí debe ser guardado. Por favor, reinicie el panel para aplicar los cambios.",
       "restartPanel": "Reiniciar panel",
       "restartPanelDesc": "¿Está seguro de que desea reiniciar el panel? Haga clic en Aceptar para reiniciar después de 3 segundos. Si no puede acceder al panel después de reiniciar, por favor, consulte la información de registro del panel en el servidor.",
-      "restartPanelSuccess": "El panel se reinició correctamente",
+      "restartPanelAccepted": "Se aceptó la solicitud de reinicio del panel.",
       "actions": "Acciones",
       "resetDefaultConfig": "Restablecer a Configuración Predeterminada",
       "panelSettings": "Configuraciones del Panel",

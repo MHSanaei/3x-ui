@@ -13,6 +13,18 @@ A checklist for the most common issues. When in doubt, raise the log level
 - Make sure the **panel port isn't already in use** by another service.
 - Verify the database path is writable (default `/etc/x-ui/x-ui.db`).
 
+## Panel restart takes too long
+
+The restart action acknowledges that a request was accepted. The service logs
+successful completion once the panel and subscription listeners have both started.
+A normal panel restart keeps the running Xray process. Each restart has a
+75-second budget shared by both listener drains and the other shutdown and startup phases.
+
+If a phase fails or overruns that budget, the panel exits with an error so its
+supervisor can restart it. This recovery can interrupt Xray sessions. On a
+systemd installation, inspect `journalctl -u x-ui` for the phase and elapsed
+time. Use a supervisor configured to restart the service after failures.
+
 ## 502 / panel unreachable behind a proxy
 
 - Confirm the panel is actually listening on the upstream port (e.g. `2053`).

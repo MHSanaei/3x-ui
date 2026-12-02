@@ -224,6 +224,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node merge contention
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-merge-contention.log || true)
+          if [ "$passed" -ne 2 ]; then
+            echo "expected both PostgreSQL node merge contention tests to pass, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL schema and migration tests
         run: |
           set -o pipefail
