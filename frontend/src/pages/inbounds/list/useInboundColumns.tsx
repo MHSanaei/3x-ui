@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
+import { onlineStatusLabel } from './onlineStatusLabel';
 import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
 
@@ -31,10 +32,12 @@ function ClientEmailBadge({
   emails,
   title,
   color,
+  suffix,
 }: {
   emails: string[];
   title: string;
   color?: string;
+  suffix?: string;
 }) {
   const [open, setOpen] = useState(false);
   const badge = (
@@ -44,6 +47,7 @@ function ClientEmailBadge({
       style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
     >
       {emails.length}
+      {suffix && ` ${suffix}`}
     </Tag>
   );
   if (!emails.length) return badge;
@@ -336,6 +340,8 @@ export function useInboundColumns({
           if (clientCountsPending) return t('loading');
           const cc = clientCount[record.id] || fallbackClientCount(record);
           if (!cc) return null;
+          const onlineScope =
+            cc.onlineAttribution === 'node' ? `(${t('pages.inbounds.node')})` : undefined;
           return (
             <>
               <Tag
@@ -351,8 +357,18 @@ export function useInboundColumns({
               {cc.depleted.length > 0 && (
                 <ClientEmailBadge emails={cc.depleted} color="red" title={t('depleted')} />
               )}
+              {cc.onlineAttribution && cc.online.length === 0 && (
+                <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
+                  {t('online')}: {onlineStatusLabel(cc, t)}
+                </Tag>
+              )}
               {cc.online.length > 0 && (
-                <ClientEmailBadge emails={cc.online} color="blue" title={t('online')} />
+                <ClientEmailBadge
+                  emails={cc.online}
+                  color="blue"
+                  title={`${t('online')}${onlineScope ? ` ${onlineScope}` : ''}`}
+                  suffix={onlineScope}
+                />
               )}
             </>
           );

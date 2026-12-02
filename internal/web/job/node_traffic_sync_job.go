@@ -151,6 +151,15 @@ func (j *NodeTrafficSyncJob) Run() {
 		if j.hadNodes && !j.publishing {
 			j.startPeriodicWorker("node-traffic-publish", &j.publishing, j.publishTraffic)
 			j.hadNodes = false
+		} else if websocket.HasClients() && !j.inboundService.HasFreshXrayOnlineSample() {
+			// Standalone panels also need to refresh attribution while Xray is unpolled.
+			j.startPeriodicWorker("local-online-publish", &j.publishing, func() {
+				websocket.BroadcastTraffic(map[string]any{
+					"nodeTraffics":   []*xray.Traffic{},
+					"onlineByGuid":   j.inboundService.GetOnlineClientsByGuid(),
+					"activeInbounds": j.inboundService.GetActiveInboundsByGuid(),
+				})
+			})
 		}
 		return
 	}

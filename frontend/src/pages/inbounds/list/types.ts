@@ -45,6 +45,7 @@ export interface ClientCountEntry {
   depleted: string[];
   expiring: string[];
   online: string[];
+  onlineAttribution?: 'pending' | 'unavailable' | 'inbound' | 'node' | 'unsupported';
 }
 
 export interface InboundSpeedEntry {

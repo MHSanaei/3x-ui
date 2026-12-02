@@ -54,6 +54,7 @@ interface ClientRollup {
   depleted: string[];
   expiring: string[];
   online: string[];
+  onlineAttribution: 'pending' | 'unavailable' | 'inbound' | 'node' | 'unsupported';
   comments: Map<string, string>;
 }
 
@@ -110,12 +111,12 @@ async function fetchOnlineClientsByGuid(): Promise<Record<string, string[]>> {
 // Pairs with the per-node online map so a client attached to several inbounds
 // is only marked online on the ones that actually moved bytes — Xray's
 // user-level stat can't attribute traffic to a single inbound on its own.
-async function fetchActiveInboundsByNode(): Promise<Record<string, string[]>> {
+async function fetchActiveInboundsByNode(): Promise<Record<string, string[] | null>> {
   const msg = await HttpUtil.post('/panel/api/clients/activeInbounds', undefined, { silent: true });
   if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch activeInbounds');
   const validated = parseMsg(msg, ActiveInboundsByNodeSchema, 'clients/activeInbounds');
   return validated.obj && typeof validated.obj === 'object'
-    ? (validated.obj as Record<string, string[]>)
+    ? (validated.obj as Record<string, string[] | null>)
     : {};
 }
 
@@ -128,15 +129,27 @@ function toGuidOnlineMap(data: Record<string, string[]>): Map<string, Set<string
   return map;
 }
 
-function reuseGuidSets(
-  previous: Map<string, Set<string>>,
-  next: Map<string, Set<string>>,
-): Map<string, Set<string>> {
+function toActiveInboundMap(
+  data: Record<string, string[] | null>,
+): Map<string, Set<string> | null> {
+  const map = new Map<string, Set<string> | null>();
+  for (const [guid, tags] of Object.entries(data)) {
+    if (tags === null) map.set(guid, null);
+    else if (Array.isArray(tags)) map.set(guid, new Set(tags));
+  }
+  return map;
+}
+
+function reuseGuidSets<T extends Set<string> | null>(
+  previous: Map<string, T>,
+  next: Map<string, T>,
+): Map<string, T> {
   let changed = previous.size !== next.size;
   for (const [guid, set] of next) {
     const prior = previous.get(guid);
-    let same = prior?.size === set.size;
-    if (same && prior) {
+    if (prior === set) continue;
+    let same = !!prior && !!set && prior.size === set.size;
+    if (same && prior && set) {
       for (const value of set) {
         if (!prior.has(value)) {
           same = false;
@@ -263,12 +276,11 @@ export function useInbounds() {
   // hosts it, attributing a sub-node's clients to that sub-node (#4983).
   const [onlineByGuid, setOnlineByGuid] = useState<Map<string, Set<string>>>(() => new Map());
 
-  // Recently-active inbound tags keyed by the hosting node's panelGuid. A GUID
-  // missing from this map means "no per-inbound activity reported" (e.g. remote
-  // nodes), so the rollup leaves that node's inbounds ungated and falls back to
-  // the email signal. A present GUID gates: a client only counts online on an
-  // inbound whose tag carried traffic this window.
-  const [activeByGuid, setActiveByGuid] = useState<Map<string, Set<string>>>(() => new Map());
+  // An explicit empty set is an idle node. A missing set has no usable activity sample.
+  const [activeByGuid, setActiveByGuid] = useState<Map<string, Set<string> | null>>(
+    () => new Map(),
+  );
+  const onlinePending = onlinesByGuidQuery.isPending || activeInboundsQuery.isPending;
 
   const [lastOnlineMap, setLastOnlineMap] = useState<Record<string, number>>({});
 
@@ -347,6 +359,7 @@ export function useInbounds() {
           depleted,
           expiring,
           online: EMPTY_ONLINE,
+          onlineAttribution: 'inbound',
           comments,
         },
         refreshAt,
@@ -375,24 +388,43 @@ export function useInbounds() {
         rollupCache.rows.set(dbInbound, rollup);
       }
 
+      // Scope the report to the node that physically hosts this inbound.
       const guid =
         dbInbound.originNodeGuid || (dbInbound.nodeId != null ? `node:${dbInbound.nodeId}` : '');
-      const active = activeByGuid.get(guid);
-      const emails =
-        active && dbInbound.tag && !active.has(dbInbound.tag) ? undefined : onlineByGuid.get(guid);
-      const online = emails?.size ? emails : undefined;
-      if (rollup.online?.emails !== online || !rollup.online) {
-        const matched = online
-          ? rollup.base.active.filter((email) => online.has(email))
-          : EMPTY_ONLINE;
-        rollup.online = {
-          emails: online,
-          result: matched.length ? { ...rollup.base, online: matched } : rollup.base,
-        };
+      const nodeOnline = onlineByGuid.get(guid);
+      const activeForNode = activeByGuid.get(guid);
+      let attribution: ClientRollup['onlineAttribution'] = onlinePending
+        ? 'pending'
+        : 'unavailable';
+      let inboundActive = false;
+      if (!dbInbound.enable) {
+        attribution = 'inbound';
+      } else if (activeForNode === null) {
+        attribution = nodeOnline === undefined ? 'unsupported' : 'node';
+        inboundActive = true;
+      } else if (nodeOnline !== undefined && activeForNode !== undefined && dbInbound.tag) {
+        inboundActive = activeForNode.has(dbInbound.tag);
+        // A partial report only vouches for the listed sidecar inbounds.
+        if (inboundActive || !activeForNode.has('\0')) attribution = 'inbound';
       }
-      return rollup.online.result;
+
+      const emails = inboundActive && nodeOnline?.size ? nodeOnline : undefined;
+      const cached = rollup.online;
+      if (cached && cached.emails === emails && cached.result.onlineAttribution === attribution) {
+        return cached.result;
+      }
+
+      const matched = emails
+        ? rollup.base.active.filter((email) => emails.has(email))
+        : EMPTY_ONLINE;
+      const result =
+        matched.length || attribution !== rollup.base.onlineAttribution
+          ? { ...rollup.base, online: matched, onlineAttribution: attribution }
+          : rollup.base;
+      rollup.online = { emails, result };
+      return result;
     },
-    [rollupCache, activeByGuid, onlineByGuid],
+    [rollupCache, activeByGuid, onlineByGuid, onlinePending],
   );
 
   const largeList = useMemo(
@@ -484,7 +516,7 @@ export function useInbounds() {
   const [syncedActiveInbounds, setSyncedActiveInbounds] = useState<unknown>();
   if (activeInboundsQuery.data && activeInboundsQuery.data !== syncedActiveInbounds) {
     setSyncedActiveInbounds(activeInboundsQuery.data);
-    setActiveByGuid(toGuidOnlineMap(activeInboundsQuery.data));
+    setActiveByGuid(toActiveInboundMap(activeInboundsQuery.data));
   }
 
   const [syncedLastOnline, setSyncedLastOnline] = useState<unknown>();
@@ -544,7 +576,7 @@ export function useInbounds() {
       nodeTraffics?: TrafficDelta[];
       onlineClients?: string[];
       onlineByGuid?: Record<string, string[]>;
-      activeInbounds?: Record<string, string[]>;
+      activeInbounds?: Record<string, string[] | null>;
       lastOnlineMap?: Record<string, number>;
     };
     if (Array.isArray(p.onlineClients)) {
@@ -555,7 +587,7 @@ export function useInbounds() {
       setOnlineByGuid((prev) => reuseGuidSets(prev, next));
     }
     if (p.activeInbounds && typeof p.activeInbounds === 'object') {
-      const next = toGuidOnlineMap(p.activeInbounds);
+      const next = toActiveInboundMap(p.activeInbounds);
       setActiveByGuid((prev) => reuseGuidSets(prev, next));
     }
     if (p.lastOnlineMap && typeof p.lastOnlineMap === 'object') {

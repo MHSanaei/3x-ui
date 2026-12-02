@@ -336,10 +336,9 @@ _openapi:
     - depth: 2
       title: Online client emails grouped by the panelGuid of the node that physically
         hosts each client. The local panel uses its own GUID; each node (at any
-        depth in a chain) uses its GUID. Lets the inbounds page attribute online
-        status to the real node instead of the intermediate one it syncs
-        through.
-      url: '#online-client-emails-grouped-by-the-panelguid-of-the-node-that-physically-hosts-each-client-the-local-panel-uses-its-own-guid-each-node-at-any-depth-in-a-chain-uses-its-guid-lets-the-inbounds-page-attribute-online-status-to-the-real-node-instead-of-the-intermediate-one-it-syncs-through'
+        depth in a chain) uses its GUID. An empty list means the node reported
+        no online clients. An absent GUID means there is no usable report.
+      url: '#online-client-emails-grouped-by-the-panelguid-of-the-node-that-physically-hosts-each-client-the-local-panel-uses-its-own-guid-each-node-at-any-depth-in-a-chain-uses-its-guid-an-empty-list-means-the-node-reported-no-online-clients-an-absent-guid-means-there-is-no-usable-report'
     - depth: 2
       title: Per-client source IPs grouped by the panelGuid of the node that observed
         them. Lets the central panel attribute and enforce per-client IP limits
@@ -348,10 +347,12 @@ _openapi:
       url: '#per-client-source-ips-grouped-by-the-panelguid-of-the-node-that-observed-them-lets-the-central-panel-attribute-and-enforce-per-client-ip-limits-using-the-real-visitor-ips-each-node-sees-instead-of-the-address-of-the-intermediate-panel-it-syncs-through'
     - depth: 2
       title: Inbound tags that carried traffic within the heartbeat window, grouped by
-        the hosting node's panelGuid. Pairs with onlinesByGuid so the inbounds
-        page only marks a multi-inbound client online on the inbounds it
-        actually used. Nodes that do not report per-inbound activity are absent.
-      url: '#inbound-tags-that-carried-traffic-within-the-heartbeat-window-grouped-by-the-hosting-nodes-panelguid-pairs-with-onlinesbyguid-so-the-inbounds-page-only-marks-a-multi-inbound-client-online-on-the-inbounds-it-actually-used-nodes-that-do-not-report-per-inbound-activity-are-absent'
+        the hosting node's panelGuid. Use with onlinesByGuid to scope online
+        counts. An empty list means no active tags, an absent GUID means there
+        is no usable report, and null means a confirmed legacy node lacks the
+        activity endpoint. The reserved NUL tag (U+0000) marks a partial report.
+        Inbounds whose tags are absent remain unknown.
+      url: '#inbound-tags-that-carried-traffic-within-the-heartbeat-window-grouped-by-the-hosting-nodes-panelguid-use-with-onlinesbyguid-to-scope-online-counts-an-empty-list-means-no-active-tags-an-absent-guid-means-there-is-no-usable-report-and-null-means-a-confirmed-legacy-node-lacks-the-activity-endpoint-the-reserved-nul-tag-u0000-marks-a-partial-report-inbounds-whose-tags-are-absent-remain-unknown'
     - depth: 2
       title: Map of client email → last-seen unix timestamp.
       url: '#map-of-client-email--last-seen-unix-timestamp'
@@ -681,21 +682,22 @@ _openapi:
         id: list-the-emails-of-currently-connected-clients-last-seen-within-the-heartbeat-window-deduped-across-every-node
       - content: Online client emails grouped by the panelGuid of the node that
           physically hosts each client. The local panel uses its own GUID; each
-          node (at any depth in a chain) uses its GUID. Lets the inbounds page
-          attribute online status to the real node instead of the intermediate
-          one it syncs through.
-        id: online-client-emails-grouped-by-the-panelguid-of-the-node-that-physically-hosts-each-client-the-local-panel-uses-its-own-guid-each-node-at-any-depth-in-a-chain-uses-its-guid-lets-the-inbounds-page-attribute-online-status-to-the-real-node-instead-of-the-intermediate-one-it-syncs-through
+          node (at any depth in a chain) uses its GUID. An empty list means the
+          node reported no online clients. An absent GUID means there is no
+          usable report.
+        id: online-client-emails-grouped-by-the-panelguid-of-the-node-that-physically-hosts-each-client-the-local-panel-uses-its-own-guid-each-node-at-any-depth-in-a-chain-uses-its-guid-an-empty-list-means-the-node-reported-no-online-clients-an-absent-guid-means-there-is-no-usable-report
       - content: Per-client source IPs grouped by the panelGuid of the node that
           observed them. Lets the central panel attribute and enforce per-client
           IP limits using the real visitor IPs each node sees, instead of the
           address of the intermediate panel it syncs through.
         id: per-client-source-ips-grouped-by-the-panelguid-of-the-node-that-observed-them-lets-the-central-panel-attribute-and-enforce-per-client-ip-limits-using-the-real-visitor-ips-each-node-sees-instead-of-the-address-of-the-intermediate-panel-it-syncs-through
       - content: Inbound tags that carried traffic within the heartbeat window, grouped
-          by the hosting node's panelGuid. Pairs with onlinesByGuid so the
-          inbounds page only marks a multi-inbound client online on the inbounds
-          it actually used. Nodes that do not report per-inbound activity are
-          absent.
-        id: inbound-tags-that-carried-traffic-within-the-heartbeat-window-grouped-by-the-hosting-nodes-panelguid-pairs-with-onlinesbyguid-so-the-inbounds-page-only-marks-a-multi-inbound-client-online-on-the-inbounds-it-actually-used-nodes-that-do-not-report-per-inbound-activity-are-absent
+          by the hosting node's panelGuid. Use with onlinesByGuid to scope
+          online counts. An empty list means no active tags, an absent GUID
+          means there is no usable report, and null means a confirmed legacy
+          node lacks the activity endpoint. The reserved NUL tag (U+0000) marks
+          a partial report. Inbounds whose tags are absent remain unknown.
+        id: inbound-tags-that-carried-traffic-within-the-heartbeat-window-grouped-by-the-hosting-nodes-panelguid-use-with-onlinesbyguid-to-scope-online-counts-an-empty-list-means-no-active-tags-an-absent-guid-means-there-is-no-usable-report-and-null-means-a-confirmed-legacy-node-lacks-the-activity-endpoint-the-reserved-nul-tag-u0000-marks-a-partial-report-inbounds-whose-tags-are-absent-remain-unknown
       - content: Map of client email → last-seen unix timestamp.
         id: map-of-client-email--last-seen-unix-timestamp
       - content: Traffic counters for a client identified by email.

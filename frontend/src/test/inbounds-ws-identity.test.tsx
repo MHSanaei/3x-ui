@@ -237,6 +237,7 @@ it('keeps the search, node filter and selection through large-list refetch and d
   const local = { ...rows[0], remark: 'Kept local', settings: clients(7000) };
   const remote = { ...rows[1], remark: 'Kept remote', nodeId: 7 };
   queryClient.setQueryData(keys.inbounds.slim(), [local, remote]);
+  queryClient.setQueryDefaults(keys.nodes.list(), { staleTime: Infinity });
   queryClient.setQueryData(keys.nodes.list(), [
     { id: 7, name: 'Remote', enable: true, status: 'online' },
   ]);
@@ -338,5 +339,58 @@ it('reuses the current rollup cache for subscribed websocket updates after defau
     unmount();
     socketClient.disconnect();
     vi.unstubAllGlobals();
+  }
+});
+
+it('does not attribute shared online clients without matching inbound activity', async () => {
+  const { rows, queryClient, wrapper } = seedInbounds();
+  queryClient.setQueryData(
+    keys.inbounds.slim(),
+    rows.map((row) => ({
+      ...row,
+      originNodeGuid: 'shared-node',
+      settings: JSON.stringify({ clients: [{ email: 'c1@x', enable: true }] }),
+    })),
+  );
+  const { result } = renderHook(() => useInbounds(), { wrapper });
+  await waitFor(() => expect(result.current.dbInbounds).toHaveLength(2));
+  const publish = (
+    onlineByGuid: Record<string, string[]>,
+    activeInbounds: Record<string, string[] | null>,
+  ) => act(() => result.current.applyTrafficEvent({ onlineByGuid, activeInbounds }));
+  publish({ 'shared-node': ['c1@x'] }, {});
+  expect(result.current.clientCount[1].online).toEqual([]);
+  expect(result.current.clientCount[1].onlineAttribution).toBe('unavailable');
+  expect(result.current.clientCount[2].onlineAttribution).toBe('unavailable');
+  publish({ 'shared-node': ['c1@x'] }, { 'shared-node': ['in-2', '\0'] });
+  expect(result.current.clientCount[1].onlineAttribution).toBe('unavailable');
+  expect(result.current.clientCount[2].onlineAttribution).toBe('inbound');
+  expect(result.current.clientCount[2].online).toEqual(['c1@x']);
+  publish({ 'shared-node': ['c1@x'] }, { 'shared-node': [] });
+  expect(result.current.clientCount[1].online).toEqual([]);
+  expect(result.current.clientCount[1].onlineAttribution).toBe('inbound');
+  publish({ 'shared-node': ['c1@x'] }, { 'shared-node': ['in-2'] });
+  expect(result.current.clientCount[1].online).toEqual([]);
+  expect(result.current.clientCount[2].online).toEqual(['c1@x']);
+  publish({}, {});
+  expect(result.current.clientCount[2].onlineAttribution).toBe('unavailable');
+  publish({ 'shared-node': ['c1@x'] }, { 'shared-node': null });
+  expect(result.current.clientCount[2].onlineAttribution).toBe('node');
+  expect(result.current.clientCount[2].online).toEqual(['c1@x']);
+  publish({ 'shared-node': [] }, { 'shared-node': [] });
+  expect(result.current.clientCount[2].onlineAttribution).toBe('inbound');
+  expect(result.current.clientCount[2].online).toEqual([]);
+});
+
+it('keeps online status pending while the activity query is unresolved', async () => {
+  const { queryClient, wrapper } = seedInbounds();
+  queryClient.removeQueries({ queryKey: keys.clients.activeInbounds() });
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(() => new Promise(() => {}));
+  try {
+    const { result } = renderHook(() => useInbounds(), { wrapper });
+    await waitFor(() => expect(result.current.clientCount[1].onlineAttribution).toBe('pending'));
+    expect(result.current.clientCount[1].online).toEqual([]);
+  } finally {
+    post.mockRestore();
   }
 });
