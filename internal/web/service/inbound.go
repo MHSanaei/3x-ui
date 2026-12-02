@@ -199,6 +199,32 @@ func (s *InboundService) GetInbounds(userId int) ([]*model.Inbound, error) {
 	return inbounds, nil
 }
 
+// InboundClientStatsOverLimit probes direct stats and eligible sibling counters
+// without fetching inbound settings or materializing stats.
+func (s *InboundService) InboundClientStatsOverLimit(userID, limit int) (bool, error) {
+	var count int
+	// Exact email matches include every row eligible for backfill. Case folding
+	// can only reduce the number actually appended by backfillClientStats.
+	err := database.GetDB().Raw(`
+		SELECT COUNT(*) FROM (
+			SELECT 1
+			FROM inbounds AS ib
+			JOIN client_traffics AS stats ON stats.inbound_id = ib.id
+			WHERE ib.user_id = ?
+			UNION ALL
+			SELECT 1
+			FROM inbounds AS ib
+			JOIN client_inbounds AS link ON link.inbound_id = ib.id
+			JOIN clients AS client ON client.id = link.client_id
+			JOIN client_traffics AS stats ON stats.email = client.email
+			WHERE ib.user_id = ? AND client.email <> ''
+				AND (stats.inbound_id <> ib.id OR stats.inbound_id IS NULL)
+			LIMIT ?
+		) AS candidate_stats
+	`, userID, userID, limit+1).Row().Scan(&count)
+	return count > limit, err
+}
+
 func (s *InboundService) getInboundsFromDB(db *gorm.DB, userId int) ([]*model.Inbound, error) {
 	var inbounds []*model.Inbound
 	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
@@ -2601,6 +2627,7 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 
 	// Drop stats rows for removed emails — but not when a sibling inbound
 	// still references the email, since the row is the shared accumulator.
+	var removedIPs []string
 	for i := range oldClients {
 		email := oldClients[i].Email
 		if email == "" {
@@ -2619,11 +2646,11 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 		if err := s.DelClientStat(tx, email); err != nil {
 			return err
 		}
-		// Keep inbound_client_ips in sync when the inbound edit drops an
-		// email, so the IP-limit job doesn't keep a ghost tracking row (#4963).
-		if err := s.DelClientIPs(tx, email); err != nil {
-			return err
-		}
+		removedIPs = append(removedIPs, email)
+	}
+	// The IP-limit job must not keep tracking removed clients (#4963).
+	if err := s.delClientIPsByEmails(tx, removedIPs); err != nil {
+		return err
 	}
 	keptEmails := make([]string, 0, len(newClients))
 	keptClients := make(map[string]*model.Client, len(newClients))
