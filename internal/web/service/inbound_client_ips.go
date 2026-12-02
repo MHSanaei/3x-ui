@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -76,7 +77,10 @@ func mergeClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64) []m
 
 // MergeInboundClientIps unions remote observations without losing concurrent scanner writes.
 func (s *InboundService) MergeInboundClientIps(incomingIps []model.InboundClientIps) error {
-	db := database.GetDB()
+	return mergeInboundClientIps(database.GetDB(), nil, incomingIps)
+}
+
+func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []model.InboundClientIps) error {
 	var currentIps []model.InboundClientIps
 	if err := db.Model(&model.InboundClientIps{}).Find(&currentIps).Error; err != nil {
 		return err
@@ -96,6 +100,15 @@ func (s *InboundService) MergeInboundClientIps(incomingIps []model.InboundClient
 	})
 
 	tx := db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	if reporter != nil {
+		if err := lockOnlineNodeIPReporter(tx, reporter); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			tx.Rollback()
@@ -326,7 +339,16 @@ func nodeAttachedEmails(db *gorm.DB, nodeID int) (map[string]struct{}, error) {
 
 // MergeNodeClientIps merges one node's flat client-IP report, cut to the node's clients.
 func (s *InboundService) MergeNodeClientIps(nodeID int, rows []model.InboundClientIps) error {
-	attached, err := nodeAttachedEmails(database.GetDB(), nodeID)
+	return mergeNodeClientIps(database.GetDB(), nil, nodeID, rows)
+}
+
+// MergePolledNodeClientIps preserves the flat union with an online reporter fence.
+func (s *InboundService) MergePolledNodeClientIps(ctx context.Context, node *model.Node, rows []model.InboundClientIps) error {
+	return mergeNodeClientIps(database.GetDB().WithContext(ctx), node, node.Id, rows)
+}
+
+func mergeNodeClientIps(db *gorm.DB, reporter *model.Node, nodeID int, rows []model.InboundClientIps) error {
+	attached, err := nodeAttachedEmails(db, nodeID)
 	if err != nil {
 		return err
 	}
@@ -347,7 +369,7 @@ func (s *InboundService) MergeNodeClientIps(nodeID int, rows []model.InboundClie
 	if len(kept) == 0 {
 		return nil
 	}
-	return s.MergeInboundClientIps(kept)
+	return mergeInboundClientIps(db, reporter, kept)
 }
 
 // clampClientIpEntries caps reported timestamps at now: a future-dated entry would never

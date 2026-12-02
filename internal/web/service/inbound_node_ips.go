@@ -2,6 +2,7 @@ package service
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -61,6 +62,10 @@ type nodeClientIpChange struct {
 // upsertNodeClientIps merges fresh observations in email order and retries
 // the whole GUID after a concurrent write so no partial merge is committed.
 func upsertNodeClientIps(guid string, perEmail map[string][]model.ClientIpEntry) error {
+	return mergeNodeClientIpAttribution(database.GetDB(), nil, guid, perEmail)
+}
+
+func mergeNodeClientIpAttribution(db *gorm.DB, reporter *model.Node, guid string, perEmail map[string][]model.ClientIpEntry) error {
 	if guid == "" || len(perEmail) == 0 {
 		return nil
 	}
@@ -72,7 +77,6 @@ func upsertNodeClientIps(guid string, perEmail map[string][]model.ClientIpEntry)
 	}
 	sort.Strings(emails)
 
-	db := database.GetDB()
 	cutoff := time.Now().Unix() - clientIpStaleAfterSeconds
 	for range ClientIpCasRetries {
 		changes, err := planNodeClientIpChanges(db, guid, emails, perEmail, cutoff)
@@ -80,6 +84,11 @@ func upsertNodeClientIps(guid string, perEmail map[string][]model.ClientIpEntry)
 			return err
 		}
 		err = db.Transaction(func(tx *gorm.DB) error {
+			if reporter != nil {
+				if err := lockOnlineNodeIPReporter(tx, reporter); err != nil {
+					return err
+				}
+			}
 			return applyNodeClientIpChanges(tx, guid, changes)
 		})
 		if !errors.Is(err, errNodeClientIpConflict) {
@@ -192,6 +201,31 @@ func nodeClientIpSnapshot(row model.NodeClientIp) clause.Expression {
 	return clause.And(clause.Eq{Column: id, Value: row.Id}, content)
 }
 
+// ErrIneligibleNodeIPReport identifies work invalidated while in flight.
+var ErrIneligibleNodeIPReport = errors.New("node IP report is no longer eligible")
+
+// PostgreSQL keeps the reporter stable through commit. SQLite write
+// transactions already begin IMMEDIATE before checking eligibility.
+func lockOnlineNodeIPReporter(tx *gorm.DB, reporter *model.Node) error {
+	var current model.Node
+	query := tx.Select("id", "guid", "scheme", "address", "port", "base_path").
+		Where("id = ? AND enable = ? AND status = ?", reporter.Id, true, "online")
+	if tx.Name() == database.DialectPostgres {
+		query = query.Clauses(clause.Locking{Strength: "SHARE"})
+	}
+	if err := query.Take(&current).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrIneligibleNodeIPReport
+		}
+		return err
+	}
+	if current.Guid != reporter.Guid || current.Scheme != reporter.Scheme || current.Address != reporter.Address ||
+		current.Port != reporter.Port || current.BasePath != reporter.BasePath {
+		return ErrIneligibleNodeIPReport
+	}
+	return nil
+}
+
 // RecordLocalClientIps stores the scanner's local observations under this panel's GUID.
 func (s *InboundService) RecordLocalClientIps(panelGuid string, observed map[string][]model.ClientIpEntry) error {
 	return upsertNodeClientIps(panelGuid, observed)
@@ -205,6 +239,15 @@ func (s *InboundService) RecordLocalClientIps(panelGuid string, observed map[str
 // clones don't collapse into one attribution row; descendant subtrees keep their
 // distinct GUIDs. A nil node merges the report verbatim.
 func (s *InboundService) MergeClientIpsByGuid(node *model.Node, trees map[string]map[string][]model.ClientIpEntry) error {
+	return mergeClientIpsByGuid(database.GetDB(), node, trees, false)
+}
+
+// MergePolledClientIpsByGuid commits a node report only while its reporter is eligible.
+func (s *InboundService) MergePolledClientIpsByGuid(ctx context.Context, node *model.Node, trees map[string]map[string][]model.ClientIpEntry) error {
+	return mergeClientIpsByGuid(database.GetDB().WithContext(ctx), node, trees, true)
+}
+
+func mergeClientIpsByGuid(db *gorm.DB, node *model.Node, trees map[string]map[string][]model.ClientIpEntry, checkReporter bool) error {
 	if node != nil && node.Guid != "" {
 		if eff := effectiveNodeKey(node); eff != node.Guid {
 			if sub, ok := trees[node.Guid]; ok {
@@ -220,18 +263,22 @@ func (s *InboundService) MergeClientIpsByGuid(node *model.Node, trees map[string
 		}
 	}
 	if node != nil {
-		scoped, err := scopeNodeClientIps(database.GetDB(), node, trees)
+		scoped, err := scopeNodeClientIps(db, node, trees)
 		if err != nil {
 			return err
 		}
 		trees = scoped
+	}
+	var reporter *model.Node
+	if checkReporter {
+		reporter = node
 	}
 	for guid, perEmail := range trees {
 		// Stored once per email: an oversized key would multiply into every row.
 		if len(guid) > maxPanelGuidLen {
 			continue
 		}
-		if err := upsertNodeClientIps(guid, perEmail); err != nil {
+		if err := mergeNodeClientIpAttribution(db, reporter, guid, perEmail); err != nil {
 			return err
 		}
 	}

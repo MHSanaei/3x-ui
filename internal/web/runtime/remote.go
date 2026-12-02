@@ -97,7 +97,7 @@ type Remote struct {
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
-	pushedFP map[string]string
+	pushedFP map[string]pushedInboundState
 	// supportsZstd is learned from the node's X-3x-Node-Caps response header; once
 	// seen, config pushes to this node are zstd-compressed. Old nodes never set
 	// it, so they keep receiving plain bodies (mixed-version safe).
@@ -137,7 +137,7 @@ func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 		snapshotGate:   make(chan struct{}, 1),
 		remoteIDByTag:  make(map[string]int),
 		adoptedAliases: make(map[string]string),
-		pushedFP:       make(map[string]string),
+		pushedFP:       make(map[string]pushedInboundState),
 		egressResolver: r,
 	}
 }
@@ -655,7 +655,7 @@ func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, exists
 		r.mu.RLock()
 		prev, ok := r.pushedFP[ib.Tag]
 		r.mu.RUnlock()
-		if ok && prev == fp {
+		if ok && prev.fingerprint == fp {
 			return false, nil
 		}
 	} else {
@@ -670,9 +670,9 @@ func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, exists
 // recordPushedInbound stamps the fingerprint after a full-payload push — the
 // only operation that proves the node holds the entire wire payload.
 func (r *Remote) recordPushedInbound(ib *model.Inbound) {
-	fp := wireFingerprint(wireInbound(ib, r.node.Id))
+	state := stampPushedInbound(ib, r.node.Id)
 	r.mu.Lock()
-	r.pushedFP[ib.Tag] = fp
+	r.pushedFP[ib.Tag] = state
 	r.mu.Unlock()
 }
 
@@ -713,11 +713,12 @@ func (r *Remote) ForgetInbound(tag string) {
 // AdoptInboundAlias records a deployed alias without mutating either panel.
 // The runtime association is rediscovered after a master restart.
 func (r *Remote) AdoptInboundAlias(ib *model.Inbound, remote RemoteInboundOption) {
+	state := stampPushedInbound(ib, r.node.Id)
 	r.mu.Lock()
 	r.remoteIDByTag[remote.Tag] = remote.Id
 	r.remoteIDByTag[ib.Tag] = remote.Id
 	r.adoptedAliases[ib.Tag] = remote.Tag
-	r.pushedFP[ib.Tag] = wireFingerprint(wireInbound(ib, r.node.Id))
+	r.pushedFP[ib.Tag] = state
 	r.mu.Unlock()
 }
 
@@ -738,12 +739,48 @@ func (r *Remote) AdoptedInboundAliases() []string {
 // the next reconcile re-sends the full inbound.
 func (r *Remote) AdvancePushedInbound(prevIb, ib *model.Inbound) {
 	prevFP := wireFingerprint(wireInbound(prevIb, r.node.Id))
-	nextFP := wireFingerprint(wireInbound(ib, r.node.Id))
+	next := stampPushedInbound(ib, r.node.Id)
 	r.mu.Lock()
-	if r.pushedFP[ib.Tag] == prevFP {
-		r.pushedFP[ib.Tag] = nextFP
+	if r.pushedFP[ib.Tag].fingerprint == prevFP {
+		r.pushedFP[ib.Tag] = next
 	}
 	r.mu.Unlock()
+}
+
+type pushedInboundClient struct {
+	Email string `json:"email"`
+}
+
+type pushedInboundState struct {
+	fingerprint  string
+	clients      []pushedInboundClient
+	clientsKnown bool
+}
+
+func stampPushedInbound(ib *model.Inbound, nodeID int) pushedInboundState {
+	var settings struct {
+		Clients []pushedInboundClient `json:"clients"`
+	}
+	err := json.Unmarshal([]byte(ib.Settings), &settings)
+	return pushedInboundState{
+		fingerprint:  wireFingerprint(wireInbound(ib, nodeID)),
+		clients:      settings.Clients,
+		clientsKnown: err == nil,
+	}
+}
+
+// A node-wide delete can remove a client from several inbounds, even when its
+// reply times out. Only those previously stamped with that client can change.
+func (r *Remote) forgetPushedClient(email string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for tag, state := range r.pushedFP {
+		if !state.clientsKnown || slices.ContainsFunc(state.clients, func(client pushedInboundClient) bool {
+			return client.Email == email
+		}) {
+			delete(r.pushedFP, tag)
+		}
+	}
 }
 
 // wireFingerprint hashes a wire payload so an unchanged inbound is cheap to detect.
@@ -760,75 +797,87 @@ func (r *Remote) RemoveUser(ctx context.Context, ib *model.Inbound, _ string) er
 	return r.UpdateInbound(ctx, ib, ib)
 }
 
-func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.Client) error {
+func remoteClientApplyResult(env *envelope, err error) (ClientApplyResult, error) {
+	if err != nil || env == nil {
+		return ClientApplyResult{}, err
+	}
+	var result struct {
+		NodePending bool `json:"nodePending"`
+	}
+	pending := json.Unmarshal(env.Obj, &result) == nil && result.NodePending
+	return ClientApplyResult{DownstreamPending: pending}, nil
+}
+
+func (r *Remote) AddClient(ctx context.Context, ib *model.Inbound, client model.Client) (ClientApplyResult, error) {
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
-		return fmt.Errorf("remote AddClient: resolve tag %q: %w", ib.Tag, err)
+		return ClientApplyResult{}, fmt.Errorf("remote AddClient: resolve tag %q: %w", ib.Tag, err)
 	}
 	payload := map[string]any{
 		"client":     client,
 		"inboundIds": []int{id},
 	}
-	if _, err := r.do(ctx, http.MethodPost, "panel/api/clients/add", payload); err != nil {
-		return err
-	}
-	return nil
+	env, err := r.do(ctx, http.MethodPost, "panel/api/clients/add", payload)
+	return remoteClientApplyResult(env, err)
 }
 
-func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string) error {
+func (r *Remote) DeleteUser(ctx context.Context, ib *model.Inbound, email string) (ClientApplyResult, error) {
 	if email == "" {
-		return nil
+		return ClientApplyResult{}, nil
 	}
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
 		// Can't confirm the delete reached the node — surface it so the caller
 		// marks the node dirty and a reconcile converges, instead of silently
 		// dropping the delete and letting the next snapshot resurrect the client.
-		return fmt.Errorf("remote DeleteUser: resolve tag %q: %w", ib.Tag, err)
+		return ClientApplyResult{}, fmt.Errorf("remote DeleteUser: resolve tag %q: %w", ib.Tag, err)
 	}
 	body := map[string]any{"inboundIds": []int{id}}
-	_, err = r.do(ctx, http.MethodPost,
+	env, err := r.do(ctx, http.MethodPost,
 		"panel/api/clients/"+url.PathEscape(email)+"/detach", body)
 	if err == nil {
-		return nil
+		return remoteClientApplyResult(env, nil)
 	}
 	var apiErr *remoteAPIError
 	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.msg), "not found") {
-		return nil
+		return ClientApplyResult{}, nil
 	}
-	return err
+	return ClientApplyResult{}, err
 }
 
-func (r *Remote) DeleteClient(ctx context.Context, email string) error {
+func (r *Remote) DeleteClient(ctx context.Context, email string) (ClientApplyResult, error) {
 	if email == "" {
-		return nil
+		return ClientApplyResult{}, nil
 	}
-	_, err := r.do(ctx, http.MethodPost,
+	env, err := r.do(ctx, http.MethodPost,
 		"panel/api/clients/del/"+url.PathEscape(email), nil)
+	r.forgetPushedClient(email)
 	if err == nil {
-		return nil
+		return remoteClientApplyResult(env, nil)
 	}
 	var apiErr *remoteAPIError
-	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.msg), "not found") {
-		return nil
+	if errors.As(err, &apiErr) {
+		absent := fmt.Sprintf("client %q not found in any inbound or client record", email)
+		message := strings.TrimSpace(apiErr.msg)
+		if message == absent || strings.HasSuffix(message, " ("+absent+")") {
+			return ClientApplyResult{}, nil
+		}
 	}
-	return err
+	return ClientApplyResult{}, err
 }
 
-func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) error {
+func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {
 	if oldEmail == "" {
 		oldEmail = payload.Email
 	}
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if err != nil {
-		return err
+		return ClientApplyResult{}, err
 	}
 	path := "panel/api/clients/update/" + url.PathEscape(oldEmail) +
 		"?inboundIds=" + strconv.Itoa(id)
-	if _, err := r.do(ctx, http.MethodPost, path, payload); err != nil {
-		return err
-	}
-	return nil
+	env, err := r.do(ctx, http.MethodPost, path, payload)
+	return remoteClientApplyResult(env, err)
 }
 
 func (r *Remote) RestartXray(ctx context.Context) error {

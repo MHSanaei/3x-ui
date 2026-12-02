@@ -62,7 +62,10 @@ func TestNodeTrafficSyncReplaysOwedResetBeforeSnapshot(t *testing.T) {
 		t.Fatalf("seed pending reset: %v", err)
 	}
 
-	NewNodeTrafficSyncJob().Run()
+	job := NewNodeTrafficSyncJob()
+	job.Run()
+	job.workers.Wait()
+	job.Close()
 
 	mu.Lock()
 	got := slices.Clone(calls)

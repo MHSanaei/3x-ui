@@ -19,11 +19,12 @@ import (
 // fakeNodeHTTP emulates a node panel over real HTTP, so the master's Remote
 // (tag cache, list fetch, per-op RPC, timeouts) runs for real, not a stub.
 type fakeNodeHTTP struct {
-	srv  *httptest.Server
-	mu   sync.Mutex
-	tags map[string]int
-	hits map[string]int
-	caps string
+	srv               *httptest.Server
+	mu                sync.Mutex
+	tags              map[string]int
+	hits              map[string]int
+	caps              string
+	pendingClientAcks int
 	// hold makes every non-list request block until the master gives up.
 	hold    bool
 	release chan struct{}
@@ -56,6 +57,10 @@ func newFakeNodeHTTP(t *testing.T) *fakeNodeHTTP {
 		f.mu.Lock()
 		f.hits[r.URL.Path]++
 		hold := f.hold
+		pending := f.pendingClientAcks > 0 && strings.Contains(r.URL.Path, "/clients/")
+		if pending {
+			f.pendingClientAcks--
+		}
 		f.mu.Unlock()
 		if hold {
 			// Drain first: the server only notices a client disconnect once the
@@ -65,6 +70,10 @@ func newFakeNodeHTTP(t *testing.T) *fakeNodeHTTP {
 			case <-r.Context().Done():
 			case <-f.release:
 			}
+			return
+		}
+		if pending {
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"nodePending":true}}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"success":true,"msg":""}`))

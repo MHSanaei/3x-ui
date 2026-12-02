@@ -127,10 +127,10 @@ jobs:
       - name: PostgreSQL client IP sync regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/service ./internal/web/job -run '^TestClientIpSyncPostgres(Scanner)?$' -count=1 -v | tee /tmp/postgres-client-ip-sync.log
+          go test -p=1 ./internal/web/service ./internal/web/job -run '^TestClientIpSyncPostgres(Scanner|Scheduler)?$' -count=1 -v | tee /tmp/postgres-client-ip-sync.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-client-ip-sync.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected 2 passing PostgreSQL client IP sync tests, got $passed" >&2
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL client IP sync tests, got $passed" >&2
             exit 1
           fi
 
@@ -141,6 +141,16 @@ jobs:
           passed=$(grep -c -- '^--- PASS: TestXrayTraffic' /tmp/postgres-xray-traffic-retry.log || true)
           if [ "$passed" -ne 3 ]; then
             echo "expected 3 passing PostgreSQL Xray traffic retry tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL node client push ordering
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeClientMutationsCommitWhileAnEarlierPushIsBlocked|NodeClientQueueTimeoutDefersCommittedDelta|NodeClientCapacityPreservesPermanentDelete|NodeWideDeleteSkipsReattachmentSentByQueuedReconcile|NodeWideDeleteRetriesAfterQueueExpiry|BulkDeleteStopsPushingToAHungNode|ReconcileDoesNotOvertakeCommittedClientState|TrafficDepletionWaitsForEarlierNodeClientPush)$' -count=1 -v | tee /tmp/postgres-node-client-order.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-client-order.log || true)
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL node client ordering tests, got $passed" >&2
             exit 1
           fi
 
@@ -204,6 +214,22 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node client reconciliation
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeFullReconciliation|NodeMerge(BatchesBaselinesForActiveClients|LetsSubscriptionTouchDuringClientReconciliationPostgres)$)' -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
+          passed=$(grep -c -- '^--- PASS: TestNodeFullReconciliation' /tmp/postgres-node-client-reconciliation.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing node client reconciliation tests, got $passed" >&2
+            exit 1
+          fi
+          for test in TestNodeMergeBatchesBaselinesForActiveClients TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-client-reconciliation.log; then
+              echo "expected PostgreSQL regression to pass: $test" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL node counter reset regressions
         run: |
           set -o pipefail
@@ -211,6 +237,16 @@ jobs:
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-counter-reset.log || true)
           if [ "$passed" -ne 4 ]; then
             echo "expected 3 node counter regressions and 1 migration test to pass, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL node merge contention
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-merge-contention.log || true)
+          if [ "$passed" -ne 2 ]; then
+            echo "expected both PostgreSQL node merge contention tests to pass, got $passed" >&2
             exit 1
           fi
 

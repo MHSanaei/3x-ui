@@ -110,7 +110,7 @@ func (b *barrierNodeRuntime) free() {
 	}
 }
 
-func (b *barrierNodeRuntime) AddClient(ctx context.Context, ib *model.Inbound, c model.Client) error {
+func (b *barrierNodeRuntime) AddClient(ctx context.Context, ib *model.Inbound, c model.Client) (runtime.ClientApplyResult, error) {
 	n := b.inFlight.Add(1)
 	for {
 		peak := b.maxPar.Load()
