@@ -1460,7 +1460,7 @@
       "infoDesc": "Každú zmenu najprv uložte. Na jej použitie reštartujte panel.",
       "restartPanel": "Reštartovať panel",
       "restartPanelDesc": "Naozaj chcete reštartovať panel? Ak sa po reštarte nedá otvoriť, skontrolujte záznamy panelu na serveri.",
-      "restartPanelSuccess": "Panel bol úspešne reštartovaný.",
+      "restartPanelAccepted": "Požiadavka na reštart panela bola prijatá.",
       "actions": "Akcie",
       "resetDefaultConfig": "Obnoviť predvolené nastavenia",
       "panelSettings": "Všeobecné",

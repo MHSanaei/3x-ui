@@ -64,6 +64,7 @@ func TestNodeTrafficSyncReplaysOwedResetBeforeSnapshot(t *testing.T) {
 
 	job := NewNodeTrafficSyncJob()
 	job.Run()
+	job.workers.Wait()
 	job.Close()
 
 	mu.Lock()

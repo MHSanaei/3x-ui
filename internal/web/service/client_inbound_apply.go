@@ -135,18 +135,20 @@ func advancePushedInbound(rt runtime.Runtime, prevSettings, pushedSettings strin
 // whole batch, instead of repeating the full per-client cycle. It mirrors the
 // semantics of DelInboundClientByEmail for each removed client. needRestart is
 // the OR across all removals.
-func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId int, recs []*model.ClientRecord, keepTraffic bool) (bool, error) {
+func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId int, recs []*model.ClientRecord, keepTraffic bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	if len(recs) == 0 {
 		return false, nil
 	}
-	defer lockInbound(inboundId).Unlock()
+	mutation := beginInboundClientMutation(inboundId)
+	defer mutation.close()
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
 		logger.Error("Load Old Data Error")
 		return false, err
 	}
+	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
@@ -248,7 +250,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 
 	// Persist the batch deletion atomically, serialized against the traffic poll
 	// to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		for _, t := range targets {
 			if t.emailShared || keepTraffic {
 				continue
@@ -276,62 +278,51 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		if err := s.ApplyInboundClientDelta(tx, inboundId, nil, detached); err != nil {
 			return err
 		}
-		if oldInbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
-		}
 		return nil
 	}); txErr != nil {
 		return needRestart, txErr
 	}
 
-	// Resolve the node push plan once for the whole batch instead of per email.
-	var nodeRt runtime.Runtime
-	nodePush := false
 	if oldInbound.NodeID != nil {
 		rt, push, _, perr := inboundSvc.nodePushPlan(oldInbound)
 		if perr != nil {
-			return needRestart, perr
+			logger.Warning("Node client detach deferred:", perr)
+			s.recordClientNodeDeferred(oldInbound.NodeID)
+			return needRestart, nil
 		}
-		nodeRt, nodePush = rt, push
-		// Large batches collapse into one reconcile push rather than M deletes.
-		if nodePush && len(targets) > nodeBulkPushThreshold {
-			nodePush = false
+		if push && len(targets) <= nodeBulkPushThreshold {
+			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
+				for _, target := range targets {
+					if target.email == "" {
+						continue
+					}
+					if !batch.acknowledge(rt.DeleteUser(ctx, oldInbound, target.email)) {
+						return false
+					}
+				}
+				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
+				return true
+			})
+		} else {
+			s.recordClientNodeDeferred(oldInbound.NodeID)
 		}
+		return needRestart, nil
 	}
 
-	// Apply runtime deletes after commit — outside the serialized writer so a
-	// slow node call can't stall traffic accounting.
-	nodePushFailed := false
 	for _, t := range targets {
-		if len(t.email) == 0 {
+		if t.email == "" || !t.needApiDel || !t.notDepleted {
 			continue
 		}
-		if oldInbound.NodeID == nil {
-			if t.needApiDel && t.notDepleted {
-				rt, rterr := inboundSvc.runtimeFor(oldInbound)
-				if rterr != nil {
-					needRestart = true
-				} else if err1 := rt.RemoveUser(context.Background(), oldInbound, t.email); err1 != nil {
-					if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", t.email)) {
-						needRestart = true
-					}
-				} else if endDroppedClientSessions(oldInbound) {
-					needRestart = true
-				}
+		rt, rterr := inboundSvc.runtimeFor(oldInbound)
+		if rterr != nil {
+			needRestart = true
+		} else if err := rt.RemoveUser(context.Background(), oldInbound, t.email); err != nil {
+			if !strings.Contains(err.Error(), fmt.Sprintf("User %s not found.", t.email)) {
+				needRestart = true
 			}
-		} else if nodePush && !nodePushFailed {
-			// First failure ends the batch push; the reconcile converges the rest.
-			ctx, cancel := nodePushContext()
-			_, err1 := nodeRt.DeleteUser(ctx, oldInbound, t.email)
-			cancel()
-			if err1 != nil {
-				logger.Warning("Error in deleting client on", nodeRt.Name(), ":", err1)
-				nodePushFailed = true
-			}
+		} else if endDroppedClientSessions(oldInbound) {
+			needRestart = true
 		}
-	}
-	if nodePush && !nodePushFailed {
-		advancePushedInbound(nodeRt, prevSettings, string(newSettings), oldInbound)
 	}
 
 	return needRestart, nil
@@ -406,8 +397,8 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
-	lock := lockInbound(data.Id)
-	defer lock.Unlock()
+	mutation := beginInboundClientMutation(data.Id)
+	defer mutation.close()
 
 	clients, err := inboundSvc.GetClients(data)
 	if err != nil {
@@ -612,7 +603,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 	}
 
 	needRestart := false
-	nextOrphanOffset := lock.orphanOffset
+	nextOrphanOffset := mutation.lock.orphanOffset
 	prunedOrphans := false
 
 	rt, push, _, perr := inboundSvc.nodePushPlan(oldInbound)
@@ -622,7 +613,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		// lockInbound is per-inbound, so the pre-tx cross-inbound checks race
 		// concurrent writers on other inbounds — re-run them in here (#6225).
 		if oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG {
@@ -652,7 +643,7 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 			}
 		}
 		// Confirm absence in the writer so an earlier committed re-add survives.
-		compacted, next, err := compactAddOrphans(tx, oldClients, lock.orphanOffset)
+		compacted, next, err := compactAddOrphans(tx, oldClients, mutation.lock.orphanOffset)
 		if err != nil {
 			return err
 		}
@@ -680,14 +671,11 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 		if err := s.ApplyInboundClientDelta(tx, oldInbound.Id, addedClients, nil); err != nil {
 			return err
 		}
-		if oldInbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
-		}
 		return nil
 	}); txErr != nil {
 		return false, txErr
 	}
-	lock.orphanOffset = nextOrphanOffset
+	mutation.lock.orphanOffset = nextOrphanOffset
 
 	// Apply to the running runtime after commit — outside the serialized writer
 	// so a slow node call can't stall traffic accounting.
@@ -722,40 +710,25 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 				}
 			}
 		}
-	} else {
-		// Large batches would be M sequential per-client RPCs; the inbound's saved
-		// settings already hold the final set, so mark dirty and let one reconcile
-		// push converge the node instead.
-		var pushErr error
-		var applyResult runtime.ClientApplyResult
-		if push && len(clients) > nodeBulkPushThreshold {
-			push = false
-		}
-		for _, client := range clients {
-			// /clients/add on the node historically coerced enable=true; skip live
-			// push for disabled clients and leave dirty so reconcile converges.
-			if !client.Enable {
-				push = false
-				continue
-			}
-			if push {
-				result, err := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) (runtime.ClientApplyResult, error) {
-					return rt.AddClient(ctx, oldInbound, client)
-				})
-				applyResult.DownstreamPending = applyResult.DownstreamPending || result.DownstreamPending
-				pushErr = err
-				if pushErr != nil {
-					logger.Warning("Error in adding client on", rt.Name(), ":", pushErr)
-					push = false
+	} else if push && len(clients) <= nodeBulkPushThreshold {
+		mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
+			for _, client := range clients {
+				// Older nodes coerce enable=true. Reconcile the rest of this batch.
+				if !client.Enable {
+					return false
+				}
+				if !batch.acknowledge(rt.AddClient(ctx, oldInbound, client)) {
+					return false
 				}
 			}
-		}
-		// AddClient only pushed the new clients. Reconcile any orphan removals.
-		if push && !prunedOrphans {
-			advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-		}
-		attempted := push && !prunedOrphans || pushErr != nil || applyResult.DownstreamPending
-		s.recordClientNodePush(*oldInbound.NodeID, attempted, applyResult, pushErr)
+			// AddClient only pushed the new clients. Reconcile any orphan removals.
+			if !prunedOrphans {
+				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
+			}
+			return !prunedOrphans
+		})
+	} else {
+		s.recordClientNodeDeferred(oldInbound.NodeID)
 	}
 
 	return needRestart, nil
@@ -763,7 +736,8 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 
 func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
-	defer lockInbound(data.Id).Unlock()
+	mutation := beginInboundClientMutation(data.Id)
+	defer mutation.close()
 
 	clients, err := inboundSvc.GetClients(data)
 	if err != nil {
@@ -1066,7 +1040,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		// Same re-check-inside-the-writer rule as AddInboundClient (#6225):
 		// the pre-tx pass can race a concurrent writer on another inbound.
 		if oldInbound.Protocol == model.WireGuard {
@@ -1172,9 +1146,6 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 		if err := s.ApplyInboundClientDelta(tx, oldInbound.Id, changedClients, detachEmails); err != nil {
 			return err
 		}
-		if oldInbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
-		}
 		return nil
 	}); txErr != nil {
 		return false, txErr
@@ -1224,22 +1195,18 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 				}
 			}
 		} else if push {
-			result, err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) (runtime.ClientApplyResult, error) {
-				return rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])
-			})
-			s.recordClientNodePush(*oldInbound.NodeID, true, result, err1)
-			if err1 != nil {
-				logger.Warning("Error in updating client on", rt.Name(), ":", err1)
-			} else {
+			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
+				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])) {
+					return false
+				}
 				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-			}
+				return true
+			})
 		} else {
-			s.recordClientNodePush(*oldInbound.NodeID, false, runtime.ClientApplyResult{}, nil)
+			s.recordClientNodeDeferred(oldInbound.NodeID)
 		}
 	} else {
-		if oldInbound.NodeID != nil {
-			s.recordClientNodePush(*oldInbound.NodeID, false, runtime.ClientApplyResult{}, nil)
-		}
+		s.recordClientNodeDeferred(oldInbound.NodeID)
 		logger.Debug("Client old email not found")
 		needRestart = true
 	}
@@ -1249,7 +1216,8 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 
 func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
-	defer lockInbound(inboundId).Unlock()
+	mutation := beginInboundClientMutation(inboundId)
+	defer mutation.close()
 
 	oldInbound, err := inboundSvc.GetInbound(inboundId)
 	if err != nil {
@@ -1285,7 +1253,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		}
 	}
 
-	if !found {
+	if !found && (!fullDelete || oldInbound.NodeID == nil) {
 		return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 	}
 	db := database.GetDB()
@@ -1335,7 +1303,12 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 
 	// Persist the deletion atomically, serialized against the traffic poll to
 	// avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	var pending []model.NodePendingClientDelete
+	work := nodeClientDelta
+	if fullDelete {
+		work = nodeFullClientDelete
+	}
+	if txErr := mutation.commit(oldInbound, work, func(tx *gorm.DB) error {
 		if !emailShared && !keepTraffic {
 			if e := inboundSvc.DelClientIPs(tx, email); e != nil {
 				logger.Error("Error in delete client IPs")
@@ -1354,8 +1327,9 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		if err := s.ApplyInboundClientDelta(tx, inboundId, nil, []string{email}); err != nil {
 			return err
 		}
-		if oldInbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
+		if fullDelete {
+			pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, []string{email})
+			return err
 		}
 		return nil
 	}); txErr != nil {
@@ -1401,20 +1375,26 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 			// must remove the node's client record too, not just detach it from
 			// this inbound (#5797).
 			if push {
-				result, err1 := s.pushNodeClientChange(*oldInbound.NodeID, func(ctx context.Context) (runtime.ClientApplyResult, error) {
+				mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
 					if fullDelete {
-						return rt.DeleteClient(ctx, email)
+						complete := len(pending) > 0
+						for _, row := range pending {
+							result, attempted, err := applyNodeClientDelete(ctx, rt, row)
+							if !batch.acknowledge(result, err) {
+								return false
+							}
+							complete = complete && attempted
+						}
+						return complete
 					}
-					return rt.DeleteUser(ctx, oldInbound, email)
-				})
-				s.recordClientNodePush(*oldInbound.NodeID, true, result, err1)
-				if err1 != nil {
-					logger.Warning("Error in deleting client on", rt.Name(), ":", err1)
-				} else {
+					if !batch.acknowledge(rt.DeleteUser(ctx, oldInbound, email)) {
+						return false
+					}
 					advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
-				}
+					return true
+				})
 			} else {
-				s.recordClientNodePush(*oldInbound.NodeID, false, runtime.ClientApplyResult{}, nil)
+				s.recordClientNodeDeferred(oldInbound.NodeID)
 			}
 		}
 	}

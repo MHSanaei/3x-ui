@@ -73,6 +73,7 @@ func TestBackgroundNodeJobs_SkipNodeDashboardStatQueries(t *testing.T) {
 
 	job := NewNodeTrafficSyncJob()
 	job.Run()
+	job.workers.Wait()
 	job.Close()
 	NewNodeHeartbeatJob().Run()
 

@@ -355,8 +355,8 @@ func TestNodeBulkDeleteCompletesAcrossPresentAndMissingSettings(t *testing.T) {
 	if result.Deleted != 1 || len(result.Skipped) != 0 {
 		t.Fatalf("BulkDelete result = %+v, want one deleted client", result)
 	}
-	if got := fake.deleteClient.Load(); got != 2 {
-		t.Fatalf("remote DeleteClient calls = %d, want one per node inbound", got)
+	if got := fake.deleteClient.Load(); got != 1 {
+		t.Fatalf("remote DeleteClient calls = %d, want one full delete for the node", got)
 	}
 }
 

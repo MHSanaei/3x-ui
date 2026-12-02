@@ -1,6 +1,7 @@
 package job
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -204,5 +205,185 @@ func TestNodeTrafficSyncDispatchesWhileTrafficWriterIsBusy(t *testing.T) {
 	wait(writerDone, "the node merge did not finish after the writer was released")
 	if writerErr != nil {
 		t.Fatal(writerErr)
+	}
+}
+
+func TestNodeTrafficSyncAdmitsNextNodeAtCapacityAndCancelsOnClose(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+	t.Cleanup(func() { runtime.SetManager(nil) })
+
+	const count = nodeTrafficSyncConcurrency + 1
+	var calls [count]atomic.Int32
+	started := make(chan int, count*2)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prefix := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)[0]
+		index, err := strconv.Atoi(prefix)
+		if err != nil || index < 0 || index >= count {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/inbounds/list") {
+			calls[index].Add(1)
+			started <- index
+			if index == 0 {
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			} else {
+				<-r.Context().Done()
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"success":true,"obj":[]}`)
+	}))
+	t.Cleanup(server.Close)
+	addr, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(addr.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		node := model.Node{
+			Name: fmt.Sprintf("poll-%d", i), Address: addr.Hostname(), Port: port, Scheme: "http",
+			BasePath: fmt.Sprintf("/%d/", i), ApiToken: "fixture", TlsVerifyMode: "verify",
+			Enable: true, Status: "online", AllowPrivateAddress: true,
+		}
+		if err := database.GetDB().Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := NewNodeTrafficSyncJob()
+	t.Cleanup(func() { unblock(); job.Close() })
+	job.Run()
+	deadline := time.After(2 * time.Second)
+	for range nodeTrafficSyncConcurrency {
+		select {
+		case index := <-started:
+			if index == count-1 {
+				t.Fatal("node past the concurrency cap started on the first tick")
+			}
+		case <-deadline:
+			t.Fatal("initial poll did not fill its slots")
+		}
+	}
+	unblock()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+waiting:
+	for {
+		select {
+		case <-tick.C:
+			job.Run()
+		case index := <-started:
+			if index != count-1 {
+				t.Fatalf("round-robin skipped the waiting node and launched %d", index)
+			}
+			break waiting
+		case <-deadline:
+			t.Fatal("waiting node did not get the freed slot")
+		}
+	}
+
+	closed := make(chan struct{})
+	go func() { job.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown waited for the network deadline instead of canceling polls")
+	}
+	for i := range count {
+		if got := calls[i].Load(); got != 1 {
+			t.Fatalf("node %d received %d polls during admission and shutdown", i, got)
+		}
+	}
+}
+
+func TestNodeTrafficSyncRejectsSnapshotWhenNodeBecomesIneligible(t *testing.T) {
+	for _, action := range []string{"disable", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
+			service.StartTrafficWriter()
+			t.Cleanup(service.StopTrafficWriter)
+			runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
+			t.Cleanup(func() { runtime.SetManager(nil) })
+
+			started, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload any = []any{}
+				switch r.URL.Path {
+				case "/panel/api/inbounds/list":
+					payload = []*model.Inbound{{
+						Id: 1, Tag: "in-29443", Port: 29443, Protocol: model.VLESS,
+						Settings: `{"clients":[]}`, Enable: true,
+					}}
+				case "/panel/api/hosts/list":
+					close(started)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": payload})
+			}))
+			t.Cleanup(server.Close)
+			addr, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(addr.Port())
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := model.Node{
+				Name: "snapshot-in-flight", Scheme: "http", Address: addr.Hostname(), Port: port,
+				BasePath: "/", ApiToken: "fixture", TlsVerifyMode: "verify",
+				Enable: true, Status: "online", AllowPrivateAddress: true,
+			}
+			if err := database.GetDB().Create(&node).Error; err != nil {
+				t.Fatal(err)
+			}
+			job := NewNodeTrafficSyncJob()
+			t.Cleanup(func() { unblock(); job.Close() })
+			job.Run()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("snapshot never passed the initial eligibility check")
+			}
+
+			nodes := &service.NodeService{}
+			if action == "disable" {
+				err = nodes.SetEnable(node.Id, false)
+			} else {
+				err = nodes.Delete(node.Id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			unblock()
+			job.workers.Wait()
+
+			var adopted int64
+			if err := database.GetDB().Model(&model.Inbound{}).Where("node_id = ?", node.Id).Count(&adopted).Error; err != nil {
+				t.Fatal(err)
+			}
+			if adopted != 0 || len(job.clientSamples) != 0 {
+				t.Fatalf("obsolete poll adopted %d inbounds or recorded a speed sample", adopted)
+			}
+		})
 	}
 }

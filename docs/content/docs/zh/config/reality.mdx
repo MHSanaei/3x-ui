@@ -110,6 +110,12 @@ vless://<uuid>@<server>:443?security=reality&pbk=<public-key>&sid=<short-id>&sni
 
 </Callout>
 
+### 将 REALITY 订阅导入 Loon
+
+将原始订阅 URL 作为远程代理订阅导入 Loon。面板会识别 Loon 的默认 User-Agent 并返回其原生格式。如果使用了自定义 User-Agent，请在 URL 后添加 `?format=loon`（若已有查询参数则添加 `&format=loon`）。如需在 Loon 中获取标准 URI，请使用 `format=raw`。
+
+带有后量子提示、符合条件的原始 TCP VLESS REALITY 节点会使用 `tls-profile=chrome147`，并保留其 server name、公钥、short ID 和 Vision 流控。其他条目仍保持为分享链接。客户端支持情况请参阅 [Loon 节点格式](https://nsloon.app/en/docs/Node/)。
+
 ## 生成配置
 
 使用下面的生成器创建一对全新的 X25519 密钥、UUID 和 short ID，然后复制服务器入站 JSON 和客户端分享链接。

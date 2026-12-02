@@ -144,6 +144,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node client push ordering
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeClientMutationsCommitWhileAnEarlierPushIsBlocked|NodeClientQueueTimeoutDefersCommittedDelta|NodeClientCapacityPreservesPermanentDelete|NodeWideDeleteSkipsReattachmentSentByQueuedReconcile|NodeWideDeleteRetriesAfterQueueExpiry|BulkDeleteStopsPushingToAHungNode|ReconcileDoesNotOvertakeCommittedClientState|TrafficDepletionWaitsForEarlierNodeClientPush)$' -count=1 -v | tee /tmp/postgres-node-client-order.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-client-order.log || true)
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL node client ordering tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL global-traffic heartbeat regressions
         run: |
           set -o pipefail
@@ -211,6 +221,16 @@ jobs:
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-counter-reset.log || true)
           if [ "$passed" -ne 4 ]; then
             echo "expected 3 node counter regressions and 1 migration test to pass, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL node merge contention
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-merge-contention.log || true)
+          if [ "$passed" -ne 2 ]; then
+            echo "expected both PostgreSQL node merge contention tests to pass, got $passed" >&2
             exit 1
           fi
 

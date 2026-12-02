@@ -5,9 +5,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
-	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -19,28 +17,21 @@ type ClientNodeApplyOutcome struct {
 
 type ClientNodeApplyResponse struct {
 	NodePending bool                     `json:"nodePending,omitempty" example:"true"`
-	NodeResults []ClientNodeApplyOutcome `json:"nodeResults"`
+	NodeResults []ClientNodeApplyOutcome `json:"nodeResults,omitempty"`
 }
 
 type clientNodeApplyReport struct {
-	mu        sync.Mutex
-	byNode    map[int]ClientNodeApplyOutcome
-	deadlines map[int]time.Time
-	pending   bool
+	mu      sync.Mutex
+	byNode  map[int]ClientNodeApplyOutcome
+	pending bool
 }
-
-var liveClientNodePushes = struct {
-	sync.Mutex
-	counts map[int]int
-}{counts: make(map[int]int)}
 
 var errClientNodePushBusy = errors.New("node client apply capacity reached")
 
-// TrackNodeApplies gives one request its own outcome collection and push budgets.
+// TrackNodeApplies gives one request its own outcome collection.
 func (s ClientService) TrackNodeApplies() ClientService {
 	s.nodeApplies = &clientNodeApplyReport{
-		byNode:    make(map[int]ClientNodeApplyOutcome),
-		deadlines: make(map[int]time.Time),
+		byNode: make(map[int]ClientNodeApplyOutcome),
 	}
 	return s
 }
@@ -108,41 +99,8 @@ func (s *ClientService) recordClientNodeApply(id int, status, reason string) {
 	report.byNode[id] = ClientNodeApplyOutcome{NodeID: id, Status: status, Reason: reason}
 }
 
-func (s *ClientService) pushNodeClientChange(id int, apply func(context.Context) (runtime.ClientApplyResult, error)) (runtime.ClientApplyResult, error) {
-	liveClientNodePushes.Lock()
-	if liveClientNodePushes.counts[id] >= inboundFanoutConcurrency {
-		liveClientNodePushes.Unlock()
-		return runtime.ClientApplyResult{}, errClientNodePushBusy
+func (s *ClientService) recordClientNodeDeferred(id *int) {
+	if id != nil {
+		s.recordClientNodePush(*id, false, runtime.ClientApplyResult{}, nil)
 	}
-	liveClientNodePushes.counts[id]++
-	liveClientNodePushes.Unlock()
-	defer func() {
-		liveClientNodePushes.Lock()
-		liveClientNodePushes.counts[id]--
-		if liveClientNodePushes.counts[id] == 0 {
-			delete(liveClientNodePushes.counts, id)
-		}
-		liveClientNodePushes.Unlock()
-	}()
-
-	started := time.Now()
-	deadline := started.Add(nodeClientPushTimeout)
-	if report := s.nodeApplies; report != nil {
-		report.mu.Lock()
-		if previous, exists := report.deadlines[id]; exists {
-			deadline = previous
-		} else {
-			report.deadlines[id] = deadline
-		}
-		report.mu.Unlock()
-	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return runtime.ClientApplyResult{}, err
-	}
-	result, err := apply(ctx)
-	logger.Debugf("client node apply: node_id=%d rpc_ms=%d acknowledged=%t downstream_pending=%t",
-		id, time.Since(started).Milliseconds(), err == nil, result.DownstreamPending)
-	return result, err
 }

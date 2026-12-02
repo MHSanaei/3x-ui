@@ -37,6 +37,7 @@ func TestNodeTrafficSyncDropsOnlineClientsOfUnsyncedNodes(t *testing.T) {
 
 	job := NewNodeTrafficSyncJob()
 	job.Run()
+	job.workers.Wait()
 	job.Close()
 
 	if got := process.GetMergedNodeTrees(); len(got) != 0 {

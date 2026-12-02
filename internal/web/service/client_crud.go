@@ -351,20 +351,7 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	var needRestart atomic.Bool
 	errs := make([]error, len(applies))
 	sem := make(chan struct{}, inboundFanoutConcurrency)
-	indices := make([]int, len(applies))
-	order := make([]int, len(applies))
-	seen := make(map[int]int)
-	for i, apply := range applies {
-		indices[i] = i
-		nodeID := 0
-		if apply.nodeID != nil {
-			nodeID = *apply.nodeID
-		}
-		order[i] = seen[nodeID]
-		seen[nodeID]++
-	}
-	// Let each node start before scheduling more work against the same node.
-	slices.SortStableFunc(indices, func(i, k int) int { return order[i] - order[k] })
+	indices := nodeFairOrder(len(applies), func(i int) *int { return applies[i].nodeID })
 	var wg sync.WaitGroup
 	for _, i := range indices {
 		wg.Add(1)
@@ -408,11 +395,50 @@ func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds
 	return fanoutInboundApplies(applies)
 }
 
+// Give each node a turn before admitting a second inbound from any node.
+func nodeFairOrder(count int, nodeAt func(int) *int) []int {
+	indices := make([]int, count)
+	order := make([]int, count)
+	seen := make(map[int]int)
+	for i := range indices {
+		indices[i] = i
+		nodeID := 0
+		if id := nodeAt(i); id != nil {
+			nodeID = *id
+		}
+		order[i] = seen[nodeID]
+		seen[nodeID]++
+	}
+	slices.SortStableFunc(indices, func(i, k int) int { return order[i] - order[k] })
+	return indices
+}
+
+func fanoutClientInboundResults[T any](inboundIDs []int, limit int, run func(int) T) ([]T, []error) {
+	if limit < 2 || len(inboundIDs) <= limit {
+		return fanoutInboundResults(inboundIDs, limit, run)
+	}
+	db := database.GetDB()
+	nodes := make(map[int]*int, len(inboundIDs))
+	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+		var rows []model.Inbound
+		if err := db.Select("id", "node_id").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			logger.Warning("Cannot order bulk client applies across nodes:", err)
+			return fanoutInboundResults(inboundIDs, limit, run)
+		}
+		for _, row := range rows {
+			nodes[row.Id] = row.NodeID
+		}
+	}
+	return fanoutInboundResults(inboundIDs, limit, run, nodeFairOrder(len(inboundIDs), func(i int) *int {
+		return nodes[inboundIDs[i]]
+	})...)
+}
+
 // fanoutInboundResults runs one job per inbound with the node pushes
 // overlapping, so a bulk op costs one RPC round-trip instead of one per node.
 // limit is the caller's own cap: an op that allocates tunnel addresses passes 1,
 // because allocation reads a cross-inbound used-set before it writes.
-func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T) ([]T, []error) {
+func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T, order ...int) ([]T, []error) {
 	if limit < 1 {
 		limit = 1
 	}
@@ -420,7 +446,11 @@ func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T)
 	errs := make([]error, len(inboundIds))
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
-	for i := range inboundIds {
+	for pos := range inboundIds {
+		i := pos
+		if len(order) != 0 {
+			i = order[pos]
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {

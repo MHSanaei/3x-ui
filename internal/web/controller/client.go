@@ -418,6 +418,7 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
+	clientSvc := a.clientService.TrackNodeApplies()
 	var result service.BulkAdjustResult
 	var needRestart bool
 	var err error
@@ -428,11 +429,14 @@ func (a *ClientController) bulkAdjust(c *gin.Context) {
 		}
 		result, err = a.clientService.BulkAppendExternalLinks(req.Emails, req.ExternalLinks)
 	} else {
-		result, needRestart, err = a.clientService.BulkAdjust(&a.inboundService, req.Emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag)
+		result, needRestart, err = clientSvc.BulkAdjust(&a.inboundService, req.Emails, req.AddDays, req.AddBytes, req.Flow, req.LimitHwid, req.AdTag)
 	}
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if report := clientSvc.NodeApplyResponse(); report != nil {
+		result.ClientNodeApplyResponse = *report
 	}
 	jsonObj(c, result, nil)
 	if needRestart {
@@ -466,10 +470,14 @@ func (a *ClientController) bulkAttach(c *gin.Context) {
 		a.beginBulkAttach(c, req.InboundIds, *req.Selection)
 		return
 	}
-	result, needRestart, err := a.clientService.BulkAttach(&a.inboundService, req.Emails, req.InboundIds)
+	clientSvc := a.clientService.TrackNodeApplies()
+	result, needRestart, err := clientSvc.BulkAttach(&a.inboundService, req.Emails, req.InboundIds)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if report := clientSvc.NodeApplyResponse(); report != nil {
+		result.ClientNodeApplyResponse = *report
 	}
 	jsonObj(c, result, nil)
 	if needRestart {
@@ -489,10 +497,14 @@ func (a *ClientController) bulkDetach(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	result, needRestart, err := a.clientService.BulkDetach(&a.inboundService, req.Emails, req.InboundIds)
+	clientSvc := a.clientService.TrackNodeApplies()
+	result, needRestart, err := clientSvc.BulkDetach(&a.inboundService, req.Emails, req.InboundIds)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if report := clientSvc.NodeApplyResponse(); report != nil {
+		result.ClientNodeApplyResponse = *report
 	}
 	jsonObj(c, result, nil)
 	if needRestart {
@@ -507,10 +519,14 @@ func (a *ClientController) bulkDelete(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	result, needRestart, err := a.clientService.BulkDelete(&a.inboundService, req.Emails, req.KeepTraffic)
+	clientSvc := a.clientService.TrackNodeApplies()
+	result, needRestart, err := clientSvc.BulkDelete(&a.inboundService, req.Emails, req.KeepTraffic)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if report := clientSvc.NodeApplyResponse(); report != nil {
+		result.ClientNodeApplyResponse = *report
 	}
 	jsonObj(c, result, nil)
 	if needRestart {
@@ -537,10 +553,14 @@ func (a *ClientController) bulkSetEnable(c *gin.Context, enable bool) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	result, needRestart, err := a.clientService.BulkSetEnable(&a.inboundService, req.Emails, enable)
+	clientSvc := a.clientService.TrackNodeApplies()
+	result, needRestart, err := clientSvc.BulkSetEnable(&a.inboundService, req.Emails, enable)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if report := clientSvc.NodeApplyResponse(); report != nil {
+		result.ClientNodeApplyResponse = *report
 	}
 	jsonObj(c, result, nil)
 	if needRestart {
@@ -555,10 +575,14 @@ func (a *ClientController) bulkCreate(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	result, needRestart, err := a.clientService.BulkCreate(&a.inboundService, payloads)
+	clientSvc := a.clientService.TrackNodeApplies()
+	result, needRestart, err := clientSvc.BulkCreate(&a.inboundService, payloads)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
+	}
+	if report := clientSvc.NodeApplyResponse(); report != nil {
+		result.ClientNodeApplyResponse = *report
 	}
 	jsonObj(c, result, nil)
 	if needRestart {

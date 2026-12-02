@@ -3,6 +3,9 @@ package service
 import (
 	"testing"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 func TestClientFanoutAdmitsHealthyNodeBeforeSlowNodeFillsSlots(t *testing.T) {
@@ -35,5 +38,49 @@ func TestClientFanoutAdmitsHealthyNodeBeforeSlowNodeFillsSlots(t *testing.T) {
 	case <-healthyStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("healthy node waited for a slow node to free a slot")
+	}
+}
+
+func TestBulkClientFanoutAdmitsHealthyNodeBeforeSlowNodeFillsSlots(t *testing.T) {
+	setupBulkDB(t)
+	slow := model.Node{Name: "slow", Address: "127.0.0.1", Port: 8443}
+	healthy := model.Node{Name: "healthy", Address: "127.0.0.1", Port: 8444}
+	if err := database.GetDB().Create(&slow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Create(&healthy).Error; err != nil {
+		t.Fatal(err)
+	}
+	var ids []int
+	for i := range inboundFanoutConcurrency {
+		ids = append(ids, nodeInbound(t, slow.Id, 54500+i, nil).Id)
+	}
+	ids = append(ids, nodeInbound(t, healthy.Id, 54510, nil).Id)
+	release, started := make(chan struct{}), make(chan struct{})
+	done := make(chan []int, 1)
+	go func() {
+		out, _ := fanoutClientInboundResults(ids, inboundFanoutConcurrency, func(i int) int {
+			if i == len(ids)-1 {
+				close(started)
+			} else {
+				<-release
+			}
+			return ids[i]
+		})
+		done <- out
+	}()
+	defer func() {
+		close(release)
+		out := <-done
+		for i := range ids {
+			if out[i] != ids[i] {
+				t.Errorf("result %d belongs to inbound %d, want %d", i, out[i], ids[i])
+			}
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("bulk fanout left the healthy inbound behind the slow node")
 	}
 }

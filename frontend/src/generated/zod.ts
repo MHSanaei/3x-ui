@@ -522,9 +522,57 @@ export type BulkAdjustReport = z.infer<typeof BulkAdjustReportSchema>;
 export const BulkAdjustResultSchema = z.object({
   adjusted: z.number().int(),
   externalLinks: z.lazy(() => BulkExternalLinksResultSchema).nullable().optional(),
+  nodePending: z.boolean().optional(),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
   skipped: z.array(z.lazy(() => BulkAdjustReportSchema)).optional(),
 });
 export type BulkAdjustResult = z.infer<typeof BulkAdjustResultSchema>;
+
+export const BulkAttachResultSchema = z.object({
+  attached: z.array(z.string()),
+  errors: z.array(z.string()),
+  nodePending: z.boolean().optional(),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
+  skipped: z.array(z.string()),
+});
+export type BulkAttachResult = z.infer<typeof BulkAttachResultSchema>;
+
+export const BulkCreateReportSchema = z.object({
+  email: z.string(),
+  reason: z.string(),
+});
+export type BulkCreateReport = z.infer<typeof BulkCreateReportSchema>;
+
+export const BulkCreateResultSchema = z.object({
+  created: z.number().int(),
+  nodePending: z.boolean().optional(),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
+  skipped: z.array(z.lazy(() => BulkCreateReportSchema)).optional(),
+});
+export type BulkCreateResult = z.infer<typeof BulkCreateResultSchema>;
+
+export const BulkDeleteReportSchema = z.object({
+  email: z.string(),
+  reason: z.string(),
+});
+export type BulkDeleteReport = z.infer<typeof BulkDeleteReportSchema>;
+
+export const BulkDeleteResultSchema = z.object({
+  deleted: z.number().int(),
+  nodePending: z.boolean().optional(),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
+  skipped: z.array(z.lazy(() => BulkDeleteReportSchema)).optional(),
+});
+export type BulkDeleteResult = z.infer<typeof BulkDeleteResultSchema>;
+
+export const BulkDetachResultSchema = z.object({
+  detached: z.array(z.string()),
+  errors: z.array(z.string()),
+  nodePending: z.boolean().optional(),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
+  skipped: z.array(z.string()),
+});
+export type BulkDetachResult = z.infer<typeof BulkDetachResultSchema>;
 
 export const BulkExternalLinksResultSchema = z.object({
   added: z.number().int(),
@@ -532,6 +580,20 @@ export const BulkExternalLinksResultSchema = z.object({
   skipped: z.number().int(),
 });
 export type BulkExternalLinksResult = z.infer<typeof BulkExternalLinksResultSchema>;
+
+export const BulkSetEnableReportSchema = z.object({
+  email: z.string(),
+  reason: z.string(),
+});
+export type BulkSetEnableReport = z.infer<typeof BulkSetEnableReportSchema>;
+
+export const BulkSetEnableResultSchema = z.object({
+  changed: z.number().int(),
+  nodePending: z.boolean().optional(),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
+  skipped: z.array(z.lazy(() => BulkSetEnableReportSchema)).optional(),
+});
+export type BulkSetEnableResult = z.infer<typeof BulkSetEnableResultSchema>;
 
 export const ClientSchema = z.object({
   adTag: z.string().optional(),
@@ -600,7 +662,7 @@ export type ClientNodeApplyOutcome = z.infer<typeof ClientNodeApplyOutcomeSchema
 
 export const ClientNodeApplyResponseSchema = z.object({
   nodePending: z.boolean().optional(),
-  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)),
+  nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
 });
 export type ClientNodeApplyResponse = z.infer<typeof ClientNodeApplyResponseSchema>;
 

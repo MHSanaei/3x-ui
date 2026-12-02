@@ -1339,7 +1339,7 @@
       "infoDesc": "Burada yapılan her değişikliğin kaydedilmesi gerekir. Değişikliklerin uygulanması için paneli yeniden başlatın.",
       "restartPanel": "Paneli Yeniden Başlat",
       "restartPanelDesc": "Paneli yeniden başlatmak istediğinizden emin misiniz? Yeniden başlattıktan sonra panele erişemezseniz, sunucudaki panel loglarını kontrol edin.",
-      "restartPanelSuccess": "Panel başarıyla yeniden başlatıldı.",
+      "restartPanelAccepted": "Paneli yeniden başlatma isteği kabul edildi.",
       "actions": "İşlemler",
       "resetDefaultConfig": "Varsayılana Sıfırla",
       "panelSettings": "Genel",
