@@ -68,6 +68,7 @@ export type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 export interface InboundListProps {
   dbInbounds: DBInboundRecord[];
   clientCount: Record<number, ClientCountEntry>;
+  clientCountsPending: boolean;
   onlineClients: string[];
   lastOnlineMap: Record<string, number>;
   inboundSpeed: Record<number, InboundSpeedEntry>;

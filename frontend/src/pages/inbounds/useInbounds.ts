@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { HttpUtil } from '@/utils';
@@ -360,6 +360,12 @@ export function useInbounds() {
     [rollupClients],
   );
 
+  // The WebSocket subscription keeps the callback installed at mount.
+  const rollupCacheRef = useRef(rollupCache);
+  useLayoutEffect(() => {
+    rollupCacheRef.current = rollupCache;
+  }, [rollupCache]);
+
   const rollupForInbound = useCallback(
     (dbInbound: DBInboundInstance, now = Date.now()) => {
       if (!TRACKED_PROTOCOLS.includes(dbInbound.protocol)) return undefined;
@@ -489,7 +495,6 @@ export function useInbounds() {
 
   const fetched =
     (slimQuery.data !== undefined || slimQuery.isError) &&
-    rollupsReady &&
     (defaultsQuery.data !== undefined || defaultsQuery.isError);
   const fetchErrorSource = slimQuery.error || defaultsQuery.error;
   const fetchError = fetchErrorSource ? (fetchErrorSource as Error).message : '';
@@ -592,111 +597,109 @@ export function useInbounds() {
     if (Array.isArray(p.nodeTraffics)) applyTraffics(p.nodeTraffics, (ib) => ib.nodeId != null);
   }, []);
 
-  const applyClientStatsEvent = useCallback(
-    (payload: unknown) => {
-      if (!payload || typeof payload !== 'object') return;
-      const p = payload as {
-        inbounds?: { id: number; up?: number; down?: number; total?: number; enable?: boolean }[];
-        clients?: {
-          email: string;
-          up?: number;
-          down?: number;
-          total?: number;
-          expiryTime?: number;
-          enable?: boolean;
-        }[];
-      };
+  const applyClientStatsEvent = useCallback((payload: unknown) => {
+    if (!payload || typeof payload !== 'object') return;
+    const p = payload as {
+      inbounds?: { id: number; up?: number; down?: number; total?: number; enable?: boolean }[];
+      clients?: {
+        email: string;
+        up?: number;
+        down?: number;
+        total?: number;
+        expiryTime?: number;
+        enable?: boolean;
+      }[];
+    };
 
-      const byId = new Map<
-        number,
-        { id: number; up?: number; down?: number; total?: number; enable?: boolean }
-      >();
-      if (Array.isArray(p.inbounds)) {
-        for (const row of p.inbounds) {
-          if (row && row.id != null) byId.set(row.id, row);
-        }
+    const byId = new Map<
+      number,
+      { id: number; up?: number; down?: number; total?: number; enable?: boolean }
+    >();
+    if (Array.isArray(p.inbounds)) {
+      for (const row of p.inbounds) {
+        if (row && row.id != null) byId.set(row.id, row);
       }
-      const byEmail = new Map<
-        string,
-        {
-          email: string;
-          up?: number;
-          down?: number;
-          total?: number;
-          expiryTime?: number;
-          enable?: boolean;
-        }
-      >();
-      if (Array.isArray(p.clients)) {
-        for (const row of p.clients) {
-          if (row && row.email) byEmail.set(row.email, row);
-        }
+    }
+    const byEmail = new Map<
+      string,
+      {
+        email: string;
+        up?: number;
+        down?: number;
+        total?: number;
+        expiryTime?: number;
+        enable?: boolean;
       }
-      if (byId.size === 0 && byEmail.size === 0) return;
+    >();
+    if (Array.isArray(p.clients)) {
+      for (const row of p.clients) {
+        if (row && row.email) byEmail.set(row.email, row);
+      }
+    }
+    if (byId.size === 0 && byEmail.size === 0) return;
 
-      // Rows carrying an update are rebuilt rather than patched in place: the
-      // derived clientCount only recomputes when a row's identity changes.
-      let touched = false;
-      const next = dbInboundsRef.current.map((ib) => {
-        const upd = byId.get(ib.id);
-        const stats = Array.isArray(ib.clientStats) ? ib.clientStats : null;
-        let statsTouched = false;
-        const nextStats =
-          stats && byEmail.size > 0
-            ? stats.map((stat) => {
-                const su = byEmail.get(stat.email);
-                if (!su) return stat;
-                const merged = {
-                  ...stat,
-                  up: typeof su.up === 'number' ? su.up : stat.up,
-                  down: typeof su.down === 'number' ? su.down : stat.down,
-                  total: typeof su.total === 'number' ? su.total : stat.total,
-                  expiryTime: typeof su.expiryTime === 'number' ? su.expiryTime : stat.expiryTime,
-                  enable: typeof su.enable === 'boolean' ? su.enable : stat.enable,
-                } as ClientStats;
-                if (
-                  merged.up === stat.up &&
-                  merged.down === stat.down &&
-                  merged.total === stat.total &&
-                  merged.expiryTime === stat.expiryTime &&
-                  merged.enable === stat.enable
-                ) {
-                  return stat;
-                }
-                statsTouched = true;
-                return merged;
-              })
-            : null;
-        // Every push lists all inbounds' totals, so only a row whose numbers moved counts.
-        const inboundMoved =
-          !!upd &&
-          ((typeof upd.up === 'number' && upd.up !== ib.up) ||
-            (typeof upd.down === 'number' && upd.down !== ib.down) ||
-            (typeof upd.total === 'number' && upd.total !== ib.total) ||
-            (typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
-        if (!inboundMoved && !statsTouched) return ib;
-        touched = true;
-        const row = new DBInbound(ib as DBInboundInit) as DBInboundInstance;
-        if (upd) {
-          if (typeof upd.up === 'number') row.up = upd.up;
-          if (typeof upd.down === 'number') row.down = upd.down;
-          if (typeof upd.total === 'number') row.total = upd.total;
-          if (typeof upd.enable === 'boolean') row.enable = upd.enable;
-        }
-        if (statsTouched && nextStats) row.clientStats = nextStats;
-        if (!statsTouched && ib.enable === row.enable) {
-          const cached = rollupCache.rows.get(ib);
-          if (cached) rollupCache.rows.set(row, cached);
-        }
-        return row;
-      });
+    // Rows carrying an update are rebuilt rather than patched in place: the
+    // derived clientCount only recomputes when a row's identity changes.
+    let touched = false;
+    const next = dbInboundsRef.current.map((ib) => {
+      const upd = byId.get(ib.id);
+      const stats = Array.isArray(ib.clientStats) ? ib.clientStats : null;
+      let statsTouched = false;
+      const nextStats =
+        stats && byEmail.size > 0
+          ? stats.map((stat) => {
+              const su = byEmail.get(stat.email);
+              if (!su) return stat;
+              const merged = {
+                ...stat,
+                up: typeof su.up === 'number' ? su.up : stat.up,
+                down: typeof su.down === 'number' ? su.down : stat.down,
+                total: typeof su.total === 'number' ? su.total : stat.total,
+                expiryTime: typeof su.expiryTime === 'number' ? su.expiryTime : stat.expiryTime,
+                enable: typeof su.enable === 'boolean' ? su.enable : stat.enable,
+              } as ClientStats;
+              if (
+                merged.up === stat.up &&
+                merged.down === stat.down &&
+                merged.total === stat.total &&
+                merged.expiryTime === stat.expiryTime &&
+                merged.enable === stat.enable
+              ) {
+                return stat;
+              }
+              statsTouched = true;
+              return merged;
+            })
+          : null;
+      // Every push lists all inbounds' totals, so only a row whose numbers moved counts.
+      const inboundMoved =
+        !!upd &&
+        ((typeof upd.up === 'number' && upd.up !== ib.up) ||
+          (typeof upd.down === 'number' && upd.down !== ib.down) ||
+          (typeof upd.total === 'number' && upd.total !== ib.total) ||
+          (typeof upd.enable === 'boolean' && upd.enable !== ib.enable));
+      if (!inboundMoved && !statsTouched) return ib;
+      touched = true;
+      const row = new DBInbound(ib as DBInboundInit) as DBInboundInstance;
+      if (upd) {
+        if (typeof upd.up === 'number') row.up = upd.up;
+        if (typeof upd.down === 'number') row.down = upd.down;
+        if (typeof upd.total === 'number') row.total = upd.total;
+        if (typeof upd.enable === 'boolean') row.enable = upd.enable;
+      }
+      if (statsTouched && nextStats) row.clientStats = nextStats;
+      if (!statsTouched && ib.enable === row.enable) {
+        const cache = rollupCacheRef.current.rows;
+        const cached = cache.get(ib);
+        if (cached) cache.set(row, cached);
+      }
+      return row;
+    });
 
-      if (!touched) return;
-      dbInboundsRef.current = next;
-      setDbInbounds(next);
-    },
-    [rollupCache],
-  );
+    if (!touched) return;
+    dbInboundsRef.current = next;
+    setDbInbounds(next);
+  }, []);
 
   const totals = useMemo(() => {
     let up = 0;
@@ -714,6 +717,7 @@ export function useInbounds() {
     fetchError,
     dbInbounds,
     clientCount,
+    clientCountsPending: !rollupsReady,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,

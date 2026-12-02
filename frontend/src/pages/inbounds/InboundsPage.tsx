@@ -89,6 +89,7 @@ export default function InboundsPage() {
     fetchError,
     dbInbounds,
     clientCount,
+    clientCountsPending,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,
@@ -797,6 +798,7 @@ export default function InboundsPage() {
                     <InboundList
                       dbInbounds={dbInbounds}
                       clientCount={clientCount}
+                      clientCountsPending={clientCountsPending}
                       onlineClients={onlineClients}
                       lastOnlineMap={lastOnlineMap}
                       inboundSpeed={inboundSpeed}

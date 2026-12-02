@@ -74,6 +74,7 @@ interface UseInboundColumnsParams {
   nodesById: Map<number, NodeRecord>;
   hostRemarksByInboundId: Map<number, string[]>;
   clientCount: Record<number, ClientCountEntry>;
+  clientCountsPending: boolean;
   inboundSpeed: Record<number, InboundSpeedEntry>;
   subEnable: boolean;
   expireDiff: number;
@@ -89,6 +90,7 @@ export function useInboundColumns({
   nodesById,
   hostRemarksByInboundId,
   clientCount,
+  clientCountsPending,
   inboundSpeed,
   subEnable,
   expireDiff,
@@ -109,7 +111,9 @@ export function useInboundColumns({
     };
 
     const clientTotal = (record: DBInboundRecord) =>
-      (clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0;
+      clientCountsPending
+        ? 0
+        : ((clientCount[record.id] || fallbackClientCount(record))?.clients ?? 0);
 
     const speedTotal = (record: DBInboundRecord) => {
       const speed = inboundSpeed[record.id];
@@ -329,6 +333,7 @@ export function useInboundColumns({
         width: 200,
         sorter: (a, b) => clientTotal(a) - clientTotal(b),
         render: (_, record) => {
+          if (clientCountsPending) return t('loading');
           const cc = clientCount[record.id] || fallbackClientCount(record);
           if (!cc) return null;
           return (
@@ -440,6 +445,7 @@ export function useInboundColumns({
     nodesById,
     hostRemarksByInboundId,
     clientCount,
+    clientCountsPending,
     inboundSpeed,
     subEnable,
     expireDiff,

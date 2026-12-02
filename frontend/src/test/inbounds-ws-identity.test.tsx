@@ -1,12 +1,20 @@
 import { useLayoutEffect, type ReactNode } from 'react';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router';
 
 import { keys } from '@/api/queryKeys';
+import { getSharedWebSocketClient } from '@/api/websocket';
+import { useWebSocket } from '@/hooks/useWebSocket';
+import InboundsPage from '@/pages/inbounds/InboundsPage';
+import { HttpUtil, Msg } from '@/utils';
 import { useInbounds } from '@/pages/inbounds/useInbounds';
 
-import { makeTestQueryClient } from './test-utils';
+import { makeTestQueryClient, renderWithProviders } from './test-utils';
+
+vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
+vi.mock('@/pages/inbounds/form/InboundFormModal', () => ({ default: () => null }));
 
 function seedInbounds() {
   const rows = [1, 2].map((id) => ({
@@ -181,7 +189,7 @@ it('withholds large inbound rollups until they match the refetched structure', a
   });
   const seed = withClients(7000, 'initial');
   queryClient.setQueryData(keys.inbounds.slim(), [seed]);
-  const displayed: { remark: string; fetched: boolean; count?: number }[] = [];
+  const displayed: { remark: string; fetched: boolean; pending: boolean; count?: number }[] = [];
   const { result } = renderHook(
     () => {
       const data = useInbounds();
@@ -191,6 +199,7 @@ it('withholds large inbound rollups until they match the refetched structure', a
           displayed.push({
             remark: row.remark,
             fetched: data.fetched,
+            pending: data.clientCountsPending,
             count: data.clientCount[row.id]?.clients,
           });
       });
@@ -207,10 +216,127 @@ it('withholds large inbound rollups until they match the refetched structure', a
     act(() => queryClient.setQueryData(keys.inbounds.slim(), [withClients(count, remark)]));
     await waitFor(() => expect(result.current.clientCount[seed.id]?.clients).toBe(count));
     expect(displayed.filter((view) => view.remark === remark)).toEqual(
-      expect.arrayContaining([{ remark, fetched: true, count }]),
+      expect.arrayContaining([{ remark, fetched: true, pending: false, count }]),
     );
     for (const view of displayed.filter((view) => view.remark === remark)) {
-      expect(view.count).toBe(view.fetched ? count : undefined);
+      expect(view.fetched).toBe(true);
+      expect(view.count).toBe(view.pending ? undefined : count);
     }
+  }
+});
+
+it('keeps the search, node filter and selection through large-list refetch and detail hydration', async () => {
+  const { queryClient, rows } = seedInbounds();
+  const clients = (count: number) =>
+    JSON.stringify({
+      clients: Array.from({ length: count }, (_, i) => ({
+        email: `member-${i}@example.test`,
+        enable: true,
+      })),
+    });
+  const local = { ...rows[0], remark: 'Kept local', settings: clients(7000) };
+  const remote = { ...rows[1], remark: 'Kept remote', nodeId: 7 };
+  queryClient.setQueryData(keys.inbounds.slim(), [local, remote]);
+  queryClient.setQueryData(keys.nodes.list(), [
+    { id: 7, name: 'Remote', enable: true, status: 'online' },
+  ]);
+  queryClient.setQueryData(keys.hosts.list(), []);
+  const get = vi.mocked(HttpUtil.get);
+  const fallback = get.getMockImplementation();
+  get.mockImplementation(async (url, ...args) =>
+    url === '/panel/api/inbounds/get/1'
+      ? new Msg(true, '', { ...local, remark: 'Kept hydrated', settings: clients(9000) })
+      : ((await fallback?.(url, ...args)) ?? new Msg(true, '', [])),
+  );
+
+  const view = renderWithProviders(
+    <MemoryRouter>
+      <InboundsPage />
+    </MemoryRouter>,
+    { queryClient },
+  );
+  try {
+    await screen.findAllByText('7000');
+    const search = screen.getByRole('textbox', { name: 'Search' });
+    fireEvent.change(search, { target: { value: 'Kept' } });
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Nodes' }));
+    fireEvent.click(await screen.findByText('Local (this panel)'));
+    const row = () => screen.getByRole('row', { name: /Kept (local|refetched|hydrated)/ });
+    fireEvent.click(within(row()).getByRole('checkbox'));
+    const expectContext = () => {
+      expect(screen.getByRole('textbox', { name: 'Search' })).toBe(search);
+      expect((search as HTMLInputElement).value).toBe('Kept');
+      expect(screen.queryByText('Kept remote')).toBeNull();
+      expect((within(row()).getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+    };
+    expectContext();
+
+    act(() =>
+      queryClient.setQueryData(keys.inbounds.slim(), [
+        { ...local, remark: 'Kept refetched', settings: clients(8000) },
+        remote,
+      ]),
+    );
+    await screen.findAllByText('8000');
+    expectContext();
+
+    fireEvent.click(within(row()).getByRole('button', { name: 'Edit' }));
+    await screen.findAllByText('9000');
+    expectContext();
+  } finally {
+    view.unmount();
+    getSharedWebSocketClient().disconnect();
+    if (fallback) get.mockImplementation(fallback);
+  }
+});
+
+it('reuses the current rollup cache for subscribed websocket updates after defaults change', async () => {
+  const { queryClient, wrapper } = seedInbounds();
+  const sockets: EventTarget[] = [];
+  class FixtureSocket extends EventTarget {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    readyState = FixtureSocket.CONNECTING;
+    constructor() {
+      super();
+      sockets.push(this);
+    }
+    close() {}
+  }
+  const socketClient = getSharedWebSocketClient();
+  socketClient.disconnect();
+  vi.stubGlobal('WebSocket', FixtureSocket);
+  const { result, unmount } = renderHook(
+    () => {
+      const data = useInbounds();
+      useWebSocket({ client_stats: data.applyClientStatsEvent });
+      return data;
+    },
+    { wrapper },
+  );
+
+  try {
+    await waitFor(() => expect(result.current.clientCount[1]?.clients).toBe(1));
+    act(() => queryClient.setQueryData(keys.settings.defaults(), { expireDiff: 3 }));
+    await waitFor(() => expect(result.current.expireDiff).toBe(3 * 86400000));
+    const afterDefaults = result.current.clientCount[1];
+    const [socket] = sockets;
+    if (!socket) throw new Error('WebSocket was not connected');
+    act(() =>
+      socket.dispatchEvent(
+        new MessageEvent('message', {
+          data: JSON.stringify({
+            type: 'client_stats',
+            payload: { inbounds: [{ id: 1, up: 99 }] },
+          }),
+        }),
+      ),
+    );
+    expect(result.current.dbInbounds[0].up).toBe(99);
+    expect(result.current.clientCount[1]).toBe(afterDefaults);
+  } finally {
+    unmount();
+    socketClient.disconnect();
+    vi.unstubAllGlobals();
   }
 });
