@@ -11,6 +11,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+// Keep multi-row writes below SQLite's legacy 999-parameter limit.
+const inboundUsageBatchSize = 50
+
 // ClientInboundUsage reports measured traffic, in bytes, for one inbound in the client's current period.
 type ClientInboundUsage struct {
 	InboundID      int    `json:"inboundId" example:"5"`
@@ -136,7 +139,7 @@ func saveLocalInboundUsage(tx *gorm.DB, rows []model.ClientInboundTraffic) error
 		DoUpdates: clause.Assignments(updates),
 		Where: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "excluded.up > 0 OR excluded.down > 0 OR " +
 			table + "started_at = 0 OR excluded.inbound_name <> " + table + "inbound_name"}}},
-	}).CreateInBatches(rows, 60).Error
+	}).CreateInBatches(rows, inboundUsageBatchSize).Error
 }
 
 func resetClientInboundUsage(tx *gorm.DB, emails []string) error {

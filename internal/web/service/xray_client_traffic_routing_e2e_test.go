@@ -45,17 +45,17 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 	const rawRelayUser = "relay-ok-raw"
 	config := &xray.Config{
 		LogConfig: []byte(`{"loglevel":"warning"}`),
-		TrafficRoutingTemplate: []byte(`{"rules":[
+		TrafficRoutingTemplate: []byte(`{"Rules":[
 			{"type":"field","inboundTag":["api"],"outboundTag":"api"},
 			{"type":"field","inboundTag":["scoped-relay"],"outboundTag":"loop-tagged"},
 			{"type":"field","inboundTag":["raw-relay"],"outboundTag":"loop-untagged"},
-			{"type":"field","ruleTag":"numeric","user":["regexp:42"],"outboundTag":"numeric"},
+			{"type":"field","RuleTag":"numeric","user":["regexp:42"],"outboundTag":"numeric"},
 			{"type":"field","inboundTag":["second-pass"],"user":"regexp:^relay-ok-scoped$","outboundTag":"direct"},
 			{"type":"field","user":"regexp:^relay-ok-raw$","outboundTag":"direct"},
-			{"type":"field","inboundTag":["managed"],"user":["vip-exact-exception"],"outboundTag":"direct"},
-			{"type":"field","inboundTag":["managed"],"user":"regexp:^only-managed-","outboundTag":"vip"},
+			{"type":"field","InboundTag":["managed"],"UsEr":["vip-exact-exception"],"outboundTag":"direct"},
+			{"type":"field","InboundTag":["managed"],"USER":"regexp:^only-managed-","outboundTag":"vip"},
 			{"type":"field","user":"regexp:^mux-retained$","outboundTag":"direct"},
-			{"type":"field","ruleTag":"vip","user":"regexp:^vip-","outboundTag":"vip"}
+			{"type":"field","RuleTag":"vip","user":"regexp:^unused-","User":"regexp:^vip-","outboundTag":"vip"}
 		]}`),
 		OutboundConfigs: []byte(`[
 			{"protocol":"blackhole","tag":"numeric"},
@@ -164,6 +164,10 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(api.Close)
+	route, err := api.TestRoute(xray.RouteTestRequest{InboundTag: inbound.Tag, Email: xray.ScopedClientEmail(inbound.Id, "vip-exact-exception")})
+	if err != nil || route.OutboundTag != "direct" {
+		t.Fatalf("mixed-case exact rule for a scoped email: %+v, %v", route, err)
+	}
 	if err := svc.applyWithTrafficRouting(&api, change, func() error { return startFailure }); !errors.Is(err, startFailure) {
 		t.Fatalf("temporary startup error = %v", err)
 	}

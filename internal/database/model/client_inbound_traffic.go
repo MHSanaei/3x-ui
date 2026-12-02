@@ -11,6 +11,7 @@ type ClientInboundTraffic struct {
 	LifetimeUp      int64
 	LifetimeDown    int64
 	SourceInboundID int `gorm:"not null;default:0"`
+	SourceClientID  int `gorm:"not null;default:0"`
 	SourcePeriod    int64
 	SourceUp        int64
 	SourceDown      int64

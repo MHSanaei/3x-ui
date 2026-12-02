@@ -65,7 +65,8 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 	if second.Structure != nil || second.Revision != first.Revision || second.InboundTraffic[0].Up != 20 {
 		t.Fatalf("unchanged structure/counters: %+v", second)
 	}
-	if second.InboundTrafficEpoch == "" || len(second.ClientInboundTraffic) != 1 || second.ClientInboundTraffic[0].LifetimeUp != 10 {
+	if second.InboundTrafficEpoch == "" || len(second.ClientInboundTraffic) != 1 ||
+		second.ClientInboundTraffic[0].ClientID != client.Id || second.ClientInboundTraffic[0].LifetimeUp != 10 {
 		t.Fatalf("missing attached client counters in the unchanged snapshot: %+v", second.ClientInboundTraffic)
 	}
 	log.statements = nil

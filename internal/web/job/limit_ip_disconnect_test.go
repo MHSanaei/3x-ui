@@ -91,9 +91,10 @@ func TestDisconnectClientTemporarilyAllowsHysteria(t *testing.T) {
 // operations it is asked for and runs onOp inside each, where another job would act.
 type fakeCoreAPI struct {
 	command.UnimplementedHandlerServiceServer
-	mu   sync.Mutex
-	ops  []string
-	onOp func(op string)
+	mu     sync.Mutex
+	ops    []string
+	emails []string
+	onOp   func(op string)
 }
 
 func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
@@ -101,13 +102,19 @@ func (f *fakeCoreAPI) AlterInbound(_ context.Context, req *command.AlterInboundR
 	if err != nil {
 		return nil, err
 	}
-	op := "add"
-	if _, ok := operation.(*command.RemoveUserOperation); ok {
-		op = "remove"
+	var op, email string
+	switch operation := operation.(type) {
+	case *command.RemoveUserOperation:
+		op, email = "remove", operation.Email
+	case *command.AddUserOperation:
+		op, email = "add", operation.User.Email
+	default:
+		return nil, fmt.Errorf("unexpected operation %T", operation)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ops = append(f.ops, op)
+	f.emails = append(f.emails, email)
 	f.onOp(op)
 	return &command.AlterInboundResponse{}, nil
 }
@@ -139,12 +146,18 @@ func TestDisconnectClientTemporarilyDoesNotRestoreDroppedClient(t *testing.T) {
 		return db.Model(&xray.ClientTraffic{}).Where("email = ?", email).Update("enable", false).Error
 	}
 	tests := []struct {
-		name    string
-		during  string
-		drop    func(db *gorm.DB, inbound *model.Inbound) error
-		wantOps []string
+		name     string
+		protocol model.Protocol
+		during   string
+		drop     func(db *gorm.DB, inbound *model.Inbound) error
+		wantOps  []string
 	}{
 		{name: "still served", wantOps: []string{"remove", "add"}},
+		{name: "VMess", protocol: model.VMESS, wantOps: []string{"remove", "add"}},
+		{name: "Trojan", protocol: model.Trojan, wantOps: []string{"remove", "add"}},
+		{name: "Shadowsocks", protocol: model.Shadowsocks, wantOps: []string{"remove", "remove", "add"}},
+		{name: "Hysteria", protocol: model.Hysteria, wantOps: []string{"remove", "add"}},
+		{name: "MASQUE", protocol: model.MASQUE, wantOps: []string{"remove", "add"}},
 		{name: "expired while removed", during: "remove", drop: trafficJobDisables, wantOps: []string{"remove"}},
 		{name: "expired while being re-added", during: "add", drop: trafficJobDisables, wantOps: []string{"remove", "add", "remove"}},
 		{name: "disabled by the operator", during: "remove", wantOps: []string{"remove"}, drop: func(db *gorm.DB, _ *model.Inbound) error {
@@ -159,6 +172,12 @@ func TestDisconnectClientTemporarilyDoesNotRestoreDroppedClient(t *testing.T) {
 			setupIntegrationDB(t)
 			db := database.GetDB()
 			inbound := seedLinkedInboundWithClient(t, "readd-probe-tag", email, 1)
+			if tt.protocol != "" {
+				inbound.Protocol = tt.protocol
+			}
+			if inbound.Protocol == model.Shadowsocks {
+				inbound.Settings = `{"method":"aes-256-gcm"}`
+			}
 			if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", true).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -176,13 +195,25 @@ func TestDisconnectClientTemporarilyDoesNotRestoreDroppedClient(t *testing.T) {
 			}
 			startFakeCoreAPI(t, core)
 
-			clients := []model.Client{{Email: email, ID: "11111111-1111-1111-1111-111111111111", Enable: true}}
+			clients := []model.Client{{
+				Email: email, ID: "11111111-1111-1111-1111-111111111111",
+				Enable: true, Password: "password", Auth: "auth",
+			}}
 			(&CheckClientIpJob{}).disconnectClientTemporarily(inbound, email, clients)
 
 			core.mu.Lock()
 			defer core.mu.Unlock()
 			if !slices.Equal(core.ops, tt.wantOps) {
 				t.Fatalf("core saw %v, want %v", core.ops, tt.wantOps)
+			}
+			wantEmail := xray.ScopedClientEmail(inbound.Id, email)
+			if inbound.Protocol == model.MASQUE {
+				wantEmail = email
+			}
+			for i, got := range core.emails {
+				if got != wantEmail {
+					t.Errorf("core %s used %q, want %q", core.ops[i], got, wantEmail)
+				}
 			}
 		})
 	}

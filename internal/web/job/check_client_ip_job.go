@@ -821,7 +821,8 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 
 	// The core's RemoveUser clears its validator: a session already up keeps
 	// running, except a reverse vless client, which is skipped above.
-	err = xrayAPI.RemoveUser(inbound.Tag, clientEmail)
+	runtimeEmail := inbound.ScopedTrafficEmail(clientEmail)
+	err = xrayAPI.RemoveUser(inbound.Tag, runtimeEmail)
 	if err != nil {
 		logger.Warningf("[LIMIT_IP] Failed to remove user %s: %v", clientEmail, err)
 		return
@@ -839,6 +840,7 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 	}
 
 	// Re-add user to allow new connections
+	clientConfig["email"] = runtimeEmail
 	err = xrayAPI.AddUser(protocol, inbound.Tag, clientConfig)
 	if err != nil {
 		logger.Warningf("[LIMIT_IP] Failed to re-add user %s: %v", clientEmail, err)
@@ -849,7 +851,7 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 	// the core only after they commit, so one this check misses removes the user itself.
 	if !j.clientStillServed(inbound.Id, clientEmail) {
 		logger.Infof("[LIMIT_IP] Removing %s again: disabled or removed during its temporary disconnect", clientEmail)
-		if err := xrayAPI.RemoveUser(inbound.Tag, clientEmail); err != nil {
+		if err := xrayAPI.RemoveUser(inbound.Tag, runtimeEmail); err != nil {
 			logger.Warningf("[LIMIT_IP] Failed to remove user %s again: %v", clientEmail, err)
 		}
 	}

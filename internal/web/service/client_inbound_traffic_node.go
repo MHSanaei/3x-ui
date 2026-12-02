@@ -100,7 +100,7 @@ func mergeRemoteInboundUsage(
 	}
 	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "client_id"}, {Name: "inbound_id"}}, UpdateAll: true,
-	}).CreateInBatches(updates, 60).Error
+	}).CreateInBatches(updates, inboundUsageBatchSize).Error
 }
 
 func applyRemoteInboundUsage(
@@ -108,8 +108,11 @@ func applyRemoteInboundUsage(
 ) bool {
 	regressed := counter.Period < row.SourcePeriod || counter.LifetimeUp < row.SourceUp || counter.LifetimeDown < row.SourceDown
 	newEpoch := epoch != "" && row.SourceEpoch != epoch
-	newSource := row.SourceInboundID > 0 && counter.InboundID > 0 && row.SourceInboundID != counter.InboundID
-	missingSource := row.SourceInboundID == 0 && counter.InboundID > 0
+	newInbound := row.SourceInboundID > 0 && counter.InboundID > 0 && row.SourceInboundID != counter.InboundID
+	newClient := row.SourceClientID > 0 && counter.ClientID > 0 && row.SourceClientID != counter.ClientID
+	newSource := newInbound || newClient
+	missingSource := (row.SourceInboundID == 0 && counter.InboundID > 0) ||
+		(row.SourceClientID == 0 && counter.ClientID > 0)
 	if regressed && !newEpoch && !newSource && !missingSource {
 		return false
 	}
@@ -120,7 +123,7 @@ func applyRemoteInboundUsage(
 	var up, down int64
 	switch {
 	case newSource && !newEpoch:
-		// The same tag now points at a new counter. Its current period is new usage.
+		// A replacement inbound or client starts an independent counter.
 		up, down = counter.Up, counter.Down
 	case newSource || regressed || samePeriodAfterReset:
 		// After a restore or an unidentified regression, preserve existing usage and establish a baseline.
@@ -141,6 +144,9 @@ func applyRemoteInboundUsage(
 	}
 	row.SourcePeriod, row.SourceUp, row.SourceDown = counter.Period, counter.LifetimeUp, counter.LifetimeDown
 	row.SourceInboundID = counter.InboundID
+	if counter.ClientID > 0 || newEpoch || newInbound {
+		row.SourceClientID = counter.ClientID
+	}
 	row.SourceEpoch = epoch
 	row.Synchronized, row.AwaitingReset = now, false
 	return true

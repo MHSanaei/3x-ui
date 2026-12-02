@@ -25,6 +25,14 @@ func (c *Config) ScopeTrafficRouting(template []byte) {
 	}
 }
 
+// NormalizeRoutingRuleKeys resolves case variants before the panel edits routing rules.
+func (c *Config) NormalizeRoutingRuleKeys() {
+	routing, rules, changed := decodeTrafficRouting(c.RouterConfig)
+	if changed {
+		c.RouterConfig = encodeTrafficRouting(routing, rules)
+	}
+}
+
 // WithRetainedTrafficRoutingUsers keeps identities admitted by the same live
 // inbound. Removing a credential can leave a Mux connection in the core. The
 // routing-only identities are discarded when a fresh core starts.
@@ -72,16 +80,15 @@ func (c *Config) WithRetainedTrafficRoutingUsers(previous *Config) *Config {
 }
 
 func scopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]byte, bool, map[string]string) {
-	var routing map[string]json.RawMessage
-	var rules []map[string]json.RawMessage
-	if json.Unmarshal(config, &routing) != nil || json.Unmarshal(routing["rules"], &rules) != nil {
+	routing, rules, changed := decodeTrafficRouting(config)
+	if routing == nil {
 		return config, false, nil
 	}
 	var scoped map[string][]string
 	var whole []string
 	var loopbackUsers []string
 	var projected []map[string]json.RawMessage
-	var changed, regexpRules bool
+	var regexpRules bool
 	usedTags := make(map[string]bool)
 	for _, rule := range rules {
 		var tag string
@@ -170,9 +177,84 @@ func scopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]by
 	if projected == nil {
 		projected = []map[string]json.RawMessage{}
 	}
-	routing["rules"], _ = json.Marshal(projected)
+	return encodeTrafficRouting(routing, projected), regexpRules, probes
+}
+
+func decodeTrafficRouting(config []byte) (routing map[string]json.RawMessage, rules []map[string]json.RawMessage, changed bool) {
+	var fields struct {
+		Rules []json.RawMessage `json:"rules"`
+	}
+	if json.Unmarshal(config, &routing) != nil || json.Unmarshal(config, &fields) != nil {
+		return nil, nil, false
+	}
+	for key := range routing {
+		if key != "rules" && strings.EqualFold(key, "rules") {
+			delete(routing, key)
+			changed = true
+		}
+	}
+	if fields.Rules != nil {
+		rules = make([]map[string]json.RawMessage, 0, len(fields.Rules))
+	}
+	for _, raw := range fields.Rules {
+		rule, normalized, err := decodeTrafficRoutingRule(raw)
+		if err != nil {
+			return nil, nil, false
+		}
+		rules = append(rules, rule)
+		changed = changed || normalized
+	}
+	return routing, rules, changed
+}
+
+func encodeTrafficRouting(routing map[string]json.RawMessage, rules []map[string]json.RawMessage) []byte {
+	routing["rules"], _ = json.Marshal(rules)
 	result, _ := json.Marshal(routing)
-	return result, regexpRules, probes
+	return result
+}
+
+func decodeTrafficRoutingRule(raw json.RawMessage) (map[string]json.RawMessage, bool, error) {
+	var rule map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return nil, false, err
+	}
+	keys := []string{"user", "inboundTag", "ruleTag"}
+	var changed bool
+	for key := range rule {
+		for _, canonical := range keys {
+			if key != canonical && strings.EqualFold(key, canonical) {
+				delete(rule, key)
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
+		return rule, false, nil
+	}
+	// Decode the fields this projection uses with the same Go JSON matching
+	// as Xray, including the order of repeated keys.
+	var fields struct {
+		User       *conf.StringList `json:"user"`
+		InboundTag *conf.StringList `json:"inboundTag"`
+		conf.RouterRule
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, false, err
+	}
+	for _, canonical := range keys {
+		delete(rule, canonical)
+	}
+	if fields.User != nil {
+		rule["user"], _ = json.Marshal(fields.User)
+	}
+	if fields.InboundTag != nil {
+		rule["inboundTag"], _ = json.Marshal(fields.InboundTag)
+	}
+	if fields.RuleTag != "" {
+		rule["ruleTag"], _ = json.Marshal(fields.RuleTag)
+	}
+	return rule, true, nil
 }
 
 // A probe mirrors the physical tag's constraints but takes the original email,

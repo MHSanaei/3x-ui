@@ -2,9 +2,11 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // rulesOf unmarshals a router config and returns its rules for assertions.
@@ -85,4 +87,44 @@ func TestStripDisabledRules(t *testing.T) {
 			t.Fatalf("non-object rule should be preserved, got %v", parsed.Rules[0])
 		}
 	})
+}
+
+func TestRuntimeRoutingPreservesMixedCaseRulesThroughTemplateEdits(t *testing.T) {
+	setupConflictDB(t)
+	svc := &XrayService{}
+	raw, err := svc.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template xray.Config
+	if err := json.Unmarshal([]byte(raw), &template); err != nil {
+		t.Fatal(err)
+	}
+	template.RouterConfig = json_util.RawMessage(`{
+		"rules":[{"outboundTag":"discarded"}],
+		"Rules":[
+			{"inboundTag":["api"],"outboundTag":"api"},
+			{"user":"old","User":"active","outboundTag":"direct","comment":"panel metadata"},
+			{"User":"disabled","outboundTag":"block","enabled":false}
+		]
+	}`)
+	rawTemplate, err := json.Marshal(template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(rawTemplate)); err != nil {
+		t.Fatal(err)
+	}
+	generated, err := svc.getXrayConfig(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := rulesOf(t, generated.RouterConfig)
+	if len(rules) != 2 || rules[1]["outboundTag"] != "direct" || rules[1]["comment"] != nil {
+		t.Fatalf("unexpected generated rules: %s", generated.RouterConfig)
+	}
+	names, ok := rules[1]["user"].([]any)
+	if !ok || !slices.Contains(names, any("active")) || slices.Contains(names, any("old")) {
+		t.Fatalf("generated route did not preserve the last user field: %s", generated.RouterConfig)
+	}
 }

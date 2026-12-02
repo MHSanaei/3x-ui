@@ -77,7 +77,7 @@ func TestRemoteSnapshotRetriesOversizedBreakdownWithSameRevision(t *testing.T) {
 			structure = `{"inbounds":[{"id":7,"tag":"edge"}],"attachments":[]}`
 		}
 		if tick != 3 {
-			breakdown = `,"clientInboundTraffic":[{"inboundId":7,"email":"test","period":1,"up":10,"lifetimeUp":10}],"inboundTrafficEpoch":"epoch"`
+			breakdown = `,"clientInboundTraffic":[{"inboundId":7,"clientId":80,"email":"test","period":1,"up":10,"lifetimeUp":10}],"inboundTrafficEpoch":"epoch"`
 		}
 		fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"rev","structure":%s,"clients":[{"id":1,"inboundId":7,"email":"test","up":%d}],"inboundTraffic":[{"id":7}]%s}}`, structure, tick, breakdown)
 	}))
@@ -97,6 +97,9 @@ func TestRemoteSnapshotRetriesOversizedBreakdownWithSameRevision(t *testing.T) {
 			snapshot.Inbounds[0].Tag != "edge" || len(snapshot.Inbounds[0].ClientStats) != 1 ||
 			snapshot.Inbounds[0].ClientStats[0].Up != up || (snapshot.InboundTrafficEpoch != "") != (up != 3) {
 			t.Fatalf("unexpected snapshot: %+v", snapshot)
+		}
+		if up != 3 && (len(snapshot.ClientInboundTraffic) != 1 || snapshot.ClientInboundTraffic[0].ClientID != 80) {
+			t.Fatalf("snapshot lost the remote client ID: %+v", snapshot.ClientInboundTraffic)
 		}
 	}
 	if calls.Load() != 4 {

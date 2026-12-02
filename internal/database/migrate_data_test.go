@@ -169,7 +169,10 @@ func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
 	if err := src.CreateInBatches(links, 200).Error; err != nil {
 		t.Fatalf("seed client_inbounds: %v", err)
 	}
-	usage := model.ClientInboundTraffic{ClientID: 1, InboundID: 1, Up: 100, StartedAt: 100, SourceEpoch: "test-epoch"}
+	usage := model.ClientInboundTraffic{
+		ClientID: 1, InboundID: 1, Up: 100, StartedAt: 100,
+		SourceClientID: 9, SourceEpoch: "test-epoch",
+	}
 	if err := src.Create(&usage).Error; err != nil {
 		t.Fatalf("seed client inbound usage: %v", err)
 	}

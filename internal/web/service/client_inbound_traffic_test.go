@@ -162,13 +162,18 @@ func TestNodeInboundUsageRebaselinesAfterDatabaseRestore(t *testing.T) {
 
 func TestNodeInboundUsageMigratesBaselineWithoutRemoteID(t *testing.T) {
 	row := model.ClientInboundTraffic{Up: 100, StartedAt: 100, SourceEpoch: "boot", SourcePeriod: 11, SourceUp: 1000}
-	sample := runtime.NodeClientInboundTraffic{InboundID: 901, Period: 4, Up: 40, LifetimeUp: 40}
-	if !applyRemoteInboundUsage(&row, sample, 200, "boot", true, false) || row.SourceInboundID != 901 || row.Up != 100 {
+	sample := runtime.NodeClientInboundTraffic{InboundID: 901, ClientID: 801, Period: 4, Up: 40, LifetimeUp: 40}
+	if !applyRemoteInboundUsage(&row, sample, 200, "boot", true, false) ||
+		row.SourceInboundID != 901 || row.SourceClientID != 801 || row.Up != 100 {
 		t.Fatalf("legacy row did not establish a baseline without losing measured usage: %+v", row)
 	}
 	sample.Up, sample.LifetimeUp = 65, 65
 	if !applyRemoteInboundUsage(&row, sample, 201, "boot", true, false) || row.Up != 125 {
 		t.Fatalf("legacy row did not charge traffic from the next observation: %+v", row)
+	}
+	sample.ClientID, sample.Up, sample.LifetimeUp = 0, 70, 70
+	if !applyRemoteInboundUsage(&row, sample, 202, "boot", true, false) || row.Up != 130 || row.SourceClientID != 801 {
+		t.Fatalf("legacy snapshot lost the last known identity or new traffic: %+v", row)
 	}
 }
 
@@ -179,6 +184,7 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 	const tag = "remote-traffic"
 	const nodeID = 1
 	remoteInboundID := 901
+	remoteClientID := 805
 	createNodeInboundWithClient(t, db, nodeID, tag, 10001, email)
 	var inbound model.Inbound
 	if err := db.Where("tag = ?", tag).Take(&inbound).Error; err != nil {
@@ -203,7 +209,8 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 		}
 		if period > 0 {
 			snap.ClientInboundTraffic = []runtime.NodeClientInboundTraffic{{
-				InboundID: remoteInboundID, Email: email, Period: period, Up: min(raw, bytes), LifetimeUp: bytes,
+				InboundID: remoteInboundID, ClientID: remoteClientID, Email: email,
+				Period: period, Up: min(raw, bytes), LifetimeUp: bytes,
 			}}
 		}
 		if _, err := svc.setRemoteTrafficLocked(nodeID, snap, false, false); err != nil {
@@ -261,6 +268,14 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 	}
 	sync(75, 25, 1, "boot")
 	assertUsage(80, 75, true, false)
+	// Recreating the client under the same email leaves the inbound ID unchanged.
+	remoteClientID++
+	for range 2 {
+		sync(4, 4, 1, "boot")
+		assertUsage(80, 79, true, false)
+	}
+	sync(10, 10, 1, "boot")
+	assertUsage(86, 85, true, false)
 }
 
 func TestNodeSharedQuotaChargesAfterAwaitedAttachmentIsRemoved(t *testing.T) {

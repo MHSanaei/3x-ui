@@ -59,6 +59,7 @@ func (c NodeClientTraffic) traffic() xray.ClientTraffic {
 // NodeClientInboundTraffic identifies one measured pair and carries its period and lifetime counters.
 type NodeClientInboundTraffic struct {
 	InboundID    int    `json:"inboundId"`
+	ClientID     int    `json:"clientId,omitempty"`
 	Email        string `json:"email"`
 	Period       int64  `json:"period"`
 	Up           int64  `json:"up"`
@@ -249,7 +250,7 @@ func (w *NodeTrafficSnapshotV1) expand(structure *NodeSnapshotStructure) (*Traff
 	measured := make(map[inboundClient]bool, len(w.ClientInboundTraffic))
 	for _, counter := range w.ClientInboundTraffic {
 		key := inboundClient{counter.InboundID, counter.Email}
-		if byID[counter.InboundID] == nil || counter.Email == "" || measured[key] || counter.Period <= 0 ||
+		if byID[counter.InboundID] == nil || counter.ClientID < 0 || counter.Email == "" || measured[key] || counter.Period <= 0 ||
 			counter.Up < 0 || counter.Down < 0 || counter.LifetimeUp < counter.Up || counter.LifetimeDown < counter.Down {
 			return nil, fmt.Errorf("invalid snapshot client inbound counters")
 		}

@@ -55,7 +55,7 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, in
 		if includeBreakdown {
 			result.InboundTrafficEpoch = nodeSnapshotBootID + "/" + strconv.FormatUint(generation, 10)
 			if err := tx.Table("client_inbound_traffics t").
-				Select("t.inbound_id, c.email, t.period, t.up, t.down, t.lifetime_up, t.lifetime_down").
+				Select("t.inbound_id, t.client_id, c.email, t.period, t.up, t.down, t.lifetime_up, t.lifetime_down").
 				Joins("JOIN client_inbounds ci ON ci.client_id = t.client_id AND ci.inbound_id = t.inbound_id").
 				Joins("JOIN clients c ON c.id = t.client_id").
 				Where("t.inbound_id IN (?) AND t.started_at > 0", owned).Order("t.inbound_id, t.client_id").
