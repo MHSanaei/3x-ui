@@ -228,6 +228,7 @@ export default function ClientBulkAddModal({
     try {
       // Suffixes skip IDs already in use, so reusing a prefix continues
       // after them instead of half-creating the batch again (#7358).
+      // A typed ID is used as a prefix only when more than one client is created.
       const takenSubIds = new Set(existingSubIds);
       const subIdFor = () => {
         if (!current.subId) return RandomUtil.randomLowerAndNum(16);
