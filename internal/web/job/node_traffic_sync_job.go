@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strings"
 	"sync"
@@ -655,7 +656,10 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 
 	nodeIps, err := rt.FetchAllClientIps(ipCtx)
 	if err == nil && len(nodeIps) > 0 {
-		if err := j.inboundService.MergeNodeClientIps(n.Id, nodeIps); err != nil {
+		if err := j.inboundService.MergePolledNodeClientIps(ipCtx, n, nodeIps); err != nil {
+			if errors.Is(err, service.ErrIneligibleNodeIPReport) {
+				return
+			}
 			logger.Warningf("node traffic sync: merge client ips from %s failed: %v", n.Name, err)
 		}
 	} else if err != nil {
@@ -688,7 +692,8 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	} else {
 		j.noGuidIpEndpoint.Delete(n.Id)
 		if len(guidTrees) > 0 {
-			if err := j.inboundService.MergeClientIpsByGuid(n, guidTrees); err != nil {
+			if err := j.inboundService.MergePolledClientIpsByGuid(ipCtx, n, guidTrees); err != nil &&
+				!errors.Is(err, service.ErrIneligibleNodeIPReport) {
 				logger.Warningf("node traffic sync: merge client ip attribution from %s failed: %v", n.Name, err)
 			}
 		}

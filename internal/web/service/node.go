@@ -29,6 +29,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type HeartbeatPatch struct {
@@ -861,7 +862,12 @@ func (s *NodeService) Delete(id int) error {
 			return common.NewError(fmt.Sprintf("cannot delete node: %d inbound(s) still attached to it; detach or delete them first", attached))
 		}
 		var n model.Node
-		if err := tx.Select("guid").Where("id = ?", id).First(&n).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		// Match the attribution reporter's node-before-attribution order.
+		reporter := tx.Select("guid").Where("id = ?", id)
+		if tx.Name() == database.DialectPostgres {
+			reporter = reporter.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := reporter.First(&n).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {

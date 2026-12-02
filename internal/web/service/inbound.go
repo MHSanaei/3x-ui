@@ -2631,6 +2631,7 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 
 	// Drop stats rows for removed emails — but not when a sibling inbound
 	// still references the email, since the row is the shared accumulator.
+	var removedIPs []string
 	for i := range oldClients {
 		email := oldClients[i].Email
 		if email == "" {
@@ -2649,11 +2650,11 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 		if err := s.DelClientStat(tx, email); err != nil {
 			return err
 		}
-		// Keep inbound_client_ips in sync when the inbound edit drops an
-		// email, so the IP-limit job doesn't keep a ghost tracking row (#4963).
-		if err := s.DelClientIPs(tx, email); err != nil {
-			return err
-		}
+		removedIPs = append(removedIPs, email)
+	}
+	// The IP-limit job must not keep tracking removed clients (#4963).
+	if err := s.delClientIPsByEmails(tx, removedIPs); err != nil {
+		return err
 	}
 	keptEmails := make([]string, 0, len(newClients))
 	keptClients := make(map[string]*model.Client, len(newClients))

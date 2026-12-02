@@ -1021,9 +1021,9 @@ func (s *ClientService) BulkDelete(inboundSvc *InboundService, emails []string, 
 					if e := tx.Where("email IN ?", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
 						return e
 					}
-					if e := tx.Where("client_email IN ?", batch).Delete(&model.InboundClientIps{}).Error; e != nil {
-						return e
-					}
+				}
+				if e := inboundSvc.delClientIPsByEmails(tx, successEmails); e != nil {
+					return e
 				}
 			}
 			for _, batch := range chunkInts(successIds, sqlInChunk) {
