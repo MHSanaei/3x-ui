@@ -271,8 +271,7 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 // for the edit/info/qr/export/clone flows that need it.
 func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	db := database.GetDB()
-	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
+	inbounds, err := loadSlimInboundRows(db, userId)
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -283,14 +282,11 @@ func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	s.annotateLocalOriginGuid(inbounds)
 	// Top up stats rows owned by sibling inbounds (multi-attached clients)
 	// so the list's depleted/expiring badges see every client; the UUID/SubId
-	// enrichment stays skipped. Must run before slimming strips the settings.
+	// enrichment stays skipped.
 	s.backfillClientStats(db, inbounds)
 	// Slim feeds the panel UI only (masters poll the full list), so the badge
 	// math may see the cross-panel totals a master pushed.
 	s.overlayInboundsClientStats(db, inbounds)
-	for _, ib := range inbounds {
-		ib.Settings = slimSettingsClients(ib.Settings)
-	}
 	return inbounds, nil
 }
 
@@ -2631,6 +2627,7 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 
 	// Drop stats rows for removed emails — but not when a sibling inbound
 	// still references the email, since the row is the shared accumulator.
+	var removedIPs []string
 	for i := range oldClients {
 		email := oldClients[i].Email
 		if email == "" {
@@ -2649,11 +2646,11 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 		if err := s.DelClientStat(tx, email); err != nil {
 			return err
 		}
-		// Keep inbound_client_ips in sync when the inbound edit drops an
-		// email, so the IP-limit job doesn't keep a ghost tracking row (#4963).
-		if err := s.DelClientIPs(tx, email); err != nil {
-			return err
-		}
+		removedIPs = append(removedIPs, email)
+	}
+	// The IP-limit job must not keep tracking removed clients (#4963).
+	if err := s.delClientIPsByEmails(tx, removedIPs); err != nil {
+		return err
 	}
 	keptEmails := make([]string, 0, len(newClients))
 	keptClients := make(map[string]*model.Client, len(newClients))
