@@ -192,10 +192,15 @@ export default function ClientBulkAddModal({
 
     setSaving(true);
     try {
-      const payloads = emails.map((email) => ({
+      const subIdFor = (index: number) => {
+        if (!current.subId) return RandomUtil.randomLowerAndNum(16);
+        if (emails.length === 1) return current.subId;
+        return `${current.subId}-${index + 1}`;
+      };
+      const payloads = emails.map((email, index) => ({
         client: {
           email,
-          subId: current.subId || RandomUtil.randomLowerAndNum(16),
+          subId: subIdFor(index),
           id: RandomUtil.randomUUID(),
           password: ss2022Method
             ? RandomUtil.randomShadowsocksPassword(ss2022Method)
