@@ -17,12 +17,8 @@ import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
-import { useQuery } from '@tanstack/react-query';
-import { z } from 'zod';
 
-import { HttpUtil, RandomUtil, SizeFormatter } from '@/utils';
-import { keys } from '@/api/queryKeys';
-import { parseMsg } from '@/utils/zodValidate';
+import { RandomUtil, SizeFormatter } from '@/utils';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
@@ -30,16 +26,7 @@ import { FormField } from '@/components/form/rhf';
 import { useClients, type InboundOption } from '@/hooks/useClients';
 import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
 import ClientRenewalFields from './ClientRenewalFields';
-import {
-  ClientBulkAddFormSchema,
-  ClientRecordSchema,
-  type ClientBulkAddFormValues,
-} from '@/schemas/client';
-
-const ClientRecordListSchema = z
-  .array(ClientRecordSchema)
-  .nullable()
-  .transform((value) => value ?? []);
+import { ClientBulkAddFormSchema, type ClientBulkAddFormValues } from '@/schemas/client';
 
 const FLOW_OPTIONS = Object.values(TLS_FLOW_CONTROL);
 
@@ -98,27 +85,6 @@ export default function ClientBulkAddModal({
   const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
   const { bulkCreate } = useClients({ list: false });
-
-  // SubIds already in use on the panel, so a suffixed ID never reuses one
-  // from an earlier batch (#7358). The paged list in useClients holds one
-  // page only, so fetch the full list here, only while the modal is open.
-  const existingSubIdsQuery = useQuery({
-    queryKey: keys.clients.all(),
-    queryFn: async () => {
-      const msg = await HttpUtil.get('/panel/api/clients/list', undefined, { silent: true });
-      if (!msg?.success) throw new Error(msg?.msg || 'Failed to load clients');
-      const validated = parseMsg(msg, ClientRecordListSchema, 'clients/list');
-      return validated.obj ?? [];
-    },
-    enabled: open,
-    staleTime: 30_000,
-  });
-  const existingSubIds = useMemo(() => {
-    // parseMsg returns the raw payload when validation fails, so the
-    // list may not be an array; treat that as no known subIds.
-    const rows = Array.isArray(existingSubIdsQuery.data) ? existingSubIdsQuery.data : [];
-    return new Set(rows.map((c) => c.subId).filter((s): s is string => !!s));
-  }, [existingSubIdsQuery.data]);
 
   const methods = useForm<ClientBulkAddFormValues>({ defaultValues: EMPTY });
   const inboundIds = useWatch({ control: methods.control, name: 'inboundIds' });
@@ -226,26 +192,12 @@ export default function ClientBulkAddModal({
 
     setSaving(true);
     try {
-      // Suffixes skip IDs already in use, so reusing a prefix continues
-      // after them instead of half-creating the batch again (#7358).
-      // A typed ID is used as a prefix only when more than one client is created.
-      const takenSubIds = new Set(existingSubIds);
-      const subIdFor = () => {
-        if (!current.subId) return RandomUtil.randomLowerAndNum(16);
-        if (emails.length === 1) return current.subId;
-        let n = 1;
-        let candidate = `${current.subId}-${n}`;
-        while (takenSubIds.has(candidate)) {
-          n += 1;
-          candidate = `${current.subId}-${n}`;
-        }
-        takenSubIds.add(candidate);
-        return candidate;
-      };
+      const subIdPrefix = emails.length > 1 ? current.subId : '';
       const payloads = emails.map((email) => ({
+        subIdPrefix: subIdPrefix || undefined,
         client: {
           email,
-          subId: subIdFor(),
+          subId: subIdPrefix ? '' : current.subId || RandomUtil.randomLowerAndNum(16),
           id: RandomUtil.randomUUID(),
           password: ss2022Method
             ? RandomUtil.randomShadowsocksPassword(ss2022Method)
@@ -269,11 +221,15 @@ export default function ClientBulkAddModal({
         inboundIds: current.inboundIds,
       }));
       const msg = await bulkCreate(payloads);
+      if (!msg?.success) {
+        messageApi.error(msg?.msg || t('somethingWentWrong'));
+        return;
+      }
       const ok = msg?.obj?.created ?? 0;
       const skipped = msg?.obj?.skipped ?? [];
       const failed = skipped.length;
-      const firstError = skipped[0]?.reason ?? msg?.msg ?? '';
-      if (failed === 0 && msg?.success) {
+      const firstError = skipped[0]?.reason ?? '';
+      if (failed === 0) {
         messageApi.success(t('pages.clients.toasts.bulkCreated', { count: ok }));
       } else {
         messageApi.warning(
