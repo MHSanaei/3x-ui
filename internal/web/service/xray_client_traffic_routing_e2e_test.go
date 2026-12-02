@@ -49,6 +49,8 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 			{"type":"field","ruleTag":"numeric","user":["regexp:42"],"outboundTag":"numeric"},
 			{"type":"field","inboundTag":["second-pass"],"user":"regexp:^relay-ok-scoped$","outboundTag":"direct"},
 			{"type":"field","user":"regexp:^relay-ok-raw$","outboundTag":"direct"},
+			{"type":"field","inboundTag":["managed"],"user":["vip-exact-exception"],"outboundTag":"direct"},
+			{"type":"field","inboundTag":["managed"],"user":"regexp:^only-managed-","outboundTag":"vip"},
 			{"type":"field","ruleTag":"vip","user":"regexp:^vip-","outboundTag":"vip"}
 		]}`),
 		OutboundConfigs: []byte(`[
@@ -68,7 +70,7 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 				Settings: []byte(fmt.Sprintf(`{"auth":"password","users":[{"user":%q,"pass":"placeholder"}]}`, rawRelayUser))},
 		},
 	}
-	config.RouterConfig, _ = xray.ScopeRoutingUsers(config.TrafficRoutingTemplate, config.OutboundConfigs, config.InboundConfigs)
+	config.ScopeTrafficRouting(config.TrafficRoutingTemplate)
 	untaggedInbound := config.InboundConfigs[3].Tag
 	if untaggedInbound == "" {
 		t.Fatal("untagged inbound cannot match the core's inboundTag condition")
@@ -99,6 +101,11 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 		}
 	}
 	assertRoute("managed", "alice", "")
+	assertRoute("managed", "vip-not-added", "vip")
+	assertRoute("managed", "only-managed-new", "vip")
+	assertRoute("raw", "only-managed-new", "")
+	assertRoute("managed", "vip-exact-exception", "direct")
+	assertRoute("raw", "vip-exact-exception", "vip")
 	assertRoute("raw", "test42", "numeric")
 	assertRoute(untaggedInbound, "test42", "numeric")
 	assertRoute("second-pass", xray.ScopedClientEmail(inbound.Id, "alice"), "")
@@ -146,7 +153,12 @@ func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 	previousConfig := process.GetConfig()
 	startFailure := errors.New("test: temporary bind failure")
 	change := runtime.TrafficRoutingChange{Inbound: retryInbound.GenXrayRuntimeInboundConfig()}
-	if err := svc.applyWithTrafficRouting(nil, change, func() error { return startFailure }); !errors.Is(err, startFailure) {
+	var api xray.XrayAPI
+	if err := api.Init(apiPort); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+	if err := svc.applyWithTrafficRouting(&api, change, func() error { return startFailure }); !errors.Is(err, startFailure) {
 		t.Fatalf("temporary startup error = %v", err)
 	}
 	if process.GetConfig() != previousConfig {

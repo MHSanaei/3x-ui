@@ -22,9 +22,12 @@ func TestRuntimeInboundTrafficIdentitiesStayOutOfPublicConfig(t *testing.T) {
 			if err := json.Unmarshal(runtime.Settings, &users); err != nil {
 				t.Fatal(err)
 			}
-			if protocol == HTTP || protocol == Mixed {
+			if protocol == MASQUE || protocol == HTTP || protocol == Mixed {
 				if !bytes.Equal(public.Settings, runtime.Settings) {
 					t.Fatalf("unmanaged protocol login changed: %s", runtime.Settings)
+				}
+				if runtime.TrafficInboundID != 0 || inbound.ScopedTrafficEmail("shared") != "shared" {
+					t.Fatal("an unscoped login was marked as a generated traffic identity")
 				}
 				return
 			}

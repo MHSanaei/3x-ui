@@ -19,6 +19,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // TestSocksRelayAgainstRealXray is Phase 2's real end-to-end proof: a
@@ -334,8 +335,10 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 	// SocksPassword() is cached (sync.Once), so calling it here first and
 	// again inside Manager.Ensure below returns the identical value.
 	socksPort := SOCKSPortForInbound(inboundID)
+	apiPort := freePort(t)
 	password := SocksPassword()
-	settingsJSON, err := SocksInboundSettings([]string{wantEmail}, password)
+	alias := xray.ScopedRelayEmail(inboundID, wantEmail)
+	settingsJSON, err := SocksInboundSettings([]string{alias}, password)
 	if err != nil {
 		t.Fatalf("SocksInboundSettings: %v", err)
 	}
@@ -345,7 +348,12 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 	}
 	xrayCfg := map[string]any{
 		"log": map[string]any{"loglevel": "debug"},
+		"api": map[string]any{"tag": "api", "services": []string{"StatsService"}},
 		"inbounds": []any{
+			map[string]any{
+				"listen": "127.0.0.1", "port": apiPort, "protocol": "tunnel", "tag": "api",
+				"settings": map[string]any{"rewriteAddress": "127.0.0.1"},
+			},
 			map[string]any{
 				"listen":   "127.0.0.1",
 				"port":     socksPort,
@@ -357,6 +365,7 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 		"outbounds": []any{
 			map[string]any{"protocol": "freedom", "settings": map[string]any{}, "tag": "direct"},
 		},
+		"routing": map[string]any{"rules": []any{map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"}}},
 		"policy": map[string]any{
 			"levels": map[string]any{
 				"0": map[string]any{"statsUserUplink": true, "statsUserDownlink": true},
@@ -451,8 +460,33 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 	if string(buf) != tcpMsg {
 		t.Errorf("TCP echo = %q, want %q", buf, tcpMsg)
 	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	waitForXrayCounters(t, &xrayLog, fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail))
+	var api xray.XrayAPI
+	if err := api.Init(apiPort); err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	api.ResetTrafficForManagedProcess()
+	var up, down int64
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		_, samples, err := api.GetTraffic()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range samples {
+			if client.Email == wantEmail && client.TrafficInboundID == inboundID {
+				up += client.Up
+				down += client.Down
+			}
+		}
+		if up >= int64(len(tcpMsg)) && down >= int64(len(tcpMsg)) {
+			return
+		}
+	}
+	t.Fatalf("relayed bytes for inbound %d and %s: up=%d down=%d, want at least %d each\n%s", inboundID, wantEmail, up, down, len(tcpMsg), xrayLog.String())
 }
 
 func waitForXrayCounters(t *testing.T, log *syncBuffer, counters ...string) {

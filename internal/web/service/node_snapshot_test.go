@@ -45,6 +45,10 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 	if err := db.Create(&xray.ClientTraffic{Email: "client", InboundId: ib.Id, Enable: true, Up: 10}).Error; err != nil {
 		t.Fatal(err)
 	}
+	usage := model.ClientInboundTraffic{ClientID: client.Id, InboundID: ib.Id, StartedAt: 1, Period: 1, Up: 10, LifetimeUp: 10}
+	if err := db.Create(&usage).Error; err != nil {
+		t.Fatal(err)
+	}
 	first, err := nodeTrafficSnapshot(db, 1, "", "node")
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +64,9 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 	}
 	if second.Structure != nil || second.Revision != first.Revision || second.InboundTraffic[0].Up != 20 {
 		t.Fatalf("unchanged structure/counters: %+v", second)
+	}
+	if len(second.ClientInboundTraffic) != 1 || second.ClientInboundTraffic[0].LifetimeUp != 10 {
+		t.Fatalf("missing attached client counters in the unchanged snapshot: %+v", second.ClientInboundTraffic)
 	}
 	for _, q := range log.statements {
 		lower := strings.ToLower(q)
@@ -89,6 +96,13 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 			}
 			second = changed
 		})
+	}
+	if len(second.ClientInboundTraffic) != 0 {
+		t.Fatalf("detached history was sent to the master: %+v", second.ClientInboundTraffic)
+	}
+	var retained model.ClientInboundTraffic
+	if err := db.Take(&retained, "client_id = ? AND inbound_id = ?", client.Id, ib.Id).Error; err != nil || retained.Up != 10 {
+		t.Fatalf("detached history did not stay in the node database: %+v, %v", retained, err)
 	}
 }
 

@@ -515,11 +515,7 @@ func (s *XrayService) getXrayConfig(scopeTraffic bool) (*xray.Config, error) {
 
 	xrayConfig.RouterConfig = dropRefusedScript(xrayConfig.RouterConfig, "routing", routingScriptRefused)
 	if scopeTraffic {
-		routing, hasRegexpUsers := xray.ScopeRoutingUsers(xrayConfig.RouterConfig, xrayConfig.OutboundConfigs, xrayConfig.InboundConfigs)
-		if hasRegexpUsers {
-			xrayConfig.TrafficRoutingTemplate = xrayConfig.RouterConfig
-		}
-		xrayConfig.RouterConfig = routing
+		xrayConfig.ScopeTrafficRouting(xrayConfig.RouterConfig)
 	}
 	xrayConfig.DNSConfig = dropRefusedScript(xrayConfig.DNSConfig, "dns", dnsScriptRefused)
 	if excludedClients > 0 {
@@ -1552,7 +1548,9 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 		return nil, ErrXrayNotRunning
 	}
 	config := process.GetConfig()
-	if req.InboundTag == "" && len(config.TrafficRoutingTemplate) > 0 {
+	if probe := config.TrafficRoutingProbes[req.InboundTag]; probe != "" {
+		req.InboundTag = probe
+	} else if req.InboundTag == "" && len(config.TrafficRoutingTemplate) > 0 {
 		req.InboundTag = xray.ScopedRoutingProbeTag
 	}
 	for _, inbound := range config.InboundConfigs {

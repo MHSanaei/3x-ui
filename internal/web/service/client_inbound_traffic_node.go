@@ -108,17 +108,22 @@ func applyRemoteInboundUsage(
 ) bool {
 	regressed := counter.Period < row.SourcePeriod || counter.LifetimeUp < row.SourceUp || counter.LifetimeDown < row.SourceDown
 	newEpoch := epoch != "" && row.SourceEpoch != epoch
-	if regressed && !newEpoch {
+	newSource := row.SourceInboundID > 0 && counter.InboundID > 0 && row.SourceInboundID != counter.InboundID
+	missingSource := row.SourceInboundID == 0 && counter.InboundID > 0
+	if regressed && !newEpoch && !newSource && !missingSource {
 		return false
 	}
 	samePeriodAfterReset := row.AwaitingReset && counter.Period == row.SourcePeriod
-	if samePeriodAfterReset && !newEpoch && !regressed {
+	if samePeriodAfterReset && !newEpoch && !newSource && !regressed {
 		return false
 	}
 	var up, down int64
 	switch {
-	case regressed || samePeriodAfterReset:
-		// A restored database starts a new baseline. Preserve measured usage already on the master.
+	case newSource && !newEpoch:
+		// The same tag now points at a new counter. Its current period is new usage.
+		up, down = counter.Up, counter.Down
+	case newSource || regressed || samePeriodAfterReset:
+		// After a restore or an unidentified regression, preserve existing usage and establish a baseline.
 	case (row.AwaitingReset || renewed) && counter.Period > row.SourcePeriod:
 		up, down = counter.Up, counter.Down
 	case row.SourcePeriod > 0:
@@ -135,6 +140,7 @@ func applyRemoteInboundUsage(
 		row.Period = now
 	}
 	row.SourcePeriod, row.SourceUp, row.SourceDown = counter.Period, counter.LifetimeUp, counter.LifetimeDown
+	row.SourceInboundID = counter.InboundID
 	row.SourceEpoch = epoch
 	row.Synchronized, row.AwaitingReset = now, false
 	return true

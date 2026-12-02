@@ -12,6 +12,7 @@ type Config struct {
 	LogConfig              json_util.RawMessage `json:"log"`
 	RouterConfig           json_util.RawMessage `json:"routing"`
 	TrafficRoutingTemplate json_util.RawMessage `json:"-"`
+	TrafficRoutingProbes   map[string]string    `json:"-"`
 	DNSConfig              json_util.RawMessage `json:"dns,omitempty"`
 	InboundConfigs         []InboundConfig      `json:"inbounds"`
 	OutboundConfigs        json_util.RawMessage `json:"outbounds"`

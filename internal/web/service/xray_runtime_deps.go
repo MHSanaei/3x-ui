@@ -69,7 +69,7 @@ func (s *XrayService) applyWithTrafficRouting(
 			inbound.TrafficRoutingUsers = append(slices.Clone(inbound.TrafficRoutingUsers), change.Alias)
 		}
 	}
-	next.RouterConfig, _ = xray.ScopeRoutingUsers(current.TrafficRoutingTemplate, next.OutboundConfigs, next.InboundConfigs)
+	next.ScopeTrafficRouting(current.TrafficRoutingTemplate)
 	changed := !bytes.Equal(next.RouterConfig, current.RouterConfig)
 	if changed {
 		if err := api.ApplyRoutingConfig(next.RouterConfig); err != nil {

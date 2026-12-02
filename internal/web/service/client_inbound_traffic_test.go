@@ -160,13 +160,25 @@ func TestNodeInboundUsageRebaselinesAfterDatabaseRestore(t *testing.T) {
 	}
 }
 
+func TestNodeInboundUsageMigratesBaselineWithoutRemoteID(t *testing.T) {
+	row := model.ClientInboundTraffic{Up: 100, StartedAt: 100, SourceEpoch: "boot", SourcePeriod: 11, SourceUp: 1000}
+	sample := runtime.NodeClientInboundTraffic{InboundID: 901, Period: 4, Up: 40, LifetimeUp: 40}
+	if !applyRemoteInboundUsage(&row, sample, 200, "boot", true, false) || row.SourceInboundID != 901 || row.Up != 100 {
+		t.Fatalf("legacy row did not establish a baseline without losing measured usage: %+v", row)
+	}
+	sample.Up, sample.LifetimeUp = 65, 65
+	if !applyRemoteInboundUsage(&row, sample, 201, "boot", true, false) || row.Up != 125 {
+		t.Fatalf("legacy row did not charge traffic from the next observation: %+v", row)
+	}
+}
+
 func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T) {
 	db := initTrafficTestDB(t)
 	resetTrafficWriterForTest(t)
 	const email = "node-shared@example.com"
 	const tag = "remote-traffic"
 	const nodeID = 1
-	const remoteInboundID = 901
+	remoteInboundID := 901
 	createNodeInboundWithClient(t, db, nodeID, tag, 10001, email)
 	var inbound model.Inbound
 	if err := db.Where("tag = ?", tag).Take(&inbound).Error; err != nil {
@@ -241,6 +253,14 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 		sync(50, 460, 11, "boot")
 		assertUsage(55, 50, true, false)
 	}
+	// The node reuses the tag between polls, but a new remote ID has its own counters.
+	remoteInboundID++
+	for range 2 {
+		sync(70, 20, 1, "boot")
+		assertUsage(75, 70, true, false)
+	}
+	sync(75, 25, 1, "boot")
+	assertUsage(80, 75, true, false)
 }
 
 func TestNodeSharedQuotaChargesAfterAwaitedAttachmentIsRemoved(t *testing.T) {

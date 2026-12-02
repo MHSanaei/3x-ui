@@ -13,13 +13,22 @@ import (
 
 const ScopedRoutingProbeTag = "~3xui-routing-probe"
 
-// ScopeRoutingUsers rewrites routing for the running config. It assigns private tags
-// to untagged template inbounds when Xray needs to distinguish raw and scoped users.
-func ScopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]byte, bool) {
+// ScopeTrafficRouting rewrites routing for the running core and records the tags
+// used to test original user names against it.
+func (c *Config) ScopeTrafficRouting(template []byte) {
+	routing, hasRegexp, probes := scopeRoutingUsers(template, c.OutboundConfigs, c.InboundConfigs)
+	c.RouterConfig, c.TrafficRoutingProbes = routing, probes
+	c.TrafficRoutingTemplate = nil
+	if hasRegexp {
+		c.TrafficRoutingTemplate = template
+	}
+}
+
+func scopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]byte, bool, map[string]string) {
 	var routing map[string]json.RawMessage
 	var rules []map[string]json.RawMessage
 	if json.Unmarshal(config, &routing) != nil || json.Unmarshal(routing["rules"], &rules) != nil {
-		return config, false
+		return config, false, nil
 	}
 	var scoped map[string][]string
 	var whole []string
@@ -34,11 +43,24 @@ func ScopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]by
 		}
 		regexpRules = regexpRules || hasRegexpRoutingUser(routingStringList(rule["user"]))
 	}
+	loopbacks := routingLoopbackTags(outbounds)
+	var probes map[string]string
 	if regexpRules {
 		tagUntaggedRoutingInbounds(inbounds)
+		probes = scopedRoutingProbes(inbounds, loopbacks, rules)
 	}
-	loopbacks := routingLoopbackTags(outbounds)
 	for _, rule := range rules {
+		tags := routingStringList(rule["inboundTag"])
+		originalCount := len(tags)
+		for _, tag := range tags {
+			if probe := probes[tag]; probe != "" {
+				tags = append(tags, probe)
+			}
+		}
+		if len(tags) > originalCount {
+			rule["inboundTag"], _ = json.Marshal(tags)
+			changed = true
+		}
 		users := routingStringList(rule["user"])
 		if len(users) == 0 {
 			projected = append(projected, rule)
@@ -49,6 +71,9 @@ func ScopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]by
 			for i := range inbounds {
 				inbound := &inbounds[i]
 				whole = append(whole, inbound.Tag)
+				if probe := probes[inbound.Tag]; probe != "" {
+					whole = append(whole, probe)
+				}
 				if inbound.TrafficInboundID > 0 {
 					scoped[inbound.Tag] = inboundRoutingUsers(inbound)
 				}
@@ -93,14 +118,42 @@ func ScopeRoutingUsers(config, outbounds []byte, inbounds []InboundConfig) ([]by
 		projected = append(projected, rule)
 	}
 	if !changed {
-		return config, regexpRules
+		return config, regexpRules, probes
 	}
 	if projected == nil {
 		projected = []map[string]json.RawMessage{}
 	}
 	routing["rules"], _ = json.Marshal(projected)
 	result, _ := json.Marshal(routing)
-	return result, regexpRules
+	return result, regexpRules, probes
+}
+
+// A probe mirrors the physical tag's constraints but takes the original email,
+// even if no corresponding scoped user has been added to that inbound yet.
+func scopedRoutingProbes(inbounds []InboundConfig, loopbacks map[string]bool, rules []map[string]json.RawMessage) map[string]string {
+	usedTags := map[string]bool{ScopedRoutingProbeTag: true}
+	maps.Copy(usedTags, loopbacks)
+	for _, inbound := range inbounds {
+		usedTags[inbound.Tag] = true
+	}
+	for _, rule := range rules {
+		for _, tag := range routingStringList(rule["inboundTag"]) {
+			usedTags[tag] = true
+		}
+	}
+	probes := make(map[string]string)
+	for _, inbound := range inbounds {
+		if inbound.TrafficInboundID == 0 {
+			continue
+		}
+		tag := ScopedRoutingProbeTag + "-" + inbound.Tag
+		for usedTags[tag] {
+			tag += "-"
+		}
+		usedTags[tag] = true
+		probes[inbound.Tag] = tag
+	}
+	return probes
 }
 
 func tagUntaggedRoutingInbounds(inbounds []InboundConfig) {

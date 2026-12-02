@@ -13,7 +13,7 @@ const masqueTestStream = `{"network":"masque","security":"tls","masqueSettings":
 
 // GetXrayConfig rebuilds every inbound's users from the clients table; a MASQUE user
 // emitted without its password makes xray-core refuse the whole config at startup.
-func TestGetXrayConfig_EmitsMasqueUserPasswords(t *testing.T) {
+func TestRuntimeXrayConfigKeepsMasqueCredentials(t *testing.T) {
 	setupConflictDB(t)
 	in := &model.Inbound{
 		Tag: "in-8443-masque", Enable: true, Listen: "127.0.0.1", Port: 8443, Protocol: model.MASQUE,
@@ -24,7 +24,7 @@ func TestGetXrayConfig_EmitsMasqueUserPasswords(t *testing.T) {
 		t.Fatalf("AddInbound: %v", err)
 	}
 
-	cfg, err := (&XrayService{}).GetXrayConfig()
+	cfg, err := (&XrayService{}).getXrayConfig(true)
 	if err != nil {
 		t.Fatalf("GetXrayConfig: %v", err)
 	}
@@ -38,8 +38,8 @@ func TestGetXrayConfig_EmitsMasqueUserPasswords(t *testing.T) {
 		if err := json.Unmarshal(cfg.InboundConfigs[i].Settings, &settings); err != nil {
 			t.Fatalf("decode emitted settings: %v", err)
 		}
-		if len(settings.Clients) != 1 || settings.Clients[0]["pass"] != "masque-pass-ivy" {
-			t.Fatalf("emitted clients = %v, want one with pass masque-pass-ivy", settings.Clients)
+		if len(settings.Clients) != 1 || settings.Clients[0]["email"] != "ivy@example.test" || settings.Clients[0]["pass"] != "masque-pass-ivy" {
+			t.Fatalf("runtime changed the original MASQUE credentials: %v", settings.Clients)
 		}
 		raw, err := json.Marshal(cfg.InboundConfigs[i])
 		if err != nil {

@@ -8,9 +8,10 @@ import (
 
 func (i *Inbound) ScopedTrafficEmail(email string) string {
 	switch i.Protocol {
-	case VLESS, VMESS, Trojan, Shadowsocks, Hysteria, WireGuard, MASQUE:
+	case VLESS, VMESS, Trojan, Shadowsocks, Hysteria, WireGuard:
 		return xray.ScopedClientEmail(i.Id, email)
 	default:
+		// MASQUE uses this value as the HTTP Basic username and rejects colons.
 		return email
 	}
 }
