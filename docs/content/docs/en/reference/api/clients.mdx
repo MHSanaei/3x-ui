@@ -189,12 +189,11 @@ _openapi:
         keepTraffic=true to retain the xray_client_traffic rows after deletion.
       url: '#delete-many-clients-in-one-call-the-server-processes-the-list-sequentially-so-each-delete-sees-the-committed-state-of-the-previous-one--avoids-the-race-the-per-email-fan-out-had-on-the-panel-side-pass-keeptraffictrue-to-retain-the-xray_client_traffic-rows-after-deletion'
     - depth: 2
-      title: Create many clients in one call. Body is a JSON array of {client,
-        inboundIds} payloads — the same shape /add accepts. Items are processed
-        sequentially; per-email skip reasons are returned for items that fail
-        (e.g., duplicate email). Triggers a single Xray restart at the end if
-        any inbound was running.
-      url: '#create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running'
+      title: Create many clients in one call. The body is an array of {client,
+        inboundIds} payloads. An item may include subIdPrefix to allocate a
+        numbered subscription ID on the panel. Leave client.subId empty on that
+        item. The result includes per-email skip reasons.
+      url: '#create-many-clients-in-one-call-the-body-is-an-array-of-client-inboundids-payloads-an-item-may-include-subidprefix-to-allocate-a-numbered-subscription-id-on-the-panel-leave-clientsubid-empty-on-that-item-the-result-includes-per-email-skip-reasons'
     - depth: 2
       title: Add many clients to a group in one call. Updates clients.group_name and
         patches the matching client entry inside every owning inbound's settings
@@ -554,12 +553,11 @@ _openapi:
           Pass keepTraffic=true to retain the xray_client_traffic rows after
           deletion.
         id: delete-many-clients-in-one-call-the-server-processes-the-list-sequentially-so-each-delete-sees-the-committed-state-of-the-previous-one--avoids-the-race-the-per-email-fan-out-had-on-the-panel-side-pass-keeptraffictrue-to-retain-the-xray_client_traffic-rows-after-deletion
-      - content: Create many clients in one call. Body is a JSON array of {client,
-          inboundIds} payloads — the same shape /add accepts. Items are
-          processed sequentially; per-email skip reasons are returned for items
-          that fail (e.g., duplicate email). Triggers a single Xray restart at
-          the end if any inbound was running.
-        id: create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running
+      - content: Create many clients in one call. The body is an array of {client,
+          inboundIds} payloads. An item may include subIdPrefix to allocate a
+          numbered subscription ID on the panel. Leave client.subId empty on
+          that item. The result includes per-email skip reasons.
+        id: create-many-clients-in-one-call-the-body-is-an-array-of-client-inboundids-payloads-an-item-may-include-subidprefix-to-allocate-a-numbered-subscription-id-on-the-panel-leave-clientsubid-empty-on-that-item-the-result-includes-per-email-skip-reasons
       - content: Add many clients to a group in one call. Updates clients.group_name and
           patches the matching client entry inside every owning inbound's
           settings JSON in a single transaction. If the group name does not yet
@@ -1009,7 +1007,7 @@ _openapi:
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
           batch to continue.
-        heading: create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running
+        heading: create-many-clients-in-one-call-the-body-is-an-array-of-client-inboundids-payloads-an-item-may-include-subidprefix-to-allocate-a-numbered-subscription-id-on-the-panel-leave-clientsubid-empty-on-that-item-the-result-includes-per-email-skip-reasons
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
