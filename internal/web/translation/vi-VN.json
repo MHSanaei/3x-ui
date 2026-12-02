@@ -220,6 +220,7 @@
       "ipAddresses": "Địa chỉ IP",
       "toggleIpVisibility": "Chuyển đổi hiển thị IP",
       "overallSpeed": "Tốc độ tổng thể",
+      "speedUnit": "Đơn vị tốc độ",
       "upload": "Tải lên",
       "download": "Tải xuống",
       "sent": "Đã gửi",
