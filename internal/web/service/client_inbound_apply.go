@@ -397,6 +397,10 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 }
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
+	return s.addInboundClient(inboundSvc, data, nil)
+}
+
+func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model.Inbound, queued *queuedClientCreate) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(data.Id)
 	defer mutation.close()
@@ -712,6 +716,26 @@ func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model
 			}
 		}
 	} else if push && len(clients) <= nodeBulkPushThreshold {
+		if remote, ok := rt.(*runtime.Remote); ok && queued != nil && len(clients) == 1 {
+			if mutation.turn == nil || !clients[0].Enable {
+				s.recordClientNodeDeferred(oldInbound.NodeID)
+			} else {
+				mutation.unlock()
+				client := clients[0]
+				// Create already selected the effective addresses for this inbound.
+				client.AllowedIPsByInbound = nil
+				raw, err := json.Marshal(client)
+				if err != nil {
+					s.recordClientNodePush(*oldInbound.NodeID, true, runtime.ClientApplyResult{}, err)
+					return needRestart, nil
+				}
+				previous := *oldInbound
+				previous.Settings = prevSettings
+				queued.prepare(mutation.turn, remote, &previous, oldInbound, string(raw), prunedOrphans)
+				mutation.turn = nil
+			}
+			return needRestart, nil
+		}
 		mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
 			for _, client := range clients {
 				// Older nodes coerce enable=true. Reconcile the rest of this batch.

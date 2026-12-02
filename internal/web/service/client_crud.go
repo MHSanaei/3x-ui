@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -203,6 +204,11 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 // Create applies the client to every requested inbound: one failing inbound no
 // longer aborts the others, so the error can name several and needRestart holds.
 func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
+	return s.CreateWithContext(context.Background(), inboundSvc, payload)
+}
+
+// CreateWithContext applies the request context to delivery after the local commits.
+func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
 	if payload == nil {
 		return false, common.NewError("empty payload")
 	}
@@ -317,7 +323,11 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		}
 		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
-	needRestart, fanoutErr := s.fanoutInboundClientAdds(inboundSvc, adds)
+	pushes := make([]queuedClientCreate, len(adds))
+	needRestart, saveErr := s.fanoutInboundClientAdds(inboundSvc, adds, pushes)
+	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
+	needRestart = needRestart || remoteRestart
+	fanoutErr := errors.Join(saveErr, pushErr)
 	if fanoutErr != nil {
 		// Never on a failed create: this retrims the devices of an email that
 		// already existed, and a create the panel reported as failed must not.
@@ -384,12 +394,15 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	return needRestart.Load(), errors.Join(errs...)
 }
 
-// fanoutInboundClientAdds applies one payload per inbound.
-func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound) (bool, error) {
+func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound, pushes []queuedClientCreate) (bool, error) {
 	applies := make([]inboundApply, 0, len(adds))
-	for _, add := range adds {
+	for i, add := range adds {
+		var queued *queuedClientCreate
+		if pushes != nil {
+			queued = &pushes[i]
+		}
 		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
-			return s.AddInboundClient(inboundSvc, add)
+			return s.addInboundClient(inboundSvc, add, queued)
 		}})
 	}
 	return fanoutInboundApplies(applies)
@@ -1319,7 +1332,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		}
 		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
-	return s.fanoutInboundClientAdds(inboundSvc, adds)
+	return s.fanoutInboundClientAdds(inboundSvc, adds, nil)
 }
 
 func (s *ClientService) CreateOne(inboundSvc *InboundService, inboundId int, client model.Client) (bool, error) {

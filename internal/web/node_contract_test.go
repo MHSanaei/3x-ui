@@ -2,12 +2,14 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -235,6 +237,35 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c3 among them", got)
 					}
 				}},
+				{"AddClientGroup attaches one client to two inbounds", []string{"AddClientGroup"}, func() error {
+					second := masterInbound("grouped", false)
+					second.Tag, second.Port = "in-51002-tcp", 51002
+					if err := master.AddInbound(ctx, second); err != nil {
+						return err
+					}
+					client, err := json.Marshal(model.Client{
+						Email: "grouped", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000004", SubID: "s-grouped", Enable: true,
+					})
+					if err != nil {
+						return err
+					}
+					_, ack, err := master.AddClientGroup(ctx, []string{contractTag, second.Tag}, client)
+					if err == nil && !slices.Equal(ack, []bool{true, true}) {
+						return fmt.Errorf("acknowledged inbounds %v, want both", ack)
+					}
+					return err
+				}, func(t *testing.T) {
+					for _, tag := range []string{contractTag, "in-51002-tcp"} {
+						inbound, ok := nodeRow(t, tag)
+						if !ok {
+							t.Fatalf("node has no inbound %s", tag)
+						}
+						clients, err := (&service.InboundService{}).GetClients(inbound)
+						if err != nil || !slices.ContainsFunc(clients, func(c model.Client) bool { return c.Email == "grouped" }) {
+							t.Fatalf("node inbound %s received no grouped client, err=%v", tag, err)
+						}
+					}
+				}},
 				{"UpdateUser changes the client's limits", []string{"UpdateUser"}, func() error {
 					_, err := master.UpdateUser(ctx, masterInbound("updated", false), "c3", model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true, TotalGB: 5 << 30,
@@ -421,14 +452,15 @@ func TestMasterNodeContract(t *testing.T) {
 
 // Remote methods that never reach the node, or that this table must not run.
 var remoteMethodsOutsideContract = map[string]string{
-	"Name":                  "local label",
-	"RecordAdoptedInbound":  "local fingerprint bookkeeping",
-	"AdoptInboundAlias":     "local alias bookkeeping",
-	"AdoptedInboundAliases": "local alias bookkeeping",
-	"AdvancePushedInbound":  "local fingerprint bookkeeping",
-	"ForgetPushedInbound":   "local fingerprint bookkeeping",
-	"ForgetInbound":         "local bookkeeping for an inbound the node no longer has",
-	"UpdatePanel":           "replaces the node binary; node-sync is denied it on purpose (#6201)",
+	"Name":                        "local label",
+	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
+	"AdoptInboundAlias":           "local alias bookkeeping",
+	"AdoptedInboundAliases":       "local alias bookkeeping",
+	"AdvancePushedInbound":        "local fingerprint bookkeeping",
+	"PreparePushedInboundAdvance": "local fingerprint bookkeeping",
+	"ForgetPushedInbound":         "local fingerprint bookkeeping",
+	"ForgetInbound":               "local bookkeeping for an inbound the node no longer has",
+	"UpdatePanel":                 "replaces the node binary; node-sync is denied it on purpose (#6201)",
 }
 
 // A Remote method with no cell is how activeInbounds and bulkResetTraffic
