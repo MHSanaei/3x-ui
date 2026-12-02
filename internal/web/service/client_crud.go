@@ -295,7 +295,7 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	// shared credentials on the first inbound and every later one reuses them.
 	adds := make([]*model.Inbound, 0, len(payload.InboundIds))
 	for _, ibId := range payload.InboundIds {
-		inbound, getErr := getInboundForClientCreate(ibId, client.Secret == "")
+		inbound, getErr := getInboundForClientPreparation(ibId, client.Secret == "")
 		if getErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
@@ -338,9 +338,9 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
 }
 
-// getInboundForClientCreate returns the settings blob only for protocols
+// getInboundForClientPreparation returns the settings blob only for protocols
 // that need it to prepare the client before any writes.
-func getInboundForClientCreate(id int, generateSecret bool) (*model.Inbound, error) {
+func getInboundForClientPreparation(id int, generateSecret bool) (*model.Inbound, error) {
 	protocolsWithSettings := []model.Protocol{model.Shadowsocks, model.AmneziaWG}
 	if generateSecret {
 		protocolsWithSettings = append(protocolsWithSettings, model.MTProto)
@@ -910,7 +910,18 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		requestedFlow := updated.Flow
+		if keepInboundFlows {
+			requestedFlow = inboundFlows[ibId]
+		}
+
+		var inbound *model.Inbound
+		var getErr error
+		if requestedFlow == "" {
+			inbound, getErr = getInboundForClientPreparation(ibId, updated.Secret == "")
+		} else {
+			inbound, getErr = inboundSvc.GetInbound(ibId)
+		}
 		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
 				if err := database.GetDB().
@@ -932,9 +943,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		if inbound.Protocol == model.WireGuard && tunnelCount > 1 {
 			clientForInbound.WireguardDevices = nil
 		}
-		if keepInboundFlows {
-			clientForInbound.Flow = inboundFlows[ibId]
-		}
+		clientForInbound.Flow = requestedFlow
 		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok {
 			clientForInbound.AllowedIPs = ips
 		} else if tunnelCount > 1 && (inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG) {

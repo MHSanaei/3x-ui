@@ -193,7 +193,7 @@ func TestSlimCreateProjectionPreservesNodeIDAndProtocolSettings(t *testing.T) {
 		{inbound: mtproto, generate: true, settings: mtproto.Settings},
 		{inbound: mtproto},
 	} {
-		got, err := getInboundForClientCreate(tc.inbound.Id, tc.generate)
+		got, err := getInboundForClientPreparation(tc.inbound.Id, tc.generate)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,13 +268,16 @@ func TestSlimUpdateRebasesConcurrentSettings(t *testing.T) {
 	record := lookupClientRecord(t, "x@stale")
 	current := record.ToClient()
 	current.Comment = "updated alongside renewal"
-	edit := &model.Inbound{Id: ib.Id, Settings: clientsSettings(t, []model.Client{*current})}
+	reads := trackInboundSettingsReads(t)
 	var editErr error
 	commitTickBetweenReadAndWrite(t, renewYTick(ib.Id), func() {
-		_, editErr = (&ClientService{}).UpdateInboundClient(&InboundService{}, edit, current.Email)
+		_, editErr = (&ClientService{}).Update(&InboundService{}, record.Id, *current, 0)
 	})
 	if editErr != nil {
 		t.Fatal(editErr)
+	}
+	if len(reads.sizes) != 4 || reads.sizes[0] != 0 || reads.sizes[1] == 0 || reads.sizes[2] == 0 || reads.sizes[3] == 0 {
+		t.Fatalf("update settings reads = %v, want empty preparation plus full locked, renewal and transactional reads", reads.sizes)
 	}
 	requireNeighbourRenewed(t, ib.Id)
 	if saved, ok := settingsClient(t, ib.Id, current.Email); !ok || saved.Comment != current.Comment {
