@@ -1364,6 +1364,15 @@ export interface RealityWatchStatus {
   target: string;
 }
 
+export interface RemoteInboundOption {
+  id: number;
+  listen: string;
+  port: number;
+  protocol: Protocol;
+  remark: string;
+  tag: string;
+}
+
 export interface ServerSettings {
   contentPaddingAddition?: string;
   disableCookies: boolean;

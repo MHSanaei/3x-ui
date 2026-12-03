@@ -39,11 +39,14 @@ func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
 	var slowID int
 	for _, slow := range []bool{true, false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if slow && strings.HasSuffix(r.URL.Path, "/inbounds/list") {
+			switch {
+			case slow && strings.HasSuffix(r.URL.Path, "/inbounds/catalog"):
 				slowReconciles.Add(1)
 				slowRequests <- struct{}{}
 				<-release
-			} else if !slow && strings.HasSuffix(r.URL.Path, "/inbounds/list") {
+			case slow && strings.HasSuffix(r.URL.Path, "/inbounds/list"):
+				slowRequests <- struct{}{}
+			case !slow && strings.HasSuffix(r.URL.Path, "/inbounds/list"):
 				fastRequests <- struct{}{}
 			}
 			w.Header().Set("Content-Type", "application/json")
