@@ -18,37 +18,7 @@ import (
 func BenchmarkMasterSnapshotMembershipReads(b *testing.B) {
 	setupScaleDB(b)
 	db := database.GetDB()
-	resetScaleTables(b, db, "inbounds", "clients", "client_inbounds")
-	const clientsCount = 7101
-	clients := make([]model.ClientRecord, clientsCount)
-	for i := range clients {
-		clients[i] = model.ClientRecord{Email: fmt.Sprintf("member-%d@example.test", i), SubID: fmt.Sprintf("s-%d", i)}
-	}
-	if err := db.CreateInBatches(&clients, 150).Error; err != nil {
-		b.Fatal(err)
-	}
-	for index, edges := range []int{46000, 26000, 22000, 21041} {
-		nodeID := index + 1
-		inboundCount := []int{8, 8, 7, 7}[index]
-		for i := range inboundCount {
-			ib := model.Inbound{Tag: fmt.Sprintf("scope-%d-%d", nodeID, i), NodeID: &nodeID}
-			if err := db.Create(&ib).Error; err != nil {
-				b.Fatal(err)
-			}
-			count := edges / inboundCount
-			if i < edges%inboundCount {
-				count++
-			}
-			links := make([]model.ClientInbound, count)
-			for j := range links {
-				client := clients[(i*1100+j+nodeID*137)%clientsCount]
-				links[j] = model.ClientInbound{ClientId: client.Id, InboundId: ib.Id, CreatedAt: 1}
-			}
-			if err := db.CreateInBatches(&links, 200).Error; err != nil {
-				b.Fatal(err)
-			}
-		}
-	}
+	seedMembershipBenchmark(b, db)
 
 	snap := &runtime.TrafficSnapshot{StructuralRevision: "remote-1"}
 	node := &model.Node{Id: 1, Guid: "node-1"}
@@ -102,4 +72,45 @@ func BenchmarkMasterSnapshotMembershipReads(b *testing.B) {
 		b.ReportMetric(float64(len(versions)+8), "rows/op")
 		b.ReportMetric(float64(len(clientJSON)+8*35), "membership-json-B/op")
 	})
+}
+
+func seedMembershipBenchmark(t testing.TB, db *gorm.DB) []model.ClientInbound {
+	t.Helper()
+	resetScaleTables(t, db, "inbounds", "clients", "client_inbounds")
+	const clientsCount = 7101
+	clients := make([]model.ClientRecord, clientsCount)
+	for i := range clients {
+		clients[i] = model.ClientRecord{Email: fmt.Sprintf("member-%d@example.test", i), SubID: fmt.Sprintf("s-%d", i)}
+	}
+	if err := db.CreateInBatches(&clients, 150).Error; err != nil {
+		t.Fatal(err)
+	}
+	var target []model.ClientInbound
+	for index, edges := range []int{46000, 26000, 22000, 21041} {
+		nodeID := index + 1
+		inboundCount := []int{8, 8, 7, 7}[index]
+		for i := range inboundCount {
+			ib := model.Inbound{Tag: fmt.Sprintf("scope-%d-%d", nodeID, i), NodeID: &nodeID}
+			if err := db.Create(&ib).Error; err != nil {
+				t.Fatal(err)
+			}
+			count := edges / inboundCount
+			if i < edges%inboundCount {
+				count++
+			}
+			links := make([]model.ClientInbound, count)
+			for j := range links {
+				client := clients[(i*1100+j+nodeID*137)%clientsCount]
+				links[j] = model.ClientInbound{ClientId: client.Id, InboundId: ib.Id, CreatedAt: 1}
+			}
+			if nodeID == 1 {
+				target = append(target, links...)
+			}
+			if err := db.CreateInBatches(&links, 200).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	return target
 }

@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -39,7 +39,6 @@ import {
   UsergroupDeleteOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { z } from 'zod';
 
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
@@ -50,24 +49,14 @@ import { setMessageInstance } from '@/utils/messageBus';
 import AppSidebar from '@/layouts/AppSidebar';
 import { LazyMount } from '@/components/utility';
 import { keys } from '@/api/queryKeys';
-import {
-  ClientRecordSchema,
-  GroupSummaryListSchema,
-  type ClientRecord,
-  type GroupSummary,
-} from '@/schemas/client';
+import { fetchGroupClients, type GroupBulkScope } from '@/api/groupClients';
+import { GroupSummaryListSchema, type GroupSummary } from '@/schemas/client';
 import { parseMsg } from '@/utils/zodValidate';
 import HostGroupSelect from './HostGroupSelect';
 
-const ClientRecordListSchema = z
-  .array(ClientRecordSchema)
-  .nullable()
-  .transform((v) => v ?? []);
-
 const SubLinksModal = lazy(() => import('../clients/SubLinksModal'));
 const ClientBulkAdjustModal = lazy(() => import('../clients/ClientBulkAdjustModal'));
-const GroupAddClientsModal = lazy(() => import('./GroupAddClientsModal'));
-const GroupRemoveClientsModal = lazy(() => import('./GroupRemoveClientsModal'));
+const GroupClientsModal = lazy(() => import('./GroupClientsModal'));
 const GroupHostRulesModal = lazy(() => import('./GroupHostRulesModal'));
 
 const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } } as const;
@@ -83,16 +72,6 @@ async function fetchGroups(): Promise<GroupSummary[]> {
   if (!msg?.success) throw new Error(msg?.msg || 'Failed to load groups');
   const validated = parseMsg(msg, GroupSummaryListSchema, 'clients/groups');
   return validated.obj ?? [];
-}
-
-async function fetchEmailsForGroup(name: string): Promise<string[]> {
-  const msg = await HttpUtil.get<string[]>(
-    `/panel/api/clients/groups/${encodeURIComponent(name)}/emails`,
-    undefined,
-    { silent: true },
-  );
-  if (!msg?.success || !Array.isArray(msg.obj)) return [];
-  return msg.obj;
 }
 
 export default function GroupsPage() {
@@ -184,21 +163,9 @@ export default function GroupsPage() {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [addClientsOpen, setAddClientsOpen] = useState(false);
   const [removeClientsOpen, setRemoveClientsOpen] = useState(false);
-  const [groupEmails, setGroupEmails] = useState<string[]>([]);
+  const [adjustScope, setAdjustScope] = useState<(GroupBulkScope & { count: number }) | null>(null);
+  const scopeRequest = useRef(0);
   const [groupForAction, setGroupForAction] = useState<GroupSummary | null>(null);
-
-  const allClientsQuery = useQuery<ClientRecord[]>({
-    queryKey: keys.clients.all(),
-    queryFn: async () => {
-      const msg = await HttpUtil.get('/panel/api/clients/list', undefined, { silent: true });
-      if (!msg?.success) throw new Error(msg?.msg || 'Failed to load clients');
-      const validated = parseMsg(msg, ClientRecordListSchema, 'clients/list');
-      return validated.obj ?? [];
-    },
-    enabled: addClientsOpen || removeClientsOpen || subLinksOpen,
-    staleTime: 30_000,
-  });
-  const allClients = allClientsQuery.data ?? [];
 
   const totalGroups = groups.length;
   const totalClients = useMemo(
@@ -289,37 +256,47 @@ export default function GroupsPage() {
     });
   }
 
-  async function openSubLinksFor(g: GroupSummary) {
+  function openSubLinksFor(g: GroupSummary) {
     if (!g.clientCount) {
       messageApi.info(t('pages.groups.emptyForAction'));
       return;
     }
-    const emails = await fetchEmailsForGroup(g.name);
-    if (emails.length === 0) {
-      messageApi.info(t('pages.groups.emptyForAction'));
-      return;
-    }
+    scopeRequest.current++;
     setGroupForAction(g);
-    setGroupEmails(emails);
     setSubLinksOpen(true);
   }
 
-  async function openAdjustFor(g: GroupSummary) {
+  async function freezeGroup(g: GroupSummary) {
     if (!g.clientCount) {
       messageApi.info(t('pages.groups.emptyForAction'));
-      return;
+      return null;
     }
-    const emails = await fetchEmailsForGroup(g.name);
-    if (emails.length === 0) {
-      messageApi.info(t('pages.groups.emptyForAction'));
-      return;
+    const request = ++scopeRequest.current;
+    try {
+      const result = await fetchGroupClients({ group: g.name, mode: 'remove', freeze: true });
+      if (scopeRequest.current !== request) return null;
+      if (!result.total || !result.scopeToken) {
+        messageApi.info(t('pages.groups.emptyForAction'));
+        return null;
+      }
+      return { group: g.name, count: result.total, scopeToken: result.scopeToken };
+    } catch (error) {
+      if (scopeRequest.current === request) {
+        messageApi.error((error instanceof Error && error.message) || t('somethingWentWrong'));
+      }
+      return null;
     }
-    setGroupForAction(g);
-    setGroupEmails(emails);
+  }
+
+  async function openAdjustFor(g: GroupSummary) {
+    const scope = await freezeGroup(g);
+    if (!scope) return;
+    setAdjustScope(scope);
     setAdjustOpen(true);
   }
 
   function openAddClientsFor(g: GroupSummary) {
+    scopeRequest.current++;
     setGroupForAction(g);
     setAddClientsOpen(true);
   }
@@ -344,29 +321,26 @@ export default function GroupsPage() {
       messageApi.info(t('pages.groups.emptyForAction'));
       return;
     }
+    scopeRequest.current++;
     setGroupForAction(g);
     setRemoveClientsOpen(true);
   }
 
-  function onDeleteClients(g: GroupSummary) {
-    if (!g.clientCount) {
-      messageApi.info(t('pages.groups.emptyForAction'));
-      return;
-    }
+  async function onDeleteClients(g: GroupSummary) {
+    const scope = await freezeGroup(g);
+    if (!scope) return;
     modal.confirm({
       title: t('pages.groups.deleteClientsConfirmTitle', { name: g.name }),
-      content: t('pages.groups.deleteClientsConfirmContent', { count: g.clientCount }),
+      content: t('pages.groups.deleteClientsConfirmContent', { count: scope.count }),
       okText: t('delete'),
       okType: 'danger',
       cancelText: t('cancel'),
       onOk: async () => {
-        const emails = await fetchEmailsForGroup(g.name);
-        if (emails.length === 0) return;
-        const msg = await bulkDelete(emails);
+        const msg = await bulkDelete({ group: scope.group, scopeToken: scope.scopeToken });
         if (msg?.success) {
           const ok = msg.obj?.deleted ?? 0;
           const skipped = msg.obj?.skipped ?? [];
-          const failed = skipped.length;
+          const failed = msg.obj?.skippedCount ?? skipped.length;
           if (failed === 0) {
             messageApi.success(t('pages.groups.deleteClientsSuccess', { count: ok }));
           } else {
@@ -750,69 +724,67 @@ export default function GroupsPage() {
           />
         </LazyMount>
 
-        <LazyMount when={subLinksOpen}>
-          <SubLinksModal
-            open={subLinksOpen}
-            emails={groupEmails}
-            clients={allClients}
-            subSettings={subSettings}
-            onOpenChange={setSubLinksOpen}
-          />
-        </LazyMount>
+        {subLinksOpen && groupForAction && (
+          <LazyMount when={subLinksOpen}>
+            <SubLinksModal
+              key={groupForAction.name}
+              open
+              group={groupForAction.name}
+              subSettings={subSettings}
+              onOpenChange={setSubLinksOpen}
+            />
+          </LazyMount>
+        )}
 
-        <LazyMount when={adjustOpen}>
-          <ClientBulkAdjustModal
-            open={adjustOpen}
-            count={groupEmails.length}
-            onOpenChange={setAdjustOpen}
-            onSubmit={async (addDays, addBytes, flow, limitHwid, adTag) => {
-              const msg = await bulkAdjust(groupEmails, addDays, addBytes, flow, limitHwid, adTag);
-              if (msg?.success) {
-                const obj = msg.obj ?? { adjusted: 0 };
-                messageApi.success(
-                  t('pages.groups.adjustSuccess', {
-                    count: obj.adjusted ?? 0,
-                    name: groupForAction?.name ?? '',
-                  }),
+        {adjustOpen && adjustScope && (
+          <LazyMount when={adjustOpen}>
+            <ClientBulkAdjustModal
+              open
+              count={adjustScope.count}
+              onOpenChange={setAdjustOpen}
+              onSubmit={async (addDays, addBytes, flow, limitHwid, adTag, externalLinks) => {
+                const { group, scopeToken } = adjustScope;
+                const msg = await bulkAdjust(
+                  { group, scopeToken },
+                  addDays,
+                  addBytes,
+                  flow,
+                  limitHwid,
+                  adTag,
+                  externalLinks,
                 );
-                return obj;
-              }
-              return null;
-            }}
-          />
-        </LazyMount>
+                if (!msg?.success || !msg.obj) return null;
+                messageApi.success(
+                  t('pages.groups.adjustSuccess', { count: msg.obj.adjusted, name: group }),
+                );
+                return msg.obj;
+              }}
+            />
+          </LazyMount>
+        )}
 
-        <LazyMount when={addClientsOpen}>
-          <GroupAddClientsModal
-            open={addClientsOpen}
-            groupName={groupForAction?.name ?? null}
-            candidates={allClients.filter((c) => c.group !== groupForAction?.name)}
-            onClose={() => setAddClientsOpen(false)}
-            onSubmit={async (emails) => {
-              const msg = await bulkAddToGroup(emails, groupForAction?.name ?? '');
-              if (msg?.success) {
-                return (msg.obj as { affected?: number } | undefined) ?? { affected: 0 };
-              }
-              return null;
-            }}
-          />
-        </LazyMount>
-
-        <LazyMount when={removeClientsOpen}>
-          <GroupRemoveClientsModal
-            open={removeClientsOpen}
-            groupName={groupForAction?.name ?? null}
-            members={allClients.filter((c) => c.group === groupForAction?.name)}
-            onClose={() => setRemoveClientsOpen(false)}
-            onSubmit={async (emails) => {
-              const msg = await bulkRemoveFromGroup(emails);
-              if (msg?.success) {
-                return (msg.obj as { affected?: number } | undefined) ?? { affected: 0 };
-              }
-              return null;
-            }}
-          />
-        </LazyMount>
+        {(addClientsOpen || removeClientsOpen) && groupForAction && (
+          <LazyMount when={addClientsOpen || removeClientsOpen}>
+            <GroupClientsModal
+              key={(addClientsOpen ? 'add:' : 'remove:') + groupForAction.name}
+              mode={addClientsOpen ? 'add' : 'remove'}
+              group={groupForAction.name}
+              onClose={() => {
+                setAddClientsOpen(false);
+                setRemoveClientsOpen(false);
+              }}
+              onSubmit={async (selection) => {
+                const group = groupForAction.name;
+                const msg = addClientsOpen
+                  ? await bulkAddToGroup(selection, group)
+                  : await bulkRemoveFromGroup({ group, selection });
+                return msg?.success
+                  ? ((msg.obj as { affected?: number } | undefined) ?? { affected: 0 })
+                  : null;
+              }}
+            />
+          </LazyMount>
+        )}
       </Layout>
     </ConfigProvider>
   );

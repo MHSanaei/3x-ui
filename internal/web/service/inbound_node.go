@@ -671,6 +671,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		if tx.Error != nil {
 			return false, tx.Error
 		}
+		if err := database.LockPostgresWriter(tx); err != nil {
+			return false, err
+		}
 		readDB = tx
 	}
 
@@ -873,6 +876,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		tx = db.Begin()
 		if tx.Error != nil {
 			return false, tx.Error
+		}
+		if err := database.LockPostgresWriter(tx); err != nil {
+			return false, err
 		}
 	}
 

@@ -186,31 +186,23 @@ _openapi:
         changed count and per-email skip reasons.
       url: '#disable-many-clients-in-one-call-emails-are-grouped-by-inbound-and-applied-with-a-single-read-modify-write-per-inbound-the-running-xray-local-or-remote-node-is-updated-to-remove-each-user-returns-the-changed-count-and-per-email-skip-reasons'
     - depth: 2
-      title: Delete many clients in one call. The server processes the list
-        sequentially so each delete sees the committed state of the previous one
-        — avoids the race the per-email fan-out had on the panel side. Pass
-        keepTraffic=true to retain the xray_client_traffic rows after deletion.
-      url: '#delete-many-clients-in-one-call-the-server-processes-the-list-sequentially-so-each-delete-sees-the-committed-state-of-the-previous-one--avoids-the-race-the-per-email-fan-out-had-on-the-panel-side-pass-keeptraffictrue-to-retain-the-xray_client_traffic-rows-after-deletion'
+      title: Delete clients identified by emails or by a server-resolved group. Set
+        keepTraffic to retain client counters.
+      url: '#delete-clients-identified-by-emails-or-by-a-server-resolved-group-set-keeptraffic-to-retain-client-counters'
     - depth: 2
-      title: Create many clients in one call. Body is a JSON array of {client,
-        inboundIds} payloads — the same shape /add accepts. Items are processed
-        sequentially; per-email skip reasons are returned for items that fail
-        (e.g., duplicate email). Triggers a single Xray restart at the end if
-        any inbound was running.
-      url: '#create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running'
+      title: Create many clients in one call. Use subIdPrefix to generate a
+        subscription ID with an independent cryptographically random suffix.
+        Omit client.subId or leave it empty on that item. The result includes
+        per-email skip reasons.
+      url: '#create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons'
     - depth: 2
-      title: Add many clients to a group in one call. Updates clients.group_name and
-        patches the matching client entry inside every owning inbound's settings
-        JSON in a single transaction. If the group name does not yet exist (in
-        client_groups or as a derived label), it is auto-created as a persistent
-        group. To clear the group label, use /groups/bulkRemove instead.
-      url: '#add-many-clients-to-a-group-in-one-call-updates-clientsgroup_name-and-patches-the-matching-client-entry-inside-every-owning-inbounds-settings-json-in-a-single-transaction-if-the-group-name-does-not-yet-exist-in-client_groups-or-as-a-derived-label-it-is-auto-created-as-a-persistent-group-to-clear-the-group-label-use-groupsbulkremove-instead'
+      title: Move clients into a group and update every owning inbound's settings in
+        the same transaction.
+      url: '#move-clients-into-a-group-and-update-every-owning-inbounds-settings-in-the-same-transaction'
     - depth: 2
-      title: Clear the group label on many clients in one call. Inverse of
-        /groups/bulkAdd. Clients themselves are kept — only the group label is
-        cleared from clients.group_name and from each owning inbound's settings
-        JSON. Groups become empty if all their members are removed.
-      url: '#clear-the-group-label-on-many-clients-in-one-call-inverse-of-groupsbulkadd-clients-themselves-are-kept--only-the-group-label-is-cleared-from-clientsgroup_name-and-from-each-owning-inbounds-settings-json-groups-become-empty-if-all-their-members-are-removed'
+      title: Clear group membership and preserve the clients. Use either emails or a
+        selection scoped to the named group.
+      url: '#clear-group-membership-and-preserve-the-clients-use-either-emails-or-a-selection-scoped-to-the-named-group'
     - depth: 2
       title: Attach many existing clients to many inbounds in one call. Each client
         keeps its identity (email/UUID/password/subId) and a shared traffic row;
@@ -232,16 +224,31 @@ _openapi:
         process.
       url: '#poll-a-scoped-attachment-job-the-result-contains-counts-per-target-attached-skipped-errors-an-operation-failure-sets-error-instead-completed-results-are-retained-for-up-to-15-minutes-in-the-running-panel-process'
     - depth: 2
-      title: "Mirror of bulkAttach: detach many existing clients from many inbounds in
-        one call. For each email, intersects the client's current inbounds with
-        the requested set and detaches from those only; (email, inbound) pairs
-        where the client is not currently attached are silently no-ops. Emails
-        not attached to any of the requested inbounds are reported under
-        skipped. Client records are kept even if they become orphaned — use
-        bulkDel for full removal. Returns per-email detached/skipped/errors
-        lists and triggers a single Xray restart if any target inbound was
-        running."
-      url: '#mirror-of-bulkattach-detach-many-existing-clients-from-many-inbounds-in-one-call-for-each-email-intersects-the-clients-current-inbounds-with-the-requested-set-and-detaches-from-those-only-email-inbound-pairs-where-the-client-is-not-currently-attached-are-silently-no-ops-emails-not-attached-to-any-of-the-requested-inbounds-are-reported-under-skipped-client-records-are-kept-even-if-they-become-orphaned--use-bulkdel-for-full-removal-returns-per-email-detachedskippederrors-lists-and-triggers-a-single-xray-restart-if-any-target-inbound-was-running'
+      title: Read up to 100 clients currently attached to one inbound. Search matches
+        email or comment. The response includes filtered and attached totals,
+        and marks candidates belonging to an optional frozen scope.
+      url: '#read-up-to-100-clients-currently-attached-to-one-inbound-search-matches-email-or-comment-the-response-includes-filtered-and-attached-totals-and-marks-candidates-belonging-to-an-optional-frozen-scope'
+    - depth: 2
+      title: Freeze up to 100,000 current memberships of one inbound and return their
+        count and an opaque token. Search does not narrow this selection. Tokens
+        expire after 15 minutes and are held in a bounded in-memory history.
+      url: '#freeze-up-to-100000-current-memberships-of-one-inbound-and-return-their-count-and-an-opaque-token-search-does-not-narrow-this-selection-tokens-expire-after-15-minutes-and-are-held-in-a-bounded-in-memory-history'
+    - depth: 2
+      title: Detach client memberships while keeping records and traffic. Legacy email
+        requests accept multiple inbounds and return detached/skipped/errors
+        lists. Scoped requests take exactly one inbound and either explicit
+        clientIds or a frozen allMatching scopeToken with excludedClientIds.
+        Supply a requestId UUID and reuse it with the same payload when
+        retrying. The scoped response is {jobId}. Poll GET /bulkDetach/:id for
+        progress and counts. Changed memberships are skipped and newly attached
+        clients stay outside a frozen scope.
+      url: '#detach-client-memberships-while-keeping-records-and-traffic-legacy-email-requests-accept-multiple-inbounds-and-return-detachedskippederrors-lists-scoped-requests-take-exactly-one-inbound-and-either-explicit-clientids-or-a-frozen-allmatching-scopetoken-with-excludedclientids-supply-a-requestid-uuid-and-reuse-it-with-the-same-payload-when-retrying-the-scoped-response-is-jobid-poll-get-bulkdetachid-for-progress-and-counts-changed-memberships-are-skipped-and-newly-attached-clients-stay-outside-a-frozen-scope'
+    - depth: 2
+      title: Poll a scoped detachment job. A completed result reports detached,
+        skipped and failed client counts and whether node reconciliation is
+        pending. Jobs are retained in a bounded in-memory history for up to 15
+        minutes after completion.
+      url: '#poll-a-scoped-detachment-job-a-completed-result-reports-detached-skipped-and-failed-client-counts-and-whether-node-reconciliation-is-pending-jobs-are-retained-in-a-bounded-in-memory-history-for-up-to-15-minutes-after-completion'
     - depth: 2
       title: Zero up/down counters for many clients in one call. Loops the
         single-reset path so each client its quota had disabled is re-enabled
@@ -261,6 +268,14 @@ _openapi:
         other clients are unaffected. An empty array clears the bindings.
         Returns the saved host group IDs.
       url: '#replace-the-host-groups-attached-to-a-client-group-clients-in-this-group-receive-the-bound-host-groups-instead-of-the-inbound-default-host-pool-other-clients-are-unaffected-an-empty-array-clears-the-bindings-returns-the-saved-host-group-ids'
+    - depth: 2
+      title: Page through group candidates, members or subscription IDs. Pages are
+        one-based with a fixed size of 100 and an exact total.
+      url: '#page-through-group-candidates-members-or-subscription-ids-pages-are-one-based-with-a-fixed-size-of-100-and-an-exact-total'
+    - depth: 2
+      title: Stream all subscription links for a group as tab-separated text. Each row
+        has an email and regular link, followed by a JSON link when enabled.
+      url: '#stream-all-subscription-links-for-a-group-as-tab-separated-text-each-row-has-an-email-and-regular-link-followed-by-a-json-link-when-enabled'
     - depth: 2
       title: Return just the email list of clients that currently belong to the given
         group. Useful for fanning a single bulk action over an entire group
@@ -554,30 +569,20 @@ _openapi:
           (local or remote node) is updated to remove each user. Returns the
           changed count and per-email skip reasons.
         id: disable-many-clients-in-one-call-emails-are-grouped-by-inbound-and-applied-with-a-single-read-modify-write-per-inbound-the-running-xray-local-or-remote-node-is-updated-to-remove-each-user-returns-the-changed-count-and-per-email-skip-reasons
-      - content: Delete many clients in one call. The server processes the list
-          sequentially so each delete sees the committed state of the previous
-          one — avoids the race the per-email fan-out had on the panel side.
-          Pass keepTraffic=true to retain the xray_client_traffic rows after
-          deletion.
-        id: delete-many-clients-in-one-call-the-server-processes-the-list-sequentially-so-each-delete-sees-the-committed-state-of-the-previous-one--avoids-the-race-the-per-email-fan-out-had-on-the-panel-side-pass-keeptraffictrue-to-retain-the-xray_client_traffic-rows-after-deletion
-      - content: Create many clients in one call. Body is a JSON array of {client,
-          inboundIds} payloads — the same shape /add accepts. Items are
-          processed sequentially; per-email skip reasons are returned for items
-          that fail (e.g., duplicate email). Triggers a single Xray restart at
-          the end if any inbound was running.
-        id: create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running
-      - content: Add many clients to a group in one call. Updates clients.group_name and
-          patches the matching client entry inside every owning inbound's
-          settings JSON in a single transaction. If the group name does not yet
-          exist (in client_groups or as a derived label), it is auto-created as
-          a persistent group. To clear the group label, use /groups/bulkRemove
-          instead.
-        id: add-many-clients-to-a-group-in-one-call-updates-clientsgroup_name-and-patches-the-matching-client-entry-inside-every-owning-inbounds-settings-json-in-a-single-transaction-if-the-group-name-does-not-yet-exist-in-client_groups-or-as-a-derived-label-it-is-auto-created-as-a-persistent-group-to-clear-the-group-label-use-groupsbulkremove-instead
-      - content: Clear the group label on many clients in one call. Inverse of
-          /groups/bulkAdd. Clients themselves are kept — only the group label is
-          cleared from clients.group_name and from each owning inbound's
-          settings JSON. Groups become empty if all their members are removed.
-        id: clear-the-group-label-on-many-clients-in-one-call-inverse-of-groupsbulkadd-clients-themselves-are-kept--only-the-group-label-is-cleared-from-clientsgroup_name-and-from-each-owning-inbounds-settings-json-groups-become-empty-if-all-their-members-are-removed
+      - content: Delete clients identified by emails or by a server-resolved group. Set
+          keepTraffic to retain client counters.
+        id: delete-clients-identified-by-emails-or-by-a-server-resolved-group-set-keeptraffic-to-retain-client-counters
+      - content: Create many clients in one call. Use subIdPrefix to generate a
+          subscription ID with an independent cryptographically random suffix.
+          Omit client.subId or leave it empty on that item. The result includes
+          per-email skip reasons.
+        id: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons
+      - content: Move clients into a group and update every owning inbound's settings in
+          the same transaction.
+        id: move-clients-into-a-group-and-update-every-owning-inbounds-settings-in-the-same-transaction
+      - content: Clear group membership and preserve the clients. Use either emails or a
+          selection scoped to the named group.
+        id: clear-group-membership-and-preserve-the-clients-use-either-emails-or-a-selection-scoped-to-the-named-group
       - content: Attach many existing clients to many inbounds in one call. Each client
           keeps its identity (email/UUID/password/subId) and a shared traffic
           row; all clients are added to a target inbound in a single
@@ -596,16 +601,30 @@ _openapi:
           Completed results are retained for up to 15 minutes in the running
           panel process.
         id: poll-a-scoped-attachment-job-the-result-contains-counts-per-target-attached-skipped-errors-an-operation-failure-sets-error-instead-completed-results-are-retained-for-up-to-15-minutes-in-the-running-panel-process
-      - content: "Mirror of bulkAttach: detach many existing clients from many inbounds
-          in one call. For each email, intersects the client's current inbounds
-          with the requested set and detaches from those only; (email, inbound)
-          pairs where the client is not currently attached are silently no-ops.
-          Emails not attached to any of the requested inbounds are reported
-          under skipped. Client records are kept even if they become orphaned —
-          use bulkDel for full removal. Returns per-email
-          detached/skipped/errors lists and triggers a single Xray restart if
-          any target inbound was running."
-        id: mirror-of-bulkattach-detach-many-existing-clients-from-many-inbounds-in-one-call-for-each-email-intersects-the-clients-current-inbounds-with-the-requested-set-and-detaches-from-those-only-email-inbound-pairs-where-the-client-is-not-currently-attached-are-silently-no-ops-emails-not-attached-to-any-of-the-requested-inbounds-are-reported-under-skipped-client-records-are-kept-even-if-they-become-orphaned--use-bulkdel-for-full-removal-returns-per-email-detachedskippederrors-lists-and-triggers-a-single-xray-restart-if-any-target-inbound-was-running
+      - content: Read up to 100 clients currently attached to one inbound. Search
+          matches email or comment. The response includes filtered and attached
+          totals, and marks candidates belonging to an optional frozen scope.
+        id: read-up-to-100-clients-currently-attached-to-one-inbound-search-matches-email-or-comment-the-response-includes-filtered-and-attached-totals-and-marks-candidates-belonging-to-an-optional-frozen-scope
+      - content: Freeze up to 100,000 current memberships of one inbound and return
+          their count and an opaque token. Search does not narrow this
+          selection. Tokens expire after 15 minutes and are held in a bounded
+          in-memory history.
+        id: freeze-up-to-100000-current-memberships-of-one-inbound-and-return-their-count-and-an-opaque-token-search-does-not-narrow-this-selection-tokens-expire-after-15-minutes-and-are-held-in-a-bounded-in-memory-history
+      - content: Detach client memberships while keeping records and traffic. Legacy
+          email requests accept multiple inbounds and return
+          detached/skipped/errors lists. Scoped requests take exactly one
+          inbound and either explicit clientIds or a frozen allMatching
+          scopeToken with excludedClientIds. Supply a requestId UUID and reuse
+          it with the same payload when retrying. The scoped response is
+          {jobId}. Poll GET /bulkDetach/:id for progress and counts. Changed
+          memberships are skipped and newly attached clients stay outside a
+          frozen scope.
+        id: detach-client-memberships-while-keeping-records-and-traffic-legacy-email-requests-accept-multiple-inbounds-and-return-detachedskippederrors-lists-scoped-requests-take-exactly-one-inbound-and-either-explicit-clientids-or-a-frozen-allmatching-scopetoken-with-excludedclientids-supply-a-requestid-uuid-and-reuse-it-with-the-same-payload-when-retrying-the-scoped-response-is-jobid-poll-get-bulkdetachid-for-progress-and-counts-changed-memberships-are-skipped-and-newly-attached-clients-stay-outside-a-frozen-scope
+      - content: Poll a scoped detachment job. A completed result reports detached,
+          skipped and failed client counts and whether node reconciliation is
+          pending. Jobs are retained in a bounded in-memory history for up to 15
+          minutes after completion.
+        id: poll-a-scoped-detachment-job-a-completed-result-reports-detached-skipped-and-failed-client-counts-and-whether-node-reconciliation-is-pending-jobs-are-retained-in-a-bounded-in-memory-history-for-up-to-15-minutes-after-completion
       - content: Zero up/down counters for many clients in one call. Loops the
           single-reset path so each client its quota had disabled is re-enabled
           across its attached inbounds and pushed to Xray/remote nodes; a client
@@ -622,6 +641,13 @@ _openapi:
           host pool; other clients are unaffected. An empty array clears the
           bindings. Returns the saved host group IDs.
         id: replace-the-host-groups-attached-to-a-client-group-clients-in-this-group-receive-the-bound-host-groups-instead-of-the-inbound-default-host-pool-other-clients-are-unaffected-an-empty-array-clears-the-bindings-returns-the-saved-host-group-ids
+      - content: Page through group candidates, members or subscription IDs. Pages are
+          one-based with a fixed size of 100 and an exact total.
+        id: page-through-group-candidates-members-or-subscription-ids-pages-are-one-based-with-a-fixed-size-of-100-and-an-exact-total
+      - content: Stream all subscription links for a group as tab-separated text. Each
+          row has an email and regular link, followed by a JSON link when
+          enabled.
+        id: stream-all-subscription-links-for-a-group-as-tab-separated-text-each-row-has-an-email-and-regular-link-followed-by-a-json-link-when-enabled
       - content: Return just the email list of clients that currently belong to the
           given group. Useful for fanning a single bulk action over an entire
           group without round-tripping the full client list.
@@ -995,7 +1021,13 @@ _openapi:
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
-          batch to continue.
+          batch to continue. Send emails for explicit clients or group for
+          server-resolved members. Optionally send an unfiltered remove
+          scopeToken from clientPage to reject stale membership while excluding
+          clients created after the scope was frozen. Clients are checked before
+          their first write. If a client changes groups after its first commit,
+          the adjustment continues for the same client identity. Group responses
+          include skippedCount and at most 20 representative skip records.
         heading: shift-expiry-andor-traffic-quota-for-many-clients-in-one-call-adddaysaddbytes-may-be-negative-clients-with-unlimited-expiry-expirytime0-or-unlimited-traffic-totalgb0-are-skipped-for-the-corresponding-field--bulk-extend-never-converts-unlimited-to-limited-a-client-that-was-auto-disabled-solely-because-it-was-depleted-expired-or-over-quota-is-automatically-re-enabled--locally-and-on-its-node--when-the-adjustment-lifts-it-out-of-depletion-a-manually-disabled-or-still-depleted-client-is-left-disabled-the-optional-flow-directive-sets-the-xtls-flow-on-every-client-none-clears-it-xtls-rprx-visionxtls-rprx-vision-udp443-set-it-where-the-inbound-supports-it-omit-or--to-leave-it-unchanged-the-optional-limithwid-sets-maximum-registered-devices-0--unlimited-the-optional-adtag-sets-mtproto-telegram-sponsor-channel-none-clears-alternatively-send-externallinks-to-append-external-share-links-and-https-subscriptions-to-each-selected-client-in-one-transaction-this-mode-cannot-be-combined-with-other-adjustments-existing-entries-metadata-and-ordering-are-preserved-duplicates-match-kind-value-per-client-including-repeated-input-rows-the-first-entry-wins-missing-clients-are-not-written-and-appear-in-skipped-externallinksadded-counts-inserted-rows-externallinksskipped-counts-duplicate-rows-across-found-clients-externallinkserrors-counts-missing-clients-and-adjusted-counts-clients-receiving-at-least-one-new-row-validation-or-database-failure-aborts-the-whole-append-without-writes-repeating-an-append-is-idempotent-and-does-not-restart-xray
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
@@ -1010,13 +1042,26 @@ _openapi:
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
-          batch to continue.
-        heading: delete-many-clients-in-one-call-the-server-processes-the-list-sequentially-so-each-delete-sees-the-committed-state-of-the-previous-one--avoids-the-race-the-per-email-fan-out-had-on-the-panel-side-pass-keeptraffictrue-to-retain-the-xray_client_traffic-rows-after-deletion
+          batch to continue. For group deletion, an unfiltered remove scopeToken
+          from clientPage rejects stale membership before planning. Clients that
+          leave the scope during the operation are skipped. Group responses
+          include skippedCount and at most 20 representative skip records.
+        heading: delete-clients-identified-by-emails-or-by-a-server-resolved-group-set-keeptraffic-to-retain-client-counters
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
           batch to continue.
-        heading: create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running
+        heading: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons
+      - content: Send one of emails, inboundId, or selection with the target group.
+          Emails and inboundId can create the group. A picker selection targets
+          an existing group and excludes current members. Explicit selections
+          use clientIds. Frozen selections use scopeToken, the original search
+          and up to 1,000 excludedClientIds. A stale selection makes no changes.
+        heading: move-clients-into-a-group-and-update-every-owning-inbounds-settings-in-the-same-transaction
+      - content: Explicit selections use clientIds. Frozen selections use scopeToken,
+          the original search and up to 1,000 excludedClientIds. Only members of
+          the selected group are eligible. A stale selection makes no changes.
+        heading: clear-group-membership-and-preserve-the-clients-use-either-emails-or-a-selection-scoped-to-the-named-group
       - content: For node-backed changes, the result can include obj.nodeResults and
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
@@ -1026,7 +1071,14 @@ _openapi:
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
           batch to continue.
-        heading: mirror-of-bulkattach-detach-many-existing-clients-from-many-inbounds-in-one-call-for-each-email-intersects-the-clients-current-inbounds-with-the-requested-set-and-detaches-from-those-only-email-inbound-pairs-where-the-client-is-not-currently-attached-are-silently-no-ops-emails-not-attached-to-any-of-the-requested-inbounds-are-reported-under-skipped-client-records-are-kept-even-if-they-become-orphaned--use-bulkdel-for-full-removal-returns-per-email-detachedskippederrors-lists-and-triggers-a-single-xray-restart-if-any-target-inbound-was-running
+        heading: detach-client-memberships-while-keeping-records-and-traffic-legacy-email-requests-accept-multiple-inbounds-and-return-detachedskippederrors-lists-scoped-requests-take-exactly-one-inbound-and-either-explicit-clientids-or-a-frozen-allmatching-scopetoken-with-excludedclientids-supply-a-requestid-uuid-and-reuse-it-with-the-same-payload-when-retrying-the-scoped-response-is-jobid-poll-get-bulkdetachid-for-progress-and-counts-changed-memberships-are-skipped-and-newly-attached-clients-stay-outside-a-frozen-scope
+      - content: Add mode excludes current members. Remove mode selects current members.
+          Links mode selects members with a subscription ID. Search matches
+          email, comment and group. freeze=true returns only the matching count,
+          a scope token and the maximum ID for an add or remove selection. For
+          subsequent pages, send maxId and scopeSearch to mark rows inside the
+          frozen filter.
+        heading: page-through-group-candidates-members-or-subscription-ids-pages-are-one-based-with-a-fixed-size-of-100-and-an-exact-total
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
@@ -1036,7 +1088,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/clients/list","method":"get"},{"path":"/panel/api/clients/attachCandidates","method":"get"},{"path":"/panel/api/clients/userSuggestions","method":"get"},{"path":"/panel/api/clients/list/paged","method":"get"},{"path":"/panel/api/clients/get/{email}","method":"get"},{"path":"/panel/api/clients/get","method":"get"},{"path":"/panel/api/clients/get/subId/{subId}","method":"get"},{"path":"/panel/api/clients/get/tgId/{tgId}","method":"get"},{"path":"/panel/api/clients/add","method":"post"},{"path":"/panel/api/clients/renewalPreview","method":"post"},{"path":"/panel/api/clients/update/{email}","method":"post"},{"path":"/panel/api/clients/update","method":"post"},{"path":"/panel/api/clients/del/{email}","method":"post"},{"path":"/panel/api/clients/del","method":"post"},{"path":"/panel/api/clients/{email}/attach","method":"post"},{"path":"/panel/api/clients/{email}/detach","method":"post"},{"path":"/panel/api/clients/{email}/externalLinks","method":"post"},{"path":"/panel/api/clients/wireguardDevices","method":"get"},{"path":"/panel/api/clients/wireguardDevices","method":"post"},{"path":"/panel/api/clients/wireguardDevices/limit","method":"put"},{"path":"/panel/api/clients/wireguardDevices/{deviceId}","method":"patch"},{"path":"/panel/api/clients/wireguardDevices/{deviceId}","method":"delete"},{"path":"/panel/api/clients/resetAllTraffics","method":"post"},{"path":"/panel/api/clients/delDepleted","method":"post"},{"path":"/panel/api/clients/delOrphans","method":"post"},{"path":"/panel/api/clients/export","method":"get"},{"path":"/panel/api/clients/import","method":"post"},{"path":"/panel/api/clients/bulkAdjust","method":"post"},{"path":"/panel/api/clients/bulkEnable","method":"post"},{"path":"/panel/api/clients/bulkDisable","method":"post"},{"path":"/panel/api/clients/bulkDel","method":"post"},{"path":"/panel/api/clients/bulkCreate","method":"post"},{"path":"/panel/api/clients/groups/bulkAdd","method":"post"},{"path":"/panel/api/clients/groups/bulkRemove","method":"post"},{"path":"/panel/api/clients/bulkAttach","method":"post"},{"path":"/panel/api/clients/bulkAttach/{id}","method":"get"},{"path":"/panel/api/clients/bulkDetach","method":"post"},{"path":"/panel/api/clients/bulkResetTraffic","method":"post"},{"path":"/panel/api/clients/groups","method":"get"},{"path":"/panel/api/clients/groups/{name}/hosts","method":"post"},{"path":"/panel/api/clients/groups/{name}/emails","method":"get"},{"path":"/panel/api/clients/groups/create","method":"post"},{"path":"/panel/api/clients/groups/rename","method":"post"},{"path":"/panel/api/clients/groups/delete","method":"post"},{"path":"/panel/api/clients/groups/resetTraffic","method":"post"},{"path":"/panel/api/clients/resetTraffic/{email}","method":"post"},{"path":"/panel/api/clients/updateTraffic/{email}","method":"post"},{"path":"/panel/api/clients/ips/{email}","method":"post"},{"path":"/panel/api/clients/clearIps/{email}","method":"post"},{"path":"/panel/api/clients/hwids/{email}","method":"post"},{"path":"/panel/api/clients/hwids/{email}","method":"delete"},{"path":"/panel/api/clients/hwids/{email}/{id}","method":"delete"},{"path":"/panel/api/clients/hwids/{email}/{id}/block","method":"post"},{"path":"/panel/api/clients/onlines","method":"post"},{"path":"/panel/api/clients/onlinesByGuid","method":"post"},{"path":"/panel/api/clients/clientIpsByGuid","method":"post"},{"path":"/panel/api/clients/activeInbounds","method":"post"},{"path":"/panel/api/clients/lastOnline","method":"post"},{"path":"/panel/api/clients/traffic/{email}","method":"get"},{"path":"/panel/api/clients/usageHistory/{email}","method":"get"},{"path":"/panel/api/clients/subLinks/{subId}","method":"get"},{"path":"/panel/api/clients/happLink/{id}","method":"post"},{"path":"/panel/api/clients/links/{email}","method":"get"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/clients/list","method":"get"},{"path":"/panel/api/clients/attachCandidates","method":"get"},{"path":"/panel/api/clients/userSuggestions","method":"get"},{"path":"/panel/api/clients/list/paged","method":"get"},{"path":"/panel/api/clients/get/{email}","method":"get"},{"path":"/panel/api/clients/get","method":"get"},{"path":"/panel/api/clients/get/subId/{subId}","method":"get"},{"path":"/panel/api/clients/get/tgId/{tgId}","method":"get"},{"path":"/panel/api/clients/add","method":"post"},{"path":"/panel/api/clients/renewalPreview","method":"post"},{"path":"/panel/api/clients/update/{email}","method":"post"},{"path":"/panel/api/clients/update","method":"post"},{"path":"/panel/api/clients/del/{email}","method":"post"},{"path":"/panel/api/clients/del","method":"post"},{"path":"/panel/api/clients/{email}/attach","method":"post"},{"path":"/panel/api/clients/{email}/detach","method":"post"},{"path":"/panel/api/clients/{email}/externalLinks","method":"post"},{"path":"/panel/api/clients/wireguardDevices","method":"get"},{"path":"/panel/api/clients/wireguardDevices","method":"post"},{"path":"/panel/api/clients/wireguardDevices/limit","method":"put"},{"path":"/panel/api/clients/wireguardDevices/{deviceId}","method":"patch"},{"path":"/panel/api/clients/wireguardDevices/{deviceId}","method":"delete"},{"path":"/panel/api/clients/resetAllTraffics","method":"post"},{"path":"/panel/api/clients/delDepleted","method":"post"},{"path":"/panel/api/clients/delOrphans","method":"post"},{"path":"/panel/api/clients/export","method":"get"},{"path":"/panel/api/clients/import","method":"post"},{"path":"/panel/api/clients/bulkAdjust","method":"post"},{"path":"/panel/api/clients/bulkEnable","method":"post"},{"path":"/panel/api/clients/bulkDisable","method":"post"},{"path":"/panel/api/clients/bulkDel","method":"post"},{"path":"/panel/api/clients/bulkCreate","method":"post"},{"path":"/panel/api/clients/groups/bulkAdd","method":"post"},{"path":"/panel/api/clients/groups/bulkRemove","method":"post"},{"path":"/panel/api/clients/bulkAttach","method":"post"},{"path":"/panel/api/clients/bulkAttach/{id}","method":"get"},{"path":"/panel/api/clients/detachCandidates","method":"get"},{"path":"/panel/api/clients/detachCandidates/freeze","method":"post"},{"path":"/panel/api/clients/bulkDetach","method":"post"},{"path":"/panel/api/clients/bulkDetach/{id}","method":"get"},{"path":"/panel/api/clients/bulkResetTraffic","method":"post"},{"path":"/panel/api/clients/groups","method":"get"},{"path":"/panel/api/clients/groups/{name}/hosts","method":"post"},{"path":"/panel/api/clients/groups/clientPage","method":"get"},{"path":"/panel/api/clients/groups/subLinks/export","method":"get"},{"path":"/panel/api/clients/groups/{name}/emails","method":"get"},{"path":"/panel/api/clients/groups/create","method":"post"},{"path":"/panel/api/clients/groups/rename","method":"post"},{"path":"/panel/api/clients/groups/delete","method":"post"},{"path":"/panel/api/clients/groups/resetTraffic","method":"post"},{"path":"/panel/api/clients/resetTraffic/{email}","method":"post"},{"path":"/panel/api/clients/updateTraffic/{email}","method":"post"},{"path":"/panel/api/clients/ips/{email}","method":"post"},{"path":"/panel/api/clients/clearIps/{email}","method":"post"},{"path":"/panel/api/clients/hwids/{email}","method":"post"},{"path":"/panel/api/clients/hwids/{email}","method":"delete"},{"path":"/panel/api/clients/hwids/{email}/{id}","method":"delete"},{"path":"/panel/api/clients/hwids/{email}/{id}/block","method":"post"},{"path":"/panel/api/clients/onlines","method":"post"},{"path":"/panel/api/clients/onlinesByGuid","method":"post"},{"path":"/panel/api/clients/clientIpsByGuid","method":"post"},{"path":"/panel/api/clients/activeInbounds","method":"post"},{"path":"/panel/api/clients/lastOnline","method":"post"},{"path":"/panel/api/clients/traffic/{email}","method":"get"},{"path":"/panel/api/clients/usageHistory/{email}","method":"get"},{"path":"/panel/api/clients/subLinks/{subId}","method":"get"},{"path":"/panel/api/clients/happLink/{id}","method":"post"},{"path":"/panel/api/clients/links/{email}","method":"get"}]} showTitle />
     </>
   );
 }

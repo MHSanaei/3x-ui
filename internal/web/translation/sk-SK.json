@@ -381,6 +381,8 @@
       "detachClientsResult": "Odobraté: {detached}, preskočené: {skipped}.",
       "detachClientsResultMixed": "Odobraté: {detached}, preskočené: {skipped}, chyby: {errors}.",
       "detachClientsSelectLabel": "Klienti na odobratie",
+      "detachSelectAll": "Vybrať všetkých pripojených klientov",
+      "detachNodePending": "Uzol tieto zmeny zosynchronizuje.",
       "exportLinksTitle": "Exportovať odkazy vstupu",
       "exportSubsTitle": "Exportovať odkazy na odber",
       "exportAllLinksTitle": "Exportovať odkazy všetkých vstupov",
@@ -1203,6 +1205,8 @@
       "addToGroupEmpty": "Nie sú dostupní žiadni ďalší klienti na pridanie.",
       "addToGroupResult": "Pridané do skupiny {name}: {count}.",
       "removeFromGroup": "Odobrať klientov…",
+      "selectAllMatching": "Vybrať všetkých zodpovedajúcich klientov",
+      "selectionLimit": "Obmedzte počet vybraných alebo vylúčených klientov na {count}.",
       "removeFromGroupTitle": "Odobrať klientov zo skupiny „{name}“",
       "removeFromGroupDesc": "Vyberte členov, ktorých chcete odobrať zo skupiny. Samotní klienti zostanú zachovaní. Na ich úplné odstránenie použite akciu „Odstrániť klientov v skupine“.",
       "removeFromGroupResult": "Odobraté zo skupiny {name}: {count}.",
@@ -1212,6 +1216,12 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Upraviť {address}",
+        "copy": "Kopírovať {address}",
+        "single": "Zadajte jednu adresu.",
+        "duplicate": "Táto adresa už je v zozname."
+      },
       "addHost": "Pridať adresu servera",
       "editHost": "Upraviť adresu servera",
       "selectInbound": "Vyberte vstup",
@@ -1352,7 +1362,8 @@
       "apiToken": "Token API",
       "apiTokenPlaceholder": "Token zo stránky Nastavenia vzdialeného panelu",
       "apiTokenHint": "Token API nájdete vo vzdialenom paneli v časti Overovanie → Token API.",
-      "apiTokenKeepHint": "Prázdne pole ponechá aktuálny token",
+      "apiTokenKeepHint": "Aktuálny token sa zachová, ak nezadáte nový.",
+      "apiTokenReplace": "Nahradiť token API",
       "allowPrivateAddress": "Povoliť súkromnú adresu",
       "allowPrivateAddressHint": "Zapnite iba pri serveroch v súkromnej sieti alebo VPN.",
       "outboundTag": "Výstup na pripojenie",

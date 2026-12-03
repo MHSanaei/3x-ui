@@ -381,6 +381,8 @@
       "detachClientsResult": "Đã tách {detached}, bỏ qua {skipped}.",
       "detachClientsResultMixed": "Đã tách {detached}, bỏ qua {skipped}, lỗi {errors}.",
       "detachClientsSelectLabel": "Client để tách",
+      "detachSelectAll": "Chọn tất cả máy khách đã liên kết",
+      "detachNodePending": "Nút sẽ đồng bộ các thay đổi này.",
       "exportLinksTitle": "Xuất liên kết inbound",
       "exportSubsTitle": "Xuất liên kết đăng ký",
       "exportAllLinksTitle": "Xuất tất cả liên kết inbound",
@@ -1203,6 +1205,8 @@
       "addToGroupEmpty": "Không có client khác để thêm.",
       "addToGroupResult": "Đã thêm {count} client vào {name}.",
       "removeFromGroup": "Xóa client…",
+      "selectAllMatching": "Chọn tất cả máy khách phù hợp",
+      "selectionLimit": "Giới hạn lựa chọn hoặc ngoại lệ ở mức {count}.",
       "removeFromGroupTitle": "Xóa client khỏi nhóm «{name}»",
       "removeFromGroupDesc": "Chọn thành viên để xóa khỏi nhóm này. Bản thân client được giữ lại (dùng «Xóa client trong nhóm» để xóa hoàn toàn).",
       "removeFromGroupResult": "Đã xóa {count} client khỏi {name}.",
@@ -1231,7 +1235,8 @@
       "apiToken": "Token API",
       "apiTokenPlaceholder": "Token từ trang Cài đặt của panel từ xa",
       "apiTokenHint": "Panel từ xa hiển thị token API tại Bảo mật → Token API.",
-      "apiTokenKeepHint": "Để trống để giữ token hiện tại",
+      "apiTokenKeepHint": "Token hiện tại sẽ được giữ nếu bạn không nhập token thay thế.",
+      "apiTokenReplace": "Thay thế token API",
       "allowPrivateAddress": "Cho phép địa chỉ riêng",
       "allowPrivateAddressHint": "Chỉ bật cho các nút trên mạng riêng hoặc VPN.",
       "outboundTag": "Outbound kết nối",
@@ -2601,6 +2606,12 @@
       "routingScriptActive": "Một script định tuyến đã được đặt trong {section}, nên Xray bỏ qua các quy tắc này."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Sửa {address}",
+        "copy": "Sao chép {address}",
+        "single": "Nhập một địa chỉ.",
+        "duplicate": "Địa chỉ này đã có trong danh sách."
+      },
       "addHost": "Thêm Host",
       "editHost": "Sửa Host",
       "selectInbound": "Chọn một inbound",

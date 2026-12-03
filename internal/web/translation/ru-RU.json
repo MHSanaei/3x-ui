@@ -381,6 +381,8 @@
       "detachClientsResult": "Отвязано {detached}, пропущено {skipped}.",
       "detachClientsResultMixed": "Отвязано {detached}, пропущено {skipped}, ошибок {errors}.",
       "detachClientsSelectLabel": "Клиенты для отвязки",
+      "detachSelectAll": "Выбрать всех привязанных клиентов",
+      "detachNodePending": "Узел синхронизирует эти изменения.",
       "exportLinksTitle": "Экспортировать ссылки подключения",
       "exportSubsTitle": "Экспортировать ссылки подписки",
       "exportAllLinksTitle": "Экспортировать все ссылки подключений",
@@ -1203,6 +1205,8 @@
       "addToGroupEmpty": "Нет других клиентов для добавления.",
       "addToGroupResult": "Добавлено {count} клиент(ов) в {name}.",
       "removeFromGroup": "Удалить клиентов…",
+      "selectAllMatching": "Выбрать всех подходящих клиентов",
+      "selectionLimit": "Ограничьте число выбранных или исключённых клиентов до {count}.",
       "removeFromGroupTitle": "Удалить клиентов из группы «{name}»",
       "removeFromGroupDesc": "Выберите участников для удаления из этой группы. Сами клиенты сохраняются (используйте «Удалить клиентов группы» для полного удаления).",
       "removeFromGroupResult": "Удалено {count} клиент(ов) из {name}.",
@@ -1231,7 +1235,8 @@
       "apiToken": "API Токен",
       "apiTokenPlaceholder": "Токен со страницы Настроек удалённой панели",
       "apiTokenHint": "Удалённая панель показывает свой токен API в разделе Учетная запись → Токен API.",
-      "apiTokenKeepHint": "Оставьте пустым, чтобы сохранить текущий токен",
+      "apiTokenKeepHint": "Текущий токен будет сохранён, если не ввести новый.",
+      "apiTokenReplace": "Заменить токен API",
       "allowPrivateAddress": "Разрешить частный адрес",
       "allowPrivateAddressHint": "Включить только для узлов в частной сети или VPN.",
       "outboundTag": "Исходящее подключение",
@@ -2601,6 +2606,12 @@
       "routingScriptActive": "В разделе «{section}» задан скрипт маршрутизации, поэтому Xray игнорирует эти правила."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Редактировать {address}",
+        "copy": "Скопировать {address}",
+        "single": "Введите один адрес.",
+        "duplicate": "Этот адрес уже есть в списке."
+      },
       "addHost": "Добавить хост",
       "editHost": "Изменить хост",
       "selectInbound": "Выберите входящее",
