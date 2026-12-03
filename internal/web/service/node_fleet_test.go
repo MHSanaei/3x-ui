@@ -223,30 +223,45 @@ func TestNodeFleetQuotaClassificationAtInt64Limits(t *testing.T) {
 		name            string
 		up, down, total int64
 		depleted        int
+		disabled        bool
 	}{
-		{"above limit", math.MaxInt64, 1, math.MaxInt64, 1},
-		{"at limit", 1, math.MaxInt64 - 1, math.MaxInt64, 1},
-		{"below limit", math.MaxInt64 - 1, 0, math.MaxInt64, 0},
-		{"negative upload", -1, math.MaxInt64, math.MaxInt64, 0},
-		{"negative download", math.MaxInt64, -1, math.MaxInt64, 0},
-		{"negative underflow", math.MinInt64, -1, 1, 0},
-		{"unlimited", math.MaxInt64, 1, 0, 0},
+		{"above limit", math.MaxInt64, 1, math.MaxInt64, 1, false},
+		{"above limit while disabled", math.MaxInt64, 1, math.MaxInt64, 1, true},
+		{"at limit", 1, math.MaxInt64 - 1, math.MaxInt64, 1, false},
+		{"below limit", math.MaxInt64 - 1, 0, math.MaxInt64, 0, false},
+		{"below limit while disabled", math.MaxInt64 - 1, 0, math.MaxInt64, 0, true},
+		{"negative upload below limit", -1, math.MaxInt64, math.MaxInt64, 0, false},
+		{"negative upload at limit", -1, math.MaxInt64, math.MaxInt64 - 1, 1, false},
+		{"negative download", math.MaxInt64, -1, math.MaxInt64, 0, false},
+		{"negative underflow", math.MinInt64, -1, 1, 0, false},
+		{"unlimited", math.MaxInt64, 1, 0, 0, false},
+		{"negative quota", math.MaxInt64, math.MaxInt64, math.MinInt64, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := db.Model(&traffic).Updates(map[string]any{"up": tc.up, "down": tc.down, "total": tc.total}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&client).UpdateColumn("enable", !tc.disabled).Error; err != nil {
 				t.Fatal(err)
 			}
 			overview, err := (&NodeService{}).GetNodeOverview(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := NodeFleetCounts{InboundCount: 1, ClientCount: 1, ActiveCount: 1 - tc.depleted, DepletedCount: tc.depleted}
+			disabledCount := 0
+			if tc.disabled && tc.depleted == 0 {
+				disabledCount = 1
+			}
+			want := NodeFleetCounts{
+				InboundCount: 1, ClientCount: 1, ActiveCount: 1 - tc.depleted - disabledCount,
+				DisabledCount: disabledCount, DepletedCount: tc.depleted,
+			}
 			if overview.Fleet != want || len(overview.Nodes) != 1 {
 				t.Fatalf("fleet counts = %+v, nodes = %d, want %+v and one node", overview.Fleet, len(overview.Nodes), want)
 			}
 			got := overview.Nodes[0]
 			if got.ClientCount != want.ClientCount || got.ActiveCount != want.ActiveCount ||
-				got.DisabledCount != 0 || got.DepletedCount != want.DepletedCount {
+				got.DisabledCount != want.DisabledCount || got.DepletedCount != want.DepletedCount {
 				t.Fatalf("unexpected remote client counts: %+v", got)
 			}
 		})
