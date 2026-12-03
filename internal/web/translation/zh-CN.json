@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "删除节点 \"{name}\"？",
       "deleteConfirmContent": "这将停止监控该节点。远程面板本身不受影响。",
       "fleet": {
-        "subtitle": "集中监控主节点与所有已连接的节点。",
         "allNodes": "所有节点",
         "master": "主节点",
         "thisPanel": "本面板",
