@@ -2606,6 +2606,12 @@
       "routingScriptActive": "{section} bölümünde bir yönlendirme betiği ayarlı, bu yüzden Xray bu kuralları yok sayar."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "{address} adresini düzenle",
+        "copy": "{address} adresini kopyala",
+        "single": "Tek bir adres girin.",
+        "duplicate": "Bu adres zaten listede."
+      },
       "addHost": "Host Ekle",
       "editHost": "Host'u Düzenle",
       "selectInbound": "Bir gelen bağlantı seçin",

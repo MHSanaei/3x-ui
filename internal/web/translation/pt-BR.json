@@ -2606,6 +2606,12 @@
       "routingScriptActive": "Há um script de roteamento definido em {section}, então o Xray ignora estas regras."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Editar {address}",
+        "copy": "Copiar {address}",
+        "single": "Insira um único endereço.",
+        "duplicate": "Este endereço já está na lista."
+      },
       "addHost": "Adicionar Host",
       "editHost": "Editar Host",
       "selectInbound": "Selecione uma entrada",

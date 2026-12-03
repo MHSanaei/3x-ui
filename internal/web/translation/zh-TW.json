@@ -2606,6 +2606,12 @@
       "routingScriptActive": "已在「{section}」中設定路由腳本，因此 Xray 會忽略這些規則。"
     },
     "hosts": {
+      "addressActions": {
+        "edit": "編輯 {address}",
+        "copy": "複製 {address}",
+        "single": "請輸入一個地址。",
+        "duplicate": "此地址已在清單中。"
+      },
       "addHost": "新增 Host",
       "editHost": "編輯 Host",
       "selectInbound": "選擇一個入站",

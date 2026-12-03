@@ -2606,6 +2606,12 @@
       "routingScriptActive": "В разделе «{section}» задан скрипт маршрутизации, поэтому Xray игнорирует эти правила."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Редактировать {address}",
+        "copy": "Скопировать {address}",
+        "single": "Введите один адрес.",
+        "duplicate": "Этот адрес уже есть в списке."
+      },
       "addHost": "Добавить хост",
       "editHost": "Изменить хост",
       "selectInbound": "Выберите входящее",
