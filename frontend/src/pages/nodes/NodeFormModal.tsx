@@ -104,6 +104,10 @@ export default function NodeFormModal({
     ];
   }, [outboundGroups, t]);
 
+  // The token field only mounts once the operator asks to replace a stored
+  // credential, so a browser autofill cannot land in it (#7349).
+  const [replacingToken, setReplacingToken] = useState(true);
+
   // Reset during render, not in an effect, so the first frame is already clean.
   const [synced, setSynced] = useState<{ mode: string; node: NodeRecord | null } | null>(null);
   if (!open) {
@@ -125,6 +129,7 @@ export default function NodeFormModal({
           }
         : base;
     if (next.scheme === 'http') next.tlsVerifyMode = 'skip';
+    setReplacingToken(mode === 'add' || !next.hasStoredToken);
     methods.reset(next);
     setInboundOptions((next.inboundTags || []).map((tag) => ({ tag })));
     setTestResult(null);
@@ -381,21 +386,36 @@ export default function NodeFormModal({
               </FormField>
             )}
 
-            <FormField
-              label={t('pages.nodes.apiToken')}
-              name="apiToken"
-              rules={{ validate: rhfZodValidate(NodeFormSchema.shape.apiToken) }}
-              tooltip={t('pages.nodes.apiTokenHint')}
-              extra={editingWithToken ? t('pages.nodes.apiTokenKeepHint') : undefined}
-            >
-              <Input.Password
-                placeholder={
-                  editingWithToken
-                    ? t('pages.nodes.apiTokenKeepHint')
-                    : t('pages.nodes.apiTokenPlaceholder')
-                }
-              />
-            </FormField>
+            {mode === 'edit' && editingWithToken && !replacingToken ? (
+              <Form.Item
+                label={t('pages.nodes.apiToken')}
+                tooltip={t('pages.nodes.apiTokenHint')}
+                extra={t('pages.nodes.apiTokenKeepHint')}
+              >
+                {/* Never a password input while a stored token is in place: the
+                    browser would autofill the panel login password into it. */}
+                <Button onClick={() => setReplacingToken(true)}>
+                  {t('pages.nodes.replaceApiToken')}
+                </Button>
+              </Form.Item>
+            ) : (
+              <FormField
+                label={t('pages.nodes.apiToken')}
+                name="apiToken"
+                rules={{ validate: rhfZodValidate(NodeFormSchema.shape.apiToken) }}
+                tooltip={t('pages.nodes.apiTokenHint')}
+                extra={editingWithToken ? t('pages.nodes.apiTokenKeepHint') : undefined}
+              >
+                <Input.Password
+                  autoComplete="new-password"
+                  placeholder={
+                    editingWithToken
+                      ? t('pages.nodes.apiTokenKeepHint')
+                      : t('pages.nodes.apiTokenPlaceholder')
+                  }
+                />
+              </FormField>
+            )}
 
             <FormField
               label={t('pages.nodes.outboundTag')}

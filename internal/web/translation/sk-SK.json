@@ -1352,6 +1352,7 @@
       "apiTokenPlaceholder": "Token zo stránky Nastavenia vzdialeného panelu",
       "apiTokenHint": "Token API nájdete vo vzdialenom paneli v časti Overovanie → Token API.",
       "apiTokenKeepHint": "Prázdne pole ponechá aktuálny token",
+      "replaceApiToken": "Nahradiť API token",
       "allowPrivateAddress": "Povoliť súkromnú adresu",
       "allowPrivateAddressHint": "Zapnite iba pri serveroch v súkromnej sieti alebo VPN.",
       "outboundTag": "Výstup na pripojenie",

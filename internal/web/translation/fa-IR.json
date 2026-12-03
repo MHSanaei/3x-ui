@@ -1231,6 +1231,7 @@
       "apiTokenPlaceholder": "توکن از صفحه تنظیمات پنل ریموت",
       "apiTokenHint": "پنل ریموت توکن API خودش را در بخش احرازهویت → توکن API نمایش می‌دهد.",
       "apiTokenKeepHint": "برای حفظ توکن فعلی خالی بگذارید",
+      "replaceApiToken": "جایگزینی توکن API",
       "allowPrivateAddress": "اجازه آدرس خصوصی",
       "allowPrivateAddressHint": "فقط برای نودهای روی شبکه خصوصی یا VPN فعال شود.",
       "outboundTag": "خروجی اتصال",
