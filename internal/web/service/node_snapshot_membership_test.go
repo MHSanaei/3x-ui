@@ -108,34 +108,46 @@ func TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership(t *testing.T) 
 	if err := db.Where("email = ?", "alias-client").First(&client).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("DELETE FROM inbound_membership_revisions WHERE inbound_id = ?", id).Error; err != nil {
-		t.Fatal(err)
-	}
 	log := &snapshotReadLog{Interface: logger.Discard}
 	oldLog := db.Logger
 	db.Logger = log
 	t.Cleanup(func() { db.Logger = oldLog })
-	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
-		t.Fatal(err)
-	}
-	if svc.snapshotMerges[1] != nil {
-		t.Fatal("missing token installed a structural cache")
-	}
-	foundFallback := false
-	for _, query := range log.statements {
-		foundFallback = foundFallback || strings.Contains(query, "ci.*, c.snapshot_revision")
-	}
-	if !foundFallback {
-		t.Fatal("missing token did not load the full membership revision")
-	}
-	if err := db.Exec("INSERT INTO inbound_membership_revisions (inbound_id, revision) VALUES (?, ?)", id, "0123456789abcdef0123456789abcdef").Error; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
-		t.Fatal(err)
-	}
-	if svc.snapshotMerges[1] == nil {
-		t.Fatal("valid revision did not recover the structural cache")
+	for _, tc := range []struct{ name, invalidate string }{
+		{"missing", "DELETE FROM inbound_membership_revisions WHERE inbound_id = ?"},
+		{"malformed hex", "UPDATE inbound_membership_revisions SET revision = '0123456789abcdef0123456789abcdez' WHERE inbound_id = ?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if svc.snapshotMerges[1] == nil {
+				t.Fatal("expected a warmed structural cache")
+			}
+			if err := db.Exec(tc.invalidate, id).Error; err != nil {
+				t.Fatal(err)
+			}
+			log.statements = nil
+			if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if svc.snapshotMerges[1] != nil {
+				t.Fatal("invalid token installed a structural cache")
+			}
+			foundFallback := false
+			for _, query := range log.statements {
+				foundFallback = foundFallback || strings.Contains(query, "ci.*, c.snapshot_revision")
+			}
+			if !foundFallback {
+				t.Fatal("invalid token did not load the full membership revision")
+			}
+			if err := db.Exec(`INSERT INTO inbound_membership_revisions (inbound_id, revision) VALUES (?, ?)
+				ON CONFLICT (inbound_id) DO UPDATE SET revision = excluded.revision`, id, "0123456789abcdef0123456789abcdef").Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if svc.snapshotMerges[1] == nil {
+				t.Fatal("valid revision did not recover the structural cache")
+			}
+		})
 	}
 	local := model.Inbound{Tag: "local-matches"}
 	if err := db.Create(&local).Error; err != nil {
@@ -192,4 +204,57 @@ func TestNodeMembershipRevisionConcurrentEditRollsBackDelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertUpDown(t, readTraffic(t, db, "alias-client"), 40, 0, "replayed delta")
+}
+
+func TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache(t *testing.T) {
+	db, svc, snap, _ := cachedAliasFixture(t)
+	if db.Name() != database.DialectPostgres {
+		t.Skip("exercises a PostgreSQL predicate change from another session")
+	}
+	outside := model.Inbound{Tag: "outside-concurrent"}
+	if err := db.Create(&outside).Error; err != nil {
+		t.Fatal(err)
+	}
+	var client model.ClientRecord
+	if err := db.Where("email = ?", "alias-client").First(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	link := model.ClientInbound{ClientId: client.Id, InboundId: outside.Id}
+	other := db.Session(&gorm.Session{Logger: logger.Discard})
+	var injected bool
+	var editErr error
+	inject := sync.OnceFunc(func() {
+		injected = true
+		editErr = other.Create(&link).Error
+	})
+	oldLog := db.Logger
+	db.Logger = membershipConflictLog{Interface: logger.Discard, beforeMerge: inject}
+	snap.Inbounds[0].Up, snap.Inbounds[0].ClientStats[0].Up = 40, 40
+	_, err := svc.SetRemoteTraffic(1, snap, false, false)
+	db.Logger = oldLog
+	if !injected || editErr != nil || err != nil {
+		t.Fatalf("outside edit and merge must both commit: injected=%v edit=%v merge=%v", injected, editErr, err)
+	}
+	if svc.snapshotMerges[1] != nil {
+		t.Fatal("post-commit validation readmitted a stale exclusive-ownership cache")
+	}
+	assertUpDown(t, readTraffic(t, db, "alias-client"), 40, 0, "delta committed across outside edit")
+
+	for _, up := range []int64{40, 60} {
+		snap.Inbounds[0].Up, snap.Inbounds[0].ClientStats[0].Up = up, up
+		if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if svc.snapshotMerges[1] != nil {
+			t.Fatal("client with an outside attachment became cacheable")
+		}
+		assertUpDown(t, readTraffic(t, db, "alias-client"), up, 0, "replayed and next deltas")
+	}
+	var count int64
+	if err := db.Model(&model.ClientInbound{}).Where("client_id = ? AND inbound_id = ?", link.ClientId, link.InboundId).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("outside attachment count = %d, want 1", count)
+	}
 }
