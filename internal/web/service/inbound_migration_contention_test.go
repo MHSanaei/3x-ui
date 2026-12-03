@@ -123,6 +123,16 @@ func TestMigrationRequirementsRejectsLiveNodeMergePostgres(t *testing.T) {
 		t.Fatal("fixture merge never acquired write locks")
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	lease, err := database.TryConfiguredMaintenance(ctx, true)
+	if lease != nil {
+		_ = lease.Close()
+	}
+	if !errors.Is(err, database.ErrMaintenanceBusy) {
+		t.Fatalf("migration lease while node transaction is active: %v, want busy", err)
+	}
+
 	migrationDone := make(chan struct{})
 	var migrationErr error
 	go func() {

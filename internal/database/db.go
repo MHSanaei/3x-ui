@@ -3502,6 +3502,20 @@ func InitDB(dbPath string) error {
 // making it visible to requests and jobs. If finish fails, the initialized
 // pool is still published so the panel can report the error and recover.
 func InitDBBeforePublish(dbPath string, finish func(*gorm.DB) error) error {
+	return openDB(dbPath, true, nil, finish)
+}
+
+// InitDB completes startup or recovery on a fenced connection before publishing the pool.
+func (l *MaintenanceLease) InitDB(dbPath string, finish func(*gorm.DB) error) error {
+	return openDB(dbPath, true, l, finish)
+}
+
+// OpenInitializedDB opens a pool for routine CLI work while a panel owns the schema.
+func OpenInitializedDB(dbPath string) error {
+	return openDB(dbPath, false, nil, nil)
+}
+
+func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func(*gorm.DB) error) error {
 	var gormLogger logger.Interface
 	if config.IsDebug() {
 		gormLogger = logger.New(
@@ -3591,25 +3605,52 @@ func InitDBBeforePublish(dbPath string, finish func(*gorm.DB) error) error {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(30 * time.Minute)
 
-	if err := initModels(); err != nil {
-		return err
-	}
-
-	isUsersEmpty, err := isTableEmpty("users")
-	if err != nil {
-		return err
-	}
-	if isUsersEmpty {
-		if err := seedRandomSubscriptionPaths(); err != nil {
-			return err
-		}
-	}
-	if err := runSeeders(isUsersEmpty); err != nil {
-		return err
+	if !initialize {
+		publishedDB.Store(db)
+		connectionGeneration.Add(1)
+		return nil
 	}
 	var finishErr error
-	if finish != nil {
-		finishErr = finish(db)
+	initializeOn := func(conn *gorm.DB) error {
+		// The schema and seeder helpers use the private handle, never the published pool.
+		pool := db
+		db = conn
+		defer func() { db = pool }()
+		if lease != nil && conn.Name() == DialectPostgres {
+			if _, err := PendingPostgresRestoreForSchema(conn); err != nil {
+				return err
+			}
+		}
+		if err := initModels(); err != nil {
+			return err
+		}
+		isUsersEmpty, err := isTableEmpty("users")
+		if err != nil {
+			return err
+		}
+		if isUsersEmpty {
+			if err := seedRandomSubscriptionPaths(); err != nil {
+				return err
+			}
+		}
+		if err := runSeeders(isUsersEmpty); err != nil {
+			return err
+		}
+		if finish != nil {
+			finishErr = finish(conn)
+		}
+		if lease != nil {
+			return finishErr
+		}
+		return nil
+	}
+	if lease == nil {
+		err = initializeOn(db)
+	} else {
+		err = lease.WithPostgresWork(db, initializeOn)
+	}
+	if err != nil {
+		return err
 	}
 	publishedDB.Store(db)
 	connectionGeneration.Add(1)
@@ -3620,6 +3661,22 @@ func normalizeApiTokenCreatedAtSeconds() error {
 	return db.Model(&model.ApiToken{}).
 		Where("created_at >= ?", model.ApiTokenUnixMillisecondsThreshold).
 		UpdateColumn("created_at", gorm.Expr("created_at / ?", 1000)).Error
+}
+
+// Keep restore state in its own schema so a full archive can replace application
+// schemas without dropping the admission barrier or depending on a local file.
+func migratePostgresRestoreState(conn *gorm.DB) error {
+	var exists bool
+	if err := conn.Raw("SELECT to_regnamespace(?) IS NOT NULL", PostgresMaintenanceSchema).Scan(&exists).Error; err != nil {
+		return err
+	}
+	if !exists {
+		if err := conn.Exec("CREATE SCHEMA IF NOT EXISTS " + PostgresMaintenanceSchema).Error; err != nil {
+			return err
+		}
+	}
+	return conn.Exec("CREATE TABLE IF NOT EXISTS " + postgresRestoreStateTable +
+		" (id smallint PRIMARY KEY CHECK (id = 1), app_schema text NOT NULL)").Error
 }
 
 func migrateApiTokenScopeAndExpiry() error {
@@ -3638,13 +3695,15 @@ func migrateApiTokenScopeAndExpiry() error {
 		Updates(map[string]any{"scope": model.ApiScopeAdmin, "expires_at": 0}).Error
 }
 
+var postgresStartupDelays = [...]time.Duration{0, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
 // openPostgresWithRetry retries the initial PostgreSQL connection with
 // backoff so a database that starts slower than the panel (or drops out
 // briefly) does not immediately kill the process and trip systemd's
 // restart loop. Every failed attempt logs the real driver error, which
 // used to be buried behind a generic startup failure.
 func openPostgresWithRetry(dsn string, c *gorm.Config) (*gorm.DB, error) {
-	delays := []time.Duration{0, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	delays := postgresStartupDelays
 	var lastErr error
 	for i, delay := range delays {
 		if delay > 0 {
