@@ -48,7 +48,7 @@ func (c *e2eCore) alive() bool {
 // startE2ECore boots xray-core with the given inbounds plus the api inbound the
 // panel talks through, and returns a connected client. Skips unless
 // XRAY_E2E_BINARY points at an xray built from the version go.mod pins.
-func startE2ECore(t *testing.T, inbounds []any) *e2eCore {
+func startE2ECore(t *testing.T, inbounds []any, customize ...func(map[string]any)) *e2eCore {
 	t.Helper()
 	bin := os.Getenv("XRAY_E2E_BINARY")
 	if bin == "" {
@@ -91,6 +91,9 @@ func startE2ECore(t *testing.T, inbounds []any) *e2eCore {
 			"system": map[string]any{"statsInboundUplink": true, "statsInboundDownlink": true},
 		},
 		"stats": map[string]any{},
+	}
+	for _, apply := range customize {
+		apply(cfg)
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

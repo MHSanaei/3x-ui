@@ -61,7 +61,7 @@ var (
 
 // statsFamilies are polled one query each: outbound counters are named after third-party
 // subscription tags, and their reply must not take the clients' counters down with it.
-var statsFamilies = []string{"user>>>", "inbound>>>", "outbound>>>"}
+var statsFamilies = [...]string{"user>>>", "inbound>>>", "outbound>>>"}
 
 // maxStatsReplyBytes replaces gRPC's 4 MiB receive default, which a stats reply of about
 // 45k clients reaches alone; the peer is the panel's own core on loopback.
@@ -1135,15 +1135,56 @@ func (x *XrayAPI) RemoveUser(inboundTag, email string) error {
 // An untracked core's first response establishes a baseline. Fresh managed
 // cores, new counter names and counters that move backwards count from zero.
 func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
+	return x.getTraffic(context.Background(), false, nil)
+}
+
+// GetCompleteTraffic verifies the sample before consuming any counter deltas.
+// If supplied, confirm checks that it was read from the expected core after drain.
+func (x *XrayAPI) GetCompleteTraffic(ctx context.Context, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, error) {
+	return x.getTraffic(ctx, true, confirm)
+}
+
+func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, error) {
 	if x.grpcClient == nil {
 		return nil, nil, common.NewError("xray api is not initialized")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
+	ctx, cancel := context.WithTimeout(ctx, time.Second*10)
 	defer cancel()
 
 	if x.StatsServiceClient == nil {
 		return nil, nil, common.NewError("xray StatusServiceClient is not initialized")
+	}
+
+	var responses [len(statsFamilies)]*statsService.QueryStatsResponse
+	var failed []error
+	for i, family := range statsFamilies {
+		if requireComplete && !x.statsBaselined[family] {
+			return nil, nil, fmt.Errorf("no accounting baseline for Xray traffic family %s", family)
+		}
+		resp, err := (*x.StatsServiceClient).QueryStats(ctx, &statsService.QueryStatsRequest{Pattern: family, Reset_: false})
+		if err != nil {
+			err = fmt.Errorf("%s: %w", family, err)
+			if requireComplete {
+				return nil, nil, err
+			}
+			failed = append(failed, err)
+			continue
+		}
+		responses[i] = resp
+	}
+	if len(failed) == len(statsFamilies) {
+		err := errors.Join(failed...)
+		logger.Debug("Failed to query Xray stats:", err)
+		return nil, nil, err
+	}
+	if requireComplete && ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	if confirm != nil {
+		if err := confirm(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	tagTrafficMap := make(map[string]*Traffic)
@@ -1151,13 +1192,10 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 	if x.statsBaselined == nil {
 		x.statsBaselined = make(map[string]bool, len(statsFamilies))
 	}
-
 	var live []*statsService.Stat
-	var failed []error
-	for _, family := range statsFamilies {
-		resp, err := (*x.StatsServiceClient).QueryStats(ctx, &statsService.QueryStatsRequest{Pattern: family, Reset_: false})
-		if err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", family, err))
+	for i, family := range statsFamilies {
+		resp := responses[i]
+		if resp == nil {
 			continue
 		}
 		baselinePass := !x.statsBaselined[family]
@@ -1183,11 +1221,6 @@ func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
 				processClientTraffic(matches, value, emailTrafficMap)
 			}
 		}
-	}
-	if len(failed) == len(statsFamilies) {
-		err := errors.Join(failed...)
-		logger.Debug("Failed to query Xray stats:", err)
-		return nil, nil, err
 	}
 	for _, err := range failed {
 		logger.Warning("Failed to query Xray stats, counting the other families:", err)
