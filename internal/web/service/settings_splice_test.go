@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -561,14 +561,65 @@ func TestInboundSettingsCacheConcurrentSettingWritesAndReinitRace(t *testing.T) 
 		t.Fatalf("concurrent write failed: %v", err)
 	}
 
-	// Reopening a fresh DB must clear old cache entries and install hooks before publish.
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "reinit.db"))
+	// Hold a setting update after SQL execution but before its transaction commits
+	// so the old pool has an in-flight write while the new pool is initialized.
+	oldDB := database.GetDB()
+	if inboundSettingsIdxCache.getOne(oldDB, ib.Id) == nil {
+		t.Fatal("expected the client writes to warm the old settings cache")
+	}
+	const overlapKey = "settings-cache-reinit-overlap"
+	if err := settingSvc.saveSetting(overlapKey, "old"); err != nil {
+		t.Fatal(err)
+	}
+	writeStarted := make(chan struct{})
+	resumeWrite := make(chan struct{})
+	releaseWrite := sync.OnceFunc(func() { close(resumeWrite) })
+	defer releaseWrite()
+	if err := oldDB.Callback().Update().After("gorm:update").Before("gorm:commit_or_rollback_transaction").
+		Register("test:hold_setting_update_through_reinit", func(tx *gorm.DB) {
+			if setting, ok := tx.Statement.Dest.(*model.Setting); !ok || setting.Key != overlapKey {
+				return
+			}
+			close(writeStarted)
+			select {
+			case <-resumeWrite:
+			case <-t.Context().Done():
+				tx.AddError(t.Context().Err())
+			case <-time.After(30 * time.Second):
+				tx.AddError(errors.New("timed out waiting for database reinitialization"))
+			}
+		}); err != nil {
+		t.Fatal(err)
+	}
+	writeResult := make(chan error, 1)
+	go func() { writeResult <- settingSvc.saveSetting(overlapKey, "in flight") }()
+	select {
+	case <-writeStarted:
+	case err := <-writeResult:
+		t.Fatalf("setting write returned before reaching the barrier: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("setting write did not reach the barrier")
+	}
+
+	if err := database.InitDB(filepath.Join(t.TempDir(), "reinit.db")); err != nil {
+		t.Fatalf("reinitialize while setting write is in flight: %v", err)
+	}
 	newDB := database.GetDB()
 	if inboundSettingsIdxCache.getOne(newDB, ib.Id) != nil {
 		t.Fatal("stale cache entry survived DB re-init")
 	}
 	if newDB.Callback().Update().Get(settingsIdxUpdateCB) == nil {
 		t.Fatal("settings cache update callback was not installed before DB publish")
+	}
+	if _, err := settingSvc.getSetting(overlapKey); !database.IsNotFound(err) {
+		t.Fatalf("old setting leaked across database replacement: %v", err)
+	}
+	releaseWrite()
+	if err := <-writeResult; err != nil {
+		t.Fatalf("in-flight setting write: %v", err)
+	}
+	if err := settingSvc.saveSetting(overlapKey, "new"); err != nil {
+		t.Fatalf("write after reinitialization: %v", err)
 	}
 }
 
