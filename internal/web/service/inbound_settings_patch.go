@@ -200,26 +200,56 @@ func skipJSONSpaces(b []byte, i int) int {
 	return i
 }
 
+func isJSONHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func isJSONValueDelim(b []byte, i int) bool {
+	if i >= len(b) {
+		return true
+	}
+	c := b[i]
+	return isJSONSpace(c) || c == ',' || c == '}' || c == ']'
+}
+
 func skipJSONString(b []byte, start int) (int, bool) {
-	if start >= len(b) || b[start] != '"' {
+	n := len(b)
+	if start >= n || b[start] != '"' {
 		return 0, false
 	}
-	pos := start + 1
-	for {
-		rel := bytes.IndexByte(b[pos:], '"')
-		if rel < 0 {
+	for i := start + 1; i < n; {
+		c := b[i]
+		if c == '"' {
+			return i + 1, true
+		}
+		if c < 0x20 {
 			return 0, false
 		}
-		q := pos + rel
-		bs := 0
-		for k := q - 1; k >= start+1 && b[k] == '\\'; k-- {
-			bs++
+		if c == '\\' {
+			i++
+			if i >= n {
+				return 0, false
+			}
+			switch b[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				i++
+			case 'u':
+				if i+4 >= n ||
+					!isJSONHexDigit(b[i+1]) ||
+					!isJSONHexDigit(b[i+2]) ||
+					!isJSONHexDigit(b[i+3]) ||
+					!isJSONHexDigit(b[i+4]) {
+					return 0, false
+				}
+				i += 5
+			default:
+				return 0, false
+			}
+			continue
 		}
-		if bs&1 == 0 {
-			return q + 1, true
-		}
-		pos = q + 1
+		i++
 	}
+	return 0, false
 }
 
 func scanJSONString(b []byte, start int) (string, int, bool) {
@@ -237,52 +267,147 @@ func scanJSONString(b []byte, start int) (string, int, bool) {
 	return s, end, true
 }
 
-func skipJSONValue(b []byte, i int) (int, bool) {
+func skipJSONNumber(b []byte, i int) (int, bool) {
 	n := len(b)
 	if i >= n {
+		return 0, false
+	}
+	if b[i] == '-' {
+		i++
+		if i >= n {
+			return 0, false
+		}
+	}
+	switch {
+	case b[i] == '0':
+		i++
+		if i < n && b[i] >= '0' && b[i] <= '9' {
+			return 0, false
+		}
+	case b[i] >= '1' && b[i] <= '9':
+		i++
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	default:
+		return 0, false
+	}
+	if i < n && b[i] == '.' {
+		i++
+		if i >= n || b[i] < '0' || b[i] > '9' {
+			return 0, false
+		}
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	if i < n && (b[i] == 'e' || b[i] == 'E') {
+		i++
+		if i < n && (b[i] == '+' || b[i] == '-') {
+			i++
+		}
+		if i >= n || b[i] < '0' || b[i] > '9' {
+			return 0, false
+		}
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			i++
+		}
+	}
+	if !isJSONValueDelim(b, i) {
+		return 0, false
+	}
+	return i, true
+}
+
+const maxFastJSONDepth = 10000
+
+func skipJSONValue(b []byte, i int) (int, bool) {
+	return skipJSONValueDepth(b, i, 0)
+}
+
+func skipJSONValueDepth(b []byte, i int, depth int) (int, bool) {
+	n := len(b)
+	if i >= n || depth > maxFastJSONDepth {
 		return 0, false
 	}
 	switch b[i] {
 	case '"':
 		return skipJSONString(b, i)
-	case '{', '[':
-		depth := 1
-		i++
-		for i < n && depth > 0 {
-			switch b[i] {
-			case '"':
-				var ok bool
-				i, ok = skipJSONString(b, i)
-				if !ok {
-					return 0, false
-				}
-			case '{', '[':
-				depth++
-				i++
-			case '}', ']':
-				depth--
-				i++
-			default:
-				i++
-			}
+	case '{':
+		i = skipJSONSpaces(b, i+1)
+		if i < n && b[i] == '}' {
+			return i + 1, true
 		}
-		if depth != 0 {
+		for {
+			i = skipJSONSpaces(b, i)
+			if i >= n || b[i] != '"' {
+				return 0, false
+			}
+			var ok bool
+			i, ok = skipJSONString(b, i)
+			if !ok {
+				return 0, false
+			}
+			i = skipJSONSpaces(b, i)
+			if i >= n || b[i] != ':' {
+				return 0, false
+			}
+			i = skipJSONSpaces(b, i+1)
+			i, ok = skipJSONValueDepth(b, i, depth+1)
+			if !ok {
+				return 0, false
+			}
+			i = skipJSONSpaces(b, i)
+			if i < n && b[i] == ',' {
+				i++
+				continue
+			}
+			if i < n && b[i] == '}' {
+				return i + 1, true
+			}
 			return 0, false
 		}
-		return i, true
+	case '[':
+		i = skipJSONSpaces(b, i+1)
+		if i < n && b[i] == ']' {
+			return i + 1, true
+		}
+		for {
+			i = skipJSONSpaces(b, i)
+			var ok bool
+			i, ok = skipJSONValueDepth(b, i, depth+1)
+			if !ok {
+				return 0, false
+			}
+			i = skipJSONSpaces(b, i)
+			if i < n && b[i] == ',' {
+				i++
+				continue
+			}
+			if i < n && b[i] == ']' {
+				return i + 1, true
+			}
+			return 0, false
+		}
+	case 't':
+		if bytes.HasPrefix(b[i:], []byte("true")) && isJSONValueDelim(b, i+4) {
+			return i + 4, true
+		}
+		return 0, false
+	case 'f':
+		if bytes.HasPrefix(b[i:], []byte("false")) && isJSONValueDelim(b, i+5) {
+			return i + 5, true
+		}
+		return 0, false
+	case 'n':
+		if bytes.HasPrefix(b[i:], []byte("null")) && isJSONValueDelim(b, i+4) {
+			return i + 4, true
+		}
+		return 0, false
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return skipJSONNumber(b, i)
 	default:
-		start := i
-		for i < n {
-			c := b[i]
-			if isJSONSpace(c) || c == ',' || c == '}' || c == ']' {
-				break
-			}
-			i++
-		}
-		if i == start {
-			return 0, false
-		}
-		return i, true
+		return 0, false
 	}
 }
 
@@ -403,6 +528,9 @@ func scanClientObject(b []byte, start int) (clientSpan, int, bool) {
 
 func parseFastSettingsIndex(raw string) (*fastSettingsIndex, bool) {
 	b := []byte(raw)
+	if !json.Valid(b) {
+		return nil, false
+	}
 	n := len(b)
 	i := skipJSONSpaces(b, 0)
 	if i >= n || b[i] != '{' {

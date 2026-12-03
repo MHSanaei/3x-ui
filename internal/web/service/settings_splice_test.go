@@ -707,3 +707,72 @@ func TestBatchedCreateBoundedOrphanCleanup(t *testing.T) {
 		t.Fatalf("surviving settings entries = %d, want %d", len(emails), liveCount+3)
 	}
 }
+
+func TestFastSettingsScannerRejectsMalformedJSON(t *testing.T) {
+	malformed := []struct {
+		name string
+		raw  string
+	}{
+		{name: "bare_identifier_top_value", raw: `{"decryption":not-json,"clients":[{"email":"a@example.com"}]}`},
+		{name: "truncated_boolean_literal", raw: `{"flag":tru,"clients":[]}`},
+		{name: "leading_zero_number", raw: `{"n":01,"clients":[]}`},
+		{name: "trailing_decimal_point", raw: `{"n":1.,"clients":[]}`},
+		{name: "bare_minus_sign", raw: `{"n":-,"clients":[]}`},
+		{name: "nan_literal", raw: `{"n":NaN,"clients":[]}`},
+		{name: "mismatched_array_closed_by_brace", raw: `{"meta":[1,2},"clients":[]}`},
+		{name: "mismatched_nested_object_array", raw: `{"meta":{"a":[1,2}},"clients":[]}`},
+		{name: "mismatched_inside_client_object", raw: `{"clients":[{"email":"a@example.com","extra":[1,2}]}]}`},
+		{name: "trailing_comma_in_nested_array", raw: `{"meta":[1,],"clients":[]}`},
+		{name: "unquoted_nested_object_key", raw: `{"meta":{a:1},"clients":[]}`},
+		{name: "invalid_string_escape_letter", raw: `{"decryption":"bad\escape","clients":[]}`},
+		{name: "invalid_string_escape_hex", raw: `{"decryption":"bad\x20","clients":[]}`},
+		{name: "invalid_unicode_escape", raw: `{"decryption":"bad\u123g","clients":[]}`},
+		{name: "truncated_unicode_escape", raw: `{"decryption":"bad\u12","clients":[]}`},
+		{name: "unescaped_control_newline", raw: "{\"decryption\":\"raw\nnewline\",\"clients\":[]}"},
+		{name: "unescaped_control_nul", raw: "{\"clients\":[{\"email\":\"a@example.com\",\"comment\":\"a\x00b\"}]}"},
+		{name: "invalid_escape_inside_client", raw: `{"clients":[{"email":"a@example.com","comment":"bad\q"}]}`},
+		{name: "malformed_enable_token_in_client", raw: `{"clients":[{"email":"a@example.com","enable":truex}]}`},
+	}
+
+	for _, tc := range malformed {
+		t.Run(tc.name, func(t *testing.T) {
+			if idx, ok := parseFastSettingsIndex(tc.raw); ok || idx != nil {
+				t.Fatalf("parseFastSettingsIndex accepted malformed JSON %q (canSplice=%v)", tc.raw, idx.canSplice())
+			}
+			if _, ok := skipJSONValue([]byte(tc.raw), 0); ok {
+				t.Fatalf("skipJSONValue accepted malformed JSON %q", tc.raw)
+			}
+			if _, _, ok := scanTopLevelStringFields(tc.raw, "encryption", "decryption"); ok {
+				t.Fatalf("scanTopLevelStringFields accepted malformed JSON %q", tc.raw)
+			}
+		})
+	}
+}
+
+func TestBatchedCreateRejectsMalformedSettingsWithoutCommittingCorruptBlob(t *testing.T) {
+	setupBulkDB(t)
+	startSerializedWriter(t)
+	InvalidateAllInboundSettingsCache()
+
+	const corruptSettings = `{"decryption":not-json,"clients":[{"email":"seed@example.com","id":"11111111-1111-4111-8111-111111111111","enable":true}]}`
+	ib := mkInbound(t, 33421, model.VLESS, corruptSettings)
+
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+		Client:     model.Client{Email: "new@example.com", Enable: true},
+		InboundIds: []int{ib.Id},
+	}); err == nil {
+		t.Fatal("Create succeeded against malformed inbound settings, want error")
+	}
+
+	if cached := inboundSettingsIdxCache.getOne(database.GetDB(), ib.Id); cached != nil {
+		t.Fatal("malformed inbound settings were cached in inboundSettingsIdxCache")
+	}
+	after, err := inboundSvc.GetInbound(ib.Id)
+	if err != nil {
+		t.Fatalf("GetInbound: %v", err)
+	}
+	if after.Settings != corruptSettings {
+		t.Fatalf("corrupt inbound settings were modified and committed:\ngot:  %s\nwant: %s", after.Settings, corruptSettings)
+	}
+}
