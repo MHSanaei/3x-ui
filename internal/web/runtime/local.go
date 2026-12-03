@@ -69,7 +69,9 @@ func (l *Local) withAPI(fn func(api *xray.XrayAPI) error) error {
 	return fn(api)
 }
 
-func (l *Local) withAPIRead(fn func(api *xray.XrayAPI) error) error {
+// withUserAPI shares the channel across user mutations. An unavailable reply
+// can follow a committed mutation, so evict the channel without replaying it.
+func (l *Local) withUserAPI(fn func(api *xray.XrayAPI) error) error {
 	port := l.deps.APIPort()
 	if port <= 0 {
 		return errors.New("local xray is not running")
@@ -90,17 +92,7 @@ func (l *Local) withAPIRead(fn func(api *xray.XrayAPI) error) error {
 	evictLocalAPIClient(api)
 	l.rwMu.Unlock()
 
-	port = l.deps.APIPort()
-	if port <= 0 {
-		return errors.New("local xray is not running")
-	}
-	l.rwMu.RLock()
-	defer l.rwMu.RUnlock()
-	api, err = localAPIForPort(port)
-	if err != nil {
-		return err
-	}
-	return fn(api)
+	return err
 }
 
 func (l *Local) AddInbound(_ context.Context, ib *model.Inbound) error {
@@ -337,64 +329,29 @@ func (l *Local) updateTuicInbound(ctx context.Context, oldIb, newIb *model.Inbou
 
 const localUserBatchConcurrency = 4
 
-func hasUnavailableErr(errs []error) bool {
-	for _, err := range errs {
-		if status.Code(err) == codes.Unavailable {
-			return true
-		}
-	}
-	return false
-}
-
-func (l *Local) withAPIReadBatch(n int, fn func(api *xray.XrayAPI) []error) []error {
-	errs := make([]error, n)
+func (l *Local) withUserAPIBatch(n int, fn func(api *xray.XrayAPI) []error) []error {
 	if n == 0 {
-		return errs
+		return []error{}
 	}
-	port := l.deps.APIPort()
-	if port <= 0 {
-		err := errors.New("local xray is not running")
-		for i := range errs {
-			errs[i] = err
-		}
-		return errs
-	}
-
-	l.rwMu.RLock()
-	api, err := localAPIForPort(port)
-	if err != nil {
-		l.rwMu.RUnlock()
-		for i := range errs {
-			errs[i] = err
-		}
-		return errs
-	}
-	errs = fn(api)
-	l.rwMu.RUnlock()
-	if !hasUnavailableErr(errs) {
-		return errs
-	}
-
-	l.rwMu.Lock()
-	evictLocalAPIClient(api)
-	l.rwMu.Unlock()
-
-	port = l.deps.APIPort()
-	if port <= 0 {
-		return errs
-	}
-	l.rwMu.RLock()
-	defer l.rwMu.RUnlock()
-	api, err = localAPIForPort(port)
-	if err != nil {
-		for i := range errs {
-			if errs[i] == nil || status.Code(errs[i]) == codes.Unavailable {
-				errs[i] = err
+	var errs []error
+	err := l.withUserAPI(func(api *xray.XrayAPI) error {
+		errs = fn(api)
+		for _, opErr := range errs {
+			if status.Code(opErr) == codes.Unavailable {
+				return opErr
 			}
 		}
+		return nil
+	})
+	if errs != nil {
 		return errs
 	}
-	return fn(api)
+	// The pooled channel could not be opened, so no operation was attempted.
+	errs = make([]error, n)
+	for i := range errs {
+		errs[i] = err
+	}
+	return errs
 }
 
 func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
@@ -407,7 +364,7 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	return l.withAPIRead(func(api *xray.XrayAPI) error {
+	return l.withUserAPI(func(api *xray.XrayAPI) error {
 		if ib.Protocol == model.WireGuard {
 			if keepAlive, ok := userMap["keepAlive"].(string); ok {
 				userMap = maps.Clone(userMap)
@@ -465,7 +422,7 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 	for i, op := range ops {
 		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
 	}
-	return l.withAPIReadBatch(len(ops), func(api *xray.XrayAPI) []error {
+	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI) []error {
 		return api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
 	})
 }
@@ -480,7 +437,7 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	return l.withAPIRead(func(api *xray.XrayAPI) error {
+	return l.withUserAPI(func(api *xray.XrayAPI) error {
 		if ib.Protocol == model.WireGuard {
 			return api.RemoveWireguardUsers(ib.Tag, email)
 		}
@@ -508,7 +465,7 @@ func (l *Local) RemoveUsers(ctx context.Context, ib *model.Inbound, emails []str
 		}
 		return errs
 	}
-	return l.withAPIReadBatch(len(emails), func(api *xray.XrayAPI) []error {
+	return l.withUserAPIBatch(len(emails), func(api *xray.XrayAPI) []error {
 		return api.RemoveUsers(ib.Tag, emails, localUserBatchConcurrency)
 	})
 }

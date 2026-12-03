@@ -11,6 +11,8 @@ import (
 
 	"github.com/xtls/xray-core/app/proxyman/command"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -22,9 +24,10 @@ type batchCaptureHandlerServer struct {
 	delay      time.Duration
 	inFlight   atomic.Int32
 	peakFlight atomic.Int32
+	respond    func(context.Context, *command.AlterInboundRequest) error
 }
 
-func (s *batchCaptureHandlerServer) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
+func (s *batchCaptureHandlerServer) AlterInbound(ctx context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
 	cur := s.inFlight.Add(1)
 	for {
 		prev := s.peakFlight.Load()
@@ -40,25 +43,30 @@ func (s *batchCaptureHandlerServer) AlterInbound(_ context.Context, req *command
 	s.mu.Lock()
 	s.calls = append(s.calls, req.Tag+":"+req.Operation.Type)
 	s.mu.Unlock()
+	if s.respond != nil {
+		if err := s.respond(ctx, req); err != nil {
+			return nil, err
+		}
+	}
 	return &command.AlterInboundResponse{}, nil
 }
 
-func startBatchCaptureCore(t *testing.T, delay time.Duration) (int, *batchCaptureHandlerServer) {
+func startBatchCaptureCore(t *testing.T, handler *batchCaptureHandlerServer) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	srv := grpc.NewServer()
-	handler := &batchCaptureHandlerServer{delay: delay}
 	command.RegisterHandlerServiceServer(srv, handler)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(srv.Stop)
-	return listener.Addr().(*net.TCPAddr).Port, handler
+	return listener.Addr().(*net.TCPAddr).Port
 }
 
 func TestLocalUserBatchRuntimeConcurrentAddRemoveAndReplaceFlag(t *testing.T) {
-	port, handler := startBatchCaptureCore(t, 15*time.Millisecond)
+	handler := &batchCaptureHandlerServer{delay: 15 * time.Millisecond}
+	port := startBatchCaptureCore(t, handler)
 	local := NewLocal(LocalDeps{APIPort: func() int { return port }})
 
 	var _ UserBatchRuntime = local
@@ -118,5 +126,80 @@ func TestLocalUserBatchRuntimeConcurrentAddRemoveAndReplaceFlag(t *testing.T) {
 	}
 	if adds != 2 || removes != 1 {
 		t.Fatalf("legacy SS batch RPCs = (adds=%d, removes=%d), want (2, 1); calls=%v", adds, removes, ssCalls)
+	}
+}
+
+func TestLocalUserBatchUnavailableDoesNotReplay(t *testing.T) {
+	for _, operation := range []string{"add", "remove"} {
+		t.Run(operation, func(t *testing.T) {
+			var successCalls, unavailableCalls, rejectedCalls atomic.Int32
+			successReached := make(chan struct{})
+			handler := &batchCaptureHandlerServer{respond: func(ctx context.Context, req *command.AlterInboundRequest) error {
+				op, err := req.Operation.GetInstance()
+				if err != nil {
+					return err
+				}
+				var email string
+				switch mutation := op.(type) {
+				case *command.AddUserOperation:
+					email = mutation.User.Email
+				case *command.RemoveUserOperation:
+					email = mutation.Email
+				}
+				switch email {
+				case "ok@x":
+					if successCalls.Add(1) == 1 {
+						close(successReached)
+					}
+					return nil
+				case "unavailable@x":
+					if unavailableCalls.Add(1) == 1 {
+						select {
+						case <-successReached:
+							return status.Error(codes.Unavailable, "reply lost")
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}
+					return nil
+				case "rejected@x":
+					rejectedCalls.Add(1)
+					return status.Error(codes.InvalidArgument, "invalid client")
+				default:
+					return nil
+				}
+			}}
+			port := startBatchCaptureCore(t, handler)
+			local := NewLocal(LocalDeps{APIPort: func() int { return port }})
+			oldAPI, err := localAPIForPort(port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ib := &model.Inbound{Tag: "partial-batch", Protocol: model.VLESS}
+			emails := []string{"ok@x", "unavailable@x", "rejected@x"}
+			var errs []error
+			if operation == "add" {
+				ops := make([]UserAddOp, 0, len(emails))
+				for _, email := range emails {
+					ops = append(ops, UserAddOp{User: map[string]any{"email": email, "id": "11111111-1111-1111-1111-111111111111"}})
+				}
+				errs = local.AddUsers(t.Context(), ib, ops)
+			} else {
+				errs = local.RemoveUsers(t.Context(), ib, emails)
+			}
+			if ok, unavailable, rejected := successCalls.Load(), unavailableCalls.Load(), rejectedCalls.Load(); ok != 1 || unavailable != 1 || rejected != 1 {
+				t.Errorf("mutation attempts: success=%d unavailable=%d rejected=%d, want one each", ok, unavailable, rejected)
+			}
+			if len(errs) != 3 || errs[0] != nil || status.Code(errs[1]) != codes.Unavailable || status.Code(errs[2]) != codes.InvalidArgument {
+				t.Errorf("batch results = %v, want [success, Unavailable, InvalidArgument]", errs)
+			}
+			if err := local.RemoveUser(t.Context(), ib, "next@x"); err != nil {
+				t.Fatalf("next write after channel eviction: %v", err)
+			}
+			newAPI, err := localAPIForPort(port)
+			if err != nil || newAPI == oldAPI {
+				t.Fatalf("next write did not get a fresh pooled channel: %v", err)
+			}
+		})
 	}
 }
