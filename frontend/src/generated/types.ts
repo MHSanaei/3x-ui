@@ -735,6 +735,12 @@ export interface ClientSlim {
   updatedAt: number;
 }
 
+export interface ClientSubLinkIdentity {
+  email: string;
+  id: number;
+  subId: string;
+}
+
 export interface ClientTraffic {
   down: number;
   email: string;

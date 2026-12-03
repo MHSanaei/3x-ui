@@ -13,7 +13,7 @@ import {
 
 import { keys } from '@/api/queryKeys';
 import type { ClientRecord } from '@/hooks/useClients';
-import { ClientRecordSchema } from '@/schemas/client';
+import { ClientSubLinkIdentitySchema } from '@/generated/zod';
 import { HttpUtil } from '@/utils';
 
 interface SubSettings {
@@ -40,31 +40,30 @@ interface Row {
   jsonLink: string;
 }
 
-const linkClientSchema = ClientRecordSchema.pick({ id: true, email: true, subId: true });
+const lookupBatchSize = 1000;
+const lookupResponseSchema = ClientSubLinkIdentitySchema.array();
 
 async function verifySelectedClients(
   selected: { email: string; id: number }[],
   signal: AbortSignal,
 ) {
   const verified = [];
-  const concurrency = 6;
-  for (let start = 0; start < selected.length; start += concurrency) {
+  for (let start = 0; start < selected.length; start += lookupBatchSize) {
     signal.throwIfAborted();
-    const batch = await Promise.all(
-      selected.slice(start, start + concurrency).map(async ({ email, id }) => {
-        const response = await HttpUtil.get<{ client?: unknown }>(
-          '/panel/api/clients/get',
-          { email },
-          { silent: true, signal, headers: { 'Cache-Control': 'no-cache' } },
-        );
-        if (!response.success) return null;
-        const client = linkClientSchema.safeParse(response.obj?.client);
-        return client.success && client.data.id === id && client.data.email === email
-          ? client.data
-          : null;
-      }),
+    const batch = selected.slice(start, start + lookupBatchSize);
+    const response = await HttpUtil.post(
+      '/panel/api/clients/subLinks/lookup',
+      { emails: batch.map(({ email }) => email) },
+      { silent: true, signal, headers: { 'Content-Type': 'application/json' } },
     );
-    for (const client of batch) if (client) verified.push(client);
+    if (!response.success) continue;
+    const parsed = lookupResponseSchema.safeParse(response.obj);
+    if (!parsed.success) continue;
+    const byEmail = new Map(parsed.data.map((client) => [client.email, client]));
+    for (const { email, id } of batch) {
+      const current = byEmail.get(email);
+      if (current?.id === id) verified.push(current);
+    }
   }
   signal.throwIfAborted();
   return verified;

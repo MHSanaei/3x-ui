@@ -16,7 +16,7 @@ const clients = Array.from({ length: 11 }, (_, i) => ({
   enable: true,
 }));
 let copied = '';
-const lookedUp: string[] = [];
+const lookedUp: string[][] = [];
 const viewedPages: number[] = [];
 
 function Fixture() {
@@ -76,19 +76,22 @@ export const CrossPageExport: Story = {
           pageSize,
         });
       }
-      if (url.pathname === api + '/get') {
-        const email = url.searchParams.get('email') ?? '';
-        lookedUp.push(email);
-        const client = clients.find((record) => record.email === email);
-        if (!client || client.id === 2) return response(null, false);
-        return response({
-          client: {
-            ...client,
-            id: client.id === 3 ? 99 : client.id,
-            subId: client.id === 1 ? 'rotated' : client.subId,
-          },
-          inboundIds: [],
-        });
+      if (url.pathname === api + '/subLinks/lookup') {
+        const { emails } = JSON.parse(String(init?.body)) as { emails: string[] };
+        lookedUp.push(emails);
+        return response(
+          emails.flatMap((email) => {
+            const client = clients.find((record) => record.email === email);
+            if (!client || client.id === 2) return [];
+            return [
+              {
+                email: client.email,
+                id: client.id === 3 ? 99 : client.id,
+                subId: client.id === 1 ? 'rotated' : client.subId,
+              },
+            ];
+          }),
+        );
       }
       if (url.pathname === '/panel/api/setting/defaultSettings') {
         return response({ subEnable: true, subURI: prefix, pageSize: 10 });
@@ -135,8 +138,8 @@ export const CrossPageExport: Story = {
         `client-1@example.test\t${prefix}rotated\nclient-11@example.test\t${prefix}s11`,
       );
     });
-    await expect([...lookedUp].sort()).toEqual(
+    await expect(lookedUp.map((batch) => [...batch].sort())).toEqual([
       [1, 2, 3, 11].map((id) => clients[id - 1]!.email).sort(),
-    );
+    ]);
   },
 };
