@@ -8,6 +8,7 @@ export const keys = {
   nodes: {
     root: () => ['nodes'] as const,
     list: () => ['nodes', 'list'] as const,
+    overview: () => ['nodes', 'overview'] as const,
   },
   hosts: {
     root: () => ['hosts'] as const,

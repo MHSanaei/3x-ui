@@ -1167,6 +1167,7 @@ export const NodeSchema = z.object({
   remark: z.string(),
   scheme: z.enum(['http', 'https']),
   status: z.string(),
+  telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.enum(['verify', 'skip', 'pin', 'mtls']),
   transitive: z.boolean().optional(),
   unavailableMetrics: z.array(z.string()).optional(),
@@ -1196,12 +1197,32 @@ export const NodeClientTrafficSchema = z.object({
 });
 export type NodeClientTraffic = z.infer<typeof NodeClientTrafficSchema>;
 
+export const NodeFleetCountsSchema = z.object({
+  activeCount: z.number().int(),
+  clientCount: z.number().int(),
+  depletedCount: z.number().int(),
+  disabledCount: z.number().int(),
+  inboundCount: z.number().int(),
+  onlineCount: z.number().int(),
+});
+export type NodeFleetCounts = z.infer<typeof NodeFleetCountsSchema>;
+
 export const NodeInboundTrafficSchema = z.object({
   down: z.number().int(),
   id: z.number().int(),
   up: z.number().int(),
 });
 export type NodeInboundTraffic = z.infer<typeof NodeInboundTrafficSchema>;
+
+export const NodeMasterViewSchema = z.object({
+  counts: z.lazy(() => NodeFleetCountsSchema),
+  panelVersion: z.string().optional(),
+  telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
+  xrayError: z.string().optional(),
+  xrayState: z.string().optional(),
+  xrayVersion: z.string().optional(),
+});
+export type NodeMasterView = z.infer<typeof NodeMasterViewSchema>;
 
 export const NodeMutationRequestSchema = z.object({
   address: z.string(),
@@ -1223,6 +1244,13 @@ export const NodeMutationRequestSchema = z.object({
 });
 export type NodeMutationRequest = z.infer<typeof NodeMutationRequestSchema>;
 
+export const NodeOverviewSchema = z.object({
+  fleet: z.lazy(() => NodeFleetCountsSchema),
+  master: z.lazy(() => NodeMasterViewSchema),
+  nodes: z.array(z.lazy(() => NodeViewSchema).nullable()),
+});
+export type NodeOverview = z.infer<typeof NodeOverviewSchema>;
+
 export const NodeSnapshotAttachmentSchema = z.object({
   email: z.string(),
   inboundId: z.number().int(),
@@ -1234,6 +1262,27 @@ export const NodeSnapshotStructureSchema = z.object({
   inbounds: z.array(z.lazy(() => InboundSchema).nullable()),
 });
 export type NodeSnapshotStructure = z.infer<typeof NodeSnapshotStructureSchema>;
+
+export const NodeTelemetrySchema = z.object({
+  cpuPct: z.number().nullable().optional(),
+  load1: z.number().nullable().optional(),
+  load15: z.number().nullable().optional(),
+  load5: z.number().nullable().optional(),
+  logicalCores: z.number().int().nullable().optional(),
+  memAvailableBytes: z.number().int().nullable().optional(),
+  memTotalBytes: z.number().int().nullable().optional(),
+  memUsedBytes: z.number().int().nullable().optional(),
+  netDown: z.number().int().nullable().optional(),
+  netUp: z.number().int().nullable().optional(),
+  physicalCores: z.number().int().nullable().optional(),
+  resourceScope: z.string().optional(),
+  sampleAgeMillis: z.number().int().nullable().optional(),
+  sampledAt: z.number().int(),
+  tcpCount: z.number().int().nullable().optional(),
+  udpCount: z.number().int().nullable().optional(),
+  uptimeSecs: z.number().int().nullable().optional(),
+});
+export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
 export const NodeTrafficSnapshotV1Schema = z.object({
   activeInboundTree: z.record(z.string(), z.array(z.string())),
@@ -1285,6 +1334,7 @@ export const NodeViewSchema = z.object({
   remark: z.string(),
   scheme: z.string(),
   status: z.string(),
+  telemetry: z.lazy(() => NodeTelemetrySchema).nullable().optional(),
   tlsVerifyMode: z.string(),
   transitive: z.boolean().optional(),
   unavailableMetrics: z.array(z.string()).optional(),
@@ -1509,6 +1559,7 @@ export const StatusSchema = z.object({
   panelVersion: z.string(),
   publicIP: z.unknown(),
   resourceScope: z.string().optional(),
+  sampleAgeMillis: z.number().int().nullable().optional(),
   swap: z.unknown(),
   tcpCount: z.number().int(),
   udpCount: z.number().int(),

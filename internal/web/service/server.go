@@ -71,6 +71,7 @@ type Status struct {
 	networkTrafficSample *networkTrafficSample    `json:"-"`
 	ResourceScope        string                   `json:"resourceScope,omitempty"`
 	UnavailableMetrics   []string                 `json:"unavailableMetrics,omitempty"`
+	SampleAgeMillis      *int64                   `json:"sampleAgeMillis,omitempty" example:"125"`
 
 	T           time.Time `json:"-"`
 	Cpu         float64   `json:"cpu"`
@@ -78,8 +79,9 @@ type Status struct {
 	LogicalPro  int       `json:"logicalPro"`
 	CpuSpeedMhz float64   `json:"cpuSpeedMhz"`
 	Mem         struct {
-		Current uint64 `json:"current"`
-		Total   uint64 `json:"total"`
+		Current   uint64  `json:"current"`
+		Total     uint64  `json:"total"`
+		Available *uint64 `json:"available,omitempty"`
 	} `json:"mem"`
 	Swap struct {
 		Current uint64 `json:"current"`
@@ -675,6 +677,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		util, err := s.sampleCPUUtilization()
 		if err != nil {
 			logger.Warning("get cpu percent failed:", err)
+			status.UnavailableMetrics = append(status.UnavailableMetrics, "cpu")
 		} else {
 			status.Cpu = util
 		}
@@ -716,6 +719,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		upTime, err := host.Uptime()
 		if err != nil {
 			logger.Warning("get uptime failed:", err)
+			status.UnavailableMetrics = append(status.UnavailableMetrics, "uptime")
 		} else {
 			status.Uptime = upTime
 		}
@@ -728,6 +732,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	} else {
 		status.Mem.Current = memInfo.Used
 		status.Mem.Total = memInfo.Total
+		status.Mem.Available = new(memInfo.Available)
 	}
 
 	if scoped == nil {
@@ -777,7 +782,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	avgState, err := load.Avg()
 	if err != nil {
 		logger.Warning("get load avg failed:", err)
-	} else {
+	} else if validNodeLoad(avgState.Load1) && validNodeLoad(avgState.Load5) && validNodeLoad(avgState.Load15) {
 		status.Loads = []float64{avgState.Load1, avgState.Load5, avgState.Load15}
 	}
 
@@ -787,11 +792,13 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	status.TcpCount, err = sys.GetTCPCount()
 	if err != nil {
 		logger.Warning("get tcp connections failed:", err)
+		status.UnavailableMetrics = append(status.UnavailableMetrics, "tcpCount")
 	}
 
 	status.UdpCount, err = sys.GetUDPCount()
 	if err != nil {
 		logger.Warning("get udp connections failed:", err)
+		status.UnavailableMetrics = append(status.UnavailableMetrics, "udpCount")
 	}
 
 	s.resolvePublicIPsInBackground()

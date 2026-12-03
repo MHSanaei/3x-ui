@@ -1092,6 +1092,7 @@ export interface Node {
   remark: string;
   scheme: string;
   status: string;
+  telemetry?: NodeTelemetry | null;
   tlsVerifyMode: string;
   transitive?: boolean;
   unavailableMetrics?: string[];
@@ -1119,10 +1120,28 @@ export interface NodeClientTraffic {
   up: number;
 }
 
+export interface NodeFleetCounts {
+  activeCount: number;
+  clientCount: number;
+  depletedCount: number;
+  disabledCount: number;
+  inboundCount: number;
+  onlineCount: number;
+}
+
 export interface NodeInboundTraffic {
   down: number;
   id: number;
   up: number;
+}
+
+export interface NodeMasterView {
+  counts: NodeFleetCounts;
+  panelVersion?: string;
+  telemetry?: NodeTelemetry | null;
+  xrayError?: string;
+  xrayState?: string;
+  xrayVersion?: string;
 }
 
 export interface NodeMutationRequest {
@@ -1144,6 +1163,12 @@ export interface NodeMutationRequest {
   tlsVerifyMode: string;
 }
 
+export interface NodeOverview {
+  fleet: NodeFleetCounts;
+  master: NodeMasterView;
+  nodes: NodeView | null[];
+}
+
 export interface NodeSnapshotAttachment {
   email: string;
   inboundId: number;
@@ -1152,6 +1177,26 @@ export interface NodeSnapshotAttachment {
 export interface NodeSnapshotStructure {
   attachments: NodeSnapshotAttachment[];
   inbounds: Inbound | null[];
+}
+
+export interface NodeTelemetry {
+  cpuPct?: number | null;
+  load1?: number | null;
+  load15?: number | null;
+  load5?: number | null;
+  logicalCores?: number | null;
+  memAvailableBytes?: number | null;
+  memTotalBytes?: number | null;
+  memUsedBytes?: number | null;
+  netDown?: number | null;
+  netUp?: number | null;
+  physicalCores?: number | null;
+  resourceScope?: string;
+  sampleAgeMillis?: number | null;
+  sampledAt: number;
+  tcpCount?: number | null;
+  udpCount?: number | null;
+  uptimeSecs?: number | null;
 }
 
 export interface NodeTrafficSnapshotV1 {
@@ -1203,6 +1248,7 @@ export interface NodeView {
   remark: string;
   scheme: string;
   status: string;
+  telemetry?: NodeTelemetry | null;
   tlsVerifyMode: string;
   transitive?: boolean;
   unavailableMetrics?: string[];
@@ -1411,6 +1457,7 @@ export interface Status {
   panelVersion: string;
   publicIP: unknown;
   resourceScope?: string;
+  sampleAgeMillis?: number | null;
   swap: unknown;
   tcpCount: number;
   udpCount: number;
