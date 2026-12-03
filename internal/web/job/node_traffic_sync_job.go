@@ -115,6 +115,11 @@ func (j *NodeTrafficSyncJob) Run() {
 		return
 	}
 	defer j.dispatch.Unlock()
+	end, allowed := service.BeginDatabaseWork()
+	if !allowed {
+		return
+	}
+	defer end()
 	mgr := runtime.GetManager()
 	if j.closed || mgr == nil {
 		return
@@ -151,6 +156,15 @@ func (j *NodeTrafficSyncJob) Run() {
 		if j.hadNodes && !j.publishing {
 			j.startPeriodicWorker("node-traffic-publish", &j.publishing, j.publishTraffic)
 			j.hadNodes = false
+		} else if websocket.HasClients() && !j.inboundService.HasFreshXrayOnlineSample() {
+			// Standalone panels also need to refresh attribution while Xray is unpolled.
+			j.startPeriodicWorker("local-online-publish", &j.publishing, func() {
+				websocket.BroadcastTraffic(map[string]any{
+					"nodeTraffics":   []*xray.Traffic{},
+					"onlineByGuid":   j.inboundService.GetOnlineClientsByGuid(),
+					"activeInbounds": j.inboundService.GetActiveInboundsByGuid(),
+				})
+			})
 		}
 		return
 	}
@@ -198,7 +212,10 @@ func (j *NodeTrafficSyncJob) Run() {
 				j.inFlight--
 				j.dispatch.Unlock()
 			}()
-			j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+			if end, allowed := service.BeginDatabaseWork(); allowed {
+				defer end()
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+			}
 		})
 	}
 
@@ -225,7 +242,10 @@ func (j *NodeTrafficSyncJob) startPeriodicWorker(name string, busy *bool, work f
 			*busy = false
 			j.dispatch.Unlock()
 		}()
-		work()
+		if end, allowed := service.BeginDatabaseWork(); allowed {
+			defer end()
+			work()
+		}
 	})
 }
 

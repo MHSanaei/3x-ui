@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -146,6 +147,11 @@ func TestSetRemoteTraffic_RemapsClonedNodeOwnGuidOrigin(t *testing.T) {
 }
 
 func TestSetRemoteTraffic_RemapsActiveInboundTreeAndCentralTags(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("online_remap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
 	setupConflictDB(t)
 	db := database.GetDB()
 
@@ -178,6 +184,12 @@ func TestSetRemoteTraffic_RemapsActiveInboundTreeAndCentralTags(t *testing.T) {
 		}
 	}
 
+	reporter := xray.NewTestProcess(nil, "")
+	reporter.RefreshLocalOnline([]string{"online@example.test"}, []string{"shared-tag"}, 1_000, 20_000)
+	_, tags := reporter.LocalOnlineSnapshot(1_000, 20_000)
+	// Older relays discard empty active tags when normalizing and forwarding a subtree.
+	tags = slices.DeleteFunc(tags, func(tag string) bool { return tag == "" })
+
 	snap := &runtime.TrafficSnapshot{
 		Inbounds: []*model.Inbound{{
 			Tag:      "shared-tag",
@@ -187,7 +199,7 @@ func TestSetRemoteTraffic_RemapsActiveInboundTreeAndCentralTags(t *testing.T) {
 			Settings: `{"clients":[]}`,
 		}},
 		ActiveInboundTree: map[string][]string{
-			"dup": {"shared-tag"},
+			"dup": tags,
 		},
 	}
 
@@ -197,7 +209,7 @@ func TestSetRemoteTraffic_RemapsActiveInboundTreeAndCentralTags(t *testing.T) {
 	}
 
 	merged := process.GetMergedActiveInboundTrees()
-	assertStringSet(t, "active node:1", merged["node:1"], []string{"n1-shared-tag"})
+	assertStringSet(t, "active node:1", merged["node:1"], []string{"n1-shared-tag", xray.PartialInboundActivityTag})
 	if _, ok := merged["dup"]; ok {
 		t.Fatalf("cloned active-inbound subtree must not stay under shared GUID: %v", merged)
 	}

@@ -23,11 +23,13 @@ func TestInboundLookupFailureDoesNotAcknowledgeMutation(t *testing.T) {
 		{"unavailable", http.StatusServiceUnavailable, "", "HTTP 503"},
 		{"application error", http.StatusOK, `{"success":false,"msg":"node database unavailable"}`, "node database unavailable"},
 		{"invalid catalog", http.StatusOK, `{"success":true,"obj":{"id":4}}`, "decode inbound list"},
+		{"missing catalog", http.StatusOK, `{"success":true}`, "decode inbound list"},
+		{"invalid row", http.StatusOK, `{"success":true,"obj":[{"id":0,"tag":"in-lookup"}]}`, "decode inbound list"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mutations atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/panel/api/inbounds/list") {
+				if req.Method != http.MethodGet || !strings.HasSuffix(req.URL.Path, "/panel/api/inbounds/catalog") {
 					mutations.Add(1)
 					_, _ = w.Write([]byte(`{"success":true}`))
 					return
@@ -45,7 +47,7 @@ func TestInboundLookupFailureDoesNotAcknowledgeMutation(t *testing.T) {
 				t.Errorf("UpdateInbound error = %v, want %q", err, tc.want)
 			}
 			if got := mutations.Load(); got != 0 {
-				t.Errorf("mutation requests after failed lookup = %d, want 0", got)
+				t.Errorf("mutation or fallback requests after failed lookup = %d, want 0", got)
 			}
 		})
 	}
