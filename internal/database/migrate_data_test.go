@@ -1,8 +1,10 @@
 package database
 
 import (
+	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
@@ -249,5 +251,137 @@ func TestCopyPendingClientDeletesAcceptsLegacySourceAndPreservesNewRows(t *testi
 	var got model.NodePendingClientDelete
 	if err := dst.Take(&got).Error; err != nil || got != *pending {
 		t.Fatalf("copied delete intent = %+v, want %+v (%v)", got, pending, err)
+	}
+}
+
+func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T) {
+	dsn := os.Getenv("XUI_TEST_PG_DSN")
+	if dsn == "" {
+		dsn = os.Getenv("XUI_DB_DSN")
+	}
+	if dsn == "" {
+		t.Skip("set XUI_TEST_PG_DSN to a reachable Postgres to run this test")
+	}
+
+	admin, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatalf("open postgres admin: %v", err)
+	}
+	adminSQL, err := admin.DB()
+	if err != nil {
+		t.Fatalf("postgres admin pool: %v", err)
+	}
+	schema := fmt.Sprintf("seq_resync_%d", time.Now().UnixNano())
+	if err := admin.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = admin.Exec("DROP SCHEMA " + schema + " CASCADE").Error
+		_ = adminSQL.Close()
+	})
+
+	pg, err := gorm.Open(postgres.Open(dsn+" search_path="+schema), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatalf("open postgres schema: %v", err)
+	}
+	pgSQL, err := pg.DB()
+	if err != nil {
+		t.Fatalf("postgres schema pool: %v", err)
+	}
+	t.Cleanup(func() { _ = pgSQL.Close() })
+
+	models := []any{
+		&model.Inbound{},
+		&model.ClientRecord{},
+		&model.TuicTrafficReceipt{},
+		&model.XrayTrafficReceipt{},
+	}
+	for _, m := range models {
+		if err := pg.AutoMigrate(m); err != nil {
+			t.Fatalf("AutoMigrate %T: %v", m, err)
+		}
+	}
+
+	var execErrs []error
+	const hookName = "test:capture-sequence-resync-error"
+	if err := pg.Callback().Raw().After("gorm:raw").Register(hookName, func(tx *gorm.DB) {
+		if tx.Error != nil {
+			execErrs = append(execErrs, tx.Error)
+		}
+	}); err != nil {
+		t.Fatalf("register raw callback: %v", err)
+	}
+	t.Cleanup(func() { _ = pg.Callback().Raw().Remove(hookName) })
+
+	resync := func() {
+		t.Helper()
+		execErrs = nil
+		if err := resyncPostgresSequences(pg, models); err != nil {
+			t.Fatalf("resyncPostgresSequences: %v", err)
+		}
+		if len(execErrs) > 0 {
+			t.Fatalf("resyncPostgresSequences logged SQL errors: %v", execErrs)
+		}
+	}
+
+	// Empty table: unused sequence must still hand out id=1 on first insert.
+	resync()
+	firstInbound := model.Inbound{Tag: "seq-empty-start"}
+	if err := pg.Create(&firstInbound).Error; err != nil {
+		t.Fatalf("create first inbound: %v", err)
+	}
+	if firstInbound.Id != 1 {
+		t.Fatalf("first inbound id after empty-table resync = %d, want 1", firstInbound.Id)
+	}
+
+	// Deleting the highest-ID row must never let a startup resync reuse its id.
+	var lastClient model.ClientRecord
+	for i := 1; i <= 3; i++ {
+		c := model.ClientRecord{Email: fmt.Sprintf("seq-%d@example.test", i)}
+		if err := pg.Create(&c).Error; err != nil {
+			t.Fatalf("create client %d: %v", i, err)
+		}
+		lastClient = c
+	}
+	if err := pg.Delete(&model.ClientRecord{}, lastClient.Id).Error; err != nil {
+		t.Fatalf("delete highest client: %v", err)
+	}
+	resync()
+
+	fourth := model.ClientRecord{Email: "seq-4@example.test"}
+	if err := pg.Create(&fourth).Error; err != nil {
+		t.Fatalf("create fourth client: %v", err)
+	}
+	if fourth.Id != lastClient.Id+1 {
+		t.Fatalf("client id after deleting highest row + resync = %d, want %d (must not reuse deleted id)", fourth.Id, lastClient.Id+1)
+	}
+
+	// Deleting every row must still preserve the high-water mark across resync.
+	if err := pg.Exec("DELETE FROM clients").Error; err != nil {
+		t.Fatalf("delete all clients: %v", err)
+	}
+	resync()
+
+	fifth := model.ClientRecord{Email: "seq-5@example.test"}
+	if err := pg.Create(&fifth).Error; err != nil {
+		t.Fatalf("create fifth client: %v", err)
+	}
+	if fifth.Id != fourth.Id+1 {
+		t.Fatalf("client id after emptying table + resync = %d, want %d", fifth.Id, fourth.Id+1)
+	}
+
+	// Explicit higher id (migration/restore) must advance the sequence past MAX(id).
+	imported := model.ClientRecord{Id: 20, Email: "seq-20@example.test"}
+	if err := pg.Create(&imported).Error; err != nil {
+		t.Fatalf("create explicit-id client: %v", err)
+	}
+	resync()
+
+	afterImport := model.ClientRecord{Email: "seq-21@example.test"}
+	if err := pg.Create(&afterImport).Error; err != nil {
+		t.Fatalf("create post-import client: %v", err)
+	}
+	if afterImport.Id != 21 {
+		t.Fatalf("client id after explicit-id resync = %d, want 21", afterImport.Id)
 	}
 }
