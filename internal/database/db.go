@@ -37,10 +37,11 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-var db *gorm.DB
-var publishedDB atomic.Pointer[gorm.DB]
-
-var connectionGeneration atomic.Uint64
+var (
+	db                   *gorm.DB
+	publishedDB          atomic.Pointer[gorm.DB]
+	connectionGeneration atomic.Uint64
+)
 
 // ConnectionGeneration invalidates read histories when InitDB replaces the database pool.
 func ConnectionGeneration() uint64 { return connectionGeneration.Load() }
