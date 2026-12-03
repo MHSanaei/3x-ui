@@ -1203,6 +1203,8 @@
       "addToGroupEmpty": "追加可能な他のクライアントはありません。",
       "addToGroupResult": "{count} クライアントを {name} に追加しました。",
       "removeFromGroup": "クライアントを削除…",
+      "selectAllMatching": "一致するクライアントをすべて選択",
+      "selectionLimit": "選択または除外は {count} 件までです。",
       "removeFromGroupTitle": "グループ「{name}」からクライアントを削除",
       "removeFromGroupDesc": "このグループから外すメンバーを選択してください。クライアント自体は保持されます (完全に削除するには「グループのクライアントを削除」を使用)。",
       "removeFromGroupResult": "{count} クライアントを {name} から外しました。",

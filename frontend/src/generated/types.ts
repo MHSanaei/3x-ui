@@ -502,6 +502,7 @@ export interface BulkAdjustResult {
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
   skipped?: BulkAdjustReport[];
+  skippedCount?: number;
 }
 
 export interface BulkAttachResult {
@@ -534,6 +535,7 @@ export interface BulkDeleteResult {
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
   skipped?: BulkDeleteReport[];
+  skippedCount?: number;
 }
 
 export interface BulkDetachResult {
@@ -835,6 +837,31 @@ export interface GeodataTokenIssue {
   file?: string;
   reason: string;
   token: string;
+}
+
+export interface GroupClientPage {
+  items: GroupClientRow[];
+  maxId?: number;
+  scopeToken?: string;
+  total: number;
+}
+
+export interface GroupClientRow {
+  comment: string;
+  email: string;
+  enable: boolean;
+  group: string;
+  id: number;
+  inScope: boolean;
+  subId: string;
+}
+
+export interface GroupClientSelection {
+  clientIds?: number[];
+  excludedClientIds?: number[];
+  mode: string;
+  scopeToken?: string;
+  search?: string;
 }
 
 export interface HappLinkResult {

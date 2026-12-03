@@ -525,6 +525,7 @@ export const BulkAdjustResultSchema = z.object({
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
   skipped: z.array(z.lazy(() => BulkAdjustReportSchema)).optional(),
+  skippedCount: z.number().int().optional(),
 });
 export type BulkAdjustResult = z.infer<typeof BulkAdjustResultSchema>;
 
@@ -562,6 +563,7 @@ export const BulkDeleteResultSchema = z.object({
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
   skipped: z.array(z.lazy(() => BulkDeleteReportSchema)).optional(),
+  skippedCount: z.number().int().optional(),
 });
 export type BulkDeleteResult = z.infer<typeof BulkDeleteResultSchema>;
 
@@ -894,6 +896,34 @@ export const GeodataTokenIssueSchema = z.object({
   token: z.string(),
 });
 export type GeodataTokenIssue = z.infer<typeof GeodataTokenIssueSchema>;
+
+export const GroupClientPageSchema = z.object({
+  items: z.array(z.lazy(() => GroupClientRowSchema)),
+  maxId: z.number().int().optional(),
+  scopeToken: z.string().optional(),
+  total: z.number().int(),
+});
+export type GroupClientPage = z.infer<typeof GroupClientPageSchema>;
+
+export const GroupClientRowSchema = z.object({
+  comment: z.string(),
+  email: z.string(),
+  enable: z.boolean(),
+  group: z.string(),
+  id: z.number().int(),
+  inScope: z.boolean(),
+  subId: z.string(),
+});
+export type GroupClientRow = z.infer<typeof GroupClientRowSchema>;
+
+export const GroupClientSelectionSchema = z.object({
+  clientIds: z.array(z.number().int()).optional(),
+  excludedClientIds: z.array(z.number().int()).optional(),
+  mode: z.string(),
+  scopeToken: z.string().optional(),
+  search: z.string().optional(),
+});
+export type GroupClientSelection = z.infer<typeof GroupClientSelectionSchema>;
 
 export const HappLinkResultSchema = z.object({
   encryptedLink: z.string(),

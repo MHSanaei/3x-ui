@@ -198,6 +198,26 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL paged group client workflows
+        run: |
+          set -o pipefail
+          go test ./internal/web/controller -run '^Test(GroupClientPageAndFrozenWriteHTTP|GroupBulkOperationsRespectFrozenMembersHTTP|GroupBulkAddResolvesInboundMembershipHTTP|GroupSubscriptionExportAndPagingHTTP|GroupAdjustCapsReportedSkipsWithoutChangingExplicitResponses)$' -count=1 -v | tee /tmp/postgres-group-clients.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-group-clients.log || true)
+          if [ "$passed" -ne 5 ]; then
+            echo "expected 5 passing PostgreSQL group client tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL frozen group identity
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestFrozenGroupBulk(RejectsIdentityAndMembershipChanges|AppliesLinkedTargets|AdjustSurvivesMembershipMoveAfterCommit|AdjustRollsBackWhenTrafficWriteFails)$' -count=1 -v | tee /tmp/postgres-frozen-group-identity.log
+          passed=$(grep -c -- '^--- PASS: TestFrozenGroupBulk' /tmp/postgres-frozen-group-identity.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing PostgreSQL frozen group tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL global-traffic heartbeat regressions
         run: |
           set -o pipefail

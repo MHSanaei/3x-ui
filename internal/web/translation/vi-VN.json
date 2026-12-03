@@ -1203,6 +1203,8 @@
       "addToGroupEmpty": "Không có client khác để thêm.",
       "addToGroupResult": "Đã thêm {count} client vào {name}.",
       "removeFromGroup": "Xóa client…",
+      "selectAllMatching": "Chọn tất cả máy khách phù hợp",
+      "selectionLimit": "Giới hạn lựa chọn hoặc ngoại lệ ở mức {count}.",
       "removeFromGroupTitle": "Xóa client khỏi nhóm «{name}»",
       "removeFromGroupDesc": "Chọn thành viên để xóa khỏi nhóm này. Bản thân client được giữ lại (dùng «Xóa client trong nhóm» để xóa hoàn toàn).",
       "removeFromGroupResult": "Đã xóa {count} client khỏi {name}.",

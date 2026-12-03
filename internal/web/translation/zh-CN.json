@@ -1203,6 +1203,8 @@
       "addToGroupEmpty": "没有其他可添加的客户端。",
       "addToGroupResult": "已将 {count} 个客户端添加到 {name}。",
       "removeFromGroup": "移除客户端…",
+      "selectAllMatching": "选择所有匹配的客户端",
+      "selectionLimit": "选择或排除的项目最多为 {count} 个。",
       "removeFromGroupTitle": "从分组 “{name}” 移除客户端",
       "removeFromGroupDesc": "选择要从此分组中移除的成员。客户端本身保留(使用 “删除分组中的客户端” 完全移除)。",
       "removeFromGroupResult": "已从 {name} 移除 {count} 个客户端。",

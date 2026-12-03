@@ -1203,6 +1203,8 @@
       "addToGroupEmpty": "Nie sú dostupní žiadni ďalší klienti na pridanie.",
       "addToGroupResult": "Pridané do skupiny {name}: {count}.",
       "removeFromGroup": "Odobrať klientov…",
+      "selectAllMatching": "Vybrať všetkých zodpovedajúcich klientov",
+      "selectionLimit": "Obmedzte počet vybraných alebo vylúčených klientov na {count}.",
       "removeFromGroupTitle": "Odobrať klientov zo skupiny „{name}“",
       "removeFromGroupDesc": "Vyberte členov, ktorých chcete odobrať zo skupiny. Samotní klienti zostanú zachovaní. Na ich úplné odstránenie použite akciu „Odstrániť klientov v skupine“.",
       "removeFromGroupResult": "Odobraté zo skupiny {name}: {count}.",
