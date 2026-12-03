@@ -88,7 +88,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/allLinks", a.getAllInboundLinks)
 	g.GET("/get/:id", a.getInbound)
 	g.GET("/:id/info", a.getInboundInfo)
-	g.GET("/:id/peerExport", a.exportInboundPeers)
+	g.GET(inboundPeerExportRoute, a.exportInboundPeers)
 	g.GET("/:id/fallbacks", a.getFallbacks)
 	g.GET("/amneziawgKernelReadiness", a.getAmneziaWGKernelReadiness)
 
