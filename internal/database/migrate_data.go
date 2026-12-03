@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,6 +60,7 @@ func migrationModels() []any {
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
+		&model.NodePendingClientDelete{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
 		&model.TuicTrafficReceipt{},
@@ -74,6 +76,27 @@ func migrationModels() []any {
 // so a failed migration leaves the destination data unchanged. Source data is
 // left untouched.
 func MigrateData(srcPath, dstDSN string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), MaintenanceWait)
+	defer cancel()
+	lease, err := AcquirePostgresMaintenance(ctx, dstDSN, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	return lease.MigrateData(srcPath, dstDSN)
+}
+
+// MigrateData copies into PostgreSQL while the destination connection holds an execution fence.
+func (l *MaintenanceLease) MigrateData(srcPath, dstDSN string) error {
+	return l.migrateData(srcPath, dstDSN, false)
+}
+
+// RestoreSQLiteData copies into a target already marked for restore recovery.
+func (l *MaintenanceLease) RestoreSQLiteData(srcPath, dstDSN string) error {
+	return l.migrateData(srcPath, dstDSN, true)
+}
+
+func (l *MaintenanceLease) migrateData(srcPath, dstDSN string, restoring bool) error {
 	if _, err := os.Stat(srcPath); err != nil {
 		return fmt.Errorf("source sqlite not found at %s: %w", srcPath, err)
 	}
@@ -107,6 +130,22 @@ func MigrateData(srcPath, dstDSN string) error {
 	defer dstSQL.Close()
 	dstSQL.SetConnMaxLifetime(time.Hour)
 
+	return l.WithPostgresWork(dst, func(conn *gorm.DB) error {
+		pending, err := PendingPostgresRestoreForSchema(conn)
+		if err != nil {
+			return err
+		}
+		if pending && !restoring {
+			return ErrPostgresRestorePending
+		}
+		if restoring && !pending {
+			return errors.New("PostgreSQL restore must be marked pending before copying data")
+		}
+		return copyMigrationData(src, conn)
+	})
+}
+
+func copyMigrationData(src, dst *gorm.DB) error {
 	log.Println("Creating destination schema...")
 	for _, m := range migrationModels() {
 		if err := dst.AutoMigrate(m); err != nil {
@@ -225,6 +264,16 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	}
 	order := strings.Join(stmt.Schema.PrimaryFieldDBNames, ", ")
 	table := stmt.Schema.Table
+	if _, optional := mdl.(*model.NodePendingClientDelete); optional {
+		// Backups predating the outbox have no pending deletes to copy.
+		tables, err := src.Migrator().GetTables()
+		if err != nil {
+			return 0, err
+		}
+		if !slices.Contains(tables, table) {
+			return 0, nil
+		}
+	}
 	columns := stmt.Schema.DBNames
 
 	ctx := context.Background()

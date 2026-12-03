@@ -29,8 +29,19 @@ func (p *scopedDetachRuntimeProbe) UpdateInbound(_ context.Context, _, next *mod
 }
 
 func TestScopedDetachAppliesLocalRuntimeBeforeReturning(t *testing.T) {
-	for _, protocol := range []model.Protocol{model.VLESS, model.TUIC} {
-		t.Run(string(protocol), func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		protocol  model.Protocol
+		staleJSON bool
+		omit      bool
+	}{
+		{name: "vless", protocol: model.VLESS},
+		{name: "tuic", protocol: model.TUIC},
+		{name: "normalized-only vless", protocol: model.VLESS, staleJSON: true, omit: true},
+		{name: "stale-disabled vless", protocol: model.VLESS, staleJSON: true},
+		{name: "normalized-only tuic", protocol: model.TUIC, staleJSON: true, omit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			cleanup, err := testpg.IsolatePackage("scoped_detach_runtime")
 			if err != nil {
 				t.Fatal(err)
@@ -43,7 +54,7 @@ func TestScopedDetachAppliesLocalRuntimeBeforeReturning(t *testing.T) {
 				{Email: "detach-live@test", ID: "c10b9d71-71ac-42b5-bc9d-a2697d9dbfa1", Enable: true},
 				{Email: "keep-live@test", ID: "c10b9d71-71ac-42b5-bc9d-a2697d9dbfa2", Enable: true},
 			}
-			inbound := mkInbound(t, 24004, protocol, clientsSettings(t, clients))
+			inbound := mkInbound(t, 24004, tc.protocol, clientsSettings(t, clients))
 			svc := &ClientService{}
 			if err := svc.SyncInbound(nil, inbound.Id, clients); err != nil {
 				t.Fatal(err)
@@ -51,6 +62,18 @@ func TestScopedDetachAppliesLocalRuntimeBeforeReturning(t *testing.T) {
 			for _, c := range clients {
 				traffic := xray.ClientTraffic{Email: c.Email, InboundId: inbound.Id, Enable: true}
 				if err := database.GetDB().Create(&traffic).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.staleJSON {
+				stored := slices.Clone(clients)
+				if tc.omit {
+					stored = stored[1:]
+				} else {
+					stored[0].Enable = false
+				}
+				err := database.GetDB().Model(inbound).Update("settings", clientsSettings(t, stored)).Error
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -65,7 +88,7 @@ func TestScopedDetachAppliesLocalRuntimeBeforeReturning(t *testing.T) {
 			if result, err := svc.ApplyDetachPlan(t.Context(), plan, nil); err != nil || result.Detached != 1 {
 				t.Fatalf("detach = %+v, err %v", result, err)
 			}
-			if protocol == model.VLESS {
+			if tc.protocol == model.VLESS {
 				if !slices.Equal(probe.removed, []string{clients[0].Email}) {
 					t.Fatalf("live core removals = %v", probe.removed)
 				}

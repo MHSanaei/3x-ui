@@ -465,8 +465,12 @@ func (s *SettingService) getSetting(key string) (*model.Setting, error) {
 }
 
 func (s *SettingService) saveSetting(key string, value string) error {
-	setting, err := s.getSetting(key)
-	db := database.GetDB()
+	return saveSettingOn(database.GetDB(), key, value)
+}
+
+func saveSettingOn(db *gorm.DB, key string, value string) error {
+	var setting model.Setting
+	err := db.Where("key = ?", key).First(&setting).Error
 	if database.IsNotFound(err) {
 		return db.Create(&model.Setting{
 			Key:   key,
@@ -477,7 +481,7 @@ func (s *SettingService) saveSetting(key string, value string) error {
 	}
 	setting.Key = key
 	setting.Value = value
-	return db.Save(setting).Error
+	return db.Save(&setting).Error
 }
 
 func (s *SettingService) getString(key string) (string, error) {

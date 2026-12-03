@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -203,6 +204,11 @@ func quotaDisabledEmails(tx *gorm.DB, within []string) ([]string, error) {
 // Create applies the client to every requested inbound: one failing inbound no
 // longer aborts the others, so the error can name several and needRestart holds.
 func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
+	return s.CreateWithContext(context.Background(), inboundSvc, payload)
+}
+
+// CreateWithContext applies the request context to delivery after the local commits.
+func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *InboundService, payload *ClientCreatePayload) (bool, error) {
 	if payload == nil {
 		return false, common.NewError("empty payload")
 	}
@@ -289,7 +295,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	// shared credentials on the first inbound and every later one reuses them.
 	adds := make([]*model.Inbound, 0, len(payload.InboundIds))
 	for _, ibId := range payload.InboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		inbound, getErr := getInboundForClientPreparation(ibId, client.Secret == "")
 		if getErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
 		}
@@ -311,27 +317,42 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(clientForInbound, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInbound}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
-	needRestart, fanoutErr := s.fanoutInboundClientAdds(inboundSvc, adds)
-	if fanoutErr != nil {
-		// Never on a failed create: this retrims the devices of an email that
-		// already existed, and a create the panel reported as failed must not.
-		return needRestart, fanoutErr
-	}
-	// nil means omitted and preserves the stored binding.
-	if client.ClientHostRuleIds != nil {
-		if err := database.GetDB().Model(&model.ClientRecord{}).
+	pushes := make([]queuedClientCreate, len(adds))
+	needRestart, saveErr := s.fanoutInboundClientAdds(inboundSvc, adds, pushes)
+	// Finish create metadata before remote delivery can overlap a later rename.
+	if saveErr == nil && client.ClientHostRuleIds != nil {
+		saveErr = database.GetDB().Model(&model.ClientRecord{}).
 			Where("email = ?", client.Email).
-			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error; err != nil {
-			return needRestart, err
-		}
+			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error
 	}
-	return needRestart, s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	if saveErr == nil {
+		saveErr = s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+	}
+	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
+	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
+}
+
+// getInboundForClientPreparation returns the settings blob only for protocols
+// that need it to prepare the client before any writes.
+func getInboundForClientPreparation(id int, generateSecret bool) (*model.Inbound, error) {
+	protocolsWithSettings := []model.Protocol{model.Shadowsocks, model.AmneziaWG}
+	if generateSecret {
+		protocolsWithSettings = append(protocolsWithSettings, model.MTProto)
+	}
+	var inbound model.Inbound
+	if err := database.GetDB().Select(
+		"id, node_id, protocol, enable, listen, CASE WHEN protocol IN ? THEN settings ELSE '' END AS settings",
+		protocolsWithSettings,
+	).First(&inbound, id).Error; err != nil {
+		return nil, err
+	}
+	return &inbound, nil
 }
 
 // inboundFanoutConcurrency caps how many inbounds one client op applies at
@@ -340,8 +361,9 @@ const inboundFanoutConcurrency = 4
 
 // inboundApply is one inbound's share of a client op, ready to run.
 type inboundApply struct {
-	id  int
-	run func() (bool, error)
+	id     int
+	nodeID *int
+	run    func() (bool, error)
 }
 
 // fanoutInboundApplies runs the applies with the node pushes overlapping, so a
@@ -350,8 +372,9 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	var needRestart atomic.Bool
 	errs := make([]error, len(applies))
 	sem := make(chan struct{}, inboundFanoutConcurrency)
+	indices := nodeFairOrder(len(applies), func(i int) *int { return applies[i].nodeID })
 	var wg sync.WaitGroup
-	for i := range applies {
+	for _, i := range indices {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -382,22 +405,64 @@ func fanoutInboundApplies(applies []inboundApply) (bool, error) {
 	return needRestart.Load(), errors.Join(errs...)
 }
 
-// fanoutInboundClientAdds applies one payload per inbound.
-func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound) (bool, error) {
+func (s *ClientService) fanoutInboundClientAdds(inboundSvc *InboundService, adds []*model.Inbound, pushes []queuedClientCreate) (bool, error) {
 	applies := make([]inboundApply, 0, len(adds))
-	for _, add := range adds {
-		applies = append(applies, inboundApply{id: add.Id, run: func() (bool, error) {
-			return s.AddInboundClient(inboundSvc, add)
+	for i, add := range adds {
+		var queued *queuedClientCreate
+		if pushes != nil {
+			queued = &pushes[i]
+		}
+		applies = append(applies, inboundApply{id: add.Id, nodeID: add.NodeID, run: func() (bool, error) {
+			return s.addInboundClient(inboundSvc, add, true, queued)
 		}})
 	}
 	return fanoutInboundApplies(applies)
+}
+
+// Give each node a turn before admitting a second inbound from any node.
+func nodeFairOrder(count int, nodeAt func(int) *int) []int {
+	indices := make([]int, count)
+	order := make([]int, count)
+	seen := make(map[int]int)
+	for i := range indices {
+		indices[i] = i
+		nodeID := 0
+		if id := nodeAt(i); id != nil {
+			nodeID = *id
+		}
+		order[i] = seen[nodeID]
+		seen[nodeID]++
+	}
+	slices.SortStableFunc(indices, func(i, k int) int { return order[i] - order[k] })
+	return indices
+}
+
+func fanoutClientInboundResults[T any](inboundIDs []int, limit int, run func(int) T) ([]T, []error) {
+	if limit < 2 || len(inboundIDs) <= limit {
+		return fanoutInboundResults(inboundIDs, limit, run)
+	}
+	db := database.GetDB()
+	nodes := make(map[int]*int, len(inboundIDs))
+	for _, batch := range chunkInts(inboundIDs, sqlInChunk) {
+		var rows []model.Inbound
+		if err := db.Select("id", "node_id").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			logger.Warning("Cannot order bulk client applies across nodes:", err)
+			return fanoutInboundResults(inboundIDs, limit, run)
+		}
+		for _, row := range rows {
+			nodes[row.Id] = row.NodeID
+		}
+	}
+	return fanoutInboundResults(inboundIDs, limit, run, nodeFairOrder(len(inboundIDs), func(i int) *int {
+		return nodes[inboundIDs[i]]
+	})...)
 }
 
 // fanoutInboundResults runs one job per inbound with the node pushes
 // overlapping, so a bulk op costs one RPC round-trip instead of one per node.
 // limit is the caller's own cap: an op that allocates tunnel addresses passes 1,
 // because allocation reads a cross-inbound used-set before it writes.
-func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T) ([]T, []error) {
+func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T, order ...int) ([]T, []error) {
 	if limit < 1 {
 		limit = 1
 	}
@@ -405,7 +470,11 @@ func fanoutInboundResults[T any](inboundIds []int, limit int, run func(i int) T)
 	errs := make([]error, len(inboundIds))
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
-	for i := range inboundIds {
+	for pos := range inboundIds {
+		i := pos
+		if len(order) != 0 {
+			i = order[pos]
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -551,7 +620,7 @@ func mtprotoDomainFromSettings(settings string) string {
 }
 
 func clientWithInboundFlow(c model.Client, ib *model.Inbound) model.Client {
-	if ib.DisableFlow || !inboundCanEnableTlsFlow(string(ib.Protocol), ib.StreamSettings, ib.Settings) {
+	if c.Flow != "" && (ib.DisableFlow || !inboundCanEnableTlsFlow(string(ib.Protocol), ib.StreamSettings, ib.Settings)) {
 		c.Flow = ""
 	}
 	return c
@@ -841,7 +910,18 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// mints the shared credentials on the first inbound, later ones reuse them.
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
-		inbound, getErr := inboundSvc.GetInbound(ibId)
+		requestedFlow := updated.Flow
+		if keepInboundFlows {
+			requestedFlow = inboundFlows[ibId]
+		}
+
+		var inbound *model.Inbound
+		var getErr error
+		if requestedFlow == "" {
+			inbound, getErr = getInboundForClientPreparation(ibId, updated.Secret == "")
+		} else {
+			inbound, getErr = inboundSvc.GetInbound(ibId)
+		}
 		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
 				if err := database.GetDB().
@@ -863,9 +943,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		if inbound.Protocol == model.WireGuard && tunnelCount > 1 {
 			clientForInbound.WireguardDevices = nil
 		}
-		if keepInboundFlows {
-			clientForInbound.Flow = inboundFlows[ibId]
-		}
+		clientForInbound.Flow = requestedFlow
 		if ips, ok := updated.AllowedIPsByInbound[ibId]; ok {
 			clientForInbound.AllowedIPs = ips
 		} else if tunnelCount > 1 && (inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG) {
@@ -895,7 +973,7 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return false, mErr
 		}
 		data := &model.Inbound{Id: ibId, Settings: string(settingsPayload)}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			return s.UpdateInboundClient(inboundSvc, data, existing.Email)
 		}})
 	}
@@ -1059,7 +1137,8 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 	applies := make([]inboundApply, 0, len(inboundIds))
 	var delErrs []error
 	for _, ibId := range inboundIds {
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
+		inbound, getErr := inboundSvc.GetInbound(ibId)
+		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
 				continue
 			}
@@ -1074,7 +1153,7 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 		if existing.Email == "" {
 			continue
 		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, keepTraffic, true)
 			// The client is already absent from this inbound (data drift or a
 			// retried delete). Skip it — deletion stays idempotent.
@@ -1097,6 +1176,18 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		// A later create can commit while this delete's node turn is waiting.
+		var attached []int
+		if err := tx.Table("client_inbounds").
+			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("clients.id = ? OR clients.email = ?", id, existing.Email).
+			Limit(1).Pluck("client_inbounds.client_id", &attached).Error; err != nil {
+			return err
+		}
+		if len(attached) != 0 {
+			return nil
+		}
 		if existing.Email != "" {
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{existing.Email}); err != nil {
 				return err
@@ -1267,13 +1358,13 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		if err := s.fillProtocolDefaults(&copyClient, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(copyClient, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {copyClient}})
 		if mErr != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
 		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload)})
+		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 	}
-	return s.fanoutInboundClientAdds(inboundSvc, adds)
+	return s.fanoutInboundClientAdds(inboundSvc, adds, nil)
 }
 
 func (s *ClientService) CreateOne(inboundSvc *InboundService, inboundId int, client model.Client) (bool, error) {
@@ -1396,14 +1487,15 @@ func (s *ClientService) Detach(inboundSvc *InboundService, id int, inboundIds []
 		if _, attached := have[ibId]; !attached {
 			continue
 		}
-		if _, getErr := inboundSvc.GetInbound(ibId); getErr != nil {
+		inbound, getErr := inboundSvc.GetInbound(ibId)
+		if getErr != nil {
 			return false, getErr
 		}
 		// Detach by email — the client's stable identity (see Delete).
 		if existing.Email == "" {
 			continue
 		}
-		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
+		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
 			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, true, false)
 			if errors.Is(delErr, ErrClientNotInInbound) {
 				return nr, nil

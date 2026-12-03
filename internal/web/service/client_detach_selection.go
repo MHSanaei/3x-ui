@@ -207,7 +207,7 @@ func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, prog
 	defer lockInbound(p.inboundID).Unlock()
 	result := &DetachSelectionResult{}
 	var previous, inbound model.Inbound
-	var removedEnabled []string
+	var detachedEmails []string
 	err := runSerializedTx(func(tx *gorm.DB) error {
 		if p.generation != database.ConnectionGeneration() || (p.scope != nil && !p.scope.matches(p.inboundID)) {
 			return errors.New("client detachment selection expired")
@@ -242,18 +242,19 @@ func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, prog
 		if len(emails) == 0 {
 			return nil
 		}
-		settings, removed, err := detachClientSettings(inbound.Settings, emails)
+		settings, err := detachClientSettings(inbound.Settings, emails)
 		if err != nil {
 			return err
 		}
 		previous = inbound
-		removedEnabled = removed
+		// The running core can have users that are missing or disabled in settings.
+		detachedEmails = slices.Collect(maps.Keys(emails))
 		if settings != inbound.Settings {
 			if err := tx.Model(&inbound).Update("settings", settings).Error; err != nil {
 				return err
 			}
 		}
-		if err := s.ApplyInboundClientDelta(tx, inbound.Id, nil, slices.Collect(maps.Keys(emails))); err != nil {
+		if err := s.ApplyInboundClientDelta(tx, inbound.Id, nil, detachedEmails); err != nil {
 			return err
 		}
 		if inbound.NodeID != nil {
@@ -268,8 +269,8 @@ func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, prog
 	if result.Detached > 0 {
 		InvalidateSubData()
 	}
-	if inbound.NodeID == nil && inbound.Enable && len(removedEnabled) > 0 {
-		if err := applyLocalScopedDetach(ctx, &previous, &inbound, removedEnabled); err != nil {
+	if inbound.NodeID == nil && inbound.Enable && len(detachedEmails) > 0 {
+		if err := applyLocalScopedDetach(ctx, &previous, &inbound, detachedEmails); err != nil {
 			(&XrayService{}).SetToNeedReconcile()
 			return result, fmt.Errorf("memberships detached, but the local runtime has not applied the change: %w", err)
 		}
@@ -317,40 +318,35 @@ func applyLocalScopedDetach(ctx context.Context, previous, inbound *model.Inboun
 	return err
 }
 
-func detachClientSettings(raw string, emails map[string]struct{}) (string, []string, error) {
+func detachClientSettings(raw string, emails map[string]struct{}) (string, error) {
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	var clients []json.RawMessage
 	if err := json.Unmarshal(settings["clients"], &clients); err != nil {
-		return "", nil, fmt.Errorf("read inbound clients: %w", err)
+		return "", fmt.Errorf("read inbound clients: %w", err)
 	}
 	kept := make([]json.RawMessage, 0, len(clients))
-	var removedEnabled []string
 	for _, client := range clients {
 		var identity struct {
-			Email  string
-			Enable json.RawMessage
+			Email string
 		}
 		err := json.Unmarshal(client, &identity)
 		email := strings.TrimSpace(identity.Email)
 		if _, remove := emails[email]; err == nil && remove {
-			if string(identity.Enable) == "true" && len(removedEnabled) <= nodeBulkPushThreshold {
-				removedEnabled = append(removedEnabled, email)
-			}
 			continue
 		}
 		kept = append(kept, client)
 	}
 	if len(kept) == len(clients) {
-		return raw, nil, nil
+		return raw, nil
 	}
 	values, err := json.Marshal(kept)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	settings["clients"] = values
 	out, err := json.Marshal(settings)
-	return string(out), removedEnabled, err
+	return string(out), err
 }
