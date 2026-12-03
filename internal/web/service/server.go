@@ -52,6 +52,7 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
+	"gorm.io/gorm"
 )
 
 // ProcessState represents the current state of a system process.
@@ -71,6 +72,7 @@ type Status struct {
 	networkTrafficSample *networkTrafficSample    `json:"-"`
 	ResourceScope        string                   `json:"resourceScope,omitempty"`
 	UnavailableMetrics   []string                 `json:"unavailableMetrics,omitempty"`
+	SampleAgeMillis      *int64                   `json:"sampleAgeMillis,omitempty" example:"125"`
 
 	T           time.Time `json:"-"`
 	Cpu         float64   `json:"cpu"`
@@ -78,8 +80,9 @@ type Status struct {
 	LogicalPro  int       `json:"logicalPro"`
 	CpuSpeedMhz float64   `json:"cpuSpeedMhz"`
 	Mem         struct {
-		Current uint64 `json:"current"`
-		Total   uint64 `json:"total"`
+		Current   uint64  `json:"current"`
+		Total     uint64  `json:"total"`
+		Available *uint64 `json:"available,omitempty"`
 	} `json:"mem"`
 	Swap struct {
 		Current uint64 `json:"current"`
@@ -675,6 +678,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		util, err := s.sampleCPUUtilization()
 		if err != nil {
 			logger.Warning("get cpu percent failed:", err)
+			status.UnavailableMetrics = append(status.UnavailableMetrics, "cpu")
 		} else {
 			status.Cpu = util
 		}
@@ -716,6 +720,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		upTime, err := host.Uptime()
 		if err != nil {
 			logger.Warning("get uptime failed:", err)
+			status.UnavailableMetrics = append(status.UnavailableMetrics, "uptime")
 		} else {
 			status.Uptime = upTime
 		}
@@ -728,6 +733,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	} else {
 		status.Mem.Current = memInfo.Used
 		status.Mem.Total = memInfo.Total
+		status.Mem.Available = new(memInfo.Available)
 	}
 
 	if scoped == nil {
@@ -777,7 +783,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	avgState, err := load.Avg()
 	if err != nil {
 		logger.Warning("get load avg failed:", err)
-	} else {
+	} else if validNodeLoad(avgState.Load1) && validNodeLoad(avgState.Load5) && validNodeLoad(avgState.Load15) {
 		status.Loads = []float64{avgState.Load1, avgState.Load5, avgState.Load15}
 	}
 
@@ -787,11 +793,13 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	status.TcpCount, err = sys.GetTCPCount()
 	if err != nil {
 		logger.Warning("get tcp connections failed:", err)
+		status.UnavailableMetrics = append(status.UnavailableMetrics, "tcpCount")
 	}
 
 	status.UdpCount, err = sys.GetUDPCount()
 	if err != nil {
 		logger.Warning("get udp connections failed:", err)
+		status.UnavailableMetrics = append(status.UnavailableMetrics, "udpCount")
 	}
 
 	s.resolvePublicIPsInBackground()
@@ -1881,14 +1889,13 @@ func captureHostBoundSettings() hostBoundSnapshot {
 }
 
 func restoreHostBoundSettings(snap hostBoundSnapshot) {
-	if !snap.taken {
+	restoreHostBoundSettingsOn(database.GetDB(), snap)
+}
+
+func restoreHostBoundSettingsOn(db *gorm.DB, snap hostBoundSnapshot) {
+	if !snap.taken || db == nil {
 		return
 	}
-	db := database.GetDB()
-	if db == nil {
-		return
-	}
-	settingSvc := &SettingService{}
 	for _, key := range hostBoundSettingKeys {
 		if _, had := snap.present[key]; !had {
 			// Absent because it is minted on demand, not because a default applied:
@@ -1903,7 +1910,7 @@ func restoreHostBoundSettings(snap hostBoundSnapshot) {
 		}
 		// saveSetting rather than Assign(struct): GORM drops zero-valued fields from
 		// the assignment map, so an empty local value never overwrote the import.
-		if err := settingSvc.saveSetting(key, snap.values[key]); err != nil {
+		if err := saveSettingOn(db, key, snap.values[key]); err != nil {
 			logger.Warningf("Import: could not restore setting %q for this machine: %v", key, err)
 		}
 	}
@@ -2038,7 +2045,9 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 
 	restoreHostBoundSettings(keptSettings)
 
-	s.inboundService.MigrateDB()
+	if err := s.inboundService.MigrateDB(); err != nil {
+		return common.NewErrorf("Imported DB but inbound migration failed: %v; the previous database was kept at %s", err, fallbackPath)
+	}
 
 	xrayStopped = false
 	if err = s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
@@ -2203,7 +2212,12 @@ func sniffUploadKind(file multipart.File) (int, error) {
 	return sniffImportKind(header[:n]), nil
 }
 
+var postgresImportMu sync.Mutex
+
 func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings bool) error {
+	postgresImportMu.Lock()
+	defer postgresImportMu.Unlock()
+
 	kind, err := sniffUploadKind(file)
 	if err != nil {
 		return common.NewErrorf("Error reading uploaded file: %v", err)
@@ -2218,6 +2232,33 @@ func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings b
 	default:
 		return common.NewError("Invalid file: expected a PostgreSQL custom-format dump (.dump) from this panel's Back Up, a SQLite database (.db), or a SQLite migration dump")
 	}
+}
+
+func (s *ServerService) reopenPostgresAfterImport(imported bool, keptSettings hostBoundSnapshot) error {
+	var migrationErr error
+	err := database.InitDBBeforePublish(config.GetDBPath(), func(db *gorm.DB) error {
+		if !imported {
+			return nil
+		}
+		restoreHostBoundSettingsOn(db, keptSettings)
+		// Jobs and requests still see the closed pool. Another process may
+		// briefly hold locks, so retry only lock acquisition, before any writes.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			migrationErr = s.inboundService.migrateDB(db)
+			if !errors.Is(migrationErr, errInboundMigrationBusy) || time.Now().After(deadline) {
+				return migrationErr
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	if migrationErr != nil {
+		return fmt.Errorf("database data was imported, but inbound migration failed: %w", migrationErr)
+	}
+	if err != nil {
+		return fmt.Errorf("reopening PostgreSQL after import failed: %w", err)
+	}
+	return nil
 }
 
 func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSettings bool) error {
@@ -2281,17 +2322,13 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 
-	if errInit := database.InitDB(config.GetDBPath()); errInit != nil {
-		return common.NewErrorf("Restore finished but reopening the database failed: %v", errInit)
+	if err := s.reopenPostgresAfterImport(runErr == nil, keptSettings); err != nil {
+		return err
 	}
-	restoreHostBoundSettings(keptSettings)
-
-	s.inboundService.MigrateDB()
 
 	if runErr != nil {
 		return common.NewErrorf("pg_restore failed (database left unchanged): %v: %s", runErr, strings.TrimSpace(stderr.String()))
 	}
-
 	xrayStopped = false
 	if err := s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Restored DB but failed to start Xray: %v", err)
@@ -2354,18 +2391,12 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 
 	migrateErr := database.MigrateData(dbPath, config.GetDBDSN())
 
-	if errInit := database.InitDB(config.GetDBPath()); errInit != nil {
-		return common.NewErrorf("Restore finished but reopening the database failed: %v", errInit)
+	if err := s.reopenPostgresAfterImport(migrateErr == nil, keptSettings); err != nil {
+		return err
 	}
-	if migrateErr == nil {
-		restoreHostBoundSettings(keptSettings)
-	}
-	s.inboundService.MigrateDB()
-
 	if migrateErr != nil {
 		return common.NewErrorf("Importing the SQLite data into PostgreSQL failed: %v; the import runs in a single transaction, so the database was left unchanged", migrateErr)
 	}
-
 	xrayStopped = false
 	if err := s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Restored DB but failed to start Xray: %v", err)

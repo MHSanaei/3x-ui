@@ -37,9 +37,11 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-var db *gorm.DB
-
-var connectionGeneration atomic.Uint64
+var (
+	db                   *gorm.DB
+	publishedDB          atomic.Pointer[gorm.DB]
+	connectionGeneration atomic.Uint64
+)
 
 // ConnectionGeneration invalidates read histories when InitDB replaces the database pool.
 func ConnectionGeneration() uint64 { return connectionGeneration.Load() }
@@ -52,13 +54,11 @@ const (
 )
 
 func IsPostgres() bool {
-	if db == nil {
-		return config.GetDBKind() == "postgres"
-	}
-	return db.Name() == "postgres"
+	return config.GetDBKind() == DialectPostgres
 }
 
 func Dialect() string {
+	db := GetDB()
 	if db == nil {
 		return ""
 	}
@@ -91,6 +91,7 @@ func allModels() []any {
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
+		&model.NodePendingClientDelete{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
 		&model.TuicTrafficReceipt{},
@@ -140,6 +141,15 @@ func migrateNodeClientTrafficDippedWhileFrozenColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.NodeClientTraffic{}, "DippedWhileFrozen")
 }
 
+// Existing nodes start with NULL telemetry until their next successful heartbeat.
+func migrateNodeTelemetryColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.Node{}) || migrator.HasColumn(&model.Node{}, "telemetry") {
+		return nil
+	}
+	return migrator.AddColumn(&model.Node{}, "Telemetry")
+}
+
 func migrateClientKeepAliveRangeColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&model.ClientRecord{}) || migrator.HasColumn(&model.ClientRecord{}, "wg_keep_alive_range") {
@@ -168,6 +178,9 @@ func initModels() error {
 		return err
 	}
 	if err := migrateNodeClientTrafficDippedWhileFrozenColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodeTelemetryColumn(db); err != nil {
 		return err
 	}
 	models := allModels()
@@ -3482,6 +3495,13 @@ func isTableEmpty(tableName string) (bool, error) {
 }
 
 func InitDB(dbPath string) error {
+	return InitDBBeforePublish(dbPath, nil)
+}
+
+// InitDBBeforePublish initializes a replacement pool and runs finish before
+// making it visible to requests and jobs. If finish fails, the initialized
+// pool is still published so the panel can report the error and recover.
+func InitDBBeforePublish(dbPath string, finish func(*gorm.DB) error) error {
 	var gormLogger logger.Interface
 	if config.IsDebug() {
 		gormLogger = logger.New(
@@ -3587,8 +3607,13 @@ func InitDB(dbPath string) error {
 	if err := runSeeders(isUsersEmpty); err != nil {
 		return err
 	}
+	var finishErr error
+	if finish != nil {
+		finishErr = finish(db)
+	}
+	publishedDB.Store(db)
 	connectionGeneration.Add(1)
-	return nil
+	return finishErr
 }
 
 func normalizeApiTokenCreatedAtSeconds() error {
@@ -3720,7 +3745,7 @@ func CloseDB() error {
 }
 
 func GetDB() *gorm.DB {
-	return db
+	return publishedDB.Load()
 }
 
 func IsNotFound(err error) bool {

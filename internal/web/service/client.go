@@ -57,7 +57,9 @@ func (c ClientWithAttachments) MarshalJSON() ([]byte, error) {
 	return out, nil
 }
 
-type ClientService struct{}
+type ClientService struct {
+	nodeApplies *clientNodeApplyReport
+}
 
 // ErrClientNotInInbound is returned (wrapped) when a client cannot be located
 // in an inbound's settings during deletion. Deletion treats it as non-fatal so

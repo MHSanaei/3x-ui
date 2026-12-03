@@ -44,7 +44,6 @@ describe('NodeList re-render', () => {
     const noop = () => {};
     const props = {
       nodes,
-      isMobile: false,
       latestVersion: '3.0.1',
       selectedIds: [] as number[],
       onSelectionChange: noop,

@@ -3,11 +3,38 @@ import { useMemo } from 'react';
 
 import { HttpUtil } from '@/utils';
 import { parseMsg } from '@/utils/zodValidate';
-import { NodeListSchema } from '@/schemas/node';
+import { NodeListSchema, NodeOverviewSchema } from '@/schemas/node';
 import type { NodeRecord } from '@/schemas/node';
 import { keys } from '@/api/queryKeys';
 
 export type { NodeRecord };
+
+async function fetchNodeOverview() {
+  const msg = await HttpUtil.get('/panel/api/nodes/overview', undefined, { silent: true });
+  if (!msg.success || msg.obj == null) throw new Error(msg.msg || 'Failed to fetch node overview');
+  return NodeOverviewSchema.parse(msg.obj);
+}
+
+const emptyNodes: NodeRecord[] = [];
+
+export function useNodeOverviewQuery() {
+  const query = useQuery({
+    queryKey: keys.nodes.overview(),
+    queryFn: fetchNodeOverview,
+    refetchInterval: 5_000,
+  });
+  return {
+    nodes: query.data?.nodes ?? emptyNodes,
+    master: query.data?.master,
+    fleet: query.data?.fleet,
+    nodesUpdatedAt: query.dataUpdatedAt,
+    loading: query.isFetching,
+    fetched: query.data !== undefined || query.isError,
+    fetchError: query.isLoadingError ? query.error.message : '',
+    refreshError: query.isRefetchError ? query.error.message : '',
+    refetch: query.refetch,
+  };
+}
 
 export interface NodeTotals {
   total: number;

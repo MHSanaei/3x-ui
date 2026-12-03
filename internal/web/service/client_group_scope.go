@@ -205,13 +205,14 @@ func (scope groupClientScope) selectionEmails(db *gorm.DB, selection GroupClient
 		}
 		return emails, nil
 	case "allMatching":
-		return scope.frozenEmails(q, selection)
+		rows, err := scope.frozenClients(q, selection)
+		return groupClientEmails(rows), err
 	default:
 		return nil, fmt.Errorf("invalid client group selection mode")
 	}
 }
 
-func (scope groupClientScope) frozenEmails(q *gorm.DB, selection GroupClientSelection) ([]string, error) {
+func (scope groupClientScope) frozenClients(q *gorm.DB, selection GroupClientSelection) ([]groupClientIdentity, error) {
 	cutoff, digest, ok := strings.Cut(selection.ScopeToken, ".")
 	maxID, parseErr := strconv.Atoi(cutoff)
 	if !ok || parseErr != nil || maxID < 0 || len(digest) != sha256.Size*2 || len(selection.ClientIDs) != 0 ||
@@ -229,7 +230,7 @@ func (scope groupClientScope) frozenEmails(q *gorm.DB, selection GroupClientSele
 	}
 	defer rows.Close()
 	h := scope.digest(selection.Search)
-	var emails []string
+	var clients []groupClientIdentity
 	for rows.Next() {
 		var id int
 		var email string
@@ -240,7 +241,7 @@ func (scope groupClientScope) frozenEmails(q *gorm.DB, selection GroupClientSele
 		if _, skip := excluded[id]; skip {
 			delete(excluded, id)
 		} else {
-			emails = append(emails, email)
+			clients = append(clients, groupClientIdentity{ID: id, Email: email})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -249,21 +250,7 @@ func (scope groupClientScope) frozenEmails(q *gorm.DB, selection GroupClientSele
 	if len(excluded) != 0 || groupClientToken(h, maxID) != selection.ScopeToken {
 		return nil, errGroupSelectionStale
 	}
-	return emails, nil
-}
-
-func (s *ClientService) GroupOperationEmails(ctx context.Context, group, token string) ([]string, error) {
-	db := database.GetDB().WithContext(ctx)
-	scope, err := findGroupClientScope(db, group, "remove")
-	if err != nil {
-		return nil, err
-	}
-	if token != "" {
-		return scope.selectionEmails(db, GroupClientSelection{Mode: "allMatching", ScopeToken: token})
-	}
-	var emails []string
-	err = scope.candidates(db).Order("c.id").Pluck("c.email", &emails).Error
-	return emails, err
+	return clients, nil
 }
 
 func (s *ClientService) ChangeGroupSelection(ctx context.Context, group, mode string, selection GroupClientSelection) (int, error) {
