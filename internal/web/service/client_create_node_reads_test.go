@@ -238,9 +238,13 @@ func TestSlimAttachUsesLockedFlowAndPreservesRawAdd(t *testing.T) {
 	const hook = "test:disable-flow-after-attach-preparation-read"
 	var disable sync.Once
 	if err := query.After("gorm:query").Register(hook, func(tx *gorm.DB) {
-		if ib, ok := tx.Statement.Dest.(*model.Inbound); ok && ib.Id == target.Id && tx.Error == nil {
-			disable.Do(func() { _ = tx.AddError(db.Model(target).Update("disable_flow", true).Error) })
+		if tx.Error != nil || tx.Statement.Table != "inbounds" {
+			return
 		}
+		if ib, ok := tx.Statement.Dest.(*model.Inbound); ok && ib.Id != target.Id {
+			return
+		}
+		disable.Do(func() { _ = tx.AddError(db.Model(target).Update("disable_flow", true).Error) })
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +280,8 @@ func TestSlimUpdateRebasesConcurrentSettings(t *testing.T) {
 	if editErr != nil {
 		t.Fatal(editErr)
 	}
-	if len(reads.sizes) != 4 || reads.sizes[0] != 0 || reads.sizes[1] == 0 || reads.sizes[2] == 0 || reads.sizes[3] == 0 {
-		t.Fatalf("update settings reads = %v, want empty preparation plus full locked, renewal and transactional reads", reads.sizes)
+	if len(reads.sizes) != 2 || reads.sizes[0] == 0 || reads.sizes[1] == 0 {
+		t.Fatalf("update settings reads = %v, want renewal read plus single transactional read", reads.sizes)
 	}
 	requireNeighbourRenewed(t, ib.Id)
 	if saved, ok := settingsClient(t, ib.Id, current.Email); !ok || saved.Comment != current.Comment {

@@ -407,6 +407,7 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 		emailSet[e] = struct{}{}
 	}
 
+	var modifiedInbounds []int
 	for _, ibID := range inboundIDs {
 		var ib model.Inbound
 		if err := tx.First(&ib, ibID).Error; err != nil {
@@ -450,11 +451,15 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 				tx.Rollback()
 				return 0, err
 			}
+			modifiedInbounds = append(modifiedInbounds, ib.Id)
 		}
 	}
 
 	if err := tx.Commit().Error; err != nil {
 		return 0, err
+	}
+	for _, ibID := range modifiedInbounds {
+		InvalidateInboundSettingsCache(ibID)
 	}
 	return int(affected), nil
 }
@@ -462,6 +467,7 @@ func (s *ClientService) AddToGroup(emails []string, group string) (int, error) {
 func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs *[]string) (int, error) {
 	db := database.GetDB()
 	affected := 0
+	var modifiedInbounds []int
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var hostGroupValues []string
 		if hostGroupIDs != nil {
@@ -588,12 +594,16 @@ func (s *ClientService) replaceGroupValue(oldName, newName string, hostGroupIDs 
 				if err := tx.Save(&ib).Error; err != nil {
 					return err
 				}
+				modifiedInbounds = append(modifiedInbounds, ib.Id)
 			}
 		}
 		return nil
 	})
 	if err != nil {
 		return 0, err
+	}
+	for _, ibID := range modifiedInbounds {
+		InvalidateInboundSettingsCache(ibID)
 	}
 	return affected, nil
 }

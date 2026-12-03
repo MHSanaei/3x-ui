@@ -1060,6 +1060,7 @@ func (s *InboundService) ResetInboundTraffic(id int) (bool, error) {
 
 func (s *InboundService) DelDepletedClients(id int) (err error) {
 	var deletedInbounds []model.Inbound
+	var invalidatedIDs []int
 	err = runSerializedTx(func(tx *gorm.DB) error {
 		// Collect depleted emails globally — a shared-email row owned by one
 		// inbound depletes every sibling that lists the email.
@@ -1124,6 +1125,7 @@ func (s *InboundService) DelDepletedClients(id int) (err error) {
 			}
 			if len(newClients) == 0 {
 				deletedInbounds = append(deletedInbounds, *inbound)
+				invalidatedIDs = append(invalidatedIDs, inbound.Id)
 				if err := s.deleteInboundRow(tx, inbound.Id); err != nil {
 					return err
 				}
@@ -1143,6 +1145,7 @@ func (s *InboundService) DelDepletedClients(id int) (err error) {
 			if err := tx.Save(inbound).Error; err != nil {
 				return err
 			}
+			invalidatedIDs = append(invalidatedIDs, inbound.Id)
 			survivingClients, gcErr := s.GetClients(inbound)
 			if gcErr != nil {
 				return gcErr
@@ -1201,6 +1204,9 @@ func (s *InboundService) DelDepletedClients(id int) (err error) {
 	})
 	if err != nil {
 		return err
+	}
+	for _, ibID := range invalidatedIDs {
+		InvalidateInboundSettingsCache(ibID)
 	}
 	for i := range deletedInbounds {
 		inbound := &deletedInbounds[i]

@@ -254,11 +254,6 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	}
 	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 
-	var settings map[string]any
-	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
-		return false, err
-	}
-
 	// Match by email — the client's stable identity (see Delete). Removes every
 	// entry carrying a wanted email, independent of credential drift.
 	wanted := make(map[string]struct{}, len(recs))
@@ -268,48 +263,65 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		}
 	}
 
-	interfaceClients, ok := settings["clients"].([]any)
-	if !ok {
-		return false, common.NewError("invalid clients format in inbound settings")
-	}
-
 	type removedClient struct {
 		email      string
 		needApiDel bool
 	}
-	removed := make([]removedClient, 0, len(wanted))
-	newClients := make([]any, 0, len(interfaceClients))
-	for _, client := range interfaceClients {
-		c, ok := client.(map[string]any)
-		if !ok {
-			newClients = append(newClients, client)
-			continue
-		}
-		email, _ := c["email"].(string)
-		if _, hit := wanted[email]; hit && email != "" {
-			enable, _ := c["enable"].(bool)
-			removed = append(removed, removedClient{email: email, needApiDel: enable})
-			continue
-		}
-		newClients = append(newClients, client)
-	}
-
-	if len(removed) == 0 {
-		return false, nil
-	}
-
 	db := database.GetDB()
-	newClients = compactOrphans(db, newClients)
-	if newClients == nil {
-		newClients = []any{}
+	var removed []removedClient
+	var newSettingsStr string
+	if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, wanted); ok {
+		if len(fastRemoved) == 0 {
+			return false, nil
+		}
+		removed = make([]removedClient, len(fastRemoved))
+		for i, r := range fastRemoved {
+			removed[i] = removedClient{email: r.email, needApiDel: r.enable}
+		}
+		newSettingsStr = fastRaw
+	} else {
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
+			return false, err
+		}
+		interfaceClients, ok := settings["clients"].([]any)
+		if !ok {
+			return false, common.NewError("invalid clients format in inbound settings")
+		}
+		removed = make([]removedClient, 0, len(wanted))
+		newClients := make([]any, 0, len(interfaceClients))
+		for _, client := range interfaceClients {
+			c, ok := client.(map[string]any)
+			if !ok {
+				newClients = append(newClients, client)
+				continue
+			}
+			email, _ := c["email"].(string)
+			if _, hit := wanted[email]; hit && email != "" {
+				enable, _ := c["enable"].(bool)
+				removed = append(removed, removedClient{email: email, needApiDel: enable})
+				continue
+			}
+			newClients = append(newClients, client)
+		}
+		if len(removed) == 0 {
+			return false, nil
+		}
+		newClients = compactOrphans(db, newClients)
+		if newClients == nil {
+			newClients = []any{}
+		}
+		settings["clients"] = newClients
+		encoded, err := json.MarshalIndent(settings, "", "  ")
+		if err != nil {
+			return false, err
+		}
+		newSettingsStr = string(encoded)
 	}
-	settings["clients"] = newClients
-	newSettings, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return false, err
-	}
+
 	prevSettings := oldInbound.Settings
-	oldInbound.Settings = string(newSettings)
+	oldInbound.Settings = newSettingsStr
+	newSettings := []byte(newSettingsStr)
 
 	var sharedSet map[string]bool
 	if !keepTraffic {
@@ -637,47 +649,8 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		}
 	}
 	for _, client := range clients {
-		if strings.TrimSpace(client.Email) == "" {
-			return false, common.NewError("client email is required")
-		}
-		switch oldInbound.Protocol {
-		case "trojan", "masque":
-			if client.Password == "" {
-				return false, common.NewError("empty client ID")
-			}
-		case "shadowsocks":
-			if client.Email == "" {
-				return false, common.NewError("empty client ID")
-			}
-		case "hysteria":
-			if client.Auth == "" {
-				return false, common.NewError("empty client ID")
-			}
-		case "wireguard", "amneziawg":
-			if client.PublicKey == "" {
-				return false, common.NewError("wireguard client requires a key")
-			}
-		case "mtproto":
-			if client.Secret == "" {
-				return false, common.NewError("mtproto client requires a secret")
-			}
-			if client.AdTag != "" && !model.ValidMtprotoAdTag(client.AdTag) {
-				return false, common.NewError("mtproto client ad tag must be 32 hex characters")
-			}
-		case "tuic":
-			if client.ID == "" {
-				return false, common.NewError("empty client ID")
-			}
-			if client.Password == "" {
-				return false, common.NewError("tuic client requires a password")
-			}
-			if client.Email == "" {
-				return false, common.NewError("empty client email")
-			}
-		default:
-			if client.ID == "" {
-				return false, common.NewError("empty client ID")
-			}
+		if err := validateClientRequiredCredentials(oldInbound.Protocol, client); err != nil {
+			return false, err
 		}
 		if oldInbound.Protocol == model.AmneziaWG {
 			if hit := inboundSvc.checkForwardedPortsConflict(portCtx, client.ForwardedPortsSpec()); hit != "" {
@@ -1378,49 +1351,60 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 	}
 	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
 
-	var settings map[string]any
-	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
-		return false, err
-	}
-
-	interfaceClients, ok := settings["clients"].([]any)
-	if !ok {
-		return false, common.NewError("invalid clients format in inbound settings")
-	}
-
-	var newClients []any
-	needApiDel := false
-	found := false
-
-	for _, client := range interfaceClients {
-		c, ok := client.(map[string]any)
-		if !ok {
-			continue
-		}
-		if cEmail, ok := c["email"].(string); ok && cEmail == email {
-			found = true
-			needApiDel, _ = c["enable"].(bool)
-		} else {
-			newClients = append(newClients, client)
-		}
-	}
-
-	if !found && (!fullDelete || oldInbound.NodeID == nil) {
-		return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
-	}
 	db := database.GetDB()
-	newClients = compactOrphans(db, newClients)
-	if newClients == nil {
-		newClients = []any{}
-	}
-	settings["clients"] = newClients
-	newSettings, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return false, err
+	needApiDel := false
+	var newSettingsStr string
+	if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, map[string]struct{}{email: {}}); ok {
+		if len(fastRemoved) == 0 && (!fullDelete || oldInbound.NodeID == nil) {
+			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
+		}
+		for _, r := range fastRemoved {
+			if r.enable {
+				needApiDel = true
+			}
+		}
+		newSettingsStr = fastRaw
+	} else {
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
+			return false, err
+		}
+		interfaceClients, ok := settings["clients"].([]any)
+		if !ok {
+			return false, common.NewError("invalid clients format in inbound settings")
+		}
+		var newClients []any
+		found := false
+		for _, client := range interfaceClients {
+			c, ok := client.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cEmail, ok := c["email"].(string); ok && cEmail == email {
+				found = true
+				needApiDel, _ = c["enable"].(bool)
+			} else {
+				newClients = append(newClients, client)
+			}
+		}
+		if !found && (!fullDelete || oldInbound.NodeID == nil) {
+			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
+		}
+		newClients = compactOrphans(db, newClients)
+		if newClients == nil {
+			newClients = []any{}
+		}
+		settings["clients"] = newClients
+		encoded, err := json.MarshalIndent(settings, "", "  ")
+		if err != nil {
+			return false, err
+		}
+		newSettingsStr = string(encoded)
 	}
 
 	prevSettings := oldInbound.Settings
-	oldInbound.Settings = string(newSettings)
+	oldInbound.Settings = newSettingsStr
+	newSettings := []byte(newSettingsStr)
 
 	emailShared, err := inboundSvc.emailUsedByOtherInbounds(db, email, inboundId)
 	if err != nil {
