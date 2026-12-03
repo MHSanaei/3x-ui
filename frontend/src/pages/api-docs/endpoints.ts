@@ -305,6 +305,16 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/inbounds/catalog',
+        summary:
+          'List inbound metadata for the authenticated user. Returns id, tag, remark, listen, protocol, and port for remote ID lookup and reconciliation.',
+        description:
+          'Available to panel sessions, admin, node-admin, and node-sync tokens. The catalog queries only metadata columns. An empty catalog is returned as an empty array.',
+        responseSchema: 'RemoteInboundOption',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'GET',
         path: '/panel/api/inbounds/options',
         summary:
           'Lightweight picker projection of the authenticated user’s inbounds. Returns id, remark, tag, protocol, port, a server-computed tlsFlowCapable flag (true for VLESS on TCP with tls or reality, or on XHTTP with VLESS encryption / vlessenc enabled), and ssMethod (the Shadowsocks cipher, empty for non-Shadowsocks inbounds — used by the client UI to generate a valid Shadowsocks 2022 PSK). Use this for dropdowns and attach pickers — it skips settings, streamSettings, and clientStats so the payload stays small even on panels with thousands of clients.',
@@ -332,6 +342,34 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/get/:id',
         summary: 'Fetch a single inbound by numeric ID.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/:id/info',
+        summary:
+          'Load inbound information and the first compatible client or a page of up to 50 tunnel peers.',
+        description:
+          'Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset.',
+        params: [
+          { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+        ],
+        responseSchema: 'InboundInfoPage',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/:id/peerExport',
+        summary: 'Stream the source pages for a WireGuard or AmneziaWG peer export.',
+        description:
+          'Returns newline-delimited InboundInfoPage objects from one stored snapshot. Each contains at most 50 peers. Export consumers must check offsets and the total before publishing a completed download.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' }],
+        responses: {
+          '200': {
+            description: 'Ordered peer pages from one inbound snapshot.',
+            content: { 'application/x-ndjson': { schema: { type: 'string' } } },
+          },
+          '400': { description: 'Invalid inbound or no tunnel peers available for export.' },
+        },
       },
       {
         method: 'POST',
@@ -1115,6 +1153,21 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/clients/userSuggestions',
+        summary: 'Return up to 50 client emails for the routing rule user picker.',
+        params: [
+          {
+            name: 'search',
+            in: 'query',
+            type: 'string',
+            desc: 'Optional case-insensitive substring. Percent and underscore are literal.',
+            optional: true,
+          },
+        ],
+        responseSchema: 'ClientEmailSuggestions',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/clients/list/paged',
         summary:
           'Filter, sort, and paginate clients on the server. Each item is a slim row (no uuid/password/auth/flow/security/reverse/tgId) so the clients page can ship 25-ish rows in a few KB instead of the full table. The response also includes a summary computed across the full DB row set so dashboard counters stay stable as the user paginates or filters: the *Count fields are exact, while the email arrays beside them stop at 200 entries so the payload does not grow with the panel. Page size capped at 200; fetch /get/:email to obtain the full per-client payload for an edit/info modal.',
@@ -1650,14 +1703,18 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/clients/bulkAdjust',
-        description: bulkClientNodeApplyDescription,
         summary:
           'Shift expiry and/or traffic quota for many clients in one call. addDays/addBytes may be negative. Clients with unlimited expiry (expiryTime=0) or unlimited traffic (totalGB=0) are skipped for the corresponding field — bulk extend never converts unlimited to limited. A client that was auto-disabled solely because it was depleted (expired or over quota) is automatically re-enabled — locally and on its node — when the adjustment lifts it out of depletion; a manually-disabled or still-depleted client is left disabled. The optional flow directive sets the XTLS flow on every client: "none" clears it, "xtls-rprx-vision"/"xtls-rprx-vision-udp443" set it where the inbound supports it (omit or "" to leave it unchanged). The optional limitHwid sets maximum registered devices (0 = unlimited). The optional adTag sets MTProto Telegram sponsor channel ("none" clears). Alternatively, send externalLinks to append external share links and http(s) subscriptions to each selected client in one transaction. This mode cannot be combined with other adjustments. Existing entries, metadata, and ordering are preserved. Duplicates match (kind, value) per client, including repeated input rows; the first entry wins. Missing clients are not written and appear in skipped. externalLinks.added counts inserted rows, externalLinks.skipped counts duplicate rows across found clients, externalLinks.errors counts missing clients, and adjusted counts clients receiving at least one new row. Validation or database failure aborts the whole append without writes. Repeating an append is idempotent and does not restart Xray.',
+        description:
+          bulkClientNodeApplyDescription +
+          ' Send emails for explicit clients or group for server-resolved members. Optionally send an unfiltered remove scopeToken from clientPage to reject stale membership while excluding clients created after the scope was frozen. Clients are checked before their first write. If a client changes groups after its first commit, the adjustment continues for the same client identity. Group responses include skippedCount and at most 20 representative skip records.',
         requestSchema: {
           type: 'object',
-          required: ['emails'],
+          oneOf: [{ required: ['emails'] }, { required: ['group'] }],
           properties: {
             emails: { type: 'array', items: { type: 'string' }, minItems: 1 },
+            group: { type: 'string', minLength: 1 },
+            scopeToken: { type: 'string' },
             addDays: { type: 'integer' },
             addBytes: { type: 'integer' },
             flow: { type: 'string' },
@@ -1716,10 +1773,22 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/clients/bulkDel',
-        description: bulkClientNodeApplyDescription,
         summary:
-          'Delete many clients in one call. The server processes the list sequentially so each delete sees the committed state of the previous one — avoids the race the per-email fan-out had on the panel side. Pass keepTraffic=true to retain the xray_client_traffic rows after deletion.',
-        body: '{\n  "emails": ["alice", "bob"],\n  "keepTraffic": false\n}',
+          'Delete clients identified by emails or by a server-resolved group. Set keepTraffic to retain client counters.',
+        description:
+          bulkClientNodeApplyDescription +
+          ' For group deletion, an unfiltered remove scopeToken from clientPage rejects stale membership before planning. Clients that leave the scope during the operation are skipped. Group responses include skippedCount and at most 20 representative skip records.',
+        requestSchema: {
+          type: 'object',
+          oneOf: [{ required: ['emails'] }, { required: ['group'] }],
+          properties: {
+            emails: { type: 'array', items: { type: 'string' } },
+            group: { type: 'string', minLength: 1 },
+            scopeToken: { type: 'string' },
+            keepTraffic: { type: 'boolean' },
+          },
+        },
+        body: JSON.stringify({ emails: ['alice', 'bob'], keepTraffic: false }, null, 2),
         responseSchema: 'BulkDeleteResult',
       },
       {
@@ -1727,23 +1796,92 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/bulkCreate',
         description: bulkClientNodeApplyDescription,
         summary:
-          'Create many clients in one call. Body is a JSON array of {client, inboundIds} payloads — the same shape /add accepts. Items are processed sequentially; per-email skip reasons are returned for items that fail (e.g., duplicate email). Triggers a single Xray restart at the end if any inbound was running.',
-        body: '[\n  {\n    "client": {\n      "email": "alice@example.com",\n      "totalGB": 53687091200,\n      "expiryTime": 0,\n      "limitHwid": 2,\n      "enable": true\n    },\n    "inboundIds": [7]\n  },\n  {\n    "client": {\n      "email": "bob@example.com",\n      "totalGB": 53687091200,\n      "expiryTime": 0,\n      "limitHwid": 0,\n      "enable": true\n    },\n    "inboundIds": [7, 9]\n  }\n]',
+          'Create many clients in one call. Use subIdPrefix to generate a subscription ID with an independent cryptographically random suffix. Omit client.subId or leave it empty on that item. The result includes per-email skip reasons.',
+        requestSchema: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['client', 'inboundIds'],
+            properties: {
+              client: {
+                type: 'object',
+                required: ['email'],
+                properties: {
+                  email: { type: 'string' },
+                  subId: { type: 'string' },
+                  totalGB: { type: 'integer' },
+                  expiryTime: { type: 'integer' },
+                  limitHwid: { type: 'integer' },
+                  enable: { type: 'boolean' },
+                },
+              },
+              inboundIds: { type: 'array', items: { type: 'integer' } },
+              subIdPrefix: {
+                type: 'string',
+                description: 'Optional readable prefix. The panel adds a random suffix.',
+              },
+            },
+          },
+        },
+        body: JSON.stringify(
+          [
+            {
+              client: { email: 'alice@example.com', totalGB: 53687091200, limitHwid: 2 },
+              inboundIds: [7],
+              subIdPrefix: 'team',
+            },
+            {
+              client: { email: 'bob@example.com', totalGB: 53687091200, limitHwid: 0 },
+              inboundIds: [7, 9],
+              subIdPrefix: 'team',
+            },
+          ],
+          null,
+          2,
+        ),
         responseSchema: 'BulkCreateResult',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/groups/bulkAdd',
         summary:
-          "Add many clients to a group in one call. Updates clients.group_name and patches the matching client entry inside every owning inbound's settings JSON in a single transaction. If the group name does not yet exist (in client_groups or as a derived label), it is auto-created as a persistent group. To clear the group label, use /groups/bulkRemove instead.",
-        body: '{\n  "emails": ["alice", "bob"],\n  "group": "customer-a"\n}',
+          "Move clients into a group and update every owning inbound's settings in the same transaction.",
+        description:
+          'Send one of emails, inboundId, or selection with the target group. Emails and inboundId can create the group. A picker selection targets an existing group and excludes current members. Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. A stale selection makes no changes.',
+        requestSchema: {
+          type: 'object',
+          required: ['group'],
+          oneOf: [
+            { required: ['emails'] },
+            { required: ['inboundId'] },
+            { required: ['selection'] },
+          ],
+          properties: {
+            group: { type: 'string', minLength: 1 },
+            emails: { type: 'array', items: { type: 'string' } },
+            inboundId: { type: 'integer', minimum: 1 },
+            selection: { $ref: '#/components/schemas/GroupClientSelection' },
+          },
+        },
+        body: JSON.stringify({ group: 'customer-a', inboundId: 7 }, null, 2),
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 2\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/groups/bulkRemove',
         summary:
-          "Clear the group label on many clients in one call. Inverse of /groups/bulkAdd. Clients themselves are kept — only the group label is cleared from clients.group_name and from each owning inbound's settings JSON. Groups become empty if all their members are removed.",
+          'Clear group membership and preserve the clients. Use either emails or a selection scoped to the named group.',
+        description:
+          'Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. Only members of the selected group are eligible. A stale selection makes no changes.',
+        requestSchema: {
+          type: 'object',
+          oneOf: [{ required: ['emails'] }, { required: ['group', 'selection'] }],
+          properties: {
+            group: { type: 'string', minLength: 1 },
+            emails: { type: 'array', items: { type: 'string' } },
+            selection: { $ref: '#/components/schemas/GroupClientSelection' },
+          },
+        },
         body: '{\n  "emails": ["alice", "bob"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 2\n  }\n}',
       },
@@ -1840,6 +1978,38 @@ export const sections: readonly Section[] = [
         params: [{ name: 'name', in: 'path', type: 'string', desc: 'Group name (URL-encoded).' }],
         body: '{\n  "hostGroupIds": ["cdn-front"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "hostGroupIds": ["cdn-front"]\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/groups/clientPage',
+        summary:
+          'Page through group candidates, members or subscription IDs. Pages are one-based with a fixed size of 100 and an exact total.',
+        description:
+          'Add mode excludes current members. Remove mode selects current members. Links mode selects members with a subscription ID. Search matches email, comment and group. freeze=true returns only the matching count, a scope token and the maximum ID for an add or remove selection. For subsequent pages, send maxId and scopeSearch to mark rows inside the frozen filter.',
+        params: [
+          { name: 'group', in: 'query', type: 'string', desc: 'Group name.' },
+          { name: 'mode', in: 'query', type: 'string', enum: ['add', 'remove', 'links'] },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+          { name: 'search', in: 'query', type: 'string', optional: true },
+          { name: 'freeze', in: 'query', type: 'boolean', optional: true },
+          { name: 'scopeSearch', in: 'query', type: 'string', optional: true },
+          { name: 'maxId', in: 'query', type: 'integer', optional: true },
+        ],
+        responseSchema: 'GroupClientPage',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/groups/subLinks/export',
+        summary:
+          'Stream all subscription links for a group as tab-separated text. Each row has an email and regular link, followed by a JSON link when enabled.',
+        params: [{ name: 'group', in: 'query', type: 'string', desc: 'Group name.' }],
+        responses: {
+          '200': {
+            description: 'Complete subscription link export.',
+            content: { 'text/plain': { schema: { type: 'string' } } },
+          },
+          '400': { description: 'Missing group or subscriptions disabled.' },
+        },
       },
       {
         method: 'GET',
@@ -1964,7 +2134,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/onlinesByGuid',
         summary:
-          'Online client emails grouped by the panelGuid of the node that physically hosts each client. The local panel uses its own GUID; each node (at any depth in a chain) uses its GUID. Lets the inbounds page attribute online status to the real node instead of the intermediate one it syncs through.',
+          'Online client emails grouped by the panelGuid of the node that physically hosts each client. The local panel uses its own GUID; each node (at any depth in a chain) uses its GUID. An empty list means the node reported no online clients. An absent GUID means there is no usable report.',
         response:
           '{\n  "success": true,\n  "obj": {\n    "a1b2-...": ["user1"],\n    "c3d4-...": ["user1", "user2"]\n  }\n}',
       },
@@ -1980,7 +2150,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/activeInbounds',
         summary:
-          "Inbound tags that carried traffic within the heartbeat window, grouped by the hosting node's panelGuid. Pairs with onlinesByGuid so the inbounds page only marks a multi-inbound client online on the inbounds it actually used. Nodes that do not report per-inbound activity are absent.",
+          "Inbound tags that carried traffic within the heartbeat window, grouped by the hosting node's panelGuid. Use with onlinesByGuid to scope online counts. An empty list means no active tags, an absent GUID means there is no usable report, and null means a confirmed legacy node lacks the activity endpoint. The reserved NUL tag (U+0000) marks a partial report. Inbounds whose tags are absent remain unknown.",
         response:
           '{\n  "success": true,\n  "obj": {\n    "a1b2-...": ["in-443-tcp", "in-8443-tcp"]\n  }\n}',
       },
@@ -2071,6 +2241,13 @@ export const sections: readonly Section[] = [
           'List every configured node with its connection details, health, and last heartbeat patch.',
         responseSchema: 'NodeView',
         responseSchemaArray: true,
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/nodes/overview',
+        summary:
+          'Read the local panel, unique fleet client counts and sampled remote host telemetry.',
+        responseSchema: 'NodeOverview',
       },
       {
         method: 'POST',

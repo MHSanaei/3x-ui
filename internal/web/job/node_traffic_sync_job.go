@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strings"
 	"sync"
@@ -114,6 +115,11 @@ func (j *NodeTrafficSyncJob) Run() {
 		return
 	}
 	defer j.dispatch.Unlock()
+	end, allowed := service.BeginDatabaseWork()
+	if !allowed {
+		return
+	}
+	defer end()
 	mgr := runtime.GetManager()
 	if j.closed || mgr == nil {
 		return
@@ -150,6 +156,15 @@ func (j *NodeTrafficSyncJob) Run() {
 		if j.hadNodes && !j.publishing {
 			j.startPeriodicWorker("node-traffic-publish", &j.publishing, j.publishTraffic)
 			j.hadNodes = false
+		} else if websocket.HasClients() && !j.inboundService.HasFreshXrayOnlineSample() {
+			// Standalone panels also need to refresh attribution while Xray is unpolled.
+			j.startPeriodicWorker("local-online-publish", &j.publishing, func() {
+				websocket.BroadcastTraffic(map[string]any{
+					"nodeTraffics":   []*xray.Traffic{},
+					"onlineByGuid":   j.inboundService.GetOnlineClientsByGuid(),
+					"activeInbounds": j.inboundService.GetActiveInboundsByGuid(),
+				})
+			})
 		}
 		return
 	}
@@ -197,7 +212,10 @@ func (j *NodeTrafficSyncJob) Run() {
 				j.inFlight--
 				j.dispatch.Unlock()
 			}()
-			j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+			if end, allowed := service.BeginDatabaseWork(); allowed {
+				defer end()
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+			}
 		})
 	}
 
@@ -224,7 +242,10 @@ func (j *NodeTrafficSyncJob) startPeriodicWorker(name string, busy *bool, work f
 			*busy = false
 			j.dispatch.Unlock()
 		}()
-		work()
+		if end, allowed := service.BeginDatabaseWork(); allowed {
+			defer end()
+			work()
+		}
 	})
 }
 
@@ -655,7 +676,10 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 
 	nodeIps, err := rt.FetchAllClientIps(ipCtx)
 	if err == nil && len(nodeIps) > 0 {
-		if err := j.inboundService.MergeNodeClientIps(n.Id, nodeIps); err != nil {
+		if err := j.inboundService.MergePolledNodeClientIps(ipCtx, n, nodeIps); err != nil {
+			if errors.Is(err, service.ErrIneligibleNodeIPReport) {
+				return
+			}
 			logger.Warningf("node traffic sync: merge client ips from %s failed: %v", n.Name, err)
 		}
 	} else if err != nil {
@@ -688,7 +712,8 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	} else {
 		j.noGuidIpEndpoint.Delete(n.Id)
 		if len(guidTrees) > 0 {
-			if err := j.inboundService.MergeClientIpsByGuid(n, guidTrees); err != nil {
+			if err := j.inboundService.MergePolledClientIpsByGuid(ipCtx, n, guidTrees); err != nil &&
+				!errors.Is(err, service.ErrIneligibleNodeIPReport) {
 				logger.Warningf("node traffic sync: merge client ip attribution from %s failed: %v", n.Name, err)
 			}
 		}

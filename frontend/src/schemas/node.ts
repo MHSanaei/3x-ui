@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NodeFleetCountsSchema, NodeMasterViewSchema, NodeTelemetrySchema } from '@/generated/zod';
 
 export const NodeRecordSchema = z
   .object({
@@ -23,6 +24,7 @@ export const NodeRecordSchema = z
     panelVersion: z.string().optional(),
     uptimeSecs: z.number().optional(),
     unavailableMetrics: z.array(z.string()).optional(),
+    telemetry: NodeTelemetrySchema.optional(),
     inboundCount: z.number().optional(),
     clientCount: z.number().optional(),
     onlineCount: z.number().optional(),
@@ -54,6 +56,11 @@ export const NodeRecordSchema = z
   .loose();
 
 export const NodeListSchema = z.array(NodeRecordSchema);
+export const NodeOverviewSchema = z.object({
+  nodes: NodeListSchema,
+  master: NodeMasterViewSchema,
+  fleet: NodeFleetCountsSchema,
+});
 
 export const ProbeResultSchema = z
   .object({

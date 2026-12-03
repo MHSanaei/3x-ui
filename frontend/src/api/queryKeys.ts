@@ -8,6 +8,7 @@ export const keys = {
   nodes: {
     root: () => ['nodes'] as const,
     list: () => ['nodes', 'list'] as const,
+    overview: () => ['nodes', 'overview'] as const,
   },
   hosts: {
     root: () => ['hosts'] as const,
@@ -34,8 +35,11 @@ export const keys = {
   },
   clients: {
     root: () => ['clients'] as const,
+    subLinks: (selection: { email: string; id: number }[]) =>
+      ['clients', 'subLinks', selection] as const,
     list: (params: unknown) => ['clients', 'list', params] as const,
     all: () => ['clients', 'all'] as const,
+    userSuggestions: (search: string | null) => ['clients', 'userSuggestions', search] as const,
     onlines: () => ['clients', 'onlines'] as const,
     onlinesByGuid: () => ['clients', 'onlinesByGuid'] as const,
     activeInbounds: () => ['clients', 'activeInbounds'] as const,

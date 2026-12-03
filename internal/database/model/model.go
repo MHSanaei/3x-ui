@@ -922,10 +922,11 @@ type Node struct {
 	MemPct        float64 `json:"memPct" example:"45.1"`
 	UptimeSecs    uint64  `json:"uptimeSecs" example:"86400"`
 	// Nil on legacy rows and responses: zero remains a valid measured value.
-	UnavailableMetrics []string `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
-	NetUp              uint64   `json:"netUp" gorm:"column:net_up" example:"1048576"`
-	NetDown            uint64   `json:"netDown" gorm:"column:net_down" example:"2097152"`
-	LastError          string   `json:"lastError"`
+	UnavailableMetrics []string       `json:"unavailableMetrics,omitempty" gorm:"serializer:json;column:unavailable_metrics"`
+	Telemetry          *NodeTelemetry `json:"telemetry,omitempty" gorm:"serializer:json;type:text"`
+	NetUp              uint64         `json:"netUp" gorm:"column:net_up" example:"1048576"`
+	NetDown            uint64         `json:"netDown" gorm:"column:net_down" example:"2097152"`
+	LastError          string         `json:"lastError"`
 
 	// XrayState and XrayError are captured from the remote node's /panel/api/server/status
 	// during heartbeats. They let the central panel distinguish "panel API reachable"
@@ -980,8 +981,11 @@ type NodeSummary struct {
 	PanelVersion  string `json:"panelVersion"`
 	XrayVersion   string `json:"xrayVersion"`
 	// XrayState/XrayError forwarded so masters can surface xray failure on transitive sub-nodes too.
-	XrayState string `json:"xrayState"`
-	XrayError string `json:"xrayError,omitempty"`
+	XrayState string         `json:"xrayState"`
+	XrayError string         `json:"xrayError,omitempty"`
+	Enabled   *bool          `json:"enabled,omitempty"`
+	BasePath  string         `json:"basePath,omitempty"`
+	Telemetry *NodeTelemetry `json:"telemetry,omitempty"`
 }
 
 type ClientReverse struct {

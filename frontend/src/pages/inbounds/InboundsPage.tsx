@@ -50,7 +50,7 @@ import { InboundList } from './list';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
 const CloneInboundModal = lazy(() => import('./CloneInboundModal'));
-const InboundInfoModal = lazy(() => import('./info/InboundInfoModal'));
+const InboundInfoModal = lazy(() => import('./info/PagedInboundInfoModal'));
 const AttachClientsModal = lazy(() => import('./clients/AttachClientsModal'));
 const AttachExistingClientsModal = lazy(() => import('./clients/AttachExistingClientsModal'));
 const DetachClientsModal = lazy(() => import('./clients/DetachClientsModal'));
@@ -73,12 +73,6 @@ type RowAction =
 
 type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 
-interface ClientMatchTarget {
-  id?: string;
-  email?: string;
-  password?: string;
-}
-
 export default function InboundsPage() {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
@@ -89,6 +83,7 @@ export default function InboundsPage() {
     fetchError,
     dbInbounds,
     clientCount,
+    clientCountsPending,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,
@@ -161,9 +156,10 @@ export default function InboundsPage() {
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
   const [formDbInbound, setFormDbInbound] = useState<DBInbound | null>(null);
 
-  const [infoOpen, setInfoOpen] = useState(false);
-  const [infoDbInbound, setInfoDbInbound] = useState<DBInbound | null>(null);
-  const [infoClientIndex, setInfoClientIndex] = useState(0);
+  const [infoTarget, setInfoTarget] = useState<{
+    inbound: DBInbound;
+    projectInbound: (detail: DBInbound) => DBInbound;
+  } | null>(null);
 
   const [attachOpen, setAttachOpen] = useState(false);
   const [attachSource, setAttachSource] = useState<DBInbound | null>(null);
@@ -173,7 +169,7 @@ export default function InboundsPage() {
   const [detachSource, setDetachSource] = useState<DBInbound | null>(null);
 
   const [groupOpen, setGroupOpen] = useState(false);
-  const [groupSource, setGroupSource] = useState<DBInbound | null>(null);
+  const [groupSourceID, setGroupSourceID] = useState<number | null>(null);
 
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloneSource, setCloneSource] = useState<DBInbound | null>(null);
@@ -205,8 +201,8 @@ export default function InboundsPage() {
   );
 
   const infoNodeAddress = useMemo(
-    () => hostOverrideFor(infoDbInbound),
-    [infoDbInbound, hostOverrideFor],
+    () => hostOverrideFor(infoTarget?.inbound ?? null),
+    [infoTarget, hostOverrideFor],
   );
 
   const openText = useCallback(
@@ -309,26 +305,6 @@ export default function InboundsPage() {
     },
     [dbInbounds, projectChildThroughMaster],
   );
-
-  const findClientIndex = useCallback((dbInbound: DBInbound, client: ClientMatchTarget | null) => {
-    if (!client) return 0;
-    const settings = coerceInboundJsonField(dbInbound.settings) as {
-      clients?: ClientMatchTarget[];
-    };
-    const clients = settings.clients || [];
-    const idx = clients.findIndex((c) => {
-      if (!c) return false;
-      switch (dbInbound.protocol) {
-        case 'trojan':
-        case 'shadowsocks':
-        case 'masque':
-          return c.password === client.password && c.email === client.email;
-        default:
-          return c.id === client.id && c.email === client.email;
-      }
-    });
-    return idx >= 0 ? idx : 0;
-  }, []);
 
   const exportInboundLinks = useCallback(
     (dbInbound: DBInbound) => {
@@ -558,7 +534,8 @@ export default function InboundsPage() {
 
   const confirmDelAllClients = useCallback(
     (dbInbound: DBInbound) => {
-      const count = clientCount[dbInbound.id]?.clients || 0;
+      const count = clientCount[dbInbound.id]?.clients;
+      if (count === undefined || count === 0) return;
       modal.confirm({
         title: t('pages.inbounds.delAllClientsConfirmTitle', { remark: dbInbound.remark, count }),
         content: t('pages.inbounds.delAllClientsConfirmContent'),
@@ -640,13 +617,11 @@ export default function InboundsPage() {
       // and then operate on the rehydrated record.
       const hydratingKeys: RowAction[] = [
         'edit',
-        'showInfo',
         'export',
         'subs',
         'clipboard',
         'clone',
         'attachClients',
-        'addToGroup',
       ];
       let target = dbInbound;
       if (hydratingKeys.includes(key)) {
@@ -658,9 +633,14 @@ export default function InboundsPage() {
           openEdit(target);
           break;
         case 'showInfo':
-          setInfoDbInbound(checkFallback(target));
-          setInfoClientIndex(findClientIndex(target, null));
-          setInfoOpen(true);
+          // Keep the fallback context for this open dialog across traffic pushes.
+          setInfoTarget({
+            inbound: target,
+            projectInbound: (detail) => {
+              detail.fallbackParent = target.fallbackParent;
+              return checkFallback(detail);
+            },
+          });
           break;
         case 'export':
           exportInboundLinks(target);
@@ -693,7 +673,7 @@ export default function InboundsPage() {
           setDetachOpen(true);
           break;
         case 'addToGroup':
-          setGroupSource(target);
+          setGroupSourceID(target.id);
           setGroupOpen(true);
           break;
         case 'clone':
@@ -705,9 +685,8 @@ export default function InboundsPage() {
     },
     [
       hydrateInbound,
-      openEdit,
       checkFallback,
-      findClientIndex,
+      openEdit,
       exportInboundLinks,
       exportInboundSubs,
       exportInboundClipboard,
@@ -796,6 +775,7 @@ export default function InboundsPage() {
                     <InboundList
                       dbInbounds={dbInbounds}
                       clientCount={clientCount}
+                      clientCountsPending={clientCountsPending}
                       onlineClients={onlineClients}
                       lastOnlineMap={lastOnlineMap}
                       inboundSpeed={inboundSpeed}
@@ -833,22 +813,25 @@ export default function InboundsPage() {
             availableNodesFetched={nodesFetched}
           />
         </LazyMount>
-        <LazyMount when={infoOpen}>
-          <InboundInfoModal
-            open={infoOpen}
-            onClose={() => setInfoOpen(false)}
-            dbInbound={infoDbInbound}
-            clientIndex={infoClientIndex}
-            expireDiff={expireDiff}
-            trafficDiff={trafficDiff}
-            ipLimitEnable={ipLimitEnable}
-            tgBotEnable={tgBotEnable}
-            subSettings={subSettings}
-            hosts={hosts}
-            lastOnlineMap={lastOnlineMap}
-            nodeAddress={infoNodeAddress}
-          />
-        </LazyMount>
+        {infoTarget && (
+          <LazyMount when>
+            <InboundInfoModal
+              open
+              onClose={() => setInfoTarget(null)}
+              key={infoTarget.inbound.id}
+              inboundID={infoTarget.inbound.id}
+              projectInbound={infoTarget.projectInbound}
+              expireDiff={expireDiff}
+              trafficDiff={trafficDiff}
+              ipLimitEnable={ipLimitEnable}
+              tgBotEnable={tgBotEnable}
+              subSettings={subSettings}
+              hosts={hosts}
+              lastOnlineMap={lastOnlineMap}
+              nodeAddress={infoNodeAddress}
+            />
+          </LazyMount>
+        )}
         <LazyMount when={attachOpen}>
           <AttachClientsModal
             open={attachOpen}
@@ -874,14 +857,17 @@ export default function InboundsPage() {
             source={detachSource}
           />
         </LazyMount>
-        <LazyMount when={groupOpen}>
-          <AddClientsToGroupModal
-            open={groupOpen}
-            onClose={() => setGroupOpen(false)}
-            onAdded={refresh}
-            source={groupSource}
-          />
-        </LazyMount>
+        {groupSourceID !== null && (
+          <LazyMount when={groupOpen}>
+            <AddClientsToGroupModal
+              open={groupOpen}
+              onClose={() => setGroupOpen(false)}
+              onAdded={refresh}
+              inboundId={groupSourceID}
+              count={clientCount[groupSourceID]?.clients ?? 0}
+            />
+          </LazyMount>
+        )}
         <LazyMount when={cloneOpen}>
           <CloneInboundModal
             open={cloneOpen}

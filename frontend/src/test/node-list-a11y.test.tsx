@@ -18,11 +18,10 @@ const failing: NodeRecord = {
   lastError: 'dial tcp 10.0.0.2:2053: i/o timeout',
 };
 
-function renderList(isMobile: boolean) {
+function renderList() {
   renderWithProviders(
     <NodeList
       nodes={[failing]}
-      isMobile={isMobile}
       selectedIds={[]}
       onSelectionChange={noop}
       onAdd={noop}
@@ -42,13 +41,13 @@ function renderList(isMobile: boolean) {
 // screen reader heard "exclamation-circle" and "switch" (s-ui#1293).
 describe('NodeList screen-reader names', () => {
   it('announces the node error from the status column', () => {
-    renderList(false);
+    renderList();
 
     expect(screen.getByRole('img', { name: failing.lastError }).tagName).toBe('SPAN');
   });
 
-  it.each([false, true])('names the enable switch (mobile=%s)', (isMobile) => {
-    renderList(isMobile);
+  it('names the enable switch', () => {
+    renderList();
 
     expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe(
       'true',

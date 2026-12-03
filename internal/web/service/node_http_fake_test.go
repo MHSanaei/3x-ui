@@ -25,20 +25,25 @@ type fakeNodeHTTP struct {
 	hits              map[string]int
 	caps              string
 	pendingClientAcks int
-	// hold makes every non-list request block until the master gives up.
+	clientAdds        []ClientCreatePayload
+	clientAddEvents   chan ClientCreatePayload
+	// hold makes requests outside inbound discovery block until the master gives up.
 	hold    bool
 	release chan struct{}
 }
 
 func newFakeNodeHTTP(t *testing.T) *fakeNodeHTTP {
 	t.Helper()
-	f := &fakeNodeHTTP{tags: map[string]int{}, hits: map[string]int{}, release: make(chan struct{})}
+	f := &fakeNodeHTTP{
+		tags: map[string]int{}, hits: map[string]int{}, release: make(chan struct{}),
+		clientAddEvents: make(chan ClientCreatePayload, 16),
+	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		f.mu.Lock()
 		w.Header().Set(wirecodec.CapsHeader, f.caps)
 		f.mu.Unlock()
-		if strings.HasSuffix(r.URL.Path, "/inbounds/list") {
+		if strings.HasSuffix(r.URL.Path, "/inbounds/catalog") || strings.HasSuffix(r.URL.Path, "/inbounds/list") {
 			f.mu.Lock()
 			f.hits["list"]++
 			type ent struct {
@@ -62,6 +67,20 @@ func newFakeNodeHTTP(t *testing.T) *fakeNodeHTTP {
 			f.pendingClientAcks--
 		}
 		f.mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/clients/add") {
+			var payload ClientCreatePayload
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			f.mu.Lock()
+			f.clientAdds = append(f.clientAdds, payload)
+			f.mu.Unlock()
+			select {
+			case f.clientAddEvents <- payload:
+			default:
+			}
+		}
 		if hold {
 			// Drain first: the server only notices a client disconnect once the
 			// body is consumed, and Close would otherwise wait on this forever.
