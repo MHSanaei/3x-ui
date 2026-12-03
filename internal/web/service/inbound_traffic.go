@@ -34,18 +34,27 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
 	var disabledNodeIDs []int
 	var remotePlans []trafficInboundUpdatePlan
+	var remoteTurns []*nodeConfigTurn
 	var renewed []string
 	committed := false
 	// The periodic poll takes the background lane: an operator's save or reset
 	// queued while a poll runs must not sit behind the next merge batch.
 	err = submitTrafficWriteBackground(func() error {
-		if err := database.GetDB().Transaction(account); err != nil {
+		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
+			return account(tx)
+		}); err != nil {
 			return err
 		}
 		// safeApply can recover a panic during maintenance after accounting committed.
 		committed = true
 		var inner error
 		needRestart, clientsDisabled, disabledNodeIDs, remotePlans, renewed, inner = s.maintainTrafficLocked()
+		if inner == nil {
+			remoteTurns = reserveTrafficRemoteTurns(remotePlans)
+		}
 		return inner
 	})
 	if err != nil {
@@ -55,9 +64,16 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 		}
 		return
 	}
+	defer func() {
+		for _, turn := range remoteTurns {
+			if turn != nil {
+				turn.release()
+			}
+		}
+	}()
 	s.resetMtprotoClientQuotas(renewed)
 	// Off the serial writer: a hanging node must not stall traffic accounting.
-	needRestart = s.applyTrafficRemotePlans(remotePlans) || needRestart
+	needRestart = s.applyTrafficRemotePlans(remotePlans, remoteTurns) || needRestart
 	if len(disabledNodeIDs) > 0 {
 		s.restartRemoteNodesOnDepletion(disabledNodeIDs)
 	}
@@ -80,6 +96,9 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, []int, []trafficIn
 	)
 	batch := newTrafficMutationBatch()
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := database.LockPostgresWriter(tx); err != nil {
+			return err
+		}
 		needRestart0, count, err := s.autoRenewClients(tx, batch)
 		if err != nil {
 			return fmt.Errorf("renew clients: %w", err)

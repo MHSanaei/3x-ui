@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { onlineStatusLabel } from './onlineStatusLabel';
 import { Modal, Tag } from 'antd';
 
 import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
@@ -133,9 +134,17 @@ export default function InboundStatsModal({
               <Tag color="green" className="client-count-tag">
                 {clientCount[record.id].clients}
               </Tag>
+              {clientCount[record.id].onlineAttribution &&
+                clientCount[record.id].online.length === 0 && (
+                  <Tag>
+                    {t('online')}: {onlineStatusLabel(clientCount[record.id], t)}
+                  </Tag>
+                )}
               {clientCount[record.id].online.length > 0 && (
                 <Tag color="blue">
                   {clientCount[record.id].online.length} {t('online')}
+                  {clientCount[record.id].onlineAttribution === 'node' &&
+                    ` (${t('pages.inbounds.node')})`}
                 </Tag>
               )}
               {clientCount[record.id].depleted.length > 0 && (

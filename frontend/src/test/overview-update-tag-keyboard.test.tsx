@@ -21,6 +21,8 @@ describe('OverviewActionBar update tag', () => {
         panelVersion="v3.10.1"
         latestVersion="v3.10.2"
         updateAvailable
+        historyRange={2}
+        onHistoryRangeChange={() => undefined}
         onStopXray={noop}
         onRestartXray={noop}
         onOpenLogs={noop}
