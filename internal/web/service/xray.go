@@ -88,6 +88,7 @@ type XrayService struct {
 	inboundService InboundService
 	settingService SettingService
 	nodeService    NodeService
+	apiMu          sync.Mutex
 	xrayAPI        xray.XrayAPI
 
 	trafficMu      sync.Mutex
@@ -1433,6 +1434,8 @@ func (s *XrayService) GetOnlineUsers() ([]xray.OnlineUser, bool, error) {
 	if process.OnlineAPISupport() == xray.OnlineAPIUnsupported {
 		return nil, false, nil
 	}
+	s.apiMu.Lock()
+	defer s.apiMu.Unlock()
 	if err := s.xrayAPI.Init(process.GetAPIPort()); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
 		return nil, false, err
@@ -1479,6 +1482,8 @@ func (s *XrayService) GetBalancersStatus(tags []string) ([]BalancerStatus, error
 		}
 		return statuses, nil
 	}
+	s.apiMu.Lock()
+	defer s.apiMu.Unlock()
 	if err := s.xrayAPI.Init(process.GetAPIPort()); err != nil {
 		return nil, err
 	}
@@ -1511,6 +1516,8 @@ func (s *XrayService) OverrideBalancer(tag, target string) error {
 	if process == nil || !process.IsRunning() {
 		return ErrXrayNotRunning
 	}
+	s.apiMu.Lock()
+	defer s.apiMu.Unlock()
 	if err := s.xrayAPI.Init(process.GetAPIPort()); err != nil {
 		return err
 	}
@@ -1525,6 +1532,8 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 	if process == nil || !process.IsRunning() {
 		return nil, ErrXrayNotRunning
 	}
+	s.apiMu.Lock()
+	defer s.apiMu.Unlock()
 	if err := s.xrayAPI.Init(process.GetAPIPort()); err != nil {
 		return nil, err
 	}
@@ -1598,7 +1607,9 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 	if wasRunning {
 		event.NewPID = oldPID
 		configUnchanged := process.GetConfig().Equals(xrayConfig)
-		if !isForce && !dropSessions && configUnchanged && pendingXrayRestart.Load() == nil {
+		// A pending restart stays armed for the next tick: the config built here
+		// can predate the write behind it, so restarting an unchanged core gains nothing.
+		if !isForce && !dropSessions && configUnchanged {
 			logger.Debug("It does not need to restart Xray")
 			return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
 		}
@@ -1639,9 +1650,6 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 			if outcome == hotFailed {
 				event.Reason = "hot_apply_failed"
 			}
-		}
-		if !isForce && configUnchanged {
-			event.Reason = "pending_restart"
 		}
 		if dropSessions && !isForce {
 			event.Reason = string(hotClientsRemoved)
