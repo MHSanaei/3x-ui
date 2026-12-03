@@ -8,10 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
@@ -298,5 +300,106 @@ func TestPostgresExclusiveRestoreFenceSurvivesSessionLoss(t *testing.T) {
 	defer other.Close()
 	if err := other.WithPostgresWork(GetDB(), ClearPostgresRestorePending); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPostgresCLIWorkFenceSurvivesSessionLoss(t *testing.T) {
+	if os.Getenv("XUI_DB_TYPE") != DialectPostgres || os.Getenv("XUI_DB_DSN") == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	cleanup, err := testpg.IsolatePackage("cli_work_fence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	for _, exclusive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exclusive=%t", exclusive), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			if err := InitDB(""); err != nil {
+				t.Fatal(err)
+			}
+			defer CloseDB()
+			observer, err := pgx.Connect(ctx, os.Getenv("XUI_DB_DSN"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer observer.Close(ctx)
+			lease, err := AcquireConfiguredMaintenance(ctx, exclusive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Close()
+
+			entered := make(chan context.Context, 1)
+			proceed, done := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(proceed) })
+			var commandErr error
+			go func() {
+				defer close(done)
+				commandErr = lease.RunCLIWork(func() error {
+					// Ordinary CLI services use GetDB and open their own transactions.
+					return GetDB().Transaction(func(tx *gorm.DB) error {
+						if err := tx.Exec("INSERT INTO settings (key, value) VALUES ('cli-fence-probe', 'uncommitted')").Error; err != nil {
+							return err
+						}
+						entered <- tx.Statement.Context
+						<-proceed
+						return tx.Exec("UPDATE settings SET value = 'after loss' WHERE key = 'cli-fence-probe'").Error
+					})
+				})
+			}()
+			defer func() {
+				release()
+				<-done
+			}()
+			var workContext context.Context
+			select {
+			case workContext = <-entered:
+			case <-done:
+				t.Fatalf("CLI failed to reach the transaction barrier: %v", commandErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+
+			// Hold the watcher before terminating only its session so the
+			// competing process tests the execution fence before cancellation.
+			func() {
+				pg := lease.backend.(*postgresMaintenance)
+				pg.mu.Lock()
+				defer pg.mu.Unlock()
+				var terminated bool
+				pid := int32(pg.conn.PgConn().PID())
+				if err := observer.QueryRow(ctx, "SELECT pg_terminate_backend($1, 2000)", pid).Scan(&terminated); err != nil || !terminated {
+					t.Fatalf("terminate the CLI lease backend: %t, %v", terminated, err)
+				}
+				if other, err := TryConfiguredMaintenance(ctx, true); !errors.Is(err, ErrMaintenanceBusy) {
+					if other != nil {
+						_ = other.Close()
+					}
+					t.Fatalf("exclusive maintenance entered while CLI writes were still active: %v", err)
+				}
+			}()
+			select {
+			case <-workContext.Done():
+			case <-ctx.Done():
+				t.Fatal("CLI work context was not canceled after losing the lease")
+			}
+			release()
+			<-done
+			if !errors.Is(commandErr, context.Canceled) && !errors.Is(commandErr, ErrMaintenanceUnavailable) {
+				t.Fatalf("CLI did not fail after lease loss: %v", commandErr)
+			}
+			var persisted bool
+			if err := observer.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'cli-fence-probe')").Scan(&persisted); err != nil || persisted {
+				t.Fatalf("interrupted CLI transaction persisted: %t, %v", persisted, err)
+			}
+			other, err := TryConfiguredMaintenance(ctx, true)
+			if err != nil {
+				t.Fatalf("exclusive maintenance cannot enter after CLI work ended: %v", err)
+			}
+			defer other.Close()
+		})
 	}
 }

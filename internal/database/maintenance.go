@@ -360,17 +360,17 @@ func (p *postgresMaintenance) setModeLocked(ctx context.Context, exclusive bool)
 		if !ok {
 			return false, nil
 		}
-		// No new owner (shared or exclusive) can enter while a former owner's
-		// execution session still holds its fence.
-		if err := p.conn.QueryRow(ctx, "SELECT pg_try_advisory_lock_shared($1)", postgresMaintenanceWorkKey).Scan(&ok); err != nil {
+		// The new lease must also be compatible with work still running
+		// on a separate execution session.
+		if err := p.conn.QueryRow(ctx, lock, postgresMaintenanceWorkKey).Scan(&ok); err != nil {
 			return false, errors.Join(ErrMaintenanceUnavailable, err, p.dropConnection())
 		}
-		release, key := unlock, postgresMaintenanceKey
+		key := postgresMaintenanceKey
 		if ok {
-			release, key = "SELECT pg_advisory_unlock_shared($1)", postgresMaintenanceWorkKey
+			key = postgresMaintenanceWorkKey
 		}
 		var released bool
-		if err := p.conn.QueryRow(ctx, release, key).Scan(&released); err != nil || !released {
+		if err := p.conn.QueryRow(ctx, unlock, key).Scan(&released); err != nil || !released {
 			return false, errors.Join(ErrMaintenanceUnavailable, err, p.dropConnection())
 		}
 		if !ok || exclusive {
@@ -397,8 +397,7 @@ func (p *postgresMaintenance) setModeLocked(ctx context.Context, exclusive bool)
 	}
 	p.held, p.exclusive = true, exclusive
 	if exclusive {
-		p.workContext, p.cancelWork = context.WithCancel(context.Background())
-		go p.watchExclusive(p.workContext)
+		p.watchWorkLocked()
 	} else if p.cancelWork != nil {
 		p.cancelWork()
 		p.cancelWork = nil
@@ -406,7 +405,14 @@ func (p *postgresMaintenance) setModeLocked(ctx context.Context, exclusive bool)
 	return nil
 }
 
-func (p *postgresMaintenance) watchExclusive(ctx context.Context) {
+func (p *postgresMaintenance) watchWorkLocked() {
+	if p.cancelWork == nil {
+		p.workContext, p.cancelWork = context.WithCancel(context.Background())
+		go p.watchWork(p.workContext)
+	}
+}
+
+func (p *postgresMaintenance) watchWork(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {

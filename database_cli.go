@@ -46,7 +46,7 @@ func closePanelDatabase(lease *database.MaintenanceLease) {
 }
 
 // Routine CLI commands can use an already initialized database while a panel is running.
-func openCLIWorkingDatabase() (func(), error) {
+func withCLIWorkingDatabase(work func() error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
 	lease, err := database.TryConfiguredMaintenance(ctx, true)
 	cancel()
@@ -64,9 +64,10 @@ func openCLIWorkingDatabase() (func(), error) {
 		if lease != nil {
 			err = errors.Join(err, database.CloseDB(), lease.Close())
 		}
-		return nil, err
+		return err
 	}
-	return func() { closePanelDatabase(lease) }, nil
+	defer closePanelDatabase(lease)
+	return lease.RunCLIWork(work)
 }
 
 func watchPanelDatabaseLease(ctx context.Context, lease *database.MaintenanceLease) {

@@ -408,7 +408,7 @@ func (a *ServerController) importDB(c *gin.Context) {
 	// a new host. Send keepHostSettings=false to clone a machine wholesale.
 	keepHostSettings := c.Request.FormValue("keepHostSettings") != "false"
 	middleware.ReleaseDatabaseWork(c)
-	if err := a.serverService.ImportDB(file, keepHostSettings); err != nil {
+	if err := a.serverService.ImportDBContext(c.Request.Context(), file, keepHostSettings); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.index.importDatabaseError"), err)
 		return
 	}

@@ -1929,12 +1929,17 @@ var lazilyMintedSettingKeys = map[string]bool{
 var databaseImportMu sync.Mutex
 
 func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) error {
+	return s.ImportDBContext(context.Background(), file, keepHostSettings)
+}
+
+// ImportDBContext honors cancellation during PostgreSQL archive preparation.
+func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File, keepHostSettings bool) error {
 	if !databaseImportMu.TryLock() {
 		return ErrDatabaseRestoring
 	}
 	defer databaseImportMu.Unlock()
 	if database.IsPostgres() {
-		return s.importPostgresDB(file, keepHostSettings)
+		return s.importPostgresDB(ctx, file, keepHostSettings)
 	}
 	kind, err := sniffUploadKind(file)
 	if err != nil {
@@ -2181,15 +2186,18 @@ var pgArchiveVersionIntroducedIn = map[string]int{
 
 // checkPgRestoreCanRead probes the dump with pg_restore --list (reads only the
 // TOC, no database connection) so an unreadable file fails before Xray is stopped.
-func checkPgRestoreCanRead(bin, dumpPath string) error {
-	cmd := exec.CommandContext(context.Background(), bin, "--list", dumpPath)
+func checkPgRestoreCanRead(ctx context.Context, bin, dumpPath string) error {
+	cmd := exec.CommandContext(ctx, bin, "--list", dumpPath)
 	cmd.Stdout = io.Discard
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if cmd.Run() == nil {
 		return nil
 	}
-	return pgRestoreReadFailureError(strings.TrimSpace(stderr.String()), pgRestoreVersion(bin))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return pgRestoreReadFailureError(strings.TrimSpace(stderr.String()), pgRestoreVersion(ctx, bin))
 }
 
 func pgRestoreReadFailureError(probeOutput, localVersion string) error {
@@ -2206,8 +2214,8 @@ func pgRestoreReadFailureError(probeOutput, localVersion string) error {
 	return common.NewErrorf("This backup was created by a newer pg_dump than the server's pg_restore (version %s) can read; upgrade the postgresql-client package and retry the import", localVersion)
 }
 
-func pgRestoreVersion(bin string) string {
-	out, err := exec.CommandContext(context.Background(), bin, "--version").Output()
+func pgRestoreVersion(ctx context.Context, bin string) string {
+	out, err := exec.CommandContext(ctx, bin, "--version").Output()
 	if err != nil {
 		return ""
 	}
@@ -2289,7 +2297,7 @@ func sniffUploadKind(file multipart.File) (int, error) {
 
 var postgresImportMu sync.Mutex
 
-func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings bool) error {
+func (s *ServerService) importPostgresDB(ctx context.Context, file multipart.File, keepHostSettings bool) error {
 	postgresImportMu.Lock()
 	defer postgresImportMu.Unlock()
 
@@ -2299,7 +2307,7 @@ func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings b
 	}
 	switch kind {
 	case importKindPgDump:
-		return s.restorePostgresDump(file, keepHostSettings)
+		return s.restorePostgresDump(ctx, file, keepHostSettings)
 	case importKindSQLiteDB:
 		return s.migrateSQLiteIntoPostgres(file, false, keepHostSettings)
 	case importKindSQLiteDump:
@@ -2343,7 +2351,9 @@ func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLea
 	return nil
 }
 
-func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSettings bool) error {
+func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.File, keepHostSettings bool) error {
+	prepare, cancelPrepare := context.WithTimeout(ctx, time.Hour)
+	defer cancelPrepare()
 	bin, err := exec.LookPath("pg_restore")
 	if err != nil {
 		return common.NewError("pg_restore not found on the server; install the postgresql-client package to restore a PostgreSQL database")
@@ -2371,11 +2381,11 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 		return common.NewErrorf("Error closing temporary dump file: %v", err)
 	}
 
-	if err := checkPgRestoreCanRead(bin, tempPath); err != nil {
+	if err := checkPgRestoreCanRead(prepare, bin, tempPath); err != nil {
 		return err
 	}
 	for _, tool := range []string{bin, psql} {
-		if version := pgRestoreVersion(tool); !supportsRestrictedPgRestore(version) {
+		if version := pgRestoreVersion(prepare, tool); !supportsRestrictedPgRestore(version) {
 			return fmt.Errorf("%s %s does not support safe restricted archive restore; update postgresql-client", filepath.Base(tool), version)
 		}
 	}
@@ -2384,7 +2394,7 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 	if keepHostSettings {
 		keptSettings = captureHostBoundSettings()
 	}
-	if err := checkPgDumpRestoreListeners(bin, tempPath, keptSettings); err != nil {
+	if err := checkPgDumpRestoreListeners(prepare, bin, tempPath, keptSettings); err != nil {
 		return err
 	}
 	sqlFile, err := os.CreateTemp("", "x-ui-pg-restore-*.sql")
@@ -2397,17 +2407,25 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 	}
 	// Render completely before opening a transaction. If archive decoding fails,
 	// no partly emitted SQL can reach the destination.
-	render := exec.Command(bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
+	render := exec.CommandContext(prepare, bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
 		"--exclude-schema="+database.PostgresMaintenanceSchema, "--file", sqlFile.Name(), tempPath)
 	var stderr bytes.Buffer
 	render.Stderr = &stderr
 	if err := render.Run(); err != nil {
+		if contextErr := prepare.Err(); contextErr != nil {
+			return fmt.Errorf("render PostgreSQL restore: %w", contextErr)
+		}
 		return fmt.Errorf("render PostgreSQL restore: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	if err := checkRestrictedRestoreSQL(sqlFile.Name()); err != nil {
 		return err
 	}
+	if err := prepare.Err(); err != nil {
+		return err
+	}
 
+	// Once mutation starts, finish recovery under the database lease even if
+	// the HTTP client disconnects.
 	xrayStopped := false
 	defer func() {
 		if xrayStopped {

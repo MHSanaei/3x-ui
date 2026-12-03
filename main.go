@@ -393,13 +393,12 @@ func encryptNodeTokens() {
 		fmt.Println("node-token encryption init failed:", err)
 		os.Exit(1)
 	}
-	release, err := openCLIWorkingDatabase()
-	if err != nil {
-		fmt.Println("database initialization failed:", err)
-		os.Exit(1)
-	}
-	defer release()
-	changed, skipped, err := (&service.NodeService{}).MigrateNodeTokensToActiveKey()
+	var changed, skipped int
+	err := withCLIWorkingDatabase(func() error {
+		var err error
+		changed, skipped, err = (&service.NodeService{}).MigrateNodeTokensToActiveKey()
+		return err
+	})
 	if err != nil {
 		fmt.Println("token migration failed:", err)
 		os.Exit(1)
@@ -752,40 +751,39 @@ func main() {
 		if rest := settingCmd.Args(); len(rest) > 0 {
 			fmt.Printf("warning: ignored %q and any flags after it; put flags before positional arguments\n", strings.Join(rest, " "))
 		}
-		release, err := openCLIWorkingDatabase()
+		err = withCLIWorkingDatabase(func() error {
+			if reset {
+				if err := resetSetting(); err != nil {
+					return err
+				}
+			} else if err := updateSetting(port, username, password, webBasePath, listenIP, resetTwoFactor); err != nil {
+				return err
+			}
+			if webCertFile != "" || webKeyFile != "" {
+				updateCert(webCertFile, webKeyFile)
+			}
+			if show {
+				showSetting(show)
+			}
+			if getListen {
+				GetListenIP(getListen)
+			}
+			if getCert {
+				GetCertificate(getCert)
+			}
+			if getApiToken {
+				GetApiToken(getApiToken, tokenName, tokenScope)
+			}
+			if tgbottoken != "" || tgbotchatid != "" || tgbotRuntime != "" {
+				updateTgbotSetting(tgbottoken, tgbotchatid, tgbotRuntime)
+			}
+			if enabletgbot {
+				updateTgbotEnableSts(enabletgbot)
+			}
+			return nil
+		})
 		if err != nil {
-			log.Fatalf("open settings database: %v", err)
-		}
-		defer release()
-		if reset {
-			if err = resetSetting(); err != nil {
-				return
-			}
-		} else {
-			if err = updateSetting(port, username, password, webBasePath, listenIP, resetTwoFactor); err != nil {
-				return
-			}
-		}
-		if webCertFile != "" || webKeyFile != "" {
-			updateCert(webCertFile, webKeyFile)
-		}
-		if show {
-			showSetting(show)
-		}
-		if getListen {
-			GetListenIP(getListen)
-		}
-		if getCert {
-			GetCertificate(getCert)
-		}
-		if getApiToken {
-			GetApiToken(getApiToken, tokenName, tokenScope)
-		}
-		if (tgbottoken != "") || (tgbotchatid != "") || (tgbotRuntime != "") {
-			updateTgbotSetting(tgbottoken, tgbotchatid, tgbotRuntime)
-		}
-		if enabletgbot {
-			updateTgbotEnableSts(enabletgbot)
+			log.Fatalf("settings command failed: %v", err)
 		}
 	case "cert":
 		err := settingCmd.Parse(os.Args[2:])
@@ -793,15 +791,16 @@ func main() {
 			fmt.Println(err)
 			return
 		}
-		release, err := openCLIWorkingDatabase()
+		err = withCLIWorkingDatabase(func() error {
+			if reset {
+				updateCert("", "")
+			} else {
+				updateCert(webCertFile, webKeyFile)
+			}
+			return nil
+		})
 		if err != nil {
-			log.Fatalf("open certificate settings database: %v", err)
-		}
-		defer release()
-		if reset {
-			updateCert("", "")
-		} else {
-			updateCert(webCertFile, webKeyFile)
+			log.Fatalf("certificate settings command failed: %v", err)
 		}
 	default:
 		fmt.Println("Invalid subcommands")
