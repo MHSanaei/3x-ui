@@ -545,7 +545,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 					}
 					addOps = append(addOps, runtime.UserAddOp{
 						User:    coreUserFromClient(c, ap.ssMethod),
-						Replace: false,
+						Replace: true,
 					})
 				}
 				if localBatchAddUsers(rt, ap.inbound, addOps) {
@@ -2702,7 +2702,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 							}
 							batchOps = append(batchOps, runtime.UserAddOp{
 								User:    coreUserFromClient(c, wp.ssMethod),
-								Replace: false,
+								Replace: true,
 							})
 						}
 						if localBatchAddUsers(rt, wp.inbound, batchOps) {

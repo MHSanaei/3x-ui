@@ -794,7 +794,7 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 				}
 				addOps = append(addOps, runtime.UserAddOp{
 					User:    coreUserFromClient(&clients[i], cipher),
-					Replace: false,
+					Replace: true,
 				})
 			}
 			if localBatchAddUsers(rt, oldInbound, addOps) {

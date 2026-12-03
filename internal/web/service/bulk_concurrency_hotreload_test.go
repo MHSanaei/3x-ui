@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/proxyman/command"
+	"github.com/xtls/xray-core/proxy/shadowsocks"
+	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -678,13 +683,13 @@ func TestBulkSetEnableUsesBatchRuntimeAndReplaceFlag(t *testing.T) {
 	if _, _, err := svc.BulkCreate(inboundSvc, payloads); err != nil {
 		t.Fatalf("BulkCreate: %v", err)
 	}
-	// BulkCreate must pass Replace=false for brand-new users.
+	// BulkCreate must keep Replace=true so legacy Shadowsocks pre-removes any stale live user.
 	if recRt.batchAddCalls != 1 || len(recRt.addReplaceFlags) != 3 {
 		t.Fatalf("BulkCreate batchAddCalls=%d flags=%v, want 1 and 3", recRt.batchAddCalls, recRt.addReplaceFlags)
 	}
 	for i, repl := range recRt.addReplaceFlags {
-		if repl {
-			t.Fatalf("BulkCreate op %d used Replace=true, want false", i)
+		if !repl {
+			t.Fatalf("BulkCreate op %d used Replace=false, want true", i)
 		}
 	}
 
@@ -718,5 +723,253 @@ func TestBulkSetEnableUsesBatchRuntimeAndReplaceFlag(t *testing.T) {
 		if !strings.EqualFold(lookupClientRecord(t, em).Email, em) {
 			t.Fatalf("client record %s missing", em)
 		}
+	}
+}
+
+type legacySSUserEntry struct {
+	email    string
+	password string
+}
+
+// statefulLegacySSHandler models Xray's legacy Shadowsocks validator: AddUser
+// appends without rejecting duplicate emails, and RemoveUser drops only one entry.
+type statefulLegacySSHandler struct {
+	command.UnimplementedHandlerServiceServer
+	mu    sync.Mutex
+	users map[string][]legacySSUserEntry
+}
+
+func (h *statefulLegacySSHandler) seed(tag, email, password string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.users == nil {
+		h.users = make(map[string][]legacySSUserEntry)
+	}
+	h.users[tag] = append(h.users[tag], legacySSUserEntry{email: email, password: password})
+}
+
+func (h *statefulLegacySSHandler) passwordsFor(tag, email string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, u := range h.users[tag] {
+		if u.email == email {
+			out = append(out, u.password)
+		}
+	}
+	return out
+}
+
+func (h *statefulLegacySSHandler) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
+	inst, err := req.Operation.GetInstance()
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.users == nil {
+		h.users = make(map[string][]legacySSUserEntry)
+	}
+	switch op := inst.(type) {
+	case *command.AddUserOperation:
+		accInst, err := op.User.Account.GetInstance()
+		if err != nil {
+			return nil, err
+		}
+		acc, ok := accInst.(*shadowsocks.Account)
+		if !ok {
+			return &command.AlterInboundResponse{}, nil
+		}
+		h.users[req.Tag] = append(h.users[req.Tag], legacySSUserEntry{
+			email:    op.User.Email,
+			password: acc.Password,
+		})
+	case *command.RemoveUserOperation:
+		list := h.users[req.Tag]
+		for i, u := range list {
+			if u.email == op.Email {
+				h.users[req.Tag] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+	}
+	return &command.AlterInboundResponse{}, nil
+}
+
+func startStatefulLegacySSCore(t *testing.T, handler *statefulLegacySSHandler) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer()
+	command.RegisterHandlerServiceServer(srv, handler)
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(srv.Stop)
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+// Verifies that pruning an orphaned legacy Shadowsocks settings entry during
+// Create, Attach, BulkAttach, BulkCreate, or AddInboundClient (or in an earlier
+// cleanup pass) still pre-removes the stale live Xray registration so the old
+// credential cannot coexist or survive a later delete.
+func TestLegacyShadowsocksOrphanCleanupPreservesPreRemove(t *testing.T) {
+	const (
+		orphanEmail = "ss-orphan@example.com"
+		oldPass     = "old-orphan-password"
+		newPass     = "new-fresh-password"
+	)
+
+	cases := []struct {
+		name string
+		run  func(t *testing.T, svc *ClientService, inboundSvc *InboundService, ib *model.Inbound)
+	}{
+		{
+			name: "Create_same_window_orphan",
+			run: func(t *testing.T, svc *ClientService, inboundSvc *InboundService, ib *model.Inbound) {
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: orphanEmail, Password: newPass, Enable: true},
+					InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatalf("Create: %v", err)
+				}
+			},
+		},
+		{
+			name: "Create_prior_window_orphan",
+			run: func(t *testing.T, svc *ClientService, inboundSvc *InboundService, ib *model.Inbound) {
+				// First add prunes the orphan from settings while leaving it loaded in Xray.
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: "bystander@example.com", Password: "bystander-password", Enable: true},
+					InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatalf("bystander Create: %v", err)
+				}
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: orphanEmail, Password: newPass, Enable: true},
+					InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatalf("re-Create orphan email: %v", err)
+				}
+			},
+		},
+		{
+			name: "Attach",
+			run: func(t *testing.T, svc *ClientService, inboundSvc *InboundService, ib *model.Inbound) {
+				// Prior add prunes the orphan from settings while leaving oldPass loaded in Xray.
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: "bystander-attach@example.com", Password: "bystander-password", Enable: true},
+					InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatalf("bystander Create: %v", err)
+				}
+				other := mkInbound(t, 34961, model.VLESS, `{"decryption":"none","clients":[]}`)
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: orphanEmail, Password: newPass, Enable: true},
+					InboundIds: []int{other.Id},
+				}); err != nil {
+					t.Fatalf("Create on other inbound: %v", err)
+				}
+				rec := lookupClientRecord(t, orphanEmail)
+				if _, err := svc.Attach(inboundSvc, rec.Id, []int{ib.Id}); err != nil {
+					t.Fatalf("Attach: %v", err)
+				}
+			},
+		},
+		{
+			name: "BulkAttach",
+			run: func(t *testing.T, svc *ClientService, inboundSvc *InboundService, ib *model.Inbound) {
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: "bystander-bulkattach@example.com", Password: "bystander-password", Enable: true},
+					InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatalf("bystander Create: %v", err)
+				}
+				other := mkInbound(t, 34962, model.VLESS, `{"decryption":"none","clients":[]}`)
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: orphanEmail, Password: newPass, Enable: true},
+					InboundIds: []int{other.Id},
+				}); err != nil {
+					t.Fatalf("Create on other inbound: %v", err)
+				}
+				res, _, err := svc.BulkAttach(inboundSvc, []string{orphanEmail}, []int{ib.Id})
+				if err != nil || len(res.Attached) != 1 {
+					t.Fatalf("BulkAttach = (%+v, %v), want 1 attached", res, err)
+				}
+			},
+		},
+		{
+			name: "BulkCreate",
+			run: func(t *testing.T, svc *ClientService, inboundSvc *InboundService, ib *model.Inbound) {
+				res, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{
+					{
+						Client:     model.Client{Email: orphanEmail, Password: newPass, Enable: true},
+						InboundIds: []int{ib.Id},
+					},
+				})
+				if err != nil || res.Created != 1 {
+					t.Fatalf("BulkCreate = (%+v, %v), want Created=1", res, err)
+				}
+			},
+		},
+		{
+			name: "AddInboundClient",
+			run: func(t *testing.T, svc *ClientService, inboundSvc *InboundService, ib *model.Inbound) {
+				if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+					Client:     model.Client{Email: "bystander-addib@example.com", Password: "bystander-password", Enable: true},
+					InboundIds: []int{ib.Id},
+				}); err != nil {
+					t.Fatalf("bystander Create: %v", err)
+				}
+				rawClients, err := json.Marshal(map[string]any{
+					"clients": []model.Client{{Email: orphanEmail, Password: newPass, Enable: true}},
+				})
+				if err != nil {
+					t.Fatalf("marshal AddInboundClient payload: %v", err)
+				}
+				if _, err := svc.AddInboundClient(inboundSvc, &model.Inbound{Id: ib.Id, Settings: string(rawClients)}); err != nil {
+					t.Fatalf("AddInboundClient: %v", err)
+				}
+			},
+		},
+	}
+
+	for idx, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			startSerializedWriter(t)
+
+			handler := &statefulLegacySSHandler{}
+			port := startStatefulLegacySSCore(t, handler)
+			localRt := runtime.NewLocal(runtime.LocalDeps{APIPort: func() int { return port }})
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(localRt)
+
+			// Seed a legacy Shadowsocks inbound with an orphaned settings entry whose
+			// credential is still loaded in the running Xray core.
+			seedSettings := fmt.Sprintf(
+				`{"method":"chacha20-ietf-poly1305","clients":[{"email":%q,"password":%q,"method":"chacha20-ietf-poly1305","enable":true}]}`,
+				orphanEmail, oldPass,
+			)
+			ib := mkInbound(t, 34950+idx, model.Shadowsocks, seedSettings)
+			handler.seed(ib.Tag, orphanEmail, oldPass)
+
+			svc, inboundSvc := &ClientService{}, &InboundService{}
+			tc.run(t, svc, inboundSvc, ib)
+
+			// Live Xray must hold ONLY the newly created credential (no stale duplicate).
+			got := handler.passwordsFor(ib.Tag, orphanEmail)
+			if !slices.Equal(got, []string{newPass}) {
+				t.Fatalf("live Xray credentials for %s = %v, want [%q] (stale orphan leaked)", orphanEmail, got, newPass)
+			}
+
+			// A subsequent Delete must leave zero active credentials in Xray.
+			rec := lookupClientRecord(t, orphanEmail)
+			if _, err := svc.Delete(inboundSvc, rec.Id, false); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			if remaining := handler.passwordsFor(ib.Tag, orphanEmail); len(remaining) != 0 {
+				t.Fatalf("live Xray credentials left active after Delete: %v", remaining)
+			}
+		})
 	}
 }

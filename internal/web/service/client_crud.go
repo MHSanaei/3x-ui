@@ -631,9 +631,11 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 			} else if wp.inbound.Protocol == model.TUIC {
 				inboundSvc.applyLocalTuic(wp.inbound.Id)
 			} else if wp.client.Enable {
+				// Keep Replace=true so legacy Shadowsocks always pre-removes any stale live
+				// registration (e.g., an orphan pruned from settings without a core reload).
 				op := runtime.UserAddOp{
 					User:    coreUserFromClient(&wp.client, wp.ssMethod),
-					Replace: false,
+					Replace: true,
 				}
 				if localBatchAddUsers(rt, wp.inbound, []runtime.UserAddOp{op}) {
 					out.needRestart = true
@@ -2310,7 +2312,7 @@ func (s *ClientService) attachBatchedNonTunnel(inboundSvc *InboundService, clien
 			} else if wp.client.Enable && trafficEnabled {
 				op := runtime.UserAddOp{
 					User:    coreUserFromClient(&wp.client, wp.ssMethod),
-					Replace: false,
+					Replace: true,
 				}
 				if localBatchAddUsers(rt, wp.inbound, []runtime.UserAddOp{op}) {
 					out.needRestart = true
