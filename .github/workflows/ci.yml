@@ -312,6 +312,15 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node client ownership scopes
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          go test ./internal/web/service -run '^TestClientLinkScopes(HighFanout)?$' -count=1 -v | tee /tmp/postgres-client-link-scopes.log
+          grep -q '^--- PASS: TestClientLinkScopes ' /tmp/postgres-client-link-scopes.log
+          grep -q '^--- PASS: TestClientLinkScopesHighFanout ' /tmp/postgres-client-link-scopes.log
+
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
