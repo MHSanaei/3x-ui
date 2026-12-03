@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestNodeOverviewWithoutNodesSkipsFleetReads(t *testing.T) {
@@ -188,6 +190,70 @@ func TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients(t *testing.T) {
 		if node.ClientCount != overview.Nodes[i].ClientCount {
 			t.Errorf("wrong list count for %s: %d", node.Name, node.ClientCount)
 		}
+	}
+}
+
+func TestNodeFleetQuotaBounds(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("node_fleet_quota")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "fleet-quota.db"))
+	db := database.GetDB()
+	node := model.Node{Name: "remote", Address: "192.0.2.1", Port: 2053, Guid: "remote"}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbound := model.Inbound{Tag: "remote", NodeID: &node.Id, OriginNodeGuid: node.Guid, Settings: `{"clients":[]}`}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	clients := []model.ClientRecord{{Email: "metered@test"}, {Email: "unattached@test"}}
+	if err := db.Create(&clients).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The dangling link must not count on the host. The unattached client counts only fleet-wide.
+	links := []model.ClientInbound{{InboundId: inbound.Id, ClientId: clients[0].Id}, {InboundId: inbound.Id, ClientId: clients[1].Id + 1}}
+	if err := db.Create(&links).Error; err != nil {
+		t.Fatal(err)
+	}
+	traffic := xray.ClientTraffic{Email: clients[0].Email, InboundId: inbound.Id}
+	if err := db.Create(&traffic).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name              string
+		up, down, total   int64
+		enabled, depleted bool
+	}{
+		{"overflow is depleted before disabled", math.MaxInt64, 1, math.MaxInt64, false, true},
+		{"negative download below quota", math.MaxInt64, -1, math.MaxInt64, true, false},
+		{"negative upload at quota", -1, math.MaxInt64, math.MaxInt64 - 1, true, true},
+		{"underflow is not depleted", math.MinInt64, -1, 1, true, false},
+		{"zero quota is unlimited", math.MaxInt64, math.MaxInt64, 0, true, false},
+		{"negative quota is unlimited", math.MaxInt64, math.MaxInt64, math.MinInt64, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := db.Model(&traffic).Updates(map[string]any{"up": tc.up, "down": tc.down, "total": tc.total}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&clients[0]).UpdateColumn("enable", tc.enabled).Error; err != nil {
+				t.Fatal(err)
+			}
+			_, fleet, err := (&NodeService{}).countNodeFleet([]*model.Node{&node}, "master", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			active, depleted := 1, 0
+			if tc.depleted {
+				active, depleted = 0, 1
+			}
+			if node.ClientCount != 1 || node.ActiveCount != active || node.DisabledCount != 0 || node.DepletedCount != depleted ||
+				fleet.ClientCount != 2 || fleet.ActiveCount != active+1 || fleet.DisabledCount != 0 || fleet.DepletedCount != depleted {
+				t.Fatalf("host clients=%d active=%d disabled=%d depleted=%d, fleet=%+v", node.ClientCount, node.ActiveCount, node.DisabledCount, node.DepletedCount, fleet)
+			}
+		})
 	}
 }
 

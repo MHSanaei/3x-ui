@@ -304,6 +304,15 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node fleet quota bounds
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNodeFleetQuotaBounds$' -count=1 -v | tee /tmp/postgres-node-fleet-quota.log
+          if ! grep -q -- '^--- PASS: TestNodeFleetQuotaBounds ' /tmp/postgres-node-fleet-quota.log; then
+            echo 'expected the PostgreSQL node fleet quota regression to pass' >&2
+            exit 1
+          fi
+
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail

@@ -79,6 +79,7 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 		fleetInbounds = "UNION ALL SELECT 1, '', COUNT(*) FROM hosted"
 	}
 	var rows []nodeFleetStatsRow
+	// Subtract a nonnegative counter from the positive quota to stay within BIGINT bounds.
 	err := database.GetDB().Raw(`
 		WITH hosted AS (
 			SELECT i.id, CASE
@@ -97,8 +98,12 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 			`+fleetClients+`
 		), classified AS (
 			SELECT s.fleet, s.host, CASE
-				WHEN (ct.expiry_time > 0 AND ct.expiry_time <= ?)
-					OR (ct.total > 0 AND ct.up + ct.down >= ct.total) THEN 'depleted'
+				WHEN (ct.expiry_time > 0 AND ct.expiry_time <= ?) OR CASE
+					WHEN COALESCE(ct.total, 0) <= 0 THEN FALSE
+					WHEN ct.down >= 0 THEN ct.up >= ct.total - ct.down
+					WHEN ct.up >= 0 THEN ct.down >= ct.total - ct.up
+					ELSE FALSE
+				END THEN 'depleted'
 				WHEN COALESCE(c.enable, FALSE) = FALSE THEN 'disabled'
 				ELSE 'active' END AS state
 			FROM scoped s JOIN clients c ON c.id = s.client_id
