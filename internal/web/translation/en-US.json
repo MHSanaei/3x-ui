@@ -381,6 +381,8 @@
       "detachClientsResult": "Detached {detached}, skipped {skipped}.",
       "detachClientsResultMixed": "Detached {detached}, skipped {skipped}, errors {errors}.",
       "detachClientsSelectLabel": "Clients to detach",
+      "detachSelectAll": "Select all attached clients",
+      "detachNodePending": "The node will sync these changes.",
       "exportLinksTitle": "Export inbound links",
       "exportSubsTitle": "Export subscription links",
       "exportAllLinksTitle": "Export all inbound links",

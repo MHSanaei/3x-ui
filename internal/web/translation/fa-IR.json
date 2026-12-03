@@ -381,6 +381,8 @@
       "detachClientsResult": "جدا شد {detached}، نادیده {skipped}.",
       "detachClientsResultMixed": "جدا شد {detached}، نادیده {skipped}، خطا {errors}.",
       "detachClientsSelectLabel": "کاربران برای جداسازی",
+      "detachSelectAll": "انتخاب همهٔ کلاینت‌های متصل",
+      "detachNodePending": "نود این تغییرات را همگام‌سازی می‌کند.",
       "exportLinksTitle": "خروجی لینک‌های اینباند",
       "exportSubsTitle": "خروجی لینک‌های ساب",
       "exportAllLinksTitle": "خروجی لینک‌های همه اینباندها",

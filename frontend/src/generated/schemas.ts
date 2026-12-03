@@ -3406,6 +3406,124 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "DetachCandidate": {
+    "properties": {
+      "comment": {
+        "type": "string"
+      },
+      "email": {
+        "type": "string"
+      },
+      "enable": {
+        "type": "boolean"
+      },
+      "id": {
+        "type": "integer"
+      },
+      "inScope": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "comment",
+      "email",
+      "enable",
+      "id",
+      "inScope"
+    ],
+    "type": "object"
+  },
+  "DetachCandidatePage": {
+    "properties": {
+      "attached": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/DetachCandidate"
+        },
+        "type": "array"
+      },
+      "total": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "attached",
+      "items",
+      "total"
+    ],
+    "type": "object"
+  },
+  "DetachJobStatus": {
+    "properties": {
+      "error": {
+        "type": "string"
+      },
+      "processed": {
+        "type": "integer"
+      },
+      "result": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DetachSelectionResult"
+          }
+        ],
+        "nullable": true
+      },
+      "running": {
+        "type": "boolean"
+      },
+      "total": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "processed",
+      "running",
+      "total"
+    ],
+    "type": "object"
+  },
+  "DetachScopeSummary": {
+    "properties": {
+      "scopeToken": {
+        "type": "string"
+      },
+      "total": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "scopeToken",
+      "total"
+    ],
+    "type": "object"
+  },
+  "DetachSelectionResult": {
+    "properties": {
+      "detached": {
+        "type": "integer"
+      },
+      "errors": {
+        "type": "integer"
+      },
+      "nodePending": {
+        "type": "boolean"
+      },
+      "skipped": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "detached",
+      "errors",
+      "skipped"
+    ],
+    "type": "object"
+  },
   "ExternalLinkInput": {
     "description": "ExternalLinkInput is one row from the client form's Links tab.",
     "properties": {

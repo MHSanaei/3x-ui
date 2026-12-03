@@ -381,6 +381,8 @@
       "detachClientsResult": "Desassociados {detached}, ignorados {skipped}.",
       "detachClientsResultMixed": "Desassociados {detached}, ignorados {skipped}, erros {errors}.",
       "detachClientsSelectLabel": "Clientes para desassociar",
+      "detachSelectAll": "Selecionar todos os clientes vinculados",
+      "detachNodePending": "O nó sincronizará estas alterações.",
       "exportLinksTitle": "Exportar links do inbound",
       "exportSubsTitle": "Exportar links de assinatura",
       "exportAllLinksTitle": "Exportar todos os links de inbound",

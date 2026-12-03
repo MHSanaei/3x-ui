@@ -381,6 +381,8 @@
       "detachClientsResult": "Đã tách {detached}, bỏ qua {skipped}.",
       "detachClientsResultMixed": "Đã tách {detached}, bỏ qua {skipped}, lỗi {errors}.",
       "detachClientsSelectLabel": "Client để tách",
+      "detachSelectAll": "Chọn tất cả máy khách đã liên kết",
+      "detachNodePending": "Nút sẽ đồng bộ các thay đổi này.",
       "exportLinksTitle": "Xuất liên kết inbound",
       "exportSubsTitle": "Xuất liên kết đăng ký",
       "exportAllLinksTitle": "Xuất tất cả liên kết inbound",

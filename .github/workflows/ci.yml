@@ -258,6 +258,12 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL scoped detach regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestScopedDetach' -count=1 -v | tee /tmp/postgres-scoped-detach.log
+          test "$(grep -c -- '^--- PASS: TestScopedDetach' /tmp/postgres-scoped-detach.log)" -eq 3
+
       - name: PostgreSQL depletion query regressions
         run: |
           set -o pipefail

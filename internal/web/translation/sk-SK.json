@@ -381,6 +381,8 @@
       "detachClientsResult": "Odobraté: {detached}, preskočené: {skipped}.",
       "detachClientsResultMixed": "Odobraté: {detached}, preskočené: {skipped}, chyby: {errors}.",
       "detachClientsSelectLabel": "Klienti na odobratie",
+      "detachSelectAll": "Vybrať všetkých pripojených klientov",
+      "detachNodePending": "Uzol tieto zmeny zosynchronizuje.",
       "exportLinksTitle": "Exportovať odkazy vstupu",
       "exportSubsTitle": "Exportovať odkazy na odber",
       "exportAllLinksTitle": "Exportovať odkazy všetkých vstupov",

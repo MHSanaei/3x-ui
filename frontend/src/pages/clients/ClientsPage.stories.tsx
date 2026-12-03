@@ -128,7 +128,7 @@ export const CrossPageExport: Story = {
     await expect(dialog.queryByText(prefix + 's1')).not.toBeInTheDocument();
     await expect(dialog.queryByText(prefix + 's2')).not.toBeInTheDocument();
     await expect(dialog.queryByText(prefix + 's3')).not.toBeInTheDocument();
-    await expect(dialog.getByText(/could not verify 2 selected clients/i)).toBeVisible();
+    await expect(dialog.getByText(/could not verify 2 selected client/i)).toBeVisible();
     await userEvent.click(dialog.getByRole('button', { name: 'Copy all' }));
     await waitFor(() => {
       expect(copied).toBe(

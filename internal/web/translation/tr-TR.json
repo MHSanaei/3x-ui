@@ -381,6 +381,8 @@
       "detachClientsResult": "Çözüldü {detached}, atlandı {skipped}.",
       "detachClientsResultMixed": "Çözüldü {detached}, atlandı {skipped}, hatalar {errors}.",
       "detachClientsSelectLabel": "Çözülecek Kullanıcılar",
+      "detachSelectAll": "Bağlı tüm istemcileri seç",
+      "detachNodePending": "Düğüm bu değişiklikleri eşitleyecek.",
       "exportLinksTitle": "Gelen bağlantı bağlantılarını dışa aktar",
       "exportSubsTitle": "Abonelik bağlantılarını dışa aktar",
       "exportAllLinksTitle": "Tüm gelen bağlantı bağlantılarını dışa aktar",
