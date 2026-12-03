@@ -54,6 +54,7 @@ func NewClientController(g *gin.RouterGroup) *ClientController {
 func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.GET("/list", a.list)
 	g.GET("/list/paged", a.listPaged)
+	g.GET("/userSuggestions", a.userSuggestions)
 	g.GET("/attachCandidates", a.attachCandidates)
 	g.GET("/get", a.get)
 	g.GET("/get/:email", a.get)
@@ -153,6 +154,11 @@ func (a *ClientController) attachCandidates(c *gin.Context) {
 		return
 	}
 	jsonObj(c, result, nil)
+}
+
+func (a *ClientController) userSuggestions(c *gin.Context) {
+	result, err := a.clientService.ListUserSuggestions(c.Request.Context(), c.Query("search"))
+	jsonObj(c, result, err)
 }
 
 func (a *ClientController) buildClientPayload(rec *model.ClientRecord) (gin.H, error) {

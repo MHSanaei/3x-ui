@@ -645,6 +645,11 @@ export const ClientChangeLogSchema = z.object({
 });
 export type ClientChangeLog = z.infer<typeof ClientChangeLogSchema>;
 
+export const ClientEmailSuggestionsSchema = z.object({
+  emails: z.array(z.string()),
+});
+export type ClientEmailSuggestions = z.infer<typeof ClientEmailSuggestionsSchema>;
+
 export const ClientInboundSchema = z.object({
   clientId: z.number().int(),
   createdAt: z.number().int(),

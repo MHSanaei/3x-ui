@@ -610,6 +610,10 @@ export interface ClientChangeLog {
   source: string;
 }
 
+export interface ClientEmailSuggestions {
+  emails: string[];
+}
+
 export interface ClientInbound {
   clientId: number;
   createdAt: number;
