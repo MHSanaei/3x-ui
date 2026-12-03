@@ -35,6 +35,110 @@ func endDroppedClientSessions(inbound *model.Inbound) bool {
 	return on
 }
 
+func clientReverseTag(r *model.ClientReverse) string {
+	if r == nil {
+		return ""
+	}
+	return r.Tag
+}
+
+func wireguardDevicesEqual(a, b []model.WireguardDevice) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Id != b[i].Id ||
+			a[i].Name != b[i].Name ||
+			a[i].Enable != b[i].Enable ||
+			a[i].PrivateKey != b[i].PrivateKey ||
+			a[i].PublicKey != b[i].PublicKey ||
+			a[i].PreSharedKey != b[i].PreSharedKey ||
+			!slices.Equal(a[i].AllowedIPs, b[i].AllowedIPs) {
+			return false
+		}
+	}
+	return true
+}
+
+// clientRuntimeConfigChanged reports whether any field read by coreUserFromClient
+// or the client's enabled state changed between oldClient and newClient.
+func clientRuntimeConfigChanged(oldClient, newClient *model.Client) bool {
+	return oldClient.Enable != newClient.Enable ||
+		oldClient.Email != newClient.Email ||
+		oldClient.ID != newClient.ID ||
+		oldClient.Security != newClient.Security ||
+		oldClient.Flow != newClient.Flow ||
+		oldClient.Auth != newClient.Auth ||
+		oldClient.Password != newClient.Password ||
+		oldClient.PublicKey != newClient.PublicKey ||
+		!slices.Equal(oldClient.AllowedIPs, newClient.AllowedIPs) ||
+		oldClient.PreSharedKey != newClient.PreSharedKey ||
+		oldClient.KeepAliveSeconds() != newClient.KeepAliveSeconds() ||
+		clientReverseTag(oldClient.Reverse) != clientReverseTag(newClient.Reverse) ||
+		!wireguardDevicesEqual(oldClient.WireguardDevices, newClient.WireguardDevices)
+}
+
+func isClientTrafficDisabled(db *gorm.DB, email string) (bool, error) {
+	if email == "" {
+		return false, nil
+	}
+	var enables []bool
+	if err := db.Model(xray.ClientTraffic{}).Where("email = ?", email).Limit(1).Pluck("enable", &enables).Error; err != nil {
+		return false, err
+	}
+	return len(enables) > 0 && !enables[0], nil
+}
+
+func localBatchAddUsers(rt runtime.Runtime, ib *model.Inbound, ops []runtime.UserAddOp) bool {
+	if len(ops) == 0 {
+		return false
+	}
+	needRestart := false
+	if batchRt, ok := rt.(runtime.UserBatchRuntime); ok {
+		for _, err1 := range batchRt.AddUsers(context.Background(), ib, ops) {
+			if err1 != nil {
+				logger.Debug("Error in adding client on", rt.Name(), ":", err1)
+				needRestart = true
+			}
+		}
+		return needRestart
+	}
+	for _, op := range ops {
+		if err1 := rt.AddUser(context.Background(), ib, op.User); err1 != nil {
+			logger.Debug("Error in adding client on", rt.Name(), ":", err1)
+			needRestart = true
+		}
+	}
+	return needRestart
+}
+
+func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []string) (removedAny bool, needRestart bool) {
+	if len(emails) == 0 {
+		return false, false
+	}
+	if batchRt, ok := rt.(runtime.UserBatchRuntime); ok && len(emails) > 1 {
+		for i, err1 := range batchRt.RemoveUsers(context.Background(), ib, emails) {
+			if err1 == nil {
+				removedAny = true
+			} else if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", emails[i])) {
+				logger.Debug("Error in removing client on", rt.Name(), ":", err1)
+				needRestart = true
+			}
+		}
+		return removedAny, needRestart
+	}
+	for _, email := range emails {
+		err1 := rt.RemoveUser(context.Background(), ib, email)
+		if err1 == nil {
+			removedAny = true
+		} else if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", email)) {
+			logger.Debug("Error in removing client on", rt.Name(), ":", err1)
+			needRestart = true
+		}
+	}
+	return removedAny, needRestart
+}
+
 func validateAmneziaWGClientWrite(inbound *model.Inbound, clients []model.Client, previousEmail string) error {
 	if inbound.Protocol != model.AmneziaWG {
 		return nil
@@ -310,19 +414,21 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 		return needRestart, nil
 	}
 
+	removeEmails := make([]string, 0, len(targets))
 	for _, t := range targets {
-		if t.email == "" || !t.needApiDel || !t.notDepleted {
-			continue
+		if t.email != "" && t.needApiDel && t.notDepleted {
+			removeEmails = append(removeEmails, t.email)
 		}
+	}
+	if len(removeEmails) > 0 {
 		rt, rterr := inboundSvc.runtimeFor(oldInbound)
 		if rterr != nil {
 			needRestart = true
-		} else if err := rt.RemoveUser(context.Background(), oldInbound, t.email); err != nil {
-			if !strings.Contains(err.Error(), fmt.Sprintf("User %s not found.", t.email)) {
+		} else {
+			removedAny, nr := localBatchRemoveUsers(rt, oldInbound, removeEmails)
+			if nr || (removedAny && endDroppedClientSessions(oldInbound)) {
 				needRestart = true
 			}
-		} else if endDroppedClientSessions(oldInbound) {
-			needRestart = true
 		}
 	}
 
@@ -695,25 +801,26 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		} else if oldInbound.Protocol == model.TUIC {
 			inboundSvc.applyLocalTuic(oldInbound.Id)
 		} else {
-			for _, client := range clients {
-				if len(client.Email) == 0 {
+			cipher := ""
+			if oldInbound.Protocol == model.Shadowsocks {
+				cipher, _ = oldSettings["method"].(string)
+			}
+			addOps := make([]runtime.UserAddOp, 0, len(clients))
+			for i := range clients {
+				if len(clients[i].Email) == 0 {
 					needRestart = true
 					continue
 				}
-				if !client.Enable {
+				if !clients[i].Enable {
 					continue
 				}
-				cipher := ""
-				if oldInbound.Protocol == "shadowsocks" {
-					cipher, _ = oldSettings["method"].(string)
-				}
-				err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&client, cipher))
-				if err1 == nil {
-					logger.Debug("Client added on", rt.Name(), ":", client.Email)
-				} else {
-					logger.Debug("Error in adding client on", rt.Name(), ":", err1)
-					needRestart = true
-				}
+				addOps = append(addOps, runtime.UserAddOp{
+					User:    coreUserFromClient(&clients[i], cipher),
+					Replace: false,
+				})
+			}
+			if localBatchAddUsers(rt, oldInbound, addOps) {
+				needRestart = true
 			}
 		}
 	} else if push && len(clients) <= nodeBulkPushThreshold {
@@ -764,6 +871,10 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 }
 
 func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (restartNeeded bool, saveErr error) {
+	return s.updateInboundClient(inboundSvc, data, oldEmail, false)
+}
+
+func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string, forceRuntimeSync bool) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(data.Id)
 	defer mutation.close()
@@ -1063,6 +1174,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 		}
 	}
 
+	wasTrafficDisabled := false
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
 	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
@@ -1091,6 +1203,13 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 			if hit := inboundSvc.checkForwardedPortsConflict(txPortCtx, clients[0].ForwardedPortsSpec()); hit != "" {
 				return common.NewError("amneziawg: forwardedPorts collides with", hit)
 			}
+		}
+		if !forceRuntimeSync && oldInbound.NodeID == nil && len(oldEmail) > 0 && oldClients[clientIndex].Enable && clients[0].Enable {
+			disabled, dErr := isClientTrafficDisabled(tx, oldEmail)
+			if dErr != nil {
+				return dErr
+			}
+			wasTrafficDisabled = disabled
 		}
 		if len(clients[0].Email) > 0 {
 			if len(oldEmail) > 0 {
@@ -1189,33 +1308,41 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 			} else if oldInbound.Protocol == model.TUIC {
 				inboundSvc.applyLocalTuic(oldInbound.Id)
 			} else {
-				if oldClients[clientIndex].Enable {
-					err1 := rt.RemoveUser(context.Background(), oldInbound, oldEmail)
-					if err1 == nil {
-						logger.Debug("Old client deleted on", rt.Name(), ":", oldEmail)
-						// The API removal is enough only while the client is re-added; a
-						// dropped one ends its session only through a restart.
-						if !clients[0].Enable && endDroppedClientSessions(oldInbound) {
+				// Skip no-op RemoveUser + AddUser when no Xray-visible field changed and
+				// the client was already enabled in both settings and client_traffics.
+				skipRuntimeReload := oldClients[clientIndex].Enable && clients[0].Enable &&
+					oldClients[clientIndex].Reverse == nil && clients[0].Reverse == nil &&
+					!wasTrafficDisabled && !forceRuntimeSync &&
+					!clientRuntimeConfigChanged(&oldClients[clientIndex], &clients[0])
+				if !skipRuntimeReload {
+					if oldClients[clientIndex].Enable {
+						err1 := rt.RemoveUser(context.Background(), oldInbound, oldEmail)
+						if err1 == nil {
+							logger.Debug("Old client deleted on", rt.Name(), ":", oldEmail)
+							// The API removal is enough only while the client is re-added; a
+							// dropped one ends its session only through a restart.
+							if !clients[0].Enable && endDroppedClientSessions(oldInbound) {
+								needRestart = true
+							}
+						} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", oldEmail)) {
+							logger.Debug("User is already deleted. Nothing to do more...")
+						} else {
+							logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
 							needRestart = true
 						}
-					} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", oldEmail)) {
-						logger.Debug("User is already deleted. Nothing to do more...")
-					} else {
-						logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
-						needRestart = true
 					}
-				}
-				if clients[0].Enable {
-					cipher := ""
-					if oldInbound.Protocol == "shadowsocks" {
-						cipher, _ = oldSettings["method"].(string)
-					}
-					err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&clients[0], cipher))
-					if err1 == nil {
-						logger.Debug("Client edited on", rt.Name(), ":", clients[0].Email)
-					} else {
-						logger.Debug("Error in adding client on", rt.Name(), ":", err1)
-						needRestart = true
+					if clients[0].Enable {
+						cipher := ""
+						if oldInbound.Protocol == "shadowsocks" {
+							cipher, _ = oldSettings["method"].(string)
+						}
+						err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&clients[0], cipher))
+						if err1 == nil {
+							logger.Debug("Client edited on", rt.Name(), ":", clients[0].Email)
+						} else {
+							logger.Debug("Error in adding client on", rt.Name(), ":", err1)
+							needRestart = true
+						}
 					}
 				}
 			}
@@ -1538,6 +1665,11 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 		inboundIds = []int{inbound.Id}
 	}
 
+	forceRuntimeSync := false
+	if disabled, tErr := isClientTrafficDisabled(database.GetDB(), clientEmail); tErr == nil && disabled {
+		forceRuntimeSync = true
+	}
+
 	needRestart := false
 	found := false
 	// Built before any inbound is written, as in Update: only the applies
@@ -1581,7 +1713,7 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 		inbound.Settings = string(modifiedSettings)
 		data := inbound
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			return s.UpdateInboundClient(inboundSvc, data, clientEmail)
+			return s.updateInboundClient(inboundSvc, data, clientEmail, forceRuntimeSync)
 		}})
 	}
 
