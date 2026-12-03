@@ -166,9 +166,12 @@ func TestScopedDetachMembershipAndPagination(t *testing.T) {
 		len(res.Detached) != 1 || len(res.Errors) != 0 {
 		t.Fatalf("legacy duplicate-email detach = %+v, error %v", res, err)
 	}
-	if err := db.Model(&model.ClientInbound{}).
-		Where("inbound_id = ? AND client_id = ?", source.Id, first.Items[2].ID).
-		Update("created_at", first.Items[2].CreatedAt+1).Error; err != nil {
+	relinked := &model.ClientInbound{InboundId: source.Id, ClientId: first.Items[2].ID}
+	var oldLink model.ClientInbound
+	if err := db.Where(relinked).First(&oldLink).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where(relinked).Delete(&model.ClientInbound{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	newClient := model.Client{Email: "late@test", ID: "late-id", SubID: "late"}
@@ -183,6 +186,14 @@ func TestScopedDetachMembershipAndPagination(t *testing.T) {
 	}
 	if err := svc.SyncInbound(nil, source.Id, current); err != nil {
 		t.Fatal(err)
+	}
+	// Force the same millisecond so a timestamp comparison cannot distinguish the reattach.
+	if err := db.Model(&model.ClientInbound{}).Where(relinked).Update("created_at", oldLink.CreatedAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := svc.ListDetachCandidates(ctx, DetachCandidateParams{InboundID: source.Id, Search: clients[2].Email}, scope)
+	if err != nil || len(replacement.Items) != 1 || replacement.Items[0].InScope {
+		t.Fatalf("reattached membership shown as selected: %+v, error %v", replacement, err)
 	}
 	late, err := svc.ListDetachCandidates(ctx, DetachCandidateParams{InboundID: source.Id, Search: "late@test"}, scope)
 	if err != nil || len(late.Items) != 1 || late.Items[0].InScope {

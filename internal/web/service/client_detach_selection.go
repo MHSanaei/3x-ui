@@ -30,12 +30,12 @@ type DetachCandidateParams struct {
 }
 
 type DetachCandidate struct {
-	ID        int    `json:"id"`
-	Email     string `json:"email"`
-	Comment   string `json:"comment"`
-	Enable    bool   `json:"enable"`
-	InScope   bool   `json:"inScope"`
-	CreatedAt int64  `json:"-"`
+	ID          int    `json:"id"`
+	Email       string `json:"email"`
+	Comment     string `json:"comment"`
+	Enable      bool   `json:"enable"`
+	InScope     bool   `json:"inScope"`
+	Incarnation string `json:"-"`
 }
 
 type DetachCandidatePage struct {
@@ -64,8 +64,8 @@ type DetachSelectionResult struct {
 }
 
 type detachMembership struct {
-	ID        int
-	CreatedAt int64
+	ID          int
+	Incarnation string
 }
 
 type DetachScope struct {
@@ -86,11 +86,11 @@ func (s *DetachScope) matches(id int) bool {
 	return s != nil && s.inboundID == id && s.generation == database.ConnectionGeneration()
 }
 
-func (s *DetachScope) has(id int, createdAt int64) bool {
+func (s *DetachScope) has(id int, incarnation string) bool {
 	n, found := slices.BinarySearchFunc(s.members, id, func(m detachMembership, id int) int {
 		return cmp.Compare(m.ID, id)
 	})
-	return found && s.members[n].CreatedAt == createdAt
+	return found && s.members[n].Incarnation == incarnation
 }
 
 func (s *ClientService) ListDetachCandidates(ctx context.Context, p DetachCandidateParams, scope *DetachScope) (*DetachCandidatePage, error) {
@@ -115,14 +115,14 @@ func (s *ClientService) ListDetachCandidates(ctx context.Context, p DetachCandid
 			return nil, err
 		}
 	}
-	if err := q.Select("c.id, c.email, c.comment, c.enable, COALESCE(ci.created_at, 0) AS created_at").
+	if err := q.Select("c.id, c.email, c.comment, c.enable, ci.incarnation").
 		Order("c.id").Offset(max(0, p.Page-1) * detachCandidatePageSize).
 		Limit(detachCandidatePageSize).Scan(&resp.Items).Error; err != nil {
 		return nil, err
 	}
 	for i := range resp.Items {
 		row := &resp.Items[i]
-		row.InScope = scope != nil && scope.has(row.ID, row.CreatedAt)
+		row.InScope = scope != nil && scope.has(row.ID, row.Incarnation)
 	}
 	return resp, nil
 }
@@ -137,7 +137,7 @@ func (s *ClientService) FreezeDetachScope(ctx context.Context, inboundID int) (*
 		return nil, 0, err
 	}
 	var members []detachMembership
-	err := detachCandidates(db, inboundID, "").Select("c.id, COALESCE(ci.created_at, 0) AS created_at").
+	err := detachCandidates(db, inboundID, "").Select("c.id, ci.incarnation").
 		Order("c.id").Limit(DetachSelectionLimit + 1).Scan(&members).Error
 	if err != nil {
 		return nil, 0, err
@@ -224,12 +224,12 @@ func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, prog
 		for _, ids := range chunkInts(p.ids, sqlInChunk) {
 			var rows []DetachCandidate
 			err := detachCandidates(tx, p.inboundID, "").Where("c.id IN ?", ids).
-				Select("c.id, c.email, COALESCE(ci.created_at, 0) AS created_at").Scan(&rows).Error
+				Select("c.id, c.email, ci.incarnation").Scan(&rows).Error
 			if err != nil {
 				return err
 			}
 			for _, row := range rows {
-				if p.scope == nil || p.scope.has(row.ID, row.CreatedAt) {
+				if p.scope == nil || p.scope.has(row.ID, row.Incarnation) {
 					emails[row.Email] = struct{}{}
 				}
 			}
