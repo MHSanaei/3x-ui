@@ -125,6 +125,7 @@ function HostFormSession({
   const [messageApi, messageContextHolder] = message.useMessage();
   const [loading, setLoading] = useState(false);
   const active = useRef(false);
+  const commitAddressEdit = useRef<(() => boolean) | null>(null);
 
   useLayoutEffect(() => {
     active.current = open;
@@ -245,7 +246,10 @@ function HostFormSession({
     <Modal
       open={open}
       title={t(mode === 'add' ? 'pages.hosts.addHost' : 'pages.hosts.editHost')}
-      onOk={(event) => void methods.handleSubmit(onFinish)(event)}
+      onOk={(event) => {
+        if (commitAddressEdit.current?.() === false) return;
+        void methods.handleSubmit(onFinish)(event);
+      }}
       onCancel={() => onOpenChange(false)}
       confirmLoading={loading}
       okText={t('save')}
@@ -311,6 +315,7 @@ function HostFormSession({
                     >
                       <HostAddressSelect
                         options={hostOptions}
+                        commitEditRef={commitAddressEdit}
                         validateEdit={() => void methods.trigger('hosts')}
                       />
                     </FormField>

@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import type { ClipboardEvent, ComponentPropsWithRef, KeyboardEvent, MouseEvent } from 'react';
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import type { ClipboardEvent, ComponentPropsWithRef, KeyboardEvent, MouseEvent, Ref } from 'react';
 import { CopyOutlined } from '@ant-design/icons';
 import { Select, message } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -13,6 +13,7 @@ type Props = Pick<
   'aria-describedby' | 'aria-invalid' | 'id' | 'onBlur' | 'options' | 'ref' | 'value'
 > & {
   onChange?: (value: string[]) => void;
+  commitEditRef: Ref<() => boolean>;
   validateEdit: () => void;
 };
 
@@ -27,7 +28,13 @@ function keepActivationFromSelect(event: KeyboardEvent) {
   if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
 }
 
-export default function HostAddressSelect({ value, onChange, validateEdit, ...props }: Props) {
+export default function HostAddressSelect({
+  value,
+  onChange,
+  commitEditRef,
+  validateEdit,
+  ...props
+}: Props) {
   const { t } = useTranslation();
   const addresses = value ?? [];
   const [messageApi, messageContext] = message.useMessage();
@@ -54,35 +61,53 @@ export default function HostAddressSelect({ value, onChange, validateEdit, ...pr
     setEditing({ address, draft: address });
   }
 
-  function finishEdit(address: string) {
-    focusAfterEdit.current = address;
+  function finishEdit(address: string, restoreFocus: boolean) {
+    if (restoreFocus) focusAfterEdit.current = address;
     setEditing(null);
   }
+
+  function commitEdit(restoreFocus: boolean): boolean {
+    if (!editing) return true;
+    const index = addresses.indexOf(editing.address);
+    if (index < 0) {
+      setEditing(null);
+      return true;
+    }
+    const next = editing.draft.trim();
+    if (!next || separators.test(next)) {
+      messageApi.warning({
+        key: 'host-address-edit',
+        content: t('pages.hosts.addressActions.single'),
+      });
+      return false;
+    }
+    if (next !== editing.address) {
+      if (addresses.includes(next)) {
+        messageApi.warning({
+          key: 'host-address-edit',
+          content: t('pages.hosts.addressActions.duplicate'),
+        });
+        return false;
+      }
+      onChange?.(addresses.map((address, i) => (i === index ? next : address)));
+      validateEdit();
+    }
+    finishEdit(next, restoreFocus);
+    return true;
+  }
+
+  useImperativeHandle(commitEditRef, () => () => commitEdit(false));
 
   function editKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== 'Tab') event.stopPropagation();
     if (!editing || event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      finishEdit(editing.address);
+      finishEdit(editing.address, true);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      commitEdit(true);
     }
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    const next = editing.draft.trim();
-    if (!next || separators.test(next)) {
-      messageApi.warning(t('pages.hosts.addressActions.single'));
-      return;
-    }
-    if (next !== editing.address) {
-      if (addresses.includes(next)) {
-        messageApi.warning(t('pages.hosts.addressActions.duplicate'));
-        return;
-      }
-      const index = addresses.indexOf(editing.address);
-      onChange?.(addresses.map((address, i) => (i === index ? next : address)));
-      validateEdit();
-    }
-    finishEdit(next);
   }
 
   function pasteAddresses(event: ClipboardEvent<HTMLDivElement>) {
@@ -140,7 +165,7 @@ export default function HostAddressSelect({ value, onChange, validateEdit, ...pr
                   onChange={(event) => setEditing({ address, draft: event.target.value })}
                   onKeyDown={editKeyDown}
                   onMouseDown={(event) => event.stopPropagation()}
-                  onBlur={() => setEditing(null)}
+                  onBlur={() => commitEdit(false)}
                 />
               ) : (
                 <span className="host-address-tag-actions">

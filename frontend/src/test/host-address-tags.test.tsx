@@ -120,4 +120,43 @@ describe('Host address tags', () => {
       expect.objectContaining({ hosts: ['[2001:db8::f]:8443', cidr] }),
     );
   });
+
+  it('saves the address being edited when the operator clicks Save', async () => {
+    const user = userEvent.setup();
+    const save = renderHost();
+    await user.dblClick(screen.getByText(ipv6, { exact: true }));
+    const editor = screen.getByRole('textbox', { name: `Edit ${ipv6}` });
+    await user.clear(editor);
+    await user.type(editor, 'replacement.test');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ hosts: ['replacement.test', cidr] }),
+    );
+  });
+
+  it('keeps an invalid draft and blocks saving until it is corrected', async () => {
+    const user = userEvent.setup();
+    const save = renderHost();
+    await user.dblClick(screen.getByText(ipv6, { exact: true }));
+    const editor = screen.getByRole<HTMLInputElement>('textbox', { name: `Edit ${ipv6}` });
+    const saveButton = screen.getByRole('button', { name: 'Save' });
+    await user.clear(editor);
+    await user.type(editor, cidr);
+    await user.click(saveButton);
+    expect(await screen.findByText('This address is already in the list.')).not.toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    expect(editor.value).toBe(cidr);
+    expect(screen.getByRole('textbox', { name: `Edit ${ipv6}` })).toBe(editor);
+
+    await user.clear(editor);
+    await user.type(editor, 'corrected.test');
+    await user.tab();
+    const replacement = screen.getByRole('button', { name: 'Edit corrected.test' });
+    expect(document.activeElement).not.toBe(replacement);
+    await user.click(saveButton);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ hosts: ['corrected.test', cidr] }));
+  });
 });
