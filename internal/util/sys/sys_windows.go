@@ -14,6 +14,8 @@ import (
 
 var SIGUSR1 = syscall.Signal(0)
 
+func platformCPUSpeedMHz() (float64, error) { return 0, nil }
+
 // GetConnectionCount returns the number of active connections for the specified protocol ("tcp" or "udp").
 func GetConnectionCount(proto string) (int, error) {
 	if proto != "tcp" && proto != "udp" {

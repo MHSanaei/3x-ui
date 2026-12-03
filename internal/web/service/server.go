@@ -695,17 +695,13 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				cpuInfos, err := cpu.Info()
+				mhz, err := sys.CPUSpeedMHz()
 				if err != nil {
-					logger.Warning("get cpu info failed:", err)
+					logger.Warning("get cpu speed failed:", err)
 					return
 				}
-				if len(cpuInfos) > 0 {
-					s.cachedCpuSpeedMhz = cpuInfos[0].Mhz
-					status.CpuSpeedMhz = s.cachedCpuSpeedMhz
-				} else {
-					logger.Warning("could not find cpu info")
-				}
+				s.cachedCpuSpeedMhz = mhz
+				status.CpuSpeedMhz = mhz
 			}()
 			select {
 			case <-done:
