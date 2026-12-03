@@ -87,19 +87,16 @@ func TestGenTuicLinkExplicitParams(t *testing.T) {
 	}
 }
 
-func TestGenTuicLinkClientTLSHints(t *testing.T) {
+func TestGenTuicLinkZeroRTT(t *testing.T) {
 	const client = `"clients":[{"uuid":"11111111-1111-1111-1111-111111111111","password":"testpassword","email":"user@test"}]`
 	cases := []struct {
-		name          string
-		server        string
-		wantZeroRTT   string
-		wantNoSNI     string
-		zeroRTTAbsent bool
+		name   string
+		server string
+		want   []string
 	}{
-		{name: "defaults enable 0-RTT and keep SNI", server: `{"certificate":"/c","private_key":"/k"}`, wantZeroRTT: "1"},
-		{name: "0-RTT off is omitted", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":false}`, zeroRTTAbsent: true},
-		{name: "disable_sni is exported", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":false,"disable_sni":true}`, zeroRTTAbsent: true, wantNoSNI: "1"},
-		{name: "both on", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":true,"disable_sni":true}`, wantZeroRTT: "1", wantNoSNI: "1"},
+		{name: "unset defaults to on", server: `{"certificate":"/c","private_key":"/k"}`, want: []string{"1"}},
+		{name: "on", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":true}`, want: []string{"1"}},
+		{name: "off is omitted", server: `{"certificate":"/c","private_key":"/k","zero_rtt_handshake":false}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,16 +110,8 @@ func TestGenTuicLinkClientTLSHints(t *testing.T) {
 			if err != nil {
 				t.Fatalf("link does not parse: %v", err)
 			}
-			q := u.Query()
-			if tc.zeroRTTAbsent {
-				if q.Has("zero_rtt_handshake") {
-					t.Fatalf("zero_rtt_handshake = %q, want it omitted", q.Get("zero_rtt_handshake"))
-				}
-			} else if q.Get("zero_rtt_handshake") != tc.wantZeroRTT {
-				t.Fatalf("zero_rtt_handshake = %q, want %q", q.Get("zero_rtt_handshake"), tc.wantZeroRTT)
-			}
-			if q.Get("disable_sni") != tc.wantNoSNI {
-				t.Fatalf("disable_sni = %q, want %q", q.Get("disable_sni"), tc.wantNoSNI)
+			if got := u.Query()["zero_rtt_handshake"]; !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("zero_rtt_handshake = %q, want %q", got, tc.want)
 			}
 		})
 	}

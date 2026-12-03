@@ -1357,24 +1357,13 @@ describe('genTuicLink', () => {
   });
 
   it.each([
-    ['defaults', {}, 'zero_rtt_handshake=1', null],
-    ['0-RTT off is omitted', { zero_rtt_handshake: false }, null, 'zero_rtt_handshake'],
-    [
-      'disable_sni is exported',
-      { zero_rtt_handshake: false, disable_sni: true },
-      'disable_sni=1',
-      null,
-    ],
-    [
-      'both on',
-      { zero_rtt_handshake: true, disable_sni: true },
-      'zero_rtt_handshake=1&disable_sni=1',
-      null,
-    ],
-  ])('exports the client TLS hints for tuic: %s', (_name, server, expected, absent) => {
+    ['unset defaults to on', {}, '1'],
+    ['on', { zero_rtt_handshake: true }, '1'],
+    ['off is omitted', { zero_rtt_handshake: false }, null],
+  ])('exports the tuic 0-RTT setting: %s', (_name, server, expected) => {
     const inbound = InboundSchema.parse({
       id: 9,
-      tag: 'tuic-hints',
+      tag: 'tuic-0rtt',
       protocol: 'tuic',
       port: 8443,
       listen: '0.0.0.0',
@@ -1391,9 +1380,7 @@ describe('genTuicLink', () => {
       clientUuid: '11111111-2222-3333-4444-555555555555',
       clientPassword: 'p',
     });
-    if (expected) expect(link).toContain(expected);
-    if (absent) expect(link).not.toContain(absent);
-    if (!('disable_sni' in server)) expect(link).not.toContain('disable_sni');
+    expect(new URL(link).searchParams.get('zero_rtt_handshake')).toBe(expected);
   });
 
   it('falls back to default alpn and udp_relay_mode when server settings are empty', () => {

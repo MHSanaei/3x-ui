@@ -98,7 +98,7 @@ proxies:
 tuic://<uuid>:<password>@<host>:<port>?congestion_control=bbr&alpn=h3&sni=vpn.example.com&udp_relay_mode=native&zero_rtt_handshake=1&allow_insecure=0#Remark
 ```
 
-`zero_rtt_handshake=1` добавляется, когда у инбаунда включён переключатель Zero-RTT Handshake, а `disable_sni=1` — когда включено «Отключить SNI» (только подсказка клиенту: сервер не может её обеспечить). Клиенты, не знающие параметр, его игнорируют.
+`zero_rtt_handshake=1` добавляется, когда у инбаунда включён переключатель Zero-RTT Handshake. Клиенты, не знающие параметр, его игнорируют.
 
 ## Архитектура и возможности
 

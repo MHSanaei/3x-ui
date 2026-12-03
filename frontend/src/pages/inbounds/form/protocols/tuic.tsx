@@ -253,15 +253,6 @@ export default function TuicFields() {
         />
       </FormField>
 
-      <FormField
-        name={['settings', 'server', 'disable_sni']}
-        label={t('pages.xray.tuic.disableSni')}
-        tooltip={t('pages.xray.tuic.disableSniHint')}
-        valueProp="checked"
-      >
-        <Switch />
-      </FormField>
-
       <Collapse style={{ marginTop: 16, marginBottom: 8 }} items={advancedItems} />
     </>
   );

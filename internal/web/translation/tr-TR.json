@@ -2457,8 +2457,6 @@
         "udpRelayMode": "UDP İletim Modu",
         "udpRelayModeHint": "İstemci UDP modu. Sunucu her ikisini de destekler.",
         "zeroRttHandshake": "0-RTT El Sıkışması",
-        "disableSni": "SNI'yi devre dışı bırak",
-        "disableSniHint": "İstemci ipucu: paylaşım bağlantıları istemcilerden SNI göndermemesini ister. Sunucu bunu zorlayamaz.",
         "logLevel": "Günlük Seviyesi",
         "logLevelHint": "Bu gelen bağlantı için en düşük günlük seviyesi.",
         "maxIdleTime": "Maksimum Boşta Kalma Süresi (sn)",

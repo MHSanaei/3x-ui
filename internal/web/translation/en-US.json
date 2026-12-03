@@ -2578,8 +2578,6 @@
         "udpRelayMode": "UDP Relay Mode",
         "udpRelayModeHint": "Client UDP mode. The server supports both.",
         "zeroRttHandshake": "Zero-RTT Handshake",
-        "disableSni": "Disable SNI",
-        "disableSniHint": "Client hint: share links ask clients not to send SNI. The server cannot enforce it.",
         "logLevel": "Log Level",
         "logLevelHint": "Minimum log level for this inbound.",
         "maxIdleTime": "Max Idle Time (s)",

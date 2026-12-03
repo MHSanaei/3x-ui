@@ -2457,8 +2457,6 @@
         "udpRelayMode": "وضع ترحيل UDP",
         "udpRelayModeHint": "وضع UDP للعميل. يدعم الخادم كلا الوضعين.",
         "zeroRttHandshake": "مصافحة 0-RTT",
-        "disableSni": "تعطيل SNI",
-        "disableSniHint": "تلميح للعميل: تطلب روابط المشاركة من العملاء عدم إرسال SNI. لا يستطيع الخادم فرض ذلك.",
         "logLevel": "مستوى السجل",
         "logLevelHint": "أدنى مستوى للسجل لهذا الاتصال الوارد.",
         "maxIdleTime": "أقصى وقت خمول (ثوانٍ)",

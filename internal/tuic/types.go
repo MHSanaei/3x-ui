@@ -26,7 +26,6 @@ type TuicServerSettings struct {
 	AuthenticationTimeout int      `json:"authentication_timeout"`
 	MaxUdpRelayPacketSize int      `json:"max_udp_relay_packet_size"`
 	SNI                   string   `json:"sni,omitempty"`
-	DisableSNI            bool     `json:"disable_sni,omitempty"`
 }
 
 type TuicClientSettings struct {
@@ -52,7 +51,6 @@ type Instance struct {
 	AuthenticationTimeout int
 	MaxUdpRelayPacketSize int
 	SNI                   string // Exported to client links; it doesn't change the native listener certificate.
-	DisableSNI            bool   // Client-link hint only: asks clients not to send SNI.
 	Clients               []TuicClientSettings
 }
 
@@ -124,7 +122,6 @@ func instanceFromInbound(ib *model.Inbound, includeDisabled bool) (Instance, boo
 		AuthenticationTimeout int      `json:"authentication_timeout"`
 		MaxUdpRelayPacketSize int      `json:"max_udp_relay_packet_size"`
 		SNI                   string   `json:"sni"`
-		DisableSNI            bool     `json:"disable_sni"`
 		Server                *struct {
 			Certificate           string   `json:"certificate"`
 			PrivateKey            string   `json:"private_key"`
@@ -137,7 +134,6 @@ func instanceFromInbound(ib *model.Inbound, includeDisabled bool) (Instance, boo
 			AuthenticationTimeout int      `json:"authentication_timeout"`
 			MaxUdpRelayPacketSize int      `json:"max_udp_relay_packet_size"`
 			SNI                   string   `json:"sni"`
-			DisableSNI            *bool    `json:"disable_sni"`
 		} `json:"server"`
 		Clients []struct {
 			TrafficID  int    `json:"traffic_id"`
@@ -171,7 +167,6 @@ func instanceFromInbound(ib *model.Inbound, includeDisabled bool) (Instance, boo
 	authTimeout := parsed.AuthenticationTimeout
 	maxPacketSize := parsed.MaxUdpRelayPacketSize
 	sni := parsed.SNI
-	disableSNI := parsed.DisableSNI
 
 	if parsed.Server != nil {
 		if parsed.Server.Certificate != "" {
@@ -191,9 +186,6 @@ func instanceFromInbound(ib *model.Inbound, includeDisabled bool) (Instance, boo
 		}
 		if parsed.Server.ZeroRTTHandshake != nil {
 			zeroRtt = *parsed.Server.ZeroRTTHandshake
-		}
-		if parsed.Server.DisableSNI != nil {
-			disableSNI = *parsed.Server.DisableSNI
 		}
 		if parsed.Server.LogLevel != "" {
 			logLevel = parsed.Server.LogLevel
@@ -274,7 +266,6 @@ func instanceFromInbound(ib *model.Inbound, includeDisabled bool) (Instance, boo
 		AuthenticationTimeout: authTimeout,
 		MaxUdpRelayPacketSize: maxPacketSize,
 		SNI:                   sni,
-		DisableSNI:            disableSNI,
 		Clients:               clients,
 	}, true
 }

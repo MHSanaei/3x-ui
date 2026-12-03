@@ -99,7 +99,7 @@ TUIC share links use standard URI formatting:
 tuic://<uuid>:<password>@<host>:<port>?congestion_control=bbr&alpn=h3&sni=vpn.example.com&udp_relay_mode=native&zero_rtt_handshake=1&allow_insecure=0#Remark
 ```
 
-`zero_rtt_handshake=1` is added when the inbound's Zero-RTT Handshake switch is on, and `disable_sni=1` when Disable SNI is on (a client hint only: the server cannot enforce it). Clients that do not know a parameter ignore it.
+`zero_rtt_handshake=1` is added when the inbound's Zero-RTT Handshake switch is on. Clients that do not know the parameter ignore it.
 
 ## Architecture & Features
 

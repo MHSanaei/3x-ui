@@ -2457,8 +2457,6 @@
         "udpRelayMode": "Modo de retransmissão UDP",
         "udpRelayModeHint": "Modo UDP do cliente. O servidor aceita ambos.",
         "zeroRttHandshake": "Handshake 0-RTT",
-        "disableSni": "Desativar SNI",
-        "disableSniHint": "Dica para o cliente: os links de compartilhamento pedem aos clientes que não enviem SNI. O servidor não pode impor isso.",
         "logLevel": "Nível de registro",
         "logLevelHint": "Nível mínimo de log desta entrada.",
         "maxIdleTime": "Tempo máx. ocioso (s)",

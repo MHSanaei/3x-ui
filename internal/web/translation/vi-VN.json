@@ -2457,8 +2457,6 @@
         "udpRelayMode": "Chế độ chuyển tiếp UDP",
         "udpRelayModeHint": "Chế độ UDP của máy khách. Máy chủ hỗ trợ cả hai.",
         "zeroRttHandshake": "Bắt tay 0-RTT",
-        "disableSni": "Tắt SNI",
-        "disableSniHint": "Gợi ý cho client: liên kết chia sẻ yêu cầu client không gửi SNI. Máy chủ không thể bắt buộc điều này.",
         "logLevel": "Mức ghi nhật ký",
         "logLevelHint": "Mức nhật ký tối thiểu cho inbound này.",
         "maxIdleTime": "Thời gian nhàn rỗi tối đa (giây)",
