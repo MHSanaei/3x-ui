@@ -115,6 +115,11 @@ func (j *NodeTrafficSyncJob) Run() {
 		return
 	}
 	defer j.dispatch.Unlock()
+	end, allowed := service.BeginDatabaseWork()
+	if !allowed {
+		return
+	}
+	defer end()
 	mgr := runtime.GetManager()
 	if j.closed || mgr == nil {
 		return
@@ -207,7 +212,10 @@ func (j *NodeTrafficSyncJob) Run() {
 				j.inFlight--
 				j.dispatch.Unlock()
 			}()
-			j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+			if end, allowed := service.BeginDatabaseWork(); allowed {
+				defer end()
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+			}
 		})
 	}
 
@@ -234,7 +242,10 @@ func (j *NodeTrafficSyncJob) startPeriodicWorker(name string, busy *bool, work f
 			*busy = false
 			j.dispatch.Unlock()
 		}()
-		work()
+		if end, allowed := service.BeginDatabaseWork(); allowed {
+			defer end()
+			work()
+		}
 	})
 }
 

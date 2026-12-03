@@ -327,10 +327,11 @@ func (s *InboundService) migrationRequirements(tx *gorm.DB) (err error) {
 }
 
 func (s *InboundService) MigrateDB() error {
-	return s.migrateDB(database.GetDB())
+	return s.MigrateDBOn(database.GetDB())
 }
 
-func (s *InboundService) migrateDB(db *gorm.DB) error {
+// MigrateDBOn runs inbound repair through the caller's database connection.
+func (s *InboundService) MigrateDBOn(db *gorm.DB) error {
 	return runInboundMigration(db, true, func(tx *gorm.DB) error {
 		if err := s.migrationRequirements(tx); err != nil {
 			return fmt.Errorf("inbound migration requirements: %w", err)

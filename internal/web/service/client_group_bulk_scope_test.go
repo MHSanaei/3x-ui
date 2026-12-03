@@ -182,8 +182,13 @@ func TestFrozenGroupBulkAdjustSurvivesMembershipMoveAfterCommit(t *testing.T) {
 	const newTotal = 2048
 	oldExpiry := time.Now().Add(48 * time.Hour).UnixMilli()
 	newExpiry := oldExpiry + reenableDay
-	client := model.Client{Email: "moving@example.test", Group: "staff", ID: "11111111-1111-1111-1111-111111111111",
-		TotalGB: originalTotal, ExpiryTime: oldExpiry}
+	client := model.Client{
+		Email:      "moving@example.test",
+		Group:      "staff",
+		ID:         "11111111-1111-1111-1111-111111111111",
+		TotalGB:    originalTotal,
+		ExpiryTime: oldExpiry,
+	}
 	svc, inboundSvc := &ClientService{}, &InboundService{}
 	remote := nodeInbound(t, nodeID, 41001, []model.Client{client})
 	local := mkInbound(t, 41002, model.VLESS, clientsSettings(t, []model.Client{client}))
@@ -260,8 +265,13 @@ func TestFrozenGroupBulkAdjustRollsBackWhenTrafficWriteFails(t *testing.T) {
 	setupFrozenGroupBulkDB(t)
 	db := database.GetDB()
 	svc, inboundSvc := &ClientService{}, &InboundService{}
-	client := model.Client{Email: "rollback@example.test", Group: "rollback-group", ID: "11111111-1111-1111-1111-111111111111",
-		TotalGB: 1024, Enable: true}
+	client := model.Client{
+		Email:   "rollback@example.test",
+		Group:   "rollback-group",
+		ID:      "11111111-1111-1111-1111-111111111111",
+		TotalGB: 1024,
+		Enable:  true,
+	}
 	inbound := mkInbound(t, 41003, model.VLESS, clientsSettings(t, []model.Client{client}))
 	if err := svc.SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
 		t.Fatal(err)
