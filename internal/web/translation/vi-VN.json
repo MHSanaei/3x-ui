@@ -1806,7 +1806,7 @@
       "subHappAutoDetect": "Tự động nhận diện header Happ",
       "subHappAutoDetectDesc": "Tự động chèn định tuyến và header Happ khi User-Agent của ứng dụng khách cho thấy đó là Happ.",
       "subHappGhostlane": "Gửi cho ứng dụng khách Ghostlane",
-      "subHappGhostlaneDesc": "Gửi thêm cho ứng dụng khách Ghostlane URL đăng ký mới và URL dự phòng, khối thông tin và thông báo hết hạn của tab này. Nếu đã đặt URL mới, gói đăng ký của họ sẽ chuyển sang URL đó. Ứng dụng khách giữ giá trị nhận được gần nhất: để thu hồi một cài đặt, hãy xóa cài đặt đó khi tùy chọn này đang bật.",
+      "subHappGhostlaneDesc": "Gửi thêm cho ứng dụng khách Ghostlane URL đăng ký mới và URL dự phòng, khối thông tin và thông báo hết hạn của tab này. Nếu đã đặt URL mới, gói đăng ký của họ sẽ chuyển sang URL đó. Ứng dụng khách giữ giá trị nhận được gần nhất: để thu hồi một cài đặt, hãy xóa cài đặt đó khi tùy chọn này đang bật. Ghostlane 1.0.514 và các phiên bản cũ hơn vẫn giữ URL dự phòng đã xóa cho đến khi có URL khác thay thế.",
       "subHappProviderId": "ID nhà cung cấp (Provider ID)",
       "subHappProviderIdDesc": "Mã định danh duy nhất của nhà cung cấp, dùng để quản lý ứng dụng khách Happ, liên kết cấu hình từ xa và di chuyển.",
       "subHappNewUrl": "URL đăng ký mới",

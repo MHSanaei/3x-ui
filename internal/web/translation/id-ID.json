@@ -1806,7 +1806,7 @@
       "subHappAutoDetect": "Deteksi Otomatis Header Happ",
       "subHappAutoDetectDesc": "Otomatis menyisipkan routing dan header Happ saat User-Agent klien menunjukkan Happ.",
       "subHappGhostlane": "Kirim ke klien Ghostlane",
-      "subHappGhostlaneDesc": "Kirim juga URL langganan baru dan cadangan, blok info, dan pemberitahuan kedaluwarsa dari tab ini ke klien Ghostlane. Jika URL baru diisi, langganan mereka pindah ke URL itu. Klien menyimpan nilai terakhir yang diterimanya: untuk menariknya, kosongkan pengaturan selagi opsi ini aktif.",
+      "subHappGhostlaneDesc": "Kirim juga URL langganan baru dan cadangan, blok info, dan pemberitahuan kedaluwarsa dari tab ini ke klien Ghostlane. Jika URL baru diisi, langganan mereka pindah ke URL itu. Klien menyimpan nilai terakhir yang diterimanya: untuk menariknya, kosongkan pengaturan selagi opsi ini aktif. Ghostlane 1.0.514 dan versi sebelumnya tetap menyimpan URL cadangan yang dikosongkan sampai URL lain menggantikannya.",
       "subHappProviderId": "ID Penyedia (Provider ID)",
       "subHappProviderIdDesc": "Pengenal unik penyedia untuk manajemen klien Happ, pengikatan konfigurasi jarak jauh, dan migrasi.",
       "subHappNewUrl": "URL Langganan Baru",

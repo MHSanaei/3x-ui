@@ -1806,7 +1806,7 @@
       "subHappAutoDetect": "Happ 標頭自動識別",
       "subHappAutoDetectDesc": "當用戶端 User-Agent 顯示為 Happ 時，自動注入 Happ 路由與標頭。",
       "subHappGhostlane": "傳送給 Ghostlane 用戶端",
-      "subHappGhostlaneDesc": "同時向 Ghostlane 用戶端傳送此分頁中的新訂閱 URL、備用訂閱 URL、資訊區塊與到期提醒。若已設定新 URL，其訂閱將遷移至該位址。用戶端會保留最後收到的值：如需撤回某項設定，請在此選項開啟時將其清除。",
+      "subHappGhostlaneDesc": "同時向 Ghostlane 用戶端傳送此分頁中的新訂閱 URL、備用訂閱 URL、資訊區塊與到期提醒。若已設定新 URL，其訂閱將遷移至該位址。用戶端會保留最後收到的值：如需撤回某項設定，請在此選項開啟時將其清除。Ghostlane 1.0.514 及更早版本會保留已清除的備用 URL，直到被另一個 URL 取代。",
       "subHappProviderId": "提供者 ID",
       "subHappProviderIdDesc": "用於 Happ 用戶端管理、遠端設定綁定與遷移的唯一提供者識別碼。",
       "subHappNewUrl": "新訂閱 URL",

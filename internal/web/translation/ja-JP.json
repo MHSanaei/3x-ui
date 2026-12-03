@@ -1806,7 +1806,7 @@
       "subHappAutoDetect": "Happ ヘッダーの自動検出",
       "subHappAutoDetectDesc": "クライアントの User-Agent が Happ を示す場合、Happ のルーティングとヘッダーを自動的に挿入します。",
       "subHappGhostlane": "Ghostlane クライアントに送信",
-      "subHappGhostlaneDesc": "このタブの新しいサブスクリプション URL と予備の URL、情報ブロック、期限切れ通知を Ghostlane クライアントにも送信します。新しい URL が設定されている場合、サブスクリプションはその URL に移行します。クライアントは最後に受け取った値を保持するため、設定を取り下げるには、このオプションがオンの間にその設定を消去してください。",
+      "subHappGhostlaneDesc": "このタブの新しいサブスクリプション URL と予備の URL、情報ブロック、期限切れ通知を Ghostlane クライアントにも送信します。新しい URL が設定されている場合、サブスクリプションはその URL に移行します。クライアントは最後に受け取った値を保持するため、設定を取り下げるには、このオプションがオンの間にその設定を消去してください。Ghostlane 1.0.514 以前のバージョンは、消去された予備の URL を別の URL に置き換えられるまで保持します。",
       "subHappProviderId": "プロバイダー ID",
       "subHappProviderIdDesc": "Happ クライアントの管理、リモート設定の紐付け、移行に使用する一意のプロバイダー識別子。",
       "subHappNewUrl": "新しいサブスクリプション URL",

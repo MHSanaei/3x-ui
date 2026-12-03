@@ -1806,7 +1806,7 @@
       "subHappAutoDetect": "Happ Başlıkları Otomatik Algılama",
       "subHappAutoDetectDesc": "İstemcinin User-Agent değeri Happ'i gösterdiğinde Happ yönlendirmesini ve başlıklarını otomatik olarak ekler.",
       "subHappGhostlane": "Ghostlane istemcilerine gönder",
-      "subHappGhostlaneDesc": "Bu sekmedeki yeni ve yedek abonelik URL'lerini, bilgi bloğunu ve süre sonu bildirimini Ghostlane istemcilerine de gönderir. Yeni URL ayarlıysa abonelikleri o adrese taşınır. İstemciler aldıkları son değeri saklar: bir ayarı geri çekmek için bu seçenek açıkken ayarı temizleyin.",
+      "subHappGhostlaneDesc": "Bu sekmedeki yeni ve yedek abonelik URL'lerini, bilgi bloğunu ve süre sonu bildirimini Ghostlane istemcilerine de gönderir. Yeni URL ayarlıysa abonelikleri o adrese taşınır. İstemciler aldıkları son değeri saklar: bir ayarı geri çekmek için bu seçenek açıkken ayarı temizleyin. Ghostlane 1.0.514 ve önceki sürümler, temizlenen yedek URL'yi yerine başkası gelene kadar saklar.",
       "subHappProviderId": "Sağlayıcı Kimliği (Provider ID)",
       "subHappProviderIdDesc": "Happ istemci yönetimi, uzak yapılandırma bağlama ve geçiş için benzersiz sağlayıcı tanımlayıcısı.",
       "subHappNewUrl": "Yeni Abonelik URL'si",

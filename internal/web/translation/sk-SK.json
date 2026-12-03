@@ -1927,7 +1927,7 @@
       "subHappAutoDetect": "Automaticky rozpoznať hlavičky Happ",
       "subHappAutoDetectDesc": "Automaticky pridať smerovanie a hlavičky Happ, ak hlavička User-Agent označuje Happ.",
       "subHappGhostlane": "Odosielať klientom Ghostlane",
-      "subHappGhostlaneDesc": "Odosielať klientom Ghostlane aj novú a záložnú URL odberu, informačný blok a upozornenie na vypršanie z tejto karty. Ak je nastavená nová URL, ich odber sa na ňu presunie. Klienti si ponechávajú poslednú prijatú hodnotu: ak chcete nastavenie stiahnuť, vymažte ho, kým je táto možnosť zapnutá.",
+      "subHappGhostlaneDesc": "Odosielať klientom Ghostlane aj novú a záložnú URL odberu, informačný blok a upozornenie na vypršanie z tejto karty. Ak je nastavená nová URL, ich odber sa na ňu presunie. Klienti si ponechávajú poslednú prijatú hodnotu: ak chcete nastavenie stiahnuť, vymažte ho, kým je táto možnosť zapnutá. Ghostlane 1.0.514 a staršie verzie si vymazanú záložnú URL ponechajú, kým ju nenahradí iná.",
       "subHappProviderId": "ID poskytovateľa",
       "subHappProviderIdDesc": "Jedinečný identifikátor poskytovateľa pre správu klientov Happ, priradenie vzdialenej konfigurácie a migráciu.",
       "subHappNewUrl": "Nová URL odberu",

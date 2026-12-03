@@ -195,8 +195,8 @@ func TestApplyCommonHeaders_GhostlaneWithoutHapp(t *testing.T) {
 	expectNoHeaders(t, h, happOnlyHeaders, "to Ghostlane, want it Happ-only")
 }
 
-// Ghostlane keeps a control until it is told otherwise, so a banner or expiry
-// setting cleared after it was sent must be answered with an explicit off.
+// Ghostlane keeps a control until it is told otherwise, so a fallback URL, banner
+// or expiry setting cleared after it was sent must be answered with an explicit off.
 func TestApplyCommonHeaders_GhostlaneClearedSettingsAreWithdrawn(t *testing.T) {
 	cfg := ghostlaneHappConfig(true, true)
 
@@ -207,6 +207,7 @@ func TestApplyCommonHeaders_GhostlaneClearedSettingsAreWithdrawn(t *testing.T) {
 		}
 	}
 
+	cfg.FallbackUrl = ""
 	cfg.SubInfoText = ""
 	cfg.SubExpire = false
 	cfg.NotificationExpire = false
@@ -216,11 +217,12 @@ func TestApplyCommonHeaders_GhostlaneClearedSettingsAreWithdrawn(t *testing.T) {
 			t.Errorf("%s = %q after it was cleared, want 0", name, got)
 		}
 	}
+	if got := cleared.Get("Fallback-Url"); got != "0" {
+		t.Errorf("Fallback-Url = %q after it was cleared, want 0", got)
+	}
 	expectNoHeaders(t, cleared, []string{"Sub-Info-Color", "Sub-Info-Button-Text", "Sub-Info-Button-Link", "Sub-Expire-Button-Link"}, "for a cleared control")
-	for _, name := range []string{"New-Url", "Fallback-Url"} {
-		if got := cleared.Get(name); got != ghostlaneReadHeaders[name] {
-			t.Errorf("%s = %q, want %q", name, got, ghostlaneReadHeaders[name])
-		}
+	if got := cleared.Get("New-Url"); got != ghostlaneReadHeaders["New-Url"] {
+		t.Errorf("New-Url = %q, want %q", got, ghostlaneReadHeaders["New-Url"])
 	}
 }
 

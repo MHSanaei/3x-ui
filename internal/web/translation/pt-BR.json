@@ -1806,7 +1806,7 @@
       "subHappAutoDetect": "Detecção automática de cabeçalhos do Happ",
       "subHappAutoDetectDesc": "Injeta automaticamente o roteamento e os cabeçalhos do Happ quando o User-Agent do cliente indicar o Happ.",
       "subHappGhostlane": "Enviar aos clientes Ghostlane",
-      "subHappGhostlaneDesc": "Envia também aos clientes Ghostlane as URLs de assinatura nova e de reserva, o bloco de informações e o aviso de expiração desta aba. Se houver uma nova URL, a assinatura deles migra para ela. Os clientes mantêm o último valor recebido: para retirar uma configuração, limpe-a enquanto esta opção estiver ativada.",
+      "subHappGhostlaneDesc": "Envia também aos clientes Ghostlane as URLs de assinatura nova e de reserva, o bloco de informações e o aviso de expiração desta aba. Se houver uma nova URL, a assinatura deles migra para ela. Os clientes mantêm o último valor recebido: para retirar uma configuração, limpe-a enquanto esta opção estiver ativada. O Ghostlane 1.0.514 e as versões anteriores mantêm uma URL de reserva apagada até que outra a substitua.",
       "subHappProviderId": "ID do provedor (Provider ID)",
       "subHappProviderIdDesc": "Identificador único do provedor para gerenciamento de clientes Happ, vinculação de configuração remota e migração.",
       "subHappNewUrl": "Nova URL de assinatura",

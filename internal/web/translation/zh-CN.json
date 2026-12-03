@@ -1806,7 +1806,7 @@
       "subHappAutoDetect": "Happ 客户端请求头自动识别",
       "subHappAutoDetectDesc": "当客户端 User-Agent 包含 Happ 时自动注入专属路由规则与响应头。",
       "subHappGhostlane": "发送给 Ghostlane 客户端",
-      "subHappGhostlaneDesc": "同时向 Ghostlane 客户端发送此标签页中的新订阅 URL、备用订阅 URL、信息块和到期提醒。如果设置了新 URL，其订阅将迁移到该地址。客户端会保留最后收到的值：如需撤回某项设置，请在此选项开启时将其清除。",
+      "subHappGhostlaneDesc": "同时向 Ghostlane 客户端发送此标签页中的新订阅 URL、备用订阅 URL、信息块和到期提醒。如果设置了新 URL，其订阅将迁移到该地址。客户端会保留最后收到的值：如需撤回某项设置，请在此选项开启时将其清除。Ghostlane 1.0.514 及更早版本会保留已清除的备用 URL，直到被另一个 URL 取代。",
       "subHappProviderId": "服务提供商标识 (Provider ID)",
       "subHappProviderIdDesc": "Happ 客户端管理、远程配置绑定与订阅迁移所需的唯一标识符。",
       "subHappNewUrl": "新订阅地址 (迁移)",

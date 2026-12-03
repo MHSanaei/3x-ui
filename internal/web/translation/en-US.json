@@ -1927,7 +1927,7 @@
       "subHappAutoDetect": "Happ Header Auto-Detection",
       "subHappAutoDetectDesc": "Automatically inject Happ routing and headers when client User-Agent indicates Happ.",
       "subHappGhostlane": "Send to Ghostlane clients",
-      "subHappGhostlaneDesc": "Also send Ghostlane clients this tab's new and fallback subscription URLs, info block and expiry notice. A new URL, when set, moves their subscription to it. Clients keep what they were last sent, so clear a setting while this is on to withdraw it.",
+      "subHappGhostlaneDesc": "Also send Ghostlane clients this tab's new and fallback subscription URLs, info block and expiry notice. A new URL, when set, moves their subscription to it. Clients keep what they were last sent, so clear a setting while this is on to withdraw it. Ghostlane 1.0.514 and earlier keep a cleared fallback URL until another one replaces it.",
       "subHappProviderId": "Provider ID",
       "subHappProviderIdDesc": "Unique provider identifier for Happ client management, remote configuration binding, and migration.",
       "subHappNewUrl": "New Subscription URL",
