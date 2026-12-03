@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "ノード「{name}」を削除しますか？",
       "deleteConfirmContent": "ノードの監視を停止します。リモートパネル自体には影響しません。",
       "fleet": {
-        "subtitle": "マスターと接続中の全ノードをまとめて監視します。",
         "allNodes": "全ノード",
         "master": "マスター",
         "thisPanel": "このパネル",

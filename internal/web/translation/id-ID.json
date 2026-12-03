@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "Hapus node \"{name}\"?",
       "deleteConfirmContent": "Ini menghentikan pemantauan node. Panel jarak jauh itu sendiri tidak terpengaruh.",
       "fleet": {
-        "subtitle": "Pantau node utama dan semua node terhubung dalam satu tampilan.",
         "allNodes": "Semua node",
         "master": "Utama",
         "thisPanel": "Panel ini",

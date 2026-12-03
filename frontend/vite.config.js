@@ -289,10 +289,11 @@ export default defineConfig({
       '^/(?:[^/]+/)?(login|logout|getTwoFactorEnable|csrf-token|sponsors|panel|server)(?:/|$)': makeBackendProxy(BACKEND_TARGET),
       '^/$': makeBackendProxy(BACKEND_TARGET),
       '^/[^/]+/$': makeBackendProxy(BACKEND_TARGET),
+      // No changeOrigin: the panel rejects an upgrade whose Origin port differs
+      // from the Host port, so Host must stay the dev server the page came from.
       '^/(?:[^/]+/)?ws$': {
         target: 'ws://localhost:2053',
         ws: true,
-        changeOrigin: true,
         rewrite: rewriteToBackend,
       },
     },

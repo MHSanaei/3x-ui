@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "¿Eliminar el nodo \"{name}\"?",
       "deleteConfirmContent": "Esto detiene la monitorización del nodo. El panel remoto en sí no se ve afectado.",
       "fleet": {
-        "subtitle": "Supervisa el nodo principal y todos los nodos conectados en una vista.",
         "allNodes": "Todos los nodos",
         "master": "Principal",
         "thisPanel": "Este panel",
