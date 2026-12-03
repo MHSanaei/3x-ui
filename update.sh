@@ -172,7 +172,6 @@ config_after_update() {
 
     echo -e "${yellow}x-ui settings:${plain}"
     ${xui_folder}/x-ui setting -show true
-    ${xui_folder}/x-ui migrate
 
     # Properly detect empty cert by checking if cert: line exists and has content after it
     local existing_cert=$(${xui_folder}/x-ui setting -getCert true 2> /dev/null | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
@@ -680,10 +679,11 @@ update_x-ui() {
         chmod 640 ${xui_folder}/bin/config.json > /dev/null 2>&1
     fi
 
-    # Finish the schema/data migrations before the service starts, so the service and
-    # config_after_update's CLI calls never run them on the same database at once (#6728).
+    # Finish the schema/data migrations before the service starts.
     echo -e "${green}Migrating database...${plain}"
-    "${xui_folder}/x-ui" migrate
+    if ! "${xui_folder}/x-ui" migrate; then
+        _fail "ERROR: Database migration failed; x-ui was not started."
+    fi
     setup_fail2ban
 
     if [[ $release == "alpine" ]]; then

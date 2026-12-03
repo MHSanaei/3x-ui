@@ -39,21 +39,14 @@ func removeOrphanedMigrationTraffics(db *gorm.DB) error {
 	return nil
 }
 
-func runInboundMigration(migrate func(*gorm.DB) error) error {
-	db := database.GetDB()
+var errInboundMigrationBusy = errors.New("database is busy; retry the inbound migration after active database work has stopped")
+
+func runInboundMigration(db *gorm.DB, repairSchema bool, migrate func(*gorm.DB) error) error {
 	started := time.Now()
 	err := db.Transaction(func(tx *gorm.DB) error {
 		if tx.Name() == database.DialectPostgres {
-			// Take maintenance locks before touching any of these tables. NOWAIT
-			// also protects against writers in another process or an older panel.
-			err := tx.Exec(`LOCK TABLE inbounds, client_traffics, clients, client_inbounds, client_groups,
-				nodes, api_tokens, outbound_subscriptions IN ACCESS EXCLUSIVE MODE NOWAIT`).Error
-			if err != nil {
-				var pgErr *pgconn.PgError
-				if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-					return fmt.Errorf("database is busy; retry the inbound migration after active database work has stopped: %w", err)
-				}
-				return fmt.Errorf("lock inbound migration tables: %w", err)
+			if err := preparePostgresInboundMigration(tx, repairSchema); err != nil {
+				return err
 			}
 		}
 		return migrate(tx)
@@ -67,56 +60,83 @@ func runInboundMigration(migrate func(*gorm.DB) error) error {
 	return err
 }
 
+func lockInboundMigrationTables(tx *gorm.DB, tables, mode string) error {
+	err := tx.Exec("LOCK TABLE " + tables + " IN " + mode + " MODE NOWAIT").Error
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return fmt.Errorf("%w: %w", errInboundMigrationBusy, err)
+	}
+	if err != nil {
+		return fmt.Errorf("lock inbound migration tables: %w", err)
+	}
+	return nil
+}
+
+func preparePostgresInboundMigration(tx *gorm.DB, repairSchema bool) error {
+	// EXCLUSIVE admits plain SELECTs and excludes writes and SELECT FOR UPDATE.
+	// Acquire the complete write set before DDL or DML, without waiting behind a live writer.
+	if err := lockInboundMigrationTables(tx, "inbounds, client_traffics, clients, client_inbounds, client_groups", "EXCLUSIVE"); err != nil || !repairSchema {
+		return err
+	}
+
+	var changes []struct{ TableName, ColumnName string }
+	if err := tx.Raw(`
+		SELECT legacy.table_name, legacy.column_name
+		FROM (VALUES
+			('inbounds', 'all_time'), ('client_traffics', 'all_time'),
+			('inbounds', 'enable'), ('client_traffics', 'enable'),
+			('clients', 'enable'), ('nodes', 'enable'),
+			('api_tokens', 'enabled'), ('outbound_subscriptions', 'enabled')
+		) AS legacy(table_name, column_name)
+		JOIN pg_catalog.pg_attribute AS a
+			ON a.attrelid = pg_catalog.to_regclass(legacy.table_name)
+			AND a.attname = legacy.column_name AND a.attnum > 0 AND NOT a.attisdropped
+		WHERE legacy.column_name = 'all_time' OR a.atttypid <> 'pg_catalog.bool'::regtype
+		ORDER BY legacy.table_name, legacy.column_name`).Scan(&changes).Error; err != nil {
+		return fmt.Errorf("inspect legacy inbound migration columns: %w", err)
+	}
+	var tables []string
+	for _, change := range changes {
+		if len(tables) == 0 || tables[len(tables)-1] != change.TableName {
+			tables = append(tables, change.TableName)
+		}
+	}
+	if len(tables) > 0 {
+		// ALTER TABLE needs ACCESS EXCLUSIVE, but upgraded schemas need no DDL.
+		if err := lockInboundMigrationTables(tx, strings.Join(tables, ", "), "ACCESS EXCLUSIVE"); err != nil {
+			return err
+		}
+	}
+	for _, change := range changes {
+		table, col := change.TableName, change.ColumnName
+		stmt := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", table, col)
+		if col != "all_time" {
+			stmt = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END)", table, col, col)
+		}
+		if err := tx.Exec(stmt).Error; err != nil {
+			return fmt.Errorf("normalize legacy column %s.%s: %w", table, col, err)
+		}
+	}
+	return nil
+}
+
 func (s *InboundService) MigrationRequirements() error {
-	return runInboundMigration(s.migrationRequirements)
+	return runInboundMigration(database.GetDB(), true, s.migrationRequirements)
 }
 
 func (s *InboundService) migrationRequirements(tx *gorm.DB) (err error) {
-	if tx.Migrator().HasColumn(&model.Inbound{}, "all_time") {
+	if tx.Name() == database.DialectSQLite && tx.Migrator().HasColumn(&model.Inbound{}, "all_time") {
 		if err = tx.Migrator().DropColumn(&model.Inbound{}, "all_time"); err != nil {
 			return
 		}
 	}
-	if tx.Migrator().HasColumn(&xray.ClientTraffic{}, "all_time") {
+	if tx.Name() == database.DialectSQLite && tx.Migrator().HasColumn(&xray.ClientTraffic{}, "all_time") {
 		if err = tx.Migrator().DropColumn(&xray.ClientTraffic{}, "all_time"); err != nil {
 			return
 		}
 	}
 	if err = normalizeInboundShareAddressColumns(tx); err != nil {
 		return
-	}
-
-	// Normalize "enable" columns to boolean on Postgres. Legacy SQLite data
-	// (0/1 integers), partial migrations, or mixed write paths (public API
-	// inbound updates that flow through UpdateClientStat + client syncs, plus
-	// node traffic merge deltas) can leave the column as integer or with mixed
-	// interpretation. This (combined with the dialect-aware
-	// ClientTrafficEnableMergeExpr) prevents type problems in the node traffic
-	// sync merge (SetRemoteTraffic) and makes the sync robust even when
-	// inbounds are updated via the public API (incl. ones carrying
-	// externalProxy in streamSettings). The same expression is also safe on
-	// SQLite (no PG :: casts).
-	if database.IsPostgres() {
-		// Use DO block so it is idempotent and doesn't fail if already boolean.
-		normalizeBool := func(table, col string) error {
-			return tx.Exec(fmt.Sprintf(`
-				DO $$
-				BEGIN
-					IF EXISTS (
-						SELECT 1 FROM information_schema.columns
-						WHERE table_name = '%s' AND column_name = '%s'
-						  AND data_type <> 'boolean'
-					) THEN
-						ALTER TABLE %s ALTER COLUMN %s
-							TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END);
-					END IF;
-				END $$;`, table, col, table, col, col)).Error
-		}
-		for _, column := range [][2]string{{"inbounds", "enable"}, {"client_traffics", "enable"}, {"nodes", "enable"}, {"clients", "enable"}, {"api_tokens", "enabled"}, {"outbound_subscriptions", "enabled"}} {
-			if err = normalizeBool(column[0], column[1]); err != nil {
-				return
-			}
-		}
 	}
 
 	// Fix inbounds based problems
@@ -307,7 +327,11 @@ func (s *InboundService) migrationRequirements(tx *gorm.DB) (err error) {
 }
 
 func (s *InboundService) MigrateDB() error {
-	return runInboundMigration(func(tx *gorm.DB) error {
+	return s.migrateDB(database.GetDB())
+}
+
+func (s *InboundService) migrateDB(db *gorm.DB) error {
+	return runInboundMigration(db, true, func(tx *gorm.DB) error {
 		if err := s.migrationRequirements(tx); err != nil {
 			return fmt.Errorf("inbound migration requirements: %w", err)
 		}
@@ -326,7 +350,7 @@ func (s *InboundService) MigrateDB() error {
 // Vision. Idempotent: once a client carries the flow it is skipped, so this is a
 // no-op on healthy installs and on subsequent boots.
 func (s *InboundService) MigrationRestoreVisionFlow() {
-	if err := runInboundMigration(s.migrationRestoreVisionFlow); err != nil {
+	if err := runInboundMigration(database.GetDB(), false, s.migrationRestoreVisionFlow); err != nil {
 		logger.Warning("MigrationRestoreVisionFlow failed:", err)
 	}
 }

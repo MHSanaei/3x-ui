@@ -38,6 +38,7 @@ import (
 )
 
 var db *gorm.DB
+var publishedDB atomic.Pointer[gorm.DB]
 
 var connectionGeneration atomic.Uint64
 
@@ -52,13 +53,11 @@ const (
 )
 
 func IsPostgres() bool {
-	if db == nil {
-		return config.GetDBKind() == "postgres"
-	}
-	return db.Name() == "postgres"
+	return config.GetDBKind() == DialectPostgres
 }
 
 func Dialect() string {
+	db := GetDB()
 	if db == nil {
 		return ""
 	}
@@ -3483,6 +3482,13 @@ func isTableEmpty(tableName string) (bool, error) {
 }
 
 func InitDB(dbPath string) error {
+	return InitDBBeforePublish(dbPath, nil)
+}
+
+// InitDBBeforePublish initializes a replacement pool and runs finish before
+// making it visible to requests and jobs. If finish fails, the initialized
+// pool is still published so the panel can report the error and recover.
+func InitDBBeforePublish(dbPath string, finish func(*gorm.DB) error) error {
 	var gormLogger logger.Interface
 	if config.IsDebug() {
 		gormLogger = logger.New(
@@ -3588,8 +3594,13 @@ func InitDB(dbPath string) error {
 	if err := runSeeders(isUsersEmpty); err != nil {
 		return err
 	}
+	var finishErr error
+	if finish != nil {
+		finishErr = finish(db)
+	}
+	publishedDB.Store(db)
 	connectionGeneration.Add(1)
-	return nil
+	return finishErr
 }
 
 func normalizeApiTokenCreatedAtSeconds() error {
@@ -3721,7 +3732,7 @@ func CloseDB() error {
 }
 
 func GetDB() *gorm.DB {
-	return db
+	return publishedDB.Load()
 }
 
 func IsNotFound(err error) bool {
