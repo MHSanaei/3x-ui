@@ -1409,7 +1409,6 @@
       "deleteConfirmTitle": "Delete node \"{name}\"?",
       "deleteConfirmContent": "This stops monitoring the node. The remote panel itself is unaffected.",
       "fleet": {
-        "subtitle": "Monitor the master and every connected node in one view.",
         "allNodes": "All nodes",
         "master": "Master",
         "thisPanel": "This panel",

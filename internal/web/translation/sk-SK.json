@@ -1409,7 +1409,6 @@
       "deleteConfirmTitle": "Odstrániť server „{name}“?",
       "deleteConfirmContent": "Prestane sa sledovať tento server. Samotný vzdialený panel sa nezmení.",
       "fleet": {
-        "subtitle": "Monitorujte hlavný uzol a všetky pripojené uzly v jednom zobrazení.",
         "allNodes": "Všetky uzly",
         "master": "Hlavný uzol",
         "thisPanel": "Tento panel",
