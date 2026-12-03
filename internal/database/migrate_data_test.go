@@ -1,11 +1,17 @@
 package database
 
 import (
+	"database/sql"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 
 	"gorm.io/driver/postgres"
@@ -254,6 +260,115 @@ func TestCopyPendingClientDeletesAcceptsLegacySourceAndPreservesNewRows(t *testi
 	}
 }
 
+func postgresConfigWithSearchPath(dsn, schema string) (*pgx.ConnConfig, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = make(map[string]string, 1)
+	}
+	cfg.RuntimeParams["search_path"] = schema
+	return cfg, nil
+}
+
+func openPostgresWithSearchPath(dsn, schema string) (*gorm.DB, *sql.DB, error) {
+	cfg, err := postgresConfigWithSearchPath(dsn, schema)
+	if err != nil {
+		return nil, nil, err
+	}
+	sqlDB := stdlib.OpenDB(*cfg)
+	pg, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, nil, err
+	}
+	return pg, sqlDB, nil
+}
+
+func postgresURIFromConfig(cfg *pgx.ConnConfig) string {
+	u := &url.URL{
+		Scheme: "postgres",
+		Host:   net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))),
+		Path:   "/" + cfg.Database,
+	}
+	if cfg.User != "" {
+		if cfg.Password != "" {
+			u.User = url.UserPassword(cfg.User, cfg.Password)
+		} else {
+			u.User = url.User(cfg.User)
+		}
+	}
+	q := url.Values{}
+	if cfg.TLSConfig == nil {
+		q.Set("sslmode", "disable")
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func TestPostgresConfigWithSearchPath_URIAndKeyValue(t *testing.T) {
+	cases := []struct {
+		name     string
+		dsn      string
+		wantHost string
+		wantDB   string
+		wantUser string
+	}{
+		{
+			name:     "uri_postgres_with_query",
+			dsn:      "postgres://xui:s3cr%40t@db.example.test:5433/panel?sslmode=disable",
+			wantHost: "db.example.test",
+			wantDB:   "panel",
+			wantUser: "xui",
+		},
+		{
+			name:     "uri_postgresql_overwrites_existing_search_path",
+			dsn:      "postgresql://xui:pass@localhost:5432/panel?sslmode=disable&search_path=public",
+			wantHost: "localhost",
+			wantDB:   "panel",
+			wantUser: "xui",
+		},
+		{
+			name:     "uri_without_query",
+			dsn:      "postgres://xui@127.0.0.1:5432/panel",
+			wantHost: "127.0.0.1",
+			wantDB:   "panel",
+			wantUser: "xui",
+		},
+		{
+			name:     "keyword_value",
+			dsn:      "host=127.0.0.1 port=5432 user=xui password=secret dbname=panel sslmode=disable",
+			wantHost: "127.0.0.1",
+			wantDB:   "panel",
+			wantUser: "xui",
+		},
+		{
+			name:     "keyword_value_overwrites_search_path",
+			dsn:      "host=localhost user=xui dbname=panel search_path=public sslmode=disable",
+			wantHost: "localhost",
+			wantDB:   "panel",
+			wantUser: "xui",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const schema = "seq_resync_test"
+			cfg, err := postgresConfigWithSearchPath(tc.dsn, schema)
+			if err != nil {
+				t.Fatalf("postgresConfigWithSearchPath(%q): %v", tc.dsn, err)
+			}
+			if cfg.Host != tc.wantHost || cfg.Database != tc.wantDB || cfg.User != tc.wantUser {
+				t.Fatalf("parsed (%q, %q, %q), want (%q, %q, %q)", cfg.Host, cfg.Database, cfg.User, tc.wantHost, tc.wantDB, tc.wantUser)
+			}
+			if got := cfg.RuntimeParams["search_path"]; got != schema {
+				t.Fatalf("RuntimeParams[search_path] = %q, want %q", got, schema)
+			}
+		})
+	}
+}
+
 func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T) {
 	dsn := os.Getenv("XUI_TEST_PG_DSN")
 	if dsn == "" {
@@ -280,15 +395,30 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 		_ = adminSQL.Close()
 	})
 
-	pg, err := gorm.Open(postgres.Open(dsn+" search_path="+schema), &gorm.Config{Logger: logger.Discard})
+	pg, pgSQL, err := openPostgresWithSearchPath(dsn, schema)
 	if err != nil {
 		t.Fatalf("open postgres schema: %v", err)
 	}
-	pgSQL, err := pg.DB()
-	if err != nil {
-		t.Fatalf("postgres schema pool: %v", err)
-	}
 	t.Cleanup(func() { _ = pgSQL.Close() })
+
+	// Also exercise URI-form DSN parsing against the live Postgres server when
+	// the configured DSN uses a TCP host.
+	if baseCfg, err := pgx.ParseConfig(dsn); err == nil && baseCfg.Host != "" && baseCfg.Host[0] != '/' {
+		uriDSN := postgresURIFromConfig(baseCfg)
+		uriPG, uriSQL, err := openPostgresWithSearchPath(uriDSN, schema)
+		if err != nil {
+			t.Fatalf("open postgres schema via URI DSN: %v", err)
+		}
+		var currentSchema string
+		if err := uriPG.Raw("SELECT current_schema()").Scan(&currentSchema).Error; err != nil {
+			_ = uriSQL.Close()
+			t.Fatalf("URI DSN current_schema(): %v", err)
+		}
+		_ = uriSQL.Close()
+		if currentSchema != schema {
+			t.Fatalf("URI DSN current_schema() = %q, want %q", currentSchema, schema)
+		}
+	}
 
 	models := []any{
 		&model.Inbound{},
@@ -384,4 +514,96 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 	if afterImport.Id != 21 {
 		t.Fatalf("client id after explicit-id resync = %d, want 21", afterImport.Id)
 	}
+
+	// Restricted-grant roles must never rewind the sequence when they cannot read
+	// its state (UPDATE-only), must still honor last_val with UPDATE+USAGE (no
+	// SELECT), and must skip safely without SQL errors when lacking UPDATE.
+	t.Run("restricted_grants", func(t *testing.T) {
+		var canCreateRole bool
+		if err := pg.Raw("SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user").Scan(&canCreateRole).Error; err != nil || !canCreateRole {
+			t.Skip("current PostgreSQL test role cannot CREATE ROLE")
+		}
+
+		// Delete highest client (id=21), leaving MAX(id)=20 while sequence last_val=21.
+		if err := pg.Delete(&model.ClientRecord{}, afterImport.Id).Error; err != nil {
+			t.Fatalf("delete client 21: %v", err)
+		}
+
+		grants := []struct {
+			name      string
+			seqGrants string
+		}{
+			{name: "update_only_no_select_or_usage", seqGrants: "UPDATE"},
+			{name: "update_and_usage_no_select", seqGrants: "UPDATE, USAGE"},
+			{name: "select_only_no_update", seqGrants: "SELECT"},
+		}
+		for i, tc := range grants {
+			t.Run(tc.name, func(t *testing.T) {
+				role := fmt.Sprintf("%s_r%d", schema, i)
+				tx := pg.Begin()
+				if tx.Error != nil {
+					t.Fatalf("begin tx: %v", tx.Error)
+				}
+				defer tx.Rollback()
+
+				for _, stmt := range []string{
+					"CREATE ROLE " + role + " NOLOGIN",
+					"GRANT USAGE ON SCHEMA " + schema + " TO " + role,
+					"GRANT SELECT ON ALL TABLES IN SCHEMA " + schema + " TO " + role,
+					"GRANT " + tc.seqGrants + " ON SEQUENCE " + schema + ".clients_id_seq TO " + role,
+					"SET LOCAL ROLE " + role,
+				} {
+					if err := tx.Exec(stmt).Error; err != nil {
+						t.Fatalf("setup %q: %v", stmt, err)
+					}
+				}
+
+				execErrs = nil
+				if err := resyncPostgresSequences(tx, []any{&model.ClientRecord{}}); err != nil {
+					t.Fatalf("resyncPostgresSequences as %s: %v", tc.name, err)
+				}
+				if len(execErrs) > 0 {
+					t.Fatalf("resyncPostgresSequences as %s logged SQL errors: %v", tc.name, execErrs)
+				}
+
+				if err := tx.Exec("RESET ROLE").Error; err != nil {
+					t.Fatalf("RESET ROLE: %v", err)
+				}
+				var lastVal int64
+				if err := tx.Raw("SELECT pg_sequence_last_value(pg_get_serial_sequence('clients', 'id')::regclass)").Scan(&lastVal).Error; err != nil {
+					t.Fatalf("read sequence last_val: %v", err)
+				}
+				if lastVal != 21 {
+					t.Fatalf("sequence last_val after %s resync = %d, want 21 (rewound!)", tc.name, lastVal)
+				}
+
+				// UPDATE + USAGE (without SELECT) must still advance past an explicit higher ID.
+				if tc.seqGrants == "UPDATE, USAGE" {
+					if err := tx.Create(&model.ClientRecord{Id: 35, Email: "seq-35@example.test"}).Error; err != nil {
+						t.Fatalf("insert explicit id=35: %v", err)
+					}
+					if err := tx.Exec("SET LOCAL ROLE " + role).Error; err != nil {
+						t.Fatalf("SET LOCAL ROLE: %v", err)
+					}
+					execErrs = nil
+					if err := resyncPostgresSequences(tx, []any{&model.ClientRecord{}}); err != nil {
+						t.Fatalf("advance resyncPostgresSequences as %s: %v", tc.name, err)
+					}
+					if len(execErrs) > 0 {
+						t.Fatalf("advance resyncPostgresSequences as %s logged SQL errors: %v", tc.name, execErrs)
+					}
+					if err := tx.Exec("RESET ROLE").Error; err != nil {
+						t.Fatalf("RESET ROLE: %v", err)
+					}
+					var advanced int64
+					if err := tx.Raw("SELECT pg_sequence_last_value(pg_get_serial_sequence('clients', 'id')::regclass)").Scan(&advanced).Error; err != nil {
+						t.Fatalf("read advanced last_val: %v", err)
+					}
+					if advanced != 35 {
+						t.Fatalf("sequence last_val after UPDATE+USAGE explicit-id resync = %d, want 35", advanced)
+					}
+				}
+			})
+		}
+	})
 }
