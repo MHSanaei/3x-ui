@@ -611,8 +611,6 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 			lk.orphanOffset = next
 		}
 	}
-	unlock()
-
 	needRestart := false
 	if len(plans) > 0 {
 		planIDs := make([]int, len(plans))
@@ -1735,8 +1733,6 @@ func (s *ClientService) updateBatchedNonTunnel(
 	if txErr != nil {
 		return false, true, txErr
 	}
-	unlock()
-
 	activePlans := make([]updateWritePlan, 0, len(plans))
 	for i := range plans {
 		wp := plans[i]
@@ -2292,8 +2288,6 @@ func (s *ClientService) attachBatchedNonTunnel(inboundSvc *InboundService, clien
 			lk.orphanOffset = next
 		}
 	}
-	unlock()
-
 	needRestart := false
 	if len(plans) > 0 {
 		planIDs := make([]int, len(plans))

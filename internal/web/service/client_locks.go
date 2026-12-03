@@ -53,6 +53,8 @@ func lockInboundsSorted(inboundIds []int) func() {
 	return unlock
 }
 
+// Hold the locks from the database read through local runtime delivery.
+// Release may also be called before a fallback that reacquires the locks.
 func lockInboundsSortedWithLocks(inboundIds []int) (map[int]*inboundMutationLock, func()) {
 	if len(inboundIds) == 0 {
 		return nil, func() {}

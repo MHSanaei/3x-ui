@@ -3,10 +3,14 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -112,6 +116,201 @@ func (r *recordingBatchRuntime) resetCounts() {
 	r.removedEmails = nil
 	r.addReplaceFlags = nil
 	r.mu.Unlock()
+}
+
+type blockedBatchAddRuntime struct {
+	recordingBatchRuntime
+	inboundID int
+	started   chan struct{}
+	release   chan struct{}
+	order     []string
+}
+
+func (r *blockedBatchAddRuntime) record(inboundID int, operation string) {
+	if inboundID == r.inboundID {
+		r.mu.Lock()
+		r.order = append(r.order, operation)
+		r.mu.Unlock()
+	}
+}
+
+func (r *blockedBatchAddRuntime) AddUsers(ctx context.Context, inbound *model.Inbound, ops []runtime.UserAddOp) []error {
+	if inbound.Id == r.inboundID {
+		close(r.started)
+		<-r.release
+	}
+	r.record(inbound.Id, "add")
+	return r.recordingBatchRuntime.AddUsers(ctx, inbound, ops)
+}
+
+func (r *blockedBatchAddRuntime) RemoveUser(ctx context.Context, inbound *model.Inbound, email string) error {
+	r.record(inbound.Id, "remove")
+	return r.recordingBatchRuntime.RemoveUser(ctx, inbound, email)
+}
+
+func (r *blockedBatchAddRuntime) RemoveUsers(ctx context.Context, inbound *model.Inbound, emails []string) []error {
+	r.record(inbound.Id, "remove")
+	return r.recordingBatchRuntime.RemoveUsers(ctx, inbound, emails)
+}
+
+func TestLocalBatchCreateOrdersRuntimeBeforeDelete(t *testing.T) {
+	for _, operation := range []string{"single", "bulk"} {
+		t.Run(operation, func(t *testing.T) {
+			setupBulkDB(t)
+			startSerializedWriter(t)
+
+			first := mkInbound(t, 34901, model.VLESS, `{"decryption":"none","clients":[]}`)
+			second := mkInbound(t, 34902, model.VLESS, `{"decryption":"none","clients":[]}`)
+			rt := &blockedBatchAddRuntime{inboundID: first.Id, started: make(chan struct{}), release: make(chan struct{})}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(rt)
+			release := sync.OnceFunc(func() { close(rt.release) })
+			defer release()
+			svc := &ClientService{}
+			inboundSvc := &InboundService{}
+			payload := ClientCreatePayload{
+				Client:     model.Client{Email: "ordered@example.com", Enable: true},
+				InboundIds: []int{second.Id, first.Id},
+			}
+			created := make(chan error, 1)
+			go func() {
+				if operation == "bulk" {
+					res, _, err := svc.BulkCreate(inboundSvc, []ClientCreatePayload{payload})
+					if err == nil && res.Created != 1 {
+						err = fmt.Errorf("BulkCreate: %+v", res)
+					}
+					created <- err
+					return
+				}
+				_, err := svc.Create(inboundSvc, &payload)
+				created <- err
+			}()
+			select {
+			case <-rt.started:
+			case err := <-created:
+				t.Fatalf("create returned before runtime add: %v", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("runtime add did not start")
+			}
+
+			// The commit is visible, but a delete must still wait for runtime delivery.
+			rec := lookupClientRecord(t, payload.Client.Email)
+			inboundMutationLocksMu.Lock()
+			lock := inboundMutationLocks[first.Id]
+			inboundMutationLocksMu.Unlock()
+			if lock.TryLock() {
+				lock.Unlock()
+				t.Error("inbound lock released while the committed runtime add was still blocked")
+			}
+			deleted := make(chan error, 1)
+			deleteStarted := make(chan struct{})
+			go func() {
+				close(deleteStarted)
+				if operation == "bulk" {
+					res, _, err := svc.BulkDelete(inboundSvc, []string{payload.Client.Email}, false)
+					if err == nil && res.Deleted != 1 {
+						err = fmt.Errorf("BulkDelete: %+v", res)
+					}
+					deleted <- err
+					return
+				}
+				_, err := svc.Delete(inboundSvc, rec.Id, false)
+				deleted <- err
+			}()
+			<-deleteStarted
+			release()
+			for _, result := range []<-chan error{created, deleted} {
+				select {
+				case err := <-result:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("mutations did not finish")
+				}
+			}
+			if !slices.Equal(rt.order, []string{"add", "remove"}) {
+				t.Fatalf("runtime order = %v, want [add remove]", rt.order)
+			}
+			if _, present := settingsClient(t, first.Id, payload.Client.Email); present {
+				t.Fatal("deleted client still in inbound settings")
+			}
+		})
+	}
+}
+
+func TestLocalBulkEnableRechecksFrozenClientIdentity(t *testing.T) {
+	setupBulkDB(t)
+	startSerializedWriter(t)
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	inbound := mkInbound(t, 34901, model.VLESS, `{"decryption":"none","clients":[]}`)
+	const email = "frozen-enable@example.com"
+	if _, err := svc.CreateOne(inboundSvc, inbound.Id, model.Client{Email: email, Group: "staff"}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := ResolveGroupBulkScope(t.Context(), "staff", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope.committedAdjustments = map[string]bool{email: true}
+	before := lookupClientRecord(t, email)
+
+	planned, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	var operation sync.WaitGroup
+	defer func() {
+		resume()
+		operation.Wait()
+	}()
+	const callback = "test:frozen_enable_link_read"
+	queries := database.GetDB().Callback().Query()
+	var pause sync.Once
+	if err := queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]model.ClientInbound); ok {
+			pause.Do(func() {
+				close(planned)
+				<-release
+			})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = queries.Remove(callback) })
+	var result BulkSetEnableResult
+	var enableErr error
+	operation.Go(func() {
+		result, _, enableErr = svc.bulkSetEnable(inboundSvc, []string{email}, scope, true)
+	})
+	select {
+	case <-planned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("bulk enable did not read its planned links")
+	}
+
+	// Replace the selected identity while leaving the same email in inbound settings.
+	after := before
+	after.Id++
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := tx.Where("client_id = ?", before.Id).Delete(&model.ClientInbound{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&before).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&after).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.ClientInbound{ClientId: after.Id, InboundId: inbound.Id}).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resume()
+	operation.Wait()
+	if enableErr != nil || result.Changed != 0 || !slices.Equal(result.Skipped, []BulkSetEnableReport{{Email: email, Reason: errGroupSelectionStale.Error()}}) {
+		t.Fatalf("bulk enable of replaced client = %+v, %v", result, enableErr)
+	}
+	if c, ok := settingsClient(t, inbound.Id, email); !ok || c.Enable {
+		t.Fatalf("replacement client settings = %+v, found = %v", c, ok)
+	}
 }
 
 func TestBulkCreateConcurrentEmailAndSubIDRace(t *testing.T) {

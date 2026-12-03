@@ -117,7 +117,10 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 
 	uniqueIDs := uniqueInts(inboundIds)
 	if len(records) > 0 && allLocalNonTunnelInbounds(uniqueIDs) {
-		return s.bulkAttachBatchedNonTunnel(inboundSvc, records, emailsForFlow, flowsByEmail, uniqueIDs, result)
+		batchedResult, restart, err := s.bulkAttachBatchedNonTunnel(inboundSvc, records, emailsForFlow, flowsByEmail, uniqueIDs, result)
+		if !errors.Is(err, errFallbackSlowPath) {
+			return batchedResult, restart, err
+		}
 	}
 
 	needRestart := false
@@ -261,6 +264,11 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 		inboundsByID, idxByID, loadErr := loadInboundsForClientWrite(tx, targetIDs)
 		if loadErr != nil {
 			return loadErr
+		}
+		for _, ib := range inboundsByID {
+			if ib != nil && (ib.NodeID != nil || ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG) {
+				return errFallbackSlowPath
+			}
 		}
 		var prunedOrphans map[int]bool
 		var cErr error
@@ -509,8 +517,6 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 			lk.orphanOffset = next
 		}
 	}
-	unlock()
-
 	needRestart := false
 	if len(plans) > 0 {
 		planIDs := make([]int, len(plans))
@@ -2651,6 +2657,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			if !errors.Is(txErr, errFallbackSlowPath) {
 				return result, nil, false, txErr
 			}
+			// The per-inbound fallback takes these same locks itself.
 			unlock()
 		} else {
 			for ibId, next := range nextOrphanOffsets {
@@ -2658,8 +2665,6 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 					lk.orphanOffset = next
 				}
 			}
-			unlock()
-
 			needRestart := false
 			if len(plans) > 0 {
 				planIDs := make([]int, len(plans))
@@ -3015,7 +3020,8 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 			break
 		}
 	}
-	if !hasRemoteEnable {
+	// Frozen group operations recheck both client identity and links as they write.
+	if scope == nil && !hasRemoteEnable {
 		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, &result); handled {
 			return result, nr, bErr
 		}
@@ -3383,8 +3389,6 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 	if txErr != nil {
 		return false, true, txErr
 	}
-	unlock()
-
 	needRestart := false
 	if len(enablePlans) > 0 {
 		planIDs := make([]int, len(enablePlans))
