@@ -74,13 +74,23 @@ the restored data is ready.
 
 PostgreSQL uses advisory lock key `0x3378756964626d74` within the database. The
 panel uses a dedicated session named `3x-ui-maintenance`. A connection proxy
-must preserve PostgreSQL sessions for this DSN. After a session loss the panel
-keeps Xray running and pauses database work until it reacquires the advisory lock.
+must preserve PostgreSQL sessions for this DSN. After losing the shared runtime
+session, the panel keeps Xray running and pauses database work until it reacquires
+the advisory lock. An interrupted exclusive operation is canceled and must
+restart under a new lease. Its executing connection holds a separate advisory
+fence so another installation cannot enter while those writes could still commit.
 
 If an interrupted PostgreSQL restore still needs data migration, startup retries
-that migration before serving requests. The installation records the pending
-restore in `postgres-restore.pending` in its database directory. Keep that
-directory available across panel restarts.
+that migration before serving requests. Cooperating installations share the
+recovery state in `xui_maintenance.restore_pending` in the target database.
+The first restore creates this schema, which needs database-level `CREATE`
+permission. Panel backups and restores exclude it. To recover after an
+interruption, restart the panel or run `x-ui migrate` while the panel is stopped,
+using the original application schema. Archive restore uses `pg_restore` and
+`psql` from a client package with the
+[restricted-mode security fix](https://www.postgresql.org/support/security/CVE-2026-18408/).
+It stages the decoded SQL in the system temporary directory before applying it
+in one transaction.
 
 SQLite uses `.maintenance-lock` and `.maintenance-intent` beside the resolved
 database file. These paths stay the same while a restore replaces a symlink

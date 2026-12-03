@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
 func TestMaintenanceLockHelper(t *testing.T) {
@@ -209,5 +211,92 @@ func TestPostgresRuntimeMaintenanceReacquiresAfterSessionLoss(t *testing.T) {
 			_ = peer.Close()
 		}
 		t.Fatalf("recovered session did not hold the lock: %v", err)
+	}
+}
+
+func TestPostgresExclusiveRestoreFenceSurvivesSessionLoss(t *testing.T) {
+	if os.Getenv("XUI_DB_TYPE") != DialectPostgres || os.Getenv("XUI_DB_DSN") == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	cleanup, err := testpg.IsolatePackage("restore_fence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	lease, err := AcquireConfiguredMaintenance(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	if err := lease.InitDB("", MarkPostgresRestorePending); err != nil {
+		t.Fatal(err)
+	}
+	defer CloseDB()
+	fence, err := lease.PostgresFence()
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := pgx.Connect(ctx, os.Getenv("XUI_DB_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close(ctx)
+	importTx, err := worker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer importTx.Rollback(ctx)
+	if _, err := importTx.Exec(ctx, fence.TransactionFenceSQL()); err != nil {
+		t.Fatalf("take the same transaction fence as the archive restore: %v", err)
+	}
+	if _, err := importTx.Exec(ctx, "INSERT INTO settings (key, value) VALUES ('restore-probe', 'uncommitted')"); err != nil {
+		t.Fatal(err)
+	}
+
+	var terminated bool
+	err = GetDB().Raw("SELECT pg_terminate_backend(?)", fence.pid).Scan(&terminated).Error
+	if err != nil || !terminated {
+		t.Fatalf("terminate the fixture's coordinating session: %t, %v", terminated, err)
+	}
+	if err := lease.CheckRuntimeConnection(ctx); err == nil {
+		t.Fatal("lease did not detect the lost session")
+	}
+	if fence.Context.Err() == nil {
+		t.Fatal("the archive command was not canceled")
+	}
+	if err := lease.RecoverRuntimeConnection(ctx); !errors.Is(err, ErrMaintenanceUnavailable) {
+		t.Fatalf("an exclusive restore was allowed to reconnect: %v", err)
+	}
+	for _, exclusive := range []bool{true, false} {
+		if other, err := TryConfiguredMaintenance(ctx, exclusive); !errors.Is(err, ErrMaintenanceBusy) {
+			if other != nil {
+				_ = other.Close()
+			}
+			t.Fatalf("another lease entered while archive writes could commit: exclusive=%t, %v", exclusive, err)
+		}
+	}
+	if err := lease.WithPostgresWork(GetDB(), ClearPostgresRestorePending); !errors.Is(err, ErrMaintenanceUnavailable) {
+		t.Fatalf("the old owner could clear the recovery marker: %v", err)
+	}
+	if err := importTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var written int64
+	if err := GetDB().Table("settings").Where("key = ?", "restore-probe").Count(&written).Error; err != nil || written != 0 {
+		t.Fatalf("aborted archive writes persisted: %d, %v", written, err)
+	}
+	if pending, err := PostgresRestorePending(GetDB()); err != nil || !pending {
+		t.Fatalf("recovery marker disappeared after session loss: %t, %v", pending, err)
+	}
+	other, err := TryConfiguredMaintenance(ctx, true)
+	if err != nil {
+		t.Fatalf("new exclusive owner cannot enter recovery: %v", err)
+	}
+	defer other.Close()
+	if err := other.WithPostgresWork(GetDB(), ClearPostgresRestorePending); err != nil {
+		t.Fatal(err)
 	}
 }

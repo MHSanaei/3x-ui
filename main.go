@@ -35,6 +35,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/op/go-logging"
+	"gorm.io/gorm"
 )
 
 // cliFallbackTokenName is the single token the CLI regenerates, so `-getApiToken`
@@ -112,20 +113,20 @@ func runWebServer() {
 		log.Fatalf("Error initializing node-token encryption: %v", err)
 	}
 
-	lease, err := openPanelDatabase()
+	var username, password string
+	lease, err := openPanelDatabase(func(db *gorm.DB) error {
+		if err := recoverPendingPostgresRestore(db); err != nil {
+			return fmt.Errorf("finish PostgreSQL restore: %w", err)
+		}
+		// The startup log is the one place the operator reads the first login.
+		var err error
+		username, password, err = database.EnsureFirstUser()
+		return err
+	})
 	if err != nil {
 		log.Fatalf("Error initializing database: %v", err)
 	}
 	defer closePanelDatabase(lease)
-	if err := recoverPendingPostgresRestore(); err != nil {
-		log.Fatalf("Cannot finish PostgreSQL restore: %v", err)
-	}
-	// Created here, not in InitDB: a CLI call's output is often piped away, and
-	// this log is the one place an operator reads the first login from.
-	username, password, err := database.EnsureFirstUser()
-	if err != nil {
-		log.Fatalf("Error creating the first panel user: %v", err)
-	}
 	if password != "" {
 		log.Printf("No panel user existed, so one was generated. Username: %s  Password: %s  (shown once; change it in Panel Settings)", username, password)
 	}
@@ -578,21 +579,21 @@ func migrateDb() {
 	inboundService := service.InboundService{}
 
 	logger.InitLogger(logging.INFO)
-	lease, err := openPanelDatabase()
+	fmt.Println("Start migrating database...")
+	started := time.Now()
+	lease, err := openPanelDatabase(func(db *gorm.DB) error {
+		if err := inboundService.MigrateDBOn(db); err != nil {
+			return err
+		}
+		if db.Name() == database.DialectPostgres {
+			return database.ClearPostgresRestorePending(db)
+		}
+		return nil
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer closePanelDatabase(lease)
-	fmt.Println("Start migrating database...")
-	started := time.Now()
-	if err := inboundService.MigrateDB(); err != nil {
-		log.Fatalf("Migration failed: %v", err)
-	}
-	if database.IsPostgres() {
-		if err := database.ClearPostgresRestorePending(); err != nil {
-			log.Fatalf("Clear PostgreSQL restore marker: %v", err)
-		}
-	}
 	logger.Infof("inbound database maintenance complete: pid=%d duration_ms=%d", os.Getpid(), time.Since(started).Milliseconds())
 	fmt.Println("Migration done!")
 }

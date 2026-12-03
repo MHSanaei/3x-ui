@@ -7,34 +7,36 @@ import (
 	"log"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
-func openPanelDatabase() (*database.MaintenanceLease, error) {
+func openPanelDatabase(finish func(*gorm.DB) error) (*database.MaintenanceLease, error) {
 	lease, err := database.AcquireStartupMaintenance(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	if err := database.InitDB(config.GetDBPath()); err != nil {
+	if err := lease.InitDB(config.GetDBPath(), finish); err != nil {
 		return nil, errors.Join(err, database.CloseDB(), lease.Close())
 	}
 	return lease, nil
 }
 
-func recoverPendingPostgresRestore() error {
-	if config.GetDBKind() != database.DialectPostgres {
+func recoverPendingPostgresRestore(db *gorm.DB) error {
+	if db.Name() != database.DialectPostgres {
 		return nil
 	}
-	pending, err := database.PostgresRestorePending()
+	pending, err := database.PendingPostgresRestoreForSchema(db)
 	if err != nil || !pending {
 		return err
 	}
-	if err := (&service.InboundService{}).MigrateDB(); err != nil {
+	if err := (&service.InboundService{}).MigrateDBOn(db); err != nil {
 		return fmt.Errorf("retry pending PostgreSQL restore migration: %w", err)
 	}
-	return database.ClearPostgresRestorePending()
+	return database.ClearPostgresRestorePending(db)
 }
 
 func closePanelDatabase(lease *database.MaintenanceLease) {
@@ -49,25 +51,13 @@ func openCLIWorkingDatabase() (func(), error) {
 	lease, err := database.TryConfiguredMaintenance(ctx, true)
 	cancel()
 	if err == nil {
-		err = database.InitDB(config.GetDBPath())
-		if err == nil {
-			err = recoverPendingPostgresRestore()
-		}
+		err = lease.InitDB(config.GetDBPath(), recoverPendingPostgresRestore)
 	} else if errors.Is(err, database.ErrMaintenanceBusy) {
 		wait, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
 		defer cancel()
 		lease, err = database.AcquireConfiguredMaintenance(wait, false)
 		if err == nil {
-			if config.GetDBKind() == database.DialectPostgres {
-				var pending bool
-				pending, err = database.PostgresRestorePending()
-				if pending {
-					err = errors.New("PostgreSQL restore migration is pending")
-				}
-			}
-			if err == nil {
-				err = database.OpenInitializedDB(config.GetDBPath())
-			}
+			err = database.OpenInitializedDB(config.GetDBPath())
 		}
 	}
 	if err != nil {
@@ -130,6 +120,6 @@ func migrateDatabaseFile(src, dsn string) error {
 			return fmt.Errorf("lock migration target: %w", err)
 		}
 		defer lease.Close()
-		return database.MigrateData(src, dsn)
+		return lease.MigrateData(src, dsn)
 	})
 }

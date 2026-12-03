@@ -1994,7 +1994,7 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 			}
 		}
 	}()
-	releaseRestore, err := beginDatabaseRestore()
+	_, releaseRestore, err := beginDatabaseRestore()
 	if err != nil {
 		return err
 	}
@@ -2152,7 +2152,8 @@ func (s *ServerService) exportPostgresDB() ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges", "--dbname", dbname)
+	cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
 	cmd.Env = env
 	// Stop waiting for the output pipes shortly after pg_dump is killed.
 	cmd.WaitDelay = 10 * time.Second
@@ -2217,6 +2218,40 @@ func parsePgToolVersion(versionOutput string) string {
 	return pgToolVersionPattern.FindString(versionOutput)
 }
 
+func supportsRestrictedPgRestore(version string) bool {
+	majorText, minorText, _ := strings.Cut(version, ".")
+	major, majorErr := strconv.Atoi(majorText)
+	minor, minorErr := strconv.Atoi(minorText)
+	if majorErr != nil || minorErr != nil {
+		return false
+	}
+	// Plain-format archive execution needs the corrected psql restricted mode.
+	// https://www.postgresql.org/support/security/CVE-2026-18408/
+	minimum := map[int]int{14: 24, 15: 19, 16: 15, 17: 11, 18: 6}
+	required, known := minimum[major]
+	return major > 18 || (known && minor >= required)
+}
+
+func checkRestrictedRestoreSQL(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(io.LimitReader(file, 8<<10))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "--") {
+			continue
+		}
+		if strings.HasPrefix(line, `\restrict `) {
+			return nil
+		}
+		break
+	}
+	return errors.New("pg_restore did not produce a restricted SQL script")
+}
+
 const (
 	importKindUnknown = iota
 	importKindPgDump
@@ -2274,32 +2309,36 @@ func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings b
 	}
 }
 
-func (s *ServerService) reopenPostgresAfterImport(imported bool, keptSettings hostBoundSnapshot) error {
+func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLease, imported bool, keptSettings hostBoundSnapshot) error {
 	var migrationErr error
-	err := database.InitDBBeforePublish(config.GetDBPath(), func(db *gorm.DB) error {
-		if !imported {
-			return nil
+	err := lease.InitDB(config.GetDBPath(), func(db *gorm.DB) error {
+		if imported {
+			restoreHostBoundSettingsOn(db, keptSettings)
 		}
-		restoreHostBoundSettingsOn(db, keptSettings)
 		// Jobs and requests still see the closed pool. Another process may
 		// briefly hold locks, so retry only lock acquisition, before any writes.
 		deadline := time.Now().Add(10 * time.Second)
 		for {
-			migrationErr = s.inboundService.migrateDB(db)
+			migrationErr = s.inboundService.MigrateDBOn(db)
 			if !errors.Is(migrationErr, errInboundMigrationBusy) || time.Now().After(deadline) {
-				return migrationErr
+				break
 			}
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case <-db.Statement.Context.Done():
+				return db.Statement.Context.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
 		}
+		if migrationErr != nil {
+			return migrationErr
+		}
+		return database.ClearPostgresRestorePending(db)
 	})
 	if migrationErr != nil {
 		return fmt.Errorf("database data was imported, but inbound migration failed: %w", migrationErr)
 	}
 	if err != nil {
 		return fmt.Errorf("reopening PostgreSQL after import failed: %w", err)
-	}
-	if err := database.ClearPostgresRestorePending(); err != nil {
-		return fmt.Errorf("clear PostgreSQL restore marker: %w", err)
 	}
 	return nil
 }
@@ -2308,6 +2347,10 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 	bin, err := exec.LookPath("pg_restore")
 	if err != nil {
 		return common.NewError("pg_restore not found on the server; install the postgresql-client package to restore a PostgreSQL database")
+	}
+	psql, err := exec.LookPath("psql")
+	if err != nil {
+		return common.NewError("psql not found on the server; install the postgresql-client package to restore a PostgreSQL database")
 	}
 	env, dbname, err := pgConnEnv(config.GetDBDSN())
 	if err != nil {
@@ -2331,12 +2374,37 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 	if err := checkPgRestoreCanRead(bin, tempPath); err != nil {
 		return err
 	}
+	for _, tool := range []string{bin, psql} {
+		if version := pgRestoreVersion(tool); !supportsRestrictedPgRestore(version) {
+			return fmt.Errorf("%s %s does not support safe restricted archive restore; update postgresql-client", filepath.Base(tool), version)
+		}
+	}
 
 	var keptSettings hostBoundSnapshot
 	if keepHostSettings {
 		keptSettings = captureHostBoundSettings()
 	}
 	if err := checkPgDumpRestoreListeners(bin, tempPath, keptSettings); err != nil {
+		return err
+	}
+	sqlFile, err := os.CreateTemp("", "x-ui-pg-restore-*.sql")
+	if err != nil {
+		return fmt.Errorf("stage PostgreSQL restore: %w", err)
+	}
+	defer os.Remove(sqlFile.Name())
+	if err := sqlFile.Close(); err != nil {
+		return err
+	}
+	// Render completely before opening a transaction. If archive decoding fails,
+	// no partly emitted SQL can reach the destination.
+	render := exec.Command(bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--file", sqlFile.Name(), tempPath)
+	var stderr bytes.Buffer
+	render.Stderr = &stderr
+	if err := render.Run(); err != nil {
+		return fmt.Errorf("render PostgreSQL restore: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if err := checkRestrictedRestoreSQL(sqlFile.Name()); err != nil {
 		return err
 	}
 
@@ -2348,7 +2416,7 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 			}
 		}
 	}()
-	releaseRestore, err := beginDatabaseRestore()
+	lease, releaseRestore, err := beginDatabaseRestore()
 	if err != nil {
 		return err
 	}
@@ -2361,7 +2429,7 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 			}
 		}
 	}()
-	if err := database.MarkPostgresRestorePending(); err != nil {
+	if err := lease.WithPostgresWork(database.GetDB(), database.MarkPostgresRestorePending); err != nil {
 		return fmt.Errorf("persist PostgreSQL restore marker: %w", err)
 	}
 	xrayStopped = true
@@ -2374,22 +2442,26 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 		return fmt.Errorf("close database before restore: %w", errClose)
 	}
 
-	cmd := exec.CommandContext(context.Background(), bin,
-		"--clean", "--if-exists", "--no-owner", "--no-privileges",
-		"--single-transaction", "--dbname", dbname, tempPath,
-	)
+	fence, err := lease.PostgresFence()
+	if err != nil {
+		keepMaintenance, xrayStopped = true, false
+		return err
+	}
+	cmd := exec.CommandContext(fence.Context, psql, "--no-psqlrc", "--quiet",
+		"--single-transaction", "--set=ON_ERROR_STOP=1", "--dbname", dbname,
+		"--command", fence.TransactionFenceSQL(), "--file", sqlFile.Name())
 	cmd.Env = env
-	var stderr bytes.Buffer
+	stderr.Reset()
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 
-	if err := s.reopenPostgresAfterImport(runErr == nil, keptSettings); err != nil {
+	if err := s.reopenPostgresAfterImport(lease, runErr == nil, keptSettings); err != nil {
 		keepMaintenance, xrayStopped = true, false
 		return err
 	}
 
 	if runErr != nil {
-		return common.NewErrorf("pg_restore failed (database left unchanged): %v: %s", runErr, strings.TrimSpace(stderr.String()))
+		return common.NewErrorf("PostgreSQL restore failed: %v: %s", runErr, strings.TrimSpace(stderr.String()))
 	}
 	if err := releaseRestore(); err != nil {
 		return err
@@ -2446,7 +2518,7 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 			}
 		}
 	}()
-	releaseRestore, err := beginDatabaseRestore()
+	lease, releaseRestore, err := beginDatabaseRestore()
 	if err != nil {
 		return err
 	}
@@ -2459,7 +2531,7 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 			}
 		}
 	}()
-	if err := database.MarkPostgresRestorePending(); err != nil {
+	if err := lease.WithPostgresWork(database.GetDB(), database.MarkPostgresRestorePending); err != nil {
 		return fmt.Errorf("persist PostgreSQL restore marker: %w", err)
 	}
 	xrayStopped = true
@@ -2472,9 +2544,9 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 		return fmt.Errorf("close database before restore: %w", errClose)
 	}
 
-	migrateErr := database.MigrateData(dbPath, config.GetDBDSN())
+	migrateErr := lease.RestoreSQLiteData(dbPath, config.GetDBDSN())
 
-	if err := s.reopenPostgresAfterImport(migrateErr == nil, keptSettings); err != nil {
+	if err := s.reopenPostgresAfterImport(lease, migrateErr == nil, keptSettings); err != nil {
 		keepMaintenance, xrayStopped = true, false
 		return err
 	}

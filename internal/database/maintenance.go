@@ -171,6 +171,9 @@ func AcquireSQLiteMaintenance(ctx context.Context, dbPath string, exclusive bool
 
 func acquireMaintenance(ctx context.Context, backend maintenanceBackend, exclusive bool) (*MaintenanceLease, error) {
 	lease := &MaintenanceLease{backend: backend}
+	if pg, ok := backend.(*postgresMaintenance); ok {
+		pg.onLoss = func() { lease.available.Store(false) }
+	}
 	if err := lease.SetExclusive(ctx, exclusive); err != nil {
 		return nil, errors.Join(err, lease.Close())
 	}
@@ -196,12 +199,12 @@ func (l *MaintenanceLease) Close() error {
 }
 
 // AcquireRestoreMaintenance upgrades the panel's lease after local work has drained.
-func AcquireRestoreMaintenance(ctx context.Context) (func() error, error) {
+func AcquireRestoreMaintenance(ctx context.Context) (*MaintenanceLease, func() error, error) {
 	if lease := runtimeMaintenanceLease.Load(); lease != nil {
 		if err := lease.SetExclusive(ctx, true); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return func() error {
+		return lease, func() error {
 			timeout, cancel := context.WithTimeout(context.Background(), MaintenanceWait)
 			defer cancel()
 			return lease.SetExclusive(timeout, false)
@@ -209,9 +212,9 @@ func AcquireRestoreMaintenance(ctx context.Context) (func() error, error) {
 	}
 	lease, err := AcquireConfiguredMaintenance(ctx, true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return lease.Close, nil
+	return lease, lease.Close, nil
 }
 
 // CheckRuntimeConnection stops admitting work if the PostgreSQL lease is lost.
@@ -233,7 +236,8 @@ func (l *MaintenanceLease) CheckRuntimeConnection(ctx context.Context) error {
 	return nil
 }
 
-// RecoverRuntimeConnection reacquires the previous advisory lock mode before admitting work.
+// RecoverRuntimeConnection reconnects shared runtime sessions. An interrupted
+// exclusive operation requires recovery under a new maintenance lease.
 func (l *MaintenanceLease) RecoverRuntimeConnection(ctx context.Context) error {
 	pg, ok := l.backend.(*postgresMaintenance)
 	if !ok {
@@ -247,12 +251,15 @@ func (l *MaintenanceLease) RecoverRuntimeConnection(ctx context.Context) error {
 	if pg.conn != nil {
 		return nil
 	}
+	if pg.exclusive {
+		return ErrMaintenanceUnavailable
+	}
 	conn, err := pgx.ConnectConfig(ctx, pg.cfg)
 	if err != nil {
 		return err
 	}
 	pg.conn = conn
-	if err := pg.setModeLocked(ctx, pg.exclusive); err != nil {
+	if err := pg.setModeLocked(ctx, false); err != nil {
 		return errors.Join(err, pg.dropConnection())
 	}
 	l.available.Store(true)
@@ -270,6 +277,12 @@ func LockPostgresWriter(tx *gorm.DB) error {
 	}
 	var locked bool
 	if err := tx.Raw("SELECT pg_try_advisory_xact_lock_shared(?)", postgresMaintenanceKey).Scan(&locked).Error; err != nil {
+		return err
+	}
+	if !locked {
+		return ErrMaintenanceBusy
+	}
+	if err := tx.Raw("SELECT pg_try_advisory_xact_lock_shared(?)", postgresMaintenanceWorkKey).Scan(&locked).Error; err != nil {
 		return err
 	}
 	if !locked {
@@ -310,12 +323,15 @@ func waitMaintenance(ctx context.Context, try func() (bool, error)) error {
 }
 
 type postgresMaintenance struct {
-	mu        sync.Mutex
-	cfg       *pgx.ConnConfig
-	conn      *pgx.Conn
-	closed    bool
-	held      bool
-	exclusive bool
+	mu          sync.Mutex
+	cfg         *pgx.ConnConfig
+	conn        *pgx.Conn
+	closed      bool
+	held        bool
+	exclusive   bool
+	workContext context.Context
+	cancelWork  context.CancelFunc
+	onLoss      func()
 }
 
 func (p *postgresMaintenance) setMode(ctx context.Context, exclusive bool) error {
@@ -331,14 +347,45 @@ func (p *postgresMaintenance) setModeLocked(ctx context.Context, exclusive bool)
 	if p.held && p.exclusive == exclusive {
 		return nil
 	}
-	lock, unlockOld := "SELECT pg_try_advisory_lock_shared($1)", "SELECT pg_advisory_unlock($1)"
+	lock, unlock := "SELECT pg_try_advisory_lock_shared($1)", "SELECT pg_advisory_unlock_shared($1)"
+	unlockOld := "SELECT pg_advisory_unlock($1)"
 	if exclusive {
-		lock, unlockOld = "SELECT pg_try_advisory_lock($1)", "SELECT pg_advisory_unlock_shared($1)"
+		lock, unlock, unlockOld = "SELECT pg_try_advisory_lock($1)", unlockOld, unlock
 	}
 	if err := waitMaintenance(ctx, func() (bool, error) {
 		var ok bool
-		err := p.conn.QueryRow(ctx, lock, postgresMaintenanceKey).Scan(&ok)
-		return ok, err
+		if err := p.conn.QueryRow(ctx, lock, postgresMaintenanceKey).Scan(&ok); err != nil {
+			return false, errors.Join(ErrMaintenanceUnavailable, err, p.dropConnection())
+		}
+		if !ok {
+			return false, nil
+		}
+		// No new owner (shared or exclusive) can enter while a former owner's
+		// execution session still holds its fence.
+		if err := p.conn.QueryRow(ctx, "SELECT pg_try_advisory_lock_shared($1)", postgresMaintenanceWorkKey).Scan(&ok); err != nil {
+			return false, errors.Join(ErrMaintenanceUnavailable, err, p.dropConnection())
+		}
+		release, key := unlock, postgresMaintenanceKey
+		if ok {
+			release, key = "SELECT pg_advisory_unlock_shared($1)", postgresMaintenanceWorkKey
+		}
+		var released bool
+		if err := p.conn.QueryRow(ctx, release, key).Scan(&released); err != nil || !released {
+			return false, errors.Join(ErrMaintenanceUnavailable, err, p.dropConnection())
+		}
+		if !ok || exclusive {
+			return ok, nil
+		}
+		pending, err := postgresRestorePending(func(query string, result *bool) error {
+			return p.conn.QueryRow(ctx, query).Scan(result)
+		})
+		if err != nil || pending {
+			if pending {
+				err = ErrPostgresRestorePending
+			}
+			return false, errors.Join(err, p.dropConnection())
+		}
+		return true, nil
 	}); err != nil {
 		return err
 	}
@@ -349,7 +396,38 @@ func (p *postgresMaintenance) setModeLocked(ctx context.Context, exclusive bool)
 		}
 	}
 	p.held, p.exclusive = true, exclusive
+	if exclusive {
+		p.workContext, p.cancelWork = context.WithCancel(context.Background())
+		go p.watchExclusive(p.workContext)
+	} else if p.cancelWork != nil {
+		p.cancelWork()
+		p.cancelWork = nil
+	}
 	return nil
+}
+
+func (p *postgresMaintenance) watchExclusive(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		p.mu.Lock()
+		if ctx.Err() != nil {
+			p.mu.Unlock()
+			return
+		}
+		ping, cancel := context.WithTimeout(ctx, MaintenanceWait)
+		err := p.conn.Ping(ping)
+		cancel()
+		if err != nil {
+			_ = p.dropConnection()
+		}
+		p.mu.Unlock()
+	}
 }
 
 func (p *postgresMaintenance) close() error {
@@ -360,6 +438,13 @@ func (p *postgresMaintenance) close() error {
 }
 
 func (p *postgresMaintenance) dropConnection() error {
+	if p.onLoss != nil {
+		p.onLoss()
+	}
+	if p.cancelWork != nil {
+		p.cancelWork()
+		p.cancelWork = nil
+	}
 	conn := p.conn
 	p.conn, p.held = nil, false
 	if conn == nil {

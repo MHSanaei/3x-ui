@@ -80,22 +80,22 @@ func pauseDatabaseWork(ctx context.Context) error {
 	}
 }
 
-func beginDatabaseRestore() (func() error, error) {
+func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 	// An in-progress node poll already has its own network deadlines.
 	drain, cancelDrain := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancelDrain()
 	if err := pauseDatabaseWork(drain); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	lock, cancelLock := context.WithTimeout(context.Background(), database.MaintenanceWait)
 	defer cancelLock()
-	release, err := database.AcquireRestoreMaintenance(lock)
+	lease, release, err := database.AcquireRestoreMaintenance(lock)
 	if err != nil {
 		resumeDatabaseWork()
-		return nil, err
+		return nil, nil, err
 	}
 	started := time.Now()
-	return sync.OnceValue(func() error {
+	return lease, sync.OnceValue(func() error {
 		err := release()
 		logger.Infof("database restore maintenance: duration_ms=%d released=%t", time.Since(started).Milliseconds(), err == nil)
 		if err == nil {

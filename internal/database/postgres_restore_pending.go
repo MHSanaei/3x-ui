@@ -2,62 +2,68 @@ package database
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"runtime"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/config"
+	"gorm.io/gorm"
 )
 
-func postgresRestoreMarker() string {
-	return filepath.Join(config.GetDBFolderPath(), "postgres-restore.pending")
+const PostgresMaintenanceSchema = "xui_maintenance"
+
+const postgresRestoreStateTable = PostgresMaintenanceSchema + ".restore_pending"
+
+var ErrPostgresRestorePending = errors.New("PostgreSQL restore migration is pending")
+
+func postgresRestorePending(scan func(string, *bool) error) (bool, error) {
+	var exists bool
+	if err := scan("SELECT to_regclass('"+postgresRestoreStateTable+"') IS NOT NULL", &exists); err != nil || !exists {
+		return false, err
+	}
+	var pending bool
+	err := scan("SELECT EXISTS (SELECT 1 FROM "+postgresRestoreStateTable+")", &pending)
+	return pending, err
 }
 
-// PostgresRestorePending indicates that this installation must repair restored
-// data before opening the panel. The marker is outside the imported database.
-func PostgresRestorePending() (bool, error) {
-	_, err := os.Stat(postgresRestoreMarker())
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return err == nil, err
+// PostgresRestorePending reads recovery state from the panel's PostgreSQL schema.
+func PostgresRestorePending(db *gorm.DB) (bool, error) {
+	return postgresRestorePending(func(query string, result *bool) error {
+		return db.Raw(query).Scan(result).Error
+	})
 }
 
-// MarkPostgresRestorePending persists the admission barrier before importing.
-func MarkPostgresRestorePending() error {
-	path := postgresRestoreMarker()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+// MarkPostgresRestorePending records interrupted work outside the tables copied
+// by restore. The caller must hold the maintenance execution fence.
+func MarkPostgresRestorePending(db *gorm.DB) error {
+	if err := migratePostgresRestoreState(db); err != nil {
 		return err
 	}
-	marker, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	if err := checkPostgresRestoreSchema(db); err != nil {
 		return err
 	}
-	return errors.Join(marker.Sync(), marker.Close(), syncRestoreDirectory(path))
+	return db.Exec("INSERT INTO " + postgresRestoreStateTable + " (id, app_schema) VALUES (1, current_schema()) ON CONFLICT DO NOTHING").Error
 }
 
-// ClearPostgresRestorePending is called only after successful data repair or
-// after reopening the unchanged database from a rolled-back import.
-func ClearPostgresRestorePending() error {
-	path := postgresRestoreMarker()
-	err := os.Remove(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+// PendingPostgresRestoreForSchema refuses repair from an unrelated search path.
+func PendingPostgresRestoreForSchema(db *gorm.DB) (bool, error) {
+	pending, err := PostgresRestorePending(db)
+	if err != nil || !pending {
+		return pending, err
 	}
-	if err != nil {
-		return err
-	}
-	return syncRestoreDirectory(path)
+	return true, checkPostgresRestoreSchema(db)
 }
 
-func syncRestoreDirectory(path string) error {
-	if runtime.GOOS == "windows" {
-		// Windows does not expose directory fsync through os.File.Sync.
-		return nil
+func checkPostgresRestoreSchema(db *gorm.DB) error {
+	var otherSchema bool
+	err := db.Raw("SELECT EXISTS (SELECT 1 FROM " + postgresRestoreStateTable + " WHERE app_schema IS DISTINCT FROM current_schema())").Scan(&otherSchema).Error
+	if err == nil && otherSchema {
+		return errors.New("PostgreSQL restore is pending for a different application schema; use its original search_path to recover")
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
+	return err
+}
+
+// ClearPostgresRestorePending is only safe after repair succeeds under the fence.
+func ClearPostgresRestorePending(db *gorm.DB) error {
+	pending, err := PendingPostgresRestoreForSchema(db)
+	if err != nil || !pending {
 		return err
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	return db.Exec("DELETE FROM " + postgresRestoreStateTable + " WHERE id = 1").Error
 }
