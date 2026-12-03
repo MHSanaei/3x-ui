@@ -381,6 +381,8 @@
       "detachClientsResult": "فُصل {detached}، تم تخطي {skipped}.",
       "detachClientsResultMixed": "فُصل {detached}، تخطي {skipped}، أخطاء {errors}.",
       "detachClientsSelectLabel": "العملاء للفصل",
+      "detachSelectAll": "تحديد جميع العملاء المرتبطين",
+      "detachNodePending": "ستزامن العقدة هذه التغييرات.",
       "exportLinksTitle": "تصدير روابط الإدخال",
       "exportSubsTitle": "تصدير روابط الاشتراك",
       "exportAllLinksTitle": "تصدير كل روابط الإدخالات",

@@ -381,6 +381,8 @@
       "detachClientsResult": "Отвязано {detached}, пропущено {skipped}.",
       "detachClientsResultMixed": "Отвязано {detached}, пропущено {skipped}, ошибок {errors}.",
       "detachClientsSelectLabel": "Клиенты для отвязки",
+      "detachSelectAll": "Выбрать всех привязанных клиентов",
+      "detachNodePending": "Узел синхронизирует эти изменения.",
       "exportLinksTitle": "Экспортировать ссылки подключения",
       "exportSubsTitle": "Экспортировать ссылки подписки",
       "exportAllLinksTitle": "Экспортировать все ссылки подключений",

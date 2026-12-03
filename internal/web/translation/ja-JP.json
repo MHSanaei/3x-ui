@@ -381,6 +381,8 @@
       "detachClientsResult": "デタッチ {detached}、スキップ {skipped}。",
       "detachClientsResultMixed": "デタッチ {detached}、スキップ {skipped}、エラー {errors}。",
       "detachClientsSelectLabel": "デタッチするクライアント",
+      "detachSelectAll": "関連付けられたクライアントをすべて選択",
+      "detachNodePending": "ノードがこれらの変更を同期します。",
       "exportLinksTitle": "インバウンドリンクのエクスポート",
       "exportSubsTitle": "サブスクリプションリンクのエクスポート",
       "exportAllLinksTitle": "全インバウンドリンクのエクスポート",
