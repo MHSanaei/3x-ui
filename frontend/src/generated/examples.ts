@@ -509,12 +509,121 @@ export const EXAMPLES: Record<string, unknown> = {
   "BulkAdjustResult": {
     "adjusted": 2,
     "externalLinks": null,
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
     "skipped": []
+  },
+  "BulkAttachResult": {
+    "attached": [
+      ""
+    ],
+    "errors": [
+      ""
+    ],
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      ""
+    ]
+  },
+  "BulkCreateReport": {
+    "email": "",
+    "reason": ""
+  },
+  "BulkCreateResult": {
+    "created": 0,
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      {
+        "email": "",
+        "reason": ""
+      }
+    ]
+  },
+  "BulkDeleteReport": {
+    "email": "",
+    "reason": ""
+  },
+  "BulkDeleteResult": {
+    "deleted": 0,
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      {
+        "email": "",
+        "reason": ""
+      }
+    ]
+  },
+  "BulkDetachResult": {
+    "detached": [
+      ""
+    ],
+    "errors": [
+      ""
+    ],
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      ""
+    ]
   },
   "BulkExternalLinksResult": {
     "added": 4,
     "errors": 0,
     "skipped": 0
+  },
+  "BulkSetEnableReport": {
+    "email": "",
+    "reason": ""
+  },
+  "BulkSetEnableResult": {
+    "changed": 0,
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      {
+        "email": "",
+        "reason": ""
+      }
+    ]
   },
   "Client": {
     "adTag": "0123456789abcdef0123456789abcdef",
@@ -584,6 +693,21 @@ export const EXAMPLES: Record<string, unknown> = {
     "createdAt": 0,
     "flowOverride": "",
     "inboundId": 0
+  },
+  "ClientNodeApplyOutcome": {
+    "nodeId": 7,
+    "reason": "timeout",
+    "status": "pending"
+  },
+  "ClientNodeApplyResponse": {
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ]
   },
   "ClientNodeUsage": {
     "down": 2097152,
@@ -1442,6 +1566,14 @@ export const EXAMPLES: Record<string, unknown> = {
       "www.example.com:443"
     ],
     "target": "old.example.com:443"
+  },
+  "RemoteInboundOption": {
+    "id": 7,
+    "listen": "127.0.0.1",
+    "port": 443,
+    "protocol": "vless",
+    "remark": "VLESS-443",
+    "tag": "in-443"
   },
   "ServerSettings": {
     "contentPaddingAddition": "",
