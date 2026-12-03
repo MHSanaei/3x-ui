@@ -98,7 +98,12 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 		), classified AS (
 			SELECT s.fleet, s.host, CASE
 				WHEN (ct.expiry_time > 0 AND ct.expiry_time <= ?)
-					OR (ct.total > 0 AND ct.up + ct.down >= ct.total) THEN 'depleted'
+					OR CASE
+						-- Subtract a nonnegative counter from a positive quota to stay in BIGINT range.
+						WHEN ct.total > 0 AND ct.down >= 0 THEN ct.up >= ct.total - ct.down
+						WHEN ct.total > 0 AND ct.up >= 0 THEN ct.down >= ct.total - ct.up
+						ELSE FALSE
+					END THEN 'depleted'
 				WHEN COALESCE(c.enable, FALSE) = FALSE THEN 'disabled'
 				ELSE 'active' END AS state
 			FROM scoped s JOIN clients c ON c.id = s.client_id

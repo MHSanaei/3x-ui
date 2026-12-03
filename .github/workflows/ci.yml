@@ -358,6 +358,13 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node fleet count regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNode(FleetQuotaClassificationAtInt64Limits|OverviewCountsHostMembershipsAndUniqueFleetClients)$' -count=1 -v | tee /tmp/postgres-node-fleet.log
+          grep -q '^--- PASS: TestNodeFleetQuotaClassificationAtInt64Limits ' /tmp/postgres-node-fleet.log
+          grep -q '^--- PASS: TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients ' /tmp/postgres-node-fleet.log
+
       - name: PostgreSQL schema and migration tests
         run: |
           set -o pipefail
