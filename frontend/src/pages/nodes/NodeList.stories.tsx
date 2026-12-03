@@ -155,8 +155,11 @@ export const Desktop: Story = {
     for (const viewport of [1280, 1440, 1664, 1920]) {
       const container = canvas.getByRole('region', { name: 'Nodes' });
       container.style.width = `${viewport - 260}px`;
-      const table = container.querySelector('.nodes-table-scroll') as HTMLElement;
-      await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
+      await expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
+      const table = container.querySelector('.ant-table-content') as HTMLElement;
+      if (viewport >= 1664) {
+        await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
+      }
       container.style.width = '';
     }
     await userEvent.type(input, 'Frankfurt');

@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "Excluir o nó \"{name}\"?",
       "deleteConfirmContent": "Isso interrompe o monitoramento do nó. O painel remoto em si não é afetado.",
       "fleet": {
-        "subtitle": "Monitore o nó principal e todos os nós conectados em uma única tela.",
         "allNodes": "Todos os nós",
         "master": "Principal",
         "thisPanel": "Este painel",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "Há um script de roteamento definido em {section}, então o Xray ignora estas regras."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Editar {address}",
+        "copy": "Copiar {address}",
+        "single": "Insira um único endereço.",
+        "duplicate": "Este endereço já está na lista."
+      },
       "addHost": "Adicionar Host",
       "editHost": "Editar Host",
       "selectInbound": "Selecione uma entrada",

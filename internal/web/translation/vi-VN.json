@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "Xóa nút \"{name}\"?",
       "deleteConfirmContent": "Việc này dừng giám sát nút. Panel từ xa không bị ảnh hưởng.",
       "fleet": {
-        "subtitle": "Giám sát nút chính và tất cả các nút đã kết nối trong một chế độ xem.",
         "allNodes": "Tất cả nút",
         "master": "Nút chính",
         "thisPanel": "Bảng điều khiển này",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "Một script định tuyến đã được đặt trong {section}, nên Xray bỏ qua các quy tắc này."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Sửa {address}",
+        "copy": "Sao chép {address}",
+        "single": "Nhập một địa chỉ.",
+        "duplicate": "Địa chỉ này đã có trong danh sách."
+      },
       "addHost": "Thêm Host",
       "editHost": "Sửa Host",
       "selectInbound": "Chọn một inbound",

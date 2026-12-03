@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "تحذف النود \"{name}\"؟",
       "deleteConfirmContent": "ده هيوقّف مراقبة النود. البانل البعيد نفسه مش هيتأثر.",
       "fleet": {
-        "subtitle": "راقب العقدة الرئيسية وسائر العقد المتصلة في عرض واحد.",
         "allNodes": "جميع العُقد",
         "master": "الرئيسية",
         "thisPanel": "هذه اللوحة",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "فيه سكريبت توجيه متظبط في {section}، عشان كده Xray بيتجاهل القواعد دي."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "تعديل {address}",
+        "copy": "نسخ {address}",
+        "single": "أدخل عنوانًا واحدًا.",
+        "duplicate": "هذا العنوان موجود بالفعل في القائمة."
+      },
       "addHost": "إضافة مضيف",
       "editHost": "تعديل المضيف",
       "selectInbound": "اختر وارداً",
