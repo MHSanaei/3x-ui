@@ -3607,6 +3607,9 @@ func InitDBBeforePublish(dbPath string, finish func(*gorm.DB) error) error {
 	if err := runSeeders(isUsersEmpty); err != nil {
 		return err
 	}
+	if err := runInitHooks(db); err != nil {
+		return err
+	}
 	var finishErr error
 	if finish != nil {
 		finishErr = finish(db)
