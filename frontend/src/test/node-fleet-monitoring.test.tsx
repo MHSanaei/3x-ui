@@ -43,7 +43,7 @@ it('hides Master and All nodes without a remote, even with fresh Master telemetr
     );
   }
   const view = renderWithProviders(list([]));
-  expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.getAllByRole('row')).toHaveLength(2);
   expect(screen.queryByRole('searchbox')).toBeNull();
   expect(screen.queryByText('All nodes')).toBeNull();
   expect(screen.queryByRole('rowheader', { name: 'Master' })).toBeNull();
@@ -60,8 +60,30 @@ it('hides Master and All nodes without a remote, even with fresh Master telemetr
   expect(screen.getAllByRole('row')).toHaveLength(3);
   expect(screen.getByText('1/2 reporting')).toBeTruthy();
   view.rerender(list([]));
-  expect(screen.queryByRole('table')).toBeNull();
+  expect(screen.getAllByRole('row')).toHaveLength(2);
   expect(screen.queryByText(/totals use reporting nodes/)).toBeNull();
+});
+
+it('keeps the column headings over an empty-state row until a remote is registered', () => {
+  function list(nodes: NodeRecord[]) {
+    return (
+      <NodeList
+        {...actions}
+        nodes={nodes}
+        master={{ counts }}
+        fleet={counts}
+        selectedIds={[]}
+        onSelectionChange={noop}
+      />
+    );
+  }
+  const view = renderWithProviders(list([]));
+  const table = within(screen.getByRole('table'));
+  expect(table.getByRole('columnheader', { name: 'Status' })).toBeTruthy();
+  expect(table.getByRole('cell', { name: 'Nothing here yet' })).toBeTruthy();
+  view.rerender(list([{ id: 1, name: 'edge', enable: true, status: 'online' }]));
+  expect(screen.queryByText('Nothing here yet')).toBeNull();
+  expect(screen.getByRole('rowheader', { name: 'edge' })).toBeTruthy();
 });
 
 it('expires only the stale host and keeps weighted RAM and live byte rates separate', () => {

@@ -16,6 +16,7 @@ import type { BadgeProps } from 'antd';
 import {
   ApartmentOutlined,
   CloudDownloadOutlined,
+  ClusterOutlined,
   DeleteOutlined,
   EditOutlined,
   ExclamationCircleOutlined,
@@ -667,6 +668,16 @@ export default function NodeList({
               </tr>
             </thead>
             <tbody>
+              {rows.length === 0 && (
+                <tr className="node-empty-row">
+                  <td colSpan={headers.length}>
+                    <div className="card-empty">
+                      <ClusterOutlined aria-hidden style={{ fontSize: 32 }} />
+                      <div>{t('noData')}</div>
+                    </div>
+                  </td>
+                </tr>
+              )}
               {rows.map((row) => {
                 const remote = row.kind === 'remote' ? row.node : undefined;
                 const managed = remote && !remote.transitive ? remote : undefined;
@@ -1049,58 +1060,58 @@ export default function NodeList({
         </div>
       </header>
       {hasNodes && (
-        <>
-          <div className="nodes-toolbar">
-            <Input
-              type="search"
-              prefix={<SearchOutlined aria-hidden />}
-              aria-label={t('search')}
-              placeholder={t('pages.nodes.fleet.searchNodes')}
-              allowClear
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-            <Select
-              aria-label={t('pages.nodes.status')}
-              options={filterOptions}
-              value={filter}
-              onChange={setFilter}
-            />
-            {selectedIds.length > 0 && (
-              <Button icon={<CloudDownloadOutlined aria-hidden />} onClick={onUpdateSelected}>
-                {t('pages.nodes.updateSelected', { count: selectedIds.length })}
-              </Button>
-            )}
-            <span className="node-registered">
-              {t('pages.nodes.fleet.registered', {
-                remotes: nodes.length,
-                total: nodes.length + 1,
-              })}
-            </span>
-          </div>
-          {table}
-          <div className="nodes-footnote">
-            <span>
-              {t('pages.nodes.fleet.footnote', {
-                coverage: summary
-                  ? summary.reporting + '/' + summary.registered
-                  : rows.some((row) => row.kind === 'master' && reportingSample(row.telemetry))
-                    ? '1/1'
-                    : '0/1',
-              })}
-            </span>
-            <button
-              type="button"
-              className="node-icon-action"
-              aria-label={t('pages.index.toggleIpVisibility')}
-              aria-pressed={showAddress}
-              title={t('pages.index.toggleIpVisibility')}
-              onClick={() => setShowAddress((visible) => !visible)}
-            >
-              {showAddress ? <EyeOutlined aria-hidden /> : <EyeInvisibleOutlined aria-hidden />}
-            </button>
-          </div>
-        </>
+        <div className="nodes-toolbar">
+          <Input
+            type="search"
+            prefix={<SearchOutlined aria-hidden />}
+            aria-label={t('search')}
+            placeholder={t('pages.nodes.fleet.searchNodes')}
+            allowClear
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <Select
+            aria-label={t('pages.nodes.status')}
+            options={filterOptions}
+            value={filter}
+            onChange={setFilter}
+          />
+          {selectedIds.length > 0 && (
+            <Button icon={<CloudDownloadOutlined aria-hidden />} onClick={onUpdateSelected}>
+              {t('pages.nodes.updateSelected', { count: selectedIds.length })}
+            </Button>
+          )}
+          <span className="node-registered">
+            {t('pages.nodes.fleet.registered', {
+              remotes: nodes.length,
+              total: nodes.length + 1,
+            })}
+          </span>
+        </div>
+      )}
+      {table}
+      {hasNodes && (
+        <div className="nodes-footnote">
+          <span>
+            {t('pages.nodes.fleet.footnote', {
+              coverage: summary
+                ? summary.reporting + '/' + summary.registered
+                : rows.some((row) => row.kind === 'master' && reportingSample(row.telemetry))
+                  ? '1/1'
+                  : '0/1',
+            })}
+          </span>
+          <button
+            type="button"
+            className="node-icon-action"
+            aria-label={t('pages.index.toggleIpVisibility')}
+            aria-pressed={showAddress}
+            title={t('pages.index.toggleIpVisibility')}
+            onClick={() => setShowAddress((visible) => !visible)}
+          >
+            {showAddress ? <EyeOutlined aria-hidden /> : <EyeInvisibleOutlined aria-hidden />}
+          </button>
+        </div>
       )}
     </section>
   );

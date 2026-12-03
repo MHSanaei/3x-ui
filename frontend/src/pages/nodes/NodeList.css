@@ -172,6 +172,17 @@
   border-radius: 12px;
   background: var(--node-card);
 }
+/* Global class shared with the other list pages: re-declared here so a direct
+   /nodes load styles it, and kept identical so no page restyles another's. */
+.card-empty {
+  text-align: center;
+  color: var(--ant-color-text-secondary);
+  padding: 24px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
 .nodes-table-scroll {
   overflow-x: auto;
   container-type: inline-size;
