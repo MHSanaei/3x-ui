@@ -54,24 +54,24 @@ func (f *fakeNodeRuntime) AddUser(context.Context, *model.Inbound, map[string]an
 
 func (f *fakeNodeRuntime) RemoveUser(context.Context, *model.Inbound, string) error { return nil }
 
-func (f *fakeNodeRuntime) UpdateUser(context.Context, *model.Inbound, string, model.Client) error {
+func (f *fakeNodeRuntime) UpdateUser(context.Context, *model.Inbound, string, model.Client) (runtime.ClientApplyResult, error) {
 	f.updateUser.Add(1)
-	return nil
+	return runtime.ClientApplyResult{}, nil
 }
 
-func (f *fakeNodeRuntime) DeleteUser(context.Context, *model.Inbound, string) error {
+func (f *fakeNodeRuntime) DeleteUser(context.Context, *model.Inbound, string) (runtime.ClientApplyResult, error) {
 	f.deleteUser.Add(1)
-	return nil
+	return runtime.ClientApplyResult{}, nil
 }
 
-func (f *fakeNodeRuntime) DeleteClient(context.Context, string) error {
+func (f *fakeNodeRuntime) DeleteClient(context.Context, string) (runtime.ClientApplyResult, error) {
 	f.deleteClient.Add(1)
-	return nil
+	return runtime.ClientApplyResult{}, nil
 }
 
-func (f *fakeNodeRuntime) AddClient(context.Context, *model.Inbound, model.Client) error {
+func (f *fakeNodeRuntime) AddClient(context.Context, *model.Inbound, model.Client) (runtime.ClientApplyResult, error) {
 	f.addClient.Add(1)
-	return nil
+	return runtime.ClientApplyResult{}, nil
 }
 func (f *fakeNodeRuntime) RestartXray(context.Context) error { return nil }
 func (f *fakeNodeRuntime) ResetClientTraffic(context.Context, *model.Inbound, string) error {
@@ -103,7 +103,7 @@ func useTestRuntimeManager(t *testing.T) *runtime.Manager {
 // apply path that would otherwise unwind straight out of a fanout goroutine.
 type panicNodeRuntime struct{ fakeNodeRuntime }
 
-func (p *panicNodeRuntime) AddClient(context.Context, *model.Inbound, model.Client) error {
+func (p *panicNodeRuntime) AddClient(context.Context, *model.Inbound, model.Client) (runtime.ClientApplyResult, error) {
 	panic("boom from node runtime")
 }
 
@@ -355,8 +355,8 @@ func TestNodeBulkDeleteCompletesAcrossPresentAndMissingSettings(t *testing.T) {
 	if result.Deleted != 1 || len(result.Skipped) != 0 {
 		t.Fatalf("BulkDelete result = %+v, want one deleted client", result)
 	}
-	if got := fake.deleteClient.Load(); got != 2 {
-		t.Fatalf("remote DeleteClient calls = %d, want one per node inbound", got)
+	if got := fake.deleteClient.Load(); got != 1 {
+		t.Fatalf("remote DeleteClient calls = %d, want one full delete for the node", got)
 	}
 }
 

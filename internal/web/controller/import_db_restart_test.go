@@ -14,6 +14,8 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/gin-gonic/gin"
@@ -69,6 +71,7 @@ func TestImportDBSchedulesPanelRestart(t *testing.T) {
 
 	a := &ServerController{}
 	engine := gin.New()
+	engine.Use(middleware.DatabaseWork(service.BeginDatabaseWork))
 	engine.POST("/panel/api/server/importDB", a.importDB)
 	req := httptest.NewRequest(http.MethodPost, "/panel/api/server/importDB", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())

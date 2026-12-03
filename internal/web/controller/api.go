@@ -38,6 +38,10 @@ func NewAPIController(g *gin.RouterGroup, router http.Handler) *APIController {
 	return a
 }
 
+func (a *APIController) LastStatus() *service.Status {
+	return a.serverController.serverService.LastStatus()
+}
+
 // requireMCPEnabled hides the MCP endpoint until the operator turns it on: it hands
 // a token's whole API reach to whatever agent holds that token.
 func (a *APIController) requireMCPEnabled(c *gin.Context) {
@@ -114,6 +118,7 @@ var monitorScopeAllow = map[string]struct{}{
 var nodeSyncScopeAllow = map[string]map[string]struct{}{
 	"/server/status":               {http.MethodGet: {}},
 	"/inbounds/list":               {http.MethodGet: {}},
+	"/inbounds/catalog":            {http.MethodGet: {}},
 	"/inbounds/trafficSnapshot":    {http.MethodGet: {}},
 	"/inbounds/add":                {http.MethodPost: {}},
 	"/inbounds/del/:id":            {http.MethodPost: {}},
@@ -236,6 +241,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	// Nodes API — multi-panel management
 	nodes := api.Group("/nodes")
 	a.nodeController = NewNodeController(nodes)
+	a.nodeController.localStatus = a.LastStatus
 
 	// Hosts API — per-inbound override endpoints for subscription links
 	hosts := api.Group("/hosts")

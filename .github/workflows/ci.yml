@@ -85,6 +85,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL maintenance fencing and recovery
+        run: |
+          set -o pipefail
+          go test -p=1 . ./internal/database -run '^Test(PostgresCLIWorkFenceSurvivesSessionLoss|PostgresExclusiveRestoreFenceSurvivesSessionLoss|PostgresPendingRestoreRetriesBeforeServing|PostgresRuntimeMaintenanceReacquiresAfterSessionLoss|MaintenanceAcrossProcesses)$' -count=1 -v | tee /tmp/postgres-maintenance.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-maintenance.log || true)
+          if [ "$passed" -ne 5 ]; then
+            echo "expected 5 passing PostgreSQL maintenance tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL inbound add orphan cleanup
         run: |
           set -o pipefail
@@ -127,12 +137,23 @@ jobs:
       - name: PostgreSQL client IP sync regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/service ./internal/web/job -run '^TestClientIpSyncPostgres(Scanner)?$' -count=1 -v | tee /tmp/postgres-client-ip-sync.log
+          go test -p=1 ./internal/web/service ./internal/web/job -run '^TestClientIpSyncPostgres(Scanner|Scheduler)?$' -count=1 -v | tee /tmp/postgres-client-ip-sync.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-client-ip-sync.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected 2 passing PostgreSQL client IP sync tests, got $passed" >&2
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL client IP sync tests, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL IP reporter lock order and lifecycle
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestPostgres(NodeIPReporterClientLockOrder|FlatIPReporterLifecycleCommit|PolledAttributionSurvivesConcurrentPrune)$' -count=1 -v | tee /tmp/postgres-ip-reporter-locks.log
+          for test in NodeIPReporterClientLockOrder FlatIPReporterLifecycleCommit PolledAttributionSurvivesConcurrentPrune; do
+            if ! grep -q -- "^--- PASS: TestPostgres${test} " /tmp/postgres-ip-reporter-locks.log; then
+              echo "expected PostgreSQL reporter test TestPostgres${test} to pass" >&2
+              exit 1
+            fi
+          done
 
       - name: PostgreSQL Xray traffic retry
         run: |
@@ -141,6 +162,59 @@ jobs:
           passed=$(grep -c -- '^--- PASS: TestXrayTraffic' /tmp/postgres-xray-traffic-retry.log || true)
           if [ "$passed" -ne 3 ]; then
             echo "expected 3 passing PostgreSQL Xray traffic retry tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL inbound catalog scope and projection
+        run: go test ./internal/web -run '^TestRemoteInboundCatalogScopeAndProjection$' -count=1 -v
+
+      - name: PostgreSQL online attribution regressions
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^Test(InboundOnlineAvailabilityDistinguishesEmptyFromMissing|SetRemoteTraffic_RemapsActiveInboundTreeAndCentralTags|XrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement)$' -count=1 -v | tee /tmp/postgres-online-attribution.log
+          passed=$(grep -c -- '^--- PASS: Test' /tmp/postgres-online-attribution.log || true)
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL online attribution tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL node client push ordering
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeClientMutationsCommitWhileAnEarlierPushIsBlocked|NodeClientQueueTimeoutDefersCommittedDelta|NodeClientCapacityPreservesPermanentDelete|NodeWideDeleteSkipsReattachmentSentByQueuedReconcile|NodeWideDeleteRetriesAfterQueueExpiry|BulkDeleteStopsPushingToAHungNode|ReconcileDoesNotOvertakeCommittedClientState|TrafficDepletionWaitsForEarlierNodeClientPush|Create(GroupsCompatibleInboundsOnOneRemote|SplitsFlowAndSendsResolvedInbounds|UsesEffectiveAllowedIPsOnRemote|DispatchesReadyLaneBeforeBlockedLane|CancellationStopsFurtherNodeWaves)|GroupedCreate(ReconcilesUnsentRebasedSettings|RecoversIndeterminateDelivery|RepairsDeferredTargets|DispatchesIndependentReadyPayload|OrdersLaterClientMutations|ReconcileBarrierDrainsAfterAcknowledgment|KeepsFifthNodeDurablyPendingWhenBudgetExpires|PreservesProtocolCredentials))$' -count=1 -v | tee /tmp/postgres-node-client-order.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-client-order.log || true)
+          if [ "$passed" -ne 21 ]; then
+            echo "expected 21 passing PostgreSQL node client ordering tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL client inbound read regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(ClientCreate(ReadsInboundSettingsOnlyForMutation|ClearsFlowOnIneligibleInbound|PreservesSettingsBasedDefaults)|UpdateInboundClientReadsSettingsOnceBeforeCommit|Slim(Create(UsesLockedFlowForGroupedDelivery|HealthyTargetsProgressWithBlockedPeer|ProjectionPreservesNodeIDAndProtocolSettings)|AttachUsesLockedFlowAndPreservesRawAdd|UpdateRebasesConcurrentSettings))$' -count=1 -v | tee /tmp/postgres-client-inbound-reads.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-client-inbound-reads.log || true)
+          if [ "$passed" -ne 9 ]; then
+            echo "expected 9 passing PostgreSQL client inbound read tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL paged group client workflows
+        run: |
+          set -o pipefail
+          go test ./internal/web/controller -run '^Test(GroupClientPageAndFrozenWriteHTTP|GroupBulkOperationsRespectFrozenMembersHTTP|GroupBulkAddResolvesInboundMembershipHTTP|GroupSubscriptionExportAndPagingHTTP|GroupAdjustCapsReportedSkipsWithoutChangingExplicitResponses)$' -count=1 -v | tee /tmp/postgres-group-clients.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-group-clients.log || true)
+          if [ "$passed" -ne 5 ]; then
+            echo "expected 5 passing PostgreSQL group client tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL frozen group identity
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestFrozenGroupBulk(RejectsIdentityAndMembershipChanges|AppliesLinkedTargets|AdjustSurvivesMembershipMoveAfterCommit|AdjustRollsBackWhenTrafficWriteFails)$' -count=1 -v | tee /tmp/postgres-frozen-group-identity.log
+          passed=$(grep -c -- '^--- PASS: TestFrozenGroupBulk' /tmp/postgres-frozen-group-identity.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing PostgreSQL frozen group tests, got $passed" >&2
             exit 1
           fi
 
@@ -194,6 +268,36 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL database maintenance contention
+        run: |
+          set -o pipefail
+          go test -p=1 . ./internal/database ./internal/web/job -run '^Test(MaintenanceAcrossProcesses|PostgresRuntimeMaintenanceReacquiresAfterSessionLoss|PostgresPendingRestoreRetriesBeforeServing|DatabaseRestoreDrainsAnInFlightNodePoll)$' -count=1 -v | tee /tmp/postgres-maintenance.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-maintenance.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing PostgreSQL database maintenance tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL inbound migration contention
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestInitDBKeepsRestorePoolPrivate|TestMigrationRequirementsRejectsLiveNodeMergePostgres|TestInboundMigrationAllowsPostgresReaders)$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-inbound-migration.log || true)
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL inbound migration and restore tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL slim inbound cache regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestSlimInboundListReusesOnlyTheMatchingSettingsRevision$' -count=1 -v | tee /tmp/postgres-slim-inbound-cache.log
+          passed=$(grep -c -- '^--- PASS: TestSlimInboundListReusesOnlyTheMatchingSettingsRevision ' /tmp/postgres-slim-inbound-cache.log || true)
+          if [ "$passed" -ne 1 ]; then
+            echo "expected the PostgreSQL slim inbound cache regression to pass, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
@@ -204,6 +308,22 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node client reconciliation
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeFullReconciliation|NodeMerge(BatchesBaselinesForActiveClients|LetsSubscriptionTouchDuringClientReconciliationPostgres)$)' -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
+          passed=$(grep -c -- '^--- PASS: TestNodeFullReconciliation' /tmp/postgres-node-client-reconciliation.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing node client reconciliation tests, got $passed" >&2
+            exit 1
+          fi
+          for test in TestNodeMergeBatchesBaselinesForActiveClients TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-client-reconciliation.log; then
+              echo "expected PostgreSQL regression to pass: $test" >&2
+              exit 1
+            fi
+          done
+
       - name: PostgreSQL node counter reset regressions
         run: |
           set -o pipefail
@@ -211,6 +331,16 @@ jobs:
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-counter-reset.log || true)
           if [ "$passed" -ne 4 ]; then
             echo "expected 3 node counter regressions and 1 migration test to pass, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL node merge contention
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-merge-contention.log || true)
+          if [ "$passed" -ne 2 ]; then
+            echo "expected both PostgreSQL node merge contention tests to pass, got $passed" >&2
             exit 1
           fi
 

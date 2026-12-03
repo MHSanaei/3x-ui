@@ -52,6 +52,7 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
+	"gorm.io/gorm"
 )
 
 // ProcessState represents the current state of a system process.
@@ -71,6 +72,7 @@ type Status struct {
 	networkTrafficSample *networkTrafficSample    `json:"-"`
 	ResourceScope        string                   `json:"resourceScope,omitempty"`
 	UnavailableMetrics   []string                 `json:"unavailableMetrics,omitempty"`
+	SampleAgeMillis      *int64                   `json:"sampleAgeMillis,omitempty" example:"125"`
 
 	T           time.Time `json:"-"`
 	Cpu         float64   `json:"cpu"`
@@ -78,8 +80,9 @@ type Status struct {
 	LogicalPro  int       `json:"logicalPro"`
 	CpuSpeedMhz float64   `json:"cpuSpeedMhz"`
 	Mem         struct {
-		Current uint64 `json:"current"`
-		Total   uint64 `json:"total"`
+		Current   uint64  `json:"current"`
+		Total     uint64  `json:"total"`
+		Available *uint64 `json:"available,omitempty"`
 	} `json:"mem"`
 	Swap struct {
 		Current uint64 `json:"current"`
@@ -675,6 +678,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		util, err := s.sampleCPUUtilization()
 		if err != nil {
 			logger.Warning("get cpu percent failed:", err)
+			status.UnavailableMetrics = append(status.UnavailableMetrics, "cpu")
 		} else {
 			status.Cpu = util
 		}
@@ -716,6 +720,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		upTime, err := host.Uptime()
 		if err != nil {
 			logger.Warning("get uptime failed:", err)
+			status.UnavailableMetrics = append(status.UnavailableMetrics, "uptime")
 		} else {
 			status.Uptime = upTime
 		}
@@ -728,6 +733,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	} else {
 		status.Mem.Current = memInfo.Used
 		status.Mem.Total = memInfo.Total
+		status.Mem.Available = new(memInfo.Available)
 	}
 
 	if scoped == nil {
@@ -777,7 +783,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	avgState, err := load.Avg()
 	if err != nil {
 		logger.Warning("get load avg failed:", err)
-	} else {
+	} else if validNodeLoad(avgState.Load1) && validNodeLoad(avgState.Load5) && validNodeLoad(avgState.Load15) {
 		status.Loads = []float64{avgState.Load1, avgState.Load5, avgState.Load15}
 	}
 
@@ -787,11 +793,13 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	status.TcpCount, err = sys.GetTCPCount()
 	if err != nil {
 		logger.Warning("get tcp connections failed:", err)
+		status.UnavailableMetrics = append(status.UnavailableMetrics, "tcpCount")
 	}
 
 	status.UdpCount, err = sys.GetUDPCount()
 	if err != nil {
 		logger.Warning("get udp connections failed:", err)
+		status.UnavailableMetrics = append(status.UnavailableMetrics, "udpCount")
 	}
 
 	s.resolvePublicIPsInBackground()
@@ -1881,14 +1889,13 @@ func captureHostBoundSettings() hostBoundSnapshot {
 }
 
 func restoreHostBoundSettings(snap hostBoundSnapshot) {
-	if !snap.taken {
+	restoreHostBoundSettingsOn(database.GetDB(), snap)
+}
+
+func restoreHostBoundSettingsOn(db *gorm.DB, snap hostBoundSnapshot) {
+	if !snap.taken || db == nil {
 		return
 	}
-	db := database.GetDB()
-	if db == nil {
-		return
-	}
-	settingSvc := &SettingService{}
 	for _, key := range hostBoundSettingKeys {
 		if _, had := snap.present[key]; !had {
 			// Absent because it is minted on demand, not because a default applied:
@@ -1903,7 +1910,7 @@ func restoreHostBoundSettings(snap hostBoundSnapshot) {
 		}
 		// saveSetting rather than Assign(struct): GORM drops zero-valued fields from
 		// the assignment map, so an empty local value never overwrote the import.
-		if err := settingSvc.saveSetting(key, snap.values[key]); err != nil {
+		if err := saveSettingOn(db, key, snap.values[key]); err != nil {
 			logger.Warningf("Import: could not restore setting %q for this machine: %v", key, err)
 		}
 	}
@@ -1919,9 +1926,20 @@ var lazilyMintedSettingKeys = map[string]bool{
 	"nodeMtlsClientCAPem":   true,
 }
 
+var databaseImportMu sync.Mutex
+
 func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) error {
+	return s.ImportDBContext(context.Background(), file, keepHostSettings)
+}
+
+// ImportDBContext honors cancellation during PostgreSQL archive preparation.
+func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File, keepHostSettings bool) error {
+	if !databaseImportMu.TryLock() {
+		return ErrDatabaseRestoring
+	}
+	defer databaseImportMu.Unlock()
 	if database.IsPostgres() {
-		return s.importPostgresDB(file, keepHostSettings)
+		return s.importPostgresDB(ctx, file, keepHostSettings)
 	}
 	kind, err := sniffUploadKind(file)
 	if err != nil {
@@ -1935,7 +1953,11 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 		return common.NewError("Invalid file: expected a SQLite database (.db) from Back Up or a SQLite migration dump (.dump)")
 	}
 
-	tempPath := fmt.Sprintf("%s.temp", config.GetDBPath())
+	livePath, err := database.SQLiteDatabasePath(config.GetDBPath())
+	if err != nil {
+		return fmt.Errorf("resolve SQLite database path: %w", err)
+	}
+	tempPath := livePath + ".temp"
 
 	if _, err := os.Stat(tempPath); err == nil {
 		if errRemove := os.Remove(tempPath); errRemove != nil {
@@ -1969,7 +1991,7 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 		return err
 	}
 
-	xrayStopped := true
+	xrayStopped := false
 	defer func() {
 		if xrayStopped {
 			if errR := s.restartXrayService(XrayOriginDatabaseRestore); errR != nil {
@@ -1977,12 +1999,27 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 			}
 		}
 	}()
+	_, releaseRestore, err := beginDatabaseRestore()
+	if err != nil {
+		return err
+	}
+	keepMaintenance := false
+	defer func() {
+		if !keepMaintenance {
+			if err := releaseRestore(); err != nil {
+				xrayStopped = false
+				logger.Warning("release database restore lock:", err)
+			}
+		}
+	}()
+	xrayStopped = true
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before DB import: %v", errStop)
 	}
 
 	if errClose := database.CloseDB(); errClose != nil {
-		logger.Warningf("Failed to close existing DB before replacement: %v", errClose)
+		keepMaintenance, xrayStopped = true, false
+		return fmt.Errorf("close database before replacement: %w", errClose)
 	}
 
 	// Registered after the xray-restart defer so it runs first (LIFO): every
@@ -1990,16 +2027,17 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 	// restart needs an open pool to build the xray config from it.
 	dbReopened := false
 	defer func() {
-		if dbReopened {
+		if dbReopened || keepMaintenance {
 			return
 		}
-		if errReopen := database.InitDB(config.GetDBPath()); errReopen != nil {
+		if errReopen := database.InitDB(livePath); errReopen != nil {
 			logger.Warningf("Failed to reopen the database after import error: %v", errReopen)
+			keepMaintenance, xrayStopped = true, false
 		}
 	}()
 
 	// Backup the current database for fallback
-	fallbackPath := fmt.Sprintf("%s.backup", config.GetDBPath())
+	fallbackPath := livePath + ".backup"
 
 	// Remove the existing fallback file (if any)
 	if _, err := os.Stat(fallbackPath); err == nil {
@@ -2009,27 +2047,29 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 	}
 
 	// Move the current database to the fallback location
-	if err = os.Rename(config.GetDBPath(), fallbackPath); err != nil {
+	if err = os.Rename(livePath, fallbackPath); err != nil {
 		return common.NewErrorf("Error backing up current db file: %v", err)
 	}
 
 	// Move temp to DB path
-	if err = os.Rename(tempPath, config.GetDBPath()); err != nil {
+	if err = os.Rename(tempPath, livePath); err != nil {
 		// Restore from fallback
-		if errRename := os.Rename(fallbackPath, config.GetDBPath()); errRename != nil {
+		if errRename := os.Rename(fallbackPath, livePath); errRename != nil {
+			keepMaintenance, xrayStopped = true, false
 			return common.NewErrorf("Error moving db file and restoring fallback: %v", errRename)
 		}
 		return common.NewErrorf("Error moving db file: %v", err)
 	}
 
 	// Open & migrate new DB
-	if err = database.InitDB(config.GetDBPath()); err != nil {
+	if err = database.InitDB(livePath); err != nil {
 		// A failed InitDB still holds the imported file open; close before the
 		// rename or Windows refuses to replace it.
 		if errClose := database.CloseDB(); errClose != nil {
 			logger.Warningf("Failed to close the imported DB before restoring fallback: %v", errClose)
 		}
-		if errRename := os.Rename(fallbackPath, config.GetDBPath()); errRename != nil {
+		if errRename := os.Rename(fallbackPath, livePath); errRename != nil {
+			keepMaintenance, xrayStopped = true, false
 			return common.NewErrorf("Error migrating db and restoring fallback: %v", errRename)
 		}
 		return common.NewErrorf("Error migrating db: %v", err)
@@ -2038,8 +2078,22 @@ func (s *ServerService) ImportDB(file multipart.File, keepHostSettings bool) err
 
 	restoreHostBoundSettings(keptSettings)
 
-	s.inboundService.MigrateDB()
+	if err := s.inboundService.MigrateDB(); err != nil {
+		rollbackErr := database.CloseDB()
+		if rollbackErr == nil {
+			rollbackErr = os.Rename(fallbackPath, livePath)
+		}
+		if rollbackErr != nil {
+			keepMaintenance, xrayStopped = true, false
+			return common.NewErrorf("Inbound migration failed: %v; restoring the original database also failed: %v", err, rollbackErr)
+		}
+		dbReopened = false
+		return common.NewErrorf("Inbound migration failed and the original database was restored: %v", err)
+	}
 
+	if err := releaseRestore(); err != nil {
+		return err
+	}
 	xrayStopped = false
 	if err = s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Imported DB but failed to start Xray: %v; the previous database was kept at %s", err, fallbackPath)
@@ -2103,7 +2157,8 @@ func (s *ServerService) exportPostgresDB() ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pgDumpTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges", "--dbname", dbname)
+	cmd := exec.CommandContext(ctx, bin, "--format=custom", "--no-owner", "--no-privileges",
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--dbname", dbname)
 	cmd.Env = env
 	// Stop waiting for the output pipes shortly after pg_dump is killed.
 	cmd.WaitDelay = 10 * time.Second
@@ -2131,15 +2186,18 @@ var pgArchiveVersionIntroducedIn = map[string]int{
 
 // checkPgRestoreCanRead probes the dump with pg_restore --list (reads only the
 // TOC, no database connection) so an unreadable file fails before Xray is stopped.
-func checkPgRestoreCanRead(bin, dumpPath string) error {
-	cmd := exec.CommandContext(context.Background(), bin, "--list", dumpPath)
+func checkPgRestoreCanRead(ctx context.Context, bin, dumpPath string) error {
+	cmd := exec.CommandContext(ctx, bin, "--list", dumpPath)
 	cmd.Stdout = io.Discard
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if cmd.Run() == nil {
 		return nil
 	}
-	return pgRestoreReadFailureError(strings.TrimSpace(stderr.String()), pgRestoreVersion(bin))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return pgRestoreReadFailureError(strings.TrimSpace(stderr.String()), pgRestoreVersion(ctx, bin))
 }
 
 func pgRestoreReadFailureError(probeOutput, localVersion string) error {
@@ -2156,8 +2214,8 @@ func pgRestoreReadFailureError(probeOutput, localVersion string) error {
 	return common.NewErrorf("This backup was created by a newer pg_dump than the server's pg_restore (version %s) can read; upgrade the postgresql-client package and retry the import", localVersion)
 }
 
-func pgRestoreVersion(bin string) string {
-	out, err := exec.CommandContext(context.Background(), bin, "--version").Output()
+func pgRestoreVersion(ctx context.Context, bin string) string {
+	out, err := exec.CommandContext(ctx, bin, "--version").Output()
 	if err != nil {
 		return ""
 	}
@@ -2166,6 +2224,40 @@ func pgRestoreVersion(bin string) string {
 
 func parsePgToolVersion(versionOutput string) string {
 	return pgToolVersionPattern.FindString(versionOutput)
+}
+
+func supportsRestrictedPgRestore(version string) bool {
+	majorText, minorText, _ := strings.Cut(version, ".")
+	major, majorErr := strconv.Atoi(majorText)
+	minor, minorErr := strconv.Atoi(minorText)
+	if majorErr != nil || minorErr != nil {
+		return false
+	}
+	// Plain-format archive execution needs the corrected psql restricted mode.
+	// https://www.postgresql.org/support/security/CVE-2026-18408/
+	minimum := map[int]int{14: 24, 15: 19, 16: 15, 17: 11, 18: 6}
+	required, known := minimum[major]
+	return major > 18 || (known && minor >= required)
+}
+
+func checkRestrictedRestoreSQL(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(io.LimitReader(file, 8<<10))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "--") {
+			continue
+		}
+		if strings.HasPrefix(line, `\restrict `) {
+			return nil
+		}
+		break
+	}
+	return errors.New("pg_restore did not produce a restricted SQL script")
 }
 
 const (
@@ -2203,14 +2295,19 @@ func sniffUploadKind(file multipart.File) (int, error) {
 	return sniffImportKind(header[:n]), nil
 }
 
-func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings bool) error {
+var postgresImportMu sync.Mutex
+
+func (s *ServerService) importPostgresDB(ctx context.Context, file multipart.File, keepHostSettings bool) error {
+	postgresImportMu.Lock()
+	defer postgresImportMu.Unlock()
+
 	kind, err := sniffUploadKind(file)
 	if err != nil {
 		return common.NewErrorf("Error reading uploaded file: %v", err)
 	}
 	switch kind {
 	case importKindPgDump:
-		return s.restorePostgresDump(file, keepHostSettings)
+		return s.restorePostgresDump(ctx, file, keepHostSettings)
 	case importKindSQLiteDB:
 		return s.migrateSQLiteIntoPostgres(file, false, keepHostSettings)
 	case importKindSQLiteDump:
@@ -2220,10 +2317,50 @@ func (s *ServerService) importPostgresDB(file multipart.File, keepHostSettings b
 	}
 }
 
-func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSettings bool) error {
+func (s *ServerService) reopenPostgresAfterImport(lease *database.MaintenanceLease, imported bool, keptSettings hostBoundSnapshot) error {
+	var migrationErr error
+	err := lease.InitDB(config.GetDBPath(), func(db *gorm.DB) error {
+		if imported {
+			restoreHostBoundSettingsOn(db, keptSettings)
+		}
+		// Jobs and requests still see the closed pool. Another process may
+		// briefly hold locks, so retry only lock acquisition, before any writes.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			migrationErr = s.inboundService.MigrateDBOn(db)
+			if !errors.Is(migrationErr, errInboundMigrationBusy) || time.Now().After(deadline) {
+				break
+			}
+			select {
+			case <-db.Statement.Context.Done():
+				return db.Statement.Context.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		if migrationErr != nil {
+			return migrationErr
+		}
+		return database.ClearPostgresRestorePending(db)
+	})
+	if migrationErr != nil {
+		return fmt.Errorf("database data was imported, but inbound migration failed: %w", migrationErr)
+	}
+	if err != nil {
+		return fmt.Errorf("reopening PostgreSQL after import failed: %w", err)
+	}
+	return nil
+}
+
+func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.File, keepHostSettings bool) error {
+	prepare, cancelPrepare := context.WithTimeout(ctx, time.Hour)
+	defer cancelPrepare()
 	bin, err := exec.LookPath("pg_restore")
 	if err != nil {
 		return common.NewError("pg_restore not found on the server; install the postgresql-client package to restore a PostgreSQL database")
+	}
+	psql, err := exec.LookPath("psql")
+	if err != nil {
+		return common.NewError("psql not found on the server; install the postgresql-client package to restore a PostgreSQL database")
 	}
 	env, dbname, err := pgConnEnv(config.GetDBDSN())
 	if err != nil {
@@ -2244,19 +2381,52 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 		return common.NewErrorf("Error closing temporary dump file: %v", err)
 	}
 
-	if err := checkPgRestoreCanRead(bin, tempPath); err != nil {
+	if err := checkPgRestoreCanRead(prepare, bin, tempPath); err != nil {
 		return err
+	}
+	for _, tool := range []string{bin, psql} {
+		if version := pgRestoreVersion(prepare, tool); !supportsRestrictedPgRestore(version) {
+			return fmt.Errorf("%s %s does not support safe restricted archive restore; update postgresql-client", filepath.Base(tool), version)
+		}
 	}
 
 	var keptSettings hostBoundSnapshot
 	if keepHostSettings {
 		keptSettings = captureHostBoundSettings()
 	}
-	if err := checkPgDumpRestoreListeners(bin, tempPath, keptSettings); err != nil {
+	if err := checkPgDumpRestoreListeners(prepare, bin, tempPath, keptSettings); err != nil {
+		return err
+	}
+	sqlFile, err := os.CreateTemp("", "x-ui-pg-restore-*.sql")
+	if err != nil {
+		return fmt.Errorf("stage PostgreSQL restore: %w", err)
+	}
+	defer os.Remove(sqlFile.Name())
+	if err := sqlFile.Close(); err != nil {
+		return err
+	}
+	// Render completely before opening a transaction. If archive decoding fails,
+	// no partly emitted SQL can reach the destination.
+	render := exec.CommandContext(prepare, bin, "--clean", "--if-exists", "--no-owner", "--no-privileges",
+		"--exclude-schema="+database.PostgresMaintenanceSchema, "--file", sqlFile.Name(), tempPath)
+	var stderr bytes.Buffer
+	render.Stderr = &stderr
+	if err := render.Run(); err != nil {
+		if contextErr := prepare.Err(); contextErr != nil {
+			return fmt.Errorf("render PostgreSQL restore: %w", contextErr)
+		}
+		return fmt.Errorf("render PostgreSQL restore: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if err := checkRestrictedRestoreSQL(sqlFile.Name()); err != nil {
+		return err
+	}
+	if err := prepare.Err(); err != nil {
 		return err
 	}
 
-	xrayStopped := true
+	// Once mutation starts, finish recovery under the database lease even if
+	// the HTTP client disconnects.
+	xrayStopped := false
 	defer func() {
 		if xrayStopped {
 			if errR := s.restartXrayService(XrayOriginDatabaseRestore); errR != nil {
@@ -2264,34 +2434,56 @@ func (s *ServerService) restorePostgresDump(file multipart.File, keepHostSetting
 			}
 		}
 	}()
+	lease, releaseRestore, err := beginDatabaseRestore()
+	if err != nil {
+		return err
+	}
+	keepMaintenance := false
+	defer func() {
+		if !keepMaintenance {
+			if err := releaseRestore(); err != nil {
+				xrayStopped = false
+				logger.Warning("release database restore lock:", err)
+			}
+		}
+	}()
+	if err := lease.WithPostgresWork(database.GetDB(), database.MarkPostgresRestorePending); err != nil {
+		return fmt.Errorf("persist PostgreSQL restore marker: %w", err)
+	}
+	xrayStopped = true
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before DB restore: %v", errStop)
 	}
 
 	if errClose := database.CloseDB(); errClose != nil {
-		logger.Warningf("Failed to close existing DB before restore: %v", errClose)
+		keepMaintenance, xrayStopped = true, false
+		return fmt.Errorf("close database before restore: %w", errClose)
 	}
 
-	cmd := exec.CommandContext(context.Background(), bin,
-		"--clean", "--if-exists", "--no-owner", "--no-privileges",
-		"--single-transaction", "--dbname", dbname, tempPath,
-	)
+	fence, err := lease.PostgresFence()
+	if err != nil {
+		keepMaintenance, xrayStopped = true, false
+		return err
+	}
+	cmd := exec.CommandContext(fence.Context, psql, "--no-psqlrc", "--quiet",
+		"--single-transaction", "--set=ON_ERROR_STOP=1", "--dbname", dbname,
+		"--command", fence.TransactionFenceSQL(), "--file", sqlFile.Name())
 	cmd.Env = env
-	var stderr bytes.Buffer
+	stderr.Reset()
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 
-	if errInit := database.InitDB(config.GetDBPath()); errInit != nil {
-		return common.NewErrorf("Restore finished but reopening the database failed: %v", errInit)
+	if err := s.reopenPostgresAfterImport(lease, runErr == nil, keptSettings); err != nil {
+		keepMaintenance, xrayStopped = true, false
+		return err
 	}
-	restoreHostBoundSettings(keptSettings)
-
-	s.inboundService.MigrateDB()
 
 	if runErr != nil {
-		return common.NewErrorf("pg_restore failed (database left unchanged): %v: %s", runErr, strings.TrimSpace(stderr.String()))
+		return common.NewErrorf("PostgreSQL restore failed: %v: %s", runErr, strings.TrimSpace(stderr.String()))
 	}
-
+	if err := releaseRestore(); err != nil {
+		return err
+	}
 	xrayStopped = false
 	if err := s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Restored DB but failed to start Xray: %v", err)
@@ -2336,7 +2528,7 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 		return err
 	}
 
-	xrayStopped := true
+	xrayStopped := false
 	defer func() {
 		if xrayStopped {
 			if errR := s.restartXrayService(XrayOriginDatabaseRestore); errR != nil {
@@ -2344,28 +2536,44 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 			}
 		}
 	}()
+	lease, releaseRestore, err := beginDatabaseRestore()
+	if err != nil {
+		return err
+	}
+	keepMaintenance := false
+	defer func() {
+		if !keepMaintenance {
+			if err := releaseRestore(); err != nil {
+				xrayStopped = false
+				logger.Warning("release database restore lock:", err)
+			}
+		}
+	}()
+	if err := lease.WithPostgresWork(database.GetDB(), database.MarkPostgresRestorePending); err != nil {
+		return fmt.Errorf("persist PostgreSQL restore marker: %w", err)
+	}
+	xrayStopped = true
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before DB restore: %v", errStop)
 	}
 
 	if errClose := database.CloseDB(); errClose != nil {
-		logger.Warningf("Failed to close existing DB before restore: %v", errClose)
+		keepMaintenance, xrayStopped = true, false
+		return fmt.Errorf("close database before restore: %w", errClose)
 	}
 
-	migrateErr := database.MigrateData(dbPath, config.GetDBDSN())
+	migrateErr := lease.RestoreSQLiteData(dbPath, config.GetDBDSN())
 
-	if errInit := database.InitDB(config.GetDBPath()); errInit != nil {
-		return common.NewErrorf("Restore finished but reopening the database failed: %v", errInit)
+	if err := s.reopenPostgresAfterImport(lease, migrateErr == nil, keptSettings); err != nil {
+		keepMaintenance, xrayStopped = true, false
+		return err
 	}
-	if migrateErr == nil {
-		restoreHostBoundSettings(keptSettings)
-	}
-	s.inboundService.MigrateDB()
-
 	if migrateErr != nil {
 		return common.NewErrorf("Importing the SQLite data into PostgreSQL failed: %v; the import runs in a single transaction, so the database was left unchanged", migrateErr)
 	}
-
+	if err := releaseRestore(); err != nil {
+		return err
+	}
 	xrayStopped = false
 	if err := s.restartXrayService(XrayOriginDatabaseRestore); err != nil {
 		return common.NewErrorf("Restored DB but failed to start Xray: %v", err)
@@ -2443,8 +2651,8 @@ type geofileEntry struct {
 var geofileAllowlist = map[string]geofileEntry{
 	"geoip.dat":      {"https://github.com/Loyalsoldier/v2ray-rules-dat", "geoip.dat", "geoip.dat"},
 	"geosite.dat":    {"https://github.com/Loyalsoldier/v2ray-rules-dat", "geosite.dat", "geosite.dat"},
-	"geoip_IR.dat":   {"https://github.com/chocolate4u/Iran-v2ray-rules", "geoip.dat", "geoip_IR.dat"},
-	"geosite_IR.dat": {"https://github.com/chocolate4u/Iran-v2ray-rules", "geosite.dat", "geosite_IR.dat"},
+	"geoip_IR.dat":   {"https://github.com/FDeghy/Iran-v2ray-rules", "geoip.dat", "geoip_IR.dat"},
+	"geosite_IR.dat": {"https://github.com/FDeghy/Iran-v2ray-rules", "geosite.dat", "geosite_IR.dat"},
 	"geoip_RU.dat":   {"https://github.com/runetfreedom/russia-v2ray-rules-dat", "geoip.dat", "geoip_RU.dat"},
 	"geosite_RU.dat": {"https://github.com/runetfreedom/russia-v2ray-rules-dat", "geosite.dat", "geosite_RU.dat"},
 }

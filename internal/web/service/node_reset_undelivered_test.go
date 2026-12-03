@@ -388,7 +388,7 @@ func TestTrafficRemotePlansWaitOneBudgetPerNode(t *testing.T) {
 		plans[i] = trafficInboundUpdatePlan{oldInbound: ib, newInbound: ib}
 	}
 	start := time.Now()
-	(&InboundService{}).applyTrafficRemotePlans(plans)
+	(&InboundService{}).applyTrafficRemotePlans(plans, reserveTrafficRemoteTurns(plans))
 	if took := time.Since(start); took > nodeClientPushTimeout+2*time.Second {
 		t.Fatalf("pushing %d inbounds to one hanging node took %v", len(plans), took)
 	}
