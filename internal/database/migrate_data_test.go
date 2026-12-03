@@ -346,6 +346,12 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 		})
 	}
 	receipts[1].ActiveResource = &resource
+	sourceResource := "tag:source"
+	receipts = append(receipts, model.InboundMoveParticipant{
+		OperationID: jobs[1].OperationID, Role: "source", CoordinatorGUID: "coordinator",
+		InboundID: inboundID, Epoch: jobs[1].Epoch, Resource: sourceResource, ActiveResource: &sourceResource,
+		SnapshotDigest: digest, SourceBatchID: "867b7af6-456a-4b32-8108-c20be77903e3",
+	})
 	require(src.Create(&jobs).Error)
 	require(src.Create(&receipts).Error)
 
@@ -357,7 +363,7 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 			t.Fatalf("%s jobs = %+v, want %+v", db.Name(), copiedJobs, jobs)
 		}
 		var copiedReceipts []model.InboundMoveParticipant
-		require(db.Order("epoch").Find(&copiedReceipts).Error)
+		require(db.Order("epoch, role").Find(&copiedReceipts).Error)
 		if !reflect.DeepEqual(copiedReceipts, receipts) {
 			t.Fatalf("%s receipts = %+v, want %+v", db.Name(), copiedReceipts, receipts)
 		}

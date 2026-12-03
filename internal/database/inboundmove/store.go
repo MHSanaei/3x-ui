@@ -249,6 +249,42 @@ func ReleaseParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) 
 	})
 }
 
+// ReadParticipant returns only the receipt for the exact operation binding.
+func ReadParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) (model.InboundMoveParticipant, error) {
+	var receipt model.InboundMoveParticipant
+	found, err := findParticipant(db.WithContext(ctx), p, &receipt)
+	if err == nil && !found {
+		err = gorm.ErrRecordNotFound
+	}
+	return receipt, err
+}
+
+// RecordSourceBatch records the final source sample in the transaction that accounts its bytes.
+// A replay of the same receipt returns false even after later ordinary samples have committed.
+func RecordSourceBatch(tx *gorm.DB, p ParticipantRequest, batchID string) (bool, error) {
+	if p.Role != Source || !validBinding(batchID, p.SnapshotDigest) {
+		return false, ErrInvalidPlan
+	}
+	var receipt model.InboundMoveParticipant
+	found, err := findParticipant(locked(tx), p, &receipt)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, gorm.ErrRecordNotFound
+	}
+	if receipt.SourceBatchID == batchID {
+		return false, nil
+	}
+	if receipt.ActiveResource == nil || receipt.SourceBatchID != "" {
+		return false, ErrInvalidPhase
+	}
+	if err := tx.Model(&receipt).Update("source_batch_id", batchID).Error; err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func findParticipant(tx *gorm.DB, p ParticipantRequest, receipt *model.InboundMoveParticipant) (bool, error) {
 	var existing model.InboundMoveParticipant
 	err := tx.Where("operation_id = ? AND role = ?", p.OperationID, p.Role).Take(&existing).Error

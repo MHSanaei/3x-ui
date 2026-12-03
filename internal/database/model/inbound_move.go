@@ -26,6 +26,7 @@ type InboundMoveParticipant struct {
 	Resource        string  `gorm:"size:255;not null"`
 	ActiveResource  *string `gorm:"size:255;uniqueIndex"`
 	SnapshotDigest  string  `gorm:"size:64;not null"`
+	SourceBatchID   string  `gorm:"size:36;not null;default:''"`
 	CreatedAt       int64   `gorm:"autoCreateTime:milli"`
 	UpdatedAt       int64   `gorm:"autoUpdateTime:milli"`
 }
