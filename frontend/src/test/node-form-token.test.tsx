@@ -147,6 +147,27 @@ it('ignores autofill in replacement mode, probes explicit edits, and clears them
   expect(inbounds.mock.calls[0]?.[0]).not.toHaveProperty('apiToken');
 });
 
+it('updates the probe credential when undoing and redoing a replacement', async () => {
+  const { probe } = setup();
+  const dialog = openForm('Edit primary');
+  fireEvent.click(dialog.getByRole('checkbox', { name: 'Replace API Token' }));
+  const input = dialog.getByLabelText<HTMLInputElement>('API Token', apiTokenLabel);
+  const replacement = 'replacement-fixture';
+  fireEvent.input(input, { target: { value: replacement }, inputType: 'insertFromPaste' });
+  fireEvent.input(input, { target: { value: '' }, inputType: 'historyUndo' });
+  expect(input.value).toBe('');
+  fireEvent.click(dialog.getByRole('button', { name: 'Test Connection' }));
+  await waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+  expect(probe.mock.calls[0]?.[0]).toMatchObject({ id: 11 });
+  expect(probe.mock.calls[0]?.[0]).not.toHaveProperty('apiToken');
+
+  fireEvent.input(input, { target: { value: replacement }, inputType: 'historyRedo' });
+  expect(input.value).toBe(replacement);
+  fireEvent.click(dialog.getByRole('button', { name: 'Test Connection' }));
+  await waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+  expect(probe.mock.calls[1]?.[0]).toMatchObject({ id: 11, apiToken: replacement });
+});
+
 it('requires an entered token for ordinary additions and allows mTLS additions without one', async () => {
   const { probe, save } = setup();
   const editing = openForm('Edit primary');

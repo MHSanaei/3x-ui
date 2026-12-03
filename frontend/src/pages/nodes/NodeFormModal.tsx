@@ -96,6 +96,8 @@ function NodeTokenInput({ value, onChange, ...props }: ComponentProps<typeof Inp
           inputType === 'insertFromPaste' ||
           inputType === 'insertCompositionText' ||
           inputType === 'insertFromComposition' ||
+          inputType === 'historyUndo' ||
+          inputType === 'historyRedo' ||
           inputType?.startsWith('delete')
         ) {
           onChange?.(event);
