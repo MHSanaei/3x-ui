@@ -76,6 +76,27 @@ func migrationModels() []any {
 // so a failed migration leaves the destination data unchanged. Source data is
 // left untouched.
 func MigrateData(srcPath, dstDSN string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), MaintenanceWait)
+	defer cancel()
+	lease, err := AcquirePostgresMaintenance(ctx, dstDSN, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	return lease.MigrateData(srcPath, dstDSN)
+}
+
+// MigrateData copies into PostgreSQL while the destination connection holds an execution fence.
+func (l *MaintenanceLease) MigrateData(srcPath, dstDSN string) error {
+	return l.migrateData(srcPath, dstDSN, false)
+}
+
+// RestoreSQLiteData copies into a target already marked for restore recovery.
+func (l *MaintenanceLease) RestoreSQLiteData(srcPath, dstDSN string) error {
+	return l.migrateData(srcPath, dstDSN, true)
+}
+
+func (l *MaintenanceLease) migrateData(srcPath, dstDSN string, restoring bool) error {
 	if _, err := os.Stat(srcPath); err != nil {
 		return fmt.Errorf("source sqlite not found at %s: %w", srcPath, err)
 	}
@@ -109,6 +130,22 @@ func MigrateData(srcPath, dstDSN string) error {
 	defer dstSQL.Close()
 	dstSQL.SetConnMaxLifetime(time.Hour)
 
+	return l.WithPostgresWork(dst, func(conn *gorm.DB) error {
+		pending, err := PendingPostgresRestoreForSchema(conn)
+		if err != nil {
+			return err
+		}
+		if pending && !restoring {
+			return ErrPostgresRestorePending
+		}
+		if restoring && !pending {
+			return errors.New("PostgreSQL restore must be marked pending before copying data")
+		}
+		return copyMigrationData(src, conn)
+	})
+}
+
+func copyMigrationData(src, dst *gorm.DB) error {
 	log.Println("Creating destination schema...")
 	for _, m := range migrationModels() {
 		if err := dst.AutoMigrate(m); err != nil {

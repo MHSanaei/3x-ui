@@ -2130,6 +2130,10 @@
               "$ref": "#/components/schemas/BulkAdjustReport"
             },
             "type": "array"
+          },
+          "skippedCount": {
+            "example": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -2255,6 +2259,10 @@
               "$ref": "#/components/schemas/BulkDeleteReport"
             },
             "type": "array"
+          },
+          "skippedCount": {
+            "example": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -3424,6 +3432,124 @@
         ],
         "type": "object"
       },
+      "DetachCandidate": {
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "enable": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "inScope": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "comment",
+          "email",
+          "enable",
+          "id",
+          "inScope"
+        ],
+        "type": "object"
+      },
+      "DetachCandidatePage": {
+        "properties": {
+          "attached": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DetachCandidate"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attached",
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DetachJobStatus": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "processed": {
+            "type": "integer"
+          },
+          "result": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DetachSelectionResult"
+              }
+            ],
+            "nullable": true
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "processed",
+          "running",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DetachScopeSummary": {
+        "properties": {
+          "scopeToken": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scopeToken",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DetachSelectionResult": {
+        "properties": {
+          "detached": {
+            "type": "integer"
+          },
+          "errors": {
+            "type": "integer"
+          },
+          "nodePending": {
+            "type": "boolean"
+          },
+          "skipped": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "detached",
+          "errors",
+          "skipped"
+        ],
+        "type": "object"
+      },
       "ExternalLinkInput": {
         "description": "ExternalLinkInput is one row from the client form's Links tab.",
         "properties": {
@@ -3621,6 +3747,104 @@
         "required": [
           "reason",
           "token"
+        ],
+        "type": "object"
+      },
+      "GroupClientPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GroupClientRow"
+            },
+            "type": "array"
+          },
+          "maxId": {
+            "type": "integer"
+          },
+          "scopeToken": {
+            "type": "string"
+          },
+          "total": {
+            "example": 120,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "GroupClientRow": {
+        "properties": {
+          "comment": {
+            "example": "Example client",
+            "type": "string"
+          },
+          "email": {
+            "example": "alice",
+            "type": "string"
+          },
+          "enable": {
+            "example": true,
+            "type": "boolean"
+          },
+          "group": {
+            "example": "staff",
+            "type": "string"
+          },
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
+          "inScope": {
+            "example": true,
+            "type": "boolean"
+          },
+          "subId": {
+            "example": "example-sub-id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment",
+          "email",
+          "enable",
+          "group",
+          "id",
+          "inScope",
+          "subId"
+        ],
+        "type": "object"
+      },
+      "GroupClientSelection": {
+        "properties": {
+          "clientIds": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "excludedClientIds": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "example": "allMatching",
+            "type": "string"
+          },
+          "scopeToken": {
+            "type": "string"
+          },
+          "search": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
         ],
         "type": "object"
       },
@@ -12770,15 +12994,24 @@
         ],
         "summary": "Shift expiry and/or traffic quota for many clients in one call. addDays/addBytes may be negative. Clients with unlimited expiry (expiryTime=0) or unlimited traffic (totalGB=0) are skipped for the corresponding field — bulk extend never converts unlimited to limited. A client that was auto-disabled solely because it was depleted (expired or over quota) is automatically re-enabled — locally and on its node — when the adjustment lifts it out of depletion; a manually-disabled or still-depleted client is left disabled. The optional flow directive sets the XTLS flow on every client: \"none\" clears it, \"xtls-rprx-vision\"/\"xtls-rprx-vision-udp443\" set it where the inbound supports it (omit or \"\" to leave it unchanged). The optional limitHwid sets maximum registered devices (0 = unlimited). The optional adTag sets MTProto Telegram sponsor channel (\"none\" clears). Alternatively, send externalLinks to append external share links and http(s) subscriptions to each selected client in one transaction. This mode cannot be combined with other adjustments. Existing entries, metadata, and ordering are preserved. Duplicates match (kind, value) per client, including repeated input rows; the first entry wins. Missing clients are not written and appear in skipped. externalLinks.added counts inserted rows, externalLinks.skipped counts duplicate rows across found clients, externalLinks.errors counts missing clients, and adjusted counts clients receiving at least one new row. Validation or database failure aborts the whole append without writes. Repeating an append is idempotent and does not restart Xray.",
         "operationId": "post_panel_api_clients_bulkAdjust",
-        "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.",
+        "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue. Send emails for explicit clients or group for server-resolved members. Optionally send an unfiltered remove scopeToken from clientPage to reject stale membership while excluding clients created after the scope was frozen. Clients are checked before their first write. If a client changes groups after its first commit, the adjustment continues for the same client identity. Group responses include skippedCount and at most 20 representative skip records.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "emails"
+                "oneOf": [
+                  {
+                    "required": [
+                      "emails"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "group"
+                    ]
+                  }
                 ],
                 "properties": {
                   "emails": {
@@ -12787,6 +13020,13 @@
                       "type": "string"
                     },
                     "minItems": 1
+                  },
+                  "group": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scopeToken": {
+                    "type": "string"
                   },
                   "addDays": {
                     "type": "integer"
@@ -12870,7 +13110,8 @@
                         "status": "pending"
                       }
                     ],
-                    "skipped": []
+                    "skipped": [],
+                    "skippedCount": 0
                   }
                 }
               }
@@ -13022,15 +13263,45 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Delete many clients in one call. The server processes the list sequentially so each delete sees the committed state of the previous one — avoids the race the per-email fan-out had on the panel side. Pass keepTraffic=true to retain the xray_client_traffic rows after deletion.",
+        "summary": "Delete clients identified by emails or by a server-resolved group. Set keepTraffic to retain client counters.",
         "operationId": "post_panel_api_clients_bulkDel",
-        "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.",
+        "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue. For group deletion, an unfiltered remove scopeToken from clientPage rejects stale membership before planning. Clients that leave the scope during the operation are skipped. Group responses include skippedCount and at most 20 representative skip records.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "oneOf": [
+                  {
+                    "required": [
+                      "emails"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "group"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "emails": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "group": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scopeToken": {
+                    "type": "string"
+                  },
+                  "keepTraffic": {
+                    "type": "boolean"
+                  }
+                }
               },
               "example": {
                 "emails": [
@@ -13078,7 +13349,8 @@
                         "email": "",
                         "reason": ""
                       }
-                    ]
+                    ],
+                    "skippedCount": 0
                   }
                 }
               }
@@ -13092,7 +13364,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Create many clients in one call. Body is a JSON array of {client, inboundIds} payloads — the same shape /add accepts. Items are processed sequentially; per-email skip reasons are returned for items that fail (e.g., duplicate email). Triggers a single Xray restart at the end if any inbound was running.",
+        "summary": "Create many clients in one call. Use subIdPrefix to generate a subscription ID with an independent cryptographically random suffix. Omit client.subId or leave it empty on that item. The result includes per-email skip reasons.",
         "operationId": "post_panel_api_clients_bulkCreate",
         "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.",
         "requestBody": {
@@ -13100,33 +13372,76 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "client",
+                    "inboundIds"
+                  ],
+                  "properties": {
+                    "client": {
+                      "type": "object",
+                      "required": [
+                        "email"
+                      ],
+                      "properties": {
+                        "email": {
+                          "type": "string"
+                        },
+                        "subId": {
+                          "type": "string"
+                        },
+                        "totalGB": {
+                          "type": "integer"
+                        },
+                        "expiryTime": {
+                          "type": "integer"
+                        },
+                        "limitHwid": {
+                          "type": "integer"
+                        },
+                        "enable": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "inboundIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "subIdPrefix": {
+                      "type": "string",
+                      "description": "Optional readable prefix. The panel adds a random suffix."
+                    }
+                  }
+                }
               },
               "example": [
                 {
                   "client": {
                     "email": "alice@example.com",
                     "totalGB": 53687091200,
-                    "expiryTime": 0,
-                    "limitHwid": 2,
-                    "enable": true
+                    "limitHwid": 2
                   },
                   "inboundIds": [
                     7
-                  ]
+                  ],
+                  "subIdPrefix": "team"
                 },
                 {
                   "client": {
                     "email": "bob@example.com",
                     "totalGB": 53687091200,
-                    "expiryTime": 0,
-                    "limitHwid": 0,
-                    "enable": true
+                    "limitHwid": 0
                   },
                   "inboundIds": [
                     7,
                     9
-                  ]
+                  ],
+                  "subIdPrefix": "team"
                 }
               ]
             }
@@ -13182,21 +13497,58 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Add many clients to a group in one call. Updates clients.group_name and patches the matching client entry inside every owning inbound's settings JSON in a single transaction. If the group name does not yet exist (in client_groups or as a derived label), it is auto-created as a persistent group. To clear the group label, use /groups/bulkRemove instead.",
+        "summary": "Move clients into a group and update every owning inbound's settings in the same transaction.",
         "operationId": "post_panel_api_clients_groups_bulkAdd",
+        "description": "Send one of emails, inboundId, or selection with the target group. Emails and inboundId can create the group. A picker selection targets an existing group and excludes current members. Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. A stale selection makes no changes.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "group"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "emails"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "inboundId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "selection"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "group": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "emails": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "inboundId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "selection": {
+                    "$ref": "#/components/schemas/GroupClientSelection"
+                  }
+                }
               },
               "example": {
-                "emails": [
-                  "alice",
-                  "bob"
-                ],
-                "group": "customer-a"
+                "group": "customer-a",
+                "inboundId": 7
               }
             }
           }
@@ -13235,14 +13587,43 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Clear the group label on many clients in one call. Inverse of /groups/bulkAdd. Clients themselves are kept — only the group label is cleared from clients.group_name and from each owning inbound's settings JSON. Groups become empty if all their members are removed.",
+        "summary": "Clear group membership and preserve the clients. Use either emails or a selection scoped to the named group.",
         "operationId": "post_panel_api_clients_groups_bulkRemove",
+        "description": "Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. Only members of the selected group are eligible. A stale selection makes no changes.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "oneOf": [
+                  {
+                    "required": [
+                      "emails"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "group",
+                      "selection"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "group": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "emails": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "selection": {
+                    "$ref": "#/components/schemas/GroupClientSelection"
+                  }
+                }
               },
               "example": {
                 "emails": [
@@ -13432,12 +13813,150 @@
         }
       }
     },
+    "/panel/api/clients/detachCandidates": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Read up to 100 clients currently attached to one inbound. Search matches email or comment. The response includes filtered and attached totals, and marks candidates belonging to an optional frozen scope.",
+        "operationId": "get_panel_api_clients_detachCandidates",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "query",
+            "required": true,
+            "description": "Source inbound ID.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "1-indexed page, defaults to 1.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Email or comment substring.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scopeToken",
+            "in": "query",
+            "required": false,
+            "description": "Token from the freeze endpoint.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/DetachCandidatePage"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "attached": 0,
+                    "items": [
+                      {
+                        "comment": "",
+                        "email": "",
+                        "enable": false,
+                        "id": 0,
+                        "inScope": false
+                      }
+                    ],
+                    "total": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/detachCandidates/freeze": {
+      "post": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Freeze up to 100,000 current memberships of one inbound and return their count and an opaque token. Search does not narrow this selection. Tokens expire after 15 minutes and are held in a bounded in-memory history.",
+        "operationId": "post_panel_api_clients_detachCandidates_freeze",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "inboundId": 7
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/DetachScopeSummary"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "scopeToken": "",
+                    "total": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/clients/bulkDetach": {
       "post": {
         "tags": [
           "Clients"
         ],
-        "summary": "Mirror of bulkAttach: detach many existing clients from many inbounds in one call. For each email, intersects the client's current inbounds with the requested set and detaches from those only; (email, inbound) pairs where the client is not currently attached are silently no-ops. Emails not attached to any of the requested inbounds are reported under skipped. Client records are kept even if they become orphaned — use bulkDel for full removal. Returns per-email detached/skipped/errors lists and triggers a single Xray restart if any target inbound was running.",
+        "summary": "Detach client memberships while keeping records and traffic. Legacy email requests accept multiple inbounds and return detached/skipped/errors lists. Scoped requests take exactly one inbound and either explicit clientIds or a frozen allMatching scopeToken with excludedClientIds. Supply a requestId UUID and reuse it with the same payload when retrying. The scoped response is {jobId}. Poll GET /bulkDetach/:id for progress and counts. Changed memberships are skipped and newly attached clients stay outside a frozen scope.",
         "operationId": "post_panel_api_clients_bulkDetach",
         "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.",
         "requestBody": {
@@ -13452,7 +13971,15 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "Emails of existing clients to detach."
+                    "description": "Emails of existing clients to detach. Use either emails or selection."
+                  },
+                  "selection": {
+                    "type": "object",
+                    "description": "Explicit IDs or a frozen scope with exclusions."
+                  },
+                  "requestId": {
+                    "type": "string",
+                    "description": "UUID required for scoped requests. Retries are idempotent while job history is retained."
                   },
                   "inboundIds": {
                     "type": "array",
@@ -13463,7 +13990,6 @@
                   }
                 },
                 "required": [
-                  "emails",
                   "inboundIds"
                 ]
               },
@@ -13519,6 +14045,59 @@
                     "skipped": [
                       ""
                     ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/bulkDetach/{id}": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Poll a scoped detachment job. A completed result reports detached, skipped and failed client counts and whether node reconciliation is pending. Jobs are retained in a bounded in-memory history for up to 15 minutes after completion.",
+        "operationId": "get_panel_api_clients_bulkDetach_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Job ID returned by bulkDetach.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/DetachJobStatus"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "error": "",
+                    "processed": 0,
+                    "result": null,
+                    "running": false,
+                    "total": 0
                   }
                 }
               }
@@ -13688,6 +14267,164 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/groups/clientPage": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Page through group candidates, members or subscription IDs. Pages are one-based with a fixed size of 100 and an exact total.",
+        "operationId": "get_panel_api_clients_groups_clientPage",
+        "description": "Add mode excludes current members. Remove mode selects current members. Links mode selects members with a subscription ID. Search matches email, comment and group. freeze=true returns only the matching count, a scope token and the maximum ID for an add or remove selection. For subsequent pages, send maxId and scopeSearch to mark rows inside the frozen filter.",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": true,
+            "description": "Group name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "add",
+                "remove",
+                "links"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "freeze",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "scopeSearch",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "maxId",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/GroupClientPage"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "items": [
+                      {
+                        "comment": "Example client",
+                        "email": "alice",
+                        "enable": true,
+                        "group": "staff",
+                        "id": 1,
+                        "inScope": true,
+                        "subId": "example-sub-id"
+                      }
+                    ],
+                    "maxId": 0,
+                    "scopeToken": "",
+                    "total": 120
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/groups/subLinks/export": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Stream all subscription links for a group as tab-separated text. Each row has an email and regular link, followed by a JSON link when enabled.",
+        "operationId": "get_panel_api_clients_groups_subLinks_export",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": true,
+            "description": "Group name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Complete subscription link export.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing group or subscriptions disabled."
           }
         }
       }

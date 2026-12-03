@@ -190,8 +190,12 @@ func (m *inboundClientMutation) close() {
 }
 
 func (m *inboundClientMutation) commit(inbound *model.Inbound, work nodeConfigWork, write func(*gorm.DB) error) error {
+	return m.commitThen(inbound, work, write, nil)
+}
+
+func (m *inboundClientMutation) commitThen(inbound *model.Inbound, work nodeConfigWork, write func(*gorm.DB) error, afterCommit func()) error {
 	if inbound.NodeID == nil {
-		return runSerializedTx(write)
+		return runSerializedTxThen(write, afterCommit)
 	}
 	nodeID := *inbound.NodeID
 	queuedAt := time.Now()
@@ -204,6 +208,9 @@ func (m *inboundClientMutation) commit(inbound *model.Inbound, work nodeConfigWo
 		return (&NodeService{}).MarkNodeDirtyTx(tx, nodeID)
 	}, func() {
 		m.turn = reserveNodeConfigTurn(nodeID, inbound.Id, work)
+		if afterCommit != nil {
+			afterCommit()
+		}
 	})
 	if !startedAt.IsZero() {
 		logger.Debugf("client node save: node_id=%d writer_wait_ms=%d tx_ms=%d success=%t", nodeID,
