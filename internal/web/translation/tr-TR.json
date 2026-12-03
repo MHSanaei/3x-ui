@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "\"{name}\" düğümü silinsin mi?",
       "deleteConfirmContent": "Bu işlem düğüm izlemeyi durdurur. Uzak panelin kendisi etkilenmez.",
       "fleet": {
-        "subtitle": "Ana düğümü ve bağlı tüm düğümleri tek bir görünümde izleyin.",
         "allNodes": "Tüm düğümler",
         "master": "Ana düğüm",
         "thisPanel": "Bu panel",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "{section} bölümünde bir yönlendirme betiği ayarlı, bu yüzden Xray bu kuralları yok sayar."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "{address} adresini düzenle",
+        "copy": "{address} adresini kopyala",
+        "single": "Tek bir adres girin.",
+        "duplicate": "Bu adres zaten listede."
+      },
       "addHost": "Host Ekle",
       "editHost": "Host'u Düzenle",
       "selectInbound": "Bir gelen bağlantı seçin",

@@ -268,7 +268,11 @@ export default function IndexPage() {
                       detail={
                         status.resourceScope === 'container'
                           ? `${status.logicalPro} vCPU`
-                          : `${CPUFormatter.cpuCoreFormat(status.cpuCores)} / ${status.logicalPro}T · ${CPUFormatter.cpuSpeedFormat(status.cpuSpeedMhz)}`
+                          : CPUFormatter.cpuSpecFormat(
+                              status.cpuCores,
+                              status.logicalPro,
+                              status.cpuSpeedMhz,
+                            )
                       }
                       footLeft={metricFoot(
                         t('pages.index.avg'),

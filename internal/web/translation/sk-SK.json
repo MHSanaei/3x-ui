@@ -1216,6 +1216,12 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Upraviť {address}",
+        "copy": "Kopírovať {address}",
+        "single": "Zadajte jednu adresu.",
+        "duplicate": "Táto adresa už je v zozname."
+      },
       "addHost": "Pridať adresu servera",
       "editHost": "Upraviť adresu servera",
       "selectInbound": "Vyberte vstup",
@@ -1403,7 +1409,6 @@
       "deleteConfirmTitle": "Odstrániť server „{name}“?",
       "deleteConfirmContent": "Prestane sa sledovať tento server. Samotný vzdialený panel sa nezmení.",
       "fleet": {
-        "subtitle": "Monitorujte hlavný uzol a všetky pripojené uzly v jednom zobrazení.",
         "allNodes": "Všetky uzly",
         "master": "Hlavný uzol",
         "thisPanel": "Tento panel",

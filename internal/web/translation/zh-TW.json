@@ -128,7 +128,7 @@
     "openMenu": "開啟選單",
     "pinSidebar": "固定側邊欄",
     "unpinSidebar": "取消固定側邊欄",
-    "subFormats": "Sub Formats",
+    "subFormats": "訂閱格式",
     "themeLight": "淺色",
     "themeDark": "深色",
     "themeUltraDark": "極致深色",
@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "刪除節點「{name}」？",
       "deleteConfirmContent": "這將停止監控該節點。遠端面板本身不受影響。",
       "fleet": {
-        "subtitle": "集中監控主節點和所有已連線的節點。",
         "allNodes": "所有節點",
         "master": "主節點",
         "thisPanel": "本面板",
@@ -1524,8 +1523,8 @@
       "subClashEnableRoutingDesc": "在產生的 YAML 訂閱中包含 Clash/Mihomo 全域路由規則。",
       "subClashRoutingRules": "全域路由規則",
       "subClashRoutingRulesDesc": "貼上規則/YAML 或一個固定 HTTPS URL。面板會在背景更新，只匯入代理群組、規則提供者與規則，並保留面板產生的 VPN 節點及最後一個有效值。",
-      "subClashRemoteDNS": "Use DNS from remote rules",
-      "subClashRemoteDNSDesc": "When the global routing rules field is a URL, also take its dns and sniffer sections. Enable only for a template you trust.",
+      "subClashRemoteDNS": "使用遠端規則中的 DNS",
+      "subClashRemoteDNSDesc": "當「全域路由規則」填寫的是 URL 時，也會一併採用其中的 dns 與 sniffer 段。請僅在你信任該範本時才啟用。",
       "subListen": "監聽 IP",
       "subListenDesc": "訂閱服務監聽的 IP 地址（留空表示監聽所有 IP）",
       "subPort": "監聽埠",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "已在「{section}」中設定路由腳本，因此 Xray 會忽略這些規則。"
     },
     "hosts": {
+      "addressActions": {
+        "edit": "編輯 {address}",
+        "copy": "複製 {address}",
+        "single": "請輸入一個地址。",
+        "duplicate": "此地址已在清單中。"
+      },
       "addHost": "新增 Host",
       "editHost": "編輯 Host",
       "selectInbound": "選擇一個入站",

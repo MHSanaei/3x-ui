@@ -128,7 +128,7 @@
     "openMenu": "打开菜单",
     "pinSidebar": "固定侧边栏",
     "unpinSidebar": "取消固定侧边栏",
-    "subFormats": "Sub Formats",
+    "subFormats": "订阅格式",
     "themeLight": "浅色",
     "themeDark": "深色",
     "themeUltraDark": "极致深色",
@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "删除节点 \"{name}\"？",
       "deleteConfirmContent": "这将停止监控该节点。远程面板本身不受影响。",
       "fleet": {
-        "subtitle": "集中监控主节点与所有已连接的节点。",
         "allNodes": "所有节点",
         "master": "主节点",
         "thisPanel": "本面板",
@@ -1524,8 +1523,8 @@
       "subClashEnableRoutingDesc": "在生成的 YAML 订阅中包含 Clash/Mihomo 全局路由规则。",
       "subClashRoutingRules": "全局路由规则",
       "subClashRoutingRulesDesc": "粘贴规则/YAML 或一个固定 HTTPS URL。面板会在后台更新，仅导入代理组、规则提供者和规则，并保留面板生成的 VPN 节点及最后一个有效值。",
-      "subClashRemoteDNS": "Use DNS from remote rules",
-      "subClashRemoteDNSDesc": "When the global routing rules field is a URL, also take its dns and sniffer sections. Enable only for a template you trust.",
+      "subClashRemoteDNS": "使用远程规则中的 DNS",
+      "subClashRemoteDNSDesc": "当「全局路由规则」填写的是 URL 时，也会一并采用其中的 dns 与 sniffer 段。请仅在你信任该模板时才启用。",
       "subListen": "监听 IP",
       "subListenDesc": "订阅服务监听的 IP 地址（留空表示监听所有 IP）",
       "subPort": "监听端口",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "已在“{section}”中设置路由脚本，因此 Xray 会忽略这些规则。"
     },
     "hosts": {
+      "addressActions": {
+        "edit": "编辑 {address}",
+        "copy": "复制 {address}",
+        "single": "请输入一个地址。",
+        "duplicate": "此地址已在列表中。"
+      },
       "addHost": "添加主机",
       "editHost": "编辑主机",
       "selectInbound": "选择一个入站",

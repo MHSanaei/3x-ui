@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "¿Eliminar el nodo \"{name}\"?",
       "deleteConfirmContent": "Esto detiene la monitorización del nodo. El panel remoto en sí no se ve afectado.",
       "fleet": {
-        "subtitle": "Supervisa el nodo principal y todos los nodos conectados en una vista.",
         "allNodes": "Todos los nodos",
         "master": "Principal",
         "thisPanel": "Este panel",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "Hay un script de enrutamiento definido en {section}, así que Xray ignora estas reglas."
     },
     "hosts": {
+      "addressActions": {
+        "edit": "Editar {address}",
+        "copy": "Copiar {address}",
+        "single": "Introduce una sola dirección.",
+        "duplicate": "Esta dirección ya está en la lista."
+      },
       "addHost": "Agregar host",
       "editHost": "Editar host",
       "selectInbound": "Selecciona un inbound",

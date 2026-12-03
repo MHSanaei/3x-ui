@@ -128,7 +128,7 @@
     "openMenu": "メニューを開く",
     "pinSidebar": "サイドバーを固定",
     "unpinSidebar": "サイドバーの固定を解除",
-    "subFormats": "Sub Formats",
+    "subFormats": "サブスクリプション形式",
     "themeLight": "ライト",
     "themeDark": "ダーク",
     "themeUltraDark": "ウルトラダーク",
@@ -1282,7 +1282,6 @@
       "deleteConfirmTitle": "ノード「{name}」を削除しますか？",
       "deleteConfirmContent": "ノードの監視を停止します。リモートパネル自体には影響しません。",
       "fleet": {
-        "subtitle": "マスターと接続中の全ノードをまとめて監視します。",
         "allNodes": "全ノード",
         "master": "マスター",
         "thisPanel": "このパネル",
@@ -1524,8 +1523,8 @@
       "subClashEnableRoutingDesc": "生成されたYAMLサブスクリプションにClash/Mihomoのグローバルルーティングルールを含めます。",
       "subClashRoutingRules": "グローバルルーティングルール",
       "subClashRoutingRulesDesc": "ルール/YAML、または永続的な HTTPS URL を入力します。パネルはバックグラウンドで更新し、グループ・ルールプロバイダー・ルールのみを取り込み、生成済み VPN ノードと最後の有効値を保持します。",
-      "subClashRemoteDNS": "Use DNS from remote rules",
-      "subClashRemoteDNSDesc": "When the global routing rules field is a URL, also take its dns and sniffer sections. Enable only for a template you trust.",
+      "subClashRemoteDNS": "リモートルールの DNS を使用",
+      "subClashRemoteDNSDesc": "グローバルルーティングルールが URL の場合、その dns と sniffer セクションも取り込みます。信頼できるテンプレートでのみ有効にしてください。",
       "subListen": "監視IP",
       "subListenDesc": "サブスクリプションサービスが監視するIPアドレス（空白にするとすべてのIPを監視）",
       "subPort": "監視ポート",
@@ -2606,6 +2605,12 @@
       "routingScriptActive": "{section} でルーティングスクリプトが設定されているため、Xray はこれらのルールを無視します。"
     },
     "hosts": {
+      "addressActions": {
+        "edit": "{address} を編集",
+        "copy": "{address} をコピー",
+        "single": "アドレスを1件入力してください。",
+        "duplicate": "このアドレスはすでに一覧にあります。"
+      },
       "addHost": "ホストを追加",
       "editHost": "ホストを編集",
       "selectInbound": "インバウンドを選択",
