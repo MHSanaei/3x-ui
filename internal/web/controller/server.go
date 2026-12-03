@@ -14,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
@@ -406,7 +407,8 @@ func (a *ServerController) importDB(c *gin.Context) {
 	// node identity: the safe default for the common case of moving a config to
 	// a new host. Send keepHostSettings=false to clone a machine wholesale.
 	keepHostSettings := c.Request.FormValue("keepHostSettings") != "false"
-	if err := a.serverService.ImportDB(file, keepHostSettings); err != nil {
+	middleware.ReleaseDatabaseWork(c)
+	if err := a.serverService.ImportDBContext(c.Request.Context(), file, keepHostSettings); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.index.importDatabaseError"), err)
 		return
 	}

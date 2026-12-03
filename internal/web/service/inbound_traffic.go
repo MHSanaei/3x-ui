@@ -40,7 +40,12 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 	// The periodic poll takes the background lane: an operator's save or reset
 	// queued while a poll runs must not sit behind the next merge batch.
 	err = submitTrafficWriteBackground(func() error {
-		if err := database.GetDB().Transaction(account); err != nil {
+		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
+			return account(tx)
+		}); err != nil {
 			return err
 		}
 		// safeApply can recover a panic during maintenance after accounting committed.
@@ -91,6 +96,9 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, []int, []trafficIn
 	)
 	batch := newTrafficMutationBatch()
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := database.LockPostgresWriter(tx); err != nil {
+			return err
+		}
 		needRestart0, count, err := s.autoRenewClients(tx, batch)
 		if err != nil {
 			return fmt.Errorf("renew clients: %w", err)
