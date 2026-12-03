@@ -812,6 +812,7 @@
         "auth": "احراز",
         "noKernelTun": "TUN غیرکرنل",
         "keepAlive": "Keep alive",
+        "exportAllPeers": "خروجی همهٔ همتاها",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "پیکربندی Peer {n}"
       },

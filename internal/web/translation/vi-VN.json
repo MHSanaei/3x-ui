@@ -812,6 +812,7 @@
         "auth": "Auth",
         "noKernelTun": "TUN không kernel",
         "keepAlive": "Keep alive",
+        "exportAllPeers": "Xuất tất cả các peer",
         "peerNumber": "Peer {n}",
         "peerNumberConfig": "Cấu hình Peer {n}"
       },
