@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestMaintenanceLockHelper(t *testing.T) {
@@ -129,5 +131,83 @@ func TestSQLiteMaintenanceSurvivesFileReplacement(t *testing.T) {
 			_ = peer.Close()
 		}
 		t.Fatalf("shared lock on replacement file: %v, want busy", err)
+	}
+}
+
+func TestSQLiteMaintenanceKeepsDanglingAliasLocked(t *testing.T) {
+	dir := t.TempDir()
+	live := filepath.Join(dir, "live.db")
+	alias := filepath.Join(dir, "alias.db")
+	if err := os.WriteFile(live, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("live.db", alias); err != nil {
+		t.Skipf("cannot create SQLite symlink: %v", err)
+	}
+	lease, err := AcquireSQLiteMaintenance(t.Context(), alias, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	if err := os.Rename(live, live+".backup"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), noMaintenanceRetry{}, true)
+	if peer, err := AcquireSQLiteMaintenance(ctx, alias, true); !errors.Is(err, ErrMaintenanceBusy) {
+		if peer != nil {
+			_ = peer.Close()
+		}
+		t.Fatalf("second exclusive lock while the alias target is absent: %v, want busy", err)
+	}
+}
+
+func TestPostgresRuntimeMaintenanceReacquiresAfterSessionLoss(t *testing.T) {
+	if os.Getenv("XUI_DB_TYPE") != DialectPostgres || os.Getenv("XUI_DB_DSN") == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	lease, err := AcquireConfiguredMaintenance(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	SetRuntimeMaintenanceLease(lease)
+	defer SetRuntimeMaintenanceLease(nil)
+
+	other, err := pgx.Connect(ctx, os.Getenv("XUI_DB_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(ctx)
+	var killed bool
+	pid := lease.backend.(*postgresMaintenance).conn.PgConn().PID()
+	if err := other.QueryRow(ctx, "SELECT pg_terminate_backend($1)", int32(pid)).Scan(&killed); err != nil || !killed {
+		t.Fatalf("terminate the fixture lease: %v, killed = %t", err, killed)
+	}
+	if err := lease.CheckRuntimeConnection(ctx); err == nil || RuntimeMaintenanceAvailable() {
+		t.Fatalf("lost session still admits work: %v", err)
+	}
+
+	maintenance, err := AcquireConfiguredMaintenance(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	tryOnce := context.WithValue(ctx, noMaintenanceRetry{}, true)
+	if err := lease.RecoverRuntimeConnection(tryOnce); !errors.Is(err, ErrMaintenanceBusy) || RuntimeMaintenanceAvailable() {
+		t.Fatalf("recovery ignored an exclusive holder: %v", err)
+	}
+	if err := maintenance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.RecoverRuntimeConnection(ctx); err != nil || !RuntimeMaintenanceAvailable() {
+		t.Fatalf("did not recover the previous shared lease: %v", err)
+	}
+	if peer, err := TryConfiguredMaintenance(ctx, true); !errors.Is(err, ErrMaintenanceBusy) {
+		if peer != nil {
+			_ = peer.Close()
+		}
+		t.Fatalf("recovered session did not hold the lock: %v", err)
 	}
 }

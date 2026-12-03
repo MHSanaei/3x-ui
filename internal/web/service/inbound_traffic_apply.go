@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -60,32 +61,54 @@ func (b *trafficMutationBatch) markNodesTx(tx *gorm.DB) error {
 	return nil
 }
 
-// applyTrafficRemotePlans is bounded like every per-client node push: the nodes are
-// already dirty, so an offline or slow one defers to the reconcile.
-func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePlan) bool {
+// Reserve on the writer after maintenance commits so a newer client edit cannot pass it.
+func reserveTrafficRemoteTurns(plans []trafficInboundUpdatePlan) []*nodeConfigTurn {
+	if len(plans) == 0 {
+		return nil
+	}
+	turns := make([]*nodeConfigTurn, len(plans))
+	for i := range plans {
+		ib := &plans[i].newInbound
+		if ib.NodeID != nil {
+			turns[i] = reserveNodeConfigTurn(*ib.NodeID, ib.Id, nodeClientDelta)
+		}
+	}
+	return turns
+}
+
+// The wait and pushes share one budget per node. Dirty state covers a skipped push.
+func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePlan, turns []*nodeConfigTurn) bool {
 	byNode := make(map[int][]int)
 	var nodeIDs []int
 	for i := range plans {
-		nodeID := 0
-		if plans[i].newInbound.NodeID != nil {
-			nodeID = *plans[i].newInbound.NodeID
+		id := plans[i].newInbound.NodeID
+		if id == nil || turns[i] == nil {
+			continue
 		}
+		nodeID := *id
 		if _, seen := byNode[nodeID]; !seen {
 			nodeIDs = append(nodeIDs, nodeID)
 		}
 		byNode[nodeID] = append(byNode[nodeID], i)
 	}
 	failed, panics := fanoutInboundResults(nodeIDs, nodeFanoutConcurrency, func(n int) bool {
-		// One budget per node, not per inbound: a node choosing how many inbounds it reports
-		// must not choose how long the sync job waits on it before serving other nodes.
 		ctx, cancel := nodePushContext()
 		defer cancel()
 		indexes := byNode[nodeIDs[n]]
 		nodeFailed, nodePanics := fanoutInboundResults(indexes, inboundFanoutConcurrency, func(k int) bool {
-			plan := &plans[indexes[k]]
+			index := indexes[k]
+			turn := turns[index]
+			defer turn.release()
+			if !turn.wait(ctx) {
+				return false
+			}
+			plan := &plans[index]
 			rt, push, _, err := s.nodePushPlan(&plan.newInbound)
 			if err == nil && push {
 				err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
+				if remote, ok := rt.(*runtime.Remote); ok && err != nil {
+					remote.ForgetPushedInbound(plan.newInbound.Tag)
+				}
 			}
 			if err != nil {
 				logger.Debug("traffic post-commit remote apply failed:", err)

@@ -20,6 +20,57 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+func TestInboundMigrationAllowsPostgresReaders(t *testing.T) {
+	if config.GetDBKind() != database.DialectPostgres {
+		t.Skip("requires PostgreSQL table locks")
+	}
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "migration-reader.db"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reader := db.WithContext(ctx).Begin()
+	if reader.Error != nil {
+		t.Fatal(reader.Error)
+	}
+	defer reader.Rollback()
+	if err := reader.Exec("SELECT id FROM inbounds").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runInboundMigration(db, true, func(tx *gorm.DB) error {
+		if err := db.WithContext(ctx).Exec("SELECT id FROM inbounds").Error; err != nil {
+			return fmt.Errorf("reader during migration: %w", err)
+		}
+		return tx.Exec("UPDATE inbounds SET remark = remark").Error
+	}); err != nil {
+		t.Fatalf("a pre-existing or new reader blocked the migration: %v", err)
+	}
+	if err := reader.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Exec("ALTER TABLE inbounds ADD COLUMN all_time bigint").Error; err != nil {
+		t.Fatal(err)
+	}
+	reader = db.WithContext(ctx).Begin()
+	if reader.Error != nil {
+		t.Fatal(reader.Error)
+	}
+	defer reader.Rollback()
+	if err := reader.Exec("SELECT id FROM inbounds").Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	if err := svc.MigrationRequirements(); !errors.Is(err, errInboundMigrationBusy) {
+		t.Fatalf("legacy DDL with a reader: %v, want immediate lock-conflict error", err)
+	}
+	if err := reader.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.MigrationRequirements(); err != nil || db.Migrator().HasColumn(&model.Inbound{}, "all_time") {
+		t.Fatalf("legacy column not removed after reader finished: %v", err)
+	}
+}
+
 func TestMigrationRequirementsRejectsLiveNodeMergePostgres(t *testing.T) {
 	if config.GetDBKind() != database.DialectPostgres {
 		t.Skip("requires PostgreSQL table locks")
@@ -71,6 +122,7 @@ func TestMigrationRequirementsRejectsLiveNodeMergePostgres(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("fixture merge never acquired write locks")
 	}
+
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	lease, err := database.TryConfiguredMaintenance(ctx, true)

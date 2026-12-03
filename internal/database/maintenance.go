@@ -31,13 +31,53 @@ type maintenanceBackend interface {
 
 // MaintenanceLease holds a shared runtime or exclusive maintenance lock independently of the app pool.
 type MaintenanceLease struct {
-	backend maintenanceBackend
+	backend   maintenanceBackend
+	available atomic.Bool
 }
 
 var runtimeMaintenanceLease atomic.Pointer[MaintenanceLease]
 
 func SetRuntimeMaintenanceLease(lease *MaintenanceLease) {
 	runtimeMaintenanceLease.Store(lease)
+}
+
+var ErrMaintenanceUnavailable = errors.New("database maintenance connection is unavailable")
+
+func RuntimeMaintenanceAvailable() bool {
+	lease := runtimeMaintenanceLease.Load()
+	return lease == nil || lease.available.Load()
+}
+
+// AcquireStartupMaintenance retries PostgreSQL connection setup independently
+// of the shorter advisory lock wait.
+func AcquireStartupMaintenance(ctx context.Context) (*MaintenanceLease, error) {
+	if config.GetDBKind() != DialectPostgres {
+		lock, cancel := context.WithTimeout(ctx, MaintenanceWait)
+		defer cancel()
+		return AcquireConfiguredMaintenance(lock, true)
+	}
+	cfg, err := postgresMaintenanceConfig(config.GetDBDSN())
+	if err != nil {
+		return nil, err
+	}
+	for _, delay := range postgresStartupDelays {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		attempt, cancel := context.WithTimeout(ctx, MaintenanceWait)
+		var conn *pgx.Conn
+		conn, err = pgx.ConnectConfig(attempt, cfg)
+		cancel()
+		if err == nil {
+			lock, cancelLock := context.WithTimeout(ctx, MaintenanceWait)
+			defer cancelLock()
+			return acquireMaintenance(lock, &postgresMaintenance{cfg: cfg, conn: conn}, true)
+		}
+		log.Printf("connect for PostgreSQL maintenance: %v", err)
+	}
+	return nil, fmt.Errorf("connect for PostgreSQL maintenance: %w", err)
 }
 
 func AcquireConfiguredMaintenance(ctx context.Context, exclusive bool) (*MaintenanceLease, error) {
@@ -54,37 +94,59 @@ func TryConfiguredMaintenance(ctx context.Context, exclusive bool) (*Maintenance
 
 type noMaintenanceRetry struct{}
 
-func AcquirePostgresMaintenance(ctx context.Context, dsn string, exclusive bool) (*MaintenanceLease, error) {
+func postgresMaintenanceConfig(dsn string) (*pgx.ConnConfig, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("configure PostgreSQL maintenance connection: %w", err)
 	}
 	cfg.RuntimeParams["application_name"] = "3x-ui-maintenance"
+	return cfg, nil
+}
+
+func AcquirePostgresMaintenance(ctx context.Context, dsn string, exclusive bool) (*MaintenanceLease, error) {
+	cfg, err := postgresMaintenanceConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect for PostgreSQL maintenance: %w", err)
 	}
-	return acquireMaintenance(ctx, &postgresMaintenance{conn: conn}, exclusive)
+	return acquireMaintenance(ctx, &postgresMaintenance{cfg: cfg, conn: conn}, exclusive)
 }
 
-// SQLiteDatabasePath resolves the file that a restore must replace. Its
-// maintenance sidecars must keep the same path before and after replacement.
+// SQLiteDatabasePath follows the final link even while its target is being replaced.
 func SQLiteDatabasePath(dbPath string) (string, error) {
 	target, err := filepath.Abs(dbPath)
 	if err != nil {
 		return "", err
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(target))
-	if err != nil {
-		return "", err
+	for range 255 {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(target))
+		if err != nil {
+			return "", err
+		}
+		target = filepath.Join(parent, filepath.Base(target))
+		info, err := os.Lstat(target)
+		if errors.Is(err, os.ErrNotExist) {
+			return target, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return target, nil
+		}
+		link, err := os.Readlink(target)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(parent, link)
+		}
+		target = link
 	}
-	target = filepath.Join(parent, filepath.Base(target))
-	if resolved, err := filepath.EvalSymlinks(target); err == nil {
-		target = resolved
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	return target, nil
+	return "", fmt.Errorf("too many symlinks resolving the SQLite database path %q", dbPath)
 }
 
 func AcquireSQLiteMaintenance(ctx context.Context, dbPath string, exclusive bool) (*MaintenanceLease, error) {
@@ -112,19 +174,26 @@ func acquireMaintenance(ctx context.Context, backend maintenanceBackend, exclusi
 	if err := lease.SetExclusive(ctx, exclusive); err != nil {
 		return nil, errors.Join(err, lease.Close())
 	}
+	lease.available.Store(true)
 	return lease, nil
 }
 
 func (l *MaintenanceLease) SetExclusive(ctx context.Context, exclusive bool) error {
 	started := time.Now()
 	err := l.backend.setMode(ctx, exclusive)
+	if errors.Is(err, ErrMaintenanceUnavailable) {
+		l.available.Store(false)
+	}
 	if exclusive {
 		log.Printf("database maintenance: pid=%d lock_wait_ms=%d acquired=%t", os.Getpid(), time.Since(started).Milliseconds(), err == nil)
 	}
 	return err
 }
 
-func (l *MaintenanceLease) Close() error { return l.backend.close() }
+func (l *MaintenanceLease) Close() error {
+	l.available.Store(false)
+	return l.backend.close()
+}
 
 // AcquireRestoreMaintenance upgrades the panel's lease after local work has drained.
 func AcquireRestoreMaintenance(ctx context.Context) (func() error, error) {
@@ -145,7 +214,7 @@ func AcquireRestoreMaintenance(ctx context.Context) (func() error, error) {
 	return lease.Close, nil
 }
 
-// CheckRuntimeConnection lets the panel fail closed if its advisory-lock connection is lost.
+// CheckRuntimeConnection stops admitting work if the PostgreSQL lease is lost.
 func (l *MaintenanceLease) CheckRuntimeConnection(ctx context.Context) error {
 	pg, ok := l.backend.(*postgresMaintenance)
 	if !ok {
@@ -153,7 +222,41 @@ func (l *MaintenanceLease) CheckRuntimeConnection(ctx context.Context) error {
 	}
 	pg.mu.Lock()
 	defer pg.mu.Unlock()
-	return pg.conn.Ping(ctx)
+	if pg.conn == nil {
+		l.available.Store(false)
+		return ErrMaintenanceUnavailable
+	}
+	if err := pg.conn.Ping(ctx); err != nil {
+		l.available.Store(false)
+		return errors.Join(err, pg.dropConnection())
+	}
+	return nil
+}
+
+// RecoverRuntimeConnection reacquires the previous advisory lock mode before admitting work.
+func (l *MaintenanceLease) RecoverRuntimeConnection(ctx context.Context) error {
+	pg, ok := l.backend.(*postgresMaintenance)
+	if !ok {
+		return nil
+	}
+	pg.mu.Lock()
+	defer pg.mu.Unlock()
+	if pg.closed {
+		return ErrMaintenanceUnavailable
+	}
+	if pg.conn != nil {
+		return nil
+	}
+	conn, err := pgx.ConnectConfig(ctx, pg.cfg)
+	if err != nil {
+		return err
+	}
+	pg.conn = conn
+	if err := pg.setModeLocked(ctx, pg.exclusive); err != nil {
+		return errors.Join(err, pg.dropConnection())
+	}
+	l.available.Store(true)
+	return nil
 }
 
 // LockPostgresWriter keeps a conflicting transaction protected even if the
@@ -208,7 +311,9 @@ func waitMaintenance(ctx context.Context, try func() (bool, error)) error {
 
 type postgresMaintenance struct {
 	mu        sync.Mutex
+	cfg       *pgx.ConnConfig
 	conn      *pgx.Conn
+	closed    bool
 	held      bool
 	exclusive bool
 }
@@ -216,6 +321,13 @@ type postgresMaintenance struct {
 func (p *postgresMaintenance) setMode(ctx context.Context, exclusive bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.setModeLocked(ctx, exclusive)
+}
+
+func (p *postgresMaintenance) setModeLocked(ctx context.Context, exclusive bool) error {
+	if p.conn == nil || p.closed {
+		return ErrMaintenanceUnavailable
+	}
 	if p.held && p.exclusive == exclusive {
 		return nil
 	}
@@ -233,9 +345,7 @@ func (p *postgresMaintenance) setMode(ctx context.Context, exclusive bool) error
 	if p.held {
 		var released bool
 		if err := p.conn.QueryRow(ctx, unlockOld, postgresMaintenanceKey).Scan(&released); err != nil || !released {
-			closeCtx, cancel := context.WithTimeout(context.Background(), MaintenanceWait)
-			defer cancel()
-			return errors.Join(errors.New("could not release previous PostgreSQL maintenance mode"), err, p.conn.Close(closeCtx))
+			return errors.Join(ErrMaintenanceUnavailable, errors.New("could not release previous PostgreSQL maintenance mode"), err, p.dropConnection())
 		}
 	}
 	p.held, p.exclusive = true, exclusive
@@ -245,9 +355,19 @@ func (p *postgresMaintenance) setMode(ctx context.Context, exclusive bool) error
 func (p *postgresMaintenance) close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.closed = true
+	return p.dropConnection()
+}
+
+func (p *postgresMaintenance) dropConnection() error {
+	conn := p.conn
+	p.conn, p.held = nil, false
+	if conn == nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), MaintenanceWait)
 	defer cancel()
-	return p.conn.Close(ctx)
+	return conn.Close(ctx)
 }
 
 type sqliteMaintenance struct {

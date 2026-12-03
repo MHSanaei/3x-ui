@@ -9,12 +9,11 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func openPanelDatabase() (*database.MaintenanceLease, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
-	defer cancel()
-	lease, err := database.AcquireConfiguredMaintenance(ctx, true)
+	lease, err := database.AcquireStartupMaintenance(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -22,6 +21,20 @@ func openPanelDatabase() (*database.MaintenanceLease, error) {
 		return nil, errors.Join(err, database.CloseDB(), lease.Close())
 	}
 	return lease, nil
+}
+
+func recoverPendingPostgresRestore() error {
+	if config.GetDBKind() != database.DialectPostgres {
+		return nil
+	}
+	pending, err := database.PostgresRestorePending()
+	if err != nil || !pending {
+		return err
+	}
+	if err := (&service.InboundService{}).MigrateDB(); err != nil {
+		return fmt.Errorf("retry pending PostgreSQL restore migration: %w", err)
+	}
+	return database.ClearPostgresRestorePending()
 }
 
 func closePanelDatabase(lease *database.MaintenanceLease) {
@@ -37,12 +50,24 @@ func openCLIWorkingDatabase() (func(), error) {
 	cancel()
 	if err == nil {
 		err = database.InitDB(config.GetDBPath())
+		if err == nil {
+			err = recoverPendingPostgresRestore()
+		}
 	} else if errors.Is(err, database.ErrMaintenanceBusy) {
 		wait, cancel := context.WithTimeout(context.Background(), database.MaintenanceWait)
 		defer cancel()
 		lease, err = database.AcquireConfiguredMaintenance(wait, false)
 		if err == nil {
-			err = database.OpenInitializedDB(config.GetDBPath())
+			if config.GetDBKind() == database.DialectPostgres {
+				var pending bool
+				pending, err = database.PostgresRestorePending()
+				if pending {
+					err = errors.New("PostgreSQL restore migration is pending")
+				}
+			}
+			if err == nil {
+				err = database.OpenInitializedDB(config.GetDBPath())
+			}
 		}
 	}
 	if err != nil {
@@ -57,6 +82,7 @@ func openCLIWorkingDatabase() (func(), error) {
 func watchPanelDatabaseLease(ctx context.Context, lease *database.MaintenanceLease) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	outage := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -66,7 +92,17 @@ func watchPanelDatabaseLease(ctx context.Context, lease *database.MaintenanceLea
 			err := lease.CheckRuntimeConnection(ping)
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				log.Fatalf("database maintenance lease lost: %v", err)
+				if !outage {
+					log.Printf("PostgreSQL maintenance lease lost; database work paused: %v", err)
+					outage = true
+				}
+				retry, cancelRetry := context.WithTimeout(ctx, database.MaintenanceWait)
+				err = lease.RecoverRuntimeConnection(retry)
+				cancelRetry()
+			}
+			if err == nil && outage {
+				log.Print("PostgreSQL maintenance lease recovered")
+				outage = false
 			}
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,14 +50,31 @@ type panel struct {
 	logOut *os.File
 }
 
+// The fixture processes bind after their databases have been prepared. Keep
+// each assignment unique for the run and below the default ephemeral range on
+// CI, where outbound HTTP connections could otherwise take the same port.
+var fixturePortOffset atomic.Uint32
+
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("free port: %v", err)
+	var lastErr error
+	for range 64 {
+		port := 19999 + int(fixturePortOffset.Add(1))
+		if port > 29999 {
+			t.Fatal("exhausted node fixture ports")
+		}
+		listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if err := listener.Close(); err != nil {
+			t.Fatalf("release fixture port %d: %v", port, err)
+		}
+		return port
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatalf("no available node fixture port: %v", lastErr)
+	return 0
 }
 
 func (p *panel) env() []string {

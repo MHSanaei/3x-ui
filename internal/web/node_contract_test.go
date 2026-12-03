@@ -2,23 +2,28 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -135,6 +140,79 @@ func seedNodeTraffic(t *testing.T, emails ...string) {
 
 const contractTag = "in-51001-tcp"
 
+func TestRemoteInboundCatalogScopeAndProjection(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("inbound_catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	node := startContractNode(t)
+	db := database.GetDB()
+	var user model.User
+	if err := db.Order("id ASC").First(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	owned := masterInbound("owned", true, "private")
+	owned.UserId, owned.Listen = user.Id, "127.0.0.1"
+	other := masterInbound("different owner", true, "private-other")
+	other.UserId, other.Port, other.Tag = user.Id+1, 51002, "in-51002-tcp"
+	if err := db.Create([]*model.Inbound{owned, other}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var reads, wide atomic.Int32
+	if err := db.Callback().Query().After("gorm:query").Register("test:catalog_projection", func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			reads.Add(1)
+			sql := tx.Statement.SQL.String()
+			if strings.Contains(sql, "*") || strings.Contains(sql, "settings") {
+				wide.Add(1)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeNodeAdmin, model.ApiScopeNodeSync, model.ApiScopeMonitor} {
+		t.Run(scope, func(t *testing.T) {
+			node.masterWithToken(t, scope)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, node.srv.URL+"/panel/api/inbounds/catalog", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer contract-"+scope)
+			resp, err := node.srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if scope == model.ApiScopeMonitor {
+				if resp.StatusCode != http.StatusForbidden {
+					t.Fatalf("monitor catalog status=%d, want forbidden", resp.StatusCode)
+				}
+				return
+			}
+			var envelope struct {
+				Success bool
+				Obj     []map[string]any
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != http.StatusOK || !envelope.Success || len(envelope.Obj) != 1 {
+				t.Fatalf("catalog status=%d envelope=%+v", resp.StatusCode, envelope)
+			}
+			got := envelope.Obj[0]
+			if len(got) != 6 || got["id"] != float64(owned.Id) || got["tag"] != owned.Tag ||
+				got["remark"] != owned.Remark || got["listen"] != owned.Listen ||
+				got["protocol"] != string(owned.Protocol) || got["port"] != float64(owned.Port) {
+				t.Fatalf("unexpected catalog fields: %v", got)
+			}
+		})
+	}
+	if reads.Load() != 3 || wide.Load() != 0 {
+		t.Fatalf("catalog queries = %d, wide queries = %d", reads.Load(), wide.Load())
+	}
+}
+
 func masterInbound(remark string, enable bool, clients ...string) *model.Inbound {
 	entries := make([]string, 0, len(clients))
 	for i, email := range clients {
@@ -226,18 +304,49 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}},
 				{"AddClient attaches one client", []string{"AddClient"}, func() error {
-					return master.AddClient(ctx, masterInbound("updated", false), model.Client{
+					_, err := master.AddClient(ctx, masterInbound("updated", false), model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true,
 					})
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); !strings.Contains(strings.Join(got, ","), "c3") {
 						t.Fatalf("node clients = %v, want c3 among them", got)
 					}
 				}},
+				{"AddClientGroup attaches one client to two inbounds", []string{"AddClientGroup"}, func() error {
+					second := masterInbound("grouped", false)
+					second.Tag, second.Port = "in-51002-tcp", 51002
+					if err := master.AddInbound(ctx, second); err != nil {
+						return err
+					}
+					client, err := json.Marshal(model.Client{
+						Email: "grouped", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000004", SubID: "s-grouped", Enable: true,
+					})
+					if err != nil {
+						return err
+					}
+					_, ack, err := master.AddClientGroup(ctx, []string{contractTag, second.Tag}, client)
+					if err == nil && !slices.Equal(ack, []bool{true, true}) {
+						return fmt.Errorf("acknowledged inbounds %v, want both", ack)
+					}
+					return err
+				}, func(t *testing.T) {
+					for _, tag := range []string{contractTag, "in-51002-tcp"} {
+						inbound, ok := nodeRow(t, tag)
+						if !ok {
+							t.Fatalf("node has no inbound %s", tag)
+						}
+						clients, err := (&service.InboundService{}).GetClients(inbound)
+						if err != nil || !slices.ContainsFunc(clients, func(c model.Client) bool { return c.Email == "grouped" }) {
+							t.Fatalf("node inbound %s received no grouped client, err=%v", tag, err)
+						}
+					}
+				}},
 				{"UpdateUser changes the client's limits", []string{"UpdateUser"}, func() error {
-					return master.UpdateUser(ctx, masterInbound("updated", false), "c3", model.Client{
+					_, err := master.UpdateUser(ctx, masterInbound("updated", false), "c3", model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true, TotalGB: 5 << 30,
 					})
+					return err
 				}, func(t *testing.T) {
 					var ct xray.ClientTraffic
 					database.GetDB().Where("email = ?", "c3").First(&ct)
@@ -357,14 +466,16 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}, nil},
 				{"DeleteUser detaches the client from the inbound", []string{"DeleteUser"}, func() error {
-					return master.DeleteUser(ctx, masterInbound("updated", false), "c3")
+					_, err := master.DeleteUser(ctx, masterInbound("updated", false), "c3")
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c3") {
 						t.Fatalf("node clients = %v, want c3 gone", got)
 					}
 				}},
 				{"DeleteClient removes the client everywhere", []string{"DeleteClient"}, func() error {
-					return master.DeleteClient(ctx, "c2")
+					_, err := master.DeleteClient(ctx, "c2")
+					return err
 				}, func(t *testing.T) {
 					if got := nodeEmails(t); strings.Contains(strings.Join(got, ","), "c2") {
 						t.Fatalf("node clients = %v, want c2 gone", got)
@@ -417,14 +528,15 @@ func TestMasterNodeContract(t *testing.T) {
 
 // Remote methods that never reach the node, or that this table must not run.
 var remoteMethodsOutsideContract = map[string]string{
-	"Name":                  "local label",
-	"RecordAdoptedInbound":  "local fingerprint bookkeeping",
-	"AdoptInboundAlias":     "local alias bookkeeping",
-	"AdoptedInboundAliases": "local alias bookkeeping",
-	"AdvancePushedInbound":  "local fingerprint bookkeeping",
-	"ForgetPushedInbound":   "local fingerprint bookkeeping",
-	"ForgetInbound":         "local bookkeeping for an inbound the node no longer has",
-	"UpdatePanel":           "replaces the node binary; node-sync is denied it on purpose (#6201)",
+	"Name":                        "local label",
+	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
+	"AdoptInboundAlias":           "local alias bookkeeping",
+	"AdoptedInboundAliases":       "local alias bookkeeping",
+	"AdvancePushedInbound":        "local fingerprint bookkeeping",
+	"PreparePushedInboundAdvance": "local fingerprint bookkeeping",
+	"ForgetPushedInbound":         "local fingerprint bookkeeping",
+	"ForgetInbound":               "local bookkeeping for an inbound the node no longer has",
+	"UpdatePanel":                 "replaces the node binary; node-sync is denied it on purpose (#6201)",
 }
 
 // A Remote method with no cell is how activeInbounds and bulkResetTraffic

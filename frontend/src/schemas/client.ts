@@ -284,7 +284,7 @@ export const OnlineByNodeSchema = z
   .transform((v) => v ?? {});
 
 export const ActiveInboundsByNodeSchema = z
-  .record(z.string(), nullableStringArray)
+  .record(z.string(), z.array(z.string()).nullable())
   .nullable()
   .transform((v) => v ?? {});
 

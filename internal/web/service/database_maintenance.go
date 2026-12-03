@@ -29,7 +29,7 @@ func BeginDatabaseWork() (func(), bool) {
 func beginDatabaseWork(writer bool) (func(), bool) {
 	databaseWork.Lock()
 	defer databaseWork.Unlock()
-	if databaseWork.drained != nil {
+	if databaseWork.drained != nil || !database.RuntimeMaintenanceAvailable() {
 		return nil, false
 	}
 	databaseWork.active++
@@ -57,7 +57,7 @@ func resumeDatabaseWork() {
 
 func pauseDatabaseWork(ctx context.Context) error {
 	databaseWork.Lock()
-	if databaseWork.drained != nil {
+	if databaseWork.drained != nil || !database.RuntimeMaintenanceAvailable() {
 		databaseWork.Unlock()
 		return ErrDatabaseRestoring
 	}

@@ -74,7 +74,14 @@ the restored data is ready.
 
 PostgreSQL uses advisory lock key `0x3378756964626d74` within the database. The
 panel uses a dedicated session named `3x-ui-maintenance`. A connection proxy
-must preserve PostgreSQL sessions for this DSN. SQLite uses the
-`.maintenance-lock` and `.maintenance-intent` files beside the configured
-database so the lock survives replacement of the database file. Leave the lock
-files in place while the panel or any CLI process is running.
+must preserve PostgreSQL sessions for this DSN. After a session loss the panel
+keeps Xray running and pauses database work until it reacquires the advisory lock.
+
+If an interrupted PostgreSQL restore still needs data migration, startup retries
+that migration before serving requests. The installation records the pending
+restore in `postgres-restore.pending` in its database directory. Keep that
+directory available across panel restarts.
+
+SQLite uses `.maintenance-lock` and `.maintenance-intent` beside the resolved
+database file. These paths stay the same while a restore replaces a symlink
+target. Leave the lock files in place while the panel or any CLI process is running.

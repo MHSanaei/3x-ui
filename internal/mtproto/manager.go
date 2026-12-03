@@ -429,7 +429,8 @@ func (m *Manager) StopAll() {
 
 // CollectTraffic scrapes each running mtg /stats endpoint for the byte deltas since the
 // previous scrape, per client and per inbound's fronted connections, and the online emails.
-func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
+// The returned tags identify inbounds whose scrape succeeded, including idle ones.
+func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string, []string) {
 	type snap struct {
 		id       int
 		apiPort  int
@@ -453,7 +454,7 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 
 	var out []Traffic
 	var fronted []FrontedTraffic
-	var online []string
+	var online, observedTags []string
 	now := time.Now().Unix()
 	for _, s := range snaps {
 		stats, ok := scrapeStats(s.apiPort, s.apiToken)
@@ -466,6 +467,7 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 			m.mu.Unlock()
 			continue
 		}
+		observedTags = append(observedTags, s.tag)
 		newLast := make(map[string]clientCounters, len(stats.Users))
 		for email, u := range stats.Users {
 			now := u.counters()
@@ -495,7 +497,7 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 		}
 		m.mu.Unlock()
 	}
-	return out, fronted, online
+	return out, fronted, online, observedTags
 }
 
 // ClientIPs returns the addresses mtg reported connected at the last scrape,

@@ -34,6 +34,7 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
 	var disabledNodeIDs []int
 	var remotePlans []trafficInboundUpdatePlan
+	var remoteTurns []*nodeConfigTurn
 	var renewed []string
 	committed := false
 	// The periodic poll takes the background lane: an operator's save or reset
@@ -51,6 +52,9 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 		committed = true
 		var inner error
 		needRestart, clientsDisabled, disabledNodeIDs, remotePlans, renewed, inner = s.maintainTrafficLocked()
+		if inner == nil {
+			remoteTurns = reserveTrafficRemoteTurns(remotePlans)
+		}
 		return inner
 	})
 	if err != nil {
@@ -60,9 +64,16 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 		}
 		return
 	}
+	defer func() {
+		for _, turn := range remoteTurns {
+			if turn != nil {
+				turn.release()
+			}
+		}
+	}()
 	s.resetMtprotoClientQuotas(renewed)
 	// Off the serial writer: a hanging node must not stall traffic accounting.
-	needRestart = s.applyTrafficRemotePlans(remotePlans) || needRestart
+	needRestart = s.applyTrafficRemotePlans(remotePlans, remoteTurns) || needRestart
 	if len(disabledNodeIDs) > 0 {
 		s.restartRemoteNodesOnDepletion(disabledNodeIDs)
 	}
