@@ -10,19 +10,28 @@ import { FormField } from '@/components/form/rhf';
 import { useClientOptions } from '@/api/queries/useClientOptions';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { RuleFormSchema, type RuleFormValues } from '@/schemas/xray';
-import { buildRemarkByTag, formatInboundTag, isApiRule } from './helpers';
+import {
+  arrJoin,
+  buildRemarkByTag,
+  formatInboundTag,
+  isApiRule,
+  resolveEffectiveRuleDomain,
+  resolveEffectiveRuleSource,
+} from './helpers';
 
 export interface RoutingRule {
   enabled?: boolean;
   comment?: string;
   type?: string;
-  domain?: string | string[];
-  ip?: string | string[];
+  domain?: string | string[] | null;
+  domains?: string | string[] | null;
+  ip?: string | string[] | null;
   port?: string;
   sourcePort?: string;
   vlessRoute?: string;
   network?: string;
-  sourceIP?: string | string[];
+  sourceIP?: string | string[] | null;
+  source?: string | string[] | null;
   user?: string | string[];
   inboundTag?: string[];
   protocol?: string[];
@@ -160,14 +169,14 @@ export default function RuleFormModal({
       methods.reset({
         enabled: rule.enabled !== false,
         comment: rule.comment || '',
-        domain: Array.isArray(rule.domain) ? rule.domain.join(',') : rule.domain || '',
-        ip: Array.isArray(rule.ip) ? rule.ip.join(',') : rule.ip || '',
+        domain: arrJoin(resolveEffectiveRuleDomain(rule)) ?? '',
+        ip: arrJoin(rule.ip) ?? '',
         port: rule.port || '',
         sourcePort: rule.sourcePort || '',
         vlessRoute: rule.vlessRoute || '',
         network: rule.network || '',
-        sourceIP: Array.isArray(rule.sourceIP) ? rule.sourceIP.join(',') : rule.sourceIP || '',
-        user: Array.isArray(rule.user) ? rule.user.join(',') : rule.user || '',
+        sourceIP: arrJoin(resolveEffectiveRuleSource(rule)) ?? '',
+        user: arrJoin(rule.user) ?? '',
         inboundTag: rule.inboundTag || [],
         protocol: rule.protocol || [],
         attrs: rule.attrs ? Object.entries(rule.attrs) : [],
@@ -203,7 +212,7 @@ export default function RuleFormModal({
       outboundTag: v.outboundTag === '' ? undefined : v.outboundTag,
       balancerTag: v.balancerTag === '' ? undefined : v.balancerTag,
     };
-    const managedKeys = new Set(Object.keys(built));
+    const managedKeys = new Set([...Object.keys(built), 'source', 'domains']);
     const out: Record<string, unknown> = {};
     if (rule) {
       for (const [key, value] of Object.entries(rule)) {

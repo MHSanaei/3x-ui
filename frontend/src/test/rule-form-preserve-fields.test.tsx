@@ -128,4 +128,244 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
 
     expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ user: ['office-proxy'] }));
   });
+
+  it('loads legacy source alias into Source IP and canonicalizes on save', () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{ type: 'field', ip: ['geoip:cn'], source: ['::0/0'], outboundTag: 'v6-out' }}
+        inboundTags={[]}
+        outboundTags={['v6-out', 'direct']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const sourceIpInput = screen.getAllByPlaceholderText(
+      '0.0.0.0/8, fc00::/7, geoip:ir',
+    )[0] as HTMLInputElement;
+    expect(sourceIpInput.value).toBe('::0/0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved).toMatchObject({ sourceIP: ['::0/0'], outboundTag: 'v6-out' });
+    expect(saved).not.toHaveProperty('source');
+  });
+
+  it('clears legacy source alias when Source IP input is emptied', () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{ type: 'field', source: ['::0/0'], outboundTag: 'v6-out' }}
+        inboundTags={[]}
+        outboundTags={['v6-out']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const sourceIpInput = screen.getAllByPlaceholderText('0.0.0.0/8, fc00::/7, geoip:ir')[0];
+    fireEvent.change(sourceIpInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved).not.toHaveProperty('sourceIP');
+    expect(saved).not.toHaveProperty('source');
+  });
+
+  it('prefers domains over domain when both are present (matching Xray router.go)', () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domain: ['full:first.example'],
+          domains: ['full:second.example'],
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved.domain).toEqual(['full:second.example']);
+    expect(saved).not.toHaveProperty('domains');
+  });
+
+  it('preserves reporter source and ip restriction when changing only outboundTag', () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          ip: ['geoip:cn'],
+          source: ['::0/0'],
+          outboundTag: 'v6-out',
+        }}
+        inboundTags={[]}
+        outboundTags={['v6-out', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const sourceIpInput = screen.getAllByPlaceholderText(
+      '0.0.0.0/8, fc00::/7, geoip:ir',
+    )[0] as HTMLInputElement;
+    expect(sourceIpInput.value).toBe('::0/0');
+
+    const selects = screen.getAllByRole('combobox');
+    const outboundSelect = selects[selects.length - 2];
+    fireEvent.mouseDown(outboundSelect);
+    fireEvent.click(screen.getByText('proxy', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved).toMatchObject({
+      ip: ['geoip:cn'],
+      sourceIP: ['::0/0'],
+      outboundTag: 'proxy',
+    });
+    expect(saved).not.toHaveProperty('source');
+  });
+
+  it('prefers sourceIP over source, keeps sourceIP-only and equal aliases, and preserves unknown matchers', () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          source: ['10.0.0.1'],
+          sourceIP: ['192.168.1.0/24'],
+          domain: ['same.example'],
+          domains: ['same.example'],
+          domainMatcher: 'mph',
+          futureMatcher: { mode: 'strict' },
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved).toMatchObject({
+      sourceIP: ['192.168.1.0/24'],
+      domain: ['same.example'],
+      domainMatcher: 'mph',
+      futureMatcher: { mode: 'strict' },
+    });
+    expect(saved).not.toHaveProperty('source');
+    expect(saved).not.toHaveProperty('domains');
+  });
+
+  it('does not fall back from explicit empty array aliases, falls back only on null/absent, and clears both aliases', () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+
+    const firstRender = renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domain: ['first.example'],
+          domains: [],
+          source: ['10.0.0.1'],
+          sourceIP: [],
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    let domainInput = screen.getByPlaceholderText('google.com, geosite:cn') as HTMLInputElement;
+    let sourceIpInput = screen.getAllByPlaceholderText(
+      '0.0.0.0/8, fc00::/7, geoip:ir',
+    )[0] as HTMLInputElement;
+    expect(domainInput.value).toBe('');
+    expect(sourceIpInput.value).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    let saved = onConfirm.mock.calls[0][0];
+    expect(saved).not.toHaveProperty('domain');
+    expect(saved).not.toHaveProperty('domains');
+    expect(saved).not.toHaveProperty('sourceIP');
+    expect(saved).not.toHaveProperty('source');
+
+    firstRender.unmount();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domain: ['fallback.example'],
+          domains: null,
+          source: ['::0/0'],
+          sourceIP: null,
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    domainInput = screen.getByPlaceholderText('google.com, geosite:cn') as HTMLInputElement;
+    sourceIpInput = screen.getAllByPlaceholderText(
+      '0.0.0.0/8, fc00::/7, geoip:ir',
+    )[0] as HTMLInputElement;
+
+    expect(domainInput.value).toBe('fallback.example');
+    expect(sourceIpInput.value).toBe('::0/0');
+
+    fireEvent.change(domainInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    saved = onConfirm.mock.calls[1][0];
+    expect(saved).not.toHaveProperty('domain');
+    expect(saved).not.toHaveProperty('domains');
+    expect(saved.sourceIP).toEqual(['::0/0']);
+    expect(saved).not.toHaveProperty('source');
+  });
 });

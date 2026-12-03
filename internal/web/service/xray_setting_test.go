@@ -3,11 +3,14 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/infra/conf"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestShouldSkipLegacyUnencryptedOutboundRejection(t *testing.T) {
@@ -356,5 +359,50 @@ func TestGetXrayConfig_DropsLuaScriptsTheCoreRefuses(t *testing.T) {
 	}
 	if _, err := dns.Build(); err != nil {
 		t.Fatalf("xray-core refuses the emitted dns: %v", err)
+	}
+}
+
+func TestGetXrayConfig_SourceAndDomainsAliasSemanticsPreserved(t *testing.T) {
+	setupConflictDB(t)
+
+	buildRouting := func(template string) *router.Config {
+		t.Helper()
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
+			t.Fatalf("saveSetting: %v", err)
+		}
+		cfg, err := (&XrayService{}).GetXrayConfig()
+		if err != nil {
+			t.Fatalf("GetXrayConfig: %v", err)
+		}
+		rc := new(conf.RouterConfig)
+		if err := json.Unmarshal(cfg.RouterConfig, rc); err != nil {
+			t.Fatalf("decode routing: %v", err)
+		}
+		built, err := rc.Build()
+		if err != nil {
+			t.Fatalf("router.Build: %v", err)
+		}
+		return built
+	}
+
+	beforeSave := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"v6-out"}],
+		"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["198.51.100.0/24"],"source":["::0/0"],"domain":["domain:first.example"],"domains":["domain:second.example"],"domainMatcher":"mph","outboundTag":"v6-out"}]}}`)
+
+	afterSave := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"v6-out"}],
+		"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["198.51.100.0/24"],"sourceIP":["::0/0"],"domain":["domain:second.example"],"domainMatcher":"mph","outboundTag":"v6-out"}]}}`)
+
+	if !proto.Equal(beforeSave, afterSave) {
+		t.Fatalf("compiled router config changed after frontend canonicalization:\nbefore=%+v\nafter=%+v", beforeSave, afterSave)
+	}
+	if len(afterSave.Rule) != 1 || len(afterSave.Rule[0].SourceIp) != 1 || afterSave.Rule[0].SourceIp[0].GetCustom().GetCidr() == nil {
+		t.Fatalf("expected 1 routing rule with ::0/0 source CIDR, got %+v", afterSave.Rule)
+	}
+	if len(afterSave.Rule[0].Domain) != 1 || afterSave.Rule[0].Domain[0].GetCustom().GetValue() != "second.example" {
+		t.Fatalf("expected domains alias to override domain, got %+v", afterSave.Rule[0].Domain)
+	}
+	cidr := afterSave.Rule[0].SourceIp[0].GetCustom().GetCidr()
+	ipNet := &net.IPNet{IP: cidr.Ip, Mask: net.CIDRMask(int(cidr.Prefix), len(cidr.Ip)*8)}
+	if !ipNet.Contains(net.ParseIP("2001:db8::1")) || ipNet.Contains(net.ParseIP("192.0.2.1")) {
+		t.Fatalf("expected ::0/0 rule to match IPv6 and exclude IPv4, got %s", ipNet.String())
 	}
 }

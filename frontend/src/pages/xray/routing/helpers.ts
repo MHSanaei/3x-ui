@@ -6,6 +6,31 @@ export function arrJoin(v: unknown): string | undefined {
   return String(v);
 }
 
+export interface RuleAliasFields {
+  domain?: unknown;
+  domains?: unknown;
+  sourceIP?: unknown;
+  source?: unknown;
+}
+
+/**
+ * Resolve the effective domain matcher using Xray's `infra/conf/router.go`
+ * precedence: `domain` is parsed first and overwritten by `domains` whenever
+ * `domains` is non-null (including an explicit empty array `[]`).
+ */
+export function resolveEffectiveRuleDomain(rule: RuleAliasFields): unknown {
+  return rule.domains ?? rule.domain;
+}
+
+/**
+ * Resolve the effective source matcher using Xray's `infra/conf/router.go`
+ * precedence: `sourceIP` wins whenever non-null (including an explicit empty
+ * array `[]`), falling back to `source` only when `sourceIP` is null/absent.
+ */
+export function resolveEffectiveRuleSource(rule: RuleAliasFields): unknown {
+  return rule.sourceIP ?? rule.source;
+}
+
 /**
  * Translate a table row's positional index into that rule's index in the full,
  * unfiltered routing.rules array. The table hides balancer-loopback rules but
