@@ -358,6 +358,15 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL inbound move reservations
+        run: |
+          set -o pipefail
+          go test ./internal/database/inboundmove -count=1 -v | tee /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestReservationsSurviveLostReplyAndProcessRestart ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestConcurrentReservationsHaveOneWinnerAndCancellationKeepsHistory ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestParticipantRejectsStaleEpochAndKeepsReleasedReceipts ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestFailedCancellationRollsBackPhaseAndFence ' /tmp/postgres-inbound-move.log
+
       - name: PostgreSQL node fleet count regressions
         run: |
           set -o pipefail

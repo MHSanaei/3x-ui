@@ -2,6 +2,8 @@ package database
 
 import (
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -214,22 +216,23 @@ func TestMigrateData_FailedCopyLeavesDestinationUntouched(t *testing.T) {
 	}
 }
 
-func TestCopyPendingClientDeletesAcceptsLegacySourceAndPreservesNewRows(t *testing.T) {
-	openDB := func(path string) *gorm.DB {
-		t.Helper()
-		db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: logger.Discard})
-		if err != nil {
-			t.Fatal(err)
-		}
-		conn, err := db.DB()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		return db
+func openCopyTestDB(t *testing.T, path string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
 	}
-	src := openDB(t.TempDir() + "/source.db")
-	dst := openDB(t.TempDir() + "/destination.db")
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return db
+}
+
+func TestCopyPendingClientDeletesAcceptsLegacySourceAndPreservesNewRows(t *testing.T) {
+	src := openCopyTestDB(t, t.TempDir()+"/source.db")
+	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")
 	pending := &model.NodePendingClientDelete{NodeId: 1, Email: "pending@example.test", ClientId: 3, Generation: "queue-generation", LastAttemptAt: 17}
 	if err := dst.AutoMigrate(pending); err != nil {
 		t.Fatal(err)
@@ -249,5 +252,46 @@ func TestCopyPendingClientDeletesAcceptsLegacySourceAndPreservesNewRows(t *testi
 	var got model.NodePendingClientDelete
 	if err := dst.Take(&got).Error; err != nil || got != *pending {
 		t.Fatalf("copied delete intent = %+v, want %+v (%v)", got, pending, err)
+	}
+}
+
+func TestCopyInboundMoveTablesAcceptLegacySourceAndPreserveReservations(t *testing.T) {
+	src := openCopyTestDB(t, t.TempDir()+"/source.db")
+	dst := openCopyTestDB(t, t.TempDir()+"/destination.db")
+	inboundID, resource := 7, "tag:target"
+	job := &model.InboundMoveJob{
+		Epoch: 42, OperationID: "d2670194-3828-45f1-ae2d-36f73d299c03", InboundID: inboundID,
+		ActiveInboundID: &inboundID, DestinationNodeID: 4, Phase: "recovery_required",
+		SnapshotDigest: strings.Repeat("a", 64),
+	}
+	receipt := &model.InboundMoveParticipant{
+		Epoch: job.Epoch, OperationID: job.OperationID, InboundID: job.InboundID,
+		Role: "destination", CoordinatorGUID: "coordinator", Resource: resource,
+		ActiveResource: &resource, SnapshotDigest: job.SnapshotDigest,
+	}
+	for _, row := range []any{job, receipt} {
+		if err := dst.AutoMigrate(row); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := copyTable(src, dst, row); err != nil || n != 0 {
+			t.Fatalf("copy %T from legacy source = %d, %v", row, n, err)
+		}
+		if err := src.AutoMigrate(row); err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if n, err := copyTable(src, dst, row); err != nil || n != 1 {
+			t.Fatalf("copy persisted %T = %d, %v", row, n, err)
+		}
+	}
+	var gotJob model.InboundMoveJob
+	if err := dst.Take(&gotJob).Error; err != nil || !reflect.DeepEqual(gotJob, *job) {
+		t.Fatalf("copied job = %+v, want %+v (%v)", gotJob, *job, err)
+	}
+	var gotReceipt model.InboundMoveParticipant
+	if err := dst.Take(&gotReceipt).Error; err != nil || !reflect.DeepEqual(gotReceipt, *receipt) {
+		t.Fatalf("copied receipt = %+v, want %+v (%v)", gotReceipt, *receipt, err)
 	}
 }

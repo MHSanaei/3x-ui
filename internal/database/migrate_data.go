@@ -67,6 +67,8 @@ func migrationModels() []any {
 		&model.XrayTrafficReceipt{},
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
+		&model.InboundMoveJob{},
+		&model.InboundMoveParticipant{},
 	}
 }
 
@@ -264,8 +266,9 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	}
 	order := strings.Join(stmt.Schema.PrimaryFieldDBNames, ", ")
 	table := stmt.Schema.Table
-	if _, optional := mdl.(*model.NodePendingClientDelete); optional {
-		// Backups predating the outbox have no pending deletes to copy.
+	switch mdl.(type) {
+	case *model.NodePendingClientDelete, *model.InboundMoveJob, *model.InboundMoveParticipant:
+		// Older backups can predate these tables; the destination starts empty.
 		tables, err := src.Migrator().GetTables()
 		if err != nil {
 			return 0, err

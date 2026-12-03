@@ -593,6 +593,12 @@ for AutoMigrate in `internal/database/db.go`.
 9. **Cross-cutting notifications go through `internal/eventbus/`** — publish an event instead
    of importing the Telegram/Discord/email services into producers.
 
+### Inbound move reservations (#7237)
+
+`internal/database/inboundmove` stores coordinator jobs and participant receipts in SQLite and PostgreSQL. Jobs bind a UUID to one logical inbound, its source and destination, and a snapshot digest. The generated job ID is the epoch. Participant receipts track a panel-local resource and the newest epoch seen for that coordinator and inbound. Reservations survive restarts, and releasing them retains the receipts for idempotent retries. The rows contain digests and identifiers only. They are included in database migration alongside panel state.
+
+This persistence layer has no public route or background worker. Before enabling moves, ordinary writes, reconciliation and traffic accounting must honor the reservations in the same synchronization scope. Execution and recovery checkpoints retain the coordinator reservation. A participant release requires verified evidence that its resource is safe to release. After a restore, runtime and participant state must be reverified before resuming any job.
+
 ---
 
 ## 9. Build / Test / Lint (verify your changes)
