@@ -58,10 +58,7 @@ func (j *NodeHeartbeatJob) Run() {
 		logger.Warning("node heartbeat: load nodes failed:", err)
 		return
 	}
-	j.nodeService.RetainEnabledNodeDescendants(nodes)
-	if len(nodes) == 0 {
-		return
-	}
+	j.nodeService.PruneNodeDescendants(nodes)
 
 	sem := make(chan struct{}, nodeHeartbeatConcurrency)
 	var wg sync.WaitGroup
@@ -89,6 +86,10 @@ func (j *NodeHeartbeatJob) Run() {
 	if !websocket.HasClients() {
 		return
 	}
+	if len(nodes) == 0 {
+		websocket.BroadcastNodes([]*service.NodeView{})
+		return
+	}
 	updated, err := j.nodeService.GetNodeTreeView()
 	if err != nil {
 		logger.Warning("node heartbeat: load nodes for broadcast failed:", err)
@@ -110,14 +111,13 @@ func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 		logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
 	}
 	// Learn the nodes this node manages so the panel can surface them as
-	// transitive sub-nodes (#4983). Fresh context — the probe budget above may
-	// be spent. Drop them when the node is unreachable.
+	// transitive sub-nodes (#4983). Use a fresh context after the status probe.
 	if patch.Status == "online" {
 		dctx, dcancel := context.WithTimeout(context.Background(), nodeHeartbeatRequestTimeout)
 		j.nodeService.RefreshDescendants(dctx, n)
 		dcancel()
 	} else {
-		j.nodeService.ClearDescendants(n.Id)
+		j.nodeService.MarkDescendantsUnreachable(n.Id)
 	}
 	return patch
 }

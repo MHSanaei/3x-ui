@@ -222,6 +222,7 @@ export const ClientHydrateSchema = z.object({
 });
 
 export const BulkAdjustResultSchema = z.object({
+  skippedCount: z.number().optional(),
   adjusted: z.number(),
   skipped: z.array(z.object({ email: z.string(), reason: z.string() })).optional(),
   externalLinks: z
@@ -230,6 +231,7 @@ export const BulkAdjustResultSchema = z.object({
 });
 
 export const BulkDeleteResultSchema = z.object({
+  skippedCount: z.number().optional(),
   deleted: z.number(),
   skipped: z.array(z.object({ email: z.string(), reason: z.string() })).optional(),
 });
@@ -286,7 +288,7 @@ export const OnlineByNodeSchema = z
   .transform((v) => v ?? {});
 
 export const ActiveInboundsByNodeSchema = z
-  .record(z.string(), nullableStringArray)
+  .record(z.string(), z.array(z.string()).nullable())
   .nullable()
   .transform((v) => v ?? {});
 

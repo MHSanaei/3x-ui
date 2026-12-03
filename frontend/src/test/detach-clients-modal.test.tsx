@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 
 import DetachClientsModal from '@/pages/inbounds/clients/DetachClientsModal';
 import { DBInbound } from '@/models/dbinbound';
+import { HttpUtil, Msg } from '@/utils';
 
 import { renderWithProviders } from './test-utils';
 
@@ -27,10 +28,153 @@ function sourceInbound() {
 }
 
 describe('DetachClientsModal', () => {
-  it('lists the attached clients when first mounted already open', async () => {
+  it('uses the bounded server page instead of rendering embedded settings clients', async () => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(
+      new Msg(true, '', {
+        items: [{ id: 12, email: 'server@test', comment: '', enable: true, inScope: false }],
+        total: 50000,
+        attached: 50000,
+      }),
+    );
     renderWithProviders(<DetachClientsModal open source={sourceInbound()} onClose={() => {}} />);
 
-    expect(await screen.findByText('alice@test')).toBeTruthy();
-    expect(screen.getByText('bob@test')).toBeTruthy();
+    expect(await screen.findByText('server@test')).toBeTruthy();
+    expect(screen.queryByText('alice@test')).toBeNull();
+    expect(get).toHaveBeenCalledWith(
+      '/panel/api/clients/detachCandidates',
+      expect.objectContaining({ inboundId: 7, page: 1 }),
+      expect.anything(),
+    );
+  });
+
+  it('keeps page and frozen selections separate and sends only the scope and exclusions', async () => {
+    const status = '/panel/api/clients/bulkDetach/job-1';
+    const get = vi.spyOn(HttpUtil, 'get').mockImplementation(async (url, params) => {
+      if (url === status) {
+        return new Msg(true, '', {
+          running: false,
+          processed: 49999,
+          total: 49999,
+          result: { detached: 49998, skipped: 1, errors: 0 },
+        });
+      }
+      const { page, search, scopeToken } = params as {
+        page: number;
+        search: string;
+        scopeToken?: string;
+      };
+      const id = page === 2 || search ? 101 : 1;
+      return new Msg(true, '', {
+        items: [
+          {
+            id,
+            email: 'client-' + id + '@test',
+            comment: '',
+            enable: true,
+            inScope: Boolean(scopeToken),
+          },
+        ],
+        total: search ? 1 : 50000,
+        attached: 50000,
+      });
+    });
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockImplementation(
+        async (url) =>
+          new Msg(
+            true,
+            '',
+            url.endsWith('/freeze') ? { scopeToken: 'frozen', total: 50000 } : { jobId: 'job-1' },
+          ),
+      );
+    const detached = vi.fn();
+    const close = vi.fn();
+    renderWithProviders(
+      <DetachClientsModal open source={sourceInbound()} onClose={close} onDetached={detached} />,
+    );
+    await screen.findByText('client-1@test');
+    fireEvent.click(screen.getByRole('button', { name: 'Select this page' }));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    fireEvent.click(screen.getByText('2', { exact: true }));
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ page: 2 }),
+        expect.anything(),
+      ),
+    );
+    await screen.findByText('client-101@test');
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLInputElement>('checkbox', { name: 'client-101@test' }).checked,
+    ).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Select all attached clients' }));
+    const choice = () =>
+      screen.getByRole<HTMLInputElement>('checkbox', { name: 'client-101@test' });
+    await waitFor(() => expect(choice().checked).toBe(true));
+    fireEvent.click(choice());
+    expect(screen.getByText('49999 selected')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), {
+      target: { value: '101' },
+    });
+    await waitFor(() => expect(choice().checked).toBe(false));
+    fireEvent.click(choice());
+    expect(screen.getByText('50000 selected')).toBeTruthy();
+    fireEvent.click(choice());
+    fireEvent.click(screen.getByRole('button', { name: 'Detach Clients' }));
+    await waitFor(() => expect(detached).toHaveBeenCalledTimes(1));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/clients/bulkDetach',
+      {
+        requestId: expect.any(String),
+        inboundIds: [7],
+        selection: { mode: 'allMatching', scopeToken: 'frozen', excludedClientIds: [101] },
+      },
+      expect.anything(),
+    );
+  });
+
+  it('ignores an older search response after the server page has changed', async () => {
+    let release!: (value: Msg) => void;
+    const old = new Promise<Msg>((resolve) => {
+      release = resolve;
+    });
+    const get = vi.spyOn(HttpUtil, 'get').mockImplementation(async (_url, params) => {
+      const { search } = params as { search: string };
+      if (search === 'old') return old;
+      return new Msg(true, '', {
+        items: [
+          { id: 2, email: search + '-current@test', comment: '', enable: true, inScope: false },
+        ],
+        total: 1,
+        attached: 2,
+      });
+    });
+    renderWithProviders(<DetachClientsModal open source={sourceInbound()} onClose={() => {}} />);
+    await screen.findByText('-current@test');
+    const search = screen.getByRole('searchbox', { name: 'Search' });
+    fireEvent.change(search, { target: { value: 'old' } });
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ search: 'old' }),
+        expect.anything(),
+      ),
+    );
+    fireEvent.change(search, { target: { value: 'new' } });
+    await screen.findByText('new-current@test');
+    await act(async () =>
+      release(
+        new Msg(true, '', {
+          items: [{ id: 3, email: 'stale@test', comment: '', enable: true }],
+          total: 1,
+          attached: 2,
+        }),
+      ),
+    );
+    expect(screen.queryByText('stale@test')).toBeNull();
+    expect(screen.getByText('new-current@test')).toBeTruthy();
   });
 });

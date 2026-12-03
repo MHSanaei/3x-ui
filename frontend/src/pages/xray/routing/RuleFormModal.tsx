@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Form, Input, Modal, Select, Space, Switch } from 'antd';
 import { PlusOutlined, MinusOutlined } from '@ant-design/icons';
@@ -71,6 +71,73 @@ function csv(value: string): string[] {
     .filter(Boolean);
 }
 
+function RoutingUserField({ active }: { active: boolean }) {
+  const { t } = useTranslation();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const { data, isFetching, isError } = useClientOptions(
+    active && pickerOpen ? search.trim() : null,
+  );
+  const user = useWatch<RuleFormValues, 'user'>({ name: 'user' }) ?? '';
+  const selectedUsers = useMemo(() => csv(user), [user]);
+  const options = useMemo(
+    () =>
+      [...new Set([...(data ?? []), ...selectedUsers])].map((email) => ({
+        value: email,
+        label: email,
+      })),
+    [data, selectedUsers],
+  );
+  const status = isFetching
+    ? t('loading')
+    : isError
+      ? t('pages.xray.ruleForm.userLoadError')
+      : !data?.length
+        ? t('pages.xray.ruleForm.userEmpty')
+        : undefined;
+  const showStatusInMenu = Boolean(search || options.length);
+
+  return (
+    <FormField
+      name="user"
+      label={t('pages.xray.ruleForm.user')}
+      tooltip={t('pages.xray.rules.useComma')}
+      transform={{
+        input: (value) => csv(typeof value === 'string' ? value : ''),
+        output: (value) => (Array.isArray(value) ? value.join(',') : ''),
+      }}
+      onAfterChange={() => setSearch('')}
+    >
+      <Select
+        mode="tags"
+        tagRender={selectTagRender}
+        tokenSeparators={[',']}
+        allowClear
+        loading={isFetching}
+        placeholder={t('pages.xray.ruleForm.userPlaceholder')}
+        open={active && pickerOpen}
+        onOpenChange={(next) => {
+          setPickerOpen(next);
+          if (!next) setSearch('');
+        }}
+        showSearch={{ searchValue: search, onSearch: setSearch, filterOption: false }}
+        notFoundContent={<span role="status">{status}</span>}
+        popupRender={(menu) => (
+          <>
+            {menu}
+            {showStatusInMenu && status && (
+              <div role="status" className="px-8 py-4">
+                {status}
+              </div>
+            )}
+          </>
+        )}
+        options={options}
+      />
+    </FormField>
+  );
+}
+
 export default function RuleFormModal({
   open,
   rule,
@@ -86,21 +153,6 @@ export default function RuleFormModal({
 
   const { data: inboundOptions } = useInboundOptions();
   const remarkByTag = useMemo(() => buildRemarkByTag(inboundOptions || []), [inboundOptions]);
-  const {
-    data: clientEmails = [],
-    isFetching: clientsLoading,
-    isError: clientsError,
-  } = useClientOptions(open);
-  const user = useWatch({ control: methods.control, name: 'user' }) ?? '';
-  const selectedUsers = useMemo(() => csv(user), [user]);
-  const userOptions = useMemo(
-    () =>
-      [...new Set([...clientEmails, ...selectedUsers])].map((email) => ({
-        value: email,
-        label: email,
-      })),
-    [clientEmails, selectedUsers],
-  );
 
   useEffect(() => {
     if (!open) return;
@@ -286,33 +338,7 @@ export default function RuleFormModal({
             <GeoTokenInput kind="domain" placeholder="google.com, geosite:cn" />
           </FormField>
 
-          <FormField
-            name="user"
-            label={t('pages.xray.ruleForm.user')}
-            tooltip={t('pages.xray.rules.useComma')}
-            transform={{
-              input: (value) => csv(typeof value === 'string' ? value : ''),
-              output: (value) => (Array.isArray(value) ? value.join(',') : ''),
-            }}
-          >
-            <Select
-              mode="tags"
-              tagRender={selectTagRender}
-              tokenSeparators={[',']}
-              allowClear
-              loading={clientsLoading}
-              placeholder={t('pages.xray.ruleForm.userPlaceholder')}
-              showSearch={{ optionFilterProp: 'label' }}
-              notFoundContent={
-                clientsLoading
-                  ? t('loading')
-                  : clientsError
-                    ? t('pages.xray.ruleForm.userLoadError')
-                    : t('pages.xray.ruleForm.userEmpty')
-              }
-              options={userOptions}
-            />
-          </FormField>
+          <RoutingUserField key={String(open)} active={open} />
 
           <FormField
             name="port"
