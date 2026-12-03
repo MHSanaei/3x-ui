@@ -75,18 +75,77 @@ func (c *nodeMergeCache) restoreInboundAliases(nodeID int, snap *runtime.Traffic
 	return aliases, true
 }
 
+type snapshotClientVersion struct {
+	ClientID         int
+	SnapshotRevision string
+	Elsewhere        bool
+}
+
+func masterSnapshotClientVersions(db *gorm.DB, nodeID int) ([]snapshotClientVersion, error) {
+	var clients []snapshotClientVersion
+	err := db.Raw(`SELECT c.id AS client_id, c.snapshot_revision, EXISTS (
+		SELECT 1 FROM client_inbounds other
+		JOIN inbounds host ON host.id = other.inbound_id
+		WHERE other.client_id = c.id AND (host.node_id IS NULL OR host.node_id <> ?)
+	) AS elsewhere
+	FROM (
+		SELECT DISTINCT ci.client_id FROM client_inbounds ci
+		JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.node_id = ?
+	) attached JOIN clients c ON c.id = attached.client_id
+	ORDER BY c.id`, nodeID, nodeID).Scan(&clients).Error
+	return clients, err
+}
+
+// fullMasterSnapshotMemberships is the compatibility path when an inbound's
+// token is missing or invalid. It is also the baseline for the revision benchmark.
+func fullMasterSnapshotMemberships(db *gorm.DB, nodeID int) ([]snapshotMembershipVersion, error) {
+	var links []snapshotMembershipVersion
+	err := db.Table("client_inbounds ci").Select("ci.*, c.snapshot_revision").
+		Joins("JOIN clients c ON c.id = ci.client_id").
+		Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").
+		Where("ib.node_id = ?", nodeID).Order("ci.inbound_id, ci.client_id").Scan(&links).Error
+	return links, err
+}
+
 // Database revisions validate both sides before a structural cache can be reused.
-func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot, node *model.Node, selfKey string) (string, []snapshotInboundVersion, error) {
+func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot, node *model.Node, selfKey string) (string, []snapshotInboundVersion, bool, error) {
 	if snap.StructuralRevision == "" {
-		return "", nil, nil
+		return "", nil, false, nil
+	}
+	var inboundRows []struct {
+		ID                 int
+		SnapshotRevision   string
+		Up, Down           int64
+		MembershipRevision string
+	}
+	if err := db.Table("inbounds ib").
+		Select("ib.id, ib.snapshot_revision, ib.up, ib.down, COALESCE(m.revision, '') AS membership_revision").
+		Joins("LEFT JOIN inbound_membership_revisions m ON m.inbound_id = ib.id").
+		Where("ib.node_id = ?", nodeID).Order("ib.id").Scan(&inboundRows).Error; err != nil {
+		return "", nil, false, err
 	}
 	var versions []snapshotInboundVersion
-	if err := db.Table("inbounds").Select("id, snapshot_revision, up, down").Where("node_id = ?", nodeID).Order("id").Scan(&versions).Error; err != nil {
-		return "", nil, err
+	var membershipTokens []string
+	valid := true
+	for _, row := range inboundRows {
+		versions = append(versions, snapshotInboundVersion{ID: row.ID, SnapshotRevision: row.SnapshotRevision, Up: row.Up, Down: row.Down})
+		membershipTokens = append(membershipTokens, row.MembershipRevision)
+		if token, err := hex.DecodeString(row.MembershipRevision); err != nil || len(token) != 16 {
+			valid = false
+		}
 	}
-	var links []snapshotMembershipVersion
-	if err := db.Table("client_inbounds ci").Select("ci.*, c.snapshot_revision").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.node_id = ?", nodeID).Order("ci.inbound_id, ci.client_id").Scan(&links).Error; err != nil {
-		return "", nil, err
+	clients, err := masterSnapshotClientVersions(db, nodeID)
+	if err != nil {
+		return "", nil, false, err
+	}
+	var memberships any = membershipTokens
+	mode := "membership-v1"
+	if !valid {
+		mode = "full-memberships"
+		memberships, err = fullMasterSnapshotMemberships(db, nodeID)
+		if err != nil {
+			return "", nil, false, err
+		}
 	}
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
@@ -103,12 +162,12 @@ func masterSnapshotRevision(db *gorm.DB, nodeID int, snap *runtime.TrafficSnapsh
 	}
 	aliases := append([]string(nil), snap.ManagedAliases...)
 	slices.Sort(aliases)
-	for _, v := range []any{snap.StructuralRevision, node.Guid, node.InboundSyncMode, node.InboundTags, selfKey, ids, aliases, structural, links} {
+	for _, v := range []any{snap.StructuralRevision, node.Guid, node.InboundSyncMode, node.InboundTags, selfKey, ids, aliases, structural, mode, memberships, clients} {
 		if err := enc.Encode(v); err != nil {
-			return "", nil, err
+			return "", nil, false, err
 		}
 	}
-	return hex.EncodeToString(hash.Sum(nil)), versions, nil
+	return hex.EncodeToString(hash.Sum(nil)), versions, valid, nil
 }
 
 func snapshotLifecycleRevision(rows []xray.ClientTraffic) string {
