@@ -18,6 +18,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/mtproto"
@@ -1685,6 +1686,13 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	return inbound, needRestart, err
 }
 
+func differentInboundHosts(a, b *int) bool {
+	if a == nil || b == nil {
+		return a != b
+	}
+	return *a != *b
+}
+
 func (s *InboundService) DelInbound(id int) (bool, error) {
 	defer InvalidateSubData()
 	needRestart, nodePush, err := s.delInbound(id)
@@ -1744,6 +1752,17 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var stored model.Inbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "node_id", "tag").
+			Where("id = ?", id).Find(&stored).Error; err != nil {
+			return err
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
+			return err
+		}
+		if loadErr == nil && stored.Id != 0 && (differentInboundHosts(ib.NodeID, stored.NodeID) || ib.Tag != stored.Tag) {
+			return inboundmove.ErrIdentityMismatch
+		}
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
 		}
@@ -2167,8 +2186,14 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		// Re-read inside the writer: a traffic tick since the read above moved the
 		// counters and may have renewed or disabled clients.
 		stored := &model.Inbound{}
-		if err := tx.First(stored, inbound.Id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(stored, inbound.Id).Error; err != nil {
 			return err
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, stored.Id); err != nil {
+			return err
+		}
+		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
+			return inboundmove.ErrIdentityMismatch
 		}
 		running := *stored
 		oldInbound = stored
