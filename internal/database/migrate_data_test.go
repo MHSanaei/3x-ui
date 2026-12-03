@@ -329,10 +329,14 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 	require(src.Create(&model.Node{Id: 4, Name: "destination", Address: "192.0.2.1", Enable: true}).Error)
 	digest := strings.Repeat("a", 64)
 	jobs := []model.InboundMoveJob{
-		{Epoch: 5000, OperationID: "d2670194-3828-45f1-ae2d-36f73d299c03", InboundID: inboundID,
-			DestinationNodeID: 4, SnapshotDigest: digest, Phase: "cancelled"},
-		{Epoch: 9000, OperationID: "9552a237-c1fd-46f2-a325-894db62ceb25", InboundID: inboundID,
-			ActiveInboundID: &inboundID, DestinationNodeID: 4, SnapshotDigest: digest, Phase: "recovery_required"},
+		{
+			Epoch: 5000, OperationID: "d2670194-3828-45f1-ae2d-36f73d299c03", InboundID: inboundID,
+			DestinationNodeID: 4, SnapshotDigest: digest, Phase: "cancelled",
+		},
+		{
+			Epoch: 9000, OperationID: "9552a237-c1fd-46f2-a325-894db62ceb25", InboundID: inboundID,
+			ActiveInboundID: &inboundID, DestinationNodeID: 4, SnapshotDigest: digest, Phase: "recovery_required",
+		},
 	}
 	receipts := make([]model.InboundMoveParticipant, 0, len(jobs))
 	for _, job := range jobs {
