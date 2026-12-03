@@ -140,6 +140,23 @@ func cachedDescendants(nodes []*model.Node) []model.NodeSummary {
 	return out
 }
 
+func preferDescendantObservation(candidate, current *model.Node, now time.Time) bool {
+	next, previous := liveNodeTelemetry(candidate, now), liveNodeTelemetry(current, now)
+	if next != nil {
+		return previous == nil || next.SampledAt > previous.SampledAt
+	}
+	if previous != nil {
+		return false
+	}
+	candidateOnline := candidate.Enable && candidate.Status == "online"
+	currentOnline := current.Enable && current.Status == "online"
+	if candidateOnline != currentOnline {
+		return candidateOnline
+	}
+	// A known state is more informative than the placeholder from a lost branch.
+	return current.Status == "unknown" && candidate.Status != "unknown"
+}
+
 // GetNodeTree returns the direct nodes plus any transitive sub-nodes learned
 // from them, with per-GUID counts so each node shows only the inbounds/online
 // it physically hosts (#4983). Direct nodes carry the master's own GUID as
@@ -165,7 +182,8 @@ func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeF
 		}
 	}
 
-	seen := make(map[string]struct{})
+	now := time.Now()
+	indexByGUID := make(map[string]int)
 	var transitive []*model.Node
 	for _, sum := range cachedDescendants(nodes) {
 		if sum.Guid == "" || sum.Guid == selfGuid {
@@ -174,11 +192,7 @@ func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeF
 		if _, ok := directGuids[sum.Guid]; ok {
 			continue // already shown as a direct node
 		}
-		if _, ok := seen[sum.Guid]; ok {
-			continue
-		}
-		seen[sum.Guid] = struct{}{}
-		transitive = append(transitive, &model.Node{
+		descendant := &model.Node{
 			Guid:          sum.Guid,
 			ParentGuid:    sum.ParentGuid,
 			Name:          sum.Name,
@@ -196,7 +210,17 @@ func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeF
 			Enable:        sum.Enabled == nil || *sum.Enabled,
 			BasePath:      sum.BasePath,
 			Telemetry:     sum.Telemetry,
-		})
+		}
+		if index, ok := indexByGUID[sum.Guid]; ok {
+			// Replace in place to preserve row order. Equal observations keep
+			// the first parent (ListOperational orders parents by ascending ID).
+			if preferDescendantObservation(descendant, transitive[index], now) {
+				transitive[index] = descendant
+			}
+			continue
+		}
+		indexByGUID[sum.Guid] = len(transitive)
+		transitive = append(transitive, descendant)
 	}
 	all := append(nodes, transitive...)
 	master, fleet, err := s.countNodeFleet(all, selfGuid, overview)
