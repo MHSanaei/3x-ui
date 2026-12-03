@@ -315,10 +315,10 @@ jobs:
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-snapshot.log || true)
-          if [ "$passed" -ne 16 ]; then
-            echo "expected 16 passing node snapshot tests, got $passed" >&2
+          if [ "$passed" -ne 17 ]; then
+            echo "expected 17 passing node snapshot tests, got $passed" >&2
             exit 1
           fi
 
