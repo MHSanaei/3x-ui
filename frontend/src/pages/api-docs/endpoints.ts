@@ -1703,14 +1703,18 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/clients/bulkAdjust',
-        description: bulkClientNodeApplyDescription,
         summary:
           'Shift expiry and/or traffic quota for many clients in one call. addDays/addBytes may be negative. Clients with unlimited expiry (expiryTime=0) or unlimited traffic (totalGB=0) are skipped for the corresponding field — bulk extend never converts unlimited to limited. A client that was auto-disabled solely because it was depleted (expired or over quota) is automatically re-enabled — locally and on its node — when the adjustment lifts it out of depletion; a manually-disabled or still-depleted client is left disabled. The optional flow directive sets the XTLS flow on every client: "none" clears it, "xtls-rprx-vision"/"xtls-rprx-vision-udp443" set it where the inbound supports it (omit or "" to leave it unchanged). The optional limitHwid sets maximum registered devices (0 = unlimited). The optional adTag sets MTProto Telegram sponsor channel ("none" clears). Alternatively, send externalLinks to append external share links and http(s) subscriptions to each selected client in one transaction. This mode cannot be combined with other adjustments. Existing entries, metadata, and ordering are preserved. Duplicates match (kind, value) per client, including repeated input rows; the first entry wins. Missing clients are not written and appear in skipped. externalLinks.added counts inserted rows, externalLinks.skipped counts duplicate rows across found clients, externalLinks.errors counts missing clients, and adjusted counts clients receiving at least one new row. Validation or database failure aborts the whole append without writes. Repeating an append is idempotent and does not restart Xray.',
+        description:
+          bulkClientNodeApplyDescription +
+          ' Send emails for explicit clients or group for server-resolved members. Optionally send an unfiltered remove scopeToken from clientPage to reject stale membership while excluding clients created after the scope was frozen. Clients are checked before their first write. If a client changes groups after its first commit, the adjustment continues for the same client identity. Group responses include skippedCount and at most 20 representative skip records.',
         requestSchema: {
           type: 'object',
-          required: ['emails'],
+          oneOf: [{ required: ['emails'] }, { required: ['group'] }],
           properties: {
             emails: { type: 'array', items: { type: 'string' }, minItems: 1 },
+            group: { type: 'string', minLength: 1 },
+            scopeToken: { type: 'string' },
             addDays: { type: 'integer' },
             addBytes: { type: 'integer' },
             flow: { type: 'string' },
@@ -1769,10 +1773,22 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/clients/bulkDel',
-        description: bulkClientNodeApplyDescription,
         summary:
-          'Delete many clients in one call. The server processes the list sequentially so each delete sees the committed state of the previous one — avoids the race the per-email fan-out had on the panel side. Pass keepTraffic=true to retain the xray_client_traffic rows after deletion.',
-        body: '{\n  "emails": ["alice", "bob"],\n  "keepTraffic": false\n}',
+          'Delete clients identified by emails or by a server-resolved group. Set keepTraffic to retain client counters.',
+        description:
+          bulkClientNodeApplyDescription +
+          ' For group deletion, an unfiltered remove scopeToken from clientPage rejects stale membership before planning. Clients that leave the scope during the operation are skipped. Group responses include skippedCount and at most 20 representative skip records.',
+        requestSchema: {
+          type: 'object',
+          oneOf: [{ required: ['emails'] }, { required: ['group'] }],
+          properties: {
+            emails: { type: 'array', items: { type: 'string' } },
+            group: { type: 'string', minLength: 1 },
+            scopeToken: { type: 'string' },
+            keepTraffic: { type: 'boolean' },
+          },
+        },
+        body: JSON.stringify({ emails: ['alice', 'bob'], keepTraffic: false }, null, 2),
         responseSchema: 'BulkDeleteResult',
       },
       {
@@ -1788,15 +1804,43 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/groups/bulkAdd',
         summary:
-          "Add many clients to a group in one call. Updates clients.group_name and patches the matching client entry inside every owning inbound's settings JSON in a single transaction. If the group name does not yet exist (in client_groups or as a derived label), it is auto-created as a persistent group. To clear the group label, use /groups/bulkRemove instead.",
-        body: '{\n  "emails": ["alice", "bob"],\n  "group": "customer-a"\n}',
+          "Move clients into a group and update every owning inbound's settings in the same transaction.",
+        description:
+          'Send one of emails, inboundId, or selection with the target group. Emails and inboundId can create the group. A picker selection targets an existing group and excludes current members. Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. A stale selection makes no changes.',
+        requestSchema: {
+          type: 'object',
+          required: ['group'],
+          oneOf: [
+            { required: ['emails'] },
+            { required: ['inboundId'] },
+            { required: ['selection'] },
+          ],
+          properties: {
+            group: { type: 'string', minLength: 1 },
+            emails: { type: 'array', items: { type: 'string' } },
+            inboundId: { type: 'integer', minimum: 1 },
+            selection: { $ref: '#/components/schemas/GroupClientSelection' },
+          },
+        },
+        body: JSON.stringify({ group: 'customer-a', inboundId: 7 }, null, 2),
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 2\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/groups/bulkRemove',
         summary:
-          "Clear the group label on many clients in one call. Inverse of /groups/bulkAdd. Clients themselves are kept — only the group label is cleared from clients.group_name and from each owning inbound's settings JSON. Groups become empty if all their members are removed.",
+          'Clear group membership and preserve the clients. Use either emails or a selection scoped to the named group.',
+        description:
+          'Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. Only members of the selected group are eligible. A stale selection makes no changes.',
+        requestSchema: {
+          type: 'object',
+          oneOf: [{ required: ['emails'] }, { required: ['group', 'selection'] }],
+          properties: {
+            group: { type: 'string', minLength: 1 },
+            emails: { type: 'array', items: { type: 'string' } },
+            selection: { $ref: '#/components/schemas/GroupClientSelection' },
+          },
+        },
         body: '{\n  "emails": ["alice", "bob"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 2\n  }\n}',
       },
@@ -1957,6 +2001,38 @@ export const sections: readonly Section[] = [
         params: [{ name: 'name', in: 'path', type: 'string', desc: 'Group name (URL-encoded).' }],
         body: '{\n  "hostGroupIds": ["cdn-front"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "hostGroupIds": ["cdn-front"]\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/groups/clientPage',
+        summary:
+          'Page through group candidates, members or subscription IDs. Pages are one-based with a fixed size of 100 and an exact total.',
+        description:
+          'Add mode excludes current members. Remove mode selects current members. Links mode selects members with a subscription ID. Search matches email, comment and group. freeze=true returns only the matching count, a scope token and the maximum ID for an add or remove selection. For subsequent pages, send maxId and scopeSearch to mark rows inside the frozen filter.',
+        params: [
+          { name: 'group', in: 'query', type: 'string', desc: 'Group name.' },
+          { name: 'mode', in: 'query', type: 'string', enum: ['add', 'remove', 'links'] },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+          { name: 'search', in: 'query', type: 'string', optional: true },
+          { name: 'freeze', in: 'query', type: 'boolean', optional: true },
+          { name: 'scopeSearch', in: 'query', type: 'string', optional: true },
+          { name: 'maxId', in: 'query', type: 'integer', optional: true },
+        ],
+        responseSchema: 'GroupClientPage',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/groups/subLinks/export',
+        summary:
+          'Stream all subscription links for a group as tab-separated text. Each row has an email and regular link, followed by a JSON link when enabled.',
+        params: [{ name: 'group', in: 'query', type: 'string', desc: 'Group name.' }],
+        responses: {
+          '200': {
+            description: 'Complete subscription link export.',
+            content: { 'text/plain': { schema: { type: 'string' } } },
+          },
+          '400': { description: 'Missing group or subscriptions disabled.' },
+        },
       },
       {
         method: 'GET',

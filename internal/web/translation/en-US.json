@@ -1205,6 +1205,8 @@
       "addToGroupEmpty": "No other clients available to add.",
       "addToGroupResult": "Added {count} client(s) to {name}.",
       "removeFromGroup": "Remove clients…",
+      "selectAllMatching": "Select all matching clients",
+      "selectionLimit": "Limit selections or exclusions to {count}.",
       "removeFromGroupTitle": "Remove clients from group \"{name}\"",
       "removeFromGroupDesc": "Select members to remove from this group. Clients themselves are kept (use \"Delete clients in group\" to remove them entirely).",
       "removeFromGroupResult": "Removed {count} client(s) from {name}.",

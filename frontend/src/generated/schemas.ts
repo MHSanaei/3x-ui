@@ -2104,6 +2104,10 @@ export const SCHEMAS: Record<string, unknown> = {
           "$ref": "#/components/schemas/BulkAdjustReport"
         },
         "type": "array"
+      },
+      "skippedCount": {
+        "example": 0,
+        "type": "integer"
       }
     },
     "required": [
@@ -2229,6 +2233,10 @@ export const SCHEMAS: Record<string, unknown> = {
           "$ref": "#/components/schemas/BulkDeleteReport"
         },
         "type": "array"
+      },
+      "skippedCount": {
+        "example": 0,
+        "type": "integer"
       }
     },
     "required": [
@@ -3713,6 +3721,104 @@ export const SCHEMAS: Record<string, unknown> = {
     "required": [
       "reason",
       "token"
+    ],
+    "type": "object"
+  },
+  "GroupClientPage": {
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/GroupClientRow"
+        },
+        "type": "array"
+      },
+      "maxId": {
+        "type": "integer"
+      },
+      "scopeToken": {
+        "type": "string"
+      },
+      "total": {
+        "example": 120,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "items",
+      "total"
+    ],
+    "type": "object"
+  },
+  "GroupClientRow": {
+    "properties": {
+      "comment": {
+        "example": "Example client",
+        "type": "string"
+      },
+      "email": {
+        "example": "alice",
+        "type": "string"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "group": {
+        "example": "staff",
+        "type": "string"
+      },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "inScope": {
+        "example": true,
+        "type": "boolean"
+      },
+      "subId": {
+        "example": "example-sub-id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "comment",
+      "email",
+      "enable",
+      "group",
+      "id",
+      "inScope",
+      "subId"
+    ],
+    "type": "object"
+  },
+  "GroupClientSelection": {
+    "properties": {
+      "clientIds": {
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "excludedClientIds": {
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "mode": {
+        "example": "allMatching",
+        "type": "string"
+      },
+      "scopeToken": {
+        "type": "string"
+      },
+      "search": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "mode"
     ],
     "type": "object"
   },

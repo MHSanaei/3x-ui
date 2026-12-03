@@ -1205,6 +1205,8 @@
       "addToGroupEmpty": "No hay otros clientes disponibles para añadir.",
       "addToGroupResult": "Añadidos {count} cliente(s) a {name}.",
       "removeFromGroup": "Quitar clientes…",
+      "selectAllMatching": "Seleccionar todos los clientes coincidentes",
+      "selectionLimit": "Limita la selección o las exclusiones a {count}.",
       "removeFromGroupTitle": "Quitar clientes del grupo «{name}»",
       "removeFromGroupDesc": "Selecciona miembros para quitar de este grupo. Los clientes se conservan (usa «Eliminar clientes del grupo» para eliminarlos por completo).",
       "removeFromGroupResult": "Quitados {count} cliente(s) de {name}.",
