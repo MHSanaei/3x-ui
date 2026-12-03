@@ -40,6 +40,24 @@ describe('Host address tags', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['Edit', 'Copy'])(
+    'keeps all addresses when Backspace is pressed on %s',
+    async (action) => {
+      const user = userEvent.setup();
+      const save = renderHost();
+      const button = screen.getByRole('button', { name: `${action} ${ipv6}` });
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      await user.keyboard('{Backspace}');
+
+      expect(screen.getByRole('button', { name: `Remove ${ipv6}` })).not.toBeNull();
+      expect(screen.getByRole('button', { name: `Remove ${cidr}` })).not.toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ hosts: [ipv6, cidr] }));
+    },
+  );
+
   it('pastes single and mixed-delimiter addresses and copies the exact tag text', async () => {
     vi.stubGlobal('isSecureContext', true);
     const user = userEvent.setup();

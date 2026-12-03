@@ -24,8 +24,8 @@ function keepFromSelect(event: MouseEvent) {
   event.stopPropagation();
 }
 
-function keepActivationFromSelect(event: KeyboardEvent) {
-  if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+function keepKeyFromSelect(event: KeyboardEvent) {
+  if (event.key !== 'Tab') event.stopPropagation();
 }
 
 export default function HostAddressSelect({
@@ -99,7 +99,7 @@ export default function HostAddressSelect({
   useImperativeHandle(commitEditRef, () => () => commitEdit(false));
 
   function editKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Tab') event.stopPropagation();
+    keepKeyFromSelect(event);
     if (!editing || event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -179,7 +179,7 @@ export default function HostAddressSelect({
                       else editButtons.current.delete(address);
                     }}
                     onMouseDown={keepFromSelect}
-                    onKeyDown={keepActivationFromSelect}
+                    onKeyDown={keepKeyFromSelect}
                     onClick={(event) => {
                       if (event.detail === 0) startEdit(address);
                     }}
@@ -193,7 +193,7 @@ export default function HostAddressSelect({
                     aria-label={t('pages.hosts.addressActions.copy', { address })}
                     title={t('copy')}
                     onMouseDown={keepFromSelect}
-                    onKeyDown={keepActivationFromSelect}
+                    onKeyDown={keepKeyFromSelect}
                     onClick={() => void copyAddress(address)}
                   >
                     <CopyOutlined aria-hidden />
