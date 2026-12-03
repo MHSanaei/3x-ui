@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1479,8 +1480,49 @@ type BulkCreateReport struct {
 }
 
 func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []ClientCreatePayload) (BulkCreateResult, bool, error) {
+	if slices.ContainsFunc(payloads, func(payload ClientCreatePayload) bool {
+		return payload.SubIDPrefix != ""
+	}) {
+		var err error
+		payloads, err = allocateBulkSubIDs(payloads)
+		if err != nil {
+			return BulkCreateResult{}, false, err
+		}
+	}
 	result, _, needRestart, err := s.bulkCreate(inboundSvc, payloads)
 	return result, needRestart, err
+}
+
+func allocateBulkSubIDs(payloads []ClientCreatePayload) ([]ClientCreatePayload, error) {
+	payloads = slices.Clone(payloads)
+	taken := make(map[string]bool, len(payloads))
+	for _, item := range payloads {
+		if item.Client.SubID != "" {
+			if item.SubIDPrefix != "" {
+				return nil, common.NewError("subId and subIdPrefix cannot both be set")
+			}
+			taken[item.Client.SubID] = true
+		}
+	}
+	for i := range payloads {
+		prefix := payloads[i].SubIDPrefix
+		if prefix == "" {
+			continue
+		}
+		if err := validateClientSubID(prefix); err != nil {
+			return nil, err
+		}
+		for {
+			// The prefix is public. Each subscription gets independent secret entropy.
+			subID := prefix + "-" + rand.Text()
+			if !taken[subID] {
+				payloads[i].Client.SubID = subID
+				taken[subID] = true
+				break
+			}
+		}
+	}
+	return payloads, nil
 }
 
 // bulkCreate also returns the payload indexes that inserted a new client record;

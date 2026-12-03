@@ -190,12 +190,11 @@ _openapi:
         keepTraffic to retain client counters.
       url: '#delete-clients-identified-by-emails-or-by-a-server-resolved-group-set-keeptraffic-to-retain-client-counters'
     - depth: 2
-      title: Create many clients in one call. Body is a JSON array of {client,
-        inboundIds} payloads — the same shape /add accepts. Items are processed
-        sequentially; per-email skip reasons are returned for items that fail
-        (e.g., duplicate email). Triggers a single Xray restart at the end if
-        any inbound was running.
-      url: '#create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running'
+      title: Create many clients in one call. Use subIdPrefix to generate a
+        subscription ID with an independent cryptographically random suffix.
+        Omit client.subId or leave it empty on that item. The result includes
+        per-email skip reasons.
+      url: '#create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons'
     - depth: 2
       title: Move clients into a group and update every owning inbound's settings in
         the same transaction.
@@ -573,12 +572,11 @@ _openapi:
       - content: Delete clients identified by emails or by a server-resolved group. Set
           keepTraffic to retain client counters.
         id: delete-clients-identified-by-emails-or-by-a-server-resolved-group-set-keeptraffic-to-retain-client-counters
-      - content: Create many clients in one call. Body is a JSON array of {client,
-          inboundIds} payloads — the same shape /add accepts. Items are
-          processed sequentially; per-email skip reasons are returned for items
-          that fail (e.g., duplicate email). Triggers a single Xray restart at
-          the end if any inbound was running.
-        id: create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running
+      - content: Create many clients in one call. Use subIdPrefix to generate a
+          subscription ID with an independent cryptographically random suffix.
+          Omit client.subId or leave it empty on that item. The result includes
+          per-email skip reasons.
+        id: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons
       - content: Move clients into a group and update every owning inbound's settings in
           the same transaction.
         id: move-clients-into-a-group-and-update-every-owning-inbounds-settings-in-the-same-transaction
@@ -1053,7 +1051,7 @@ _openapi:
           obj.nodePending alongside the bulk counts and per-email results. A
           direct acknowledgment with downstream work pending still allows the
           batch to continue.
-        heading: create-many-clients-in-one-call-body-is-a-json-array-of-client-inboundids-payloads--the-same-shape-add-accepts-items-are-processed-sequentially-per-email-skip-reasons-are-returned-for-items-that-fail-eg-duplicate-email-triggers-a-single-xray-restart-at-the-end-if-any-inbound-was-running
+        heading: create-many-clients-in-one-call-use-subidprefix-to-generate-a-subscription-id-with-an-independent-cryptographically-random-suffix-omit-clientsubid-or-leave-it-empty-on-that-item-the-result-includes-per-email-skip-reasons
       - content: Send one of emails, inboundId, or selection with the target group.
           Emails and inboundId can create the group. A picker selection targets
           an existing group and excludes current members. Explicit selections

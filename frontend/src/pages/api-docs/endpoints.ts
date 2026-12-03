@@ -1796,8 +1796,49 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/bulkCreate',
         description: bulkClientNodeApplyDescription,
         summary:
-          'Create many clients in one call. Body is a JSON array of {client, inboundIds} payloads — the same shape /add accepts. Items are processed sequentially; per-email skip reasons are returned for items that fail (e.g., duplicate email). Triggers a single Xray restart at the end if any inbound was running.',
-        body: '[\n  {\n    "client": {\n      "email": "alice@example.com",\n      "totalGB": 53687091200,\n      "expiryTime": 0,\n      "limitHwid": 2,\n      "enable": true\n    },\n    "inboundIds": [7]\n  },\n  {\n    "client": {\n      "email": "bob@example.com",\n      "totalGB": 53687091200,\n      "expiryTime": 0,\n      "limitHwid": 0,\n      "enable": true\n    },\n    "inboundIds": [7, 9]\n  }\n]',
+          'Create many clients in one call. Use subIdPrefix to generate a subscription ID with an independent cryptographically random suffix. Omit client.subId or leave it empty on that item. The result includes per-email skip reasons.',
+        requestSchema: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['client', 'inboundIds'],
+            properties: {
+              client: {
+                type: 'object',
+                required: ['email'],
+                properties: {
+                  email: { type: 'string' },
+                  subId: { type: 'string' },
+                  totalGB: { type: 'integer' },
+                  expiryTime: { type: 'integer' },
+                  limitHwid: { type: 'integer' },
+                  enable: { type: 'boolean' },
+                },
+              },
+              inboundIds: { type: 'array', items: { type: 'integer' } },
+              subIdPrefix: {
+                type: 'string',
+                description: 'Optional readable prefix. The panel adds a random suffix.',
+              },
+            },
+          },
+        },
+        body: JSON.stringify(
+          [
+            {
+              client: { email: 'alice@example.com', totalGB: 53687091200, limitHwid: 2 },
+              inboundIds: [7],
+              subIdPrefix: 'team',
+            },
+            {
+              client: { email: 'bob@example.com', totalGB: 53687091200, limitHwid: 0 },
+              inboundIds: [7, 9],
+              subIdPrefix: 'team',
+            },
+          ],
+          null,
+          2,
+        ),
         responseSchema: 'BulkCreateResult',
       },
       {

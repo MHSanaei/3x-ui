@@ -13364,7 +13364,7 @@
         "tags": [
           "Clients"
         ],
-        "summary": "Create many clients in one call. Body is a JSON array of {client, inboundIds} payloads — the same shape /add accepts. Items are processed sequentially; per-email skip reasons are returned for items that fail (e.g., duplicate email). Triggers a single Xray restart at the end if any inbound was running.",
+        "summary": "Create many clients in one call. Use subIdPrefix to generate a subscription ID with an independent cryptographically random suffix. Omit client.subId or leave it empty on that item. The result includes per-email skip reasons.",
         "operationId": "post_panel_api_clients_bulkCreate",
         "description": "For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.",
         "requestBody": {
@@ -13372,33 +13372,76 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "client",
+                    "inboundIds"
+                  ],
+                  "properties": {
+                    "client": {
+                      "type": "object",
+                      "required": [
+                        "email"
+                      ],
+                      "properties": {
+                        "email": {
+                          "type": "string"
+                        },
+                        "subId": {
+                          "type": "string"
+                        },
+                        "totalGB": {
+                          "type": "integer"
+                        },
+                        "expiryTime": {
+                          "type": "integer"
+                        },
+                        "limitHwid": {
+                          "type": "integer"
+                        },
+                        "enable": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "inboundIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "subIdPrefix": {
+                      "type": "string",
+                      "description": "Optional readable prefix. The panel adds a random suffix."
+                    }
+                  }
+                }
               },
               "example": [
                 {
                   "client": {
                     "email": "alice@example.com",
                     "totalGB": 53687091200,
-                    "expiryTime": 0,
-                    "limitHwid": 2,
-                    "enable": true
+                    "limitHwid": 2
                   },
                   "inboundIds": [
                     7
-                  ]
+                  ],
+                  "subIdPrefix": "team"
                 },
                 {
                   "client": {
                     "email": "bob@example.com",
                     "totalGB": 53687091200,
-                    "expiryTime": 0,
-                    "limitHwid": 0,
-                    "enable": true
+                    "limitHwid": 0
                   },
                   "inboundIds": [
                     7,
                     9
-                  ]
+                  ],
+                  "subIdPrefix": "team"
                 }
               ]
             }
