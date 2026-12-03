@@ -854,6 +854,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			logger.Debugf("node traffic transaction: node_id=%d tx_ms=%d committed=false", nodeID, time.Since(txStarted).Milliseconds())
 		}
 	}()
+	if err := database.LockPostgresWriter(tx); err != nil {
+		return false, err
+	}
 
 	claims := &nodeClientClaims{}
 	rawSettings := make(map[*model.Inbound]string, len(snap.Inbounds))
@@ -1675,15 +1678,18 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		attached, err := nodeAttachedEmails(db, nodeID)
 		if err != nil {
 			logger.Warningf("setRemoteTraffic: load the clients of node %d failed, dropping its online report: %v", nodeID, err)
+			snap.OnlineTree = nil
+			snap.OnlineEmails = nil
+		} else {
+			keepAttachedOnlineEmails(snap, attached)
 		}
-		keepAttachedOnlineEmails(snap, attached)
 	}
 
 	if process := currentXrayProcess(); process != nil {
 		hostedGuids := activeInboundGuidKeys(snap.Inbounds, tagToCentral, originGuidFor)
 		tree := snap.OnlineTree
 		switch {
-		case len(tree) == 0 && len(snap.OnlineEmails) > 0:
+		case tree == nil && snap.OnlineEmails != nil:
 			// Old-build node (no GUID tree): key its flat online list under its
 			// own effective identity so attribution still works for that branch.
 			tree = map[string][]string{selfKey: snap.OnlineEmails}
@@ -1706,6 +1712,12 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 		if len(activeTree) > 0 {
 			activeTree = filterGuidTreeKeys(activeTree, hostedGuids)
+		}
+		if _, hosted := hostedGuids[selfKey]; hosted && snap.LegacyInboundActivity {
+			if activeTree == nil {
+				activeTree = make(map[string][]string)
+			}
+			activeTree[selfKey] = nil
 		}
 		process.SetNodeActiveInboundTree(nodeID, activeTree)
 	}
@@ -1778,7 +1790,7 @@ func (s *InboundService) GetOnlineClientsByGuid() map[string][]string {
 		return map[string][]string{}
 	}
 	out := process.GetMergedNodeTrees()
-	if local := process.GetLocalOnlineClients(); len(local) > 0 {
+	if local, _ := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs); local != nil {
 		if guid := s.panelGuid(); guid != "" {
 			out[guid] = mergeEmails(out[guid], local)
 		}
@@ -1788,16 +1800,17 @@ func (s *InboundService) GetOnlineClientsByGuid() map[string][]string {
 
 // GetActiveInboundsByGuid returns the inbound tags that carried traffic within
 // the grace window, keyed by the panelGuid of the node that physically hosts
-// each inbound. A GUID missing from the map means "don't gate" for that node's
-// inbounds (old-build node or no active-inbound signal).
+// each inbound. An absent GUID means the node did not supply usable activity
+// data; an empty slice means idle and nil denotes a confirmed legacy node.
+// The reserved NUL tag marks a partial report: unlisted inbounds remain unknown.
 func (s *InboundService) GetActiveInboundsByGuid() map[string][]string {
 	process := currentXrayProcess()
 	if process == nil {
 		return map[string][]string{}
 	}
 	out := process.GetMergedActiveInboundTrees()
-	active := process.GetLocalActiveInbounds()
-	if len(active) == 0 {
+	_, active := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs)
+	if active == nil {
 		return out
 	}
 	guid := s.panelGuid()
@@ -1890,7 +1903,9 @@ func remapGuidTreeKey(tree map[string][]string, from, to string) map[string][]st
 		if guid == from {
 			guid = to
 		}
-		remapped[guid] = mergeEmails(remapped[guid], values)
+		if prior, exists := remapped[guid]; !exists || values != nil {
+			remapped[guid] = mergeEmails(prior, values)
+		}
 	}
 	return remapped
 }
@@ -1927,12 +1942,25 @@ func keepAttachedOnlineEmails(snap *runtime.TrafficSnapshot, attached map[string
 		}
 		return kept
 	}
-	snap.OnlineEmails = keep(snap.OnlineEmails)
+	if snap.OnlineEmails != nil {
+		snap.OnlineEmails = keep(snap.OnlineEmails)
+		if snap.OnlineEmails == nil {
+			snap.OnlineEmails = []string{}
+		}
+	}
+	if snap.OnlineTree == nil {
+		return
+	}
 	tree := make(map[string][]string, len(snap.OnlineTree))
 	for guid, emails := range snap.OnlineTree {
-		if kept := keep(emails); len(kept) > 0 {
-			tree[guid] = kept
+		if emails == nil {
+			continue
 		}
+		kept := keep(emails)
+		if kept == nil {
+			kept = []string{}
+		}
+		tree[guid] = kept
 	}
 	snap.OnlineTree = tree
 }
@@ -1943,15 +1971,20 @@ func normalizeActiveInboundTreeTags(tree map[string][]string, tagToCentral map[s
 	}
 	out := make(map[string][]string, len(tree))
 	for guid, tags := range tree {
-		if guid == "" || len(tags) == 0 {
+		if guid == "" {
 			continue
 		}
+		if tags == nil {
+			out[guid] = nil
+			continue
+		}
+		out[guid] = []string{}
 		seen := make(map[string]struct{}, len(tags))
 		for _, tag := range tags {
 			if tag == "" {
 				continue
 			}
-			if central, ok := tagToCentral[tag]; ok && central != nil && central.Tag != "" {
+			if central, ok := tagToCentral[tag]; tag != xray.PartialInboundActivityTag && ok && central != nil && central.Tag != "" {
 				tag = central.Tag
 			}
 			if _, dup := seen[tag]; dup {
@@ -1992,9 +2025,7 @@ func filterGuidTreeKeys(tree map[string][]string, allowed map[string]struct{}) m
 		if _, ok := allowed[guid]; !ok {
 			continue
 		}
-		if len(values) > 0 {
-			out[guid] = values
-		}
+		out[guid] = values
 	}
 	if len(out) == 0 {
 		return nil
@@ -2019,14 +2050,24 @@ func clientsLastOnline(db *gorm.DB) (map[string]int64, error) {
 	return result, nil
 }
 
-// RefreshLocalOnlineClients folds the emails and inbound tags active on this
-// panel's own xray this poll into the local online/active sets, applying the
-// grace window and pruning stale entries. Pass nil to only prune. See
-// xray.Process for why the local sets are kept separate from the shared
-// last_online column.
+// HasFreshXrayOnlineSample reports freshness independently of sidecar observations.
+func (*InboundService) HasFreshXrayOnlineSample() bool {
+	process := currentXrayProcess()
+	return process != nil && process.HasFreshXrayOnlineSample(time.Now().UnixMilli(), onlineGracePeriodMs)
+}
+
+// RefreshLocalOnlineClients adds sidecar activity or prunes the local window
+// without treating it as a successful Xray poll. Pass nil slices to only prune.
 func (s *InboundService) RefreshLocalOnlineClients(activeEmails, activeInboundTags []string) {
 	if process := currentXrayProcess(); process != nil {
 		process.RefreshLocalOnline(activeEmails, activeInboundTags, time.Now().UnixMilli(), onlineGracePeriodMs)
+	}
+}
+
+// PublishXrayOnlineClients records a successful poll on the current running core.
+func (s *InboundService) PublishXrayOnlineClients(process *xray.Process, activeEmails, activeInboundTags []string) {
+	if process != nil && process == currentXrayProcess() && process.IsRunning() {
+		process.RecordXrayOnlineSample(activeEmails, activeInboundTags, time.Now().UnixMilli(), onlineGracePeriodMs)
 	}
 }
 

@@ -42,7 +42,16 @@ export default defineConfig({
       {
         extends: true,
         optimizeDeps: {
-          include: ['aria-query', 'lz-string', 'pretty-format', 'dom-accessibility-api'],
+          // Lazy-loaded stories must not trigger an optimizer reload mid-test.
+          include: [
+            'aria-query',
+            'lz-string',
+            'pretty-format',
+            'dom-accessibility-api',
+            '@tanstack/react-query-devtools',
+            'react-router',
+            'react-router/dom',
+          ],
         },
         plugins: [storybookTest({ configDir: path.join(dirname, '.storybook') })],
         test: {

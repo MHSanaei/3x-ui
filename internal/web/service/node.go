@@ -43,6 +43,7 @@ type HeartbeatPatch struct {
 	MemPct             float64
 	UptimeSecs         uint64
 	UnavailableMetrics []string
+	Telemetry          *model.NodeTelemetry
 	// NetUp/NetDown are the node's current interface throughput (bytes/sec),
 	// summed over non-virtual interfaces, read from its status response.
 	NetUp     uint64
@@ -137,154 +138,6 @@ func (s *NodeService) ListOperational() ([]*model.Node, error) {
 		decryptToken(n)
 	}
 	return nodes, nil
-}
-
-func (s *NodeService) populateClientCounts(db *gorm.DB, nodes []*model.Node) {
-	type clientCountRow struct {
-		NodeID int `gorm:"column:node_id"`
-		Count  int `gorm:"column:count"`
-	}
-	var clientCounts []clientCountRow
-	if err := db.Raw(`
-		SELECT inbounds.node_id AS node_id, COUNT(DISTINCT client_inbounds.client_id) AS count
-		FROM inbounds
-		JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id
-		WHERE inbounds.node_id IS NOT NULL
-		GROUP BY inbounds.node_id
-	`).Scan(&clientCounts).Error; err == nil {
-		for _, row := range clientCounts {
-			for _, n := range nodes {
-				if n.Id == row.NodeID {
-					n.ClientCount = row.Count
-					break
-				}
-			}
-		}
-	}
-}
-
-func (s *NodeService) enrichDashboardStats(db *gorm.DB, nodes []*model.Node) {
-	// Set before the early returns: a node with nothing synced still has clients online.
-	onlineTotals := (&InboundService{}).GetNodeOnlineTotals()
-	for _, n := range nodes {
-		n.OnlineTotalCount = onlineTotals[n.Id]
-	}
-	type inboundRow struct {
-		Id     int
-		NodeID int `gorm:"column:node_id"`
-	}
-	var inboundRows []inboundRow
-	if err := db.Table("inbounds").
-		Select("id, node_id").
-		Where("node_id IS NOT NULL").
-		Scan(&inboundRows).Error; err != nil {
-		return
-	}
-	if len(inboundRows) == 0 {
-		return
-	}
-	inboundsByNode := make(map[int][]int, len(nodes))
-	for _, row := range inboundRows {
-		inboundsByNode[row.NodeID] = append(inboundsByNode[row.NodeID], row.Id)
-	}
-
-	s.populateClientCounts(db, nodes)
-
-	depletedByNode := make(map[int]int)
-	disabledByNode := make(map[int]int)
-	activeByNode := make(map[int]int)
-	statuses, _ := s.nodeClientStatuses()
-	seen := make(map[int]map[int]struct{}, len(nodes))
-	for _, st := range statuses {
-		clientsSeen := seen[st.NodeID]
-		if clientsSeen == nil {
-			clientsSeen = make(map[int]struct{})
-			seen[st.NodeID] = clientsSeen
-		}
-		if _, dup := clientsSeen[st.ClientID]; dup {
-			// A client attached to several inbounds of one node counts once,
-			// matching the distinct ClientCount above.
-			continue
-		}
-		clientsSeen[st.ClientID] = struct{}{}
-		switch {
-		case st.Depleted:
-			depletedByNode[st.NodeID]++
-		case st.Disabled:
-			disabledByNode[st.NodeID]++
-		default:
-			activeByNode[st.NodeID]++
-		}
-	}
-	onlineByGuid := s.onlineEmailsByGuid()
-	selfGuid, _ := (&SettingService{}).GetPanelGuid()
-	ambiguous := ambiguousNodeGuids(nodes, selfGuid)
-	for _, n := range nodes {
-		n.InboundCount = len(inboundsByNode[n.Id])
-		n.DepletedCount = depletedByNode[n.Id]
-		n.DisabledCount = disabledByNode[n.Id]
-		n.ActiveCount = activeByNode[n.Id]
-		// Online is attributed to the node that physically hosts the client
-		// (by GUID): a client on a sub-node counts under the sub-node, not
-		// the intermediate node it syncs through (#4983).
-		n.OnlineCount = len(onlineByGuid[effectiveNodeGuid(n, ambiguous)])
-	}
-}
-
-// nodeClientStatus is one node-hosted client's classification, carrying enough
-// identity for callers to bucket it by node id or by attribution GUID.
-type nodeClientStatus struct {
-	InboundID int
-	NodeID    int
-	ClientID  int
-	Depleted  bool
-	Disabled  bool
-}
-
-// nodeClientStatuses classifies every client attached to a node-hosted inbound as
-// depleted / disabled / active, matching client_traffics by EMAIL rather than by
-// inbound_id. client_traffics.inbound_id goes stale after an inbound is
-// delete+recreated, so filtering by it silently drops most rows; the
-// client_inbounds -> clients join is the reliable client set and the email join
-// pulls each client's live counters. Precedence matches the inbound page:
-// depleted (expired/exhausted) wins over disabled.
-func (s *NodeService) nodeClientStatuses() ([]nodeClientStatus, error) {
-	type row struct {
-		InboundID  int   `gorm:"column:inbound_id"`
-		NodeID     int   `gorm:"column:node_id"`
-		ClientID   int   `gorm:"column:client_id"`
-		Enable     bool  `gorm:"column:enable"`
-		Total      int64 `gorm:"column:total"`
-		Up         int64 `gorm:"column:up"`
-		Down       int64 `gorm:"column:down"`
-		ExpiryTime int64 `gorm:"column:expiry_time"`
-	}
-	var rows []row
-	if err := database.GetDB().Table("inbounds").
-		Select("inbounds.id AS inbound_id, inbounds.node_id AS node_id, clients.id AS client_id, " +
-			"clients.enable AS enable, ct.total AS total, ct.up AS up, ct.down AS down, ct.expiry_time AS expiry_time").
-		Joins("JOIN client_inbounds ON client_inbounds.inbound_id = inbounds.id").
-		Joins("JOIN clients ON clients.id = client_inbounds.client_id").
-		Joins("LEFT JOIN client_traffics ct ON ct.email = clients.email").
-		Where("inbounds.node_id IS NOT NULL").
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	now := time.Now().UnixMilli()
-	out := make([]nodeClientStatus, 0, len(rows))
-	for _, r := range rows {
-		st := nodeClientStatus{InboundID: r.InboundID, NodeID: r.NodeID, ClientID: r.ClientID}
-		expired := r.ExpiryTime > 0 && r.ExpiryTime <= now
-		exhausted := r.Total > 0 && r.Up+r.Down >= r.Total
-		switch {
-		case expired || exhausted:
-			st.Depleted = true
-		case !r.Enable:
-			st.Disabled = true
-		}
-		out = append(out, st)
-	}
-	return out, nil
 }
 
 func (s *NodeService) onlineEmailsByGuid() map[string]map[string]struct{} {
@@ -997,8 +850,13 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	if err != nil {
 		return err
 	}
+	telemetry, err := json.Marshal(p.Telemetry)
+	if err != nil {
+		return err
+	}
 	updates := map[string]any{
 		"unavailable_metrics": string(unavailable),
+		"telemetry":           string(telemetry),
 		"status":              p.Status,
 		"last_heartbeat":      p.LastHeartbeat,
 		"latency_ms":          p.LatencyMs,
@@ -1024,7 +882,7 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	}
 	if p.Status == "online" {
 		now := time.Unix(p.LastHeartbeat, 0)
-		if !slices.Contains(p.UnavailableMetrics, "cpu") {
+		if !slices.Contains(p.UnavailableMetrics, "cpu") && (p.Telemetry == nil || p.Telemetry.CpuPct != nil) {
 			nodeMetrics.append(nodeMetricKey(id, "cpu"), now, p.CpuPct)
 		}
 		nodeMetrics.append(nodeMetricKey(id, "mem"), now, p.MemPct)
@@ -1366,21 +1224,14 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 		Success bool   `json:"success"`
 		Msg     string `json:"msg"`
 		Obj     *struct {
-			CpuPct             float64  `json:"cpu"`
-			UnavailableMetrics []string `json:"unavailableMetrics"`
-			Mem                struct {
-				Current uint64 `json:"current"`
-				Total   uint64 `json:"total"`
-			} `json:"mem"`
+			nodeStatusMetrics
 			Xray struct {
 				Version  string `json:"version"`
 				State    string `json:"state"`
 				ErrorMsg string `json:"errorMsg"`
 			} `json:"xray"`
-			PanelVersion string          `json:"panelVersion"`
-			PanelGuid    string          `json:"panelGuid"`
-			Uptime       uint64          `json:"uptime"`
-			NetIO        json.RawMessage `json:"netIO"`
+			PanelVersion string `json:"panelVersion"`
+			PanelGuid    string `json:"panelGuid"`
 		} `json:"obj"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxProbeBodyBytes)).Decode(&envelope); err != nil {
@@ -1398,10 +1249,14 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 		return patch, errors.New(patch.LastError)
 	}
 	o := envelope.Obj
-	patch.CpuPct = o.CpuPct
 	patch.UnavailableMetrics = o.UnavailableMetrics
-	if o.Mem.Total > 0 {
-		patch.MemPct = float64(o.Mem.Current) * 100.0 / float64(o.Mem.Total)
+	sample := o.telemetry(time.Now())
+	patch.Telemetry = sample
+	if sample.CpuPct != nil {
+		patch.CpuPct = *sample.CpuPct
+	}
+	if sample.MemTotalBytes != nil && sample.MemUsedBytes != nil {
+		patch.MemPct = float64(*sample.MemUsedBytes) * 100 / float64(*sample.MemTotalBytes)
 	}
 	patch.XrayVersion = o.Xray.Version
 	patch.XrayState = o.Xray.State
@@ -1412,16 +1267,15 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 		return patch, errors.New(patch.LastError)
 	}
 	patch.Guid = o.PanelGuid
-	patch.UptimeSecs = o.Uptime
-	var network map[string]json.RawMessage
-	_ = json.Unmarshal(o.NetIO, &network)
+	if sample.UptimeSecs != nil {
+		patch.UptimeSecs = *sample.UptimeSecs
+	}
 	for _, metric := range []struct {
-		key, direction string
-		value          *uint64
-	}{{"netUp", "up", &patch.NetUp}, {"netDown", "down", &patch.NetDown}} {
-		var value *uint64
-		if json.Unmarshal(network[metric.direction], &value) == nil && value != nil {
-			*metric.value = *value
+		key             string
+		value, measured *uint64
+	}{{"netUp", &patch.NetUp, sample.NetUp}, {"netDown", &patch.NetDown, sample.NetDown}} {
+		if metric.measured != nil {
+			*metric.value = *metric.measured
 		} else if !slices.Contains(patch.UnavailableMetrics, metric.key) {
 			patch.UnavailableMetrics = append(patch.UnavailableMetrics, metric.key)
 		}
