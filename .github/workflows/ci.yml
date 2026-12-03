@@ -366,6 +366,11 @@ jobs:
           grep -q '^--- PASS: TestConcurrentReservationsHaveOneWinnerAndCancellationKeepsHistory ' /tmp/postgres-inbound-move.log
           grep -q '^--- PASS: TestParticipantRejectsStaleEpochAndKeepsReleasedReceipts ' /tmp/postgres-inbound-move.log
           grep -q '^--- PASS: TestFailedCancellationRollsBackPhaseAndFence ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestBeginExecutionAndCancellationHaveOneWinner ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestConcurrentParticipantReservationsHaveOneWinner ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestFailedParticipantReleasePreservesActiveReceipt ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestInboundFenceFailsClosedOnReadError ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestReserveValidatesCurrentSourceAndDestination ' /tmp/postgres-inbound-move.log
 
       - name: PostgreSQL node fleet count regressions
         run: |
@@ -445,6 +450,11 @@ jobs:
             echo "expected at least 4 passing PostgreSQL migration tests, got $passed" >&2
             exit 1
           fi
+      - name: PostgreSQL inbound move migration round trip
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestMigrateData_InboundMoveReservationsRoundTrip$' -count=1 -v | tee /tmp/postgres-inbound-move-migration.log
+          grep -q '^--- PASS: TestMigrateData_InboundMoveReservationsRoundTrip ' /tmp/postgres-inbound-move-migration.log
       - name: SQLite import host settings
         run: |
           set -o pipefail

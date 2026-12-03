@@ -149,10 +149,7 @@ func TestConcurrentReservationsHaveOneWinnerAndCancellationKeepsHistory(t *testi
 func TestParticipantRejectsStaleEpochAndKeepsReleasedReceipts(t *testing.T) {
 	path := openMoveDB(t)
 	ctx := t.Context()
-	first := inboundmove.ParticipantRequest{
-		OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), Epoch: 5, InboundID: 17,
-		Role: inboundmove.Destination, Resource: "tag:target", SnapshotDigest: strings.Repeat("a", 64),
-	}
+	first := newParticipantRequest()
 	db := database.GetDB()
 	if receipt, err := inboundmove.ReserveParticipant(ctx, db, first); err != nil || receipt.ActiveResource == nil {
 		t.Fatalf("initial participant receipt = %+v, %v", receipt, err)
@@ -189,6 +186,30 @@ func TestParticipantRejectsStaleEpochAndKeepsReleasedReceipts(t *testing.T) {
 	if receipt, err := inboundmove.ReserveParticipant(ctx, db, competing); err != nil || receipt.ActiveResource == nil {
 		t.Fatalf("new epoch failed to reserve: %+v, %v", receipt, err)
 	}
+	if receipt, err := inboundmove.ReserveParticipant(ctx, db, first); err != nil || receipt.ActiveResource != nil || receipt.Epoch != first.Epoch {
+		t.Fatalf("delayed replay should return only released history: %+v, %v", receipt, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*inboundmove.ParticipantRequest)
+	}{
+		{"coordinator", func(p *inboundmove.ParticipantRequest) { p.CoordinatorGUID = uuid.NewString() }},
+		{"epoch", func(p *inboundmove.ParticipantRequest) { p.Epoch++ }},
+		{"inbound", func(p *inboundmove.ParticipantRequest) { p.InboundID++ }},
+		{"resource", func(p *inboundmove.ParticipantRequest) { p.Resource = competing.Resource }},
+		{"digest", func(p *inboundmove.ParticipantRequest) { p.SnapshotDigest = strings.Repeat("b", 64) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := first
+			tc.change(&changed)
+			if _, err := inboundmove.ReserveParticipant(t.Context(), db, changed); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+				t.Fatalf("changed reservation binding: %v", err)
+			}
+			if err := inboundmove.ReleaseParticipant(t.Context(), db, changed); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+				t.Fatalf("changed release binding: %v", err)
+			}
+		})
+	}
 	if err := inboundmove.ReleaseParticipant(ctx, db, first); err != nil {
 		t.Fatal(err)
 	}
@@ -206,17 +227,7 @@ func TestFailedCancellationRollsBackPhaseAndFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const hook = "test:fail_move_before_commit"
-	failed := errors.New("injected failure after the cancellation write")
-	updates := db.Callback().Update()
-	if err := updates.After("gorm:update").Register(hook, func(tx *gorm.DB) {
-		if tx.Statement.Table == "inbound_move_jobs" {
-			tx.AddError(failed)
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = updates.Remove(hook) })
+	failed := failMoveUpdate(t, db, "inbound_move_jobs")
 	if err := inboundmove.CancelBeforeExecution(ctx, db, plan.OperationID, job.Epoch); !errors.Is(err, failed) {
 		t.Fatalf("cancellation did not report the injected failure: %v", err)
 	}
@@ -224,4 +235,173 @@ func TestFailedCancellationRollsBackPhaseAndFence(t *testing.T) {
 	if err != nil || replayed.Phase != inboundmove.Reserved || replayed.ActiveInboundID == nil {
 		t.Fatalf("failed cancellation changed the phase or fence: %+v, %v", replayed, err)
 	}
+}
+
+func TestBeginExecutionAndCancellationHaveOneWinner(t *testing.T) {
+	openMoveDB(t)
+	plan := newPlan(t)
+	db, ctx := database.GetDB(), t.Context()
+	job, err := inboundmove.Reserve(ctx, db, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beginErr, cancelErr := contend(
+		func() error { return inboundmove.BeginExecution(ctx, db, plan.OperationID, job.Epoch) },
+		func() error { return inboundmove.CancelBeforeExecution(ctx, db, plan.OperationID, job.Epoch) },
+	)
+	var phase string
+	var fenceErr error
+	switch {
+	case beginErr == nil && errors.Is(cancelErr, inboundmove.ErrInvalidPhase):
+		phase, fenceErr = inboundmove.Executing, inboundmove.ErrReserved
+	case cancelErr == nil && errors.Is(beginErr, inboundmove.ErrInvalidPhase):
+		phase = inboundmove.Cancelled
+	default:
+		t.Fatalf("expected one valid transition: begin=%v cancel=%v", beginErr, cancelErr)
+	}
+	got, err := inboundmove.Reserve(ctx, db, plan)
+	if err != nil || got.Epoch != job.Epoch || got.Phase != phase {
+		t.Fatalf("winning phase = %+v, %v, want %s at epoch %d", got, err, phase, job.Epoch)
+	}
+	if err := inboundmove.CheckInboundFence(ctx, db, plan.InboundID); !errors.Is(err, fenceErr) {
+		t.Fatalf("fence after %s = %v, want %v", phase, err, fenceErr)
+	}
+}
+
+func TestConcurrentParticipantReservationsHaveOneWinner(t *testing.T) {
+	for _, scenario := range []string{"same inbound different resources", "different coordinators same resource"} {
+		t.Run(scenario, func(t *testing.T) {
+			openMoveDB(t)
+			db, ctx := database.GetDB(), t.Context()
+			first := newParticipantRequest()
+			second := first
+			second.OperationID = uuid.NewString()
+			if scenario == "same inbound different resources" {
+				second.Resource, second.Epoch = "tag:other", first.Epoch+1
+			} else {
+				second.CoordinatorGUID = uuid.NewString()
+			}
+			a, b := contend(
+				func() error { _, err := inboundmove.ReserveParticipant(ctx, db, first); return err },
+				func() error { _, err := inboundmove.ReserveParticipant(ctx, db, second); return err },
+			)
+			if a != nil {
+				first, second, a, b = second, first, b, a
+			}
+			want := inboundmove.ErrReserved
+			if first.CoordinatorGUID == second.CoordinatorGUID && first.Epoch > second.Epoch {
+				want = inboundmove.ErrStaleEpoch
+			}
+			if a != nil || !errors.Is(b, want) {
+				t.Fatalf("expected one active receipt and %v, got %v and %v", want, a, b)
+			}
+			var receipts []model.InboundMoveParticipant
+			if err := db.Find(&receipts).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(receipts) != 1 || receipts[0].OperationID != first.OperationID ||
+				receipts[0].ActiveResource == nil || *receipts[0].ActiveResource != first.Resource {
+				t.Fatalf("unexpected winning reservation: %+v", receipts)
+			}
+		})
+	}
+}
+
+func TestFailedParticipantReleasePreservesActiveReceipt(t *testing.T) {
+	openMoveDB(t)
+	db, ctx := database.GetDB(), t.Context()
+	first := newParticipantRequest()
+	receipt, err := inboundmove.ReserveParticipant(ctx, db, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := failMoveUpdate(t, db, "inbound_move_participants")
+	if err := inboundmove.ReleaseParticipant(ctx, db, first); !errors.Is(err, failed) {
+		t.Fatalf("release did not report the injected failure: %v", err)
+	}
+	got, err := inboundmove.ReserveParticipant(ctx, db, first)
+	if err != nil || got.ActiveResource == nil || *got.ActiveResource != first.Resource || got.UpdatedAt != receipt.UpdatedAt {
+		t.Fatalf("failed release changed its receipt: %+v, %v", got, err)
+	}
+	other := first
+	other.OperationID, other.CoordinatorGUID = uuid.NewString(), uuid.NewString()
+	if _, err := inboundmove.ReserveParticipant(ctx, db, other); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("failed release freed the shared resource: %v", err)
+	}
+}
+
+func TestInboundFenceFailsClosedOnReadError(t *testing.T) {
+	openMoveDB(t)
+	db := database.GetDB()
+	if err := db.Migrator().DropTable(&model.InboundMoveJob{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.CheckInboundFence(t.Context(), db, 1); err == nil || errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("expected a database read error, got %v", err)
+	}
+}
+
+func TestReserveValidatesCurrentSourceAndDestination(t *testing.T) {
+	openMoveDB(t)
+	db := database.GetDB()
+	plan := newPlan(t)
+	for _, tc := range []struct {
+		name   string
+		change func(*inboundmove.Plan)
+		err    error
+	}{
+		{"same host", func(p *inboundmove.Plan) { p.DestinationNodeID = p.SourceNodeID }, inboundmove.ErrInvalidPlan},
+		{"wrong source", func(p *inboundmove.Plan) { p.SourceNodeID, p.DestinationNodeID = p.DestinationNodeID, 0 }, inboundmove.ErrIdentityMismatch},
+		{"missing destination", func(p *inboundmove.Plan) { p.DestinationNodeID += 100 }, gorm.ErrRecordNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := plan
+			tc.change(&request)
+			if _, err := inboundmove.Reserve(t.Context(), db, request); !errors.Is(err, tc.err) {
+				t.Fatalf("reserve = %v, want %v", err, tc.err)
+			}
+		})
+	}
+	if err := db.Model(&model.Node{}).Where("id = ?", plan.DestinationNodeID).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inboundmove.Reserve(t.Context(), db, plan); !errors.Is(err, inboundmove.ErrInvalidPlan) {
+		t.Fatalf("disabled destination: %v", err)
+	}
+	if err := inboundmove.CheckInboundFence(t.Context(), db, plan.InboundID); err != nil {
+		t.Fatalf("invalid move left a fence: %v", err)
+	}
+}
+
+func newParticipantRequest() inboundmove.ParticipantRequest {
+	return inboundmove.ParticipantRequest{
+		OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), Epoch: 5, InboundID: 17,
+		Role: inboundmove.Destination, Resource: "tag:target", SnapshotDigest: strings.Repeat("a", 64),
+	}
+}
+
+func contend(a, b func() error) (aErr, bErr error) {
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Go(func() { <-start; aErr = a() })
+	workers.Go(func() { <-start; bErr = b() })
+	close(start)
+	workers.Wait()
+	return aErr, bErr
+}
+
+func failMoveUpdate(t *testing.T, db *gorm.DB, table string) error {
+	t.Helper()
+	const hook = "test:fail_move_before_commit"
+	failed := errors.New("injected failure after the move write")
+	updates := db.Callback().Update()
+	if err := updates.After("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == table {
+			tx.AddError(failed)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = updates.Remove(hook) })
+	return failed
 }
