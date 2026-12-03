@@ -136,6 +136,11 @@ type inboundClientDelta struct {
 	detachEmails []string
 }
 
+type inboundClientMeta struct {
+	protocol model.Protocol
+	nodeID   *int
+}
+
 // ApplyInboundClientDelta persists only the clients an edit actually changed
 // plus the emails it detached, leaving every other link on the inbound alone —
 // the whole point being that a one-client edit must not rewrite the inbound's
@@ -178,11 +183,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		tx = database.GetDB()
 	}
 
-	type inboundMeta struct {
-		protocol model.Protocol
-		nodeID   *int
-	}
-	metaByInbound := make(map[int]inboundMeta, len(deltas))
+	metaByInbound := make(map[int]inboundClientMeta, len(deltas))
 	var missingMetaIDs []int
 	groupNames := make(map[string]string)
 	for i := range deltas {
@@ -206,7 +207,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			deltas[i].changed[j].Group = canonical
 		}
 		if deltas[i].hasMeta {
-			metaByInbound[deltas[i].inboundId] = inboundMeta{
+			metaByInbound[deltas[i].inboundId] = inboundClientMeta{
 				protocol: deltas[i].protocol,
 				nodeID:   deltas[i].nodeID,
 			}
@@ -225,7 +226,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				return err
 			}
 			for _, r := range rows {
-				metaByInbound[r.Id] = inboundMeta{protocol: r.Protocol, nodeID: r.NodeID}
+				metaByInbound[r.Id] = inboundClientMeta{protocol: r.Protocol, nodeID: r.NodeID}
 			}
 		}
 	}
@@ -274,35 +275,9 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
-	onLowerTunnelByIb := make(map[int]map[int]struct{})
-	onLowerWireguardByIb := make(map[int]map[int]struct{})
-	if len(existing) > 0 {
-		existingIDs := make([]int, 0, len(existing))
-		for _, row := range existing {
-			existingIDs = append(existingIDs, row.Id)
-		}
-		for i := range deltas {
-			ibID := deltas[i].inboundId
-			meta := metaByInbound[ibID]
-			if meta.protocol != model.WireGuard && meta.protocol != model.AmneziaWG {
-				continue
-			}
-			if _, done := onLowerTunnelByIb[ibID]; done {
-				continue
-			}
-			lower, err := clientsOnLowerTunnel(tx, ibID, meta.nodeID, existingIDs, []model.Protocol{model.WireGuard, model.AmneziaWG})
-			if err != nil {
-				return err
-			}
-			onLowerTunnelByIb[ibID] = lower
-			if meta.protocol == model.WireGuard {
-				wgLower, err := clientsOnLowerTunnel(tx, ibID, meta.nodeID, existingIDs, []model.Protocol{model.WireGuard})
-				if err != nil {
-					return err
-				}
-				onLowerWireguardByIb[ibID] = wgLower
-			}
-		}
+	owners, err := resolveTunnelClientOwners(tx, deltas, metaByInbound, existing, prune)
+	if err != nil {
+		return err
 	}
 
 	idByEmail := make(map[string]int, len(emails))
@@ -317,10 +292,6 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 
 	for i := range deltas {
 		ibID := deltas[i].inboundId
-		meta := metaByInbound[ibID]
-		isTunnel := meta.protocol == model.WireGuard || meta.protocol == model.AmneziaWG
-		onLowerTunnel := onLowerTunnelByIb[ibID]
-		onLowerWireguard := onLowerWireguardByIb[ibID]
 
 		for j := range deltas[i].changed {
 			email := strings.TrimSpace(deltas[i].changed[j].Email)
@@ -331,15 +302,24 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			// ToRecord copies the raw email; store the trimmed key this function looks up by.
 			incoming.Email = email
 			incoming.ClientHostRuleIds = model.NormalizeClientHostRuleIds(incoming.ClientHostRuleIds)
+			owner := owners[email]
+			ownsPeer := owner.peer.inboundID == ibID
+			ownsDevices := owner.devices.inboundID == ibID
 			row, ok := existing[email]
 			if !ok {
+				// Pending rows have no previous owner; preserve the initial record
+				// behavior for fields without any owning tunnel in this batch.
+				ownsPeer = ownsPeer || owner.peer.inboundID == 0
+				ownsDevices = ownsDevices || owner.devices.inboundID == 0
 				if prev, dup := pending[email]; !dup {
+					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, ownsPeer, ownsDevices)
 					pending[email] = incoming
 					toCreate = append(toCreate, incoming)
 				} else {
-					prevUpdatedAt := prev.UpdatedAt
+					before := *prev
 					applyClientRecordMerge(prev, incoming)
-					prev.UpdatedAt = max(incoming.UpdatedAt, prevUpdatedAt)
+					keepTunnelOwnedFields(prev, &before, ownsPeer, ownsDevices)
+					prev.UpdatedAt = max(incoming.UpdatedAt, before.UpdatedAt)
 				}
 				continue
 			}
@@ -349,9 +329,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				incoming.Comment = beforeByEmail[email].Comment
 			}
 			applyClientRecordMerge(row, incoming)
-			_, outranked := onLowerTunnel[row.Id]
-			_, wireguardOutranked := onLowerWireguard[row.Id]
-			keepLinkOwnedFields(row, &stepBefore, isTunnel && !outranked, meta.protocol == model.WireGuard && !wireguardOutranked)
+			keepLinkOwnedFields(row, &stepBefore, ownsPeer, ownsDevices)
 			row.UpdatedAt = max(incoming.UpdatedAt, row.UpdatedAt)
 
 			idByEmail[email] = row.Id
@@ -688,10 +666,14 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 	return uniqueInts(allRelinked), allDeleted, nil
 }
 
-// keepLinkOwnedFields undoes the merge of the record fields one inbound cannot decide
-// alone, or syncing a client's inbounds in turn rewrites the record back and forth.
+// keepLinkOwnedFields preserves the canonical flow and the fields owned by other links.
 func keepLinkOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
 	row.Flow = before.Flow
+	keepTunnelOwnedFields(row, before, ownsTunnelPeer, ownsWireguardDevices)
+}
+
+// keepTunnelOwnedFields prevents a non-owning inbound from replacing shared tunnel fields.
+func keepTunnelOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
 	if !ownsWireguardDevices {
 		row.WireguardDevices = model.CloneWireguardDevices(before.WireguardDevices)
 		row.WgDeviceLimit = before.WgDeviceLimit
@@ -706,29 +688,104 @@ func keepLinkOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWi
 	row.KeepAlive = before.KeepAlive
 }
 
-// clientsOnLowerTunnel returns the clients also attached to a higher-ranked WireGuard/AmneziaWG
-// inbound, which owns their record's peer fields: a master-local one first, then the lowest id.
-func clientsOnLowerTunnel(tx *gorm.DB, inboundId int, nodeID *int, clientIds []int, protocols []model.Protocol) (map[int]struct{}, error) {
-	outranks := "inbounds.node_id IS NULL AND client_inbounds.inbound_id < ?"
-	if nodeID != nil {
-		outranks = "(inbounds.node_id IS NULL OR client_inbounds.inbound_id < ?)"
+type tunnelOwner struct {
+	inboundID int
+	local     bool
+}
+
+func (o tunnelOwner) outranks(other tunnelOwner) bool {
+	if other.inboundID == 0 {
+		return true
 	}
-	out := make(map[int]struct{})
-	for _, batch := range chunkInts(clientIds, sqlInChunk) {
-		var ids []int
+	if o.local != other.local {
+		return o.local
+	}
+	return o.inboundID < other.inboundID
+}
+
+type tunnelClientOwners struct {
+	peer    tunnelOwner
+	devices tunnelOwner
+}
+
+func (o tunnelClientOwners) consider(inboundID int, meta inboundClientMeta) tunnelClientOwners {
+	candidate := tunnelOwner{inboundID: inboundID, local: meta.nodeID == nil}
+	if candidate.outranks(o.peer) {
+		o.peer = candidate
+	}
+	if meta.protocol == model.WireGuard && candidate.outranks(o.devices) {
+		o.devices = candidate
+	}
+	return o
+}
+
+// resolveTunnelClientOwners ranks the union of incoming and retained links. Peer
+// fields are shared with AmneziaWG, while devices belong only to WireGuard.
+func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByInbound map[int]inboundClientMeta, existing map[string]*model.ClientRecord, prune bool) (map[string]tunnelClientOwners, error) {
+	owners := make(map[string]tunnelClientOwners)
+	linkChanges := make(map[int]map[string]bool)
+	for _, d := range deltas {
+		meta := metaByInbound[d.inboundId]
+		if meta.protocol != model.WireGuard && meta.protocol != model.AmneziaWG {
+			continue
+		}
+		changes := linkChanges[d.inboundId]
+		if changes == nil {
+			changes = make(map[string]bool, len(d.detachEmails)+len(d.changed))
+			linkChanges[d.inboundId] = changes
+		}
+		for _, email := range d.detachEmails {
+			if !changes[email] {
+				changes[email] = false
+			}
+		}
+		for _, client := range d.changed {
+			email := strings.TrimSpace(client.Email)
+			if email != "" {
+				changes[email] = true
+				owners[email] = owners[email].consider(d.inboundId, meta)
+			}
+		}
+	}
+	if len(owners) == 0 {
+		return nil, nil
+	}
+
+	emailByID := make(map[int]string)
+	var clientIDs []int
+	for email := range owners {
+		if record := existing[email]; record != nil {
+			emailByID[record.Id] = email
+			clientIDs = append(clientIDs, record.Id)
+		}
+	}
+	for _, batch := range chunkInts(clientIDs, sqlInChunk) {
+		var links []struct {
+			ClientID  int
+			InboundID int
+			NodeID    *int
+			Protocol  model.Protocol
+		}
 		if err := tx.Table("client_inbounds").
+			Select("client_inbounds.client_id, inbounds.id AS inbound_id, inbounds.node_id, inbounds.protocol").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Where("client_inbounds.client_id IN ? AND inbounds.protocol IN ?",
-				batch, protocols).
-			Where(outranks, inboundId).
-			Distinct().Pluck("client_inbounds.client_id", &ids).Error; err != nil {
+				batch, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+			Scan(&links).Error; err != nil {
 			return nil, err
 		}
-		for _, id := range ids {
-			out[id] = struct{}{}
+		for _, link := range links {
+			email := emailByID[link.ClientID]
+			if changes, targeted := linkChanges[link.InboundID]; targeted {
+				wanted, explicit := changes[email]
+				if !wanted && (prune || explicit) {
+					continue
+				}
+			}
+			owners[email] = owners[email].consider(link.InboundID, inboundClientMeta{protocol: link.Protocol, nodeID: link.NodeID})
 		}
 	}
-	return out, nil
+	return owners, nil
 }
 
 // settleRecordFlows sets the record flow of each still-linked client to its
