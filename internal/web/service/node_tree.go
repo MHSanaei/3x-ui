@@ -89,35 +89,53 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 	nodeDescendantsMu.Unlock()
 }
 
-// ClearDescendants drops a node's cached sub-node summaries (its probe failed).
-func (s *NodeService) ClearDescendants(nodeID int) {
+// MarkDescendantsUnreachable keeps host identities while invalidating the last observations.
+func (s *NodeService) MarkDescendantsUnreachable(nodeID int) {
 	nodeDescendantsMu.Lock()
-	delete(nodeDescendantsCache, nodeID)
+	for i := range nodeDescendantsCache[nodeID] {
+		nodeDescendantsCache[nodeID][i] = unavailableDescendant(nodeDescendantsCache[nodeID][i])
+	}
 	nodeDescendantsMu.Unlock()
 }
 
-// RetainEnabledNodeDescendants drops sub-nodes learned from nodes the heartbeat no
-// longer probes: disabled ones it skips, deleted ones missing from nodes.
-func (s *NodeService) RetainEnabledNodeDescendants(nodes []*model.Node) {
+func unavailableDescendant(summary model.NodeSummary) model.NodeSummary {
+	summary.Status = "unknown"
+	summary.Telemetry = nil
+	summary.XrayState = ""
+	summary.XrayError = ""
+	return summary
+}
+
+// PruneNodeDescendants removes deleted branches and invalidates disabled branches' samples.
+func (s *NodeService) PruneNodeDescendants(nodes []*model.Node) {
 	enabled := make(map[int]bool, len(nodes))
 	for _, n := range nodes {
 		enabled[n.Id] = n.Enable
 	}
 	nodeDescendantsMu.Lock()
 	for nodeID := range nodeDescendantsCache {
-		if !enabled[nodeID] {
+		if active, registered := enabled[nodeID]; !registered {
 			delete(nodeDescendantsCache, nodeID)
+		} else if !active {
+			for i, summary := range nodeDescendantsCache[nodeID] {
+				nodeDescendantsCache[nodeID][i] = unavailableDescendant(summary)
+			}
 		}
 	}
 	nodeDescendantsMu.Unlock()
 }
 
-func cachedDescendants() []model.NodeSummary {
+func cachedDescendants(nodes []*model.Node) []model.NodeSummary {
 	nodeDescendantsMu.RLock()
 	defer nodeDescendantsMu.RUnlock()
 	out := make([]model.NodeSummary, 0)
-	for _, list := range nodeDescendantsCache {
-		out = append(out, list...)
+	for _, parent := range nodes {
+		for _, summary := range nodeDescendantsCache[parent.Id] {
+			if !parent.Enable || parent.Status == "offline" {
+				summary = unavailableDescendant(summary)
+			}
+			out = append(out, summary)
+		}
 	}
 	return out
 }
@@ -149,7 +167,7 @@ func (s *NodeService) getNodeTreeWithCounts(overview bool) ([]*model.Node, NodeF
 
 	seen := make(map[string]struct{})
 	var transitive []*model.Node
-	for _, sum := range cachedDescendants() {
+	for _, sum := range cachedDescendants(nodes) {
 		if sum.Guid == "" || sum.Guid == selfGuid {
 			continue
 		}

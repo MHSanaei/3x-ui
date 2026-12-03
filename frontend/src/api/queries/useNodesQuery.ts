@@ -30,7 +30,8 @@ export function useNodeOverviewQuery() {
     nodesUpdatedAt: query.dataUpdatedAt,
     loading: query.isFetching,
     fetched: query.data !== undefined || query.isError,
-    fetchError: query.error?.message ?? '',
+    fetchError: query.isLoadingError ? query.error.message : '',
+    refreshError: query.isRefetchError ? query.error.message : '',
     refetch: query.refetch,
   };
 }

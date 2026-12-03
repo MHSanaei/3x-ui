@@ -124,7 +124,7 @@ func TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients(t *testing.T) {
 		},
 	}
 	nodeDescendantsMu.Unlock()
-	t.Cleanup(func() { (&NodeService{}).ClearDescendants(nodes[0].Id) })
+	t.Cleanup(func() { (&NodeService{}).PruneNodeDescendants(nil) })
 
 	createInbound := func(tag string, nodeID *int, guid string) model.Inbound {
 		t.Helper()

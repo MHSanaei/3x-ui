@@ -64,8 +64,17 @@ export default function NodesPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
-  const { nodes, master, fleet, nodesUpdatedAt, loading, fetched, fetchError, refetch } =
-    useNodeOverviewQuery();
+  const {
+    nodes,
+    master,
+    fleet,
+    nodesUpdatedAt,
+    loading,
+    fetched,
+    fetchError,
+    refreshError,
+    refetch,
+  } = useNodeOverviewQuery();
   const {
     create,
     update,
@@ -348,26 +357,29 @@ export default function NodesPage() {
                   }
                 />
               ) : (
-                <NodeList
-                  nodes={nodes}
-                  master={master}
-                  fleet={fleet}
-                  nodesUpdatedAt={nodesUpdatedAt}
-                  loading={loading}
-                  latestVersion={latestVersion}
-                  selectedIds={selectedIds}
-                  onSelectionChange={setSelectedIds}
-                  onAdd={onAdd}
-                  onMtls={() => setMtlsOpen(true)}
-                  onEdit={onEdit}
-                  onDelete={onDelete}
-                  onProbe={onProbe}
-                  onToggleEnable={onToggleEnable}
-                  onUpdateNode={onUpdateNode}
-                  onUpdateSelected={onUpdateSelected}
-                  onRestart={onRestart}
-                  restartingIds={restartingIds}
-                />
+                <>
+                  {refreshError && <Alert type="warning" showIcon title={refreshError} />}
+                  <NodeList
+                    nodes={nodes}
+                    master={master}
+                    fleet={fleet}
+                    nodesUpdatedAt={nodesUpdatedAt}
+                    loading={loading}
+                    latestVersion={latestVersion}
+                    selectedIds={selectedIds}
+                    onSelectionChange={setSelectedIds}
+                    onAdd={onAdd}
+                    onMtls={() => setMtlsOpen(true)}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                    onProbe={onProbe}
+                    onToggleEnable={onToggleEnable}
+                    onUpdateNode={onUpdateNode}
+                    onUpdateSelected={onUpdateSelected}
+                    onRestart={onRestart}
+                    restartingIds={restartingIds}
+                  />
+                </>
               )}
             </Spin>
           </Layout.Content>
