@@ -325,6 +325,8 @@ type bulkAdjustEntry struct {
 // client. The vision values are the only positive flows xray accepts.
 const bulkFlowClear = "none"
 
+var errGroupAdjustLimitsChanged = errors.New("client limits changed during the group adjustment")
+
 // bulkFlowAllowed whitelists the flow directives BulkAdjust accepts. Anything
 // outside this set is treated as "" (leave flow untouched) so a malformed or
 // hostile value can never be injected into a client's settings. The dropdown in
@@ -352,7 +354,9 @@ func (s *ClientService) BulkAdjust(inboundSvc *InboundService, emails []string, 
 }
 
 func (s *ClientService) BulkAdjustGroup(inboundSvc *InboundService, scope *GroupBulkScope, addDays int, addBytes int64, flow string, limitHwid *int, adTag string) (BulkAdjustResult, bool, error) {
-	return s.bulkAdjust(inboundSvc, scope.emails, scope, addDays, addBytes, flow, limitHwid, adTag)
+	operation := *scope
+	operation.committedAdjustments = make(map[string]bool)
+	return s.bulkAdjust(inboundSvc, scope.emails, &operation, addDays, addBytes, flow, limitHwid, adTag)
 }
 
 func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, scope *GroupBulkScope, addDays int, addBytes int64, flow string, limitHwid *int, adTag string) (BulkAdjustResult, bool, error) {
@@ -493,6 +497,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	adTagHonored := map[string]bool{}
 	adTagIneligible := map[string]bool{}
 	execFailed := map[string]bool{}
+	wasDisabledDepleted := map[string]struct{}{}
 	adjustIds := sortedInboundIds(emailsByInbound)
 	adjustResults, adjustPanics := fanoutClientInboundResults(adjustIds, inboundFanoutConcurrency, func(i int) bulkInboundAdjustResult {
 		return s.bulkAdjustInboundClients(inboundSvc, adjustIds[i], emailsByInbound[adjustIds[i]], plan, scope, flow, adTag)
@@ -510,6 +515,9 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		}
 		if ibRes.needRestart {
 			needRestart = true
+		}
+		for _, email := range ibRes.disabledDepleted {
+			wasDisabledDepleted[email] = struct{}{}
 		}
 		for email := range ibRes.flowHonored {
 			flowHonored[email] = true
@@ -534,21 +542,16 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	cond, condArgs := depletedCond(db)
 	candidateEmails := make([]string, 0, len(plan))
 	for email, entry := range plan {
-		if entry.applyExpiry || entry.applyTotal {
+		if (entry.applyExpiry || entry.applyTotal) && (scope == nil || !scope.committedAdjustments[email]) {
 			candidateEmails = append(candidateEmails, email)
 		}
 	}
-	wasDisabledDepleted := map[string]struct{}{}
-	for _, batch := range chunkStrings(candidateEmails, sqlInChunk) {
-		var rows []string
-		if err := db.Model(xray.ClientTraffic{}).
-			Where(cond+" AND enable = ? AND email IN ?", append(append([]any{}, condArgs...), false, batch)...).
-			Pluck("email", &rows).Error; err != nil {
-			return result, needRestart, err
-		}
-		for _, e := range rows {
-			wasDisabledDepleted[e] = struct{}{}
-		}
+	disabled, err := bulkAdjustDisabledDepleted(db, candidateEmails, cond, condArgs)
+	if err != nil {
+		return result, needRestart, err
+	}
+	for _, email := range disabled {
+		wasDisabledDepleted[email] = struct{}{}
 	}
 
 	wantAdTag := ""
@@ -557,6 +560,11 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	}
 
 	adjusted := map[string]struct{}{}
+	if scope != nil {
+		for email := range scope.committedAdjustments {
+			adjusted[email] = struct{}{}
+		}
+	}
 	apply := func(tx *gorm.DB, email string) (bool, error) {
 		entry := plan[email]
 		updates := map[string]any{}
@@ -566,7 +574,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 		if entry.applyTotal {
 			updates["total"] = entry.newTotal
 		}
-		if len(updates) > 0 {
+		if len(updates) > 0 && (scope == nil || !scope.committedAdjustments[email]) {
 			if err := tx.Model(xray.ClientTraffic{}).Where("email = ?", email).Updates(updates).Error; err != nil {
 				return false, err
 			}
@@ -595,7 +603,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 	}
 	var candidates []string
 	for email := range plan {
-		if !execFailed[email] {
+		if !execFailed[email] && (scope == nil || !scope.committedAdjustments[email] || adjustHwid || adTagHonored[email]) {
 			candidates = append(candidates, email)
 		}
 	}
@@ -642,6 +650,7 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 			}
 			for _, email := range changed {
 				adjusted[email] = struct{}{}
+				scope.committedAdjustments[email] = true
 			}
 		}
 	}
@@ -717,8 +726,9 @@ func (s *ClientService) bulkAdjust(inboundSvc *InboundService, emails []string, 
 }
 
 type bulkInboundAdjustResult struct {
-	perEmailSkipped map[string]string
-	flowHonored     map[string]bool
+	perEmailSkipped  map[string]string
+	disabledDepleted []string
+	flowHonored      map[string]bool
 	// flowIneligible is tracked apart from perEmailSkipped: a flow directive
 	// that an inbound cannot carry must not suppress the expiry/total write for
 	// the same client (which would diverge the inbound JSON / ClientRecord from
@@ -889,9 +899,26 @@ func (s *ClientService) bulkAdjustInboundClients(
 
 	// Serialize against the traffic poll to avoid the cross-transaction
 	// lock-order deadlock on inbounds/client_records (runSerializedTx).
-	txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
-		if err := scope.checkInbound(tx, inboundId, emails); err != nil {
+	var limited, previouslyDepleted []string
+	txErr := mutation.commitThen(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
+		records, err := scope.inboundRecords(tx, inboundId, emails)
+		if err != nil {
 			return err
+		}
+		for email, current := range records {
+			entry := plan[email]
+			total, expiry := entry.record.TotalGB, entry.record.ExpiryTime
+			if scope.committedAdjustments[email] {
+				if entry.applyTotal {
+					total = entry.newTotal
+				}
+				if entry.applyExpiry {
+					expiry = entry.newExpiry
+				}
+			}
+			if (entry.applyTotal && current.TotalGB != total) || (entry.applyExpiry && current.ExpiryTime != expiry) {
+				return errGroupAdjustLimitsChanged
+			}
 		}
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
 			return err
@@ -903,10 +930,38 @@ func (s *ClientService) bulkAdjustInboundClients(
 		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
 			return err
 		}
-		return nil
+		if scope == nil {
+			return nil
+		}
+		for email := range foundEmails {
+			entry := plan[email]
+			if !scope.committedAdjustments[email] && (entry.applyExpiry || entry.applyTotal) {
+				limited = append(limited, email)
+			}
+		}
+		if len(limited) == 0 {
+			return nil
+		}
+		// Commit enforcement limits before delivering any runtime changes.
+		cond, args := depletedCond(tx)
+		previouslyDepleted, err = bulkAdjustDisabledDepleted(tx, limited, cond, args)
+		if err != nil {
+			return err
+		}
+		return writeBulkAdjustTrafficLimits(tx, limited, plan)
+	}, func() {
+		if scope == nil || scope.committedAdjustments == nil {
+			return
+		}
+		for email := range foundEmails {
+			entry := plan[email]
+			if entry.applyExpiry || entry.applyTotal || res.flowHonored[email] || res.adTagHonored[email] {
+				scope.committedAdjustments[email] = true
+			}
+		}
 	})
 	if txErr != nil {
-		if !errors.Is(txErr, errGroupSelectionStale) {
+		if !errors.Is(txErr, errGroupSelectionStale) && !errors.Is(txErr, errGroupAdjustLimitsChanged) {
 			s.recordClientNodeFailure(oldInbound.NodeID, &txErr)
 		}
 		for email := range foundEmails {
@@ -915,6 +970,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 			}
 		}
 	} else {
+		res.disabledDepleted = previouslyDepleted
 		if adTagChanged && oldInbound.Protocol == model.MTProto && oldInbound.NodeID == nil {
 			inboundSvc.applyLocalMtproto(oldInbound.Id)
 		}
@@ -1333,7 +1389,7 @@ func (s *ClientService) bulkDelInboundClients(
 	}
 	var pending []model.NodePendingClientDelete
 	txErr := mutation.commit(oldInbound, nodeFullClientDelete, func(tx *gorm.DB) error {
-		if err := scope.checkInbound(tx, inboundId, emails); err != nil {
+		if _, err := scope.inboundRecords(tx, inboundId, emails); err != nil {
 			return err
 		}
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
@@ -1977,7 +2033,7 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 	}
 
 	txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
-		if err := scope.checkInbound(tx, inboundId, emails); err != nil {
+		if _, err := scope.inboundRecords(tx, inboundId, emails); err != nil {
 			return err
 		}
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
@@ -2044,4 +2100,48 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 	}
 
 	return res
+}
+
+func bulkAdjustDisabledDepleted(tx *gorm.DB, emails []string, cond string, condArgs []any) ([]string, error) {
+	var disabled []string
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []string
+		if err := tx.Model(xray.ClientTraffic{}).
+			Where(cond+" AND enable = ? AND email IN ?", append(append([]any{}, condArgs...), false, batch)...).
+			Pluck("email", &rows).Error; err != nil {
+			return nil, err
+		}
+		disabled = append(disabled, rows...)
+	}
+	return disabled, nil
+}
+
+// Lock the relevant clients before calling this. The email uniquely identifies the traffic row.
+func writeBulkAdjustTrafficLimits(tx *gorm.DB, emails []string, plan map[string]*bulkAdjustEntry) error {
+	for _, batch := range chunkStrings(emails, sqlInChunk/3) {
+		var expiryArgs, totalArgs []any
+		var expiryCases, totalCases strings.Builder
+		for _, email := range batch {
+			entry := plan[email]
+			if entry.applyExpiry {
+				expiryCases.WriteString(" WHEN ? THEN CAST(? AS BIGINT)")
+				expiryArgs = append(expiryArgs, email, entry.newExpiry)
+			}
+			if entry.applyTotal {
+				totalCases.WriteString(" WHEN ? THEN CAST(? AS BIGINT)")
+				totalArgs = append(totalArgs, email, entry.newTotal)
+			}
+		}
+		values := make(map[string]any, 2)
+		if len(expiryArgs) != 0 {
+			values["expiry_time"] = gorm.Expr("CASE email"+expiryCases.String()+" ELSE expiry_time END", expiryArgs...)
+		}
+		if len(totalArgs) != 0 {
+			values["total"] = gorm.Expr("CASE email"+totalCases.String()+" ELSE total END", totalArgs...)
+		}
+		if err := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).UpdateColumns(values).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

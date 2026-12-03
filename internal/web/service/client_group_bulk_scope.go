@@ -20,6 +20,8 @@ type GroupBulkScope struct {
 	group  string
 	emails []string
 	ids    map[string]int
+	// Only the adjustment's serialized writer publishes completed inbound mutations.
+	committedAdjustments map[string]bool
 }
 
 func groupClientEmails(rows []groupClientIdentity) []string {
@@ -66,7 +68,10 @@ func (scope *GroupBulkScope) records(db *gorm.DB, emails []string, lock bool) (m
 	slices.Sort(ids)
 	matches := make(map[string]*model.ClientRecord, len(ids))
 	for _, batch := range chunkInts(ids, sqlInChunk) {
-		q := db.Where("id IN ? AND group_name = ?", batch, scope.group).Order("id")
+		q := db.Where("id IN ?", batch).Order("id")
+		if scope.committedAdjustments == nil {
+			q = q.Where("group_name = ?", scope.group)
+		}
 		if lock && db.Name() == database.DialectPostgres {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
@@ -75,7 +80,7 @@ func (scope *GroupBulkScope) records(db *gorm.DB, emails []string, lock bool) (m
 			return nil, err
 		}
 		for i := range rows {
-			if scope.ids[rows[i].Email] == rows[i].Id {
+			if scope.ids[rows[i].Email] == rows[i].Id && (rows[i].Group == scope.group || scope.committedAdjustments[rows[i].Email]) {
 				matches[rows[i].Email] = &rows[i]
 			}
 		}
@@ -84,16 +89,16 @@ func (scope *GroupBulkScope) records(db *gorm.DB, emails []string, lock bool) (m
 }
 
 // Lock the original records and check the link used to plan this inbound write.
-func (scope *GroupBulkScope) checkInbound(tx *gorm.DB, inboundID int, emails []string) error {
+func (scope *GroupBulkScope) inboundRecords(tx *gorm.DB, inboundID int, emails []string) (map[string]*model.ClientRecord, error) {
 	if scope == nil {
-		return nil
+		return nil, nil
 	}
 	records, err := scope.records(tx, emails, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(records) != len(emails) {
-		return errGroupSelectionStale
+		return nil, errGroupSelectionStale
 	}
 	ids := make([]int, 0, len(records))
 	for _, rec := range records {
@@ -108,13 +113,13 @@ func (scope *GroupBulkScope) checkInbound(tx *gorm.DB, inboundID int, emails []s
 			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		if err := q.Pluck("client_id", &linked).Error; err != nil {
-			return err
+			return nil, err
 		}
 		if len(linked) != len(batch) {
-			return errGroupSelectionStale
+			return nil, errGroupSelectionStale
 		}
 	}
-	return nil
+	return records, nil
 }
 
 func (scope *GroupBulkScope) skipReason() string {
