@@ -276,6 +276,19 @@ func TestAmneziaWGOutboundAcceptsBareAllowedIPAddress(t *testing.T) {
 	}
 }
 
+// wg-quick parses AllowedIPs with inet_pton, which rejects a zone suffix.
+func TestValidateAmneziaWGOutbound_RejectsScopedAllowedIP(t *testing.T) {
+	m := validOutboundMapT(t)
+	peer(m)["allowedIPs"] = []string{"fe80::1%eth0"}
+	bs, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateAmneziaWGOutbound("t", wrapOutboundSettings(bs)); err == nil {
+		t.Fatal("scoped allowedIPs address must be rejected")
+	}
+}
+
 func TestValidateAmneziaWGOutbound_RejectsControlCharInIParams(t *testing.T) {
 	for _, field := range []string{"i1", "i2", "i3", "i4", "i5"} {
 		t.Run(field, func(t *testing.T) {

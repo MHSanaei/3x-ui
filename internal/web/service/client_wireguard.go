@@ -196,7 +196,7 @@ func parseWireguardAllowedIP(s string) (netip.Prefix, bool) {
 	p, err := netip.ParsePrefix(s)
 	if err != nil {
 		a, aErr := netip.ParseAddr(s)
-		if aErr != nil {
+		if aErr != nil || a.Zone() != "" {
 			return netip.Prefix{}, false
 		}
 		p = netip.PrefixFrom(a, a.BitLen())

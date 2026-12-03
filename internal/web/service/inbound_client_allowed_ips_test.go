@@ -34,6 +34,7 @@ func TestAddInboundValidatesClientAllowedIPs(t *testing.T) {
 	}{
 		{"hostname", "10.0.0.0/8, vpn.example.com", `clientAllowedIPs: invalid entry "vpn.example.com"`},
 		{"empty entry", "10.0.0.0/8,,::/0", `clientAllowedIPs: invalid entry ""`},
+		{"scoped IPv6 wg-quick cannot parse", "10.0.0.0/8, fe80::1%eth0", `clientAllowedIPs: invalid entry "fe80::1%eth0"`},
 		{"line break re-opens [Interface]", "0.0.0.0/0\nPostUp = touch /tmp/pwned", "control characters are not allowed"},
 		{"trailing line break", "0.0.0.0/0\n", "control characters are not allowed"},
 	}

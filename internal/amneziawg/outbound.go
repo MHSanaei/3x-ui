@@ -212,7 +212,7 @@ func parsePeerAllowedIP(s string) (netip.Prefix, error) {
 		return prefix, nil
 	}
 	addr, err := netip.ParseAddr(s)
-	if err != nil {
+	if err != nil || addr.Zone() != "" {
 		return netip.Prefix{}, fmt.Errorf("not an IP address or CIDR prefix: %q", s)
 	}
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
