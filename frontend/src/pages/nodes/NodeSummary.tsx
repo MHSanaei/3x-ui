@@ -15,17 +15,13 @@ import { summarizeNodes } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { NodeFleetCounts } from '@/generated/types';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { SizeFormatter } from '@/utils';
+import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
 
 interface NodeSummaryProps {
   nodes: NodeRecord[];
   fleet?: NodeFleetCounts;
   nodesUpdatedAt?: number;
-}
-
-function rate(bytesPerSecond?: number) {
-  return bytesPerSecond == null ? '—' : SizeFormatter.speedFormat(bytesPerSecond);
 }
 
 export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummaryProps) {
@@ -47,6 +43,9 @@ export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummar
   const count = new Intl.NumberFormat(i18n.language);
   const onlineLabel =
     fleet?.onlineComplete === false ? t('pages.nodes.onlineIncomplete') : t('online');
+  const formatSpeed = useSpeedFormatter();
+  const rate = (bytesPerSecond?: number) =>
+    bytesPerSecond == null ? '—' : formatSpeed(bytesPerSecond);
 
   return (
     <Card size="small" hoverable className="summary-card">

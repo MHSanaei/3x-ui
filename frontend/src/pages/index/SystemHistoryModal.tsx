@@ -23,6 +23,7 @@ import {
 import type { HistoryChart } from '@/lib/history-chart';
 import { Sparkline } from '@/components/viz';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useSpeedUnit } from '@/hooks/useSpeedUnit';
 import type { Status } from '@/models/status';
 import './SystemHistoryModal.css';
 
@@ -183,11 +184,12 @@ export default function SystemHistoryModal({ open, status, onClose }: SystemHist
     useState<HistoryChart>(EMPTY_HISTORY_CHART);
 
   const activeMetric = useMemo(() => METRICS.find((m) => m.key === activeKey), [activeKey]);
+  const speedUnit = useSpeedUnit();
   const trName = (n?: string) => (n && n.startsWith('pages.') ? t(n) : n);
   const strokeColor = activeMetric?.stroke || status?.cpu?.color || '#008771';
   const yFormatter = useMemo(
-    () => historyValueFormatter(activeMetric?.unit ?? '', activeKey),
-    [activeMetric, activeKey],
+    () => historyValueFormatter(activeMetric?.unit ?? '', activeKey, speedUnit),
+    [activeMetric, activeKey, speedUnit],
   );
 
   const tsLookup = useMemo(() => {

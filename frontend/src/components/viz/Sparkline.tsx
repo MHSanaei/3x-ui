@@ -568,6 +568,11 @@ export default function Sparkline(props: SparklineProps) {
     );
   }, [points, hasSeries2, hasSeries3, valueMin, valueMax]);
 
+  // Axis tick labels are cached by uPlot until the axes are recalculated.
+  useEffect(() => {
+    plotRef.current?.redraw(false, true);
+  }, [yFormatter]);
+
   useEffect(() => {
     const redraw = () => plotRef.current?.redraw(false);
     const moBody = new MutationObserver(redraw);

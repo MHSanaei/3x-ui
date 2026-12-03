@@ -1,8 +1,18 @@
+import type { SpeedUnit } from '@/hooks/useSpeedUnit';
 import { HttpUtil, SizeFormatter } from '@/utils';
 
-export function historyValueFormatter(unit: string, activeKey: string): (v: number) => string {
+export function historyValueFormatter(
+  unit: string,
+  activeKey: string,
+  speedUnit: SpeedUnit = 'bytes',
+): (v: number) => string {
   if (unit === 'B/s') {
-    return (v) => `${SizeFormatter.sizeFormat(Math.max(0, Number(v) || 0)).replace(/\.\d+/, '')}/s`;
+    // The preference covers network rates only; disk I/O stays in bytes.
+    const format =
+      speedUnit === 'bits' && activeKey === 'netUp'
+        ? SizeFormatter.bitSpeedFormat
+        : SizeFormatter.speedFormat;
+    return (v) => format(Math.max(0, Number(v) || 0)).replace(/\.\d+/, '');
   }
   if (unit === 'pkt/s') {
     return (v) => `${Math.round(Math.max(0, Number(v) || 0)).toLocaleString()}/s`;
