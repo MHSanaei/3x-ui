@@ -1,6 +1,7 @@
 import { lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Button,
   Card,
   Col,
@@ -84,6 +85,9 @@ export default function InboundsPage() {
     dbInbounds,
     clientCount,
     clientCountsPending,
+    onlineAttributionError,
+    retryingOnlineAttribution,
+    retryOnlineAttribution,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,
@@ -770,6 +774,25 @@ export default function InboundsPage() {
                       </Row>
                     </Card>
                   </Col>
+
+                  {(onlineAttributionError || retryingOnlineAttribution) && (
+                    <Col span={24}>
+                      <Alert
+                        type="warning"
+                        title={`${t('online')} · ${t('somethingWentWrong')}`}
+                        action={
+                          <Button
+                            size="small"
+                            loading={retryingOnlineAttribution}
+                            onClick={() => void retryOnlineAttribution()}
+                          >
+                            {t('refresh')}
+                          </Button>
+                        }
+                        showIcon
+                      />
+                    </Col>
+                  )}
 
                   <Col span={24}>
                     <InboundList

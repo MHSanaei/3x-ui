@@ -281,6 +281,20 @@ export function useInbounds() {
     () => new Map(),
   );
   const onlinePending = onlinesByGuidQuery.isPending || activeInboundsQuery.isPending;
+  const onlineAttributionError = onlinesByGuidQuery.isError || activeInboundsQuery.isError;
+  const [retryingOnlineAttribution, setRetryingOnlineAttribution] = useState(false);
+
+  async function retryOnlineAttribution() {
+    setRetryingOnlineAttribution(true);
+    try {
+      await Promise.all([
+        onlinesByGuidQuery.isError && onlinesByGuidQuery.refetch({ cancelRefetch: false }),
+        activeInboundsQuery.isError && activeInboundsQuery.refetch({ cancelRefetch: false }),
+      ]);
+    } finally {
+      setRetryingOnlineAttribution(false);
+    }
+  }
 
   const [lastOnlineMap, setLastOnlineMap] = useState<Record<string, number>>({});
 
@@ -750,6 +764,9 @@ export function useInbounds() {
     dbInbounds,
     clientCount,
     clientCountsPending: !rollupsReady,
+    onlineAttributionError,
+    retryingOnlineAttribution,
+    retryOnlineAttribution,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,
