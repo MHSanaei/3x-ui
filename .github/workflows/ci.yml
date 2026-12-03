@@ -312,15 +312,6 @@ jobs:
             exit 1
           fi
 
-      - name: PostgreSQL node fleet quota bounds
-        run: |
-          set -o pipefail
-          go test ./internal/web/service -run '^TestNodeFleetQuotaBounds$' -count=1 -v | tee /tmp/postgres-node-fleet-quota.log
-          if ! grep -q -- '^--- PASS: TestNodeFleetQuotaBounds ' /tmp/postgres-node-fleet-quota.log; then
-            echo 'expected the PostgreSQL node fleet quota regression to pass' >&2
-            exit 1
-          fi
-
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
@@ -366,6 +357,13 @@ jobs:
             echo "expected both PostgreSQL node merge contention tests to pass, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL node fleet count regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNode(FleetQuotaClassificationAtInt64Limits|OverviewCountsHostMembershipsAndUniqueFleetClients)$' -count=1 -v | tee /tmp/postgres-node-fleet.log
+          grep -q '^--- PASS: TestNodeFleetQuotaClassificationAtInt64Limits ' /tmp/postgres-node-fleet.log
+          grep -q '^--- PASS: TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients ' /tmp/postgres-node-fleet.log
 
       - name: PostgreSQL schema and migration tests
         run: |
