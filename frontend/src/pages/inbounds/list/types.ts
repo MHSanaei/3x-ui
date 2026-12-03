@@ -45,6 +45,7 @@ export interface ClientCountEntry {
   depleted: string[];
   expiring: string[];
   online: string[];
+  onlineAttribution?: 'pending' | 'unavailable' | 'inbound' | 'node' | 'unsupported';
 }
 
 export interface InboundSpeedEntry {
@@ -68,6 +69,7 @@ export type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 export interface InboundListProps {
   dbInbounds: DBInboundRecord[];
   clientCount: Record<number, ClientCountEntry>;
+  clientCountsPending: boolean;
   onlineClients: string[];
   lastOnlineMap: Record<string, number>;
   inboundSpeed: Record<number, InboundSpeedEntry>;

@@ -84,6 +84,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/trafficSnapshot", a.getTrafficSnapshot)
 	g.GET("/list/slim", a.getInboundsSlim)
 	g.GET("/options", a.getInboundOptions)
+	g.GET("/catalog", a.getInboundCatalog)
 	g.GET("/allLinks", a.getAllInboundLinks)
 	g.GET("/get/:id", a.getInbound)
 	g.GET("/:id/fallbacks", a.getFallbacks)
@@ -145,6 +146,15 @@ func (a *InboundController) getAllInboundLinks(c *gin.Context) {
 func (a *InboundController) getInboundOptions(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	options, err := a.inboundService.GetInboundOptions(user.Id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, options, nil)
+}
+
+func (a *InboundController) getInboundCatalog(c *gin.Context) {
+	options, err := a.inboundService.GetInboundCatalog(session.GetLoginUser(c).Id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return

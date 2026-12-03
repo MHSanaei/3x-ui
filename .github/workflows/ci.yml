@@ -155,6 +155,19 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL inbound catalog scope and projection
+        run: go test ./internal/web -run '^TestRemoteInboundCatalogScopeAndProjection$' -count=1 -v
+
+      - name: PostgreSQL online attribution regressions
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^Test(InboundOnlineAvailabilityDistinguishesEmptyFromMissing|SetRemoteTraffic_RemapsActiveInboundTreeAndCentralTags|XrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement)$' -count=1 -v | tee /tmp/postgres-online-attribution.log
+          passed=$(grep -c -- '^--- PASS: Test' /tmp/postgres-online-attribution.log || true)
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL online attribution tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL node client push ordering
         run: |
           set -o pipefail

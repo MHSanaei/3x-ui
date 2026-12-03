@@ -1569,6 +1569,14 @@ export const EXAMPLES: Record<string, unknown> = {
     ],
     "target": "old.example.com:443"
   },
+  "RemoteInboundOption": {
+    "id": 7,
+    "listen": "127.0.0.1",
+    "port": 443,
+    "protocol": "vless",
+    "remark": "VLESS-443",
+    "tag": "in-443"
+  },
   "ServerSettings": {
     "contentPaddingAddition": "",
     "disableCookies": false,
