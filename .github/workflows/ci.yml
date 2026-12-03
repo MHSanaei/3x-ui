@@ -238,6 +238,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL inbound migration contention
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestInitDBKeepsRestorePoolPrivate|TestMigrationRequirementsRejectsLiveNodeMergePostgres|TestInboundMigrationAllowsPostgresReaders)$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-inbound-migration.log || true)
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL inbound migration and restore tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL slim inbound cache regressions
         run: |
           set -o pipefail
