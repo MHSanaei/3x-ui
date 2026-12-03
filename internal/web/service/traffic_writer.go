@@ -167,15 +167,26 @@ func drainTrafficWriter(adminQueue, bgQueue chan *trafficWriteRequest) {
 // remote node call would stall all traffic accounting for up to the remote
 // timeout. Apply runtime changes after this returns.
 func runSerializedTx(fn func(tx *gorm.DB) error) error {
+	return runSerializedTxThen(fn, nil)
+}
+
+// afterCommit runs on the writer in commit order and must not wait or perform I/O.
+func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 	return submitTrafficWrite(func() error {
 		state := &serializedTx{}
 		err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
 			ctx := context.WithValue(tx.Statement.Context, serializedTxContextKey{}, state)
 			return fn(tx.WithContext(ctx))
 		})
 		if err == nil {
 			// Still on the writer, so no node merge runs between the commit and the lift.
 			withdrawClientTombstones(state.createdClientEmails...)
+			if afterCommit != nil {
+				afterCommit()
+			}
 		}
 		return err
 	})
@@ -225,6 +236,11 @@ func submitTrafficWriteBackground(fn func() error) error {
 }
 
 func submitTrafficWriteLane(fn func() error, background bool) error {
+	end, allowed := beginDatabaseWork(true)
+	if !allowed {
+		return ErrDatabaseRestoring
+	}
+	defer end()
 	req := &trafficWriteRequest{apply: fn, done: make(chan error, 1)}
 
 	twMu.Lock()

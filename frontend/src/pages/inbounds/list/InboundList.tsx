@@ -50,7 +50,7 @@ function HostRemarksSuffix({ remarks }: { remarks: string[] }) {
 export default function InboundList({
   dbInbounds,
   clientCount,
-  onlineStatus = 'ready',
+  clientCountsPending,
   lastOnlineMap: _lastOnlineMap,
   inboundSpeed,
   expireDiff,
@@ -174,7 +174,7 @@ export default function InboundList({
     nodesById,
     hostRemarksByInboundId,
     clientCount,
-    onlineStatus,
+    clientCountsPending,
     inboundSpeed,
     subEnable,
     expireDiff,
@@ -399,7 +399,6 @@ export default function InboundList({
         hasActiveNode={hasActiveNode}
         nodesById={nodesById}
         clientCount={clientCount}
-        onlineStatus={onlineStatus}
         inboundSpeed={inboundSpeed}
         trafficDiff={trafficDiff}
         expireDiff={expireDiff}

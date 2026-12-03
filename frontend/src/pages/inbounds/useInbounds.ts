@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { HttpUtil } from '@/utils';
@@ -54,10 +54,18 @@ interface ClientRollup {
   depleted: string[];
   expiring: string[];
   online: string[];
+  onlineAttribution: 'pending' | 'unavailable' | 'inbound' | 'node' | 'unsupported';
   comments: Map<string, string>;
 }
 
-const EMPTY_CLIENT_COUNTS: Record<number, ClientRollup> = {};
+interface CachedClientRollup {
+  base: ClientRollup;
+  refreshAt: number;
+  online?: { emails?: Set<string>; result: ClientRollup };
+}
+
+const EMPTY_ONLINE: string[] = [];
+const EMPTY_ROLLUPS: Record<number, ClientRollup> = {};
 
 const TRACKED_PROTOCOLS: readonly string[] = [
   Protocols.VMESS,
@@ -103,12 +111,12 @@ async function fetchOnlineClientsByGuid(): Promise<Record<string, string[]>> {
 // Pairs with the per-node online map so a client attached to several inbounds
 // is only marked online on the ones that actually moved bytes — Xray's
 // user-level stat can't attribute traffic to a single inbound on its own.
-async function fetchActiveInboundsByNode(): Promise<Record<string, string[]>> {
+async function fetchActiveInboundsByNode(): Promise<Record<string, string[] | null>> {
   const msg = await HttpUtil.post('/panel/api/clients/activeInbounds', undefined, { silent: true });
   if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch activeInbounds');
   const validated = parseMsg(msg, ActiveInboundsByNodeSchema, 'clients/activeInbounds');
   return validated.obj && typeof validated.obj === 'object'
-    ? (validated.obj as Record<string, string[]>)
+    ? (validated.obj as Record<string, string[] | null>)
     : {};
 }
 
@@ -121,16 +129,41 @@ function toGuidOnlineMap(data: Record<string, string[]>): Map<string, Set<string
   return map;
 }
 
-// Most pushes repeat the previous online sets; handing back a new Map anyway
-// re-ran the client rollup over every inbound on each traffic event.
-function sameGuidSets(a: Map<string, Set<string>>, b: Map<string, Set<string>>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, set] of b) {
-    const prev = a.get(key);
-    if (!prev || prev.size !== set.size) return false;
-    for (const value of set) if (!prev.has(value)) return false;
+function toActiveInboundMap(
+  data: Record<string, string[] | null>,
+): Map<string, Set<string> | null> {
+  const map = new Map<string, Set<string> | null>();
+  for (const [guid, tags] of Object.entries(data)) {
+    if (tags === null) map.set(guid, null);
+    else if (Array.isArray(tags)) map.set(guid, new Set(tags));
   }
-  return true;
+  return map;
+}
+
+function reuseGuidSets<T extends Set<string> | null>(
+  previous: Map<string, T>,
+  next: Map<string, T>,
+): Map<string, T> {
+  let changed = previous.size !== next.size;
+  for (const [guid, set] of next) {
+    const prior = previous.get(guid);
+    if (prior === set) continue;
+    let same = !!prior && !!set && prior.size === set.size;
+    if (same && prior && set) {
+      for (const value of set) {
+        if (!prior.has(value)) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same && prior) {
+      next.set(guid, prior);
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : previous;
 }
 
 async function fetchLastOnlineMap(): Promise<Record<string, number>> {
@@ -223,6 +256,7 @@ export function useInbounds() {
   // dbInbounds mirrors the slim query data wrapped as DBInbound instances. The
   // WS handlers rebuild only the rows they touch, so no refetch is needed.
   const [dbInbounds, setDbInbounds] = useState<DBInboundInstance[]>([]);
+  const [inboundGeneration, setInboundGeneration] = useState(0);
   const dbInboundsRef = useRef<DBInboundInstance[]>([]);
   useEffect(() => {
     dbInboundsRef.current = dbInbounds;
@@ -242,20 +276,30 @@ export function useInbounds() {
   // hosts it, attributing a sub-node's clients to that sub-node (#4983).
   const [onlineByGuid, setOnlineByGuid] = useState<Map<string, Set<string>>>(() => new Map());
 
-  // Recently-active inbound tags keyed by the hosting node's panelGuid. A GUID
-  // missing from this map means "no per-inbound activity reported" (e.g. remote
-  // nodes), so the rollup leaves that node's inbounds ungated and falls back to
-  // the email signal. A present GUID gates: a client only counts online on an
-  // inbound whose tag carried traffic this window.
-  const [activeByGuid, setActiveByGuid] = useState<Map<string, Set<string>>>(() => new Map());
+  // An explicit empty set is an idle node. A missing set has no usable activity sample.
+  const [activeByGuid, setActiveByGuid] = useState<Map<string, Set<string> | null>>(
+    () => new Map(),
+  );
+  const onlinePending = onlinesByGuidQuery.isPending || activeInboundsQuery.isPending;
+  const onlineAttributionError = onlinesByGuidQuery.isError || activeInboundsQuery.isError;
+  const [retryingOnlineAttribution, setRetryingOnlineAttribution] = useState(false);
+
+  async function retryOnlineAttribution() {
+    setRetryingOnlineAttribution(true);
+    try {
+      await Promise.all([
+        onlinesByGuidQuery.isError && onlinesByGuidQuery.refetch({ cancelRefetch: false }),
+        activeInboundsQuery.isError && activeInboundsQuery.refetch({ cancelRefetch: false }),
+      ]);
+    } finally {
+      setRetryingOnlineAttribution(false);
+    }
+  }
 
   const [lastOnlineMap, setLastOnlineMap] = useState<Record<string, number>>({});
 
   const rollupClients = useCallback(
-    (
-      dbInbound: DBInboundInstance,
-      inbound: { clients?: { email?: string; enable?: boolean; comment?: string }[] },
-    ): ClientRollup => {
+    (dbInbound: DBInboundInstance, now: number): CachedClientRollup => {
       const clientStats = Array.isArray((dbInbound as { clientStats?: unknown }).clientStats)
         ? (
             dbInbound as unknown as {
@@ -269,29 +313,16 @@ export function useInbounds() {
             }
           ).clientStats
         : [];
-      const clients = Array.isArray(inbound.clients) ? inbound.clients : [];
+      const settings = coerceInboundJsonField(dbInbound.settings) as {
+        clients?: { email?: string; enable?: boolean; comment?: string }[];
+      };
+      const clients = Array.isArray(settings.clients) ? settings.clients : [];
       const active: string[] = [];
       const deactive: string[] = [];
       const depleted: string[] = [];
       const expiring: string[] = [];
-      const online: string[] = [];
       const comments = new Map<string, string>();
-      const now = Date.now();
-
-      // Attribution key: the GUID of the node that physically hosts this
-      // inbound. Local inbounds carry the panel's own GUID (filled server-side);
-      // a node-managed inbound carries its origin node's GUID, or falls back to
-      // the master-local synthetic id for an old-build node without one (#4983).
-      const guid =
-        dbInbound.originNodeGuid || (dbInbound.nodeId != null ? `node:${dbInbound.nodeId}` : '');
-      const nodeOnline = onlineByGuid.get(guid);
-      // A node absent from the active map reports no per-inbound activity, so
-      // leave its inbounds ungated. When present, only mark a client online on
-      // this inbound if its tag actually carried traffic — that's what stops a
-      // multi-inbound client lighting up every inbound it's attached to.
-      const activeForNode = activeByGuid.get(guid);
-      const inboundActive =
-        activeForNode === undefined || !dbInbound.tag || activeForNode.has(dbInbound.tag);
+      let refreshAt = Infinity;
 
       if (dbInbound.enable) {
         const statsByEmail = new Map<
@@ -312,17 +343,20 @@ export function useInbounds() {
             depleted.push(client.email);
             continue;
           }
+          if (stats && stats.expiryTime > now) refreshAt = Math.min(refreshAt, stats.expiryTime);
           if (!client.enable) {
             deactive.push(client.email);
             continue;
           }
           active.push(client.email);
-          if (inboundActive && nodeOnline?.has(client.email)) online.push(client.email);
           if (stats) {
             const expiringSoon =
               (stats.expiryTime > 0 && stats.expiryTime - now < expireDiff) ||
               (stats.total > 0 && stats.total - (stats.up + stats.down) < trafficDiff);
             if (expiringSoon) expiring.push(client.email);
+            if (stats.expiryTime > now && !expiringSoon && expireDiff > 0) {
+              refreshAt = Math.min(refreshAt, Math.floor(stats.expiryTime - expireDiff) + 1);
+            }
           }
         }
       } else {
@@ -332,30 +366,82 @@ export function useInbounds() {
       }
 
       return {
-        clients: clients.length,
-        active,
-        deactive,
-        depleted,
-        expiring,
-        online,
-        comments,
+        base: {
+          clients: clients.length,
+          active,
+          deactive,
+          depleted,
+          expiring,
+          online: EMPTY_ONLINE,
+          onlineAttribution: 'inbound',
+          comments,
+        },
+        refreshAt,
       };
     },
-    [onlineByGuid, activeByGuid, expireDiff, trafficDiff],
+    [expireDiff, trafficDiff],
   );
 
-  const collectRollup = useCallback(
-    (dbInbound: DBInboundInstance, counts: Record<number, ClientRollup>) => {
-      if (!TRACKED_PROTOCOLS.includes(dbInbound.protocol)) return;
-      const settings = coerceInboundJsonField(dbInbound.settings) as {
-        clients?: Array<{ email?: string; enable?: boolean; comment?: string }>;
-      };
-      counts[dbInbound.id] = rollupClients(dbInbound, { clients: settings.clients });
-    },
+  const rollupCache = useMemo(
+    () => ({ rows: new WeakMap<DBInboundInstance, CachedClientRollup>(), compute: rollupClients }),
     [rollupClients],
   );
 
-  const chunkRollups = useMemo(
+  // The WebSocket subscription keeps the callback installed at mount.
+  const rollupCacheRef = useRef(rollupCache);
+  useLayoutEffect(() => {
+    rollupCacheRef.current = rollupCache;
+  }, [rollupCache]);
+
+  const rollupForInbound = useCallback(
+    (dbInbound: DBInboundInstance, now = Date.now()) => {
+      if (!TRACKED_PROTOCOLS.includes(dbInbound.protocol)) return undefined;
+      let rollup = rollupCache.rows.get(dbInbound);
+      if (rollup === undefined || now >= rollup.refreshAt) {
+        rollup = rollupCache.compute(dbInbound, now);
+        rollupCache.rows.set(dbInbound, rollup);
+      }
+
+      // Scope the report to the node that physically hosts this inbound.
+      const guid =
+        dbInbound.originNodeGuid || (dbInbound.nodeId != null ? `node:${dbInbound.nodeId}` : '');
+      const nodeOnline = onlineByGuid.get(guid);
+      const activeForNode = activeByGuid.get(guid);
+      let attribution: ClientRollup['onlineAttribution'] = onlinePending
+        ? 'pending'
+        : 'unavailable';
+      let inboundActive = false;
+      if (!dbInbound.enable) {
+        attribution = 'inbound';
+      } else if (activeForNode === null) {
+        attribution = nodeOnline === undefined ? 'unsupported' : 'node';
+        inboundActive = true;
+      } else if (nodeOnline !== undefined && activeForNode !== undefined && dbInbound.tag) {
+        inboundActive = activeForNode.has(dbInbound.tag);
+        // A partial report only vouches for the listed sidecar inbounds.
+        if (inboundActive || !activeForNode.has('\0')) attribution = 'inbound';
+      }
+
+      const emails = inboundActive && nodeOnline?.size ? nodeOnline : undefined;
+      const cached = rollup.online;
+      if (cached && cached.emails === emails && cached.result.onlineAttribution === attribution) {
+        return cached.result;
+      }
+
+      const matched = emails
+        ? rollup.base.active.filter((email) => emails.has(email))
+        : EMPTY_ONLINE;
+      const result =
+        matched.length || attribution !== rollup.base.onlineAttribution
+          ? { ...rollup.base, online: matched, onlineAttribution: attribution }
+          : rollup.base;
+      rollup.online = { emails, result };
+      return result;
+    },
+    [rollupCache, activeByGuid, onlineByGuid, onlinePending],
+  );
+
+  const largeList = useMemo(
     () =>
       dbInbounds.reduce((size, row) => {
         const settings = row.settings;
@@ -373,62 +459,77 @@ export function useInbounds() {
       256 * 1024,
     [dbInbounds],
   );
-
-  const immediateCounts = useMemo(() => {
-    if (chunkRollups) return undefined;
-    const counts: Record<number, ClientRollup> = {};
-    for (const row of dbInbounds) collectRollup(row, counts);
-    return counts;
-  }, [chunkRollups, dbInbounds, collectRollup]);
-  type RollupInput = { rows: DBInboundInstance[]; collect: typeof collectRollup };
-  const [scheduled, setScheduled] = useState<RollupInput>();
+  type RollupWork = {
+    generation: number;
+    rows: DBInboundInstance[];
+    collect: typeof rollupForInbound;
+  };
+  const [scheduled, setScheduled] = useState<RollupWork>();
   const [computed, setComputed] = useState<{
-    input: RollupInput;
+    work: RollupWork;
     counts: Record<number, ClientRollup>;
   }>();
 
-  // Finish the current snapshot before picking up the latest inputs. Live
-  // updates can arrive faster than a large rollup finishes.
-  if (!chunkRollups && scheduled) {
-    setScheduled(undefined);
+  // Finish live snapshots before coalescing queued pushes. Structural changes
+  // supersede in-flight work immediately and invalidate its published counts.
+  if (!largeList) {
+    if (scheduled) setScheduled(undefined);
+    if (computed) setComputed(undefined);
   } else if (
-    chunkRollups &&
-    (!scheduled || computed?.input === scheduled) &&
-    (scheduled?.rows !== dbInbounds || scheduled.collect !== collectRollup)
+    !scheduled ||
+    scheduled.generation !== inboundGeneration ||
+    (computed?.work === scheduled &&
+      (scheduled.rows !== dbInbounds || scheduled.collect !== rollupForInbound))
   ) {
-    setScheduled({ rows: dbInbounds, collect: collectRollup });
+    setScheduled({ generation: inboundGeneration, rows: dbInbounds, collect: rollupForInbound });
   }
 
   useEffect(() => {
     if (!scheduled) return;
-    const input = scheduled;
-    const { rows, collect } = input;
+    const work = scheduled;
     const counts: Record<number, ClientRollup> = {};
+    const now = Date.now();
     let index = 0;
     let timer: ReturnType<typeof setTimeout>;
-    function step() {
-      const deadline = performance.now() + 8;
+    function computeSlice() {
+      const end = performance.now() + 8;
       do {
-        collect(rows[index++], counts);
-      } while (index < rows.length && performance.now() < deadline);
-      if (index < rows.length) {
-        timer = setTimeout(step, 0);
+        const row = work.rows[index++];
+        const rollup = work.collect(row, now);
+        if (rollup) counts[row.id] = rollup;
+      } while (index < work.rows.length && performance.now() < end);
+      if (index < work.rows.length) {
+        timer = setTimeout(computeSlice, 0);
       } else {
-        setComputed({ input, counts });
+        setComputed({ work, counts });
       }
     }
-    timer = setTimeout(step, 0);
+    timer = setTimeout(computeSlice, 0);
     return () => clearTimeout(timer);
   }, [scheduled]);
 
-  const clientCount = immediateCounts ?? computed?.counts ?? EMPTY_CLIENT_COUNTS;
-  const rollupPending = chunkRollups && !computed;
+  const syncCounts = useMemo(() => {
+    if (largeList) return EMPTY_ROLLUPS;
+    const counts: Record<number, ClientRollup> = {};
+    for (const row of dbInbounds) {
+      const rollup = rollupForInbound(row);
+      if (rollup) counts[row.id] = rollup;
+    }
+    return counts;
+  }, [largeList, dbInbounds, rollupForInbound]);
+  // Online and counter updates can reuse the last rollup while the next slice
+  // runs, but a refetch or hydration may have changed the client membership.
+  const rollupsReady = !largeList || computed?.work.generation === inboundGeneration;
+  const clientCount = largeList
+    ? ((rollupsReady ? computed?.counts : undefined) ?? EMPTY_ROLLUPS)
+    : syncCounts;
 
   // Adopting fetched data during render (rather than in an effect) keeps the
   // list from painting one frame of the previous data after a refetch.
   const [syncedSlim, setSyncedSlim] = useState<unknown>();
   if (slimQuery.data && slimQuery.data !== syncedSlim) {
     setSyncedSlim(slimQuery.data);
+    setInboundGeneration((generation) => generation + 1);
     setDbInbounds(
       (slimQuery.data as { protocol: string; id: number }[]).map(
         (row) => new DBInbound(row) as DBInboundInstance,
@@ -451,7 +552,7 @@ export function useInbounds() {
   const [syncedActiveInbounds, setSyncedActiveInbounds] = useState<unknown>();
   if (activeInboundsQuery.data && activeInboundsQuery.data !== syncedActiveInbounds) {
     setSyncedActiveInbounds(activeInboundsQuery.data);
-    setActiveByGuid(toGuidOnlineMap(activeInboundsQuery.data));
+    setActiveByGuid(toActiveInboundMap(activeInboundsQuery.data));
   }
 
   const [syncedLastOnline, setSyncedLastOnline] = useState<unknown>();
@@ -459,20 +560,6 @@ export function useInbounds() {
     setSyncedLastOnline(lastOnlineQuery.data);
     setLastOnlineMap(lastOnlineQuery.data);
   }
-
-  const onlineStatus: 'loading' | 'error' | 'ready' =
-    onlinesByGuidQuery.data !== undefined && activeInboundsQuery.data !== undefined
-      ? 'ready'
-      : (onlinesByGuidQuery.isError && !onlinesByGuidQuery.isFetching) ||
-          (activeInboundsQuery.isError && !activeInboundsQuery.isFetching)
-        ? 'error'
-        : 'loading';
-  const { refetch: refetchOnlineByGuid } = onlinesByGuidQuery;
-  const { refetch: refetchActiveInbounds } = activeInboundsQuery;
-  const retryOnline = useCallback(
-    () => Promise.all([refetchOnlineByGuid(), refetchActiveInbounds()]),
-    [refetchOnlineByGuid, refetchActiveInbounds],
-  );
 
   const fetched =
     (slimQuery.data !== undefined || slimQuery.isError) &&
@@ -507,6 +594,7 @@ export function useInbounds() {
     const validated = parseMsg(msg, InboundDetailSchema, `inbounds/get/${id}`);
     if (!validated.obj) return null;
     const dbInbound = new DBInbound(validated.obj) as DBInboundInstance;
+    setInboundGeneration((generation) => generation + 1);
     setDbInbounds((prev) => {
       const next = prev.map((row) =>
         (row as unknown as { id: number }).id === id ? dbInbound : row,
@@ -524,7 +612,7 @@ export function useInbounds() {
       nodeTraffics?: TrafficDelta[];
       onlineClients?: string[];
       onlineByGuid?: Record<string, string[]>;
-      activeInbounds?: Record<string, string[]>;
+      activeInbounds?: Record<string, string[] | null>;
       lastOnlineMap?: Record<string, number>;
     };
     if (Array.isArray(p.onlineClients)) {
@@ -532,11 +620,11 @@ export function useInbounds() {
     }
     if (p.onlineByGuid && typeof p.onlineByGuid === 'object') {
       const next = toGuidOnlineMap(p.onlineByGuid);
-      setOnlineByGuid((prev) => (sameGuidSets(prev, next) ? prev : next));
+      setOnlineByGuid((prev) => reuseGuidSets(prev, next));
     }
     if (p.activeInbounds && typeof p.activeInbounds === 'object') {
-      const next = toGuidOnlineMap(p.activeInbounds);
-      setActiveByGuid((prev) => (sameGuidSets(prev, next) ? prev : next));
+      const next = toActiveInboundMap(p.activeInbounds);
+      setActiveByGuid((prev) => reuseGuidSets(prev, next));
     }
     if (p.lastOnlineMap && typeof p.lastOnlineMap === 'object') {
       setLastOnlineMap((prev) => ({ ...prev, ...p.lastOnlineMap! }));
@@ -668,6 +756,11 @@ export function useInbounds() {
         if (typeof upd.enable === 'boolean') row.enable = upd.enable;
       }
       if (statsTouched && nextStats) row.clientStats = nextStats;
+      if (!statsTouched && ib.enable === row.enable) {
+        const cache = rollupCacheRef.current.rows;
+        const cached = cache.get(ib);
+        if (cached) cache.set(row, cached);
+      }
       return row;
     });
 
@@ -692,9 +785,10 @@ export function useInbounds() {
     fetchError,
     dbInbounds,
     clientCount,
-    rollupPending,
-    onlineStatus,
-    retryOnline,
+    clientCountsPending: !rollupsReady,
+    onlineAttributionError,
+    retryingOnlineAttribution,
+    retryOnlineAttribution,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,

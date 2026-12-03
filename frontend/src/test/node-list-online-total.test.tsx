@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
@@ -9,10 +9,7 @@ import { renderWithProviders } from './test-utils';
 
 const noop = () => {};
 
-function renderNode(
-  counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>,
-  isMobile = false,
-) {
+function renderNode(counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>) {
   const node: NodeRecord = {
     id: 1,
     name: 'edge',
@@ -25,7 +22,6 @@ function renderNode(
   renderWithProviders(
     <NodeList
       nodes={[node]}
-      isMobile={isMobile}
       selectedIds={[]}
       onSelectionChange={noop}
       onAdd={noop}
@@ -67,14 +63,6 @@ describe('NodeList online total', () => {
     renderNode(counts);
 
     expect(screen.getByText('7')).toBeTruthy();
-    expect(screen.queryByText(/\d \/ \d/)).toBeNull();
-  });
-
-  it('shows synced / total in the mobile stats dialog', async () => {
-    renderNode({ onlineCount: 3, onlineTotalCount: 12 }, true);
-
-    await userEvent.click(screen.getByRole('button', { name: 'More Information' }));
-
-    expect(within(await screen.findByRole('dialog')).getByText('3 / 12 Online')).toBeTruthy();
+    expect(screen.queryByText(/^\d+ \/ \d+$/)).toBeNull();
   });
 });

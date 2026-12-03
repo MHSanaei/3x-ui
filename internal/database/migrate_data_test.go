@@ -18,13 +18,16 @@ func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
 		t.Skip("set XUI_TEST_PG_DSN to a reachable Postgres to run this test")
 	}
 
-	// Seed a SQLite source with the full schema and >500 client_inbounds rows.
+	// Seed a pre-outbox SQLite source with >500 client_inbounds rows.
 	srcPath := t.TempDir() + "/x-ui.db"
 	src, err := gorm.Open(sqlite.Open(srcPath), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
 	for _, m := range migrationModels() {
+		if _, pending := m.(*model.NodePendingClientDelete); pending {
+			continue
+		}
 		if err := src.AutoMigrate(m); err != nil {
 			t.Fatalf("automigrate %T: %v", m, err)
 		}
@@ -60,6 +63,9 @@ func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
 	}
 	if got != n {
 		t.Fatalf("client_inbounds rows = %d, want %d", got, n)
+	}
+	if err := dst.Model(&model.NodePendingClientDelete{}).Count(&got).Error; err != nil || got != 0 {
+		t.Fatalf("migrated pending delete rows = %d, want 0 (%v)", got, err)
 	}
 }
 
@@ -205,5 +211,43 @@ func TestMigrateData_FailedCopyLeavesDestinationUntouched(t *testing.T) {
 	}
 	if evil != 0 {
 		t.Fatalf("failed migration leaked partial rows: evil count = %d, want 0", evil)
+	}
+}
+
+func TestCopyPendingClientDeletesAcceptsLegacySourceAndPreservesNewRows(t *testing.T) {
+	openDB := func(path string) *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: logger.Discard})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return db
+	}
+	src := openDB(t.TempDir() + "/source.db")
+	dst := openDB(t.TempDir() + "/destination.db")
+	pending := &model.NodePendingClientDelete{NodeId: 1, Email: "pending@example.test", ClientId: 3, Generation: "queue-generation", LastAttemptAt: 17}
+	if err := dst.AutoMigrate(pending); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := copyTable(src, dst, pending); err != nil || n != 0 {
+		t.Fatalf("copy from source without delete queue: %d rows, %v", n, err)
+	}
+	if err := src.AutoMigrate(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Create(pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := copyTable(src, dst, pending); err != nil || n != 1 {
+		t.Fatalf("copy persisted delete queue: %d rows, %v", n, err)
+	}
+	var got model.NodePendingClientDelete
+	if err := dst.Take(&got).Error; err != nil || got != *pending {
+		t.Fatalf("copied delete intent = %+v, want %+v (%v)", got, pending, err)
 	}
 }

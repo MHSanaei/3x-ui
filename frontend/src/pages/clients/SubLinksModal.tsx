@@ -1,8 +1,14 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Modal, Table, Tooltip, Typography, message } from 'antd';
 import type { TableColumnType } from 'antd';
 import { CopyOutlined, DownloadOutlined } from '@ant-design/icons';
+
+import {
+  GROUP_CLIENT_PAGE_SIZE,
+  groupSubscriptionExportPath,
+  useGroupClientPage,
+} from '@/api/groupClients';
 
 import type { ClientRecord } from '@/hooks/useClients';
 
@@ -13,13 +19,14 @@ interface SubSettings {
   subJsonEnable: boolean;
 }
 
-interface SubLinksModalProps {
+type SubLinksModalProps = {
   open: boolean;
-  emails: string[];
-  clients: ClientRecord[];
   subSettings?: SubSettings;
   onOpenChange: (open: boolean) => void;
-}
+} & (
+  | { emails: string[]; clients: ClientRecord[]; group?: never }
+  | { group: string; emails?: never; clients?: never }
+);
 
 interface Row {
   key: string;
@@ -33,6 +40,7 @@ export default function SubLinksModal({
   open,
   emails,
   clients,
+  group,
   subSettings,
   onOpenChange,
 }: SubLinksModalProps) {
@@ -42,33 +50,73 @@ export default function SubLinksModal({
   const enabled = !!subSettings?.enable && !!subSettings?.subURI;
   const jsonEnabled = !!subSettings?.subJsonEnable && !!subSettings?.subJsonURI;
 
+  const [page, setPage] = useState(1);
+  const [copying, setCopying] = useState(false);
+  const groupPage = useGroupClientPage(
+    { group: group ?? '', mode: 'links', page },
+    !!group && open && enabled,
+  );
+  const exportPath = group ? groupSubscriptionExportPath(group) : undefined;
   const rows = useMemo<Row[]>(() => {
     if (!enabled) return [];
-    const byEmail = new Map(clients.map((c) => [c.email, c]));
-    const out: Row[] = [];
-    for (const email of emails) {
-      const c = byEmail.get(email);
-      if (!c?.subId) continue;
-      out.push({
+    function row(email: string, subId: string): Row {
+      return {
         key: email,
         email,
-        subId: c.subId,
-        link: subSettings!.subURI + c.subId,
-        jsonLink: jsonEnabled ? subSettings!.subJsonURI + c.subId : '',
-      });
+        subId,
+        link: subSettings!.subURI + subId,
+        jsonLink: jsonEnabled ? subSettings!.subJsonURI + subId : '',
+      };
+    }
+    if (group) return (groupPage.data?.items ?? []).map(({ email, subId }) => row(email, subId));
+    const byEmail = new Map((clients ?? []).map((client) => [client.email, client.subId]));
+    const out: Row[] = [];
+    for (const email of emails ?? []) {
+      const subId = byEmail.get(email);
+      if (subId) out.push(row(email, subId));
     }
     return out;
-  }, [emails, clients, enabled, jsonEnabled, subSettings]);
+  }, [emails, clients, enabled, group, groupPage.data?.items, jsonEnabled, subSettings]);
+  const total = group ? (groupPage.data?.total ?? 0) : rows.length;
 
-  const allText = useMemo(
-    () =>
-      rows
-        .map((r) =>
-          jsonEnabled ? `${r.email}\t${r.link}\t${r.jsonLink}` : `${r.email}\t${r.link}`,
-        )
-        .join('\n'),
-    [rows, jsonEnabled],
-  );
+  function allText() {
+    return rows
+      .map(({ email, link, jsonLink }) =>
+        jsonEnabled ? `${email}\t${link}\t${jsonLink}` : `${email}\t${link}`,
+      )
+      .join('\n');
+  }
+
+  async function copyAll() {
+    if (!exportPath) {
+      await copy(allText(), t('pages.clients.subLinksCopiedAll', { count: total }));
+      return;
+    }
+    setCopying(true);
+    try {
+      const content = async () => {
+        const response = await fetch(exportPath, { credentials: 'same-origin' });
+        if (!response.ok || !response.headers.get('Content-Type')?.startsWith('text/plain')) {
+          throw new Error(t('somethingWentWrong'));
+        }
+        return response.blob();
+      };
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/plain': content().then((blob) => new Blob([blob], { type: 'text/plain' })),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(await (await content()).text());
+      }
+      messageApi.success(t('copied'));
+    } catch {
+      messageApi.error(t('somethingWentWrong'));
+    } finally {
+      setCopying(false);
+    }
+  }
 
   async function copy(text: string, label?: string) {
     try {
@@ -80,7 +128,7 @@ export default function SubLinksModal({
   }
 
   function download() {
-    const blob = new Blob([allText], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([allText()], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -150,7 +198,7 @@ export default function SubLinksModal({
       {messageContextHolder}
       <Modal
         open={open}
-        title={t('pages.clients.subLinksTitle', { count: rows.length })}
+        title={t('pages.clients.subLinksTitle', { count: total })}
         width={780}
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -158,18 +206,19 @@ export default function SubLinksModal({
             <div style={{ display: 'flex', gap: 8 }}>
               <Button
                 icon={<CopyOutlined aria-hidden />}
-                disabled={rows.length === 0}
-                onClick={() =>
-                  copy(allText, t('pages.clients.subLinksCopiedAll', { count: rows.length }))
-                }
+                disabled={!total}
+                loading={copying}
+                onClick={copyAll}
               >
                 {t('pages.clients.subLinksCopyAll')}
               </Button>
               <Button
                 type="primary"
                 icon={<DownloadOutlined aria-hidden />}
-                disabled={rows.length === 0}
-                onClick={download}
+                disabled={!total}
+                href={exportPath}
+                download={exportPath ? 'sub-links.txt' : undefined}
+                onClick={exportPath ? undefined : download}
               >
                 {t('download')}
               </Button>
@@ -187,7 +236,7 @@ export default function SubLinksModal({
             style={{ marginBottom: 12 }}
           />
         )}
-        {enabled && rows.length === 0 && (
+        {enabled && !total && !groupPage.isFetching && !groupPage.isError && (
           <Alert
             type="info"
             showIcon
@@ -195,12 +244,26 @@ export default function SubLinksModal({
             style={{ marginBottom: 12 }}
           />
         )}
-        {rows.length > 0 && (
+        {groupPage.isError && (
+          <Alert showIcon type="error" title={groupPage.error.message || t('somethingWentWrong')} />
+        )}
+        {enabled && (total > 0 || groupPage.isFetching) && (
           <Table<Row>
             dataSource={rows}
             columns={columns}
             size="small"
-            pagination={false}
+            loading={groupPage.isFetching}
+            pagination={
+              group
+                ? {
+                    current: page,
+                    pageSize: GROUP_CLIENT_PAGE_SIZE,
+                    total,
+                    showSizeChanger: false,
+                    onChange: setPage,
+                  }
+                : false
+            }
             scroll={{ y: 360 }}
           />
         )}
