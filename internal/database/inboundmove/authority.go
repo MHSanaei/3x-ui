@@ -64,6 +64,38 @@ func EnrollPeer(ctx context.Context, db *gorm.DB, guid string, auth model.Inboun
 	})
 }
 
+// RefreshIdlePeerEnrollment allows explicit re-enrollment while preserving the participant epoch history.
+func RefreshIdlePeerEnrollment(ctx context.Context, db *gorm.DB, guid string, auth model.InboundMoveAuthority) error {
+	if !validLabel(guid, 128) || !validAuthority(auth) || auth.ParticipantIncarnation != CurrentIncarnation() {
+		return ErrInvalidPlan
+	}
+	return write(ctx, db, func(tx *gorm.DB) error {
+		if err := lockPeerAuthority(tx, guid); err != nil {
+			return err
+		}
+		var peer model.InboundMovePeer
+		if err := locked(tx).Where("coordinator_guid = ?", guid).Take(&peer).Error; err != nil {
+			return err
+		}
+		if peer.CredentialDigest != auth.CredentialDigest {
+			return ErrIdentityMismatch
+		}
+		var active int64
+		if err := tx.Model(&model.InboundMoveParticipant{}).Where("coordinator_guid = ? AND active_resource IS NOT NULL", guid).
+			Count(&active).Error; err != nil {
+			return err
+		}
+		if active != 0 {
+			return ErrPeerRecovery
+		}
+		return tx.Model(&peer).Updates(map[string]any{
+			"coordinator_incarnation": auth.CoordinatorIncarnation,
+			"participant_incarnation": auth.ParticipantIncarnation,
+			"recovery_required":       false,
+		}).Error
+	})
+}
+
 // ObservePeer checks an authenticated negotiation against enrollment and freezes changed generations.
 // CredentialDigest must be derived from the verified connection by the caller.
 func ObservePeer(ctx context.Context, db *gorm.DB, guid string, auth model.InboundMoveAuthority) error {

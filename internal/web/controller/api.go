@@ -219,6 +219,7 @@ func relAPIPath(fullPath string) string {
 
 // initRouter sets up the API routes for inbounds, server, and other endpoints.
 func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
+	a.registerInboundMovePeerRoutes(g)
 	// Main API group
 	api := g.Group("/panel/api")
 	api.Use(a.checkAPIAuth)

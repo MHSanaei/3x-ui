@@ -4539,6 +4539,98 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "InboundMovePreview": {
+    "properties": {
+      "clientCount": {
+        "example": 80,
+        "type": "integer"
+      },
+      "inboundId": {
+        "example": 42,
+        "type": "integer"
+      },
+      "port": {
+        "example": 443,
+        "type": "integer"
+      },
+      "snapshotDigest": {
+        "type": "string"
+      },
+      "sourceAddress": {
+        "example": "192.0.2.1",
+        "type": "string"
+      },
+      "sourceName": {
+        "example": "Master",
+        "type": "string"
+      },
+      "sourceNodeId": {
+        "example": 0,
+        "type": "integer"
+      },
+      "targetAddress": {
+        "example": "192.0.2.2",
+        "type": "string"
+      },
+      "targetName": {
+        "example": "Edge",
+        "type": "string"
+      },
+      "targetNodeId": {
+        "example": 2,
+        "type": "integer"
+      },
+      "wasEnabled": {
+        "example": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "clientCount",
+      "inboundId",
+      "port",
+      "snapshotDigest",
+      "sourceAddress",
+      "sourceName",
+      "sourceNodeId",
+      "targetAddress",
+      "targetName",
+      "targetNodeId",
+      "wasEnabled"
+    ],
+    "type": "object"
+  },
+  "InboundMoveStatus": {
+    "properties": {
+      "inboundId": {
+        "type": "integer"
+      },
+      "operationId": {
+        "type": "string"
+      },
+      "phase": {
+        "type": "string"
+      },
+      "sourceNodeId": {
+        "type": "integer"
+      },
+      "step": {
+        "type": "string"
+      },
+      "targetNodeId": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "inboundId",
+      "operationId",
+      "phase",
+      "sourceNodeId",
+      "step",
+      "targetNodeId"
+    ],
+    "type": "object"
+  },
   "InboundOption": {
     "properties": {
       "awgServer": {

@@ -1,0 +1,451 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+)
+
+var ErrMoveDependencies = errors.New("inbound has a fallback relationship that cannot move to another host")
+
+type InboundMovePreview struct {
+	InboundID      int    `json:"inboundId" example:"42"`
+	SourceNodeID   int    `json:"sourceNodeId" example:"0"`
+	TargetNodeID   int    `json:"targetNodeId" example:"2"`
+	SourceName     string `json:"sourceName" example:"Master"`
+	TargetName     string `json:"targetName" example:"Edge"`
+	SourceAddress  string `json:"sourceAddress" example:"192.0.2.1"`
+	TargetAddress  string `json:"targetAddress" example:"192.0.2.2"`
+	Port           int    `json:"port" example:"443"`
+	ClientCount    int    `json:"clientCount" example:"80"`
+	SnapshotDigest string `json:"snapshotDigest"`
+	WasEnabled     bool   `json:"wasEnabled" example:"true"`
+}
+
+func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboundID, destinationID int) (InboundMovePreview, inboundmove.Plan, error) {
+	var preview InboundMovePreview
+	plan := inboundmove.Plan{
+		InboundID: inboundID, DestinationNodeID: destinationID, KeepDisabled: true,
+		CoordinatorIncarnation: inboundmove.CurrentIncarnation(),
+	}
+	if userID <= 0 || inboundID <= 0 || destinationID < 0 || plan.CoordinatorIncarnation == "" {
+		return preview, plan, inboundmove.ErrInvalidPlan
+	}
+	db := database.GetDB().WithContext(ctx)
+	var row model.Inbound
+	var clients []model.Client
+	if err := readNodeSnapshot(db, func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", userID).Take(&row, inboundID).Error; err != nil {
+			return err
+		}
+		if !moveSupportsProtocol(row.Protocol) {
+			return inboundmove.ErrInvalidPlan
+		}
+		if err := inboundmove.CheckInboundFence(ctx, tx, row.Id); err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&model.InboundFallback{}).
+			Where("master_id = ? OR child_id = ?", row.Id, row.Id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return ErrMoveDependencies
+		}
+		var err error
+		clients, err = s.clientService.ListForInbound(tx, row.Id)
+		return err
+	}); err != nil {
+		return preview, plan, err
+	}
+	if row.NodeID != nil {
+		plan.SourceNodeID = *row.NodeID
+	}
+	if plan.SourceNodeID == destinationID {
+		return preview, plan, inboundmove.ErrInvalidPlan
+	}
+	body, digest, err := encodeDisabledMoveStage(row, clients)
+	if err != nil {
+		return preview, plan, err
+	}
+	plan.SnapshotDigest = digest
+	guid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return preview, plan, err
+	}
+	preview = InboundMovePreview{
+		InboundID: inboundID, SourceNodeID: plan.SourceNodeID, TargetNodeID: destinationID, SourceName: "Master", TargetName: "Master",
+		Port: row.Port, ClientCount: len(clients), SnapshotDigest: digest, WasEnabled: row.Enable,
+	}
+	for _, role := range []string{inboundmove.Source, inboundmove.Destination} {
+		id, binding := plan.SourceNodeID, &plan.SourceBinding
+		if role == inboundmove.Destination {
+			id, binding = destinationID, &plan.DestinationBinding
+		}
+		if id == 0 {
+			if role == inboundmove.Destination {
+				desired := row
+				desired.NodeID = nil
+				conflict, err := checkPortConflictTx(db, &desired, row.Id)
+				if err != nil {
+					return preview, plan, err
+				}
+				if conflict != nil {
+					return preview, plan, ErrMoveDestinationConflict
+				}
+				if err := validateInboundBuildInput(&desired); err != nil {
+					return preview, plan, err
+				}
+				if err := checkMoveSourceListener(ctx, row.Tag, false); err != nil {
+					return preview, plan, err
+				}
+			} else if process := currentXrayProcess(); process == nil || !process.IsRunning() {
+				return preview, plan, ErrXrayNotRunning
+			}
+			continue
+		}
+		var node model.Node
+		if err := db.Where("enable = ?", true).Take(&node, id).Error; err != nil {
+			return preview, plan, err
+		}
+		remote, err := runtime.GetManager().RemoteFor(&node)
+		if err != nil {
+			return preview, plan, err
+		}
+		peer, err := remote.IdentifyInboundMovePeer(ctx)
+		if err != nil {
+			return preview, plan, err
+		}
+		binding.Incarnation, binding.Resource = peer.Incarnation, "tag:"+row.Tag
+		request := runtime.InboundMovePeerRequest{
+			Peer: peer, CoordinatorGUID: guid, CoordinatorIncarnation: plan.CoordinatorIncarnation, Role: role,
+			InboundID: inboundID, SnapshotDigest: digest, KeepDisabled: true,
+		}
+		if role == inboundmove.Source {
+			option, err := remote.ResolveInboundMoveSource(ctx, &row)
+			if err != nil {
+				return preview, plan, err
+			}
+			binding.InboundID, binding.Resource = option.Id, "tag:"+option.Tag
+			request.ExpectedLocalID = option.Id
+			preview.SourceName, preview.SourceAddress = node.Name, node.Address
+		} else {
+			preview.TargetName, preview.TargetAddress = node.Name, node.Address
+			request.Step, request.RequestDigest, request.Stage = string(inboundmove.StageDestination), digest, body
+		}
+		request.Resource = binding.Resource
+		if err := remote.CheckInboundMovePeer(ctx, request); err != nil {
+			return preview, plan, err
+		}
+	}
+	return preview, plan, nil
+}
+
+func (s *InboundService) PreviewDisabledInboundMove(ctx context.Context, userID, inboundID, destinationID int) (InboundMovePreview, error) {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return InboundMovePreview{}, ErrDatabaseRestoring
+	}
+	defer end()
+	preview, _, err := s.previewDisabledMove(ctx, userID, inboundID, destinationID)
+	return preview, err
+}
+
+func (s *InboundService) ReserveDisabledInboundMove(ctx context.Context, userID, inboundID, destinationID int, digest string) (model.InboundMoveJob, error) {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return model.InboundMoveJob{}, ErrDatabaseRestoring
+	}
+	defer end()
+	_, plan, err := s.previewDisabledMove(ctx, userID, inboundID, destinationID)
+	if err != nil {
+		return model.InboundMoveJob{}, err
+	}
+	if digest != plan.SnapshotDigest {
+		return model.InboundMoveJob{}, inboundmove.ErrIdentityMismatch
+	}
+	plan.OperationID = uuid.NewString()
+	return s.ReserveInboundMove(ctx, plan)
+}
+
+type disabledInboundMoveDriver struct {
+	db              *gorm.DB
+	coordinatorGUID string
+}
+
+func (d disabledInboundMoveDriver) ExecuteMoveStep(ctx context.Context, job model.InboundMoveJob, step inboundmove.Step, snapshot *inboundMoveSnapshot) (inboundmove.CheckpointAck, error) {
+	return d.moveStep(ctx, job, step, snapshot, false)
+}
+
+func (d disabledInboundMoveDriver) LookupMoveStep(ctx context.Context, job model.InboundMoveJob, step inboundmove.Step) (inboundmove.CheckpointAck, error) {
+	return d.moveStep(ctx, job, step, nil, true)
+}
+
+func (d disabledInboundMoveDriver) moveStep(ctx context.Context, job model.InboundMoveJob, step inboundmove.Step, snapshot *inboundMoveSnapshot, lookup bool) (inboundmove.CheckpointAck, error) {
+	if !job.KeepDisabled {
+		return inboundmove.CheckpointAck{}, inboundmove.ErrInvalidPlan
+	}
+	ack := inboundmove.CheckpointAck{OperationID: job.OperationID, Epoch: job.Epoch, Step: step, EvidenceDigest: job.SnapshotDigest}
+	if step == inboundmove.CaptureSource && !lookup {
+		_, digest, err := encodeDisabledMoveSnapshot(snapshot)
+		if err != nil {
+			return ack, err
+		}
+		if digest != job.SnapshotDigest {
+			return ack, inboundmove.ErrIdentityMismatch
+		}
+	}
+	id, guid, binding, role := moveStepHost(job, step)
+	if id == 0 {
+		return ack, d.checkLocal(ctx, job, step, snapshot, lookup)
+	}
+	var node model.Node
+	if err := d.db.WithContext(ctx).Where("guid = ? AND enable = ?", guid, true).Take(&node, id).Error; err != nil {
+		return ack, err
+	}
+	remote, err := runtime.GetManager().RemoteFor(&node)
+	if err != nil {
+		return ack, err
+	}
+	request := runtime.InboundMovePeerRequest{
+		Peer:            runtime.InboundMovePeerIdentity{Version: runtime.InboundMovePeerVersion, GUID: guid, Incarnation: binding.Incarnation},
+		CoordinatorGUID: d.coordinatorGUID, CoordinatorIncarnation: job.CoordinatorIncarnation,
+		OperationID: job.OperationID, Epoch: job.Epoch, InboundID: job.InboundID, Role: role,
+		Resource: binding.Resource, ExpectedLocalID: binding.InboundID, KeepDisabled: true, SnapshotDigest: job.SnapshotDigest,
+	}
+	reserving := step == inboundmove.ReserveSource || step == inboundmove.ReserveDestination
+	if !reserving {
+		request.Step = string(step)
+		request.RequestDigest = job.SnapshotDigest
+	}
+	if step == inboundmove.StageDestination && !lookup {
+		raw, digest, err := encodeDisabledMoveSnapshot(snapshot)
+		if err != nil {
+			return ack, err
+		}
+		if digest != job.SnapshotDigest {
+			return ack, inboundmove.ErrIdentityMismatch
+		}
+		request.Stage = raw
+	}
+	var status runtime.InboundMovePeerStatus
+	switch {
+	case lookup:
+		status, err = remote.LookupInboundMovePeer(ctx, request)
+	case reserving:
+		status, err = remote.ReserveInboundMovePeer(ctx, request)
+	default:
+		status, err = remote.ApplyInboundMovePeer(ctx, request)
+	}
+	if err != nil {
+		return ack, err
+	}
+	releasing := step == inboundmove.ReleaseSource || step == inboundmove.ReleaseDestination
+	if status.Active == releasing || (!reserving && status.EvidenceDigest != request.RequestDigest) ||
+		(role == inboundmove.Source && status.LocalInboundID != binding.InboundID) {
+		return ack, inboundmove.ErrIdentityMismatch
+	}
+	return ack, nil
+}
+
+func moveStepHost(job model.InboundMoveJob, step inboundmove.Step) (int, string, model.InboundMoveHostBinding, string) {
+	switch step {
+	case inboundmove.ReserveSource, inboundmove.CaptureSource, inboundmove.QuiesceSource, inboundmove.CleanupSource, inboundmove.ReleaseSource:
+		return job.SourceNodeID, job.SourceNodeGUID, job.SourceBinding, inboundmove.Source
+	default:
+		return job.DestinationNodeID, job.DestinationNodeGUID, job.DestinationBinding, inboundmove.Destination
+	}
+}
+
+func (d disabledInboundMoveDriver) checkLocal(ctx context.Context, job model.InboundMoveJob, step inboundmove.Step, snapshot *inboundMoveSnapshot, lookup bool) error {
+	switch step {
+	case inboundmove.CaptureSource, inboundmove.StageDestination:
+		if lookup {
+			return inboundmove.ErrActionUncertain
+		}
+		_, digest, err := encodeDisabledMoveSnapshot(snapshot)
+		if err != nil {
+			return err
+		}
+		if digest != job.SnapshotDigest {
+			return inboundmove.ErrIdentityMismatch
+		}
+	case inboundmove.ReserveDestination, inboundmove.ValidateDestination, inboundmove.VerifyDestination:
+		return checkMoveSourceListener(ctx, job.InboundTag, false)
+	case inboundmove.ReserveSource, inboundmove.CleanupSource, inboundmove.ReleaseSource, inboundmove.ReleaseDestination:
+		return nil // The original coordinator row also serves as the local participant's row.
+	default:
+		return inboundmove.ErrInvalidPhase
+	}
+	return nil
+}
+
+func encodeDisabledMoveSnapshot(snapshot *inboundMoveSnapshot) (json.RawMessage, string, error) {
+	if snapshot == nil || len(snapshot.Fallbacks) > 0 {
+		return nil, "", ErrMoveDependencies
+	}
+	flows := make(map[int]string, len(snapshot.Memberships))
+	for _, membership := range snapshot.Memberships {
+		flows[membership.ClientId] = membership.FlowOverride
+	}
+	clients := make([]model.Client, 0, len(snapshot.Clients))
+	for _, record := range snapshot.Clients {
+		client := record.ToClient()
+		client.Flow = flows[record.Id]
+		clients = append(clients, *client)
+	}
+	return encodeDisabledMoveStage(snapshot.Inbound, clients)
+}
+
+func encodeDisabledMoveStage(row model.Inbound, clients []model.Client) (json.RawMessage, string, error) {
+	row.Id, row.UserId, row.Up, row.Down = 0, 0, 0, 0
+	row.Enable, row.NodeID, row.ClientStats, row.OriginNodeGuid = false, nil, nil, ""
+	body, err := json.Marshal(MoveStagePayload{Inbound: row, Clients: clients})
+	digest := sha256.Sum256(body)
+	return body, hex.EncodeToString(digest[:]), err
+}
+
+func ExecuteDisabledInboundMove(ctx context.Context, operationID string) error {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	db := database.GetDB()
+	var job model.InboundMoveJob
+	if err := db.WithContext(ctx).Where("operation_id = ?", operationID).Take(&job).Error; err != nil {
+		return err
+	}
+	if job.CoordinatorIncarnation != inboundmove.CurrentIncarnation() {
+		return inboundmove.ErrPeerRecovery
+	}
+	guid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return err
+	}
+	driver := disabledInboundMoveDriver{db: db, coordinatorGUID: guid}
+	for range 11 {
+		job, err = advanceInboundMove(ctx, db, driver, operationID, job.Epoch)
+		if err != nil {
+			return err
+		}
+		if job.PendingStep == "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", inboundmove.ErrInvalidPhase, job.PendingStep)
+}
+
+type InboundMoveStatus struct {
+	OperationID  string `json:"operationId"`
+	InboundID    int    `json:"inboundId"`
+	SourceNodeID int    `json:"sourceNodeId"`
+	TargetNodeID int    `json:"targetNodeId"`
+	Phase        string `json:"phase"`
+	Step         string `json:"step"`
+}
+
+func ReadDisabledInboundMove(ctx context.Context, userID, inboundID int) (InboundMoveStatus, error) {
+	db := database.GetDB().WithContext(ctx)
+	owned := db.Model(&model.Inbound{}).Select("id").Where("user_id = ? AND id = ?", userID, inboundID)
+	var status InboundMoveStatus
+	err := db.Model(&model.InboundMoveJob{}).
+		Select("operation_id, inbound_id, source_node_id, destination_node_id AS target_node_id, phase, pending_step AS step").
+		Where("inbound_id IN (?) AND keep_disabled = ?", owned, true).Order("id DESC").Take(&status).Error
+	return status, err
+}
+
+func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, action string) error {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	db := database.GetDB().WithContext(ctx)
+	owned := db.Model(&model.Inbound{}).Select("id").Where("user_id = ?", userID)
+	var job model.InboundMoveJob
+	if err := db.Where("operation_id = ? AND inbound_id IN (?) AND keep_disabled = ?", operationID, owned, true).Take(&job).Error; err != nil {
+		return err
+	}
+	switch action {
+	case "start":
+		return inboundmove.BeginExecution(ctx, db, operationID, job.Epoch)
+	case "cancel":
+		return inboundmove.CancelBeforeExecution(ctx, db, operationID, job.Epoch)
+	case "recover":
+		if job.Phase != inboundmove.RecoveryRequired {
+			return inboundmove.ErrInvalidPhase
+		}
+		return ExecuteDisabledInboundMove(ctx, operationID)
+	default:
+		return inboundmove.ErrInvalidPlan
+	}
+}
+
+func RunOneDisabledInboundMove(ctx context.Context) error {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	db := database.GetDB().WithContext(ctx)
+	current := inboundmove.CurrentIncarnation()
+	var job model.InboundMoveJob
+	err := db.Select("id", "operation_id", "coordinator_incarnation", "phase").
+		Where("keep_disabled = ? AND phase IN ?", true, []string{inboundmove.Executing, inboundmove.CleanupPending}).
+		Order("id").Take(&job).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if job.CoordinatorIncarnation != current {
+		return submitTrafficWrite(func() error {
+			return db.Model(&job).Where("phase = ? AND coordinator_incarnation = ?", job.Phase, job.CoordinatorIncarnation).
+				Update("phase", inboundmove.RecoveryRequired).Error
+		})
+	}
+	return ExecuteDisabledInboundMove(ctx, job.OperationID)
+}
+
+func EnrollInboundMoveNode(ctx context.Context, id int) error {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	var node model.Node
+	if err := database.GetDB().WithContext(ctx).Where("enable = ?", true).Take(&node, id).Error; err != nil {
+		return err
+	}
+	remote, err := runtime.GetManager().RemoteFor(&node)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	peer, err := remote.IdentifyInboundMovePeer(ctx)
+	if err != nil {
+		return err
+	}
+	guid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return err
+	}
+	return remote.EnrollInboundMovePeer(ctx, runtime.InboundMovePeerRequest{
+		Peer: peer, CoordinatorGUID: guid, CoordinatorIncarnation: inboundmove.CurrentIncarnation(),
+	})
+}

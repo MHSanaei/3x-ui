@@ -45,6 +45,8 @@ type Plan struct {
 	SnapshotDigest         string
 	KeepDisabled           bool
 	CoordinatorIncarnation string
+	SourceBinding          model.InboundMoveHostBinding
+	DestinationBinding     model.InboundMoveHostBinding
 }
 
 // Reserve claims the current inbound for one move. A replay returns the original job, even after cancellation.
@@ -99,6 +101,7 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 			OperationID: p.OperationID, InboundID: p.InboundID, ActiveInboundID: &p.InboundID,
 			SourceNodeID: p.SourceNodeID, DestinationNodeID: p.DestinationNodeID,
 			SnapshotDigest: p.SnapshotDigest, KeepDisabled: p.KeepDisabled, Phase: Reserved, CoordinatorIncarnation: p.CoordinatorIncarnation,
+			SourceBinding: p.SourceBinding, DestinationBinding: p.DestinationBinding,
 		}
 		if err := bindCurrentHosts(tx, &job); err != nil {
 			return err
@@ -145,7 +148,8 @@ func findJob(tx *gorm.DB, p Plan, job *model.InboundMoveJob) (bool, error) {
 	}
 	if existing.InboundID != p.InboundID || existing.SourceNodeID != p.SourceNodeID ||
 		existing.DestinationNodeID != p.DestinationNodeID || existing.SnapshotDigest != p.SnapshotDigest || existing.KeepDisabled != p.KeepDisabled ||
-		existing.CoordinatorIncarnation != p.CoordinatorIncarnation {
+		existing.CoordinatorIncarnation != p.CoordinatorIncarnation || existing.SourceBinding != p.SourceBinding ||
+		existing.DestinationBinding != p.DestinationBinding {
 		return true, ErrIdentityMismatch
 	}
 	*job = existing
@@ -194,6 +198,14 @@ func CheckInboundFence(ctx context.Context, db *gorm.DB, inboundID int) error {
 	var epoch int64
 	result := db.WithContext(ctx).Model(&model.InboundMoveJob{}).
 		Select("id").Where("active_inbound_id = ?", inboundID).Limit(1).Scan(&epoch)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 0 {
+		return ErrReserved
+	}
+	result = db.WithContext(ctx).Model(&model.InboundMoveParticipant{}).Select("epoch").
+		Where("local_inbound_id = ? AND active_resource IS NOT NULL", inboundID).Limit(1).Scan(&epoch)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -296,12 +308,18 @@ type ParticipantRequest struct {
 	Resource        string
 	SnapshotDigest  string
 	KeepDisabled    bool
+	ExpectedLocalID int
 	Authority       model.InboundMoveAuthority
 }
 
 // ReserveParticipant durably reserves the resource before staging or quiescing an inbound.
 // A replay of a released receipt never creates a new reservation.
 func ReserveParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) (receipt model.InboundMoveParticipant, err error) {
+	return ReserveBoundParticipant(ctx, db, p, nil)
+}
+
+// ReserveBoundParticipant binds the local row in the same transaction as the reservation.
+func ReserveBoundParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest, bind func(*gorm.DB) (int, error)) (receipt model.InboundMoveParticipant, err error) {
 	if !validBinding(p.OperationID, p.SnapshotDigest) || !validLabel(p.CoordinatorGUID, 128) ||
 		!validLabel(p.Resource, 255) || p.Epoch <= 0 || p.InboundID <= 0 || (p.Role != Source && p.Role != Destination) {
 		return receipt, ErrInvalidPlan
@@ -333,6 +351,16 @@ func ReserveParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) 
 			OperationID: p.OperationID, Role: p.Role, CoordinatorGUID: p.CoordinatorGUID,
 			InboundID: p.InboundID, Epoch: p.Epoch, Resource: p.Resource,
 			ActiveResource: &p.Resource, SnapshotDigest: p.SnapshotDigest, KeepDisabled: p.KeepDisabled, Authority: p.Authority,
+		}
+		if bind != nil {
+			id, err := bind(tx)
+			if err != nil {
+				return err
+			}
+			if p.ExpectedLocalID != id {
+				return ErrIdentityMismatch
+			}
+			receipt.LocalInboundID = id
 		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&receipt)
 		if result.Error != nil || result.RowsAffected == 1 {
@@ -431,7 +459,8 @@ func findParticipant(tx *gorm.DB, p ParticipantRequest, receipt *model.InboundMo
 		return false, err
 	}
 	if existing.CoordinatorGUID != p.CoordinatorGUID || existing.InboundID != p.InboundID || existing.Epoch != p.Epoch ||
-		existing.Resource != p.Resource || existing.SnapshotDigest != p.SnapshotDigest || existing.KeepDisabled != p.KeepDisabled || existing.Authority != p.Authority {
+		existing.Resource != p.Resource || existing.SnapshotDigest != p.SnapshotDigest || existing.KeepDisabled != p.KeepDisabled ||
+		existing.Authority != p.Authority || (p.KeepDisabled && p.Role == Source && existing.LocalInboundID != p.ExpectedLocalID) {
 		return true, ErrIdentityMismatch
 	}
 	*receipt = existing

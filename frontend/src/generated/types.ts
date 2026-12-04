@@ -1048,6 +1048,29 @@ export interface InboundInfoPage {
   totalPeers: number;
 }
 
+export interface InboundMovePreview {
+  clientCount: number;
+  inboundId: number;
+  port: number;
+  snapshotDigest: string;
+  sourceAddress: string;
+  sourceName: string;
+  sourceNodeId: number;
+  targetAddress: string;
+  targetName: string;
+  targetNodeId: number;
+  wasEnabled: boolean;
+}
+
+export interface InboundMoveStatus {
+  inboundId: number;
+  operationId: string;
+  phase: string;
+  sourceNodeId: number;
+  step: string;
+  targetNodeId: number;
+}
+
 export interface InboundOption {
   awgServer?: ServerSettings | null;
   enable: boolean;

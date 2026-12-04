@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
@@ -381,6 +382,16 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
 	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
+	var moveRunning atomic.Bool
+	_, _ = s.cron.AddFunc("@every 2s", func() {
+		if !moveRunning.CompareAndSwap(false, true) {
+			return
+		}
+		defer moveRunning.Store(false)
+		if err := service.RunOneDisabledInboundMove(s.ctx); err != nil && s.ctx.Err() == nil {
+			logger.Warning("Inbound move paused:", err)
+		}
+	})
 
 	// Outbound subscription auto-refresh (respects per-sub updateInterval)
 	_, _ = s.cron.AddJob(cadenceOutboundSub, job.NewOutboundSubscriptionJob())

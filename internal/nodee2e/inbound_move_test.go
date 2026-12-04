@@ -1,0 +1,249 @@
+package nodee2e
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
+	bin := panelBinary(t)
+	core := os.Getenv("XUI_NODE_E2E_XRAY")
+	if core == "" {
+		t.Skip("run make node-e2e with the pinned Xray binary")
+	}
+	core, err := filepath.Abs(core)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master := newPanel(t, bin, "move-master")
+	first := newPanel(t, bin, "move-first")
+	second := newPanel(t, bin, "move-second")
+	for _, p := range []*panel{master, first, second} {
+		if err := os.Symlink(core, filepath.Join(p.dir, "bin", xray.GetBinaryName())); err != nil {
+			t.Fatal(err)
+		}
+		p.seedMoveCoreTemplate()
+		p.start()
+	}
+	var loseStageReply atomic.Bool
+	firstID := registerMoveTestPanel(t, master, first, &loseStageReply)
+	secondID := registerMoveTestPanel(t, master, second, nil)
+	const email = "inbound-move@example.test"
+	port := freePort(t)
+	client := vlessClient(email)
+	client["subId"] = "stable-move-sub"
+	raw := master.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("move-this", port, nil, client))
+	var original inboundView
+	if err := json.Unmarshal(raw, &original); err != nil || original.Id == 0 {
+		t.Fatalf("create move source: %v", err)
+	}
+	waitMovePort(t, port, true)
+	master.call(http.MethodPost, "/panel/api/clients/updateTraffic/"+email, map[string]any{"upload": 123, "download": 456})
+	for _, direction := range []struct {
+		name   string
+		target int
+		owner  *panel
+	}{
+		{"master-to-node", firstID, first},
+		{"node-to-node", secondID, second},
+		{"node-to-master", 0, master},
+	} {
+		t.Run(direction.name, func(t *testing.T) {
+			prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
+			input := map[string]any{"destinationId": direction.target}
+			var preview struct {
+				SnapshotDigest string `json:"snapshotDigest"`
+				ClientCount    int    `json:"clientCount"`
+			}
+			raw := master.call(http.MethodPost, prefix+"/preview", input)
+			if err := json.Unmarshal(raw, &preview); err != nil || preview.SnapshotDigest == "" || preview.ClientCount != 1 {
+				t.Fatalf("preview = %+v, %v", preview, err)
+			}
+			input["snapshotDigest"] = preview.SnapshotDigest
+			var reserved struct {
+				OperationID string `json:"operationId"`
+			}
+			if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/reserve", input), &reserved); err != nil || reserved.OperationID == "" {
+				t.Fatalf("reserve: %v", err)
+			}
+			before := moveCoreStartCounts(t, master, first, second)
+			if direction.target == firstID {
+				loseStageReply.Store(true)
+			}
+			master.call(http.MethodPost, "/panel/api/inbounds/move/operation/"+reserved.OperationID+"/start", nil)
+			if direction.target == firstID {
+				eventually(t, 20*time.Second, "a lost stage acknowledgement pauses the move", func() (bool, string) {
+					raw := master.call(http.MethodGet, prefix+"/status", nil)
+					return strings.Contains(string(raw), "recovery_required") && strings.Contains(string(raw), "stage_destination"), string(raw)
+				})
+				master.call(http.MethodPost, "/panel/api/inbounds/move/operation/"+reserved.OperationID+"/recover", nil)
+			}
+			eventually(t, 45*time.Second, "move completes", func() (bool, string) {
+				raw := master.call(http.MethodGet, prefix+"/status", nil)
+				var result struct {
+					Phase string `json:"phase"`
+				}
+				_ = json.Unmarshal(raw, &result)
+				if result.Phase == "recovery_required" {
+					t.Fatalf("move entered recovery: %s", raw)
+				}
+				return result.Phase == "completed", string(raw)
+			})
+			waitMovePort(t, port, false)
+			if got := moveCoreStartCounts(t, master, first, second); got != before {
+				t.Fatalf("movement restarted Xray: starts before=%v after=%v", before, got)
+			}
+			if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
+				t.Fatalf("movement changed recorded usage: %d/%d", up, down)
+			}
+			var found bool
+			for _, row := range master.inbounds() {
+				if row.Id != original.Id {
+					continue
+				}
+				found = true
+				id := 0
+				if row.NodeID != nil {
+					id = *row.NodeID
+				}
+				if id != direction.target || row.Enable || row.client(email)["subId"] != "stable-move-sub" {
+					t.Fatalf("master lost the disabled ownership or subscription: host=%d enabled=%t", id, row.Enable)
+				}
+			}
+			if !found {
+				t.Fatal("master lost the original logical row")
+			}
+			for _, peer := range []*panel{first, second} {
+				for _, row := range peer.inbounds() {
+					if row.Port != port {
+						continue
+					}
+					if peer != direction.owner || row.Enable || row.client(email)["id"] != client["id"] {
+						t.Fatalf("unexpected local copy on %s: enabled=%t", peer.name, row.Enable)
+					}
+				}
+			}
+			master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/setEnable/%d", original.Id), map[string]any{"enable": true})
+			waitMovePort(t, port, true)
+		})
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+func (p *panel) seedMoveCoreTemplate() {
+	p.t.Helper()
+	sharedDBMu.Lock()
+	defer sharedDBMu.Unlock()
+	if err := database.InitDB(filepath.Join(p.dir, "db", "x-ui.db")); err != nil {
+		p.t.Fatal(err)
+	}
+	defer func() { _ = database.CloseDB() }()
+	config := fmt.Sprintf(`{
+		"log":{"loglevel":"warning"},
+		"api":{"tag":"api","services":["HandlerService","StatsService"]},
+		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"tunnel","tag":"api","settings":{"rewriteAddress":"127.0.0.1"}}],
+		"outbounds":[{"protocol":"freedom","tag":"direct","settings":{}}],
+		"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},
+		"stats":{}
+	}`, freePort(p.t))
+	db := database.GetDB()
+	if err := db.Exec("DELETE FROM settings WHERE key = ?", "xrayTemplateConfig").Error; err != nil {
+		p.t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO settings(key, value) VALUES (?, ?)", "xrayTemplateConfig", config).Error; err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply *atomic.Bool) int {
+	t.Helper()
+	local, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(peer.port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(local)
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.URL.Path == "/panel/api/inboundMovePeer/apply" && response.StatusCode == http.StatusOK &&
+			loseReply != nil && loseReply.CompareAndSwap(true, false) {
+			_ = response.Body.Close()
+			response.Body = io.NopCloser(strings.NewReader(""))
+			response.StatusCode = http.StatusBadGateway
+			response.Status = "502 Bad Gateway"
+			response.ContentLength = 0
+			response.Header.Del("Content-Length")
+		}
+		return nil
+	}
+	tls := httptest.NewTLSServer(proxy)
+	t.Cleanup(tls.Close)
+	address := tls.Listener.Addr().(*net.TCPAddr)
+	pin := sha256.Sum256(tls.Certificate().Raw)
+	raw := master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
+		"name": peer.name, "scheme": "https", "address": address.IP.String(), "port": address.Port, "basePath": "/",
+		"apiToken": peer.mintToken("move-upstream", "node-admin"), "enable": true, "allowPrivateAddress": true,
+		"tlsVerifyMode": "pin", "pinnedCertSha256": hex.EncodeToString(pin[:]),
+	})
+	var node struct {
+		ID int `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &node); err != nil || node.ID <= 0 {
+		t.Fatalf("register %s: %v", peer.name, err)
+	}
+	eventually(t, settleTimeout, "node handshake records its GUID", func() (bool, string) {
+		var remote struct {
+			GUID string `json:"guid"`
+		}
+		raw = master.call(http.MethodGet, fmt.Sprintf("/panel/api/nodes/get/%d", node.ID), nil)
+		err := json.Unmarshal(raw, &remote)
+		return err == nil && remote.GUID != "", "waiting for the node identity heartbeat"
+	})
+	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/move/enroll/%d", node.ID), nil)
+	return node.ID
+}
+
+func moveCoreStartCounts(t *testing.T, master, first, second *panel) [3]int {
+	t.Helper()
+	var counts [3]int
+	for i, p := range []*panel{master, first, second} {
+		log, err := os.ReadFile(filepath.Join(p.dir, "stdout.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts[i] = strings.Count(string(log), "xray_lifecycle event=started")
+		if counts[i] == 0 {
+			t.Fatalf("no Xray start was recorded on %s", p.name)
+		}
+	}
+	return counts
+}
+
+func waitMovePort(t *testing.T, port int, wantOpen bool) {
+	t.Helper()
+	eventually(t, 10*time.Second, "inbound listener changes state", func() (bool, string) {
+		conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 150*time.Millisecond)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return (err == nil) == wantOpen, fmt.Sprintf("open=%t, want %t", err == nil, wantOpen)
+	})
+}

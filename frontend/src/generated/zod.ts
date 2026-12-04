@@ -1123,6 +1123,31 @@ export const InboundInfoPageSchema = z.object({
 });
 export type InboundInfoPage = z.infer<typeof InboundInfoPageSchema>;
 
+export const InboundMovePreviewSchema = z.object({
+  clientCount: z.number().int(),
+  inboundId: z.number().int(),
+  port: z.number().int(),
+  snapshotDigest: z.string(),
+  sourceAddress: z.string(),
+  sourceName: z.string(),
+  sourceNodeId: z.number().int(),
+  targetAddress: z.string(),
+  targetName: z.string(),
+  targetNodeId: z.number().int(),
+  wasEnabled: z.boolean(),
+});
+export type InboundMovePreview = z.infer<typeof InboundMovePreviewSchema>;
+
+export const InboundMoveStatusSchema = z.object({
+  inboundId: z.number().int(),
+  operationId: z.string(),
+  phase: z.string(),
+  sourceNodeId: z.number().int(),
+  step: z.string(),
+  targetNodeId: z.number().int(),
+});
+export type InboundMoveStatus = z.infer<typeof InboundMoveStatusSchema>;
+
 export const InboundOptionSchema = z.object({
   awgServer: z.lazy(() => ServerSettingsSchema).nullable().optional(),
   enable: z.boolean(),

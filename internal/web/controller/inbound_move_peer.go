@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -14,19 +15,22 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 const inboundMoveCredentialKey = "inbound_move_peer_credential"
 
-// registerInboundMovePeerRoutes is the node-to-node contract. The panel
-// enables it once the complete participant runtime and its fences are wired.
+// registerInboundMovePeerRoutes authorizes only enrolled node credentials for mutations.
 func (a *APIController) registerInboundMovePeerRoutes(parent *gin.RouterGroup) {
-	peer := parent.Group(runtime.InboundMovePeerPath, a.checkAPIAuth, checkInboundMovePeerAuth)
+	peer := parent.Group(runtime.InboundMovePeerPath, a.checkAPIAuth, checkInboundMovePeerAuth, middleware.ConfigEnvelopeMiddleware())
 	peer.GET("/identity", a.inboundMovePeerIdentity)
 	peer.POST("/reserve", a.reserveInboundMovePeer)
 	peer.POST("/status", a.readInboundMovePeerStatus)
+	peer.POST("/apply", a.applyInboundMovePeerStep)
+	peer.POST("/preflight", a.checkInboundMovePeer)
+	peer.POST("/enroll", a.enrollInboundMovePeer)
 	peer.POST("/recoveryStatus", a.readInboundMovePeerRecovery)
 }
 
@@ -82,11 +86,27 @@ func (a *APIController) inboundMovePeerIdentity(c *gin.Context) {
 }
 
 func (a *APIController) reserveInboundMovePeer(c *gin.Context) {
-	a.serveInboundMovePeer(c, true)
+	a.serveInboundMovePeer(c, "reserve")
 }
 
 func (a *APIController) readInboundMovePeerStatus(c *gin.Context) {
-	a.serveInboundMovePeer(c, false)
+	a.serveInboundMovePeer(c, "status")
+}
+
+func (a *APIController) applyInboundMovePeerStep(c *gin.Context) {
+	a.serveInboundMovePeer(c, "apply")
+}
+
+func (a *APIController) checkInboundMovePeer(c *gin.Context) {
+	a.serveInboundMovePeer(c, "preflight")
+}
+
+func (a *APIController) enrollInboundMovePeer(c *gin.Context) {
+	if c.GetString("api_token_scope") != model.ApiScopeNodeAdmin {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	a.serveInboundMovePeer(c, "enroll")
 }
 
 func (a *APIController) readInboundMovePeerRecovery(c *gin.Context) {
@@ -115,7 +135,12 @@ func (a *APIController) readInboundMovePeerRecovery(c *gin.Context) {
 }
 
 func bindMovePeerBody(c *gin.Context, req any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	limit := int64(4096)
+	if strings.HasSuffix(c.FullPath(), runtime.InboundMovePeerPath+"/apply") ||
+		strings.HasSuffix(c.FullPath(), runtime.InboundMovePeerPath+"/preflight") {
+		limit = 16 << 20
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(req); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return inboundmove.ErrInvalidPlan
@@ -123,10 +148,11 @@ func bindMovePeerBody(c *gin.Context, req any) error {
 	return nil
 }
 
-func (a *APIController) serveInboundMovePeer(c *gin.Context, reserve bool) {
+func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 	var req runtime.InboundMovePeerRequest
 	if err := bindMovePeerBody(c, &req); err != nil ||
-		(reserve && (req.Step != "" || req.RequestDigest != "")) {
+		(mode == "reserve" && (req.Step != "" || req.RequestDigest != "")) ||
+		(mode != "apply" && mode != "preflight" && len(req.Stage) > 0) {
 		writeMovePeerError(c, inboundmove.ErrInvalidPlan)
 		return
 	}
@@ -142,24 +168,66 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, reserve bool) {
 	p := inboundmove.ParticipantRequest{
 		OperationID: req.OperationID, CoordinatorGUID: req.CoordinatorGUID, Epoch: req.Epoch,
 		InboundID: req.InboundID, Role: req.Role, Resource: req.Resource, SnapshotDigest: req.SnapshotDigest, KeepDisabled: req.KeepDisabled,
+		ExpectedLocalID: req.ExpectedLocalID,
 		Authority: model.InboundMoveAuthority{
 			CoordinatorIncarnation: req.CoordinatorIncarnation, ParticipantIncarnation: peer.Incarnation,
 			CredentialDigest: c.GetString(inboundMoveCredentialKey),
 		},
 	}
 	ctx, db := c.Request.Context(), database.GetDB()
+	if mode == "enroll" {
+		err := inboundmove.EnrollPeer(ctx, db, req.CoordinatorGUID, p.Authority)
+		if errors.Is(err, inboundmove.ErrIdentityMismatch) {
+			err = inboundmove.RefreshIdlePeerEnrollment(ctx, db, req.CoordinatorGUID, p.Authority)
+		}
+		if err != nil {
+			writeMovePeerError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{Peer: peer}})
+		return
+	}
 	if err := inboundmove.ObservePeer(ctx, db, req.CoordinatorGUID, p.Authority); err != nil {
 		writeMovePeerError(c, err)
 		return
 	}
 	var receipt model.InboundMoveParticipant
 	var action model.InboundMoveParticipantAction
-	if reserve {
-		receipt, err = inboundmove.ReserveParticipant(ctx, db, p)
-	} else {
-		receipt, action, err = inboundmove.ReadPeerStepStatus(ctx, db, inboundmove.ParticipantIntent{
-			Participant: p, Step: inboundmove.Step(req.Step), RequestDigest: req.RequestDigest,
-		})
+	intent := inboundmove.ParticipantIntent{
+		Participant: p, Step: inboundmove.Step(req.Step), RequestDigest: req.RequestDigest,
+	}
+	switch mode {
+	case "preflight":
+		payload, parseErr := parseMoveStepPayload(req)
+		if parseErr != nil {
+			writeMovePeerError(c, parseErr)
+			return
+		}
+		if err := service.CheckInboundMoveParticipant(ctx, p, payload); err != nil {
+			writeMovePeerError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{
+			Peer: peer, OperationID: req.OperationID, InboundID: req.InboundID, Epoch: req.Epoch, Role: req.Role,
+			Resource: req.Resource, SnapshotDigest: req.SnapshotDigest, KeepDisabled: req.KeepDisabled,
+			Step: req.Step, RequestDigest: req.RequestDigest,
+		}})
+		return
+	case "reserve":
+		if req.KeepDisabled {
+			receipt, err = service.ReserveInboundMoveParticipant(ctx, p)
+		} else {
+			receipt, err = inboundmove.ReserveParticipant(ctx, db, p)
+		}
+	case "apply":
+		payload, parseErr := parseMoveStepPayload(req)
+		if parseErr != nil {
+			writeMovePeerError(c, parseErr)
+			return
+		}
+		receipt, action, err = service.ApplyInboundMoveParticipant(ctx, intent, payload)
+	case "status":
+		receipt, action, err = inboundmove.ReadPeerStepStatus(ctx, db, intent)
 	}
 	if err != nil {
 		writeMovePeerError(c, err)
@@ -169,7 +237,26 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, reserve bool) {
 		Peer: peer, OperationID: receipt.OperationID, Epoch: receipt.Epoch, InboundID: receipt.InboundID,
 		Role: receipt.Role, Resource: receipt.Resource, SnapshotDigest: receipt.SnapshotDigest, KeepDisabled: receipt.KeepDisabled,
 		Step: action.Step, RequestDigest: action.RequestDigest, EvidenceDigest: action.ResultDigest, Active: receipt.ActiveResource != nil,
+		LocalInboundID: receipt.LocalInboundID,
 	}})
+}
+
+func parseMoveStepPayload(req runtime.InboundMovePeerRequest) (*service.MoveStagePayload, error) {
+	if req.Step != string(inboundmove.StageDestination) {
+		if len(req.Stage) != 0 {
+			return nil, inboundmove.ErrInvalidPlan
+		}
+		return nil, nil
+	}
+	digest := sha256.Sum256(req.Stage)
+	if hex.EncodeToString(digest[:]) != req.RequestDigest {
+		return nil, inboundmove.ErrIdentityMismatch
+	}
+	var stage service.MoveStagePayload
+	if err := json.Unmarshal(req.Stage, &stage); err != nil {
+		return nil, inboundmove.ErrInvalidPlan
+	}
+	return &stage, nil
 }
 
 func writeMovePeerError(c *gin.Context, err error) {
@@ -179,7 +266,8 @@ func writeMovePeerError(c *gin.Context, err error) {
 		code, message = http.StatusBadRequest, "invalid inbound move request"
 	case errors.Is(err, inboundmove.ErrIdentityMismatch):
 		code, message = http.StatusForbidden, "inbound move binding rejected"
-	case errors.Is(err, inboundmove.ErrPeerRecovery), errors.Is(err, inboundmove.ErrReserved), errors.Is(err, inboundmove.ErrStaleEpoch):
+	case errors.Is(err, inboundmove.ErrPeerRecovery), errors.Is(err, inboundmove.ErrReserved), errors.Is(err, inboundmove.ErrStaleEpoch),
+		errors.Is(err, inboundmove.ErrInvalidPhase), errors.Is(err, inboundmove.ErrActionUncertain), errors.Is(err, service.ErrMoveDestinationConflict):
 		code, message = http.StatusConflict, "inbound move requires reconciliation"
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		code, message = http.StatusNotFound, "inbound move receipt not found"

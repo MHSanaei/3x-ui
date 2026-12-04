@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 const (
@@ -42,6 +43,8 @@ type InboundMovePeerRequest struct {
 	KeepDisabled           bool                    `json:"keepDisabled"`
 	Step                   string                  `json:"step,omitempty"`
 	RequestDigest          string                  `json:"requestDigest,omitempty"`
+	Stage                  json.RawMessage         `json:"stage,omitempty"`
+	ExpectedLocalID        int                     `json:"expectedLocalId,omitempty"`
 }
 
 type InboundMovePeerStatus struct {
@@ -57,6 +60,7 @@ type InboundMovePeerStatus struct {
 	RequestDigest  string                  `json:"requestDigest,omitempty"`
 	EvidenceDigest string                  `json:"evidenceDigest,omitempty"`
 	Active         bool                    `json:"active"`
+	LocalInboundID int                     `json:"localInboundId,omitempty"`
 }
 
 type InboundMovePeerRecoveryRequest struct {
@@ -119,6 +123,42 @@ func (r *Remote) ReserveInboundMovePeer(ctx context.Context, req InboundMovePeer
 
 func (r *Remote) LookupInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
 	return r.inboundMovePeerStatus(ctx, "/status", req)
+}
+
+func (r *Remote) ApplyInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
+	return r.inboundMovePeerStatus(ctx, "/apply", req)
+}
+
+func (r *Remote) CheckInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) error {
+	_, err := r.inboundMovePeerStatus(ctx, "/preflight", req)
+	return err
+}
+
+func (r *Remote) EnrollInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) error {
+	_, err := r.inboundMovePeerStatus(ctx, "/enroll", req)
+	return err
+}
+
+func (r *Remote) ResolveInboundMoveSource(ctx context.Context, inbound *model.Inbound) (RemoteInboundOption, error) {
+	options, err := r.ListInboundOptions(ctx)
+	if err != nil {
+		return RemoteInboundOption{}, err
+	}
+	tag := stripNodeInboundTagPrefix(r.node.Id, inbound.Tag)
+	var match RemoteInboundOption
+	for _, option := range options {
+		if option.Tag != inbound.Tag && option.Tag != tag {
+			continue
+		}
+		if match.Id != 0 || option.Protocol != inbound.Protocol || option.Port != inbound.Port || option.Listen != inbound.Listen {
+			return RemoteInboundOption{}, ErrInboundMovePeerConflict
+		}
+		match = option
+	}
+	if match.Id <= 0 {
+		return RemoteInboundOption{}, ErrInboundMovePeerConflict
+	}
+	return match, nil
 }
 
 func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {

@@ -28,14 +28,22 @@ type ParticipantIntent struct {
 // BeginParticipantAction records an intent before a runtime side effect may be attempted.
 // The execute result is true only for the first claimant of that exact intent.
 func BeginParticipantAction(ctx context.Context, db *gorm.DB, intent ParticipantIntent) (action model.InboundMoveParticipantAction, execute bool, err error) {
+	_, action, execute, err = ApplyParticipantStep(ctx, db, intent, "", nil)
+	return action, execute, err
+}
+
+// ApplyParticipantStep records a step and its SQL effects atomically. An empty result leaves the runtime action pending.
+func ApplyParticipantStep(ctx context.Context, db *gorm.DB, intent ParticipantIntent, result string, apply func(*gorm.DB, *model.InboundMoveParticipant) error) (receipt model.InboundMoveParticipant, action model.InboundMoveParticipantAction, execute bool, err error) {
 	p := intent.Participant
 	steps := participantSteps(p)
 	index := slices.Index(steps, intent.Step)
-	if index < 0 || !validAuthority(p.Authority) || !validBinding(p.OperationID, intent.RequestDigest) {
-		return action, false, ErrInvalidPlan
+	if index < 0 || !validAuthority(p.Authority) || !validBinding(p.OperationID, intent.RequestDigest) ||
+		(result != "" && (!validDigest(result) || intent.Step == AccountSource)) {
+		return receipt, action, false, ErrInvalidPlan
 	}
 	err = write(ctx, db, func(tx *gorm.DB) error {
-		receipt, err := lockAuthorizedParticipant(tx, p)
+		var err error
+		receipt, err = lockAuthorizedParticipant(tx, p)
 		if err != nil {
 			return err
 		}
@@ -62,18 +70,28 @@ func BeginParticipantAction(ctx context.Context, db *gorm.DB, intent Participant
 		}
 		action = model.InboundMoveParticipantAction{
 			OperationID: p.OperationID, Role: p.Role, Epoch: p.Epoch,
-			Step: string(intent.Step), RequestDigest: intent.RequestDigest,
+			Step: string(intent.Step), RequestDigest: intent.RequestDigest, ResultDigest: result,
 		}
 		if err := tx.Create(&action).Error; err != nil {
 			return err
+		}
+		if apply != nil {
+			if err := apply(tx, &receipt); err != nil {
+				return err
+			}
+		}
+		if result != "" && (intent.Step == ReleaseSource || intent.Step == ReleaseDestination) {
+			if err := tx.Model(&receipt).Update("active_resource", nil).Error; err != nil {
+				return err
+			}
 		}
 		execute = true
 		return nil
 	})
 	if err != nil {
-		return model.InboundMoveParticipantAction{}, false, err
+		return model.InboundMoveParticipant{}, model.InboundMoveParticipantAction{}, false, err
 	}
-	return action, execute, nil
+	return receipt, action, execute, nil
 }
 
 // ConfirmParticipantAction records evidence verified by the runtime driver for this exact intent.

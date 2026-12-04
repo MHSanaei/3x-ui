@@ -280,6 +280,98 @@ export const sections: readonly Section[] = [
         responseSchemaArray: true,
       },
       {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/:id/preview',
+        summary:
+          'Check a disabled inbound move and return the endpoints, client count and confirmation digest.',
+        requestSchema: {
+          type: 'object',
+          required: ['destinationId'],
+          properties: { destinationId: { type: 'integer', minimum: 0 } },
+        },
+        responseSchema: 'InboundMovePreview',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/:id/reserve',
+        summary:
+          'Reserve an inbound using the confirmed preview digest. Destination ID zero selects the master.',
+        requestSchema: {
+          type: 'object',
+          required: ['destinationId', 'snapshotDigest'],
+          properties: {
+            destinationId: { type: 'integer', minimum: 0 },
+            snapshotDigest: { type: 'string' },
+          },
+        },
+        responseSchema: 'InboundMoveStatus',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/move/:id/status',
+        summary: 'Read the latest move of an inbound owned by the signed-in user.',
+        responseSchema: 'InboundMoveStatus',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/start',
+        summary: 'Queue a reserved move. The resulting inbound remains disabled.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/cancel',
+        summary: 'Cancel a move before the executor contacts either participant.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/recover',
+        summary:
+          'Check the bound participant evidence and resume a move when the uncertain step is verified.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/enroll/:id',
+        summary:
+          'Use the configured node-admin credential to enroll this panel as a move coordinator on the selected node.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inboundMovePeer/identity',
+        summary:
+          'Internal node protocol. Read the participant ID, incarnation, and protocol version.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/enroll',
+        summary: 'Internal node protocol. Enroll a coordinator using a node-admin credential.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/preflight',
+        summary:
+          'Internal node protocol. Check that the authenticated participant can stage or release the inbound.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/reserve',
+        summary: 'Internal node protocol. Bind a move to an exact local resource.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/apply',
+        summary: 'Internal node protocol. Apply one bound disabled move step and return evidence.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/status',
+        summary: 'Internal node protocol. Read the receipt of an authenticated operation.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/recoveryStatus',
+        summary: 'Internal node protocol. Read authenticated epoch and recovery evidence.',
+      },
+      {
         method: 'GET',
         path: '/panel/api/inbounds/trafficSnapshot',
         summary:
