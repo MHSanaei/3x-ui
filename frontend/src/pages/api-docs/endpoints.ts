@@ -412,6 +412,42 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/inbounds/:id/guardedRemark',
+        summary: 'Reconcile the remark of an independent inbound during a pending node delete.',
+        description:
+          'Internal master-to-node operation. The receiver checks the expected tag, local ownership and stored client memberships before saving the remark. An ambiguous scope or matching pending client returns HTTP 200 with success:false and obj.deleteFenceBlocked:true. The operation leaves client attachments and the running core intact.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID on the receiver.' },
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+          {
+            name: 'tag',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Expected receiver inbound tag.',
+          },
+          {
+            name: 'remark',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Desired remark. Omit or pass an empty string to clear it.',
+            optional: true,
+          },
+          {
+            name: 'deleteFenceEmail',
+            in: 'body (form)',
+            type: 'string[]',
+            desc: 'Pending client emails on this receiver. Send one to 64 repeated form values.',
+          },
+        ],
+      },
+      {
+        method: 'POST',
         path: '/panel/api/inbounds/:id/subSortIndex',
         summary:
           'Set only the subscription sort order. Reads the stored inbound, so a reorder cannot carry a stale client list over a concurrent edit.',

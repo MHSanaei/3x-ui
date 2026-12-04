@@ -8435,6 +8435,97 @@
         }
       }
     },
+    "/panel/api/inbounds/{id}/guardedRemark": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Reconcile the remark of an independent inbound during a pending node delete.",
+        "operationId": "post_panel_api_inbounds_id_guardedRemark",
+        "description": "Internal master-to-node operation. The receiver checks the expected tag, local ownership and stored client memberships before saving the remark. An ambiguous scope or matching pending client returns HTTP 200 with success:false and obj.deleteFenceBlocked:true. The operation leaves client attachments and the running core intact.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID on the receiver.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-3x-Master-Push",
+            "in": "header",
+            "required": true,
+            "description": "Required on a master push.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "description": "Expected receiver inbound tag."
+                  },
+                  "remark": {
+                    "type": "string",
+                    "description": "Desired remark. Omit or pass an empty string to clear it."
+                  },
+                  "deleteFenceEmail": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Pending client emails on this receiver. Send one to 64 repeated form values."
+                  }
+                },
+                "required": [
+                  "tag",
+                  "deleteFenceEmail"
+                ]
+              },
+              "encoding": {
+                "deleteFenceEmail": {
+                  "style": "form",
+                  "explode": true
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/inbounds/{id}/subSortIndex": {
       "post": {
         "tags": [
