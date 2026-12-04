@@ -52,15 +52,14 @@ export { splitMatcherCsv };
 
 /**
  * Decode a stored matcher value following Xray-core's `StringList.UnmarshalJSON`
- * (`infra/conf/common.go`): arrays keep each entry verbatim, while stored strings
- * split literally on `,` without trimming whitespace or honoring `{...}`/`\\`.
+ * (`infra/conf/common.go`): arrays keep each entry verbatim (including `""`),
+ * while stored strings split literally on `,` (so `""` decodes to `[""]`)
+ * without trimming whitespace or honoring `{...}`/`\\`.
  */
 export function toMatcherEntries(value: unknown): string[] {
   if (value == null) return [];
-  if (Array.isArray(value)) return value.map((v) => String(v)).filter((v) => v !== '');
-  const raw = String(value);
-  if (raw === '') return [];
-  return raw.split(',');
+  if (Array.isArray(value)) return value.map((v) => String(v));
+  return String(value).split(',');
 }
 
 export function chipPreviewParts(parts: string[]): string {

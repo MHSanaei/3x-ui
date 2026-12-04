@@ -83,6 +83,8 @@ type MatcherSnapshot = Record<
 
 const COMPLEX_MATCHER_EDIT_ERROR =
   'This matcher contains commas or spacing that cannot be safely edited here; clear it or use Advanced JSON.';
+const EMPTY_MATCHER_EDIT_ERROR =
+  'This matcher contains an empty entry that cannot be safely edited here; use Advanced JSON.';
 
 function arraysEqual(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
@@ -91,7 +93,7 @@ function arraysEqual(a: string[], b: string[]): boolean {
 function snapshotMatcher(raw: unknown, splitFn: (value?: string) => string[]) {
   const display = arrJoin(raw) ?? '';
   const entries = toMatcherEntries(raw);
-  const lossy = raw != null && display !== '' && !arraysEqual(splitFn(display), entries);
+  const lossy = raw != null && !arraysEqual(splitFn(display), entries);
   return { raw, display, entries, lossy };
 }
 
@@ -224,22 +226,35 @@ export default function RuleFormModal({
   function resolveSubmittedMatcher(
     field: MatcherArrayField,
     current: string,
-  ): { ok: true; value: string | string[] } | { ok: false } {
+  ): { ok: true; value: unknown; preserveRaw?: boolean } | { ok: false } {
     const snap = initialMatchersRef.current?.[field];
     if (snap && current === snap.display) {
       methods.clearErrors(field);
-      if (typeof snap.raw === 'string') {
-        return { ok: true, value: snap.raw };
+      if (snap.raw == null) {
+        return { ok: true, value: undefined };
       }
-      return { ok: true, value: snap.entries };
+      if (typeof snap.raw === 'string') {
+        return { ok: true, value: snap.raw, preserveRaw: true };
+      }
+      if (Array.isArray(snap.raw) && snap.raw.length === 0) {
+        return { ok: true, value: [] };
+      }
+      return { ok: true, value: [...snap.entries], preserveRaw: true };
+    }
+    if (snap?.lossy) {
+      if (snap.display !== '' && current.trim() === '') {
+        methods.clearErrors(field);
+        return { ok: true, value: [] };
+      }
+      methods.setError(field, {
+        type: 'manual',
+        message: snap.display === '' ? EMPTY_MATCHER_EDIT_ERROR : COMPLEX_MATCHER_EDIT_ERROR,
+      });
+      return { ok: false };
     }
     if (current.trim() === '') {
       methods.clearErrors(field);
       return { ok: true, value: [] };
-    }
-    if (snap?.lossy) {
-      methods.setError(field, { type: 'manual', message: COMPLEX_MATCHER_EDIT_ERROR });
-      return { ok: false };
     }
     methods.clearErrors(field);
     return { ok: true, value: field === 'user' ? csv(current) : splitMatcherCsv(current) };
@@ -272,6 +287,13 @@ export default function RuleFormModal({
       outboundTag: v.outboundTag === '' ? undefined : v.outboundTag,
       balancerTag: v.balancerTag === '' ? undefined : v.balancerTag,
     };
+    const preservedEmptyStringMatchers = new Set<string>();
+    if (domainRes.preserveRaw && domainRes.value === '') preservedEmptyStringMatchers.add('domain');
+    if (ipRes.preserveRaw && ipRes.value === '') preservedEmptyStringMatchers.add('ip');
+    if (sourceIPRes.preserveRaw && sourceIPRes.value === '') {
+      preservedEmptyStringMatchers.add('sourceIP');
+    }
+    if (userRes.preserveRaw && userRes.value === '') preservedEmptyStringMatchers.add('user');
     const managedKeys = new Set([...Object.keys(built), 'source', 'domains']);
     const out: Record<string, unknown> = {};
     if (rule) {
@@ -283,7 +305,7 @@ export default function RuleFormModal({
       if (v == null) continue;
       if (Array.isArray(v) && v.length === 0) continue;
       if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) continue;
-      if (v === '') continue;
+      if (v === '' && !preservedEmptyStringMatchers.has(k)) continue;
       out[k] = v;
     }
     onConfirm(out);

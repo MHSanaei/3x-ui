@@ -449,4 +449,30 @@ func TestGetXrayConfig_SourceAndDomainsAliasSemanticsPreserved(t *testing.T) {
 			t.Fatalf("expected brace-aware CSV array splitting to differ from Xray StringList string decoding")
 		}
 	})
+
+	t.Run("empty domain entries preserve compiled domain condition across canonicalization", func(t *testing.T) {
+		beforeEmptyArray := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domains":[""],"inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		afterEmptyArray := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":[""],"inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		afterEmptyString := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":"","inboundTag":["test"],"outboundTag":"direct"}]}}`)
+
+		if !proto.Equal(beforeEmptyArray, afterEmptyArray) {
+			t.Fatalf("preserving empty array entry altered compiled router config")
+		}
+		if !proto.Equal(beforeEmptyArray, afterEmptyString) {
+			t.Fatalf("preserving empty string entry altered compiled router config")
+		}
+		if len(afterEmptyArray.Rule) != 1 || len(afterEmptyArray.Rule[0].Domain) != 1 {
+			t.Fatalf("expected 1 compiled domain condition for empty string entry, got %+v", afterEmptyArray.Rule)
+		}
+
+		// Dropping domain or replacing [""] with [] removes the domain condition, broadening the rule to IP-only traffic.
+		droppedDomain := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		emptySlice := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":[],"inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(beforeEmptyArray, droppedDomain) {
+			t.Fatalf("expected omitted domain condition to differ from domains: [\"\"]")
+		}
+		if proto.Equal(beforeEmptyArray, emptySlice) {
+			t.Fatalf("expected domain: [] to differ from domains: [\"\"]")
+		}
+	})
 }

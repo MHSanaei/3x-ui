@@ -532,4 +532,81 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
     expect(onConfirm).toHaveBeenCalledTimes(2);
     expect(onConfirm.mock.calls[1][0]).not.toHaveProperty('domain');
   });
+
+  it('preserves untouched empty string and [""] matchers distinct from []/absent and guards inline edits', async () => {
+    mockUserSuggestions();
+    expect(toMatcherEntries([''])).toEqual(['']);
+    expect(toMatcherEntries(['a.example', ''])).toEqual(['a.example', '']);
+    expect(toMatcherEntries('')).toEqual(['']);
+    expect(toMatcherEntries([])).toEqual([]);
+
+    const onConfirm = vi.fn();
+    const arrayEmptyRender = renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domains: [''],
+          inboundTag: ['test'],
+          outboundTag: 'direct',
+        }}
+        inboundTags={['test']}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const selects = screen.getAllByRole('combobox');
+    const outboundSelect = selects[selects.length - 2];
+    fireEvent.mouseDown(outboundSelect);
+    fireEvent.click(screen.getByText('proxy', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].domain).toEqual(['']);
+    expect(onConfirm.mock.calls[0][0].outboundTag).toBe('proxy');
+    expect(onConfirm.mock.calls[0][0]).not.toHaveProperty('domains');
+
+    const domainInput = screen.getByPlaceholderText('google.com, geosite:cn') as HTMLInputElement;
+    fireEvent.change(domainInput, { target: { value: 'example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(screen.getByText(/Advanced JSON/i)).toBeTruthy());
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    arrayEmptyRender.unmount();
+
+    const stringEmptyRender = renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domains: '',
+          source: '',
+          inboundTag: ['test'],
+          outboundTag: 'direct',
+        }}
+        inboundTags={['test']}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const stringSelects = screen.getAllByRole('combobox');
+    const stringOutboundSelect = stringSelects[stringSelects.length - 2];
+    fireEvent.mouseDown(stringOutboundSelect);
+    fireEvent.click(screen.getByText('proxy', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+    expect(onConfirm.mock.calls[1][0].domain).toBe('');
+    expect(onConfirm.mock.calls[1][0].sourceIP).toBe('');
+    expect(onConfirm.mock.calls[1][0]).not.toHaveProperty('domains');
+    expect(onConfirm.mock.calls[1][0]).not.toHaveProperty('source');
+
+    stringEmptyRender.unmount();
+  });
 });
