@@ -15,8 +15,8 @@ func TestMasterRoutingRulesColumnBackfillsLegacyNULLs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ddl := range []string{
-		"CREATE TABLE nodes (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, address TEXT, port INTEGER, api_token TEXT, status TEXT, master_routing_rules TEXT)",
-		"INSERT INTO nodes (name, address, port, api_token, status, master_routing_rules) VALUES ('legacy', '127.0.0.1', 2053, 'token', 'online', NULL)",
+		"CREATE TABLE nodes (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, address TEXT, port INTEGER, api_token TEXT, status TEXT)",
+		"INSERT INTO nodes (name, address, port, api_token, status) VALUES ('legacy', '127.0.0.1', 2053, 'token', 'online')",
 	} {
 		if _, err := legacy.Exec(ddl); err != nil {
 			t.Fatalf("%s: %v", ddl, err)

@@ -873,6 +873,12 @@ func (s *SettingService) GetNodeRoutingRules() (string, error) {
 	return s.getString("nodeRoutingRules")
 }
 
+// ValidateNodeRoutingRules exposes node routing policy validation to callers
+// outside this package.
+func (s *SettingService) ValidateNodeRoutingRules(rules string) error {
+	return validateNodeRoutingRules(rules)
+}
+
 func (s *SettingService) GetSubCalendarExpireInclusive() (bool, error) {
 	return s.getBool("subCalendarExpireInclusive")
 }

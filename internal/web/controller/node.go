@@ -98,9 +98,12 @@ func (a *NodeController) setMtlsTrustCA(c *gin.Context) {
 func (a *NodeController) routingControl(c *gin.Context) {
 	scopeValue, _ := c.Get("api_token_scope")
 	scope, _ := scopeValue.(string)
-	// Master-only: mirrors the inbound master-push gate, so a node's own
-	// panel users cannot forge a master routing push.
-	if !model.IsNodeSyncApiScope(scope) && c.GetHeader(wirecodec.MasterPushHeader) == "" {
+	// Master-only: a non-empty push header is honored only for an admin
+	// session/token, never for monitor or node-sync tokens.
+	adminPush := c.GetHeader(wirecodec.MasterPushHeader) != "" &&
+		(scope == "" || scope == model.ApiScopeAdmin)
+	isPush := model.IsNodeSyncApiScope(scope) || adminPush
+	if !model.IsNodeSyncApiScope(scope) && !adminPush {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), errors.New("master only"))
 		return
 	}
@@ -110,6 +113,24 @@ func (a *NodeController) routingControl(c *gin.Context) {
 	if err := c.ShouldBind(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), err)
 		return
+	}
+	if err := (&service.SettingService{}).ValidateNodeRoutingRules(req.Rules); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), err)
+		return
+	}
+	// Server-side enforcement of the control switch applies only to a panel
+	// acting on its own policy; a master push is trusted regardless of the
+	// receiving node's own switch state.
+	if !isPush {
+		enabled, err := (&service.SettingService{}).GetNodeRoutingControl()
+		if err != nil {
+			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), err)
+			return
+		}
+		if !enabled {
+			jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingControl"), errors.New("master only"))
+			return
+		}
 	}
 	prevRules, _ := (&service.XraySettingService{}).GetMasterRoutingRules()
 	if err := (&service.XraySettingService{}).SaveMasterRoutingRules(req.Rules); err != nil {
@@ -141,6 +162,15 @@ func (a *NodeController) routingApply(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingApply"), err)
 		return
 	}
+	enabled, err := (&service.SettingService{}).GetNodeRoutingControl()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingApply"), err)
+		return
+	}
+	if !enabled {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.routingApply"), errors.New("master only"))
+		return
+	}
 	var rules string
 	switch {
 	case req.Clear:
@@ -156,6 +186,14 @@ func (a *NodeController) routingApply(c *gin.Context) {
 		}
 	}
 	results, err := a.nodeService.ApplyRoutingControl(req.NodeIds, rules)
+	if err == nil {
+		for i := range results {
+			if !results[i].Applied {
+				err = errors.New("routing apply failed")
+				break
+			}
+		}
+	}
 	jsonObj(c, results, err)
 }
 

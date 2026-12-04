@@ -184,7 +184,10 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
 	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
-	if masterRules, err := s.settingService.GetMasterRoutingRules(); err == nil {
+	masterRules, err := s.settingService.GetMasterRoutingRules()
+	if err != nil {
+		logger.Warning("read master routing rules failed:", err)
+	} else {
 		xrayConfig.RouterConfig = mergeMasterRoutingRules(xrayConfig.RouterConfig, masterRules)
 	}
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
@@ -1385,8 +1388,34 @@ func stripDisabledRules(routerCfg json_util.RawMessage) json_util.RawMessage {
 	return out
 }
 
+// inboundTagContainsApi reports whether a routing rule's inboundTag names the
+// internal api inbound.
+func inboundTagContainsApi(rule map[string]any) bool {
+	raw, ok := rule["inboundTag"]
+	if !ok {
+		return false
+	}
+	switch tags := raw.(type) {
+	case []any:
+		for _, t := range tags {
+			if s, ok := t.(string); ok && strings.Contains(s, "api") {
+				return true
+			}
+		}
+	case []string:
+		for _, s := range tags {
+			if strings.Contains(s, "api") {
+				return true
+			}
+		}
+	case string:
+		return strings.Contains(tags, "api")
+	}
+	return false
+}
+
 // mergeMasterRoutingRules prepends the master policy to the generated routing rules,
-// keeping a leading api rule ahead of it at this merge point; blank or broken policy is a no-op.
+// keeping any api rule ahead of it at this merge point; blank or broken policy is a no-op.
 func mergeMasterRoutingRules(routerCfg json_util.RawMessage, masterRules string) json_util.RawMessage {
 	trimmed := strings.TrimSpace(masterRules)
 	if trimmed == "" {
@@ -1407,14 +1436,18 @@ func mergeMasterRoutingRules(routerCfg json_util.RawMessage, masterRules string)
 	if raw, ok := parsed["rules"].([]any); ok {
 		rules = raw
 	}
-	insertAt := 0
-	if len(rules) > 0 {
-		if first, ok := rules[0].(map[string]any); ok && isApiRule(first) {
-			insertAt = 1
+	// Pin every rule whose inboundTag contains "api" to the front, so the
+	// stats path survives a master policy push and any reordering.
+	var apiRules, otherRules []any
+	for _, rawRule := range rules {
+		if rule, ok := rawRule.(map[string]any); ok && inboundTagContainsApi(rule) {
+			apiRules = append(apiRules, rawRule)
+		} else {
+			otherRules = append(otherRules, rawRule)
 		}
 	}
 	merged := make([]any, 0, len(rules)+len(policy))
-	merged = append(merged, rules[:insertAt]...)
+	merged = append(merged, apiRules...)
 	for _, rule := range policy {
 		// Honour enabled:false like stripDisabledRules does for local rules;
 		// a policy rule disabled on the panel must not go live on the node.
@@ -1425,7 +1458,7 @@ func mergeMasterRoutingRules(routerCfg json_util.RawMessage, masterRules string)
 		delete(rule, "comment")
 		merged = append(merged, rule)
 	}
-	merged = append(merged, rules[insertAt:]...)
+	merged = append(merged, otherRules...)
 	parsed["rules"] = merged
 	out, err := json.Marshal(parsed)
 	if err != nil {

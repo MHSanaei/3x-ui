@@ -61,7 +61,7 @@ export default function NodeRoutingPage() {
     if (text === '') return true;
     try {
       const parsed = JSON.parse(text);
-      return Array.isArray(parsed) && parsed.every((r) => r && typeof r === 'object');
+      return Array.isArray(parsed) && parsed.every((r) => r && typeof r === 'object' && !Array.isArray(r) && Object.keys(r).length > 0);
     } catch {
       return false;
     }
@@ -96,8 +96,9 @@ export default function NodeRoutingPage() {
         nodeIds: [node.id],
         rules: clear ? '' : policyText.trim(),
         clear,
-      })) as Msg<unknown>;
-      if (msg?.success) {
+      })) as Msg<Array<{ applied?: boolean; error?: string }>>;
+      const applied = Array.isArray(msg?.obj) && msg.obj.length > 0 ? !!msg.obj[0]?.applied : !!msg?.success;
+      if (msg?.success && applied) {
         messageApi.success(
           clear
             ? t('pages.nodeRouting.cleared', { name: node.name })
@@ -106,7 +107,10 @@ export default function NodeRoutingPage() {
         refetch();
       } else {
         messageApi.error(
-          t('pages.nodeRouting.applyFailed', { name: node.name, reason: msg?.msg || '' }),
+          t('pages.nodeRouting.applyFailed', {
+            name: node.name,
+            reason: (Array.isArray(msg?.obj) && msg.obj[0]?.error) || msg?.msg || '',
+          }),
         );
       }
     } finally {
@@ -126,8 +130,8 @@ export default function NodeRoutingPage() {
         nodeIds: targets.map((n) => n.id),
         rules: policyText.trim(),
       })) as Msg<Array<{ nodeId: number; applied: boolean; error?: string }>>;
-      if (msg?.success) {
-        const results = Array.isArray(msg.obj) ? msg.obj : [];
+      const results = Array.isArray(msg?.obj) ? msg.obj : [];
+      if (results.length > 0) {
         const ok = results.filter((r) => r.applied).length;
         const failed = results.length - ok;
         if (failed === 0) {
@@ -135,6 +139,9 @@ export default function NodeRoutingPage() {
         } else {
           messageApi.warning(t('pages.nodeRouting.appliedMixed', { ok, failed }));
         }
+        refetch();
+      } else if (msg?.success) {
+        messageApi.success(t('pages.nodeRouting.appliedAll', { count: targets.length }));
         refetch();
       } else {
         messageApi.error(t('pages.nodeRouting.applyFailed', { name: '', reason: msg?.msg || '' }));
@@ -183,7 +190,7 @@ export default function NodeRoutingPage() {
           <Button
             size="small"
             type="primary"
-            disabled={!enabled || !n.enable || n.status === 'offline'}
+            disabled={!enabled || !policyValid || !n.enable || n.status === 'offline'}
             loading={applying}
             icon={<ThunderboltOutlined aria-hidden />}
             onClick={() => applyToNode(n)}
@@ -192,7 +199,7 @@ export default function NodeRoutingPage() {
           </Button>
           <Button
             size="small"
-            disabled={!enabled || !n.enable || n.status === 'offline'}
+            disabled={!enabled || !policyValid || !n.enable || n.status === 'offline'}
             loading={applying}
             icon={<ClearOutlined aria-hidden />}
             onClick={() => applyToNode(n, true)}
@@ -278,7 +285,7 @@ export default function NodeRoutingPage() {
                     <Space style={{ marginTop: 12 }} wrap>
                       <Button
                         type="primary"
-                        disabled={!enabled || !policyValid || policyText.trim() === ''}
+                        disabled={!enabled || !policyValid}
                         loading={settingsSpinning}
                         onClick={savePolicy}
                       >
