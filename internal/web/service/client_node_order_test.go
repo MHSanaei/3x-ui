@@ -918,7 +918,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := runtime.NewRemote(node, nil)
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt); !errors.Is(err, runtime.ErrNodeDeleteOriginalUnknown) {
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); !errors.Is(err, runtime.ErrNodeDeleteOriginalUnknown) {
 		t.Fatalf("expected a distinct quarantine result: %v", err)
 	}
 	var kept []model.NodePendingClientDelete
@@ -929,7 +929,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 		kept[0].RecoveryState != "original_identity_unavailable" || kept[0].RemoteRecord != nil {
 		t.Fatalf("unexpected queue after migration: deletes=%d rows=%+v", deletes.Load(), kept)
 	}
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt); time.Until(NodeClientDeleteRetryAt(err)) < 4*time.Minute {
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt, nodeMoveFences{}); time.Until(NodeClientDeleteRetryAt(err)) < 4*time.Minute {
 		t.Fatalf("quarantined generation retried without its read-only probe delay: %v", err)
 	}
 	legacyPeer.Store(true)
@@ -937,7 +937,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 	if err := db.Create(&upgrade).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil)); !errors.Is(err, runtime.ErrMigratedDeleteNeedsBoundPeer) {
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil), nodeMoveFences{}); !errors.Is(err, runtime.ErrMigratedDeleteNeedsBoundPeer) {
 		t.Fatalf("expected the legacy peer to require an upgrade: %v", err)
 	}
 	var staged model.NodePendingClientDelete
@@ -948,7 +948,7 @@ func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
 	if err := sameNodeClientDelete(db, upgrade).Update("last_attempt_at", 0).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil)); !OnlyNodeClientDeleteCoolingDown(err) {
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil), nodeMoveFences{}); !OnlyNodeClientDeleteCoolingDown(err) {
 		t.Fatalf("upgraded receiver did not verify the original generation: %v", err)
 	}
 	if err := sameNodeClientDelete(db, upgrade).Take(&staged).Error; !errors.Is(err, gorm.ErrRecordNotFound) || deletes.Load() != 3 {

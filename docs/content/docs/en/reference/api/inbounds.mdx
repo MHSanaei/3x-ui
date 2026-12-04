@@ -17,6 +17,56 @@ _openapi:
         accepted on write.
       url: '#list-every-inbound-owned-by-the-authenticated-user-including-each-inbounds-clientstats-traffic-counters-settings-streamsettings-and-sniffing-are-returned-as-nested-json-objects-no-escaped-strings-legacy-callers-that-send-them-back-as-json-encoded-strings-are-still-accepted-on-write'
     - depth: 2
+      title: Check a disabled inbound move and return the endpoints, client count and
+        confirmation digest.
+      url: '#check-a-disabled-inbound-move-and-return-the-endpoints-client-count-and-confirmation-digest'
+    - depth: 2
+      title: Reserve an inbound using the confirmed preview digest. Destination ID
+        zero selects the master.
+      url: '#reserve-an-inbound-using-the-confirmed-preview-digest-destination-id-zero-selects-the-master'
+    - depth: 2
+      title: Read the latest move of an inbound owned by the signed-in user.
+      url: '#read-the-latest-move-of-an-inbound-owned-by-the-signed-in-user'
+    - depth: 2
+      title: Queue a reserved move. The resulting inbound remains disabled.
+      url: '#queue-a-reserved-move-the-resulting-inbound-remains-disabled'
+    - depth: 2
+      title: Cancel a reservation or safely abort before source quiescence.
+      url: '#cancel-a-reservation-or-safely-abort-before-source-quiescence'
+    - depth: 2
+      title: Check the bound participant evidence and resume a move when the uncertain
+        step is verified.
+      url: '#check-the-bound-participant-evidence-and-resume-a-move-when-the-uncertain-step-is-verified'
+    - depth: 2
+      title: Use the configured node-admin credential to enroll this panel as a move
+        coordinator on the selected node.
+      url: '#use-the-configured-node-admin-credential-to-enroll-this-panel-as-a-move-coordinator-on-the-selected-node'
+    - depth: 2
+      title: Internal node protocol. Read the participant ID, incarnation, and
+        protocol version.
+      url: '#internal-node-protocol-read-the-participant-id-incarnation-and-protocol-version'
+    - depth: 2
+      title: Internal node protocol. Enroll a coordinator using a node-admin
+        credential.
+      url: '#internal-node-protocol-enroll-a-coordinator-using-a-node-admin-credential'
+    - depth: 2
+      title: Internal node protocol. Check that the authenticated participant can
+        stage or release the inbound.
+      url: '#internal-node-protocol-check-that-the-authenticated-participant-can-stage-or-release-the-inbound'
+    - depth: 2
+      title: Internal node protocol. Bind a move to an exact local resource.
+      url: '#internal-node-protocol-bind-a-move-to-an-exact-local-resource'
+    - depth: 2
+      title: Internal node protocol. Apply one bound disabled move step and return
+        evidence.
+      url: '#internal-node-protocol-apply-one-bound-disabled-move-step-and-return-evidence'
+    - depth: 2
+      title: Internal node protocol. Read the receipt of an authenticated operation.
+      url: '#internal-node-protocol-read-the-receipt-of-an-authenticated-operation'
+    - depth: 2
+      title: Internal node protocol. Read authenticated epoch and recovery evidence.
+      url: '#internal-node-protocol-read-authenticated-epoch-and-recovery-evidence'
+    - depth: 2
       title: 'Internal node sync v1: complete raw local counters and online state on
         every poll. Send the last validated revision to omit unchanged
         structure. Omitted structure requires a matching cached catalog; a
@@ -153,6 +203,42 @@ _openapi:
           legacy callers that send them back as JSON-encoded strings are still
           accepted on write.
         id: list-every-inbound-owned-by-the-authenticated-user-including-each-inbounds-clientstats-traffic-counters-settings-streamsettings-and-sniffing-are-returned-as-nested-json-objects-no-escaped-strings-legacy-callers-that-send-them-back-as-json-encoded-strings-are-still-accepted-on-write
+      - content: Check a disabled inbound move and return the endpoints, client count
+          and confirmation digest.
+        id: check-a-disabled-inbound-move-and-return-the-endpoints-client-count-and-confirmation-digest
+      - content: Reserve an inbound using the confirmed preview digest. Destination ID
+          zero selects the master.
+        id: reserve-an-inbound-using-the-confirmed-preview-digest-destination-id-zero-selects-the-master
+      - content: Read the latest move of an inbound owned by the signed-in user.
+        id: read-the-latest-move-of-an-inbound-owned-by-the-signed-in-user
+      - content: Queue a reserved move. The resulting inbound remains disabled.
+        id: queue-a-reserved-move-the-resulting-inbound-remains-disabled
+      - content: Cancel a reservation or safely abort before source quiescence.
+        id: cancel-a-reservation-or-safely-abort-before-source-quiescence
+      - content: Check the bound participant evidence and resume a move when the
+          uncertain step is verified.
+        id: check-the-bound-participant-evidence-and-resume-a-move-when-the-uncertain-step-is-verified
+      - content: Use the configured node-admin credential to enroll this panel as a move
+          coordinator on the selected node.
+        id: use-the-configured-node-admin-credential-to-enroll-this-panel-as-a-move-coordinator-on-the-selected-node
+      - content: Internal node protocol. Read the participant ID, incarnation, and
+          protocol version.
+        id: internal-node-protocol-read-the-participant-id-incarnation-and-protocol-version
+      - content: Internal node protocol. Enroll a coordinator using a node-admin
+          credential.
+        id: internal-node-protocol-enroll-a-coordinator-using-a-node-admin-credential
+      - content: Internal node protocol. Check that the authenticated participant can
+          stage or release the inbound.
+        id: internal-node-protocol-check-that-the-authenticated-participant-can-stage-or-release-the-inbound
+      - content: Internal node protocol. Bind a move to an exact local resource.
+        id: internal-node-protocol-bind-a-move-to-an-exact-local-resource
+      - content: Internal node protocol. Apply one bound disabled move step and return
+          evidence.
+        id: internal-node-protocol-apply-one-bound-disabled-move-step-and-return-evidence
+      - content: Internal node protocol. Read the receipt of an authenticated operation.
+        id: internal-node-protocol-read-the-receipt-of-an-authenticated-operation
+      - content: Internal node protocol. Read authenticated epoch and recovery evidence.
+        id: internal-node-protocol-read-authenticated-epoch-and-recovery-evidence
       - content: 'Internal node sync v1: complete raw local counters and online state on
           every poll. Send the last validated revision to omit unchanged
           structure. Omitted structure requires a matching cached catalog; a
@@ -288,7 +374,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
     </>
   );
 }

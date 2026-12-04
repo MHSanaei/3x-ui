@@ -84,6 +84,7 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 
 // initRouter initializes the routes for inbound-related operations.
 func (a *InboundController) initRouter(g *gin.RouterGroup) {
+	a.registerMoveRoutes(g)
 	g.GET("/list", a.getInbounds)
 	g.GET("/trafficSnapshot", a.getTrafficSnapshot)
 	g.GET("/list/slim", a.getInboundsSlim)

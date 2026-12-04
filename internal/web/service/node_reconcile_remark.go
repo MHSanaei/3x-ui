@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
@@ -43,6 +44,9 @@ func (s *InboundService) ReconcileInboundRemark(userID, id int, tag, remark stri
 		if inbound.Remark == remark {
 			return nil
 		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, inbound.Id); err != nil {
+			return err
+		}
 		clients, err := ParseInboundSettingsClients(inbound.Settings)
 		if err != nil {
 			return ErrInboundDeleteFence
@@ -76,7 +80,7 @@ func (s *InboundService) ReconcileInboundRemark(userID, id int, tag, remark stri
 
 // Reconciliation during a pending delete can repair independent remarks.
 // Full inbound payloads and sweeps remain deferred until deletion is proved.
-func (s *InboundService) reconcilePendingInboundRemarks(ctx context.Context, rt *runtime.Remote, n *model.Node) error {
+func (s *InboundService) reconcilePendingInboundRemarks(ctx context.Context, rt *runtime.Remote, n *model.Node, fences nodeMoveFences) error {
 	db := database.GetDB().WithContext(ctx)
 	var emails []string
 	if err := db.Model(&model.NodePendingClientDelete{}).Where("node_id = ?", n.Id).
@@ -100,14 +104,14 @@ func (s *InboundService) reconcilePendingInboundRemarks(ctx context.Context, rt 
 		return err
 	}
 	var desired []model.Inbound
-	if err := db.Select("tag", "remark", "origin_node_guid", "port", "protocol", "listen").Where("node_id = ?", n.Id).Find(&desired).Error; err != nil {
+	if err := db.Select("id", "tag", "remark", "origin_node_guid", "port", "protocol", "listen").Where("node_id = ?", n.Id).Find(&desired).Error; err != nil {
 		return err
 	}
 	unmanaged := unmanagedTagPredicate(n)
 	prefix := nodeTagPrefix(&n.Id)
 	var errs []error
 	for _, inbound := range desired {
-		if unmanaged(inbound.Tag) {
+		if unmanaged(inbound.Tag) || fences.protectsInbound(&inbound) {
 			continue
 		}
 		matches := make([]runtime.RemoteInboundOption, 0, 1)
@@ -123,7 +127,7 @@ func (s *InboundService) reconcilePendingInboundRemarks(ctx context.Context, rt 
 				}
 			}
 		}
-		if len(matches) != 1 || matches[0].Remark == inbound.Remark {
+		if len(matches) != 1 || fences.protectsRemote(matches[0]) || matches[0].Remark == inbound.Remark {
 			continue
 		}
 		if err := rt.ReconcileInboundRemark(ctx, matches[0], inbound.Remark, emails); err != nil {

@@ -15,12 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	stats "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
@@ -60,6 +62,52 @@ func startTrafficRetryStats(t *testing.T) (*trafficRetryStats, *grpc.Server, int
 
 func TestXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 	testXrayTrafficPollRetriesRolledBackSample(t)
+}
+
+func TestFlushDrainedTCPInboundKeepsPendingUsageWithoutClaimingDrain(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "drain.db"))
+	db := database.GetDB()
+	client := xray.ClientTraffic{Email: "drain@example.test", Enable: true}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	source := inboundmove.ParticipantRequest{
+		OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), Epoch: 3, InboundID: 17,
+		Role: inboundmove.Source, Resource: "tag:move-source", SnapshotDigest: strings.Repeat("a", 64),
+	}
+	if _, err := inboundmove.ReserveParticipant(t.Context(), db, source); err != nil {
+		t.Fatal(err)
+	}
+	job := NewXrayTrafficJob()
+	job.pending = &xrayTrafficSample{
+		id: "before-source-drain", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 25, Down: 50}},
+	}
+	if err := db.Migrator().DropTable(&model.XrayTrafficReceipt{}); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := job.FlushDrainedTCPInbound(t.Context(), source, nil, "move-source", 8443, nil); id != "" ||
+		err == nil || !strings.Contains(err.Error(), "xray_traffic_receipts") {
+		t.Fatalf("failed pending sample = %q, %v, want receipt write failure", id, err)
+	}
+	if job.pending == nil || job.pending.id != "before-source-drain" {
+		t.Fatal("failed commit lost the pending sample")
+	}
+	if err := db.AutoMigrate(&model.XrayTrafficReceipt{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		id, err := job.FlushDrainedTCPInbound(t.Context(), source, nil, "move-source", 8443, nil)
+		if id != "" || err == nil || err.Error() != "the expected Xray process has no current accounting baseline" {
+			t.Fatalf("flush without an attributable core = %q, %v", id, err)
+		}
+	}
+	var receipt model.XrayTrafficReceipt
+	if err := db.First(&receipt, 1).Error; err != nil || receipt.BatchID != "before-source-drain" {
+		t.Fatalf("pending sample receipt = %+v, %v", receipt, err)
+	}
+	if err := db.First(&client, client.Id).Error; err != nil || client.Up != 25 || client.Down != 50 {
+		t.Fatalf("retried client counters = %d/%d, %v, want 25/50", client.Up, client.Down, err)
+	}
 }
 
 type trafficRetryWebServer struct {
