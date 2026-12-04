@@ -129,7 +129,7 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if err := deliverNodeClientDeletes(ctx, nodeID, rt); err != nil {
 		// Whole-inbound replacement or sweeping could detach a newer same-email
 		// client on the receiver without checking the pending delete's binding.
-		return err
+		return errors.Join(err, s.reconcilePendingInboundRemarks(ctx, rt, n))
 	}
 	var errs []error
 	db := database.GetDB()

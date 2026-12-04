@@ -561,7 +561,7 @@ jobs:
           if grep -q -- '--- SKIP' /tmp/node-e2e.log; then echo "node-e2e skipped"; exit 1; fi
       - name: PostgreSQL combined node recovery
         env:
-          XUI_NODE_E2E_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable
+          XUI_NODE_E2E_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
           XUI_NODE_E2E_BINARY: ${{ github.workspace }}/.cache/node-e2e/x-ui
           XUI_NODE_E2E_XRAY_BINARY: ${{ github.workspace }}/.cache/xray-e2e/xray
         run: |

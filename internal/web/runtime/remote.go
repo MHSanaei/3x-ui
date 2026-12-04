@@ -655,6 +655,26 @@ func (r *Remote) SetInboundSubSortIndex(ctx context.Context, ib *model.Inbound, 
 	return err
 }
 
+func (r *Remote) SupportsScopedInboundRemark(ctx context.Context) (bool, error) {
+	return r.nodeSupports(ctx, wirecodec.CapScopedInboundRemark)
+}
+
+// A distinct route prevents a downgraded peer from ignoring the fence and
+// applying an ordinary inbound replacement.
+func (r *Remote) ReconcileInboundRemark(ctx context.Context, target RemoteInboundOption, remark string, emails []string) error {
+	payload := url.Values{"tag": {target.Tag}, "remark": {remark}, "deleteFenceEmail": emails}
+	env, err := r.do(ctx, http.MethodPost, "panel/api/inbounds/"+strconv.Itoa(target.Id)+"/guardedRemark", payload)
+	if err != nil && env != nil {
+		var result struct {
+			Blocked bool `json:"deleteFenceBlocked"`
+		}
+		if json.Unmarshal(env.Obj, &result) == nil && result.Blocked {
+			return nil
+		}
+	}
+	return err
+}
+
 // ReconcileInbound pushes ib only when its wire payload differs from the last
 // successful push, or when the node no longer reports the tag (existsOnNode
 // false) — a node that dropped/restarted must still be re-seeded. Returns

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -35,21 +36,54 @@ func TestPairedDisposableNodeLoad(t *testing.T) {
 		t.Fatal("set the baseline panel, disposable PostgreSQL DSN, and Xray binary")
 	}
 	fixturePortOffset.Store(2000)
-	for _, kind := range []struct{ name, binary string }{
+	variants := []struct{ name, binary string }{
 		{"main", baseline},
 		{"candidate", panelBinary(t)},
-	} {
-		t.Run(kind.name, func(t *testing.T) { runPairedLoad(t, kind.binary) })
+	}
+	pooled := make(map[string][]loadMeasurement)
+	for pair := range 2 {
+		for offset := range variants {
+			kind := variants[(pair+offset)%len(variants)]
+			t.Run(fmt.Sprintf("pair-%d/%s", pair+1, kind.name), func(t *testing.T) {
+				pooled[kind.name] = append(pooled[kind.name], runPairedLoad(t, kind.binary)...)
+			})
+		}
+	}
+	for _, kind := range variants {
+		for _, pending := range []bool{false, true} {
+			for _, phase := range []string{"cold", "warm"} {
+				var foreground, wait, hold, merge []int
+				for _, row := range pooled[kind.name] {
+					if row.pending == pending && row.phase == phase {
+						foreground = append(foreground, row.foreground...)
+						wait = append(wait, row.wait...)
+						hold = append(hold, row.hold...)
+						merge = append(merge, row.merge...)
+					}
+				}
+				t.Logf("pooled=%s pending=%v phase=%s foreground_ms=%s writer_wait_ms=%s writer_hold_ms=%s merge_writer_ms=%s",
+					kind.name, pending, phase, loadPercentiles(foreground), loadPercentiles(wait), loadPercentiles(hold), loadPercentiles(merge))
+			}
+		}
 	}
 }
 
-type loadSample struct{ node, ms, size int }
+type (
+	loadSample      struct{ node, ms, size int }
+	loadMeasurement struct {
+		pending                       bool
+		phase                         string
+		foreground, wait, hold, merge []int
+	}
+)
 
-func runPairedLoad(t *testing.T, binary string) {
+func runPairedLoad(t *testing.T, binary string) []loadMeasurement {
 	m := newPanel(t, binary, "load-master")
 	var mu sync.Mutex
 	var samples []loadSample
 	var pending atomic.Bool
+	var refused atomic.Int32
+	var measurements []loadMeasurement
 	var peers [4]*panel
 	m.start()
 	for i, count := range []int{10_902, 500, 500, 507} {
@@ -81,6 +115,7 @@ func runPairedLoad(t *testing.T, binary string) {
 		}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if i == 0 && pending.Load() && (strings.HasSuffix(r.URL.Path, "/clients/del/load-deleted") || (r.Method == http.MethodDelete && r.URL.Query().Get("email") == "load-deleted")) {
+				refused.Add(1)
 				http.Error(w, "fixture: pending delete unavailable", http.StatusServiceUnavailable)
 				return
 			}
@@ -154,7 +189,7 @@ func runPairedLoad(t *testing.T, binary string) {
 			logPath := filepath.Join(m.dir, "log", "3xui.log")
 			logsBefore, _ := os.ReadFile(logPath)
 			var foreground []int
-			for j := range 32 {
+			for j := range 64 {
 				startRequest := time.Now()
 				env, err := m.try(http.MethodPost, "/panel/api/clients/update/load-0-00001", map[string]string{"comment": fmt.Sprintf("load-%t-%s-%d", blocked, stage, j)})
 				if err != nil {
@@ -165,7 +200,7 @@ func runPairedLoad(t *testing.T, binary string) {
 				}
 				foreground = append(foreground, int(time.Since(startRequest).Milliseconds()))
 				checkAccounting()
-				time.Sleep(250 * time.Millisecond)
+				time.Sleep(80 * time.Millisecond)
 			}
 			eventually(t, 2*settleTimeout, "all real peers progress and both observed counters merge", func() (bool, string) {
 				checkAccounting()
@@ -175,8 +210,18 @@ func runPairedLoad(t *testing.T, binary string) {
 				for _, s := range samples[before:] {
 					all[s.node] = true
 				}
-				return all == [4]bool{true, true, true, true} && recovered[0] > 0 && recovered[1] > 0, fmt.Sprintf("peers=%v accounted_ms=%v", all, recovered)
+				return all == [4]bool{true, true, true, true} && recovered[0] > 0 && recovered[1] > 0 && (!blocked || refused.Load() > 0),
+					fmt.Sprintf("peers=%v accounted_ms=%v refused=%d", all, recovered, refused.Load())
 			})
+			if blocked {
+				var dirty bool
+				var generation string
+				err := recoveryDB.Raw(`SELECT config_dirty, COALESCE((SELECT generation FROM node_pending_client_deletes
+					WHERE node_id = nodes.id AND email = 'load-deleted'), '') FROM nodes WHERE name = 'load-0'`).Row().Scan(&dirty, &generation)
+				if err != nil || !dirty || generation != "benchmark" {
+					t.Fatalf("benchmark delete is no longer pending: dirty=%v generation=%q err=%v", dirty, generation, err)
+				}
+			}
 			closeRecovery()
 			mu.Lock()
 			observed := slices.Clone(samples[before:])
@@ -204,10 +249,12 @@ func runPairedLoad(t *testing.T, binary string) {
 				ms, _ := strconv.Atoi(string(match[1]))
 				merge = append(merge, ms)
 			}
-			t.Logf("pending=%v phase=%s accounted_ms=%v snapshot_bytes=%d snapshots=%v affected_ms=%s foreground_ms=%s writer_wait_ms=%s writer_hold_ms=%s merge_writer_ms=%s",
-				blocked, stage, recovered, bytesSeen, byNode, loadPercentiles(durations), loadPercentiles(foreground), loadPercentiles(wait), loadPercentiles(hold), loadPercentiles(merge))
+			t.Logf("pending=%v phase=%s refused=%d accounted_ms=%v snapshot_bytes=%d snapshots=%v affected_ms=%s foreground_ms=%s writer_wait_ms=%s writer_hold_ms=%s merge_writer_ms=%s",
+				blocked, stage, refused.Load(), recovered, bytesSeen, byNode, loadPercentiles(durations), loadPercentiles(foreground), loadPercentiles(wait), loadPercentiles(hold), loadPercentiles(merge))
+			measurements = append(measurements, loadMeasurement{blocked, stage, foreground, wait, hold, merge})
 		}
 	}
+	return measurements
 }
 
 func addFixtureCounterDeltas(t *testing.T, peers []*panel) [2]int64 {
@@ -264,8 +311,10 @@ func seedLoadPanel(p *panel, node, count int) []string {
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		ib := model.Inbound{UserId: userID, Protocol: model.VLESS, Tag: fmt.Sprintf("load-%d-in-%d", node, i), Port: freePort(p.t), Enable: true,
-			Settings: string(settings), StreamSettings: tcpStream, Sniffing: "{}", Remark: "load"}
+		ib := model.Inbound{
+			UserId: userID, Protocol: model.VLESS, Tag: fmt.Sprintf("load-%d-in-%d", node, i), Port: freePort(p.t), Enable: true,
+			Settings: string(settings), StreamSettings: tcpStream, Sniffing: "{}", Remark: "load",
+		}
 		if err := db.Create(&ib).Error; err != nil {
 			p.t.Fatal(err)
 		}

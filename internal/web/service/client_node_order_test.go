@@ -640,6 +640,43 @@ func TestBoundNodeDeleteRepairsMatchingLegacyMembership(t *testing.T) {
 	}
 }
 
+func TestGuardedInboundRemarkChecksReceiverMembership(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	db := database.GetDB()
+	const email = "Protected@example.test"
+	const userID = 42
+	raw := model.Inbound{UserId: userID, Tag: "raw-protected", Remark: "old", Settings: clientsSettings(t, []model.Client{{Email: email}})}
+	linked := model.Inbound{UserId: userID, Tag: "linked-protected", Remark: "old", Settings: clientsSettings(t, nil)}
+	independent := model.Inbound{UserId: userID, Tag: "independent-remark", Remark: "old", Settings: clientsSettings(t, nil)}
+	if err := db.Create([]*model.Inbound{&raw, &linked, &independent}).Error; err != nil {
+		t.Fatal(err)
+	}
+	record := model.ClientRecord{Email: email, UUID: uuid.NewString()}
+	if err := db.Create(&record).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: record.Id, InboundId: linked.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	fence := []string{strings.ToLower(email)}
+	for _, inbound := range []model.Inbound{raw, linked} {
+		if err := svc.ReconcileInboundRemark(userID, inbound.Id, inbound.Tag, "new", fence); !errors.Is(err, ErrInboundDeleteFence) {
+			t.Fatalf("protected %s: %v", inbound.Tag, err)
+		}
+	}
+	if err := svc.ReconcileInboundRemark(userID, independent.Id, "stale-tag", "new", fence); !errors.Is(err, ErrInboundDeleteFence) {
+		t.Fatalf("stale receiver tag: %v", err)
+	}
+	if err := svc.ReconcileInboundRemark(userID, independent.Id, independent.Tag, "new", fence); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetInbound(independent.Id)
+	if err != nil || got.Remark != "new" || got.Settings != independent.Settings {
+		t.Fatalf("independent remark or settings changed incorrectly: %v", err)
+	}
+}
+
 func TestBoundNodeDeleteRejectsRecreatedRecordWithSameCredentials(t *testing.T) {
 	setupClientNodeOrderDB(t)
 	const email = "rebound-delete@example.test"

@@ -3,8 +3,14 @@ package nodee2e
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
+	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -24,6 +30,8 @@ func TestPersistedMasterDeleteQueueAcrossUpgrade(t *testing.T) {
 	}
 	node := newPanel(t, legacy, "legacy-receiver")
 	master := newPanel(t, legacy, "legacy-master")
+	payloadTarget := newPayloadTarget(t)
+	node.allowFixturePayload(payloadTarget.Listener.Addr().(*net.TCPAddr).Port)
 	token := node.mintToken("master-upgrade", "node-sync")
 	node.start()
 	master.start()
@@ -37,15 +45,40 @@ func TestPersistedMasterDeleteQueueAcrossUpgrade(t *testing.T) {
 		presentClient, client(absent, "legacy-absent"), client(recreated, "legacy-original"), client(unrelated, "legacy-unrelated"))), &source); err != nil {
 		t.Fatal(err)
 	}
+	const independentClient = "independent-remark"
+	independentPort, unselectedPort := freePort(t), freePort(t)
+	var independent inboundView
+	if err := json.Unmarshal(node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("before-repair", independentPort, nil, vlessClient(independentClient))), &independent); err != nil {
+		t.Fatal(err)
+	}
+	node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("outside-selection", unselectedPort, nil))
+	target, err := url.Parse(node.url())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var repairs atomic.Int32
+	guardedPath := "/panel/api/inbounds/" + strconv.Itoa(independent.Id) + "/guardedRemark"
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == guardedPath && repairs.Add(1) == 1 {
+			http.Error(w, "fixture: first independent remark update failed", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(front.Close)
+	address := front.Listener.Addr().(*net.TCPAddr)
 	master.call(http.MethodPost, "/panel/api/nodes/add", map[string]any{
-		"name": "legacy-peer", "scheme": "http", "address": "127.0.0.1", "port": node.port,
+		"name": "legacy-peer", "scheme": "http", "address": "127.0.0.1", "port": address.Port,
 		"basePath": "/", "apiToken": token, "enable": true, "allowPrivateAddress": true,
+		"inboundSyncMode": "selected", "inboundTags": []string{source.Tag, independent.Tag},
 	})
-	var adopted inboundView
+	var adopted, adoptedIndependent inboundView
 	eventually(t, settleTimeout, "old master adopts the receiver's persisted membership", func() (bool, string) {
-		var ok bool
+		var ok, independentOK bool
 		adopted, ok = master.inboundOnPort(port)
-		return ok && hasAll(adopted.emails(), present, absent, recreated, unrelated), fmt.Sprint(adopted.emails())
+		adoptedIndependent, independentOK = master.inboundOnPort(independentPort)
+		return ok && independentOK && hasAll(adopted.emails(), present, absent, recreated, unrelated), fmt.Sprint(adopted.emails())
 	})
 	master.call(http.MethodPost, "/panel/api/clients/add", map[string]any{
 		"client": client(replicated, "legacy-replicated"), "inboundIds": []int{adopted.Id},
@@ -96,6 +129,12 @@ func TestPersistedMasterDeleteQueueAcrossUpgrade(t *testing.T) {
 	if err := db.Model(&model.Inbound{}).Where("id = ?", adopted.Id).Update("settings", string(settings)).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", adoptedIndependent.Id).Update("remark", "repaired-with-pending-delete").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Inbound{}).Where("id = ?", adopted.Id).Update("remark", "protected-change-must-wait").Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Model(&model.Node{}).Where("id = ?", peer.Id).Update("config_dirty", true).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -116,4 +155,39 @@ func TestPersistedMasterDeleteQueueAcrossUpgrade(t *testing.T) {
 				ok && hasAll(inbound.emails(), unrelated, recreated) && len(inbound.emails()) == 2,
 			fmt.Sprintf("pending=%+v emails=%v", pending, inbound.emails())
 	})
+	eventually(t, settleTimeout, "failed independent remark is retried without replacing the protected inbound", func() (bool, string) {
+		ib, ok := node.inboundOnPort(independentPort)
+		return ok && ib.Remark == "repaired-with-pending-delete" && repairs.Load() >= 2, fmt.Sprintf("remark=%q attempts=%d", ib.Remark, repairs.Load())
+	})
+	master.stop()
+	restartedDB, closeRestarted := master.openDB(false)
+	err = restartedDB.Model(&model.Inbound{}).Where("id = ?", adoptedIndependent.Id).Update("remark", "repaired-after-reconnect").Error
+	closeRestarted()
+	if err != nil {
+		t.Fatal(err)
+	}
+	master.start()
+	probeVLESSPayload(t, independentPort, newUUID(independentClient), payloadTarget)
+	eventually(t, settleTimeout, "reconnected master repairs the independent remark and merges its real traffic", func() (bool, string) {
+		var traffic struct{ Down int64 }
+		if err := json.Unmarshal(master.call(http.MethodGet, "/panel/api/clients/traffic/"+independentClient, nil), &traffic); err != nil {
+			t.Fatal(err)
+		}
+		ib, ok := node.inboundOnPort(independentPort)
+		return ok && ib.Remark == "repaired-after-reconnect" && traffic.Down >= proxyPayloadSize, fmt.Sprintf("remark=%q down=%d", ib.Remark, traffic.Down)
+	})
+	protected, _ := node.inboundOnPort(port)
+	outside, _ := node.inboundOnPort(unselectedPort)
+	if protected.Remark != "migration" || protected.client(recreated) == nil || outside.Remark != "outside-selection" {
+		t.Fatal("guarded repair modified the protected or unselected inbound")
+	}
+	verifyDB, verifyClose := master.openDB(true)
+	defer verifyClose()
+	var queued model.NodePendingClientDelete
+	if err := verifyDB.Where("node_id = ? AND email = ?", peer.Id, recreated).Take(&queued).Error; err != nil || queued.Generation != "old-delete-"+recreated {
+		t.Fatalf("independent repair lost the protected generation: %v", err)
+	}
+	if err := verifyDB.First(&peer, peer.Id).Error; err != nil || !peer.ConfigDirty {
+		t.Fatalf("independent repair cleared the pending node's dirty state: %v", err)
+	}
 }

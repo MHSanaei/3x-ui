@@ -166,8 +166,17 @@ running core. A normal retry can reuse the original row if removal was interrupt
 The receiver retains that row while a required restart, unavailable inventory, or
 settings-only membership blocks proof. It skips handlers that Xray explicitly
 identifies as lacking user management. Other inventory failures keep the generation pending.
-While a generation is pending, the master defers automatic whole-inbound rewrites
-and sweeps for that receiver. Traffic snapshots and targeted mutations still run.
+While a generation is pending, compatible peers still reconcile changed remarks
+on independently identified, managed inbounds. The receiver checks the inbound's
+tag and both stored and normalized client membership in the same database write.
+This path does not change credentials, endpoints, subscriptions' sort order, or
+the running core. Whole-inbound replacements, creates, and sweeps remain deferred
+on that receiver. Traffic snapshots, targeted mutations, and other nodes continue.
+The affected node stays dirty until its backlog settles. With an older receiver,
+an ambiguous tag, or an oversized backlog, automatic remark repair also waits.
+For an urgent unrelated structural edit, verify the exact inbound and its client
+memberships on the receiver, then apply the scoped edit there and reflect that
+intent on the master. Preserve the pending generation for verification.
 Runtime-only users whose identity cannot be established need operator verification.
 A database restore can lose or rewind the original evidence and requires the
 restore/replay precautions tracked in [#7391](https://github.com/MHSanaei/3x-ui/issues/7391).
