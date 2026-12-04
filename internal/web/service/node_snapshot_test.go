@@ -125,6 +125,9 @@ func TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas(t *testing.T
 	}
 	for _, q := range log.statements {
 		lower := strings.ToLower(q)
+		if strings.Contains(lower, "ci.*, c.snapshot_revision") {
+			t.Fatalf("unchanged merge loaded the full membership revision projection: %s", q)
+		}
 		if strings.Contains(lower, "select * from `inbounds`") || strings.Contains(lower, "select * from \"inbounds\"") || strings.Contains(lower, "select * from `clients`") || strings.Contains(lower, "select * from \"clients\"") {
 			t.Fatalf("unchanged merge rebuilt configuration: %s", q)
 		}

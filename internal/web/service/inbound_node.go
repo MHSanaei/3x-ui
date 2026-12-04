@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -648,12 +649,40 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		return selfKey
 	}
 
-	masterRevision, versions, err := masterSnapshotRevision(db, nodeID, snap, &nodeRow, selfKey)
+	readDB := db
+	var tx *gorm.DB
+	var txStarted time.Time
+	committed := false
+	defer func() {
+		if tx != nil && !committed {
+			tx.Rollback()
+			logger.Debugf("node traffic transaction: node_id=%d tx_ms=%d committed=false", nodeID, time.Since(txStarted).Milliseconds())
+		}
+	}()
+	if snap.StructuralRevision != "" {
+		// Validate the compact cache and consume its membership in one snapshot,
+		// rather than validating outside the write transaction.
+		txStarted = time.Now()
+		if db.Name() == database.DialectPostgres {
+			tx = db.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+		} else {
+			tx = db.Begin()
+		}
+		if tx.Error != nil {
+			return false, tx.Error
+		}
+		if err := database.LockPostgresWriter(tx); err != nil {
+			return false, err
+		}
+		readDB = tx
+	}
+
+	masterRevision, versions, trustedMembership, err := masterSnapshotRevision(readDB, nodeID, snap, &nodeRow, selfKey)
 	if err != nil {
 		return false, err
 	}
 	cached := s.snapshotMerges[nodeID]
-	skipStructure := !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
+	skipStructure := trustedMembership && !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
 	var central []model.Inbound
 	var cachedAliases map[string]*model.Inbound
 	if skipStructure {
@@ -674,7 +703,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 	}
 	if !skipStructure {
-		if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&central).Error; err != nil {
+		if err := readDB.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&central).Error; err != nil {
 			return false, err
 		}
 	}
@@ -701,7 +730,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		for i := range central {
 			ids = append(ids, central[i].Id)
 		}
-		query := db.Model(xray.ClientTraffic{}).Where("inbound_id IN ?", ids)
+		query := readDB.Model(xray.ClientTraffic{}).Where("inbound_id IN ?", ids)
 		if masterRevision != "" {
 			query = query.Order("id")
 		}
@@ -731,7 +760,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		centralCSByEmail[centralClientStats[i].Email] = &centralClientStats[i]
 	}
 
-	owedResets, err := pendingNodeResetEmails(db, nodeID)
+	owedResets, err := pendingNodeResetEmails(readDB, nodeID)
 	if err != nil {
 		return false, err
 	}
@@ -739,7 +768,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	nodeBaselines := make(map[string]nodeTrafficCounter)
 	dippedWhileFrozen := make(map[string]bool)
 	var baselineRows []model.NodeClientTraffic
-	if err := db.Model(&model.NodeClientTraffic{}).
+	if err := readDB.Model(&model.NodeClientTraffic{}).
 		Where("node_id = ?", nodeID).
 		Find(&baselineRows).Error; err != nil {
 		return false, err
@@ -756,7 +785,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		defaultUserId = central[0].UserId
 	} else {
 		var u model.User
-		if err := db.Model(model.User{}).Order("id asc").First(&u).Error; err == nil {
+		if err := readDB.Model(model.User{}).Order("id asc").First(&u).Error; err == nil {
 			defaultUserId = u.Id
 		} else {
 			defaultUserId = 1
@@ -815,7 +844,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 		for _, batch := range chunkStrings(snapEmailList, sqliteMaxVars) {
 			var found []xray.ClientTraffic
-			if err := db.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Find(&found).Error; err != nil {
+			if err := readDB.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Find(&found).Error; err != nil {
 				return false, err
 			}
 			for i := range found {
@@ -833,7 +862,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	hostGroupsSkipped := len(snap.HostGroups) - len(hostGroups)
 	hostRowBudget := 0
 	if len(hostGroups) > 0 {
-		if hostRowBudget, err = adoptedHostRowBudget(db, nodeID); err != nil {
+		if hostRowBudget, err = adoptedHostRowBudget(readDB, nodeID); err != nil {
 			return false, err
 		}
 	}
@@ -842,20 +871,15 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	if !skipStructure {
 		claimInputs = readNodeClaimInputs(snap)
 	}
-	txStarted := time.Now()
-	tx := db.Begin()
-	if tx.Error != nil {
-		return false, tx.Error
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			tx.Rollback()
-			logger.Debugf("node traffic transaction: node_id=%d tx_ms=%d committed=false", nodeID, time.Since(txStarted).Milliseconds())
+	if tx == nil {
+		txStarted = time.Now()
+		tx = db.Begin()
+		if tx.Error != nil {
+			return false, tx.Error
 		}
-	}()
-	if err := database.LockPostgresWriter(tx); err != nil {
-		return false, err
+		if err := database.LockPostgresWriter(tx); err != nil {
+			return false, err
+		}
 	}
 
 	claims := &nodeClientClaims{}
@@ -1591,9 +1615,13 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	// Filtered memberships omit refused usage-only clients, so these claims
 	// must be validated again on each tick even when the catalog is unchanged.
 	cacheableClaims := len(claims.refused) == 0 && len(claims.shared) == 0 && len(claims.storedSubID) == 0
-	if cacheableClaims && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
-		after, _, err := masterSnapshotRevision(db, nodeID, snap, &nodeRow, selfKey)
-		if err == nil && after == masterRevision {
+	if cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
+		var next *nodeMergeCache
+		validationErr := readNodeSnapshot(db, func(read *gorm.DB) error {
+			after, _, afterTrusted, err := masterSnapshotRevision(read, nodeID, snap, &nodeRow, selfKey)
+			if err != nil || !afterTrusted || after != masterRevision {
+				return err
+			}
 			attached := make(map[int]map[string]struct{}, len(snap.Inbounds))
 			if skipStructure {
 				attached = cached.attached
@@ -1617,15 +1645,19 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				}
 			}
 			if valid && !skipStructure {
-				valid = snapshotMembershipMatches(db, nodeID, snap, tagToCentral, attached)
+				valid = snapshotMembershipMatches(read, nodeID, snap, tagToCentral, attached)
 			}
 			ids, mapped := snapshotInboundMapping(snap, tagToCentral)
 			if valid && mapped {
-				if s.snapshotMerges == nil {
-					s.snapshotMerges = make(map[int]*nodeMergeCache)
-				}
-				s.snapshotMerges[nodeID] = &nodeMergeCache{db: db, revision: masterRevision, lifecycleRevision: lifecycleRevision, central: append([]model.Inbound(nil), central...), attached: attached, inboundIDs: ids}
+				next = &nodeMergeCache{db: db, revision: masterRevision, lifecycleRevision: lifecycleRevision, central: append([]model.Inbound(nil), central...), attached: attached, inboundIDs: ids}
 			}
+			return nil
+		})
+		if validationErr == nil && next != nil {
+			if s.snapshotMerges == nil {
+				s.snapshotMerges = make(map[int]*nodeMergeCache)
+			}
+			s.snapshotMerges[nodeID] = next
 		}
 	}
 

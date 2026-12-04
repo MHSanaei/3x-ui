@@ -175,7 +175,50 @@ it('loads inbounds whose clientStats is null in the slim response', () => {
   expect(result.current.clientCount[2].clients).toBe(0);
 });
 
-it('withholds large inbound rollups until they match the refetched structure', async () => {
+it('finishes a large rollup during live pushes and coalesces updates in the background', () => {
+  vi.useFakeTimers();
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+  const { queryClient, rows, wrapper } = seedInbounds();
+  const settings = JSON.stringify({
+    clients: [{ email: 'c1@x', enable: true, comment: 'x'.repeat(35_000) }],
+  });
+  const currentRows = Array.from({ length: 12 }, (_, i) => ({
+    ...rows[0],
+    id: i + 1,
+    tag: `large-${i}`,
+    originNodeGuid: 'node-a',
+    settings,
+  }));
+  queryClient.setQueryData(keys.inbounds.slim(), currentRows);
+  queryClient.setQueryData(keys.clients.activeInbounds(), {
+    'node-a': currentRows.map((row) => row.tag),
+  });
+  const { result, unmount } = renderHook(() => useInbounds(), { wrapper });
+  try {
+    expect(result.current.clientCountsPending).toBe(true);
+    for (let i = 0; i < 15; i++) {
+      act(() => {
+        result.current.applyTrafficEvent({ onlineByGuid: { 'node-a': [`noise-${i}`] } });
+        result.current.applyClientStatsEvent({ inbounds: [{ id: 1, up: 11 + i }] });
+      });
+      act(() => vi.advanceTimersByTime(1));
+    }
+    expect(result.current.clientCountsPending).toBe(false);
+    expect(result.current.clientCount[12].clients).toBe(1);
+
+    act(() => result.current.applyTrafficEvent({ onlineByGuid: { 'node-a': ['c1@x'] } }));
+    expect(result.current.clientCountsPending).toBe(false);
+    for (let i = 0; i < 30; i++) act(() => vi.advanceTimersByTime(1));
+    expect(result.current.clientCount[12].online).toEqual(['c1@x']);
+  } finally {
+    unmount();
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('withholds large inbound rollups until they match the refetched or hydrated structure', async () => {
   const { queryClient, rows, wrapper } = seedInbounds();
   const withClients = (count: number, remark: string) => ({
     ...rows[0],
@@ -208,21 +251,30 @@ it('withholds large inbound rollups until they match the refetched structure', a
     { wrapper },
   );
   await waitFor(() => expect(result.current.clientCount[seed.id]?.clients).toBe(7000));
-  for (const [count, remark] of [
-    [8000, 'large refetch'],
-    [1, 'small refetch'],
-    [9000, 'large again'],
-  ] as const) {
-    act(() => queryClient.setQueryData(keys.inbounds.slim(), [withClients(count, remark)]));
+  const expectSnapshot = async (count: number, remark: string, large: boolean) => {
     await waitFor(() => expect(result.current.clientCount[seed.id]?.clients).toBe(count));
-    expect(displayed.filter((view) => view.remark === remark)).toEqual(
-      expect.arrayContaining([{ remark, fetched: true, pending: false, count }]),
-    );
-    for (const view of displayed.filter((view) => view.remark === remark)) {
+    const views = displayed.filter((view) => view.remark === remark);
+    expect(views).toContainEqual({ remark, fetched: true, pending: false, count });
+    if (large)
+      expect(views).toContainEqual({ remark, fetched: true, pending: true, count: undefined });
+    for (const view of views) {
       expect(view.fetched).toBe(true);
       expect(view.count).toBe(view.pending ? undefined : count);
     }
+  };
+  for (const [count, remark, large] of [
+    [8000, 'large refetch', true],
+    [1, 'small refetch', false],
+    [9000, 'large again', true],
+  ] as const) {
+    act(() => queryClient.setQueryData(keys.inbounds.slim(), [withClients(count, remark)]));
+    await expectSnapshot(count, remark, large);
   }
+  vi.mocked(HttpUtil.get).mockResolvedValueOnce(new Msg(true, '', withClients(10000, 'hydrated')));
+  await act(async () => {
+    expect(await result.current.hydrateInbound(seed.id)).not.toBeNull();
+  });
+  await expectSnapshot(10000, 'hydrated', true);
 });
 
 it('keeps the search, node filter and selection through large-list refetch and detail hydration', async () => {
@@ -385,12 +437,64 @@ it('does not attribute shared online clients without matching inbound activity',
 it('keeps online status pending while the activity query is unresolved', async () => {
   const { queryClient, wrapper } = seedInbounds();
   queryClient.removeQueries({ queryKey: keys.clients.activeInbounds() });
-  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(() => new Promise(() => {}));
+  const post = vi.mocked(HttpUtil.post);
+  const fallback = post.getMockImplementation();
+  post.mockImplementation(() => new Promise(() => {}));
   try {
     const { result } = renderHook(() => useInbounds(), { wrapper });
     await waitFor(() => expect(result.current.clientCount[1].onlineAttribution).toBe('pending'));
     expect(result.current.clientCount[1].online).toEqual([]);
   } finally {
-    post.mockRestore();
+    if (fallback) post.mockImplementation(fallback);
   }
 });
+
+it.each(['onlinesByGuid', 'activeInbounds'] as const)(
+  'retries failed %s attribution without reloading successful queries',
+  async (source) => {
+    const { queryClient, rows } = seedInbounds();
+    queryClient.setQueryData(keys.inbounds.slim(), [{ ...rows[0], remark: 'Retry inbound' }]);
+    queryClient.setQueryDefaults(keys.nodes.list(), { staleTime: Infinity });
+    queryClient.setQueryData(keys.nodes.list(), []);
+    queryClient.setQueryData(keys.hosts.list(), []);
+    queryClient.setQueryData(keys.clients.onlinesByGuid(), { 'node-1': [] });
+    queryClient.setQueryData(keys.clients.activeInbounds(), { 'node-1': [] });
+    queryClient.removeQueries({ queryKey: keys.clients[source](), exact: true });
+
+    let finishRetry!: (message: Msg) => void;
+    const pending = new Promise<Msg>((resolve) => (finishRetry = resolve));
+    const post = vi.mocked(HttpUtil.post);
+    const fallback = post.getMockImplementation();
+    const retryEndpoint = `/panel/api/clients/${source}`;
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(new Msg(false, 'Unavailable'))
+      .mockReturnValueOnce(pending);
+    const otherRequests = vi.fn(fallback);
+    post.mockImplementation((url, ...args) =>
+      url === retryEndpoint ? request() : otherRequests(url, ...args),
+    );
+    const view = renderWithProviders(
+      <MemoryRouter>
+        <InboundsPage />
+      </MemoryRouter>,
+      { queryClient },
+    );
+    try {
+      const alert = await screen.findByRole('alert');
+      const row = () => screen.getByRole('row', { name: /Retry inbound/ });
+      expect(within(row()).queryByText(/^Online: 0$/i)).toBeNull();
+      fireEvent.click(within(alert).getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole('alert')).toBe(alert);
+      await act(async () => finishRetry(new Msg(true, '', { 'node-1': [] })));
+      await within(row()).findByText(/^Online: 0$/i);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(otherRequests).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      getSharedWebSocketClient().disconnect();
+      if (fallback) post.mockImplementation(fallback);
+    }
+  },
+);

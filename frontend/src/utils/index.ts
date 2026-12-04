@@ -763,6 +763,11 @@ export class CPUFormatter {
   static cpuCoreFormat(cores: number): string {
     return cores === 1 ? '1 Core' : cores + ' Cores';
   }
+
+  static cpuSpecFormat(cores: number, threads: number, speedMhz: number): string {
+    const spec = `${CPUFormatter.cpuCoreFormat(cores)} / ${threads}T`;
+    return speedMhz > 0 ? `${spec} · ${CPUFormatter.cpuSpeedFormat(speedMhz)}` : spec;
+  }
 }
 
 export class TimeFormatter {
