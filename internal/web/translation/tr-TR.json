@@ -680,6 +680,7 @@
         "maxClientVerBelowMin": "Maks. istemci sürümü, en düşük istemci sürümünün altında olamaz",
         "shortIds": "Kısa Kimlikler",
         "realityTargetHint": "Zorunlu. Bir port içermelidir (ör. example.com:443). Port belirtilmezse Xray-core başlamaz.",
+        "realityMlkemNote": "Xray-core v26.9.8+, X25519MLKEM768 key share göndermeyen istemcilerin REALITY el sıkışmasını reddeder ve günlükte \"REALITY: processed invalid connection\" görünür. Bu istemcileri güncelleyin veya elle yazılmış bir Mihomo/Clash yapılandırmasında reality-opts altında support-x25519mlkem768: true ayarlayın.",
         "realityTargetRequired": "REALITY hedefi zorunludur",
         "tlsCertificateRequired": "Kaydetmeden önce bir TLS sertifikası içe aktarın veya sertifika dosyasının yolunu girin",
         "tlsPrivateKeyRequired": "Kaydetmeden önce TLS özel anahtarını içe aktarın veya özel anahtar dosyasının yolunu girin",

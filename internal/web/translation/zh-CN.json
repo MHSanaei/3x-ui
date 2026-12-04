@@ -730,6 +730,7 @@
         "maxClientVerBelowMin": "最大客户端版本不得低于最小客户端版本",
         "shortIds": "Short IDs",
         "realityTargetHint": "必填。必须包含端口（例如 example.com:443）。没有端口时 Xray-core 将无法启动。",
+        "realityMlkemNote": "Xray-core v26.9.8 及更高版本会拒绝未发送 X25519MLKEM768 key share 的客户端的 REALITY 握手，日志中会出现“REALITY: processed invalid connection”。请更新这些客户端；若使用手写的 Mihomo/Clash 配置，请在 reality-opts 下设置 support-x25519mlkem768: true。",
         "realityTargetRequired": "REALITY 目标为必填项",
         "tlsCertificateRequired": "请先导入 TLS 证书或填写证书文件路径，再保存入站",
         "tlsPrivateKeyRequired": "请先导入 TLS 私钥或填写私钥文件路径，再保存入站",

@@ -680,6 +680,7 @@
         "maxClientVerBelowMin": "最大客戶端版本不得低於最小客戶端版本",
         "shortIds": "Short IDs",
         "realityTargetHint": "必填。必須包含連接埠（例如 example.com:443）。沒有連接埠時 Xray-core 將無法啟動。",
+        "realityMlkemNote": "Xray-core v26.9.8 及更新版本會拒絕未傳送 X25519MLKEM768 key share 之用戶端的 REALITY 交握，日誌中會出現「REALITY: processed invalid connection」。請更新這些用戶端；若使用手寫的 Mihomo/Clash 設定，請在 reality-opts 下設定 support-x25519mlkem768: true。",
         "realityTargetRequired": "REALITY 目標為必填項",
         "tlsCertificateRequired": "請先匯入 TLS 憑證或填寫憑證檔案路徑，再儲存入站",
         "tlsPrivateKeyRequired": "請先匯入 TLS 私鑰或填寫私鑰檔案路徑，再儲存入站",

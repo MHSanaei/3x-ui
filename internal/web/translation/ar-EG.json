@@ -680,6 +680,7 @@
         "maxClientVerBelowMin": "أقصى إصدار للعميل يجب ألا يقل عن أدنى إصدار للعميل",
         "shortIds": "Short IDs",
         "realityTargetHint": "مطلوب. يجب أن يتضمّن منفذًا (مثل example.com:443). بدون منفذ يرفض Xray-core البدء.",
+        "realityMlkemNote": "يرفض Xray-core الإصدار v26.9.8 وما بعده اتصالات REALITY من العملاء الذين لا يرسلون مشاركة المفتاح X25519MLKEM768، ويظهر في السجل \"REALITY: processed invalid connection\". حدّث هؤلاء العملاء، أو في إعداد Mihomo/Clash المكتوب يدويًا اضبط support-x25519mlkem768: true ضمن reality-opts.",
         "realityTargetRequired": "هدف REALITY مطلوب",
         "tlsCertificateRequired": "استورد شهادة TLS أو أدخل مسار ملفها قبل الحفظ",
         "tlsPrivateKeyRequired": "استورد مفتاح TLS الخاص أو أدخل مسار ملفه قبل الحفظ",
