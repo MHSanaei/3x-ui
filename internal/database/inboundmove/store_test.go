@@ -45,6 +45,48 @@ func newPlan(t *testing.T) inboundmove.Plan {
 	}
 }
 
+func TestPostgresRejectsStaleInboundMoveEpochs(t *testing.T) {
+	openMoveDB(t)
+	db := database.GetDB()
+	if db.Name() != database.DialectPostgres {
+		t.Skip("requires PostgreSQL sequences")
+	}
+	plan := newPlan(t)
+	const highWater = int64(9000)
+	historical := model.InboundMoveJob{
+		Epoch: highWater, OperationID: uuid.NewString(), InboundID: plan.InboundID,
+		DestinationNodeID: plan.DestinationNodeID, SnapshotDigest: plan.SnapshotDigest, Phase: inboundmove.Cancelled,
+	}
+	if err := db.Create(&historical).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, restart := range []string{
+		"ALTER SEQUENCE inbound_move_jobs_id_seq RESTART WITH 5000", // unoccupied past epoch
+		"ALTER SEQUENCE inbound_move_jobs_id_seq RESTART WITH 9000", // occupied past epoch
+	} {
+		if err := db.Exec(restart).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inboundmove.Reserve(t.Context(), db, plan); !errors.Is(err, inboundmove.ErrEpochSequence) {
+			t.Fatalf("stale sequence was accepted or misreported as contention: %v", err)
+		}
+		if err := inboundmove.CheckInboundFence(t.Context(), db, plan.InboundID); err != nil {
+			t.Fatalf("failed allocation left a fence: %v", err)
+		}
+	}
+	if err := db.Exec("ALTER SEQUENCE inbound_move_jobs_id_seq RESTART WITH 9001").Error; err != nil {
+		t.Fatal(err)
+	}
+	job, err := inboundmove.Reserve(t.Context(), db, plan)
+	if err != nil || job.Epoch <= highWater {
+		t.Fatalf("reservation after repair = %+v, %v", job, err)
+	}
+	replay, err := inboundmove.Reserve(t.Context(), db, plan)
+	if err != nil || replay.Epoch != job.Epoch {
+		t.Fatalf("idempotent retry after repair = %+v, %v", replay, err)
+	}
+}
+
 func TestReservationsSurviveLostReplyAndProcessRestart(t *testing.T) {
 	path := openMoveDB(t)
 	plan := newPlan(t)

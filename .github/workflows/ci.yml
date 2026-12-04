@@ -380,6 +380,7 @@ jobs:
           grep -q '^--- PASS: TestFailedParticipantReleasePreservesActiveReceipt ' /tmp/postgres-inbound-move.log
           grep -q '^--- PASS: TestInboundFenceFailsClosedOnReadError ' /tmp/postgres-inbound-move.log
           grep -q '^--- PASS: TestReserveValidatesCurrentSourceAndDestination ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestPostgresRejectsStaleInboundMoveEpochs ' /tmp/postgres-inbound-move.log
 
       - name: PostgreSQL node fleet count regressions
         run: |
