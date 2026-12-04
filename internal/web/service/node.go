@@ -1000,11 +1000,15 @@ func (s *NodeService) MarkNodeInboundsAdopted(id int) error {
 }
 
 func (s *NodeService) NodeSyncState(id int) (enabled bool, status string, dirty bool, dirtyAt int64, err error) {
+	return s.NodeSyncStateContext(context.Background(), id)
+}
+
+func (s *NodeService) NodeSyncStateContext(ctx context.Context, id int) (enabled bool, status string, dirty bool, dirtyAt int64, err error) {
 	if id <= 0 {
 		return false, "", false, 0, errors.New("invalid node id")
 	}
 	var row model.Node
-	err = database.GetDB().Model(model.Node{}).
+	err = database.GetDB().WithContext(ctx).Model(model.Node{}).
 		Select("enable", "status", "config_dirty", "config_dirty_at").
 		Where("id = ?", id).
 		First(&row).Error

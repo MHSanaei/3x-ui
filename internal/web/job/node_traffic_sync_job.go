@@ -8,11 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -48,6 +51,8 @@ type nodePollState struct {
 	deleteCooldownGeneration    int64
 	consecutiveSnapshotFailures int
 	lastAccounting              time.Time
+	snapshotSampling            snapshotdiag.Sampling
+	adoptionProbeFailures       uint64
 }
 
 type nodeClientSample struct {
@@ -219,7 +224,7 @@ func (j *NodeTrafficSyncJob) Run() {
 			}()
 			if end, allowed := service.BeginDatabaseWork(); allowed {
 				defer end()
-				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll, state)
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll, state, time.Since(now))
 			} else {
 				j.inboundService.FailNodeOnlinePoll(onlinePoll, "skipped")
 			}
@@ -568,7 +573,7 @@ func (j *NodeTrafficSyncJob) pushGlobals(pollCtx context.Context, node *model.No
 	}
 }
 
-func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll, state *nodePollState) {
+func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll, state *nodePollState, workerWait time.Duration) {
 	fail := func(reason string) {
 		if pollCtx.Err() != nil {
 			reason = "canceled"
@@ -631,64 +636,109 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(pollCtx, rt.SnapshotFetchBudget(fetchTimeout))
+	pollCtx, diagnostic := snapshotdiag.New(pollCtx)
+	diagnostic.Worker = snapshotdiag.Measure(workerWait)
+	diagnostic.Selected = state.snapshotSampling.Select(time.Now())
+	budget := rt.SnapshotFetchBudget(fetchTimeout)
+	ctx, cancel := context.WithTimeout(pollCtx, budget)
 	defer cancel()
-
 	fetchStarted := time.Now()
+	deadline, _ := ctx.Deadline()
+	diagnostic.Budget = snapshotdiag.Measure(deadline.Sub(fetchStarted))
+	outcome, sqlState := "success", "missing"
+	var prepareStarted time.Time
+	reported := false
+	report := func() {
+		if reported {
+			return
+		}
+		reported = true
+		if !prepareStarted.IsZero() && diagnostic.Prepare == 0 {
+			diagnostic.Prepare = snapshotdiag.Measure(time.Since(prepareStarted))
+		}
+		actionable := outcome != "success" && outcome != "canceled" && outcome != "ineligible" && outcome != "stale_move"
+		warn := state.snapshotSampling.Finish(outcome == "success", actionable)
+		if warn || diagnostic.Selected {
+			logNodeSnapshotAttempt(n.Id, outcome, sqlState, diagnostic, state.snapshotSampling.Failures(), warn)
+		}
+	}
+	defer report()
+
+	diagnostic.Stage = "move_stamp"
 	stamp, err := service.ReadNodeMovePollStamp(ctx, n.Id)
+	diagnostic.MoveStamp = snapshotdiag.Measure(time.Since(fetchStarted))
 	if err != nil {
+		outcome, sqlState = snapshotDatabaseOutcome(ctx, err)
+		diagnostic.Fetch = diagnostic.MoveStamp
 		fail("merge")
-		logger.Warningf("node traffic sync: read move state for %s failed: %v", n.Name, err)
 		return
 	}
 	snap, err := rt.FetchTrafficSnapshot(ctx)
-	prepareStarted := time.Now()
+	cancel()
+	fetchedAt := time.Now()
+	diagnostic.Fetch = snapshotdiag.Measure(fetchedAt.Sub(fetchStarted))
 	if err != nil {
-		state.consecutiveSnapshotFailures++
-		failures := state.consecutiveSnapshotFailures
-		if failures&(failures-1) == 0 {
-			logger.Warningf("node traffic sync: node_id=%d fetch_ms=%d consecutive_failures=%d last_accounting=%s error=%v",
-				n.Id, prepareStarted.Sub(fetchStarted).Milliseconds(), failures, state.lastAccounting.Format(time.RFC3339), err)
+		outcome = runtime.SnapshotFetchFailure(err)
+		if outcome != "canceled" {
+			state.consecutiveSnapshotFailures++
 		}
 		fail("fetch")
 		return
 	}
+	prepareStarted = fetchedAt
+	diagnostic.Stage = "prepare_scope"
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
 	syncCanAdopt := syncCanAdoptInbounds(n, snap.ManagedAliases)
 	service.FilterNodeSnapshot(n, snap)
-	enabled, status, dirty, _, err := j.nodeService.NodeSyncState(n.Id)
-	if err != nil || !enabled || status != "online" {
+	enabled, status, dirty, _, err := j.nodeService.NodeSyncStateContext(pollCtx, n.Id)
+	if err != nil {
+		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
 		fail("merge")
+		return
+	}
+	if !enabled || status != "online" {
+		outcome = "ineligible"
+		fail("skipped")
 		return
 	}
 	if !dirty {
-		if pending, checkErr := j.inboundService.SnapshotHasUnadoptedInbounds(n.Id, snap); checkErr != nil {
-			logger.Warningf("node traffic sync: unadopted-inbound check for %s failed: %v", n.Name, checkErr)
-		} else if pending {
-			hostCtx, hostCancel := context.WithTimeout(pollCtx, nodeTrafficSyncRequestTimeout)
-			groups, hgErr := rt.FetchHostGroups(hostCtx)
-			hostCancel()
-			if hgErr != nil {
-				logger.Debugf("node traffic sync: fetch host groups from %s failed: %v", n.Name, hgErr)
-			} else {
-				snap.HostGroups = groups
+		pending, checkErr := j.inboundService.SnapshotHasUnadoptedInbounds(n.Id, snap)
+		if checkErr != nil {
+			probeOutcome, probeSQL := snapshotDatabaseOutcome(pollCtx, checkErr)
+			if probeOutcome != "canceled" && probeOutcome != "ineligible" {
+				state.adoptionProbeFailures++
+				if snapshotdiag.Milestone(state.adoptionProbeFailures) {
+					logger.Warningf("node snapshot preparation: node_id=%d trace=%s phase=adoption_probe result=%s sqlstate=%s", n.Id, diagnostic.ID, probeOutcome, probeSQL)
+				}
+			}
+		} else {
+			state.adoptionProbeFailures = 0
+			if pending {
+				hostCtx, hostCancel := context.WithTimeout(pollCtx, nodeTrafficSyncRequestTimeout)
+				groups, hgErr := rt.FetchHostGroups(hostCtx)
+				hostCancel()
+				if hgErr != nil {
+					logger.Debugf("node snapshot preparation: node_id=%d trace=%s phase=host_groups result=%s", n.Id, diagnostic.ID, runtime.SnapshotFetchFailure(hgErr))
+				} else {
+					snap.HostGroups = groups
+				}
 			}
 		}
 	}
-	mergeStarted := time.Now()
-	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n, snap, dirty, justPushed, onlinePoll, prepareStarted, stamp)
-	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
-		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
-		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
+	diagnostic.Prepare = snapshotdiag.Measure(time.Since(prepareStarted))
+	diagnostic.Stage = "writer_wait"
+	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n, snap, dirty, justPushed, onlinePoll, fetchedAt, stamp)
 	if err != nil {
 		if errors.Is(err, service.ErrStaleInboundMovePoll) {
+			outcome = "stale_move"
 			fail("skipped")
 			return
 		}
+		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
 		fail("merge")
-		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return
 	}
+	report()
 	state.lastAccounting = time.Now()
 	if state.consecutiveSnapshotFailures > 0 {
 		logger.Infof("node traffic sync recovered: node_id=%d failed_fetches=%d accounting_at=%s",
@@ -761,6 +811,45 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 			}
 		}
 	}
+}
+
+func snapshotDatabaseOutcome(ctx context.Context, err error) (outcome, state string) {
+	state = "missing"
+	switch {
+	case errors.Is(err, service.ErrIneligibleNodeSnapshot):
+		return "ineligible", state
+	case errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled):
+		return "canceled", state
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+		return "database_deadline", state
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return "ineligible", state
+	case errors.Is(err, service.ErrDatabaseRestoring):
+		return "database_restore", state
+	}
+	var coded interface{ SQLState() string }
+	if errors.As(err, &coded) {
+		code := coded.SQLState()
+		if len(code) == 5 && strings.IndexFunc(code, func(r rune) bool {
+			digit := r >= '0' && r <= '9'
+			letter := r >= 'A' && r <= 'Z'
+			return !digit && !letter
+		}) == -1 {
+			state = code
+		}
+	}
+	return "database", state
+}
+
+func logNodeSnapshotAttempt(nodeID int, outcome, sqlState string, a *snapshotdiag.Attempt, failures uint64, warn bool) {
+	log := logger.Debugf
+	if warn {
+		log = logger.Warningf
+	}
+	log("node snapshot phases: node_id=%d trace=%s mode=%s phase=%s result=%s sqlstate=%s server_sample=%s failure_streak=%d budget_ms=%s worker_wait_ms=%s move_stamp_ms=%s gate_wait_ms=%s fetch_total_ms=%s prepare_ms=%s conn_acquire_ms=%s ttfb_elapsed_ms=%s headers_wait_ms=%s body_read_ms=%s decoded_body_bytes=%s envelope_ms=%s decode_ms=%s expand_ms=%s legacy_ms=%s writer_wait_ms=%s merge_ms=%s",
+		nodeID, a.ID, a.Mode, a.Stage, outcome, sqlState, a.ServerSample(), failures, a.Budget, a.Worker, a.MoveStamp, a.Gate, a.Fetch, a.Prepare,
+		snapshotdiag.Duration(a.Connection.Load()), snapshotdiag.Duration(a.FirstByte.Load()), a.Headers, a.Body,
+		snapshotdiag.Count(a.Bytes, a.Body != 0), a.Envelope, a.Decode, a.Expand, a.Legacy, a.WriterWait, a.Merge)
 }
 
 // Whether this sync can perform the "first clean adoption" that
