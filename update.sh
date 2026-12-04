@@ -140,8 +140,8 @@ install_base() {
     echo -e "${green}Updating and install dependency packages...${plain}"
     case "${release}" in
         ubuntu | debian | armbian)
-            apt-get update && apt-get install -y -q $(command -v crontab >/dev/null || \
-                { apt-get install -s systemd-cron 2>/dev/null && echo systemd-cron || echo cron }) curl tar tzdata socat ca-certificates openssl
+            apt-get update > /dev/null 2>&1 && apt-get install -y -q curl tar tzdata socat openssl > /dev/null 2>&1 && \
+                (command -v crontab >/dev/null 2>&1 || apt-get install -y -q systemd-cron >/dev/null 2>&1 || apt-get install -y -q cron >/dev/null 2>&1)
             ;;
         fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
             dnf makecache -y > /dev/null 2>&1 && dnf install -y -q cronie curl tar tzdata socat openssl > /dev/null 2>&1
