@@ -42,6 +42,11 @@ Pick **masque** as the outbound protocol, then set:
 | **Headers**             | Extra request headers. |
 | **TLS**                 | Required. An ALPN of `h2` alone switches to HTTP/2 over TCP; otherwise HTTP/3 is used. |
 
+A `masque://` link fills these fields for you: paste it into the import box on the outbound
+form's **JSON** tab. Both shapes of v2rayNG's format are read — a WARP link (private key as
+the userinfo, plus `publickey`, `address` and `dns`) and a 3x-ui client link, whose login
+arrives as an `Authorization` header under **Headers**.
+
 ## WARP over MASQUE
 
 The quickest way is **Xray → Outbounds → WARP → Add WARP over MASQUE outbound**: the panel
