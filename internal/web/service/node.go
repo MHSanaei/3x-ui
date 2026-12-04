@@ -20,6 +20,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/crypto/nodetoken"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
@@ -418,6 +419,9 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 		updates["inbounds_adopted_at"] = 0
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -482,6 +486,9 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		updates["inbounds_adopted_at"] = 0
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -708,6 +715,9 @@ func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 func (s *NodeService) Delete(id int) error {
 	// Order the attachment check with snapshot adoption on the shared writer.
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		var attached int64
 		if err := tx.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
 			return err
@@ -756,6 +766,9 @@ func (s *NodeService) Delete(id int) error {
 
 func (s *NodeService) SetEnable(id int, enable bool) error {
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		return tx.Model(model.Node{}).Where("id = ?", id).Update("enable", enable).Error
 	}); err != nil {
 		return err

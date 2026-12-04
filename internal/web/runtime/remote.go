@@ -354,6 +354,14 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 }
 
 func (r *Remote) doWithTimeout(ctx context.Context, method, path string, body any, timeout time.Duration) (*envelope, error) {
+	return r.doScopedRequest(ctx, method, path, body, timeout, false)
+}
+
+func (r *Remote) doRequest(ctx context.Context, method, path string, body any, refuseRedirects bool) (*envelope, error) {
+	return r.doScopedRequest(ctx, method, path, body, remoteHTTPTimeout, refuseRedirects)
+}
+
+func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body any, timeout time.Duration, refuseRedirects bool) (*envelope, error) {
 	// mtls nodes authenticate via the client certificate, so a bearer token is
 	// optional for them; every other mode still requires one.
 	if r.node.ApiToken == "" && r.node.TlsVerifyMode != "mtls" {
@@ -433,10 +441,15 @@ func (r *Remote) doWithTimeout(ctx context.Context, method, path string, body an
 	if err != nil {
 		return nil, err
 	}
-	if timeout > remoteHTTPTimeout {
-		scopedClient := *client
-		scopedClient.Timeout = timeout
-		client = &scopedClient
+	if timeout > remoteHTTPTimeout || refuseRedirects {
+		scoped := *client
+		if timeout > remoteHTTPTimeout {
+			scoped.Timeout = timeout
+		}
+		if refuseRedirects {
+			scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		}
+		client = &scoped
 	}
 	started := time.Now()
 	resp, err := client.Do(req)

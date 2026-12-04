@@ -1285,6 +1285,27 @@ export const EXAMPLES: Record<string, unknown> = {
     "peerOffset": 50,
     "totalPeers": 120
   },
+  "InboundMovePreview": {
+    "clientCount": 80,
+    "inboundId": 42,
+    "port": 443,
+    "snapshotDigest": "",
+    "sourceAddress": "192.0.2.1",
+    "sourceName": "Master",
+    "sourceNodeId": 0,
+    "targetAddress": "192.0.2.2",
+    "targetName": "Edge",
+    "targetNodeId": 2,
+    "wasEnabled": true
+  },
+  "InboundMoveStatus": {
+    "inboundId": 0,
+    "operationId": "",
+    "phase": "",
+    "sourceNodeId": 0,
+    "step": "",
+    "targetNodeId": 0
+  },
   "InboundOption": {
     "awgServer": null,
     "enable": true,

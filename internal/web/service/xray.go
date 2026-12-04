@@ -1645,6 +1645,9 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 		}
 		if dropSessions && !isForce {
 			event.Reason = string(hotClientsRemoved)
+			if origin == XrayOriginInboundMoveCompleted {
+				event.Reason = string(origin)
+			}
 		}
 		invalidateTuicRelayReadiness(process.GetConfig())
 		invalidateTuicRelayReadiness(xrayConfig)
@@ -1655,6 +1658,10 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 			event.StopResult = "already_exited"
 		default:
 			event.StopResult = "failed"
+			if origin == XrayOriginInboundMoveCompleted {
+				event.Event, event.Reason = "restart_failed", "stop_failed"
+				return err
+			}
 		}
 	} else if conflicts := bindConflicts(xrayConfig, nil); len(conflicts) > 0 {
 		// Nothing is running to protect and the core is the authority on what it

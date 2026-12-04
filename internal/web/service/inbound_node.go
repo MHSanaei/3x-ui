@@ -14,6 +14,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
@@ -126,13 +127,20 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if !turn.wait(ctx) {
 		return ctx.Err()
 	}
-	if err := deliverNodeClientDeletes(ctx, nodeID, rt); err != nil {
-		// Whole-inbound replacement or sweeping could detach a newer same-email
-		// client on the receiver without checking the pending delete's binding.
-		return errors.Join(err, s.reconcilePendingInboundRemarks(ctx, rt, n))
+	db := database.GetDB()
+	fences, err := readNodeMoveFences(db.WithContext(ctx), nodeID)
+	if err != nil {
+		return err
 	}
 	var errs []error
-	db := database.GetDB()
+	if len(fences.inbounds) > 0 {
+		// Keep dirty reconciliation pending while still converging unrelated inbounds.
+		errs = append(errs, inboundmove.ErrReserved)
+	}
+	if err := deliverNodeClientDeletes(ctx, nodeID, rt, fences); err != nil {
+		// A full rewrite or sweep could detach a newer version of the pending client.
+		return errors.Join(append(errs, err, s.reconcilePendingInboundRemarks(ctx, rt, n, fences))...)
+	}
 	var inbounds []*model.Inbound
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return errors.Join(append(errs, err)...)
@@ -149,8 +157,16 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	}
 	prefix := nodeTagPrefix(&nodeID)
 	desiredTags := make(map[string]struct{}, len(inbounds)*2)
+	for _, remoteIb := range remoteInbounds {
+		if fences.protectsRemote(remoteIb) {
+			desiredTags[remoteIb.Tag] = struct{}{}
+		}
+	}
 	for _, ib := range inbounds {
 		desiredTags[ib.Tag] = struct{}{}
+		if fences.protectsInbound(ib) {
+			continue
+		}
 		// existsOnNode: does the node already report this inbound under any of the
 		// tag forms it may be stored as? If so, an unchanged push can be skipped.
 		_, existsOnNode := remoteTagSet[ib.Tag]
@@ -455,15 +471,15 @@ func (s *InboundService) SnapshotHasUnadoptedInbounds(nodeID int, snap *runtime.
 // SetRemoteTraffic merges a node snapshot. justPushed marks the tick whose
 // config push just landed, whose snapshot may still predate it (#6228).
 func (s *InboundService) SetRemoteTraffic(nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
-	return s.mergeNodeTraffic(context.Background(), nodeID, snap, dirty, justPushed, nil, nil, time.Now())
+	return s.mergeNodeTraffic(context.Background(), nodeID, snap, dirty, justPushed, nil, nil, time.Now(), nil)
 }
 
 // MergeOnlineNodeTraffic rechecks eligibility inside the serialized writer.
-func (s *InboundService) MergeOnlineNodeTraffic(ctx context.Context, node *model.Node, snap *runtime.TrafficSnapshot, dirty, justPushed bool, poll xray.NodeOnlinePoll, observedAt time.Time) (bool, error) {
-	return s.mergeNodeTraffic(ctx, node.Id, snap, dirty, justPushed, node, &poll, observedAt)
+func (s *InboundService) MergeOnlineNodeTraffic(ctx context.Context, node *model.Node, snap *runtime.TrafficSnapshot, dirty, justPushed bool, poll xray.NodeOnlinePoll, observedAt time.Time, stamp NodeMovePollStamp) (bool, error) {
+	return s.mergeNodeTraffic(ctx, node.Id, snap, dirty, justPushed, node, &poll, observedAt, &stamp)
 }
 
-func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time) (bool, error) {
+func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time, stamp *NodeMovePollStamp) (bool, error) {
 	var structuralChange bool
 	queuedAt := time.Now()
 	// Node merges take the background lane: a per-client mutation the operator
@@ -471,6 +487,15 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 	err := submitTrafficWriteBackground(func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if stamp != nil {
+			current, err := ReadNodeMovePollStamp(ctx, nodeID)
+			if err != nil {
+				return err
+			}
+			if stamp.nodeID != nodeID || current.generation != stamp.generation || !slices.Equal(current.jobs, stamp.jobs) {
+				return ErrStaleInboundMovePoll
+			}
 		}
 		started := time.Now()
 		var inner error
@@ -701,12 +726,20 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		readDB = tx
 	}
 
+	fences, err := readNodeMoveFences(readDB, nodeID)
+	if err != nil {
+		return false, err
+	}
+	fencedEmails, err := fences.clientEmails(readDB)
+	if err != nil {
+		return false, err
+	}
 	masterRevision, versions, trustedMembership, err := masterSnapshotRevision(readDB, nodeID, snap, &nodeRow, selfKey)
 	if err != nil {
 		return false, err
 	}
 	cached := s.snapshotMerges[nodeID]
-	skipStructure := trustedMembership && !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
+	skipStructure := len(fences.inbounds) == 0 && trustedMembership && !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
 	var central []model.Inbound
 	var cachedAliases map[string]*model.Inbound
 	if skipStructure {
@@ -749,6 +782,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 
 	var centralClientStats []xray.ClientTraffic
+	if len(fences.inbounds) > 0 {
+		snap = fences.filterSnapshot(snap, central, tagToCentral)
+	}
 	if len(central) > 0 {
 		ids := make([]int, 0, len(central))
 		for i := range central {
@@ -1104,9 +1140,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				adoptedSettings = deduped
 			}
 			updates := map[string]any{}
-			if !dirty && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings) {
+			protected := fences.protectsInbound(c)
+			if !dirty && !protected && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings) {
 				degradedInbounds[c.Id] = c.Tag
-			} else if !dirty {
+			} else if !dirty && !protected {
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
 			}
 			if (snapIb.Up != c.Up || snapIb.Down != c.Down) && (!inGrace || snapIb.Up+snapIb.Down <= c.Up+c.Down) {
@@ -1116,7 +1153,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			// Physical-home attribution is independent of config-dirty state, so
 			// keep it current even while the node has pending offline edits. Writes
 			// once to backfill an existing row, then stays equal (#4983).
-			if og := originGuidFor(snapIb); c.OriginNodeGuid != og {
+			if og := originGuidFor(snapIb); !protected && c.OriginNodeGuid != og {
 				updates["origin_node_guid"] = og
 			}
 
@@ -1156,7 +1193,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 
 		for _, c := range central {
-			if dirty {
+			if dirty || fences.protectsInbound(&c) {
 				continue
 			}
 			// A node inbound created disabled is never delivered, so its absence from the snapshot
@@ -1293,6 +1330,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		if !ok {
 			continue
 		}
+		protected := fences.protectsInbound(c)
 		snapEmails := make(map[string]struct{}, len(snapIb.ClientStats))
 		// Parsed once per inbound on the first renewal candidate, not per client.
 		var snapExpiries map[string]int64
@@ -1320,7 +1358,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			// pre-reset counters: only usage may move for this client.
 			_, owed := owedResets[cs.Email]
 			_, onlyUsage := usageOnly[strings.ToLower(cs.Email)]
-			clientFrozen := lifecycleFrozen || owed || onlyUsage
+			_, movingEmail := fencedEmails[strings.ToLower(cs.Email)]
+			clientFrozen := lifecycleFrozen || owed || onlyUsage || protected || movingEmail
 
 			base, seen := nodeBaselines[cs.Email]
 			var deltaUp, deltaDown int64
@@ -1336,7 +1375,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			counterDipped := dippedWhileFrozen[cs.Email] || (seen && (canon.Up < base.Up || canon.Down < base.Down))
 
 			if _, rowExists := statByEmail[cs.Email]; !rowExists {
-				if dirty {
+				if dirty || protected || movingEmail {
 					continue
 				}
 				_, isNewInbound := newInboundIDs[c.Id]
@@ -1459,7 +1498,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			stageBaseline(cs.Email, canon, stillOwed)
 		}
 
-		if skipStructure {
+		if skipStructure || protected {
 			continue
 		}
 		for k, existing := range centralCS {
@@ -1467,6 +1506,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				continue
 			}
 			if k.inboundID != c.Id {
+				continue
+			}
+			if _, moving := fencedEmails[strings.ToLower(k.email)]; moving {
 				continue
 			}
 			if _, degraded := degradedInbounds[c.Id]; degraded {
@@ -1515,7 +1557,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if !ok {
 				continue
 			}
-			if dirty {
+			if dirty || fences.protectsInbound(c) {
 				continue
 			}
 			clients, gcErr := s.GetClients(snapIb)
@@ -1639,7 +1681,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	// Filtered memberships omit refused usage-only clients, so these claims
 	// must be validated again on each tick even when the catalog is unchanged.
 	cacheableClaims := len(claims.refused) == 0 && len(claims.shared) == 0 && len(claims.storedSubID) == 0
-	if cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
+	if len(fences.inbounds) == 0 && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
 		var next *nodeMergeCache
 		validationErr := readNodeSnapshot(db, func(read *gorm.DB) error {
 			after, _, afterTrusted, err := masterSnapshotRevision(read, nodeID, snap, &nodeRow, selfKey)

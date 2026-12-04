@@ -635,6 +635,12 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	defer cancel()
 
 	fetchStarted := time.Now()
+	stamp, err := service.ReadNodeMovePollStamp(ctx, n.Id)
+	if err != nil {
+		fail("merge")
+		logger.Warningf("node traffic sync: read move state for %s failed: %v", n.Name, err)
+		return
+	}
 	snap, err := rt.FetchTrafficSnapshot(ctx)
 	prepareStarted := time.Now()
 	if err != nil {
@@ -670,11 +676,15 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		}
 	}
 	mergeStarted := time.Now()
-	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n, snap, dirty, justPushed, onlinePoll, prepareStarted)
+	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n, snap, dirty, justPushed, onlinePoll, prepareStarted, stamp)
 	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
 		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
 		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
 	if err != nil {
+		if errors.Is(err, service.ErrStaleInboundMovePoll) {
+			fail("skipped")
+			return
+		}
 		fail("merge")
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return

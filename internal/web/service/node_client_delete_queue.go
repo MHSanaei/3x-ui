@@ -194,12 +194,16 @@ func OnlyNodeClientDeleteCoolingDown(err error) bool {
 
 // Reconciliation holds the exclusive node turn while delivering one bounded
 // page. A failed page keeps the node dirty so snapshots cannot readopt clients.
-func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtime) error {
+func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtime, fences nodeMoveFences) error {
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingClientDelete
 	now := time.Now()
-	if err := db.Where("node_id = ? AND last_attempt_at <= ? AND (recovery_state = '' OR last_attempt_at <= ?)", nodeID,
-		now.Add(-nodeClientDeleteRetryDelay).UnixNano(), now.Add(-nodeClientDeleteProbeDelay).UnixNano()).Order("last_attempt_at, email").
+	eligible := db.Where("node_id = ? AND last_attempt_at <= ? AND (recovery_state = '' OR last_attempt_at <= ?)", nodeID,
+		now.Add(-nodeClientDeleteRetryDelay).UnixNano(), now.Add(-nodeClientDeleteProbeDelay).UnixNano())
+	if len(fences.inbounds) > 0 {
+		eligible = eligible.Where("LOWER(email) NOT IN (?)", fences.clientMemberships(db).Select("LOWER(client.email)"))
+	}
+	if err := eligible.Order("last_attempt_at, email").
 		Limit(nodeClientDeletePage).Find(&rows).Error; err != nil {
 		return err
 	}

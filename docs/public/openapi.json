@@ -4607,6 +4607,98 @@
         ],
         "type": "object"
       },
+      "InboundMovePreview": {
+        "properties": {
+          "clientCount": {
+            "example": 80,
+            "type": "integer"
+          },
+          "inboundId": {
+            "example": 42,
+            "type": "integer"
+          },
+          "port": {
+            "example": 443,
+            "type": "integer"
+          },
+          "snapshotDigest": {
+            "type": "string"
+          },
+          "sourceAddress": {
+            "example": "192.0.2.1",
+            "type": "string"
+          },
+          "sourceName": {
+            "example": "Master",
+            "type": "string"
+          },
+          "sourceNodeId": {
+            "example": 0,
+            "type": "integer"
+          },
+          "targetAddress": {
+            "example": "192.0.2.2",
+            "type": "string"
+          },
+          "targetName": {
+            "example": "Edge",
+            "type": "string"
+          },
+          "targetNodeId": {
+            "example": 2,
+            "type": "integer"
+          },
+          "wasEnabled": {
+            "example": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "clientCount",
+          "inboundId",
+          "port",
+          "snapshotDigest",
+          "sourceAddress",
+          "sourceName",
+          "sourceNodeId",
+          "targetAddress",
+          "targetName",
+          "targetNodeId",
+          "wasEnabled"
+        ],
+        "type": "object"
+      },
+      "InboundMoveStatus": {
+        "properties": {
+          "inboundId": {
+            "type": "integer"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "sourceNodeId": {
+            "type": "integer"
+          },
+          "step": {
+            "type": "string"
+          },
+          "targetNodeId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inboundId",
+          "operationId",
+          "phase",
+          "sourceNodeId",
+          "step",
+          "targetNodeId"
+        ],
+        "type": "object"
+      },
       "InboundOption": {
         "properties": {
           "awgServer": {
@@ -7625,6 +7717,589 @@
                       "up": 0
                     }
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/{id}/preview": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Check a disabled inbound move and return the endpoints, client count and confirmation digest.",
+        "operationId": "post_panel_api_inbounds_move_id_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "destinationId"
+                ],
+                "properties": {
+                  "destinationId": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundMovePreview"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "clientCount": 80,
+                    "inboundId": 42,
+                    "port": 443,
+                    "snapshotDigest": "",
+                    "sourceAddress": "192.0.2.1",
+                    "sourceName": "Master",
+                    "sourceNodeId": 0,
+                    "targetAddress": "192.0.2.2",
+                    "targetName": "Edge",
+                    "targetNodeId": 2,
+                    "wasEnabled": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/{id}/reserve": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Reserve an inbound using the confirmed preview digest. Destination ID zero selects the master.",
+        "operationId": "post_panel_api_inbounds_move_id_reserve",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "destinationId",
+                  "snapshotDigest"
+                ],
+                "properties": {
+                  "destinationId": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "snapshotDigest": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundMoveStatus"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "inboundId": 0,
+                    "operationId": "",
+                    "phase": "",
+                    "sourceNodeId": 0,
+                    "step": "",
+                    "targetNodeId": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/{id}/status": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Read the latest move of an inbound owned by the signed-in user.",
+        "operationId": "get_panel_api_inbounds_move_id_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundMoveStatus"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "inboundId": 0,
+                    "operationId": "",
+                    "phase": "",
+                    "sourceNodeId": 0,
+                    "step": "",
+                    "targetNodeId": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/start": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Queue a reserved move. The resulting inbound remains disabled.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_start",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/cancel": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Cancel a reservation or safely abort before source quiescence.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_cancel",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/recover": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Check the bound participant evidence and resume a move when the uncertain step is verified.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_recover",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/enroll/{id}": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Use the configured node-admin credential to enroll this panel as a move coordinator on the selected node.",
+        "operationId": "post_panel_api_inbounds_move_enroll_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/identity": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Read the participant ID, incarnation, and protocol version.",
+        "operationId": "get_panel_api_inboundMovePeer_identity",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/enroll": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Enroll a coordinator using a node-admin credential.",
+        "operationId": "post_panel_api_inboundMovePeer_enroll",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/preflight": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Check that the authenticated participant can stage or release the inbound.",
+        "operationId": "post_panel_api_inboundMovePeer_preflight",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/reserve": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Bind a move to an exact local resource.",
+        "operationId": "post_panel_api_inboundMovePeer_reserve",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/apply": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Apply one bound disabled move step and return evidence.",
+        "operationId": "post_panel_api_inboundMovePeer_apply",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/status": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Read the receipt of an authenticated operation.",
+        "operationId": "post_panel_api_inboundMovePeer_status",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/recoveryStatus": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Read authenticated epoch and recovery evidence.",
+        "operationId": "post_panel_api_inboundMovePeer_recoveryStatus",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
                 }
               }
             }
