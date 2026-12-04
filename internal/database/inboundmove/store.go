@@ -76,13 +76,13 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 				return err
 			}
 		}
-		if err := checkCurrentHosts(tx, p); err != nil {
-			return err
-		}
 		job = model.InboundMoveJob{
 			OperationID: p.OperationID, InboundID: p.InboundID, ActiveInboundID: &p.InboundID,
 			SourceNodeID: p.SourceNodeID, DestinationNodeID: p.DestinationNodeID,
 			SnapshotDigest: p.SnapshotDigest, Phase: Reserved, CoordinatorIncarnation: p.CoordinatorIncarnation,
+		}
+		if err := bindCurrentHosts(tx, &job); err != nil {
+			return err
 		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&job)
 		if result.Error != nil || result.RowsAffected == 1 {
@@ -117,19 +117,19 @@ func findJob(tx *gorm.DB, p Plan, job *model.InboundMoveJob) (bool, error) {
 	return true, nil
 }
 
-func checkCurrentHosts(tx *gorm.DB, p Plan) error {
+func bindCurrentHosts(tx *gorm.DB, job *model.InboundMoveJob) error {
 	var inbound model.Inbound
-	if err := locked(tx).Select("id", "node_id", "origin_node_guid").Take(&inbound, p.InboundID).Error; err != nil {
+	if err := locked(tx).Select("id", "node_id", "tag", "origin_node_guid").Take(&inbound, job.InboundID).Error; err != nil {
 		return err
 	}
-	source := 0
-	if inbound.NodeID != nil {
-		source = *inbound.NodeID
-	}
-	if source != p.SourceNodeID {
+	if inboundNodeID(inbound.NodeID) != job.SourceNodeID {
 		return ErrIdentityMismatch
 	}
-	for _, id := range []int{p.SourceNodeID, p.DestinationNodeID} {
+	job.InboundTag = inbound.Tag
+	if job.CoordinatorIncarnation != "" && job.InboundTag == "" {
+		return ErrInvalidPlan
+	}
+	for _, id := range []int{job.SourceNodeID, job.DestinationNodeID} {
 		if id == 0 {
 			continue
 		}
@@ -137,9 +137,18 @@ func checkCurrentHosts(tx *gorm.DB, p Plan) error {
 		if err := tx.Select("id", "guid", "enable").Take(&node, id).Error; err != nil {
 			return err
 		}
-		if !node.Enable || (id == source && inbound.OriginNodeGuid != "" && inbound.OriginNodeGuid != node.Guid) {
+		if !node.Enable || (job.CoordinatorIncarnation != "" && !validLabel(node.Guid, 64)) ||
+			(id == job.SourceNodeID && inbound.OriginNodeGuid != "" && inbound.OriginNodeGuid != node.Guid) {
 			return ErrInvalidPlan
 		}
+		if id == job.SourceNodeID {
+			job.SourceNodeGUID = node.Guid
+		} else {
+			job.DestinationNodeGUID = node.Guid
+		}
+	}
+	if job.SourceNodeGUID != "" && job.SourceNodeGUID == job.DestinationNodeGUID {
+		return ErrIdentityMismatch
 	}
 	return nil
 }

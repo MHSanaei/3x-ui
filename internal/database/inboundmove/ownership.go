@@ -1,0 +1,66 @@
+package inboundmove
+
+import (
+	"slices"
+
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+// finalizeOwnership keeps the central inbound and its references in place. The
+// hosting change, selected-sync membership and checkpoint share one transaction.
+func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) error {
+	var verified model.InboundMoveCheckpoint
+	if err := tx.Where("operation_id = ? AND step = ?", job.OperationID, VerifyDestination).Take(&verified).Error; err != nil {
+		return err
+	}
+	if verified.Epoch != job.Epoch || verified.EvidenceDigest != digest {
+		return ErrIdentityMismatch
+	}
+	var inbound model.Inbound
+	if err := locked(tx).Select("id", "node_id", "tag", "origin_node_guid").Take(&inbound, job.InboundID).Error; err != nil {
+		return err
+	}
+	if job.InboundTag == "" || inbound.Tag != job.InboundTag || inboundNodeID(inbound.NodeID) != job.SourceNodeID ||
+		(job.SourceNodeID != 0 && inbound.OriginNodeGuid != "" && inbound.OriginNodeGuid != job.SourceNodeGUID) {
+		return ErrIdentityMismatch
+	}
+	var destination model.Node
+	// Use the same row-lock order regardless of the direction of the move.
+	for _, id := range []int{min(job.SourceNodeID, job.DestinationNodeID), max(job.SourceNodeID, job.DestinationNodeID)} {
+		if id == 0 {
+			continue
+		}
+		var node model.Node
+		if err := locked(tx).Select("id", "guid", "enable", "inbound_sync_mode", "inbound_tags").Take(&node, id).Error; err != nil {
+			return err
+		}
+		expected := job.SourceNodeGUID
+		if id == job.DestinationNodeID {
+			expected = job.DestinationNodeGUID
+			destination = node
+		}
+		if expected == "" || node.Guid != expected || !node.Enable {
+			return ErrIdentityMismatch
+		}
+	}
+	var nodeID *int
+	if destination.Id != 0 {
+		nodeID = &destination.Id
+		if destination.InboundSyncMode == "selected" && !slices.Contains(destination.InboundTags, inbound.Tag) {
+			destination.InboundTags = append(destination.InboundTags, inbound.Tag)
+			if err := tx.Model(&destination).Select("InboundTags").Updates(&destination).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Model(&inbound).Updates(map[string]any{"node_id": nodeID, "origin_node_guid": destination.Guid}).Error
+}
+
+func inboundNodeID(id *int) int {
+	if id == nil {
+		return 0
+	}
+	return *id
+}

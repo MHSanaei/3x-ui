@@ -33,7 +33,7 @@ func newPlan(t *testing.T) inboundmove.Plan {
 	t.Helper()
 	db := database.GetDB()
 	inbound := model.Inbound{Tag: "move-source", Port: 443, Settings: `{"clients":[]}`}
-	dest := model.Node{Name: "destination", Address: "192.0.2.1", Port: 2053, Enable: true}
+	dest := model.Node{Name: "destination", Address: "192.0.2.1", Port: 2053, Enable: true, Guid: uuid.NewString()}
 	for _, row := range []any{&inbound, &dest} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -362,6 +362,14 @@ func TestReserveValidatesCurrentSourceAndDestination(t *testing.T) {
 			}
 		})
 	}
+	if err := db.Model(&model.Node{}).Where("id = ?", plan.DestinationNodeID).Update("guid", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	bound := plan
+	bound.CoordinatorIncarnation = inboundmove.CurrentIncarnation()
+	if _, err := inboundmove.Reserve(t.Context(), db, bound); !errors.Is(err, inboundmove.ErrInvalidPlan) {
+		t.Fatalf("bound reservation accepted an unidentified destination: %v", err)
+	}
 	if err := db.Model(&model.Node{}).Where("id = ?", plan.DestinationNodeID).Update("enable", false).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -394,9 +402,11 @@ func failMoveUpdate(t *testing.T, db *gorm.DB, table string) error {
 	t.Helper()
 	const hook = "test:fail_move_before_commit"
 	failed := errors.New("injected failure after the move write")
+	injected := false
 	updates := db.Callback().Update()
 	if err := updates.After("gorm:update").Register(hook, func(tx *gorm.DB) {
-		if tx.Statement.Table == table {
+		if tx.Statement.Table == table && !injected {
+			injected = true
 			tx.AddError(failed)
 		}
 	}); err != nil {

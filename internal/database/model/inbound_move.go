@@ -9,6 +9,9 @@ type InboundMoveJob struct {
 	ActiveInboundID        *int   `gorm:"uniqueIndex"`
 	SourceNodeID           int    `gorm:"not null"`
 	DestinationNodeID      int    `gorm:"not null"`
+	SourceNodeGUID         string `gorm:"size:64;not null;default:''"`
+	DestinationNodeGUID    string `gorm:"size:64;not null;default:''"`
+	InboundTag             string `gorm:"not null;default:''"`
 	SnapshotDigest         string `gorm:"size:64;not null"`
 	Phase                  string `gorm:"size:24;not null"`
 	CoordinatorIncarnation string `gorm:"size:64;not null;default:''"`

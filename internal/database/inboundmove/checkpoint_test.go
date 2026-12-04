@@ -72,6 +72,13 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 	path := openMoveDB(t)
 	plan := newPlan(t)
 	ctx, db := t.Context(), database.GetDB()
+	var destination model.Node
+	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&destination).Update("inbound_sync_mode", "selected").Error; err != nil {
+		t.Fatal(err)
+	}
 	move, err := inboundmove.Reserve(ctx, db, plan)
 	if err != nil {
 		t.Fatal(err)
@@ -99,15 +106,40 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 		accept(step)
 	}
 	ack.Step = inboundmove.FinalizeOwnership
-	if _, err := inboundmove.AcceptCheckpoint(ctx, db, ack); !errors.Is(err, inboundmove.ErrInvalidPhase) {
-		t.Fatalf("accepted an ownership receipt while still hosted by the source: %v", err)
+	forged := ack
+	forged.EvidenceDigest = strings.Repeat("f", 64)
+	if _, err := inboundmove.AcceptCheckpoint(ctx, db, forged); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("accepted ownership with different verification evidence: %v", err)
 	}
-	if err := db.Model(&model.Inbound{}).Where("id = ?", plan.InboundID).
-		Update("node_id", plan.DestinationNodeID).Error; err != nil {
+	if err := db.Model(&destination).Update("guid", uuid.NewString()).Error; err != nil {
 		t.Fatal(err)
+	}
+	if _, err := inboundmove.AcceptCheckpoint(ctx, db, ack); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("accepted ownership after replacement of the destination GUID: %v", err)
+	}
+	if err := db.Model(&destination).Update("guid", move.DestinationNodeGUID).Error; err != nil {
+		t.Fatal(err)
+	}
+	failed := failMoveUpdate(t, db, "inbound_move_jobs")
+	if _, err := inboundmove.AcceptCheckpoint(ctx, db, ack); !errors.Is(err, failed) {
+		t.Fatalf("finalization did not report the injected commit failure: %v", err)
+	}
+	var inbound model.Inbound
+	if err := db.First(&inbound, plan.InboundID).Error; err != nil || inbound.NodeID != nil || inbound.OriginNodeGuid != "" {
+		t.Fatalf("failed finalization changed ownership: %+v, %v", inbound, err)
+	}
+	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil || len(destination.InboundTags) != 0 {
+		t.Fatalf("failed finalization changed selected destination tags: %v, %v", destination.InboundTags, err)
 	}
 	if got := accept(inboundmove.FinalizeOwnership); got.Phase != inboundmove.CleanupPending || got.ActiveInboundID == nil {
 		t.Fatalf("ownership checkpoint = %+v, want cleanup pending with reservation intact", got)
+	}
+	if err := db.First(&inbound, plan.InboundID).Error; err != nil || inbound.NodeID == nil ||
+		*inbound.NodeID != plan.DestinationNodeID || inbound.Tag != "move-source" || inbound.OriginNodeGuid != move.DestinationNodeGUID {
+		t.Fatalf("finalized inbound = %+v, %v", inbound, err)
+	}
+	if err := db.First(&destination, plan.DestinationNodeID).Error; err != nil || len(destination.InboundTags) != 1 || destination.InboundTags[0] != inbound.Tag {
+		t.Fatalf("selected destination tags = %v, %v", destination.InboundTags, err)
 	}
 	if _, err := inboundmove.BeginPostMoveRestart(ctx, db, move.OperationID, move.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
 		t.Fatalf("restart during cleanup: %v", err)
@@ -116,6 +148,15 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 		t.Fatalf("record uncertain cleanup: %v", err)
 	}
 	ack.Step = inboundmove.CleanupSource
+	if err := db.Model(&destination).Update("guid", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inboundmove.ResolveCheckpoint(ctx, db, ack); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("accepted cleanup after replacement of the destination GUID: %v", err)
+	}
+	if err := db.Model(&destination).Update("guid", move.DestinationNodeGUID).Error; err != nil {
+		t.Fatal(err)
+	}
 	if got, err := inboundmove.ResolveCheckpoint(ctx, db, ack); err != nil || got.Phase != inboundmove.CleanupPending || got.ActiveInboundID == nil {
 		t.Fatalf("verified cleanup = %+v, %v, want ownership and release fence intact", got, err)
 	}

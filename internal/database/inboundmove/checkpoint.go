@@ -84,7 +84,11 @@ func acceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck, recov
 		} else if job.Phase != Executing && job.Phase != CleanupPending {
 			return ErrInvalidPhase
 		}
-		if index >= slices.Index(checkpointOrder[:], FinalizeOwnership) {
+		if ack.Step == FinalizeOwnership {
+			if err := finalizeOwnership(tx, &job, ack.EvidenceDigest); err != nil {
+				return err
+			}
+		} else if index > slices.Index(checkpointOrder[:], FinalizeOwnership) {
 			if err := checkDestinationOwnership(tx, &job); err != nil {
 				return err
 			}
@@ -125,15 +129,23 @@ func lockMoveJob(tx *gorm.DB, operationID string, epoch int64, job *model.Inboun
 
 func checkDestinationOwnership(tx *gorm.DB, job *model.InboundMoveJob) error {
 	var inbound model.Inbound
-	if err := locked(tx).Select("id", "node_id").Take(&inbound, job.InboundID).Error; err != nil {
+	if err := locked(tx).Select("id", "node_id", "tag", "origin_node_guid").Take(&inbound, job.InboundID).Error; err != nil {
 		return err
 	}
-	nodeID := 0
-	if inbound.NodeID != nil {
-		nodeID = *inbound.NodeID
-	}
-	if nodeID != job.DestinationNodeID {
+	if inboundNodeID(inbound.NodeID) != job.DestinationNodeID {
 		return ErrInvalidPhase
+	}
+	if job.InboundTag != "" && (inbound.Tag != job.InboundTag || inbound.OriginNodeGuid != job.DestinationNodeGUID) {
+		return ErrIdentityMismatch
+	}
+	if job.DestinationNodeGUID != "" {
+		var node model.Node
+		if err := locked(tx).Select("id", "guid", "enable").Take(&node, job.DestinationNodeID).Error; err != nil {
+			return err
+		}
+		if node.Guid != job.DestinationNodeGUID || !node.Enable {
+			return ErrIdentityMismatch
+		}
 	}
 	return nil
 }
