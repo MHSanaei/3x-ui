@@ -731,7 +731,7 @@
         "maxClientVerBelowMin": "A versão máxima do cliente não deve ser menor que a versão mínima",
         "shortIds": "Short IDs",
         "realityTargetHint": "Obrigatório. Deve incluir uma porta (ex.: example.com:443). Sem porta, o Xray-core não inicia.",
-        "realityMlkemNote": "O Xray-core v26.9.8+ rejeita handshakes REALITY de clientes que não enviam uma key share X25519MLKEM768, com \"REALITY: authentication failed\" no log. Atualize esses clientes ou, em uma configuração Mihomo/Clash escrita à mão, defina support-x25519mlkem768: true em reality-opts.",
+        "realityMlkemNote": "O Xray-core v26.9.8+ rejeita handshakes REALITY de clientes que não enviam uma key share X25519MLKEM768, com \"REALITY: processed invalid connection\" no log. Atualize esses clientes ou, em uma configuração Mihomo/Clash escrita à mão, defina support-x25519mlkem768: true em reality-opts.",
         "realityTargetRequired": "O alvo REALITY é obrigatório",
         "tlsCertificateRequired": "Importe um certificado TLS ou informe o caminho do arquivo antes de salvar",
         "tlsPrivateKeyRequired": "Importe a chave privada TLS ou informe o caminho do arquivo antes de salvar",
