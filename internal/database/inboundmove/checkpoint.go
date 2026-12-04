@@ -99,7 +99,7 @@ func acceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck, recov
 		}).Error; err != nil {
 			return err
 		}
-		updates := map[string]any{}
+		updates := map[string]any{"step_dispatch_until": 0}
 		if ack.Step == ReleaseDestination {
 			updates["phase"], updates["pending_step"], updates["active_inbound_id"] = Completed, "", nil
 		} else {

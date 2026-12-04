@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -13,6 +14,34 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
+
+var ErrStaleInboundMovePoll = errors.New("inbound move changed while polling node traffic")
+
+type NodeMovePollStamp struct {
+	nodeID     int
+	generation uint64
+	jobs       []nodeMovePollVersion
+}
+
+type nodeMovePollVersion struct {
+	ID          int64
+	Phase       string
+	PendingStep string
+}
+
+// ReadNodeMovePollStamp records the active moves and newest historical epoch
+// before fetching a snapshot. The traffic writer compares it before adoption.
+func ReadNodeMovePollStamp(ctx context.Context, nodeID int) (NodeMovePollStamp, error) {
+	stamp := NodeMovePollStamp{nodeID: nodeID, generation: database.ConnectionGeneration()}
+	db := database.GetDB().WithContext(ctx)
+	forNode := db.Model(&model.InboundMoveJob{}).
+		Where("(source_node_id = ? OR destination_node_id = ?)", nodeID, nodeID)
+	latest := forNode.Session(&gorm.Session{}).Select("MAX(id)")
+	err := forNode.Select("id, phase, pending_step").
+		Where("(active_inbound_id IS NOT NULL OR id = (?))", latest).
+		Order("id").Scan(&stamp.jobs).Error
+	return stamp, err
+}
 
 // ReserveInboundMove orders admission behind all earlier pushes on the affected
 // nodes. The committed database reservation fences work after the turns release.

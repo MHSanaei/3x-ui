@@ -470,15 +470,15 @@ func (s *InboundService) SnapshotHasUnadoptedInbounds(nodeID int, snap *runtime.
 // SetRemoteTraffic merges a node snapshot. justPushed marks the tick whose
 // config push just landed, whose snapshot may still predate it (#6228).
 func (s *InboundService) SetRemoteTraffic(nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
-	return s.mergeNodeTraffic(context.Background(), nodeID, snap, dirty, justPushed, false)
+	return s.mergeNodeTraffic(context.Background(), nodeID, snap, dirty, justPushed, nil)
 }
 
 // MergeOnlineNodeTraffic rechecks eligibility inside the serialized writer.
-func (s *InboundService) MergeOnlineNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
-	return s.mergeNodeTraffic(ctx, nodeID, snap, dirty, justPushed, true)
+func (s *InboundService) MergeOnlineNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, stamp NodeMovePollStamp) (bool, error) {
+	return s.mergeNodeTraffic(ctx, nodeID, snap, dirty, justPushed, &stamp)
 }
 
-func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed, requireOnline bool) (bool, error) {
+func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, stamp *NodeMovePollStamp) (bool, error) {
 	var structuralChange bool
 	queuedAt := time.Now()
 	// Node merges take the background lane: a per-client mutation the operator
@@ -487,13 +487,20 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if requireOnline {
+		if stamp != nil {
 			enabled, status, _, _, err := (&NodeService{}).NodeSyncState(nodeID)
 			if err != nil {
 				return err
 			}
 			if !enabled || status != "online" {
 				return context.Canceled
+			}
+			current, err := ReadNodeMovePollStamp(ctx, nodeID)
+			if err != nil {
+				return err
+			}
+			if stamp.nodeID != nodeID || current.generation != stamp.generation || !slices.Equal(current.jobs, stamp.jobs) {
+				return ErrStaleInboundMovePoll
 			}
 		}
 		started := time.Now()

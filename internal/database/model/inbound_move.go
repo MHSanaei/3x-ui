@@ -16,6 +16,7 @@ type InboundMoveJob struct {
 	Phase                  string `gorm:"size:24;not null"`
 	CoordinatorIncarnation string `gorm:"size:64;not null;default:''"`
 	PendingStep            string `gorm:"size:32;not null;default:''"`
+	StepDispatchUntil      int64  `gorm:"not null;default:0"`
 	PostRestartState       string `gorm:"size:24;not null;default:''"`
 	CreatedAt              int64  `gorm:"autoCreateTime:milli"`
 	UpdatedAt              int64  `gorm:"autoUpdateTime:milli"`

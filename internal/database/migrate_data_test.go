@@ -374,6 +374,7 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 	receipts[2].Authority = authority
 	jobs[1].CoordinatorIncarnation = authority.CoordinatorIncarnation
 	jobs[1].PendingStep = "account_source"
+	jobs[1].StepDispatchUntil = 1000
 	require(src.Create(&jobs).Error)
 	require(src.Create(&receipts).Error)
 	require(src.Create(&checkpoint).Error)
