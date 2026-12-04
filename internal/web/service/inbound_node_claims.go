@@ -207,7 +207,7 @@ func clientLinkScopes(tx *gorm.DB, nodeID int, ids []int) (map[int]clientLinkSco
 			NodeID   *int
 		}
 		if err := tx.Table("client_inbounds").
-			Select("client_inbounds.client_id AS client_id, inbounds.node_id AS node_id").
+			Distinct("client_inbounds.client_id AS client_id, inbounds.node_id AS node_id").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Where("client_inbounds.client_id IN ?", batch).
 			Scan(&rows).Error; err != nil {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/mtproto"
@@ -1699,6 +1700,13 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	return inbound, needRestart, err
 }
 
+func differentInboundHosts(a, b *int) bool {
+	if a == nil || b == nil {
+		return a != b
+	}
+	return *a != *b
+}
+
 func (s *InboundService) DelInbound(id int) (bool, error) {
 	defer InvalidateSubData()
 	needRestart, nodePush, err := s.delInbound(id)
@@ -1758,6 +1766,17 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var stored model.Inbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "node_id", "tag").
+			Where("id = ?", id).Find(&stored).Error; err != nil {
+			return err
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
+			return err
+		}
+		if loadErr == nil && stored.Id != 0 && (differentInboundHosts(ib.NodeID, stored.NodeID) || ib.Tag != stored.Tag) {
+			return inboundmove.ErrIdentityMismatch
+		}
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
 		}
@@ -1972,28 +1991,46 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	db := database.GetDB()
-	// Enabling puts this row's ports into the running config, and the guards ran
-	// only if it was saved: a restored or hand-edited row reaches it unchecked.
-	if enable && inbound.NodeID == nil {
-		conflict, err := checkPortConflictTx(db, inbound, inbound.Id)
-		if err != nil {
-			return false, err
+	changed := false
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var stored model.Inbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&stored, id).Error; err != nil {
+			return err
 		}
-		if conflict != nil {
-			return false, common.NewError(conflict.String())
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
+			return err
 		}
-	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
+		if differentInboundHosts(inbound.NodeID, stored.NodeID) || inbound.Tag != stored.Tag {
+			return inboundmove.ErrIdentityMismatch
+		}
+		inbound = &stored
+		if inbound.Enable == enable {
+			return nil
+		}
+		// A restored or hand-edited row may reach activation with unchecked ports.
+		if enable && inbound.NodeID == nil {
+			conflict, err := checkPortConflictTx(tx, inbound, id)
+			if err != nil {
+				return err
+			}
+			if conflict != nil {
+				return common.NewError(conflict.String())
+			}
+		}
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("enable", enable).Error; err != nil {
 			return err
 		}
+		changed = true
 		if inbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
 	}); err != nil {
 		return false, err
+	}
+	if !changed {
+		return false, nil
 	}
 	inbound.Enable = enable
 
@@ -2184,8 +2221,14 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		// Re-read inside the writer: a traffic tick since the read above moved the
 		// counters and may have renewed or disabled clients.
 		stored := &model.Inbound{}
-		if err := tx.First(stored, inbound.Id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(stored, inbound.Id).Error; err != nil {
 			return err
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, stored.Id); err != nil {
+			return err
+		}
+		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
+			return inboundmove.ErrIdentityMismatch
 		}
 		running := *stored
 		oldInbound = stored

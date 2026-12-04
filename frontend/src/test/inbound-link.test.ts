@@ -1271,6 +1271,57 @@ describe('genVlessLink XHTTP extra compatibility', () => {
   });
 });
 
+describe('masque share link', () => {
+  const fixture = Object.entries(fullFixtures).find(([path]) => path.endsWith('/masque-tls.json'));
+  const masqueInbound = (stream: Record<string, unknown> = {}) => {
+    const raw = structuredClone(fixture?.[1]) as { streamSettings: Record<string, unknown> };
+    Object.assign(raw.streamSettings, stream);
+    return InboundSchema.parse(raw);
+  };
+  const client = { email: 'ivy@example.test', password: 'masque-pass-ivy' };
+  const linksOf = (inbound: ReturnType<typeof masqueInbound>) =>
+    genAllLinks({ inbound, remark: 'parity-test', client, fallbackHostname: 'example.test' }).map(
+      (entry) => entry.link,
+    );
+
+  // v2rayNG reads the userinfo as a WARP private key and a query "+" as a literal plus, so
+  // the Basic credentials ride `headers` with a %20 and the userinfo stays empty.
+  it('carries the client login in the headers param of the v2rayNG form', () => {
+    expect(linksOf(masqueInbound())).toEqual([
+      'masque://example.test:8443?type=masque&security=tls&fp=chrome&alpn=h3&sni=masque.example.test' +
+        '&path=%2F.well-known%2Fmasque%2Fip%2F*%2F*%2F' +
+        '&headers=%7B%22Authorization%22%3A%22Basic%20aXZ5QGV4YW1wbGUudGVzdDptYXNxdWUtcGFzcy1pdnk%3D%22%7D' +
+        '#parity-test',
+    ]);
+  });
+
+  // v2rayNG drops a masque link whose alpn is not exactly h2 or h3.
+  it.each([
+    { serverAlpn: ['h2', 'http/1.1'], expected: 'h2' },
+    { serverAlpn: [], expected: 'h3' },
+  ])('names the one protocol the client dials for $serverAlpn', ({ serverAlpn, expected }) => {
+    const base = masqueInbound().streamSettings;
+    const tlsSettings = { ...(base?.security === 'tls' ? base.tlsSettings : {}), alpn: serverAlpn };
+    const [link] = linksOf(masqueInbound({ tlsSettings }));
+    expect(new URL(link).searchParams.get('alpn')).toBe(expected);
+  });
+
+  it('keeps TLS on an endpoint that forces none and takes its address, SNI and ALPN', () => {
+    const externalProxy = [
+      { forceTls: 'none', dest: 'edge.example.test', port: 2053, remark: 'edge', alpn: ['h2'] },
+    ];
+    const [link] = linksOf(masqueInbound({ externalProxy }));
+    const url = new URL(link);
+    expect(link.startsWith('masque://edge.example.test:2053?')).toBe(true);
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      security: 'tls',
+      sni: 'edge.example.test',
+      alpn: 'h2',
+    });
+    expect(url.hash).toBe('#parity-test-edge');
+  });
+});
+
 describe('genTuicLink', () => {
   it('canonicalizes legacy flat controller values to the Go runtime default', () => {
     const cases = [

@@ -3,9 +3,11 @@ package amneziawgkern
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -129,6 +131,9 @@ func (h *fakeHost) awg(args []string) (string, error) {
 	}
 	switch args[0] {
 	case "show":
+		if len(args) == 3 && args[2] == "peers" {
+			return strings.Join(slices.Sorted(maps.Keys(kernelPeerNames(l.conf))), "\n"), nil
+		}
 		if l.publicKey == "" {
 			return "(none)", nil
 		}
@@ -146,6 +151,27 @@ func (h *fakeHost) awg(args []string) (string, error) {
 		return "", nil
 	}
 	return "", fmt.Errorf("fake host: unexpected awg %v", args)
+}
+
+func TestKernelClientPresenceChecksOnlyRunningPeerKeys(t *testing.T) {
+	m, host, dir := newTestManager(t)
+	desired := managerDesired(1)
+	desired.Instance.Peers[0].Email = "kept@example.test"
+	if err := m.Ensure(desired); err != nil {
+		t.Fatal(err)
+	}
+	// A new panel process can observe the interface that survived the old manager.
+	recovered := newManager(host, dir)
+	if present, err := recovered.HasClient(t.Context(), "kept@example.test"); err != nil || !present {
+		t.Fatalf("running peer was not attributed: present=%v err=%v", present, err)
+	}
+	if present, err := recovered.HasClient(t.Context(), "unrelated@example.test"); err != nil || present {
+		t.Fatalf("unrelated peer prevented verification: present=%v err=%v", present, err)
+	}
+	delete(host.links, ownedInterfaceName(1))
+	if present, err := recovered.HasClient(t.Context(), "kept@example.test"); err != nil || present {
+		t.Fatalf("stopped interface counted as active: present=%v err=%v", present, err)
+	}
 }
 
 func (h *fakeHost) nftApply(tx string) {

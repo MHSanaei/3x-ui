@@ -3,11 +3,14 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/infra/conf"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestShouldSkipLegacyUnencryptedOutboundRejection(t *testing.T) {
@@ -357,4 +360,119 @@ func TestGetXrayConfig_DropsLuaScriptsTheCoreRefuses(t *testing.T) {
 	if _, err := dns.Build(); err != nil {
 		t.Fatalf("xray-core refuses the emitted dns: %v", err)
 	}
+}
+
+func TestGetXrayConfig_SourceAndDomainsAliasSemanticsPreserved(t *testing.T) {
+	setupConflictDB(t)
+
+	buildRouting := func(template string) *router.Config {
+		t.Helper()
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
+			t.Fatalf("saveSetting: %v", err)
+		}
+		cfg, err := (&XrayService{}).GetXrayConfig()
+		if err != nil {
+			t.Fatalf("GetXrayConfig: %v", err)
+		}
+		rc := new(conf.RouterConfig)
+		if err := json.Unmarshal(cfg.RouterConfig, rc); err != nil {
+			t.Fatalf("decode routing: %v", err)
+		}
+		built, err := rc.Build()
+		if err != nil {
+			t.Fatalf("router.Build: %v", err)
+		}
+		return built
+	}
+
+	beforeSave := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"v6-out"}],
+		"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["198.51.100.0/24"],"source":["::0/0"],"domain":["domain:first.example"],"domains":["domain:second.example"],"domainMatcher":"mph","outboundTag":"v6-out"}]}}`)
+
+	afterSave := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom","tag":"v6-out"}],
+		"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["198.51.100.0/24"],"sourceIP":["::0/0"],"domain":["domain:second.example"],"domainMatcher":"mph","outboundTag":"v6-out"}]}}`)
+
+	if !proto.Equal(beforeSave, afterSave) {
+		t.Fatalf("compiled router config changed after frontend canonicalization:\nbefore=%+v\nafter=%+v", beforeSave, afterSave)
+	}
+	if len(afterSave.Rule) != 1 || len(afterSave.Rule[0].SourceIp) != 1 || afterSave.Rule[0].SourceIp[0].GetCustom().GetCidr() == nil {
+		t.Fatalf("expected 1 routing rule with ::0/0 source CIDR, got %+v", afterSave.Rule)
+	}
+	if len(afterSave.Rule[0].Domain) != 1 || afterSave.Rule[0].Domain[0].GetCustom().GetValue() != "second.example" {
+		t.Fatalf("expected domains alias to override domain, got %+v", afterSave.Rule[0].Domain)
+	}
+	cidr := afterSave.Rule[0].SourceIp[0].GetCustom().GetCidr()
+	ipNet := &net.IPNet{IP: cidr.Ip, Mask: net.CIDRMask(int(cidr.Prefix), len(cidr.Ip)*8)}
+	if !ipNet.Contains(net.ParseIP("2001:db8::1")) || ipNet.Contains(net.ParseIP("192.0.2.1")) {
+		t.Fatalf("expected ::0/0 rule to match IPv6 and exclude IPv4, got %s", ipNet.String())
+	}
+
+	t.Run("comma-bearing regexp quantifiers preserve compiled matcher across domain/domains canonicalization", func(t *testing.T) {
+		canonical := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["regexp:^a{1,3}[.]example$"],"outboundTag":"direct"}]}}`)
+		for _, rawRule := range []string{
+			`{"type":"field","domain":["regexp:^a{1,3}[.]example$"],"outboundTag":"direct"}`,
+			`{"type":"field","domains":["regexp:^a{1,3}[.]example$"],"outboundTag":"direct"}`,
+		} {
+			orig := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[` + rawRule + `]}}`)
+			if !proto.Equal(orig, canonical) {
+				t.Fatalf("compiled router config changed for %s", rawRule)
+			}
+		}
+
+		// Verify splitting on comma changes the compiled routing matcher semantics.
+		brokenBuilt := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["regexp:^a{1","3}[.]example$"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(canonical, brokenBuilt) {
+			t.Fatalf("expected broken split regexp quantifier to alter compiled router config")
+		}
+	})
+
+	t.Run("stored string aliases preserve literal comma and whitespace semantics across canonicalization", func(t *testing.T) {
+		beforeString := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domains":"domain:a.example, domain:b.example","outboundTag":"direct"}]}}`)
+		afterPreserved := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":"domain:a.example, domain:b.example","outboundTag":"direct"}]}}`)
+		if !proto.Equal(beforeString, afterPreserved) {
+			t.Fatalf("preserving stored string alias altered compiled router config")
+		}
+
+		// UI CSV trimming strips the leading space on the second element, producing a different Xray domain value.
+		trimmedRewritten := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["domain:a.example","domain:b.example"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(beforeString, trimmedRewritten) {
+			t.Fatalf("expected UI-trimmed entries to differ from raw Xray StringList string decoding")
+		}
+
+		// A stored string containing `{1,2}` is split on every comma by Xray's StringList.UnmarshalJSON.
+		beforeBraceString := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domains":"domain:a{1,2},domain:b.example","outboundTag":"direct"}]}}`)
+		afterBracePreserved := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":"domain:a{1,2},domain:b.example","outboundTag":"direct"}]}}`)
+		if !proto.Equal(beforeBraceString, afterBracePreserved) {
+			t.Fatalf("preserving stored brace string alias altered compiled router config")
+		}
+		braceJoinedArray := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["domain:a{1,2}","domain:b.example"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(beforeBraceString, braceJoinedArray) {
+			t.Fatalf("expected brace-aware CSV array splitting to differ from Xray StringList string decoding")
+		}
+	})
+
+	t.Run("empty domain entries preserve compiled domain condition across canonicalization", func(t *testing.T) {
+		beforeEmptyArray := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domains":[""],"inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		afterEmptyArray := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":[""],"inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		afterEmptyString := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":"","inboundTag":["test"],"outboundTag":"direct"}]}}`)
+
+		if !proto.Equal(beforeEmptyArray, afterEmptyArray) {
+			t.Fatalf("preserving empty array entry altered compiled router config")
+		}
+		if !proto.Equal(beforeEmptyArray, afterEmptyString) {
+			t.Fatalf("preserving empty string entry altered compiled router config")
+		}
+		if len(afterEmptyArray.Rule) != 1 || len(afterEmptyArray.Rule[0].Domain) != 1 {
+			t.Fatalf("expected 1 compiled domain condition for empty string entry, got %+v", afterEmptyArray.Rule)
+		}
+
+		// Dropping domain or replacing [""] with [] removes the domain condition, broadening the rule to IP-only traffic.
+		droppedDomain := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		emptySlice := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":[],"inboundTag":["test"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(beforeEmptyArray, droppedDomain) {
+			t.Fatalf("expected omitted domain condition to differ from domains: [\"\"]")
+		}
+		if proto.Equal(beforeEmptyArray, emptySlice) {
+			t.Fatalf("expected domain: [] to differ from domains: [\"\"]")
+		}
+	})
 }

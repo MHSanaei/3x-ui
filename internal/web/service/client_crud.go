@@ -23,6 +23,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -1121,11 +1122,24 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	return needRestart, nil
 }
 
+var errClientDeleteIncarnationChanged = errors.New("client changed while deletion was in progress")
+
 func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic bool) (bool, error) {
+	return s.deleteClient(context.Background(), inboundSvc, id, keepTraffic, "", "")
+}
+
+func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundService, id int, keepTraffic bool, email, identity string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
 	}
+	if identity != "" && (existing.Email != email || existing.ClientDeleteVersion() != identity) {
+		return false, errClientDeleteIncarnationChanged
+	}
+	target := clientDeleteTarget{id: id, identity: identity}
 	tombstoneClientEmail(existing.Email)
 
 	inboundIds, err := s.GetInboundIdsForRecord(id)
@@ -1154,7 +1168,7 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 			continue
 		}
 		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
-			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, existing.Email, keepTraffic, true)
+			nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, existing.Email, keepTraffic, true, &target)
 			// The client is already absent from this inbound (data drift or a
 			// retried delete). Skip it — deletion stays idempotent.
 			if errors.Is(delErr, ErrClientNotInInbound) {
@@ -1174,9 +1188,38 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 		withdrawClientTombstones(existing.Email)
 		return needRestart, errors.Join(delErrs...)
 	}
+	if identity != "" {
+		if needRestart {
+			// The caller can schedule the restart while the bound row still carries the UUID.
+			withdrawClientTombstones(existing.Email)
+			return true, runtime.DeleteInventoryUnavailable
+		}
+		if err := s.removeBoundVLESSRemnants(ctx, existing, target); err != nil {
+			withdrawClientTombstones(existing.Email)
+			return false, err
+		}
+	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// A later create can commit while this delete's node turn is waiting.
+		var currentID int
+		if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", existing.Email).Scan(&currentID).Error; err != nil {
+			return err
+		}
+		if currentID == 0 {
+			return nil
+		}
+		if currentID != id {
+			return errClientDeleteIncarnationChanged
+		}
+		if identity != "" {
+			if err := target.check(tx, existing.Email); err != nil {
+				return err
+			}
+		}
 		var attached []int
 		if err := tx.Table("client_inbounds").
 			Joins("JOIN clients ON clients.id = client_inbounds.client_id").
@@ -1408,27 +1451,40 @@ func (s *ClientService) DetachByEmailMany(inboundSvc *InboundService, email stri
 }
 
 func (s *ClientService) DeleteByEmail(inboundSvc *InboundService, email string, keepTraffic bool) (bool, error) {
+	return s.DeleteByEmailContext(context.Background(), inboundSvc, email, keepTraffic)
+}
+
+// DeleteByEmailContext checks request cancellation before committing each deletion.
+func (s *ClientService) DeleteByEmailContext(ctx context.Context, inboundSvc *InboundService, email string, keepTraffic bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
 	rec, err := s.GetRecordByEmail(nil, email)
 	if err == nil {
-		return s.Delete(inboundSvc, rec.Id, keepTraffic)
+		return s.deleteClient(ctx, inboundSvc, rec.Id, keepTraffic, "", "")
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
-	inboundIds, idsErr := s.findInboundIdsByClientEmail(email)
+	return s.deleteLegacyClientByEmail(ctx, inboundSvc, email, keepTraffic, clientDeleteTarget{})
+}
+
+// deleteLegacyClientByEmail handles settings-only memberships after the canonical row is gone.
+func (s *ClientService) deleteLegacyClientByEmail(ctx context.Context, inboundSvc *InboundService, email string, keepTraffic bool, noClientRecord clientDeleteTarget) (bool, error) {
+	inboundIds, idsErr := s.findInboundIdsByClientEmail(database.GetDB().WithContext(ctx), email)
 	if idsErr != nil {
 		return false, idsErr
 	}
 	if len(inboundIds) == 0 {
-		return false, common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))
+		return false, &clientAlreadyAbsentError{common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))}
 	}
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			nr, delErr := s.DelInboundClientByEmail(inboundSvc, ibId, email, keepTraffic, true)
+			nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, email, keepTraffic, true, &noClientRecord)
 			if errors.Is(delErr, ErrClientNotInInbound) {
 				return nr, nil
 			}
@@ -1439,22 +1495,31 @@ func (s *ClientService) DeleteByEmail(inboundSvc *InboundService, email string, 
 	if delErr != nil {
 		return needRestart, delErr
 	}
-	if !keepTraffic {
-		db := database.GetDB()
-		if err := db.Where("email = ?", email).Delete(&xray.ClientTraffic{}).Error; err != nil {
-			return needRestart, err
-		}
-		if err := clearGlobalTraffic(db, email); err != nil {
-			return needRestart, err
-		}
-		if err := db.Where("client_email = ?", email).Delete(&model.InboundClientIps{}).Error; err != nil {
-			return needRestart, err
-		}
-		if err := db.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error; err != nil {
-			return needRestart, err
-		}
+	if keepTraffic {
+		return needRestart, nil
 	}
-	return needRestart, nil
+	return needRestart, runSerializedTx(func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var currentID int
+		if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", email).Scan(&currentID).Error; err != nil {
+			return err
+		}
+		if currentID != 0 {
+			return errClientDeleteIncarnationChanged
+		}
+		if err := tx.Where("email = ?", email).Delete(&xray.ClientTraffic{}).Error; err != nil {
+			return err
+		}
+		if err := clearGlobalTraffic(tx, email); err != nil {
+			return err
+		}
+		if err := tx.Where("client_email = ?", email).Delete(&model.InboundClientIps{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("email = ?", email).Delete(&model.NodeClientTraffic{}).Error
+	})
 }
 
 func (s *ClientService) UpdateByEmail(inboundSvc *InboundService, email string, updated model.Client, limitHwid int, inboundFilter ...int) (bool, error) {

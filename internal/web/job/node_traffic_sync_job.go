@@ -41,9 +41,13 @@ type inboundSample struct {
 }
 
 type nodePollState struct {
-	busy                bool
-	cancel              context.CancelFunc
-	lastIP, lastGlobals time.Time
+	busy                        bool
+	cancel                      context.CancelFunc
+	lastIP, lastGlobals         time.Time
+	deleteCooldownUntil         time.Time
+	deleteCooldownGeneration    int64
+	consecutiveSnapshotFailures int
+	lastAccounting              time.Time
 }
 
 type nodeClientSample struct {
@@ -203,6 +207,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		state.busy = true
 		state.cancel = cancel
 		j.inFlight++
+		onlinePoll := j.inboundService.BeginNodeOnlinePoll(node.Id)
 		j.startWorker("node-traffic-sync:"+node.Name, func() {
 			defer func() {
 				cancel()
@@ -214,7 +219,9 @@ func (j *NodeTrafficSyncJob) Run() {
 			}()
 			if end, allowed := service.BeginDatabaseWork(); allowed {
 				defer end()
-				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll, state)
+			} else {
+				j.inboundService.FailNodeOnlinePoll(onlinePoll, "skipped")
 			}
 		})
 	}
@@ -561,9 +568,16 @@ func (j *NodeTrafficSyncJob) pushGlobals(pollCtx context.Context, node *model.No
 	}
 }
 
-func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration) {
+func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll, state *nodePollState) {
+	fail := func(reason string) {
+		if pollCtx.Err() != nil {
+			reason = "canceled"
+		}
+		j.inboundService.FailNodeOnlinePoll(onlinePoll, reason)
+	}
 	rt, err := mgr.RemoteFor(n)
 	if err != nil {
+		fail("lookup")
 		logger.Warningf("node traffic sync: remote lookup failed for %s: %v", n.Name, err)
 		return
 	}
@@ -577,18 +591,24 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 
 	justPushed := false
-	if n.ConfigDirty {
+	reconcileCoolingDown := state.deleteCooldownGeneration == n.ConfigDirtyAt && time.Now().Before(state.deleteCooldownUntil)
+	if n.ConfigDirty && !reconcileCoolingDown {
 		reconcileCtx, reconcileCancel := context.WithTimeout(pollCtx, nodeReconcileTimeout)
 		reconcileErr := j.inboundService.ReconcileNode(reconcileCtx, rt, n)
 		reconcileCancel()
+		state.deleteCooldownUntil = service.NodeClientDeleteRetryAt(reconcileErr)
+		state.deleteCooldownGeneration = n.ConfigDirtyAt
 		if pollCtx.Err() != nil {
+			fail("canceled")
 			return
 		}
 		if reconcileErr != nil {
 			// The dirty flag stays set so reconcile retries next tick, but traffic
 			// accounting must keep flowing: one rejected inbound used to starve the
 			// whole node's traffic/online sync forever (#5685).
-			logger.Warningf("node traffic sync: reconcile for %s failed, continuing with traffic pull: %v", n.Name, reconcileErr)
+			if !service.OnlyNodeClientDeleteCoolingDown(reconcileErr) {
+				logger.Warningf("node traffic sync: reconcile for %s failed, continuing with traffic pull: %v", n.Name, reconcileErr)
+			}
 		} else {
 			if clearErr := j.nodeService.ClearNodeDirty(n.Id, n.ConfigDirtyAt); clearErr != nil {
 				logger.Warningf("node traffic sync: clear dirty for %s failed: %v", n.Name, clearErr)
@@ -607,18 +627,30 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 	resetCancel()
 	if pollCtx.Err() != nil {
+		fail("canceled")
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(pollCtx, fetchTimeout)
+	ctx, cancel := context.WithTimeout(pollCtx, rt.SnapshotFetchBudget(fetchTimeout))
 	defer cancel()
 
 	fetchStarted := time.Now()
+	stamp, err := service.ReadNodeMovePollStamp(ctx, n.Id)
+	if err != nil {
+		fail("merge")
+		logger.Warningf("node traffic sync: read move state for %s failed: %v", n.Name, err)
+		return
+	}
 	snap, err := rt.FetchTrafficSnapshot(ctx)
 	prepareStarted := time.Now()
 	if err != nil {
-		logger.Warningf("node traffic sync: fetch from %s failed after %dms: %v", n.Name, prepareStarted.Sub(fetchStarted).Milliseconds(), err)
-		j.inboundService.ClearNodeOnlineClients(n.Id)
+		state.consecutiveSnapshotFailures++
+		failures := state.consecutiveSnapshotFailures
+		if failures&(failures-1) == 0 {
+			logger.Warningf("node traffic sync: node_id=%d fetch_ms=%d consecutive_failures=%d last_accounting=%s error=%v",
+				n.Id, prepareStarted.Sub(fetchStarted).Milliseconds(), failures, state.lastAccounting.Format(time.RFC3339), err)
+		}
+		fail("fetch")
 		return
 	}
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
@@ -626,7 +658,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	service.FilterNodeSnapshot(n, snap)
 	enabled, status, dirty, _, err := j.nodeService.NodeSyncState(n.Id)
 	if err != nil || !enabled || status != "online" {
-		j.inboundService.ClearNodeOnlineClients(n.Id)
+		fail("merge")
 		return
 	}
 	if !dirty {
@@ -644,20 +676,31 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		}
 	}
 	mergeStarted := time.Now()
-	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n.Id, snap, dirty, justPushed)
+	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n, snap, dirty, justPushed, onlinePoll, prepareStarted, stamp)
 	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
 		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
 		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
 	if err != nil {
+		if errors.Is(err, service.ErrStaleInboundMovePoll) {
+			fail("skipped")
+			return
+		}
+		fail("merge")
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return
+	}
+	state.lastAccounting = time.Now()
+	if state.consecutiveSnapshotFailures > 0 {
+		logger.Infof("node traffic sync recovered: node_id=%d failed_fetches=%d accounting_at=%s",
+			n.Id, state.consecutiveSnapshotFailures, state.lastAccounting.Format(time.RFC3339))
+		state.consecutiveSnapshotFailures = 0
 	}
 	if changed {
 		j.structural.set()
 	}
 	enabled, status, _, _, err = j.nodeService.NodeSyncState(n.Id)
 	if err != nil || !enabled || status != "online" || pollCtx.Err() != nil {
-		j.inboundService.ClearNodeOnlineClients(n.Id)
+		fail("merge")
 		return
 	}
 	j.recordNodeClientSpeed(pollCtx, n.Id, snap, time.Now())

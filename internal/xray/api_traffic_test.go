@@ -2,6 +2,7 @@ package xray
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ type fakeStatsServer struct {
 	rounds [][]*statsService.Stat
 	calls  map[string]int
 	fail   map[string]error
+	failOn map[string]int
 }
 
 // QueryStats answers each pattern from its own round counter and, like the core, matches
@@ -29,6 +31,9 @@ func (f *fakeStatsServer) QueryStats(_ context.Context, req *statsService.QueryS
 	}
 	round := f.calls[req.Pattern]
 	f.calls[req.Pattern]++
+	if failedRound, ok := f.failOn[req.Pattern]; ok && round == failedRound {
+		return nil, status.Error(codes.Unavailable, "one traffic family was unavailable")
+	}
 	if round >= len(f.rounds) {
 		round = len(f.rounds) - 1
 	}
@@ -235,5 +240,36 @@ func TestGetTrafficCountsClientsPastAnOversizedOutboundFamily(t *testing.T) {
 		if alice := clientTrafficByEmail(t, clients)["alice"]; alice == nil || alice.Up != 300 {
 			t.Fatalf("%s: alice = %+v, want 300 bytes up", name, alice)
 		}
+	}
+}
+
+func TestGetCompleteTrafficRetriesAPartialSampleWithoutLosingDeltas(t *testing.T) {
+	const inbound = "inbound>>>source>>>traffic>>>uplink"
+	const client = "user>>>alice>>>traffic>>>uplink"
+	api := startFakeStatsServer(t, &fakeStatsServer{
+		rounds: [][]*statsService.Stat{
+			{stat(inbound, 10), stat(client, 100)},
+			{stat(inbound, 20), stat(client, 150)},
+			{stat(inbound, 50), stat(client, 200)},
+		},
+		failOn: map[string]int{"inbound>>>": 1},
+	})
+	if _, _, err := api.GetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	tags, clients, err := api.GetCompleteTraffic(t.Context(), nil)
+	if err == nil || !strings.Contains(err.Error(), "inbound>>>:") || len(tags) != 0 || len(clients) != 0 {
+		t.Fatalf("partial sample = %v, %v, %v, want a failed inbound family", tags, clients, err)
+	}
+	coreChanged := errors.New("core changed")
+	if _, _, err := api.GetCompleteTraffic(t.Context(), func(context.Context) error { return coreChanged }); !errors.Is(err, coreChanged) {
+		t.Fatalf("confirmation = %v, want the core change", err)
+	}
+	tags, clients, err = api.GetCompleteTraffic(t.Context(), nil)
+	if err != nil || len(tags) != 1 || tags[0].Tag != "source" || tags[0].Up != 40 {
+		t.Fatalf("retry inbound deltas = %v, %v, want 40 bytes on source", tags, err)
+	}
+	if len(clients) != 1 || clients[0].Email != "alice" || clients[0].Up != 100 {
+		t.Fatalf("retry client deltas = %v, want 100 bytes for alice", clients)
 	}
 }
