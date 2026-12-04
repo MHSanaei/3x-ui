@@ -380,7 +380,9 @@ type InboundOption struct {
 	WgPublicKey    string `json:"wgPublicKey,omitempty"`
 	WgMtu          int    `json:"wgMtu,omitempty"`
 	WgDns          string `json:"wgDns,omitempty"`
-	MtprotoDomain  string `json:"mtprotoDomain,omitempty"`
+	// WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).
+	WgClientAllowedIPs string `json:"wgClientAllowedIPs,omitempty"`
+	MtprotoDomain      string `json:"mtprotoDomain,omitempty"`
 	// AwgServer carries the full AmneziaWG server block (keys, subnet,
 	// obfuscation params) so the clients page can render a downloadable
 	// per-client .conf without a second round trip.
@@ -441,34 +443,35 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 	}
 	out := make([]InboundOption, 0, len(rows))
 	for _, r := range rows {
-		wgPublicKey, wgMtu, wgDns := inboundWireguardHints(r.Protocol, r.Settings)
+		wg := inboundWireguardHints(r.Protocol, r.Settings)
 		netHint, secHint := inboundStreamHints(r.Protocol, r.StreamSettings, r.Settings)
 		shareAddrStrategy := r.ShareAddrStrategy
 		if shareAddrStrategy == "node" {
 			shareAddrStrategy = ""
 		}
 		out = append(out, InboundOption{
-			Id:                r.Id,
-			Remark:            r.Remark,
-			Tag:               r.Tag,
-			Protocol:          r.Protocol,
-			Port:              r.Port,
-			Enable:            r.Enable,
-			Network:           netHint,
-			Security:          secHint,
-			TlsFlowCapable:    !r.DisableFlow && inboundCanEnableTlsFlow(r.Protocol, r.StreamSettings, r.Settings),
-			SsMethod:          inboundShadowsocksMethod(r.Protocol, r.Settings),
-			WgPublicKey:       wgPublicKey,
-			WgMtu:             wgMtu,
-			WgDns:             wgDns,
-			MtprotoDomain:     inboundMtprotoDomain(r.Protocol, r.Settings),
-			AwgServer:         inboundAmneziaWGServer(r.Protocol, r.Settings),
-			TuicServer:        inboundTuicServer(r.Protocol, r.Settings),
-			NodeId:            r.NodeId,
-			NodeAddress:       r.NodeAddress,
-			Listen:            r.Listen,
-			ShareAddr:         r.ShareAddr,
-			ShareAddrStrategy: shareAddrStrategy,
+			Id:                 r.Id,
+			Remark:             r.Remark,
+			Tag:                r.Tag,
+			Protocol:           r.Protocol,
+			Port:               r.Port,
+			Enable:             r.Enable,
+			Network:            netHint,
+			Security:           secHint,
+			TlsFlowCapable:     !r.DisableFlow && inboundCanEnableTlsFlow(r.Protocol, r.StreamSettings, r.Settings),
+			SsMethod:           inboundShadowsocksMethod(r.Protocol, r.Settings),
+			WgPublicKey:        wg.PublicKey,
+			WgMtu:              wg.MTU,
+			WgDns:              wg.DNS,
+			WgClientAllowedIPs: wg.ClientAllowedIPs,
+			MtprotoDomain:      inboundMtprotoDomain(r.Protocol, r.Settings),
+			AwgServer:          inboundAmneziaWGServer(r.Protocol, r.Settings),
+			TuicServer:         inboundTuicServer(r.Protocol, r.Settings),
+			NodeId:             r.NodeId,
+			NodeAddress:        r.NodeAddress,
+			Listen:             r.Listen,
+			ShareAddr:          r.ShareAddr,
+			ShareAddrStrategy:  shareAddrStrategy,
 		})
 	}
 	return out, nil
@@ -512,19 +515,27 @@ func inboundStreamHints(protocol string, streamSettings string, settings string)
 	return netHint, secHint
 }
 
-func inboundWireguardHints(protocol string, settings string) (string, int, string) {
+type wireguardHints struct {
+	PublicKey        string
+	MTU              int
+	DNS              string
+	ClientAllowedIPs string
+}
+
+func inboundWireguardHints(protocol string, settings string) wireguardHints {
 	if protocol != string(model.WireGuard) || strings.TrimSpace(settings) == "" {
-		return "", 0, ""
+		return wireguardHints{}
 	}
 	var parsed struct {
-		PublicKey string `json:"publicKey"`
-		PubKey    string `json:"pubKey"`
-		SecretKey string `json:"secretKey"`
-		MTU       int    `json:"mtu"`
-		DNS       string `json:"dns"`
+		PublicKey        string `json:"publicKey"`
+		PubKey           string `json:"pubKey"`
+		SecretKey        string `json:"secretKey"`
+		MTU              int    `json:"mtu"`
+		DNS              string `json:"dns"`
+		ClientAllowedIPs string `json:"clientAllowedIPs"`
 	}
 	if err := json.Unmarshal([]byte(settings), &parsed); err != nil {
-		return "", 0, ""
+		return wireguardHints{}
 	}
 	publicKey := parsed.PublicKey
 	if publicKey == "" {
@@ -535,7 +546,7 @@ func inboundWireguardHints(protocol string, settings string) (string, int, strin
 			publicKey = derived
 		}
 	}
-	return publicKey, parsed.MTU, parsed.DNS
+	return wireguardHints{PublicKey: publicKey, MTU: parsed.MTU, DNS: parsed.DNS, ClientAllowedIPs: parsed.ClientAllowedIPs}
 }
 
 // inboundAmneziaWGServer returns the AmneziaWG server block for the clients
@@ -1387,6 +1398,9 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err
 	}
+	if err := validateClientConfigAllowedIPs(inbound.Protocol, inbound.Settings); err != nil {
+		return inbound, false, err
+	}
 	s.normalizeMtprotoSecret(inbound)
 	if err := s.normalizeMtprotoXrayPort(inbound, ""); err != nil {
 		return inbound, false, err
@@ -2131,6 +2145,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return inbound, false, err
 	}
 	if err := validateTunWfpBlockLeak(string(inbound.Protocol), inbound.Settings); err != nil {
+		return inbound, false, err
+	}
+	if err := validateClientConfigAllowedIPs(inbound.Protocol, inbound.Settings); err != nil {
 		return inbound, false, err
 	}
 	s.normalizeMtprotoSecret(inbound)

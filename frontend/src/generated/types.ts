@@ -1105,6 +1105,7 @@ export interface InboundOption {
   tag: string;
   tlsFlowCapable: boolean;
   tuicServer?: TuicServerSettings | null;
+  wgClientAllowedIPs?: string;
   wgDns?: string;
   wgMtu?: number;
   wgPublicKey?: string;
@@ -1493,6 +1494,7 @@ export interface RemoteInboundOption {
 }
 
 export interface ServerSettings {
+  clientAllowedIPs?: string;
   contentPaddingAddition?: string;
   disableCookies: boolean;
   externalInterface?: string;
