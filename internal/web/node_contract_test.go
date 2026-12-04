@@ -496,12 +496,18 @@ func TestMasterNodeContract(t *testing.T) {
 						return fmt.Errorf("receiver did not advertise bound deletion")
 					}
 					id, version, err := master.BindClientDelete(ctx, "c2", "")
-					if err != nil || id != 0 {
-						return fmt.Errorf("absent binding: id=%d err=%v", id, err)
+					if err != nil {
+						return fmt.Errorf("check absent binding: %w", err)
+					}
+					if id != 0 {
+						return fmt.Errorf("absent binding returned record ID %d", id)
 					}
 					result, err := master.DeleteBoundClient(ctx, "c2", version, id)
-					if err != nil || !result.DownstreamPending {
-						return fmt.Errorf("absence without runtime inspection: %+v %v", result, err)
+					if err != nil {
+						return fmt.Errorf("verify absent client: %w", err)
+					}
+					if !result.DownstreamPending {
+						return fmt.Errorf("absence without runtime inspection: %+v", result)
 					}
 					return nil
 				}, nil},

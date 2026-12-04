@@ -144,12 +144,6 @@ func NodeClientDeleteRetryAt(err error) time.Time {
 
 // OnlyNodeClientDeleteCoolingDown excludes independent failures joined by reconciliation.
 func OnlyNodeClientDeleteCoolingDown(err error) bool {
-	if err == ErrNodeClientDeleteCoolingDown {
-		return true
-	}
-	if _, ok := err.(*nodeClientDeleteCooldown); ok {
-		return true
-	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		causes := joined.Unwrap()
 		for _, cause := range causes {
@@ -159,7 +153,10 @@ func OnlyNodeClientDeleteCoolingDown(err error) bool {
 		}
 		return len(causes) != 0
 	}
-	return false
+	if cause := errors.Unwrap(err); cause != nil {
+		return OnlyNodeClientDeleteCoolingDown(cause)
+	}
+	return errors.Is(err, ErrNodeClientDeleteCoolingDown)
 }
 
 // Reconciliation holds the exclusive node turn while delivering one bounded
