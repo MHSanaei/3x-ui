@@ -491,6 +491,26 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"Bound deletion verifies an absent target without treating the unavailable runtime as complete", []string{"SupportsBoundClientDelete", "BindClientDelete", "DeleteBoundClient"}, func() error {
+					if supported, err := master.SupportsBoundClientDelete(ctx); err != nil || !supported {
+						return fmt.Errorf("receiver did not advertise bound deletion")
+					}
+					id, version, err := master.BindClientDelete(ctx, "c2", "")
+					if err != nil || id != 0 {
+						return fmt.Errorf("absent binding: id=%d err=%v", id, err)
+					}
+					result, err := master.DeleteBoundClient(ctx, "c2", version, id)
+					if err != nil || !result.DownstreamPending {
+						return fmt.Errorf("absence without runtime inspection: %+v %v", result, err)
+					}
+					return nil
+				}, nil},
+				{"Legacy-only delete is denied after a receiver upgrade", []string{"DeleteLegacyClient"}, func() error {
+					if _, err := master.DeleteLegacyClient(ctx, "c2"); err == nil {
+						return fmt.Errorf("receiver accepted a legacy-only delete")
+					}
+					return nil
+				}, nil},
 				{"DelInbound removes the inbound", []string{"DelInbound"}, func() error {
 					return master.DelInbound(ctx, masterInbound("updated", false))
 				}, func(t *testing.T) {
@@ -538,6 +558,7 @@ func TestMasterNodeContract(t *testing.T) {
 
 // Remote methods that never reach the node, or that this table must not run.
 var remoteMethodsOutsideContract = map[string]string{
+	"SnapshotFetchBudget":         "local retry budgeting",
 	"Name":                        "local label",
 	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
 	"AdoptInboundAlias":           "local alias bookkeeping",

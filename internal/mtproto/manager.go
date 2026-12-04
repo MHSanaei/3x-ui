@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -163,8 +164,9 @@ type managed struct {
 
 // Manager owns the set of running mtg processes keyed by inbound id.
 type Manager struct {
-	mu    sync.Mutex
-	procs map[int]*managed
+	credentialEpoch atomic.Uint64
+	mu              sync.Mutex
+	procs           map[int]*managed
 	// swept records that the one-time startup cleanup of orphaned mtg
 	// processes (survivors of a previous x-ui run) has already run.
 	swept bool
@@ -283,6 +285,8 @@ const (
 func (m *Manager) Ensure(inst Instance) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.sweepOrphansLocked()
 	return m.ensureLocked(inst)
 }
@@ -415,6 +419,8 @@ func (m *Manager) ClientPresence(email string) (present, known bool) {
 func (m *Manager) Remove(id int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	if cur, ok := m.procs[id]; ok {
 		if err := cur.proc.Stop(); err != nil && cur.proc.IsRunning() {
 			logger.Warningf("mtproto: stopping inbound %d failed: %v", id, err)
@@ -432,6 +438,8 @@ func (m *Manager) Remove(id int) {
 func (m *Manager) Reconcile(desired []Instance) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.sweepOrphansLocked()
 	want := make(map[int]struct{}, len(desired))
 	for _, inst := range desired {
@@ -458,6 +466,8 @@ func (m *Manager) Reconcile(desired []Instance) {
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	for id, cur := range m.procs {
 		_ = cur.proc.Stop()
 		_ = os.Remove(configPathForID(id))
@@ -578,6 +588,9 @@ func activeIPsSince(prev map[string]map[string]int64, users map[string]statsUser
 	}
 	return out
 }
+
+// CredentialEpoch changes around each credential inventory mutation.
+func (m *Manager) CredentialEpoch() uint64 { return m.credentialEpoch.Load() }
 
 func (m *Manager) HasRunning() bool {
 	m.mu.Lock()

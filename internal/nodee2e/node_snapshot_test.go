@@ -46,15 +46,19 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 			master.start()
 			node.start()
 			var catalogs, lists, compact, full, unchanged, clientAdds atomic.Int32
-			var dropDeleteReply, verifiedDelete atomic.Bool
+			var dropDeleteReply, verifiedDelete, interruptSnapshot, interruptedSnapshot atomic.Bool
 			target, err := url.Parse(node.url())
 			if err != nil {
 				t.Fatal(err)
 			}
 			proxy := httputil.NewSingleHostReverseProxy(target)
 			proxy.ModifyResponse = func(response *http.Response) error {
-				if response.Request.URL.Path == "/panel/api/clients/del/matrix-added" && version.compact {
+				path := response.Request.URL.Path
+				boundDelete := path == "/panel/api/clients/del" && response.Request.Method == http.MethodDelete &&
+					response.Request.URL.Query().Get("email") == "matrix-added"
+				if version.compact && (path == "/panel/api/clients/del/matrix-added" || boundDelete) {
 					if dropDeleteReply.Swap(false) {
+						interruptSnapshot.Store(true)
 						return fmt.Errorf("fixture dropped the first client-delete response")
 					}
 					body, err := matrixResponseJSON(response)
@@ -72,6 +76,18 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 					return nil
 				}
 				if response.Request.URL.Path != "/panel/api/inbounds/trafficSnapshot" || response.StatusCode != http.StatusOK {
+					return nil
+				}
+				if interruptSnapshot.Swap(false) {
+					data, err := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if err != nil {
+						return err
+					}
+					response.Body = io.NopCloser(bytes.NewReader(data[:len(data)/2]))
+					response.ContentLength = int64(len(data))
+					response.Header.Set("Content-Length", strconv.Itoa(len(data)))
+					interruptedSnapshot.Store(true)
 					return nil
 				}
 				data, err := matrixResponseJSON(response)
@@ -220,7 +236,9 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				ib, ok := node.inboundOnPort(inboundPort)
 				removed := ok && ib.client("matrix-added") == nil
 				verified := verifiedDelete.Load()
-				return removed && (!version.compact || verified), fmt.Sprintf("removed=%v verified=%v", removed, verified)
+				interrupted := interruptedSnapshot.Load()
+				return removed && (!version.compact || verified && interrupted),
+					fmt.Sprintf("removed=%v verified=%v snapshot_interrupted=%v", removed, verified, interrupted)
 			})
 		})
 	}

@@ -27,6 +27,7 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 	}
 	verifier, ok := mgr.Local().(interface {
 		VerifyClientAbsent(context.Context, string) (bool, error)
+		ClientCredentialEpoch() [5]uint64
 	})
 	if !ok {
 		return false, nil
@@ -39,6 +40,12 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 		return false, nil
 	}
 	appliedConfig := process.GetConfig()
+	credentialEpoch := verifier.ClientCredentialEpoch()
+	for _, epoch := range credentialEpoch {
+		if epoch%2 != 0 {
+			return false, nil
+		}
+	}
 	absent, err := verifier.VerifyClientAbsent(ctx, email)
 	if err != nil {
 		return false, err
@@ -66,5 +73,6 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 	}
 	defer lock.Unlock()
 	return process == currentXrayProcess() && appliedConfig == process.GetConfig() &&
-		pendingXrayRestart.Load() == nil && !isNeedXrayReconcile.Load(), ctx.Err()
+		pendingXrayRestart.Load() == nil && !isNeedXrayReconcile.Load() &&
+		credentialEpoch == verifier.ClientCredentialEpoch(), ctx.Err()
 }

@@ -1124,10 +1124,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 var errClientDeleteIncarnationChanged = errors.New("client changed while deletion was in progress")
 
 func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic bool) (bool, error) {
-	return s.deleteClient(context.Background(), inboundSvc, id, keepTraffic)
+	return s.deleteClient(context.Background(), inboundSvc, id, keepTraffic, "", "")
 }
 
-func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundService, id int, keepTraffic bool) (bool, error) {
+func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundService, id int, keepTraffic bool, email, identity string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -1135,6 +1135,10 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 	if err != nil {
 		return false, err
 	}
+	if identity != "" && (existing.Email != email || existing.ClientDeleteVersion() != identity) {
+		return false, errClientDeleteIncarnationChanged
+	}
+	target := clientDeleteTarget{id: id, identity: identity}
 	tombstoneClientEmail(existing.Email)
 
 	inboundIds, err := s.GetInboundIdsForRecord(id)
@@ -1163,7 +1167,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 			continue
 		}
 		applies = append(applies, inboundApply{id: ibId, nodeID: inbound.NodeID, run: func() (bool, error) {
-			nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, existing.Email, keepTraffic, true, &id)
+			nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, existing.Email, keepTraffic, true, &target)
 			// The client is already absent from this inbound (data drift or a
 			// retried delete). Skip it — deletion stays idempotent.
 			if errors.Is(delErr, ErrClientNotInInbound) {
@@ -1198,6 +1202,11 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		}
 		if currentID != id {
 			return errClientDeleteIncarnationChanged
+		}
+		if identity != "" {
+			if err := target.check(tx, existing.Email); err != nil {
+				return err
+			}
 		}
 		var attached []int
 		if err := tx.Table("client_inbounds").
@@ -1443,7 +1452,7 @@ func (s *ClientService) DeleteByEmailContext(ctx context.Context, inboundSvc *In
 	}
 	rec, err := s.GetRecordByEmail(nil, email)
 	if err == nil {
-		return s.deleteClient(ctx, inboundSvc, rec.Id, keepTraffic)
+		return s.deleteClient(ctx, inboundSvc, rec.Id, keepTraffic, "", "")
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
@@ -1455,7 +1464,7 @@ func (s *ClientService) DeleteByEmailContext(ctx context.Context, inboundSvc *In
 	if len(inboundIds) == 0 {
 		return false, &clientAlreadyAbsentError{common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))}
 	}
-	var noClientRecord int
+	var noClientRecord clientDeleteTarget
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {

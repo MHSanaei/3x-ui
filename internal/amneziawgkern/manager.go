@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
@@ -57,11 +58,12 @@ type host interface {
 // Manager owns the running kernel interfaces keyed by inbound id, mirroring
 // internal/amneziawgnet.Manager's shape so callers can hold either behind the same call sites.
 type Manager struct {
-	mu         sync.Mutex
-	ifaces     map[int]*managed
-	generation uint64
-	host       host
-	confDir    string
+	credentialEpoch atomic.Uint64
+	mu              sync.Mutex
+	ifaces          map[int]*managed
+	generation      uint64
+	host            host
+	confDir         string
 }
 
 var (
@@ -85,6 +87,8 @@ func newManager(h host, confDir string) *Manager {
 func (m *Manager) Ensure(d Desired) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	return m.ensureLocked(d)
 }
 
@@ -335,6 +339,8 @@ func (m *Manager) verifyLiveInterface(name, config string) error {
 func (m *Manager) Reconcile(desired []Desired) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 
 	want := make(map[int]struct{}, len(desired))
 	for _, d := range desired {
@@ -380,6 +386,8 @@ func (m *Manager) Reconcile(desired []Desired) {
 func (m *Manager) Remove(id int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	return m.teardown(id)
 }
 
@@ -388,6 +396,8 @@ func (m *Manager) Remove(id int) error {
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 
 	for id := range m.ifaces {
 		if err := m.teardown(id); err != nil {
@@ -407,6 +417,9 @@ func (m *Manager) ManagedIDs() []int {
 	slices.Sort(ids)
 	return ids
 }
+
+// CredentialEpoch changes around each credential inventory mutation.
+func (m *Manager) CredentialEpoch() uint64 { return m.credentialEpoch.Load() }
 
 // HasRunning reports whether any kernel interface is currently managed.
 func (m *Manager) HasRunning() bool {

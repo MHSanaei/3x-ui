@@ -1324,6 +1324,13 @@ export const sections: readonly Section[] = [
           'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteBinding',
+            in: 'query',
+            type: 'string',
+            desc: 'Internal node push. Resolve the record ID for the expected client identity.',
+            optional: true,
+          },
         ],
         response:
           '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ]\n  }\n}',
@@ -1530,6 +1537,19 @@ export const sections: readonly Section[] = [
             desc: 'Pass 1 to retain the xray_client_traffic row after deletion.',
             optional: true,
           },
+        ],
+        ...clientNodeApplyResponse,
+      },
+      {
+        method: 'DELETE',
+        path: '/panel/api/clients/del',
+        summary: 'Apply a client delete against the receiver record previously identified by a node push.',
+        description:
+          'Requires the authenticated node push header and the binding returned by GET /clients/get. Replays retain the original record ID. Record ID zero requests absence verification only.',
+        params: [
+          { name: 'email', in: 'query', type: 'string', desc: 'Client email.' },
+          { name: 'identity', in: 'query', type: 'string', desc: 'Expected client identity digest.' },
+          { name: 'recordId', in: 'query', type: 'integer', desc: 'The previously bound node record ID.' },
         ],
         ...clientNodeApplyResponse,
       },

@@ -75,6 +75,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/update", a.update)
 	g.POST("/update/:email", a.update)
 	g.POST("/del", a.delete)
+	g.DELETE("/del", a.delete)
 	g.POST("/del/:email", a.delete)
 	g.POST("/:email/attach", a.attach)
 	g.POST("/:email/detach", a.detach)
@@ -215,6 +216,11 @@ func (a *ClientController) get(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.Request.URL.Query().Has("deleteBinding") && c.GetHeader(wirecodec.MasterPushHeader) == "1" {
+		id, version, err := a.clientService.BindNodeClientDelete(c.Request.Context(), email, c.Query("deleteBinding"))
+		jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), gin.H{"deleteRecordId": id, "deleteVersion": version}, err)
+		return
+	}
 	rec, err := a.clientService.GetRecordByEmail(nil, email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
@@ -335,12 +341,33 @@ func (a *ClientController) delete(c *gin.Context) {
 	}
 	keepTraffic := c.Query("keepTraffic") == "1"
 	clientSvc := a.clientService.TrackNodeApplies()
-	nodeOutcome := c.Query("deleteOutcome") == "1" && c.GetHeader(wirecodec.MasterPushHeader) == "1"
+	masterPush := c.GetHeader(wirecodec.MasterPushHeader) == "1"
+	bound := c.Request.Method == http.MethodDelete
+	if !bound && masterPush && c.Query("legacyOnly") == "1" {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("receiver now requires a bound deletion"))
+		return
+	}
+	nodeOutcome := masterPush && (bound || c.Query("deleteOutcome") == "1")
+	if bound && !masterPush {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("bound deletion requires a node push"))
+		return
+	}
 	deleteCtx := context.Background()
 	if nodeOutcome {
 		deleteCtx = c.Request.Context()
 	}
-	needRestart, err := clientSvc.DeleteByEmailContext(deleteCtx, &a.inboundService, email, keepTraffic)
+	var needRestart bool
+	var err error
+	if bound {
+		id, parseErr := strconv.Atoi(c.Query("recordId"))
+		if parseErr != nil || id < 0 {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("invalid bound record"))
+			return
+		}
+		needRestart, err = clientSvc.DeleteBoundNodeClient(deleteCtx, &a.inboundService, email, c.Query("identity"), id)
+	} else {
+		needRestart, err = clientSvc.DeleteByEmailContext(deleteCtx, &a.inboundService, email, keepTraffic)
+	}
 	// Flagged before the error check: a partly-applied delete already removed
 	// the client from the inbounds that succeeded, and those need the restart.
 	if needRestart {

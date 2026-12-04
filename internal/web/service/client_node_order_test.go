@@ -593,19 +593,137 @@ func TestNodeDeleteCommitChecksIncarnationAndCancellation(t *testing.T) {
 	svc := &ClientService{}
 	inbounds := &InboundService{}
 
-	staleID := record.Id + 1
-	if _, err := svc.delInboundClientByEmail(t.Context(), inbounds, inbound.Id, email, false, true, &staleID); !errors.Is(err, errClientDeleteIncarnationChanged) {
+	stale := clientDeleteTarget{id: record.Id + 1}
+	if _, err := svc.delInboundClientByEmail(t.Context(), inbounds, inbound.Id, email, false, true, &stale); !errors.Is(err, errClientDeleteIncarnationChanged) {
 		t.Fatalf("stale delete reached the current incarnation: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := svc.delInboundClientByEmail(ctx, inbounds, inbound.Id, email, false, true, &record.Id); !errors.Is(err, context.Canceled) {
+	if _, err := svc.delInboundClientByEmail(ctx, inbounds, inbound.Id, email, false, true, &clientDeleteTarget{id: record.Id}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled delete passed the mutation fence: %v", err)
 	}
 	got, err := inbounds.GetInbound(inbound.Id)
 	if err != nil || !strings.Contains(got.Settings, email) {
 		t.Fatalf("rejected deletions changed the inbound: %v", err)
 	}
+}
+
+func TestBoundNodeDeleteRejectsRecreatedRecordWithSameCredentials(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	const email = "rebound-delete@example.test"
+	db := database.GetDB()
+	original := &model.ClientRecord{Email: email, UUID: uuid.NewString(), SubID: "recreated"}
+	if err := db.Create(original).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &ClientService{}
+	identity := original.ClientDeleteIdentity()
+	binding, version, err := svc.BindNodeClientDelete(t.Context(), email, identity)
+	if err != nil || binding != original.Id {
+		t.Fatalf("bind original: %d %v", binding, err)
+	}
+	if err := db.Delete(original).Error; err != nil {
+		t.Fatal(err)
+	}
+	replacement := *original
+	replacement.Id = 0
+	if err := db.Create(&replacement).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DeleteBoundNodeClient(t.Context(), &InboundService{}, email, version, binding); !errors.Is(err, errClientDeleteIncarnationChanged) {
+		t.Fatalf("stale bound request did not reject the replacement: %v", err)
+	}
+	if got := lookupClientRecord(t, email); got.Id != replacement.Id {
+		t.Fatalf("bound replay altered replacement: %+v", got)
+	}
+}
+
+func TestNodeDeleteCooldownDoesNotMaskIndependentFailure(t *testing.T) {
+	deadline := time.Now().Add(time.Second)
+	cooldown := &nodeClientDeleteCooldown{until: deadline}
+	if got := NodeClientDeleteRetryAt(errors.Join(cooldown)); !got.Equal(deadline) {
+		t.Fatalf("delete retry time = %v, want %v", got, deadline)
+	}
+	mixed := errors.Join(cooldown, errors.New("independent reconcile failure"))
+	if OnlyNodeClientDeleteCoolingDown(mixed) || !NodeClientDeleteRetryAt(mixed).IsZero() {
+		t.Fatal("mixed failure was classified as a delete cooldown")
+	}
+}
+
+func TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	const email, tag = "accounting-recovery@example.test", "in-46024"
+	const deleted = "pending-recovery@example.test"
+	var up atomic.Int64
+	up.Store(100)
+	var interrupted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := map[string]any{"success": true}
+		switch r.URL.Path {
+		case "/panel/api/clients/del/" + deleted:
+			http.Error(w, "fixture delete unavailable", http.StatusServiceUnavailable)
+			return
+		case "/panel/api/inbounds/catalog":
+			reply["obj"] = []map[string]any{{"id": 17, "tag": tag}}
+		case "/panel/api/inbounds/list":
+			if interrupted.Load() {
+				w.Header().Set("Content-Length", "1024")
+				fmt.Fprint(w, `{"success":true`)
+				return
+			}
+			reply["obj"] = []*model.Inbound{{
+				Id: 17, Tag: tag, Protocol: model.VLESS, Enable: true,
+				Settings:    `{"clients":[{"email":"accounting-recovery@example.test","enable":true}]}`,
+				ClientStats: []xray.ClientTraffic{{Id: 1, InboundId: 17, Email: email, Enable: true, Up: up.Load()}},
+			}}
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	t.Cleanup(server.Close)
+	db := database.GetDB()
+	node := reconcileTestNode(t, server, "combined-fault", "all", nil)
+	rt := runtime.NewRemote(node, nil)
+	createNodeInboundWithClient(t, db, node.Id, tag, 46024, email)
+	svc := &InboundService{}
+	pull := func(dirty bool) error {
+		snapshot, err := rt.FetchTrafficSnapshot(t.Context())
+		if err != nil {
+			return err
+		}
+		_, err = svc.SetRemoteTraffic(node.Id, snapshot, dirty, false)
+		return err
+	}
+	if err := pull(false); err != nil {
+		t.Fatal(err)
+	}
+	row := model.NodePendingClientDelete{NodeId: node.Id, Email: deleted, Generation: uuid.NewString()}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	up.Store(180)
+	interrupted.Store(true)
+	if err := svc.ReconcileNode(t.Context(), rt, node); err == nil {
+		t.Fatal("expected pending delete RPC failure")
+	}
+	if err := pull(true); err == nil {
+		t.Fatal("interrupted snapshot was accepted")
+	}
+	var baseline model.NodeClientTraffic
+	if err := db.Where("node_id = ? AND email = ?", node.Id, email).Take(&baseline).Error; err != nil || baseline.Up != 100 {
+		t.Fatalf("failed fetch advanced the accounting baseline: %d (%v)", baseline.Up, err)
+	}
+	var pending int64
+	if err := sameNodeClientDelete(db, row).Count(&pending).Error; err != nil || pending != 1 {
+		t.Fatalf("failed delivery lost its generation: %d (%v)", pending, err)
+	}
+	interrupted.Store(false)
+	for range 2 {
+		if err := pull(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertUpDown(t, readTraffic(t, db, email), 80, 0, "recovered traffic counted once")
 }
 
 func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {

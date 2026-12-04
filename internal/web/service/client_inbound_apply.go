@@ -1248,7 +1248,7 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 	return s.delInboundClientByEmail(context.Background(), inboundSvc, inboundId, email, keepTraffic, fullDelete, nil)
 }
 
-func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, expectedClientID *int) (restartNeeded bool, saveErr error) {
+func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundId)
 	defer mutation.close()
@@ -1346,13 +1346,9 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if expectedClientID != nil {
-			var currentID int
-			if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", email).Scan(&currentID).Error; err != nil {
+		if target != nil {
+			if err := target.check(tx, email); err != nil {
 				return err
-			}
-			if currentID != *expectedClientID {
-				return errClientDeleteIncarnationChanged
 			}
 		}
 		if !emailShared && !keepTraffic {

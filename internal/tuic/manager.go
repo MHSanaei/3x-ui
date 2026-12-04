@@ -3,6 +3,7 @@ package tuic
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -16,10 +17,11 @@ type managed struct {
 }
 
 type Manager struct {
-	mu             sync.Mutex
-	servers        map[int]*managed
-	lastStartErr   map[int]string
-	pendingTraffic map[string]ClientTrafficDelta
+	credentialEpoch atomic.Uint64
+	mu              sync.Mutex
+	servers         map[int]*managed
+	lastStartErr    map[int]string
+	pendingTraffic  map[string]ClientTrafficDelta
 }
 
 var (
@@ -37,6 +39,9 @@ func GetManager() *Manager {
 	})
 	return managerInstance
 }
+
+// CredentialEpoch changes around each credential inventory mutation.
+func (m *Manager) CredentialEpoch() uint64 { return m.credentialEpoch.Load() }
 
 func (m *Manager) HasRunning() bool {
 	m.mu.Lock()
@@ -64,6 +69,8 @@ func (m *Manager) HasClient(email string) bool {
 func (m *Manager) Ensure(inst Instance) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	return m.ensureLocked(inst)
 }
 
@@ -235,6 +242,8 @@ func (m *Manager) AddTestTraffic(id int, email string, up, down int64) bool {
 func (m *Manager) Remove(id int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.removeLocked(id)
 }
 
@@ -249,6 +258,8 @@ func (m *Manager) removeLocked(id int) {
 func (m *Manager) Reconcile(desired []Instance) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 
 	desiredMap := make(map[int]Instance, len(desired))
 	for _, inst := range desired {
@@ -269,6 +280,8 @@ func (m *Manager) Reconcile(desired []Instance) {
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	for _, mg := range m.servers {
 		m.stopAndDrainLocked(mg)
 	}

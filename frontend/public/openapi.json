@@ -11445,6 +11445,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "deleteBinding",
+            "in": "query",
+            "required": false,
+            "description": "Internal node push. Resolve the record ID for the expected client identity.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -12070,6 +12079,91 @@
             "in": "query",
             "required": false,
             "description": "Pass 1 to retain the xray_client_traffic row after deletion.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/ClientNodeApplyResponse"
+                        },
+                        {
+                          "type": "object",
+                          "nullable": true,
+                          "enum": [
+                            null
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "deleteOutcome": "",
+                    "nodePending": true,
+                    "nodeResults": [
+                      {
+                        "nodeId": 7,
+                        "reason": "timeout",
+                        "status": "pending"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Apply a client delete against the receiver record previously identified by a node push.",
+        "operationId": "delete_panel_api_clients_del",
+        "description": "Requires the authenticated node push header and the binding returned by GET /clients/get. Replays retain the original record ID. Record ID zero requests absence verification only.",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "description": "Client email.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "query",
+            "required": true,
+            "description": "Expected client identity digest.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recordId",
+            "in": "query",
+            "required": true,
+            "description": "The previously bound node record ID.",
             "schema": {
               "type": "integer"
             }
