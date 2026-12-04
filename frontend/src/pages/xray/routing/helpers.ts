@@ -45,10 +45,33 @@ export function originalRuleIndex(rows: RuleRow[], positionalIndex: number): num
 
 export function csv(value?: string): string[] {
   if (!value) return [];
-  return String(value)
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const src = String(value);
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}' && depth > 0) depth--;
+    else if (ch === ',' && depth === 0) {
+      const item = src.slice(start, i).trim();
+      if (item) out.push(item);
+      start = i + 1;
+    }
+  }
+  const tail = src.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+export function toMatcherEntries(value: unknown): string[] {
+  if (value == null) return [];
+  if (Array.isArray(value)) return value.map((v) => String(v)).filter(Boolean);
+  return csv(String(value));
 }
 
 export function chipPreviewParts(parts: string[]): string {

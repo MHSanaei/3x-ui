@@ -368,4 +368,78 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
     expect(saved.sourceIP).toEqual(['::0/0']);
     expect(saved).not.toHaveProperty('source');
   });
+
+  it('preserves comma-bearing domain/domains regexp matchers on unrelated edits, explicit regexp edits, and clears both aliases', () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+    const regexpMatcher = 'regexp:^a{1,3}[.]example$';
+
+    const domainsRender = renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domains: [regexpMatcher],
+          user: ['user,alias@example.com'],
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const selects = screen.getAllByRole('combobox');
+    const outboundSelect = selects[selects.length - 2];
+    fireEvent.mouseDown(outboundSelect);
+    fireEvent.click(screen.getByText('proxy', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    let saved = onConfirm.mock.calls[0][0];
+    expect(saved.domain).toEqual([regexpMatcher]);
+    expect(saved.user).toEqual(['user,alias@example.com']);
+    expect(saved.outboundTag).toBe('proxy');
+    expect(saved).not.toHaveProperty('domains');
+
+    domainsRender.unmount();
+
+    const domainRender = renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domain: [regexpMatcher],
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // No-op save keeps single regex entry intact.
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    saved = onConfirm.mock.calls[1][0];
+    expect(saved.domain).toEqual([regexpMatcher]);
+
+    // Explicitly editing alongside another matcher preserves {1,3} while splitting at the outer comma.
+    const domainInput = screen.getByPlaceholderText('google.com, geosite:cn') as HTMLInputElement;
+    fireEvent.change(domainInput, { target: { value: `${regexpMatcher}, geosite:cn` } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    saved = onConfirm.mock.calls[2][0];
+    expect(saved.domain).toEqual([regexpMatcher, 'geosite:cn']);
+
+    // Explicitly clearing removes both domain and domains aliases.
+    fireEvent.change(domainInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    saved = onConfirm.mock.calls[3][0];
+    expect(saved).not.toHaveProperty('domain');
+    expect(saved).not.toHaveProperty('domains');
+
+    domainRender.unmount();
+  });
 });

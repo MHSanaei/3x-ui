@@ -405,4 +405,23 @@ func TestGetXrayConfig_SourceAndDomainsAliasSemanticsPreserved(t *testing.T) {
 	if !ipNet.Contains(net.ParseIP("2001:db8::1")) || ipNet.Contains(net.ParseIP("192.0.2.1")) {
 		t.Fatalf("expected ::0/0 rule to match IPv6 and exclude IPv4, got %s", ipNet.String())
 	}
+
+	t.Run("comma-bearing regexp quantifiers preserve compiled matcher across domain/domains canonicalization", func(t *testing.T) {
+		canonical := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["regexp:^a{1,3}[.]example$"],"outboundTag":"direct"}]}}`)
+		for _, rawRule := range []string{
+			`{"type":"field","domain":["regexp:^a{1,3}[.]example$"],"outboundTag":"direct"}`,
+			`{"type":"field","domains":["regexp:^a{1,3}[.]example$"],"outboundTag":"direct"}`,
+		} {
+			orig := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[` + rawRule + `]}}`)
+			if !proto.Equal(orig, canonical) {
+				t.Fatalf("compiled router config changed for %s", rawRule)
+			}
+		}
+
+		// Verify splitting on comma changes the compiled routing matcher semantics.
+		brokenBuilt := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["regexp:^a{1","3}[.]example$"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(canonical, brokenBuilt) {
+			t.Fatalf("expected broken split regexp quantifier to alter compiled router config")
+		}
+	})
 }

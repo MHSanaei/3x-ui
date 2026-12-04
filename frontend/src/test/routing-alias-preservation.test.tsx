@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
 
 import { useXraySetting } from '@/hooks/useXraySetting';
 import { RoutingTab } from '@/pages/xray/routing';
@@ -133,18 +134,37 @@ describe('RoutingTab + useXraySetting end-to-end alias and unknown-field preserv
     expect(within(table).queryByText('should-not-win.example')).toBeNull();
     expect(within(table).queryByText('192.0.2.0/24')).toBeNull();
 
+    // Edit row 0 (the reporter's source + ip rule) via the table modal, change only outboundTag,
+    // and verify source restriction and ip are preserved while other rows and strategy edits stay intact.
+    const editButtons = within(table).getAllByRole('button', { name: /^edit$/i });
+    fireEvent.click(editButtons[0]);
+    const dialog = await screen.findByRole('dialog');
+    const dialogComboboxes = within(dialog).getAllByRole('combobox');
+    const outboundSelect = dialogComboboxes[dialogComboboxes.length - 2];
+    fireEvent.mouseDown(outboundSelect);
+    const directOptions = await screen.findAllByText('direct', {
+      selector: '.ant-select-item-option-content',
+    });
+    fireEvent.click(directOptions[directOptions.length - 1]);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
+
     // Unrelated settings edit preserves every unopened rule and unknown key in Advanced JSON state.
     fireEvent.click(screen.getByRole('button', { name: 'change-strategy' }));
     const afterStrategy = JSON.parse(screen.getByTestId('adv-json').textContent || '{}');
     expect(afterStrategy.routing.domainStrategy).toBe('IPIfNonMatch');
-    expect(afterStrategy.routing.rules[0].source).toEqual(['::0/0']);
+    expect(afterStrategy.routing.rules[0]).toMatchObject({
+      ip: ['geoip:cn'],
+      sourceIP: ['::0/0'],
+      outboundTag: 'direct',
+    });
+    expect(afterStrategy.routing.rules[0]).not.toHaveProperty('source');
     expect(afterStrategy.routing.rules[1]).toMatchObject({
       domainMatcher: 'mph',
       futureMatcher: { enabled: true },
       domains: ['full:second.example'],
     });
 
-    // Save to backend and verify POST /panel/api/xray/update retains every rule and unknown field.
+    // Save to backend and verify POST /panel/api/xray/update retains updated row 0 and unopened row 1.
     fireEvent.click(screen.getByRole('button', { name: 'save-all' }));
     await waitFor(() =>
       expect(postSpy).toHaveBeenCalledWith(
@@ -154,7 +174,11 @@ describe('RoutingTab + useXraySetting end-to-end alias and unknown-field preserv
     );
     const updateCall = postSpy.mock.calls.find(([p]) => p === '/panel/api/xray/update');
     const persisted = JSON.parse((updateCall![1] as { xraySetting: string }).xraySetting);
-    expect(persisted.routing.rules[0]).toMatchObject({ ip: ['geoip:cn'], source: ['::0/0'] });
+    expect(persisted.routing.rules[0]).toMatchObject({
+      ip: ['geoip:cn'],
+      sourceIP: ['::0/0'],
+      outboundTag: 'direct',
+    });
     expect(persisted.routing.rules[1]).toMatchObject({
       domainMatcher: 'mph',
       futureMatcher: { enabled: true },
@@ -168,14 +192,14 @@ describe('RoutingTab + useXraySetting end-to-end alias and unknown-field preserv
     });
   });
 
-  it('export and import roundtrip preserves source, domains, and unknown matcher fields', async () => {
+  it('export and import roundtrip preserves source, domains, regexp matchers, and unknown matcher fields', async () => {
     const initialXraySetting = {
       routing: {
         rules: [
           {
             type: 'field',
             source: ['::0/0'],
-            domains: ['geosite:cn'],
+            domains: ['regexp:^a{1,3}[.]example$', 'geosite:cn'],
             domainMatcher: 'hybrid',
             futureMatcher: { k: 'v' },
             outboundTag: 'v6-out',
@@ -207,5 +231,30 @@ describe('RoutingTab + useXraySetting end-to-end alias and unknown-field preserv
     const exportedJson = String(copySpy.mock.calls[0][0]);
     const parsedExport = JSON.parse(exportedJson);
     expect(parsedExport).toEqual(initialXraySetting.routing.rules);
+
+    // Close export modal, then invoke Import Rules with the exported JSON and confirm round-trip.
+    const exportDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(exportDialog).getByRole('button', { name: /close/i }));
+
+    fireEvent.click(toolbar);
+    fireEvent.click(await screen.findByText(/Import Rules/i));
+    const importTitle = await screen.findByText('Import Rules', { selector: '.ant-modal-title' });
+    const importDialog = importTitle.closest('[role="dialog"]') as HTMLElement;
+    expect(importDialog).toBeTruthy();
+    const content = within(importDialog).getByRole('textbox', { name: 'JSON editor' });
+    const editor = EditorView.findFromDOM(content);
+    expect(editor).toBeTruthy();
+    act(() => {
+      editor!.dispatch({
+        changes: { from: 0, to: editor!.state.doc.length, insert: exportedJson },
+      });
+    });
+    fireEvent.click(within(importDialog).getByRole('button', { name: /Import Rules/i }));
+
+    await waitFor(() => {
+      const stateAfterImport = JSON.parse(screen.getByTestId('adv-json').textContent || '{}');
+      expect(stateAfterImport.routing.rules).toHaveLength(2);
+      expect(stateAfterImport.routing.rules[1]).toEqual(initialXraySetting.routing.rules[0]);
+    });
   });
 });

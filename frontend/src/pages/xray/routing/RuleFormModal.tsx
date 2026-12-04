@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Form, Input, Modal, Select, Space, Switch } from 'antd';
 import { PlusOutlined, MinusOutlined } from '@ant-design/icons';
@@ -13,10 +13,12 @@ import { RuleFormSchema, type RuleFormValues } from '@/schemas/xray';
 import {
   arrJoin,
   buildRemarkByTag,
+  csv,
   formatInboundTag,
   isApiRule,
   resolveEffectiveRuleDomain,
   resolveEffectiveRuleSource,
+  toMatcherEntries,
 } from './helpers';
 
 export interface RoutingRule {
@@ -72,13 +74,8 @@ const initialForm = (): RuleFormValues => ({
 const NETWORKS = ['', 'tcp', 'udp', 'tcp,udp'];
 const PROTOCOLS = ['http', 'tls', 'bittorrent', 'quic'];
 
-function csv(value: string): string[] {
-  if (!value) return [];
-  return value
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
+type MatcherArrayField = 'domain' | 'ip' | 'sourceIP' | 'user';
+type MatcherSnapshot = Record<MatcherArrayField, { display: string; entries: string[] }>;
 
 function RoutingUserField({ active }: { active: boolean }) {
   const { t } = useTranslation();
@@ -159,6 +156,7 @@ export default function RuleFormModal({
   const { t } = useTranslation();
   const methods = useForm<RuleFormValues>({ defaultValues: initialForm() });
   const isEdit = rule != null;
+  const initialMatchersRef = useRef<MatcherSnapshot | null>(null);
 
   const { data: inboundOptions } = useInboundOptions();
   const remarkByTag = useMemo(() => buildRemarkByTag(inboundOptions || []), [inboundOptions]);
@@ -166,17 +164,29 @@ export default function RuleFormModal({
   useEffect(() => {
     if (!open) return;
     if (rule) {
+      const domainRaw = resolveEffectiveRuleDomain(rule);
+      const sourceRaw = resolveEffectiveRuleSource(rule);
+      const domainDisplay = arrJoin(domainRaw) ?? '';
+      const ipDisplay = arrJoin(rule.ip) ?? '';
+      const sourceIPDisplay = arrJoin(sourceRaw) ?? '';
+      const userDisplay = arrJoin(rule.user) ?? '';
+      initialMatchersRef.current = {
+        domain: { display: domainDisplay, entries: toMatcherEntries(domainRaw) },
+        ip: { display: ipDisplay, entries: toMatcherEntries(rule.ip) },
+        sourceIP: { display: sourceIPDisplay, entries: toMatcherEntries(sourceRaw) },
+        user: { display: userDisplay, entries: toMatcherEntries(rule.user) },
+      };
       methods.reset({
         enabled: rule.enabled !== false,
         comment: rule.comment || '',
-        domain: arrJoin(resolveEffectiveRuleDomain(rule)) ?? '',
-        ip: arrJoin(rule.ip) ?? '',
+        domain: domainDisplay,
+        ip: ipDisplay,
         port: rule.port || '',
         sourcePort: rule.sourcePort || '',
         vlessRoute: rule.vlessRoute || '',
         network: rule.network || '',
-        sourceIP: arrJoin(resolveEffectiveRuleSource(rule)) ?? '',
-        user: arrJoin(rule.user) ?? '',
+        sourceIP: sourceIPDisplay,
+        user: userDisplay,
         inboundTag: rule.inboundTag || [],
         protocol: rule.protocol || [],
         attrs: rule.attrs ? Object.entries(rule.attrs) : [],
@@ -184,11 +194,20 @@ export default function RuleFormModal({
         balancerTag: rule.balancerTag || '',
       });
     } else {
+      initialMatchersRef.current = null;
       methods.reset(initialForm());
     }
   }, [open, rule, methods]);
 
   const attrs = useWatch({ control: methods.control, name: 'attrs' }) ?? [];
+
+  function resolveSubmittedMatcher(field: MatcherArrayField, current: string): string[] {
+    const snap = initialMatchersRef.current?.[field];
+    if (snap && current === snap.display) {
+      return snap.entries;
+    }
+    return csv(current);
+  }
 
   function submit() {
     const validated = RuleFormSchema.safeParse(methods.getValues());
@@ -198,14 +217,14 @@ export default function RuleFormModal({
       type: 'field',
       enabled: v.enabled,
       comment: v.comment,
-      domain: csv(v.domain),
-      ip: csv(v.ip),
+      domain: resolveSubmittedMatcher('domain', v.domain),
+      ip: resolveSubmittedMatcher('ip', v.ip),
       port: v.port,
       sourcePort: v.sourcePort,
       vlessRoute: v.vlessRoute,
       network: v.network,
-      sourceIP: csv(v.sourceIP),
-      user: csv(v.user),
+      sourceIP: resolveSubmittedMatcher('sourceIP', v.sourceIP),
+      user: resolveSubmittedMatcher('user', v.user),
       inboundTag: v.inboundTag,
       protocol: v.protocol,
       attrs: Object.fromEntries(v.attrs.filter(([k]) => k)),
