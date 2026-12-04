@@ -77,25 +77,26 @@ export default function XrayLogModal({ open, onClose }: XrayLogModalProps) {
 
   const orderedLogs = useMemo(() => [...logs].reverse(), [logs]);
 
-  const runRefresh = useCallback(async () => {
+  const loadLogs = useCallback(async (): Promise<XrayLogEntry[] | null> => {
+    const msg = await HttpUtil.post<XrayLogEntry[]>(`/panel/api/server/xraylogs/${rows}`, {
+      filter,
+      showDirect,
+      showBlocked,
+      showProxy,
+    });
+    return msg?.success ? msg.obj || [] : null;
+  }, [rows, filter, showDirect, showBlocked, showProxy]);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
     try {
-      const msg = await HttpUtil.post<XrayLogEntry[]>(`/panel/api/server/xraylogs/${rows}`, {
-        filter,
-        showDirect,
-        showBlocked,
-        showProxy,
-      });
-      if (msg?.success) setLogs(msg.obj || []);
+      const next = await loadLogs();
+      if (next) setLogs(next);
       await PromiseUtil.sleep(300);
     } finally {
       setLoading(false);
     }
-  }, [rows, filter, showDirect, showBlocked, showProxy]);
-
-  const refresh = useCallback(() => {
-    setLoading(true);
-    void runRefresh();
-  }, [runRefresh]);
+  }, [loadLogs]);
 
   const refreshRef = useRef(refresh);
   useEffect(() => {
@@ -114,8 +115,22 @@ export default function XrayLogModal({ open, onClose }: XrayLogModalProps) {
   }
 
   useEffect(() => {
-    if (open) void runRefresh();
-  }, [open, rows, showDirect, showBlocked, showProxy, runRefresh]);
+    if (!open) return;
+    let superseded = false;
+    void (async () => {
+      try {
+        const next = await loadLogs();
+        if (superseded) return;
+        if (next) setLogs(next);
+        await PromiseUtil.sleep(300);
+      } finally {
+        if (!superseded) setLoading(false);
+      }
+    })();
+    return () => {
+      superseded = true;
+    };
+  }, [open, loadLogs]);
 
   useEffect(() => {
     if (!open || !autoUpdate) return;

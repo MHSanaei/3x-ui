@@ -237,23 +237,12 @@ func (s *ClientService) List() ([]ClientWithAttachments, error) {
 	return out, nil
 }
 
-func (s *ClientService) HasPendingNode(inboundSvc *InboundService, email string) bool {
-	if strings.TrimSpace(email) == "" {
-		return false
-	}
-	ids, err := s.GetInboundIdsForEmail(nil, email)
-	if err != nil {
-		return false
-	}
-	return inboundSvc.AnyNodePending(ids)
-}
-
 const settingsProbeBytes = 64
 
 // findInboundIdsByClientEmail returns every inbound whose settings.clients[]
 // JSON contains an entry with the given email. Driver-portable (no JSON
 // operators) by parsing in Go — fine for the rare fallback path.
-func (s *ClientService) findInboundIdsByClientEmail(email string) ([]int, error) {
+func (s *ClientService) findInboundIdsByClientEmail(db *gorm.DB, email string) ([]int, error) {
 	// A literal, bounded probe: the email comes from a request, and LIKE costs the settings
 	// length times the pattern length; the exact match below decides.
 	probe := email
@@ -265,7 +254,7 @@ func (s *ClientService) findInboundIdsByClientEmail(email string) ([]int, error)
 		probe = probe[:cut]
 	}
 	var inbounds []model.Inbound
-	if err := database.GetDB().
+	if err := db.
 		Select("id, settings").
 		Where("settings LIKE ? ESCAPE '\\'", "%"+escapeLikeLiteral(probe)+"%").
 		Find(&inbounds).Error; err != nil {

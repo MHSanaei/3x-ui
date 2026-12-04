@@ -488,11 +488,18 @@ export default function ClientsPage() {
     return () => window.clearTimeout(handle);
   }, [searchKey]);
 
-  useEffect(() => {
-    // Reset to page 1 whenever a filter or sort changes — otherwise an empty
-    // result set on a high page number leaves the user staring at "no clients".
+  // A filter or sort change returns to page 1 — otherwise an empty result set
+  // on a high page number leaves the user staring at "no clients".
+  const [pagedFor, setPagedFor] = useState({ debouncedSearch, filters, sortColumn, sortOrder });
+  if (
+    pagedFor.debouncedSearch !== debouncedSearch ||
+    pagedFor.filters !== filters ||
+    pagedFor.sortColumn !== sortColumn ||
+    pagedFor.sortOrder !== sortOrder
+  ) {
+    setPagedFor({ debouncedSearch, filters, sortColumn, sortOrder });
     setCurrentPage(1);
-  }, [debouncedSearch, filters, sortColumn, sortOrder]);
+  }
 
   // The node filter maps onto inbound ids client-side (#4997): the paging API
   // already accepts an inbound CSV, so nodes never have to reach the backend.
@@ -551,12 +558,15 @@ export default function ClientsPage() {
   // traffic push replaces the row object of every client whose counters moved,
   // so the memo would miss on exactly the rows that are busy. Reading through
   // the ref also means a modal opened mid-poll shows current usage.
-  const rowsByEmail = useRef(new Map<string, ClientRecord>());
-  rowsByEmail.current = useMemo(() => {
+  const clientsByEmail = useMemo(() => {
     const map = new Map<string, ClientRecord>();
     for (const c of clients) map.set(c.email, c);
     return map;
   }, [clients]);
+  const rowsByEmail = useRef(clientsByEmail);
+  useEffect(() => {
+    rowsByEmail.current = clientsByEmail;
+  }, [clientsByEmail]);
 
   const onlineSet = useMemo(() => new Set(onlines || []), [onlines]);
   const inboundsById = useMemo(() => {
@@ -1825,13 +1835,13 @@ export default function ClientsPage() {
                                     )}
                                     <div className="card-actions">
                                       <Tooltip title={t('pages.clients.clientInfo')}>
-                                        <InfoCircleOutlined
+                                        <Button
+                                          type="text"
+                                          size="small"
                                           className="row-action-trigger"
-                                          role="button"
-                                          tabIndex={0}
+                                          icon={<InfoCircleOutlined aria-hidden />}
                                           aria-label={t('pages.clients.clientInfo')}
                                           onClick={() => onShowInfo(row.email)}
-                                          onKeyDown={activateOnKey(() => onShowInfo(row.email))}
                                         />
                                       </Tooltip>
                                       <Switch

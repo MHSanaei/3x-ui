@@ -2,8 +2,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	goruntime "runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
@@ -257,5 +262,155 @@ func TestBindConflicts_GeneratedConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A port another process holds makes the new core exit at start, and the watchdog then
+// restarts it every two seconds with every inbound down: the working core must stay.
+func TestRestartKeepsTheCoreWhenAnotherProcessHoldsANewInboundsPort(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	setupConflictDB(t)
+	stopped := isManuallyStopped.Swap(false)
+	pending := pendingXrayRestart.Swap(nil)
+	queued := pendingXraySessionDrop.Swap(false)
+	t.Cleanup(func() {
+		isManuallyStopped.Store(stopped)
+		pendingXrayRestart.Store(pending)
+		pendingXraySessionDrop.Store(queued)
+	})
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	useFreeXrayAPIPort(t)
+	before := startFakeCore(t)
+
+	// Held the way the core listens on an empty or 0.0.0.0 listen, so every OS refuses a second bind.
+	held, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	seedInboundConflict(t, "busy", "0.0.0.0", port, model.VLESS, `{"network":"tcp"}`,
+		`{"clients":[{"email":"busy@example.com","id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a666","enable":true}],"decryption":"none"}`)
+
+	svc := new(XrayService)
+	err = svc.RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if XrayProcess() != before || !before.IsRunning() {
+		t.Fatal("the working core was replaced by a config it cannot bind")
+	}
+
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(false); err != nil {
+		t.Fatalf("restart with the port free: %v", err)
+	}
+	if after := XrayProcess(); after == before || after == nil || !after.IsRunning() {
+		t.Fatal("the core did not take the inbound once its port was free")
+	}
+}
+
+func TestUnbindableSockets(t *testing.T) {
+	// Held the way the core listens on a 0.0.0.0 listen, so every OS refuses a second bind.
+	tcp, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tcp.Close() })
+	udp, err := net.ListenPacket("udp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udp.Close() })
+	tcp4, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tcp4.Close() })
+	// A holder that sets what the core sets shares its port with the core, as the kernel allows.
+	shared, err := (&net.ListenConfig{Control: coreListenControl}).Listen(t.Context(), "tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = shared.Close() })
+	tcpPort, udpPort, tcp4Port := tcp.Addr().(*net.TCPAddr).Port, udp.LocalAddr().(*net.UDPAddr).Port, tcp4.Addr().(*net.TCPAddr).Port
+	sharedPort := shared.Addr().(*net.TCPAddr).Port
+
+	inbound := func(tag, listen string, port int, protocol, stream string) string {
+		return `{"tag":"` + tag + `","listen":"` + listen + `","port":` + strconv.Itoa(port) + `,"protocol":"` + protocol +
+			`","settings":{"clients":[]},"streamSettings":` + stream + `}`
+	}
+	vlessOnTCP := inbound("held-tcp", "0.0.0.0", tcpPort, "vless", `{"network":"tcp"}`)
+
+	for _, tc := range []struct {
+		name            string
+		running, wanted string
+		want            string
+		unixOnly        bool
+	}{
+		{
+			name: "a new tcp inbound on a tcp port another process holds", wanted: vlessOnTCP,
+			want: `inbound "held-tcp" cannot bind *:` + strconv.Itoa(tcpPort) + ` (tcp): another process holds it`,
+		},
+		{name: "the same socket when the running core already serves it", running: vlessOnTCP, wanted: vlessOnTCP},
+		{name: "a tcp inbound on a port held only for udp", wanted: inbound("tcp-beside-udp", "0.0.0.0", udpPort, "vless", `{"network":"tcp"}`)},
+		{
+			name: "a udp inbound on a udp port another process holds", wanted: inbound("held-udp", "0.0.0.0", udpPort, "wireguard", `{}`),
+			want: `inbound "held-udp" cannot bind *:` + strconv.Itoa(udpPort) + ` (udp): another process holds it`,
+		},
+		{name: "an IPv6-only inbound beside an IPv4 holder", wanted: inbound("v6-only", "::", tcp4Port, "vless", `{"network":"tcp","sockopt":{"v6only":true}}`)},
+		{name: "a port its holder shares through SO_REUSEPORT", wanted: inbound("shared", "0.0.0.0", sharedPort, "vless", `{"network":"tcp"}`), unixOnly: true},
+		{
+			name: "a listen address this host does not have", wanted: inbound("elsewhere", "192.0.2.1", tcpPort, "vless", `{"network":"tcp"}`),
+			want: `inbound "elsewhere" cannot bind 192.0.2.1:` + strconv.Itoa(tcpPort) + ` (tcp): this host has no such address`, unixOnly: true,
+		},
+		// IP_TRANSPARENT lets the core bind an address the host does not hold; the probe cannot.
+		{name: "the same address behind a transparent proxy", wanted: inbound("transparent", "192.0.2.1", tcpPort, "dokodemo-door", `{"network":"tcp","sockopt":{"tproxy":"tproxy"}}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unixOnly && goruntime.GOOS == "windows" {
+				t.Skip("Windows has no SO_REUSEPORT; the core sets nothing there either")
+			}
+			var running *xray.Config
+			if tc.running != "" {
+				running = configFromInbounds(t, tc.running)
+			}
+			got := ""
+			for _, conflict := range unbindableSockets(configFromInbounds(t, tc.wanted), running) {
+				got += conflict.String()
+			}
+			if got != tc.want {
+				t.Fatalf("conflicts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Only a host that denies the test a privileged port can show this: root, macOS and a
+// container with ip_unprivileged_port_start=0 all let the bind through.
+func TestUnbindableSocketsRefusesAPortThePanelMayNotBind(t *testing.T) {
+	const privilegedPort = 81
+	listener, err := net.Listen("tcp", "0.0.0.0:"+strconv.Itoa(privilegedPort))
+	if err == nil {
+		_ = listener.Close()
+	}
+	if !errors.Is(err, syscall.EACCES) {
+		t.Skipf("this host does not deny port %d to the test process: %v", privilegedPort, err)
+	}
+	cfg := configFromInbounds(t, `{"tag":"low","listen":"0.0.0.0","port":81,"protocol":"vless","settings":{"clients":[]},"streamSettings":{"network":"tcp"}}`)
+	got := ""
+	for _, conflict := range unbindableSockets(cfg, nil) {
+		got += conflict.String()
+	}
+	if want := `inbound "low" cannot bind *:81 (tcp): the panel may not bind it`; got != want {
+		t.Fatalf("conflicts = %q, want %q", got, want)
 	}
 }

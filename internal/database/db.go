@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
@@ -36,7 +37,14 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-var db *gorm.DB
+var (
+	db                   *gorm.DB
+	publishedDB          atomic.Pointer[gorm.DB]
+	connectionGeneration atomic.Uint64
+)
+
+// ConnectionGeneration invalidates read histories when InitDB replaces the database pool.
+func ConnectionGeneration() uint64 { return connectionGeneration.Load() }
 
 var backupSQLiteTimeout = 2 * time.Minute
 
@@ -46,13 +54,11 @@ const (
 )
 
 func IsPostgres() bool {
-	if db == nil {
-		return config.GetDBKind() == "postgres"
-	}
-	return db.Name() == "postgres"
+	return config.GetDBKind() == DialectPostgres
 }
 
 func Dialect() string {
+	db := GetDB()
 	if db == nil {
 		return ""
 	}
@@ -85,11 +91,18 @@ func allModels() []any {
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
+		&model.NodePendingClientDelete{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
 		&model.TuicTrafficReceipt{},
+		&model.XrayTrafficReceipt{},
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
+		&model.InboundMoveJob{},
+		&model.InboundMoveCheckpoint{},
+		&model.InboundMoveParticipant{},
+		&model.InboundMoveParticipantAction{},
+		&model.InboundMovePeer{},
 	}
 }
 
@@ -125,6 +138,23 @@ func migrateInboundPreserveClientTrafficColumn(tx *gorm.DB) error {
 	return migrator.AddColumn(&model.Inbound{}, "PreserveClientTraffic")
 }
 
+func migrateNodeClientTrafficDippedWhileFrozenColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.NodeClientTraffic{}) || migrator.HasColumn(&model.NodeClientTraffic{}, "dipped_while_frozen") {
+		return nil
+	}
+	return migrator.AddColumn(&model.NodeClientTraffic{}, "DippedWhileFrozen")
+}
+
+// Existing nodes start with NULL telemetry until their next successful heartbeat.
+func migrateNodeTelemetryColumn(tx *gorm.DB) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable(&model.Node{}) || migrator.HasColumn(&model.Node{}, "telemetry") {
+		return nil
+	}
+	return migrator.AddColumn(&model.Node{}, "Telemetry")
+}
+
 func migrateClientKeepAliveRangeColumn() error {
 	migrator := db.Migrator()
 	if !migrator.HasTable(&model.ClientRecord{}) || migrator.HasColumn(&model.ClientRecord{}, "wg_keep_alive_range") {
@@ -133,8 +163,48 @@ func migrateClientKeepAliveRangeColumn() error {
 	return migrator.AddColumn(&model.ClientRecord{}, "KeepAliveRange")
 }
 
+func migrateClientInboundIncarnationColumn() error {
+	migrator := db.Migrator()
+	if !migrator.HasTable(&model.ClientInbound{}) || migrator.HasColumn(&model.ClientInbound{}, "incarnation") {
+		return nil
+	}
+	// Existing links can retain the empty identity. Every later insert receives a new one.
+	return migrator.AddColumn(&model.ClientInbound{}, "Incarnation")
+}
+
+func ensureClientInboundIncarnationTrigger() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Name() == DialectSQLite {
+			return tx.Exec(`CREATE TRIGGER IF NOT EXISTS client_inbounds_incarnation_insert
+				AFTER INSERT ON client_inbounds BEGIN
+					UPDATE client_inbounds SET incarnation = lower(hex(randomblob(16)))
+					WHERE client_id = NEW.client_id AND inbound_id = NEW.inbound_id;
+				END`).Error
+		}
+		if err := tx.Exec(`CREATE OR REPLACE FUNCTION set_client_inbound_incarnation()
+			RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				NEW.incarnation := md5(random()::text || random()::text || random()::text || clock_timestamp()::text);
+				RETURN NEW;
+			END $$`).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("DROP TRIGGER IF EXISTS client_inbounds_incarnation_insert ON client_inbounds").Error; err != nil {
+			return err
+		}
+		return tx.Exec(`CREATE TRIGGER client_inbounds_incarnation_insert
+			BEFORE INSERT ON client_inbounds FOR EACH ROW EXECUTE FUNCTION set_client_inbound_incarnation()`).Error
+	})
+}
+
 func initModels() error {
+	if err := dropSnapshotRevisionTriggers(db); err != nil {
+		return err
+	}
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {
+		return err
+	}
+	if err := migrateClientInboundIncarnationColumn(); err != nil {
 		return err
 	}
 	if err := migrateClientTrafficLastSubFetchColumn(); err != nil {
@@ -147,6 +217,12 @@ func initModels() error {
 		return err
 	}
 	if err := migrateInboundPreserveClientTrafficColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodeClientTrafficDippedWhileFrozenColumn(db); err != nil {
+		return err
+	}
+	if err := migrateNodeTelemetryColumn(db); err != nil {
 		return err
 	}
 	models := allModels()
@@ -235,7 +311,10 @@ func initModels() error {
 			return err
 		}
 	}
-	return nil
+	if err := ensureClientInboundIncarnationTrigger(); err != nil {
+		return err
+	}
+	return migrateSnapshotRevisions(db)
 }
 
 func postgresModelSettled(mdl any) bool {
@@ -1850,6 +1929,11 @@ func resetIpLimitsWithoutFail2ban() error {
 		return nil
 	}
 
+	// An explicit enforcement choice can change independently of client limits.
+	if _, configured := os.LookupEnv("XUI_ENABLE_FAIL2BAN"); configured {
+		return db.Create(&model.HistoryOfSeeders{SeederName: "ResetIpLimitNoFail2ban"}).Error
+	}
+
 	state, probeErr := fail2banEnforcementState()
 	if state == fail2banEnforcing {
 		return db.Create(&model.HistoryOfSeeders{SeederName: "ResetIpLimitNoFail2ban"}).Error
@@ -3456,6 +3540,27 @@ func isTableEmpty(tableName string) (bool, error) {
 }
 
 func InitDB(dbPath string) error {
+	return InitDBBeforePublish(dbPath, nil)
+}
+
+// InitDBBeforePublish initializes a replacement pool and runs finish before
+// making it visible to requests and jobs. If finish fails, the initialized
+// pool is still published so the panel can report the error and recover.
+func InitDBBeforePublish(dbPath string, finish func(*gorm.DB) error) error {
+	return openDB(dbPath, true, nil, finish)
+}
+
+// InitDB completes startup or recovery on a fenced connection before publishing the pool.
+func (l *MaintenanceLease) InitDB(dbPath string, finish func(*gorm.DB) error) error {
+	return openDB(dbPath, true, l, finish)
+}
+
+// OpenInitializedDB opens a pool for routine CLI work while a panel owns the schema.
+func OpenInitializedDB(dbPath string) error {
+	return openDB(dbPath, false, nil, nil)
+}
+
+func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func(*gorm.DB) error) error {
 	var gormLogger logger.Interface
 	if config.IsDebug() {
 		gormLogger = logger.New(
@@ -3545,26 +3650,78 @@ func InitDB(dbPath string) error {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(30 * time.Minute)
 
-	if err := initModels(); err != nil {
-		return err
+	if !initialize {
+		publishedDB.Store(db)
+		connectionGeneration.Add(1)
+		return nil
 	}
-
-	isUsersEmpty, err := isTableEmpty("users")
+	var finishErr error
+	initializeOn := func(conn *gorm.DB) error {
+		// The schema and seeder helpers use the private handle, never the published pool.
+		pool := db
+		db = conn
+		defer func() { db = pool }()
+		if lease != nil && conn.Name() == DialectPostgres {
+			if _, err := PendingPostgresRestoreForSchema(conn); err != nil {
+				return err
+			}
+		}
+		if err := initModels(); err != nil {
+			return err
+		}
+		isUsersEmpty, err := isTableEmpty("users")
+		if err != nil {
+			return err
+		}
+		if isUsersEmpty {
+			if err := seedRandomSubscriptionPaths(); err != nil {
+				return err
+			}
+		}
+		if err := runSeeders(isUsersEmpty); err != nil {
+			return err
+		}
+		if finish != nil {
+			finishErr = finish(conn)
+		}
+		if lease != nil {
+			return finishErr
+		}
+		return nil
+	}
+	if lease == nil {
+		err = initializeOn(db)
+	} else {
+		err = lease.WithPostgresWork(db, initializeOn)
+	}
 	if err != nil {
 		return err
 	}
-	if isUsersEmpty {
-		if err := seedRandomSubscriptionPaths(); err != nil {
-			return err
-		}
-	}
-	return runSeeders(isUsersEmpty)
+	publishedDB.Store(db)
+	connectionGeneration.Add(1)
+	return finishErr
 }
 
 func normalizeApiTokenCreatedAtSeconds() error {
 	return db.Model(&model.ApiToken{}).
 		Where("created_at >= ?", model.ApiTokenUnixMillisecondsThreshold).
 		UpdateColumn("created_at", gorm.Expr("created_at / ?", 1000)).Error
+}
+
+// Keep restore state in its own schema so a full archive can replace application
+// schemas without dropping the admission barrier or depending on a local file.
+func migratePostgresRestoreState(conn *gorm.DB) error {
+	var exists bool
+	if err := conn.Raw("SELECT to_regnamespace(?) IS NOT NULL", PostgresMaintenanceSchema).Scan(&exists).Error; err != nil {
+		return err
+	}
+	if !exists {
+		if err := conn.Exec("CREATE SCHEMA IF NOT EXISTS " + PostgresMaintenanceSchema).Error; err != nil {
+			return err
+		}
+	}
+	return conn.Exec("CREATE TABLE IF NOT EXISTS " + postgresRestoreStateTable +
+		" (id smallint PRIMARY KEY CHECK (id = 1), app_schema text NOT NULL)").Error
 }
 
 func migrateApiTokenScopeAndExpiry() error {
@@ -3583,13 +3740,15 @@ func migrateApiTokenScopeAndExpiry() error {
 		Updates(map[string]any{"scope": model.ApiScopeAdmin, "expires_at": 0}).Error
 }
 
+var postgresStartupDelays = [...]time.Duration{0, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
 // openPostgresWithRetry retries the initial PostgreSQL connection with
 // backoff so a database that starts slower than the panel (or drops out
 // briefly) does not immediately kill the process and trip systemd's
 // restart loop. Every failed attempt logs the real driver error, which
 // used to be buried behind a generic startup failure.
 func openPostgresWithRetry(dsn string, c *gorm.Config) (*gorm.DB, error) {
-	delays := []time.Duration{0, 2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	delays := postgresStartupDelays
 	var lastErr error
 	for i, delay := range delays {
 		if delay > 0 {
@@ -3690,7 +3849,7 @@ func CloseDB() error {
 }
 
 func GetDB() *gorm.DB {
-	return db
+	return publishedDB.Load()
 }
 
 func IsNotFound(err error) bool {
@@ -3786,6 +3945,29 @@ func BackupSQLite(dstPath string) (err error) {
 			}
 		})
 	})
+}
+
+// ReadSQLiteInboundsAndSettings reads a panel database file that is not the live one,
+// so a restore can be judged before it replaces anything.
+func ReadSQLiteInboundsAndSettings(dbPath string) ([]*model.Inbound, []model.Setting, error) {
+	gdb, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		return nil, nil, err
+	}
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer sqlDB.Close()
+	var inbounds []*model.Inbound
+	if err := gdb.Order("id").Find(&inbounds).Error; err != nil {
+		return nil, nil, err
+	}
+	var settings []model.Setting
+	if err := gdb.Find(&settings).Error; err != nil {
+		return nil, nil, err
+	}
+	return inbounds, settings, nil
 }
 
 func ValidateSQLiteDB(dbPath string) error {

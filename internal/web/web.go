@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
@@ -61,6 +62,9 @@ var i18nFS embed.FS
 var distFS embed.FS
 
 var startTime = time.Now()
+
+// A scheduler reload must retain the unacknowledged sample and its collector baselines.
+var xrayTrafficJob = job.NewXrayTrafficJob()
 
 // cronPanicLogger adapts the package logger to cron's Printf-style logger so a
 // panicking scheduled job is recovered and logged instead of crashing the panel.
@@ -134,6 +138,8 @@ type Server struct {
 
 	bus                  *eventbus.Bus
 	cron                 *cron.Cron
+	cronGuard            *cronClockGuard
+	nodeTrafficJob       *job.NodeTrafficSyncJob
 	discordNotifyEntryID cron.EntryID
 	wechatNotifyEntryID  cron.EntryID
 	cpuAlarmEntryID      cron.EntryID
@@ -161,6 +167,17 @@ func NewServer(subLinkProvider service.SubLinkProvider) *Server {
 
 // initRouter initializes Gin, registers middleware, templates, static
 // assets, controllers and returns the configured engine.
+func gateDatabaseJob(next cron.Job) cron.Job {
+	return cron.FuncJob(func() {
+		end, ok := service.BeginDatabaseWork()
+		if !ok {
+			return
+		}
+		defer end()
+		next.Run()
+	})
+}
+
 func (s *Server) initRouter() (*gin.Engine, error) {
 	if config.IsDebug() {
 		gin.SetMode(gin.DebugMode)
@@ -174,6 +191,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	directHTTPS := s.settingService.DirectHTTPSConfigured()
 	sendHSTS := directHTTPS && !config.IsSkipHSTS()
 	engine.Use(middleware.SecurityHeadersMiddleware(sendHSTS))
+	engine.Use(middleware.DatabaseWork(service.BeginDatabaseWork))
 
 	// Cap request bodies on state-changing requests so a stolen session/API
 	// token or a buggy client can't force large allocations or long DB
@@ -203,6 +221,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		return nil, err
 	}
 	assetsBasePath := basePath + "assets/"
+	engine.Use(controller.CaptureInboundPeerExportWriter(basePath))
 	// The bundles are served below from a gzip copy made once per file: compressing them
 	// per request lets every stalled download pin its own compressor until WriteTimeout.
 	engine.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{assetsBasePath})))
@@ -324,7 +343,7 @@ const (
 // jobs) which the panel relies on for periodic maintenance and monitoring.
 func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	if restartXray {
-		err := s.xrayService.RestartXray(true)
+		err := s.xrayService.RestartXrayFrom(true, service.XrayOriginPanelStartup)
 		if err != nil {
 			logger.Warning("start xray failed:", err)
 		}
@@ -339,29 +358,41 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	go func() {
 		time.Sleep(time.Second * 5)
-		_, _ = s.cron.AddJob(cadenceXrayTraffic, job.NewXrayTrafficJob())
+		_, _ = s.cron.AddJob(cadenceXrayTraffic, xrayTrafficJob)
 	}()
 
 	// Reconcile mtproto (mtg) sidecars and scrape their traffic
 	mtJob := job.NewMtprotoJob()
 	_, _ = s.cron.AddJob(cadenceMtproto, mtJob)
-	go mtJob.Run()
+	go gateDatabaseJob(mtJob).Run()
 
 	// Reconcile embedded AmneziaWG interfaces; traffic rides Xray's own stats
 	awgJob := job.NewAmneziaWGJob()
 	_, _ = s.cron.AddJob(cadenceAmneziaWG, awgJob)
-	go awgJob.Run()
+	go gateDatabaseJob(awgJob).Run()
 
 	tuicJob := job.NewTuicJob()
 	_, _ = s.cron.AddJob(cadenceTuic, tuicJob)
-	go tuicJob.Run()
+	go gateDatabaseJob(tuicJob).Run()
 
 	// check client ips from log file every 10 sec
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
 
-	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, job.NewNodeHeartbeatJob())
+	nodeHeartbeat := job.NewNodeHeartbeatJob()
+	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, nodeHeartbeat)
 
-	_, _ = s.cron.AddJob(cadenceNodeTraffic, job.NewNodeTrafficSyncJob())
+	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
+	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
+	var moveRunning atomic.Bool
+	_, _ = s.cron.AddFunc("@every 2s", func() {
+		if !moveRunning.CompareAndSwap(false, true) {
+			return
+		}
+		defer moveRunning.Store(false)
+		if err := service.RunOneDisabledInboundMove(s.ctx); err != nil && s.ctx.Err() == nil {
+			logger.Warning("Inbound move paused:", err)
+		}
+	})
 
 	// Outbound subscription auto-refresh (respects per-sub updateInterval)
 	_, _ = s.cron.AddJob(cadenceOutboundSub, job.NewOutboundSubscriptionJob())
@@ -372,7 +403,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	// latency-sensitive subscription request path.
 	remoteRoutingJob := job.NewRemoteRoutingJob()
 	_, _ = s.cron.AddJob(cadenceRemoteRouting, remoteRoutingJob)
-	common.GoRecover("remote-routing-warm", remoteRoutingJob.Run)
+	common.GoRecover("remote-routing-warm", gateDatabaseJob(remoteRoutingJob).Run)
 
 	// check client ips from log file every day
 	_, _ = s.cron.AddJob("@daily", job.NewClearLogsJob())
@@ -554,9 +585,11 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		cron.WithChain(
 			cron.SkipIfStillRunning(cron.DiscardLogger),
 			cron.Recover(cron.PrintfLogger(cronPanicLogger{})),
+			gateDatabaseJob,
 		),
 	)
 	s.cron.Start()
+	s.cronGuard = startCronClockGuard(s.ctx, s.cron)
 
 	// Wire the inbound-runtime manager once so InboundService can route
 	// add/update/delete to either the local xray or a remote node panel.
@@ -786,24 +819,43 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 
 // Stop gracefully shuts down the web server, stops Xray, cron jobs, and Telegram bot.
 func (s *Server) Stop() error {
-	return s.stop(true, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.stop(ctx, true, true)
 }
 
-func (s *Server) StopPanelOnly() error {
-	return s.stop(false, true)
+func (s *Server) StopPanelOnly(ctx context.Context) error {
+	return s.stop(ctx, false, true)
 }
 
-func (s *Server) stop(stopXray bool, stopTgBot bool) error {
+func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error {
 	s.cancel()
 	var err1 error
 	var err2 error
 	if s.httpServer != nil {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err1 = s.httpServer.Shutdown(shutdownCtx)
-		shutdownCancel()
+		err1 = runPanelStopPhase("http drain", func() error {
+			return s.httpServer.Shutdown(ctx)
+		})
+		if err1 != nil && !stopXray {
+			return fmt.Errorf("drain old panel HTTP requests: %w", err1)
+		}
 	}
-	if s.cron != nil {
-		<-s.cron.Stop().Done()
+	if s.cronGuard != nil {
+		_ = runPanelStopPhase("cron drain", func() error {
+			s.cronGuard.stop()
+			return nil
+		})
+	} else if s.cron != nil {
+		_ = runPanelStopPhase("cron drain", func() error {
+			<-s.cron.Stop().Done()
+			return nil
+		})
+	}
+	if s.nodeTrafficJob != nil {
+		_ = runPanelStopPhase("node traffic drain", func() error {
+			s.nodeTrafficJob.Close()
+			return nil
+		})
 	}
 	if stopXray {
 		tuic.GetManager().StopAll()
@@ -818,7 +870,7 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 		amneziawgnet.GetOutboundManager().StopAll()
 	}
 	if stopXray {
-		if err := s.xrayService.StopXray(); err != nil && !errors.Is(err, service.ErrXrayNotRunning) {
+		if err := s.xrayService.StopXrayFrom(service.XrayOriginPanelShutdown); err != nil && !errors.Is(err, service.ErrXrayNotRunning) {
 			err2 = common.Combine(err2, err)
 		}
 	}
@@ -827,9 +879,12 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 		s.tgbotService.Stop()
 	}
 	if s.bus != nil {
-		s.bus.Stop()
+		_ = runPanelStopPhase("event subscribers", func() error {
+			s.bus.Stop()
+			return nil
+		})
 	}
-	if err := service.PersistSystemMetrics(); err != nil {
+	if err := runPanelStopPhase("system metrics", service.PersistSystemMetrics); err != nil {
 		logger.Warning("persist system metrics on shutdown failed:", err)
 	}
 	if stopXray {
@@ -851,6 +906,14 @@ func (s *Server) stop(stopXray bool, stopTgBot bool) error {
 	return common.Combine(err1, err2)
 }
 
+func runPanelStopPhase(name string, run func() error) error {
+	started := time.Now()
+	logger.Infof("panel stop phase=%s state=started", name)
+	err := run()
+	logger.Infof("panel stop phase=%s state=finished duration=%s error=%v", name, time.Since(started), err)
+	return err
+}
+
 // GetCtx returns the server's context for cancellation and deadline management.
 func (s *Server) GetCtx() context.Context {
 	return s.ctx
@@ -866,8 +929,8 @@ func (s *Server) GetWSHub() any {
 	return s.wsHub
 }
 
-func (s *Server) RestartXray() error {
-	return s.xrayService.RestartXray(true)
+func (s *Server) RestartXray(origin service.XrayOrigin) error {
+	return s.xrayService.RestartXrayFrom(true, origin)
 }
 
 // scheduleSettingJob schedules j on an admin-typed spec, running it on fallback

@@ -185,7 +185,7 @@ export default function RealityWatchSection({
         labelCol={{ span: 24 }}
         wrapperCol={{ span: 24 }}
       >
-        <Space direction="vertical" style={{ width: '100%' }}>
+        <Space orientation="vertical" style={{ width: '100%' }}>
           <Table
             size="small"
             rowKey={(r) => r}
@@ -279,7 +279,7 @@ export default function RealityWatchSection({
       </Form.Item>
       {!!status?.events?.length && (
         <Form.Item label={t('pages.inbounds.realityWatch.history')}>
-          <Space direction="vertical" size={2}>
+          <Space orientation="vertical" size={2}>
             {[...status.events].reverse().map((ev) => (
               <Typography.Text key={ev.at + ev.to} type={ev.to ? undefined : 'danger'}>
                 {dayjs.unix(ev.at).format('MM-DD HH:mm')} ·{' '}

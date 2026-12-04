@@ -74,7 +74,7 @@ func onlyHost(t *testing.T, inboundId int) model.Host {
 // externalProxy kept handing out its port and security after the update.
 func TestUpdateInbound_ExternalProxyChangeRetargetsImportedHost(t *testing.T) {
 	setupConflictDB(t)
-	created := addExternalProxyInbound(t, "edge-tls", 2053, `{"network":"ws","security":"tls",
+	created := addExternalProxyInbound(t, "edge-tls", 2083, `{"network":"ws","security":"tls",
 		"tlsSettings":{"certificates":[{"certificateFile":"/etc/ssl/edge.pem","keyFile":"/etc/ssl/edge.key"}]},
 		"wsSettings":{"path":"/ws"},
 		"externalProxy":[{"forceTls":"same","dest":"edge.example","port":2053}]}`)

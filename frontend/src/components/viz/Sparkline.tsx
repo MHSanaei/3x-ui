@@ -127,6 +127,8 @@ function dprOf(u: uPlot): number {
   return u.width > 0 ? u.ctx.canvas.width / u.width : uPlot.pxRatio || 1;
 }
 
+const formatPercent = (v: number) => `${Math.round(v)}%`;
+
 export default function Sparkline(props: SparklineProps) {
   const {
     data,
@@ -153,7 +155,7 @@ export default function Sparkline(props: SparklineProps) {
     showLegend = true,
     valueMin = 0,
     valueMax = 100,
-    yFormatter = (v: number) => `${Math.round(v)}%`,
+    yFormatter = formatPercent,
     tooltipFormatter = null,
     tooltipLabelFormatter = null,
     referenceLines,
@@ -567,6 +569,15 @@ export default function Sparkline(props: SparklineProps) {
       })(),
     );
   }, [points, hasSeries2, hasSeries3, valueMin, valueMax]);
+
+  // uPlot caches tick labels, and an open tooltip is only rewritten on a cursor update.
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return;
+    plot.redraw(false, true);
+    const { left = -1, top = -1 } = plot.cursor ?? {};
+    if (left >= 0 && top >= 0) plot.setCursor({ left, top });
+  }, [yFormatter, tooltipFormatter]);
 
   useEffect(() => {
     const redraw = () => plotRef.current?.redraw(false);

@@ -40,9 +40,652 @@ is_port_in_use() {
 is_ipv4() {
     [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && return 0 || return 1
 }
-is_ipv6() {
-    [[ "$1" =~ : ]] && return 0 || return 1
+# BEGIN GENERATED IP SSL HELPERS
+# shellcheck shell=bash
+# Shared IP-certificate helpers, embedded into both standalone entry points.
+# Keep this file free of top-level work and optional runtime dependencies.
+
+ip_ssl_ipv4() {
+    local value="$1" octet
+    local -a octets
+    [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    IFS=. read -r -a octets <<< "$value"
+    for octet in "${octets[@]}"; do
+        [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((10#$octet <= 255)) || return 1
+    done
 }
+
+ip_ssl_expand_ipv6() {
+    local value="$1" prefix tail group count missing i
+    local -a octets left=() right=() groups=()
+    if [[ "$value" == *.* ]]; then
+        tail="${value##*:}"
+        ip_ssl_ipv4 "$tail" || return 1
+        [[ "$value" == *:* ]] || return 1
+        IFS=. read -r -a octets <<< "$tail"
+        printf -v tail '%x:%x' "$((10#${octets[0]} * 256 + 10#${octets[1]}))" "$((10#${octets[2]} * 256 + 10#${octets[3]}))"
+        value="${value%:*}:$tail"
+    fi
+    [[ "$value" =~ ^[[:xdigit:]:]+$ && "$value" != *:::* ]] || return 1
+    [[ "$value" != :* || "$value" == ::* ]] || return 1
+    [[ "$value" != *: || "$value" == *:: ]] || return 1
+    if [[ "$value" == *::* ]]; then
+        prefix="${value%%::*}"
+        tail="${value#*::}"
+        [[ "$tail" != *::* ]] || return 1
+        [[ -z "$prefix" ]] || IFS=: read -r -a left <<< "$prefix"
+        [[ -z "$tail" ]] || IFS=: read -r -a right <<< "$tail"
+        count=$((${#left[@]} + ${#right[@]}))
+        ((count < 8)) || return 1
+        missing=$((8 - count))
+        groups=("${left[@]}")
+        for ((i = 0; i < missing; i++)); do groups+=(0); done
+        groups+=("${right[@]}")
+    else
+        [[ "$value" != :* && "$value" != *: ]] || return 1
+        IFS=: read -r -a groups <<< "$value"
+        ((${#groups[@]} == 8)) || return 1
+    fi
+    for group in "${groups[@]}"; do
+        [[ "$group" =~ ^[[:xdigit:]]{1,4}$ ]] || return 1
+    done
+    for ((i = 0; i < 8; i++)); do
+        ((i == 0)) || printf ':'
+        printf '%04x' "$((16#${groups[i]}))"
+    done
+    printf '\n'
+}
+
+is_ipv6() { ip_ssl_expand_ipv6 "$1" > /dev/null; }
+
+ip_ssl_public_ipv6() {
+    local expanded first second
+    expanded=$(ip_ssl_expand_ipv6 "$1") || return 1
+    first="${expanded%%:*}"
+    second="${expanded#*:}"; second="${second%%:*}"
+    ((16#$first >= 0x2000 && 16#$first <= 0x3fff)) || return 1
+    # Exclude protocol assignments, documentation and deprecated 6to4 space.
+    [[ "$first" != 2002 ]] || return 1
+    [[ "$first:$second" != 2001:0db8 ]] || return 1
+    [[ "$first" != 2001 ]] || ((16#$second >= 0x0200)) || return 1
+    [[ "$first" != 3fff ]] || ((16#$second >= 0x1000)) || return 1
+}
+
+ip_ssl_detect_ipv6() {
+    command -v ip > /dev/null 2>&1 || return 0
+    local source preferred='' line cidr address expanded label rank i
+    local -a fields stable=() privacy=() chosen=()
+    local -A seen=()
+    # This consults the kernel route table; it sends no packet to the target.
+    source=$(ip -6 route get 2606:4700:4700::1111 2> /dev/null | awk '{for(i=1;i<NF;i++)if($i=="src"){print $(i+1);exit}}') || source=''
+    if [[ -n "$source" ]]; then preferred=$(ip_ssl_expand_ipv6 "$source") || preferred=''; fi
+    while IFS= read -r line; do
+        [[ " $line " == *' scope global '* ]] || continue
+        case " $line " in
+            *' tentative '*|*' optimistic '*|*' deprecated '*|*' dadfailed '*|*' detached '*|*' preferred_lft 0sec '*) continue ;;
+        esac
+        IFS=' ' read -r -a fields <<< "$line"
+        cidr=''
+        for ((i=0; i+1<${#fields[@]}; i++)); do
+            if [[ "${fields[i]}" == inet6 ]]; then cidr="${fields[i+1]}"; break; fi
+        done
+        [[ "$cidr" =~ ^([^/]+)/([0-9]{1,3})$ ]] || continue
+        ((10#${BASH_REMATCH[2]} <= 128)) || continue
+        address="${BASH_REMATCH[1]}"
+        ip_ssl_public_ipv6 "$address" || continue
+        expanded=$(ip_ssl_expand_ipv6 "$address") || continue
+        if [[ -n "${seen[$expanded]:-}" ]]; then
+            [[ "${seen[$expanded]}" == temporary && " $line " != *' temporary '* ]] || continue
+        fi
+        label=stable; rank=1
+        if [[ "$expanded" == "$preferred" ]]; then label='default route'; rank=0; fi
+        if [[ " $line " == *' temporary '* ]]; then
+            seen[$expanded]=temporary
+            privacy+=("$rank"$'\t'"$address"$'\t'"temporary")
+        else
+            seen[$expanded]=stable
+            stable+=("$rank"$'\t'"$address"$'\t'"$label")
+        fi
+    done < <(ip -o -6 addr show up scope global 2> /dev/null || true)
+    if ((${#stable[@]})); then chosen=("${stable[@]}"); else chosen=("${privacy[@]}"); fi
+    ((${#chosen[@]})) || return 0
+    printf '%s\n' "${chosen[@]}" | LC_ALL=C sort -t $'\t' -k1,1n -k2,2 | cut -f2-
+}
+
+ip_ssl_select_ipv6() {
+    local interactive="$1" configured="${2:-}" row address answer selection i
+    local -a candidates=() labels=()
+    if [[ -n "$configured" ]]; then
+        if ! ip_ssl_public_ipv6 "$configured"; then
+            printf 'Invalid public IPv6 in XUI_SSL_IPV6: %s\n' "$configured" >&2
+            return 1
+        fi
+        printf '%s\n' "$configured"
+        return 0
+    fi
+    [[ "$interactive" == 1 ]] || return 0
+    printf 'Detecting public IPv6 addresses...\n' >&2
+    while IFS=$'\t' read -r address row; do
+        [[ -n "$address" ]] || continue
+        candidates+=("$address"); labels+=("$row")
+    done < <(ip_ssl_detect_ipv6)
+    address=''
+    if ((${#candidates[@]} == 1)); then
+        address="${candidates[0]}"
+        printf '\nDetected IPv6 (%s):\n%s\n' "${labels[0]}" "$address" >&2
+    elif ((${#candidates[@]} > 1)); then
+        printf '\nDetected IPv6 candidates:\n' >&2
+        for ((i=0;i<${#candidates[@]};i++)); do printf '%d) %s (%s)\n' "$((i+1))" "${candidates[i]}" "${labels[i]}" >&2; done
+        while true; do
+            printf 'Choose a number, m for manual entry, or Enter to skip: ' >&2
+            IFS= read -r selection || selection=''
+            [[ -n "$selection" ]] || return 0
+            [[ "$selection" != m && "$selection" != M ]] || break
+            if [[ "$selection" =~ ^[0-9]{1,5}$ ]] && ((10#$selection >= 1 && 10#$selection <= ${#candidates[@]})); then
+                address="${candidates[10#$selection-1]}"; break
+            fi
+            printf 'Invalid selection.\n' >&2
+        done
+    else
+        printf 'No suitable public IPv6 address was detected.\n' >&2
+    fi
+    if [[ -n "$address" ]]; then
+        if [[ "${labels[*]}" == *temporary* ]]; then
+            printf 'Temporary IPv6 addresses can change; renewal requires this address to remain reachable.\n' >&2
+        fi
+        while true; do
+            printf 'Include %s in the SSL certificate? [y/N]: ' "$address" >&2
+            IFS= read -r answer || answer=''
+            case "$answer" in
+                y|Y) printf '%s\n' "$address"; return 0 ;;
+                n|N|'') break ;;
+                *) printf 'Please answer y or n.\n' >&2 ;;
+            esac
+        done
+    fi
+    while true; do
+        printf 'Enter a public IPv6 address manually or press Enter to skip: ' >&2
+        IFS= read -r address || address=''
+        address="${address#"${address%%[![:space:]]*}"}"
+        address="${address%"${address##*[![:space:]]}"}"
+        [[ -n "$address" ]] || return 0
+        if ip_ssl_public_ipv6 "$address"; then printf '%s\n' "$address"; return 0; fi
+        printf 'Invalid public IPv6 address. Enter one address, without a subnet or zone ID.\n' >&2
+    done
+}
+
+ip_ssl_dual_stack_probe() (
+    local port="$1" probe_dir pid4='' pid6='' attempt body4 body6 serve
+    local marker="xui-acme-$$-$RANDOM"
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || return 1
+    command -v socat > /dev/null 2>&1 && command -v curl > /dev/null 2>&1 || return 1
+    probe_dir=$(mktemp -d) || return 1
+    trap '[[ -z "$pid4" ]] || { kill "$pid4" 2>/dev/null || true; wait "$pid4" 2>/dev/null || true; }; [[ -z "$pid6" ]] || { kill "$pid6" 2>/dev/null || true; wait "$pid6" 2>/dev/null || true; }; rm -rf -- "$probe_dir"' EXIT
+    serve="sleep 0.1; echo 'HTTP/1.0 200 OK'; echo 'Content-Length\: ${#marker}'; echo ''; printf '%s' '$marker'"
+    socat "TCP4-LISTEN:$port,crlf,reuseaddr,fork" "SYSTEM:$serve" > /dev/null 2>"$probe_dir/v4.log" &
+    pid4=$!
+    socat "TCP6-LISTEN:$port,crlf,reuseaddr,fork,ipv6only=1" "SYSTEM:$serve" > /dev/null 2>"$probe_dir/v6.log" &
+    pid6=$!
+    for ((attempt=0;attempt<10;attempt++)); do
+        body4=$(curl --noproxy '*' -4 --silent --fail --connect-timeout 1 --max-time 2 "http://127.0.0.1:$port/" 2> /dev/null) || body4=''
+        body6=$(curl --noproxy '*' -6 --silent --fail -g --connect-timeout 1 --max-time 2 "http://[::1]:$port/" 2> /dev/null) || body6=''
+        [[ "$body4" != "$marker" || "$body6" != "$marker" ]] || return 0
+        if ! kill -0 "$pid4" 2> /dev/null || ! kill -0 "$pid6" 2> /dev/null; then break; fi
+        sleep 0.1
+    done
+    return 1
+)
+
+ip_ssl_prepare_listener() {
+    local acme="$1" port="$2" ipv6="${3:-}" line version='' major minor patch
+    IP_SSL_LISTEN_ARGS=(--listen-v4)
+    [[ -n "$ipv6" ]] || return 0
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^v?([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})($|[^0-9]) ]]; then
+            major="${BASH_REMATCH[1]}"; minor="${BASH_REMATCH[2]}"; patch="${BASH_REMATCH[3]}"
+            if ((10#$major > 3 || (10#$major == 3 && (10#$minor > 1 || (10#$minor == 1 && 10#$patch >= 5))))); then version=1; fi
+            break
+        fi
+    done < <("$acme" --version 2> /dev/null)
+    if [[ -z "$version" ]]; then
+        printf 'Dual-stack IP certificates require acme.sh 3.1.5 or newer. Upgrade acme.sh and retry; the confirmed IPv6 was not omitted.\n' >&2
+        return 1
+    fi
+    if ! ip_ssl_dual_stack_probe "$port"; then
+        printf 'Cannot serve HTTP-01 over both IPv4 and IPv6 on port %s. Check socat, IPv6 support and port conflicts. No certificate request was sent.\n' "$port" >&2
+        return 1
+    fi
+    # Consumed as an array by the standalone installer and menu entry points.
+    # shellcheck disable=SC2034
+    IP_SSL_LISTEN_ARGS=(--listen-v4 --listen-v6)
+}
+
+ip_ssl_shell_quote() {
+    local value="$1"
+    value="${value//\'/\'\\\'\'}"
+    printf "'%s'" "$value"
+}
+
+ip_ssl_enable_openrc_cron() {
+    [[ "$1" == alpine ]] || return 0
+    if rc-service crond status >/dev/null 2>&1; then return 0; fi
+    if ! rc-update add dcron default || ! rc-service dcron start; then
+        printf 'Could not enable the OpenRC cron service for IP certificate renewal.\n' >&2
+        return 1
+    fi
+}
+
+# The public paths always resolve through one generation pointer after migration.
+ip_ssl_link() {
+    local state="$1" target="$2" link="$3"
+    rm -f -- "$state/pending/link" &&
+        ln -s -- "$target" "$state/pending/link" &&
+        mv -Tf -- "$state/pending/link" "$link"
+}
+
+ip_ssl_lock() {
+    local dir="$1" state="$1/.xui-ip-ssl"
+    command -v flock >/dev/null || { printf 'IP certificates require flock. Install it and retry.\n' >&2; return 1; }
+    umask 077
+    mkdir -p -- "$dir" || return 1
+    [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
+    chmod go-w -- "$dir" || return 1
+    [[ ! -L "$state" ]] && mkdir -p -- "$state" && [[ -O "$state" ]] && chmod 700 -- "$state" || return 1
+    exec 9>>"$state/lock" || return 1
+    flock -x 9
+}
+
+# An old cron can have sourced a legacy config already. Check on both sides
+# of retiring its entries. Managed renewals always take the destination lock.
+ip_ssl_legacy_busy() {
+    local acme="$1" cmdline arg found action
+    for cmdline in /proc/[0-9]*/cmdline; do
+        [[ -r "$cmdline" ]] || continue
+        found=0 action=0
+        {
+            while IFS= read -r -d '' arg; do
+                if [[ "$arg" == "$acme" ]]; then
+                    found=1
+                elif ((found)); then
+                    case "$arg" in
+                        --cron|--renew|--renew-all|--renewAll|--renewall|--issue|--install-cert|--installcert|--deploy) action=1 ;;
+                    esac
+                fi
+            done
+        } < "$cmdline" 2>/dev/null || continue
+        if ((found && action)); then return 0; fi
+    done
+    return 1
+}
+
+ip_ssl_retire_legacy() {
+    local state="$1" acme="$2" ipv4="$3" dir="$4" gen="$5" home="$6"
+    local entry name conf value destination destinations
+    local -a retire=()
+    for entry in "$home"/*; do
+        [[ -d "$entry" && ! -L "$entry" ]] || continue
+        name="${entry##*/}"
+        ip_ssl_ipv4 "${name%_ecc}" || continue
+        conf="$entry/${name%_ecc}.conf"
+        [[ -f "$conf" ]] || continue
+        # Retire every legacy IP entry sharing this destination, including an older primary IP.
+        destinations=$(sed -n "s/^Le_Real\(FullChain\|Cert\|Key\|CACert\)Path='\(.*\)'$/\2/p" "$conf") || return 1
+        while IFS= read -r value; do
+            case "${value##*/}" in fullchain.pem|privkey.pem) ;; *) continue ;; esac
+            destination=$(cd -P -- "${value%/*}" 2>/dev/null && pwd -P) || continue
+            if [[ "$destination" == "$dir" ]]; then
+                retire+=("$name")
+                break
+            fi
+        done <<< "$destinations"
+    done
+    # Retire unfinished orders for this IP. A completed cert without saved
+    # destinations may be in use directly by another service.
+    for name in "$ipv4" "${ipv4}_ecc"; do
+        entry="$home/$name"
+        conf="$entry/$ipv4.conf"
+        [[ -d "$entry" && ! -L "$entry" ]] || continue
+        [[ ! -s "$entry/fullchain.cer" && ! -s "$entry/$ipv4.cer" ]] || continue
+        if [[ ! -f "$conf" ]] || ! grep -Eq "^Le_(Real(Cert|Key|CACert|FullChain)Path|(Pre|Post|Renew|Deploy)Hook|ReloadCmd)='[^']+" "$conf"; then
+            retire+=("$name")
+        fi
+    done
+    ((${#retire[@]})) || return 0
+    # A scheduled runner must be able to restore retired entries after SIGKILL.
+    ip_ssl_schedule "$state" "${acme%/*}" || return 1
+    if ip_ssl_legacy_busy "$acme"; then
+        printf 'Wait for the existing acme.sh command to finish, then retry IP certificate setup.\n' >&2
+        return 1
+    fi
+    for name in "${retire[@]}"; do
+        [[ -d "$home/$name" ]] || continue
+        # Journal before the same-directory rename so a crash can restore it.
+        printf '%s\n' "$name" >> "$state/pending/legacy" &&
+            mv -T -- "$home/$name" "$home/.xui-retired-$gen-$name" || return 1
+    done
+    if ip_ssl_legacy_busy "$acme"; then
+        printf 'An existing acme.sh command started during migration. Retry IP certificate setup after it exits.\n' >&2
+        return 1
+    fi
+}
+
+ip_ssl_recover() {
+    local dir="$1" state="$1/.xui-ip-ssl" pending="$1/.xui-ip-ssl/pending"
+    local gen home='' current='' entry held file name failed=0 previous=''
+    # These directories are unpublished work or journals already detached from recovery.
+    if ! rm -rf -- "$state/pending-init" "$state/pending-cleanup"; then
+        printf 'Could not remove disposable IP certificate files at %s.\n' "$state" >&2
+        return 1
+    fi
+    [[ -e "$pending" || -L "$pending" ]] || return 0
+    if [[ ! -d "$pending" || -L "$pending" || ! -f "$pending/generation" ]] ||
+        ! IFS= read -r gen < "$pending/generation" || [[ ! "$gen" =~ ^gen\.[a-zA-Z0-9]+$ ]]; then
+        printf 'Invalid IP certificate generation journal. Keep recovery files at %s.\n' "$pending" >&2
+        return 1
+    fi
+    current=$(readlink -- "$state/current") || current=''
+    if [[ -f "$pending/home" ]] && ! IFS= read -r home < "$pending/home"; then
+        printf 'Invalid ACME home in the IP certificate journal. Keep recovery files at %s.\n' "$pending" >&2
+        return 1
+    fi
+
+    if [[ "$current" == "$gen" ]]; then
+        # Commit is the pointer swap. Never roll back a committed generation.
+        if [[ -f "$pending/legacy" ]]; then
+            while IFS= read -r entry; do
+                ip_ssl_ipv4 "${entry%_ecc}" && [[ -n "$home" ]] &&
+                    rm -rf -- "$home/.xui-retired-$gen-$entry" || failed=1
+            done < "$pending/legacy"
+        fi
+        if [[ -f "$state/$gen/previous" ]]; then IFS= read -r previous < "$state/$gen/previous" || failed=1; fi
+        for entry in "$state"/gen.*; do
+            name="${entry##*/}"
+            [[ "$name" != "$gen" && "$name" != "$previous" ]] || continue
+            rm -rf -- "$entry" || failed=1
+        done
+    else
+        if [[ -f "$pending/live-changing" ]]; then
+            for file in fullchain.pem privkey.pem; do
+                if [[ -e "$pending/live/$file" || -L "$pending/live/$file" ]]; then
+                    rm -f -- "$pending/restore" &&
+                        cp -a -- "$pending/live/$file" "$pending/restore" &&
+                        mv -Tf -- "$pending/restore" "$dir/$file" || failed=1
+                else
+                    rm -f -- "$dir/$file" || failed=1
+                fi
+            done
+        fi
+        # Keep stock cron away from the public paths until the original file
+        # types are restored. A failed restore may still leave a live alias.
+        if ((!failed)) && [[ -f "$pending/legacy" ]]; then
+            while IFS= read -r entry; do
+                if ! ip_ssl_ipv4 "${entry%_ecc}" || [[ -z "$home" ]]; then failed=1; continue; fi
+                held="$home/.xui-retired-$gen-$entry"
+                if [[ -e "$held" ]]; then
+                    if [[ -e "$home/$entry" || -L "$home/$entry" ]] ||
+                        ! mv -T -- "$held" "$home/$entry"; then
+                        printf 'ACME recovery copy remains at %s\n' "$held" >&2
+                        failed=1
+                    fi
+                elif [[ ! -d "$home/$entry" ]]; then
+                    failed=1
+                fi
+            done < "$pending/legacy"
+        fi
+        if ((!failed)); then rm -rf -- "${state:?}/${gen:?}" || failed=1; fi
+    fi
+    if ((failed)); then
+        printf 'IP certificate recovery could not complete. Keep recovery files at %s and retry after resolving the error.\n' "$pending" >&2
+        return 1
+    fi
+    # Remove the journal from the recovery path before deleting any of its files.
+    if ! rm -f -- "$state/staging/fullchain.pem" "$state/staging/privkey.pem" ||
+        ! mv -T -- "$pending" "$state/pending-cleanup"; then
+        printf 'Could not detach the IP certificate journal at %s\n' "$pending" >&2
+        return 1
+    fi
+    if ! rm -rf -- "$state/pending-cleanup"; then
+        printf 'Could not remove the disposable IP certificate journal at %s\n' "$state/pending-cleanup" >&2
+        return 1
+    fi
+}
+
+ip_ssl_aliases() {
+    local dir="$1" state="$1/.xui-ip-ssl" pending="$1/.xui-ip-ssl/pending"
+    local file seed
+    if [[ -f "$state/current/config" ]]; then
+        for file in fullchain.pem privkey.pem; do
+            [[ "$(readlink -- "$dir/$file")" == ".xui-ip-ssl/current/$file" ]] || return 1
+        done
+        return 0
+    fi
+    # The seed contains the original bytes, so converting either alias first
+    # still exposes the same pair. The journal keeps the original file types.
+    seed=$(mktemp -d "$state/gen.XXXXXX") || return 1
+    for file in fullchain.pem privkey.pem; do
+        if [[ -e "$pending/live/$file" || -L "$pending/live/$file" ]]; then
+            # Follow the original live symlink relative to its own directory.
+            cp -pL -- "$dir/$file" "$seed/$file" || return 1
+        fi
+    done
+    ip_ssl_link "$state" "${seed##*/}" "$state/current" &&
+        touch "$pending/live-changing" || return 1
+    for file in fullchain.pem privkey.pem; do
+        ip_ssl_link "$state" ".xui-ip-ssl/current/$file" "$dir/$file" || return 1
+    done
+}
+
+ip_ssl_validate_pair() {
+    local chain="$1" key="$2" ipv4="$3" ipv6="$4" cert_pub key_pub
+    [[ -s "$chain" && -s "$key" ]] &&
+        openssl crl2pkcs7 -nocrl -certfile "$chain" -out /dev/null &&
+        openssl verify -purpose sslserver -untrusted "$chain" -verify_ip "$ipv4" "$chain" >/dev/null || return 1
+    [[ -z "$ipv6" ]] || openssl verify -purpose sslserver -untrusted "$chain" -verify_ip "$ipv6" "$chain" >/dev/null || return 1
+    cert_pub=$(openssl x509 -in "$chain" -pubkey -noout) &&
+        key_pub=$(openssl pkey -in "$key" -passin pass: -pubout) &&
+        [[ -n "$cert_pub" && "$cert_pub" == "$key_pub" ]]
+}
+
+ip_ssl_reload() {
+    local gen="$1" reload="$2"
+    if sh -c "$reload" 9>&-; then
+        rm -f -- "$gen/reload-pending" ||
+            printf 'Could not clear the IP certificate reload marker.\n' >&2
+    else
+        printf 'A valid certificate is installed. Panel reload failed and will be retried by the IP certificate job.\n' >&2
+    fi
+}
+
+ip_ssl_schedule() (
+    local state="$1" home="$2" command line existing
+    [[ "$state" != *[$'\n\r%']* ]] || return 1
+    # Different destinations share the user's crontab, but can order and stage in parallel.
+    exec 8>>"$home/.xui-ip-crontab.lock" && flock -x 8 || return 1
+    command=$(ip_ssl_shell_quote "$state/renew-v1")
+    line="19 * * * * $command # x-ui managed IP certificate"
+    if ! existing=$(LC_ALL=C crontab -l 2>&1); then
+        case "$existing" in
+            *"no crontab for "*|*"No such file or directory"*) existing='' ;;
+            *) printf 'Could not read crontab: %s\n' "$existing" >&2; return 1 ;;
+        esac
+    fi
+    if grep -Fxq -- "$line" <<< "$existing"; then return 0; fi
+    { printf '%s\n' "$existing"; printf '%s\n' "$line"; } | crontab -
+)
+
+ip_ssl_account_config() (
+    local home="$1" cert_home="$2" ACCOUNT_CONF_PATH=''
+    # acme.sh sources account.conf after parsing --cert-home, so a saved
+    # CERT_HOME overrides the command line. Keep this override private.
+    if [[ -f "$home/account.conf" ]]; then
+        # shellcheck disable=SC1091
+        source "$home/account.conf" || return 1
+    fi
+    local original="${ACCOUNT_CONF_PATH:-$home/account.conf}"
+    if [[ -f "$original" ]]; then cat -- "$original" || return 1; fi
+    printf '\nCERT_HOME=%s\n' "$(ip_ssl_shell_quote "$cert_home")"
+)
+
+ip_ssl_legacy_home() (
+    local home="$1" ACCOUNT_CONF_PATH='' CERT_HOME=''
+    if [[ -f "$home/account.conf" ]]; then
+        # shellcheck disable=SC1091
+        source "$home/account.conf" || return 1
+    fi
+    if [[ -n "$ACCOUNT_CONF_PATH" && -f "$ACCOUNT_CONF_PATH" ]]; then
+        # shellcheck disable=SC1090
+        source "$ACCOUNT_CONF_PATH" || return 1
+    fi
+    printf '%s\n' "${CERT_HOME:-$home}"
+)
+
+ip_ssl_transaction() (
+    local action="$1" acme="$2" ipv4="$3" ipv6="$4" port="$5" dir="$6" reload="$7"
+    local state="$dir/.xui-ip-ssl" pending="$dir/.xui-ip-ssl/pending" home="${acme%/*}"
+    local work gen file previous rc legacy_home stage="$state/staging" pending_init="$state/pending-init"
+    local -a scope domains=(-d "$ipv4")
+    mkdir -- "$pending_init" || return 1
+    # Recovery runs under the caller's flock, including on normal exit.
+    trap 'rc=$?; ip_ssl_recover "$dir" || rc=1; exit "$rc"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+
+    # Publish only a journal with a complete generation record.
+    work=$(mktemp -d "$pending_init/gen.XXXXXX") || return 1
+    gen="${work##*/}"
+    printf '%s\n' "$gen" > "$pending_init/generation" &&
+        mkdir -- "$work/acme" "$pending_init/live" &&
+        mv -T -- "$pending_init" "$pending" &&
+        mv -T -- "$pending/$gen" "$state/$gen" || return 1
+    work="$state/$gen"
+    if [[ "$action" == issue ]]; then
+        legacy_home=$(ip_ssl_legacy_home "$home") || return 1
+        [[ "$legacy_home" == /* && "$legacy_home" != *[$'\n\r']* ]] || return 1
+        printf '%s\n' "$legacy_home" > "$pending/home" &&
+            ip_ssl_retire_legacy "$state" "$acme" "$ipv4" "$dir" "$gen" "$legacy_home" || return 1
+    fi
+    for file in fullchain.pem privkey.pem; do
+        [[ ! -e "$dir/$file" && ! -L "$dir/$file" ]] ||
+            cp -a -- "$dir/$file" "$pending/live/$file" || return 1
+    done
+    if [[ -f "$state/current/config" ]]; then
+        previous=$(readlink -- "$state/current") &&
+            printf '%s\n' "$previous" > "$work/previous" || return 1
+    fi
+    if [[ "$action" != issue ]]; then
+        cp -a -- "$state/current/acme/." "$work/acme/" || return 1
+    fi
+    [[ ! -L "$stage" ]] && mkdir -p -- "$stage" && chmod 700 -- "$stage" &&
+        rm -f -- "$stage/fullchain.pem" "$stage/privkey.pem" || return 1
+    ip_ssl_account_config "$home" "$work/acme" > "$pending/account.conf" || return 1
+    scope=(--home "$home" --cert-home "$work/acme" --accountconf "$pending/account.conf")
+    # acme.sh saves destinations in single quotes. A fixed private working
+    # directory makes relative install paths safe even with a quoted parent.
+    cd -- "$state" || return 1
+    if [[ "$action" == issue ]]; then
+        [[ -z "$ipv6" ]] || domains+=(-d "$ipv6")
+        if ! "$acme" --issue "${scope[@]}" "${domains[@]}" --keylength ec-256 --standalone "${IP_SSL_LISTEN_ARGS[@]}" \
+            --server letsencrypt --certificate-profile shortlived --days 6 --httpport "$port" --force; then
+            printf 'IP certificate issuance failed. Check external port 80 on each selected address.\n' >&2
+            return 1
+        fi
+    else
+        rc=0
+        local -a force=()
+        [[ "$action" != renew-force ]] || force=(--force)
+        "$acme" --renew "${scope[@]}" -d "$ipv4" --ecc "${force[@]}" || rc=$?
+        # acme.sh uses 2 when a certificate is not due for renewal.
+        if ((rc == 2)); then return 0; fi
+        ((rc == 0)) || return "$rc"
+    fi
+    # A renewal may already have copied to staging. Require both outputs from
+    # this explicit install so an incomplete copy cannot reuse an older file.
+    rm -f -- "$stage/fullchain.pem" "$stage/privkey.pem" || return 1
+    if ! "$acme" --installcert "${scope[@]}" --ecc -d "$ipv4" --key-file staging/privkey.pem \
+        --fullchain-file staging/fullchain.pem --reloadcmd ""; then
+        printf 'Could not stage the IP certificate and key.\n' >&2
+        return 1
+    fi
+    if ! ip_ssl_validate_pair "$stage/fullchain.pem" "$stage/privkey.pem" "$ipv4" "$ipv6"; then
+        printf 'Staged IP certificate failed SAN, validity or private-key checks.\n' >&2
+        return 1
+    fi
+    cp -- "$stage/privkey.pem" "$work/privkey.pem" &&
+        cp -- "$stage/fullchain.pem" "$work/fullchain.pem" &&
+        chmod 600 -- "$work/privkey.pem" && chmod 644 -- "$work/fullchain.pem" &&
+        printf 'managed_acme=%q\nmanaged_ipv4=%q\nmanaged_ipv6=%q\nmanaged_reload=%q\n' "$acme" "$ipv4" "$ipv6" "$reload" > "$work/config" &&
+        touch "$work/reload-pending" || return 1
+    if [[ "$action" == issue ]]; then ip_ssl_schedule "$state" "$home" || return 1; fi
+    ip_ssl_aliases "$dir" &&
+        ip_ssl_link "$state" "$gen" "$state/current" || return 1
+    ip_ssl_reload "$work" "$reload"
+)
+
+ip_ssl_scheduled() (
+    local dir="$1" state="$1/.xui-ip-ssl" action="${2:-renew}"
+    local managed_acme managed_ipv4 managed_ipv6 managed_reload
+    ip_ssl_lock "$dir" && ip_ssl_recover "$dir" || return 1
+    [[ -f "$state/current/config" ]] || return 0
+    # This file is generated with Bash quoting under the private state directory.
+    # shellcheck disable=SC1091
+    source "$state/current/config" || return 1
+    if [[ -f "$state/current/reload-pending" ]]; then ip_ssl_reload "$state/current" "$managed_reload"; fi
+    ip_ssl_transaction "$action" "$managed_acme" "$managed_ipv4" "$managed_ipv6" '' "$dir" "$managed_reload"
+)
+
+ip_ssl_revoke_managed() (
+    local dir="$1" state="$1/.xui-ip-ssl" managed_acme managed_ipv4 gen account
+    ip_ssl_lock "$dir" && ip_ssl_recover "$dir" || return 1
+    [[ -f "$state/current/config" ]] || return 1
+    # shellcheck disable=SC1091
+    source "$state/current/config" || return 1
+    account=$(mktemp "$state/.account.XXXXXX") || return 1
+    trap 'rm -f -- "$account"' EXIT
+    ip_ssl_account_config "${managed_acme%/*}" "$state/current/acme" > "$account" || return 1
+    "$managed_acme" --revoke --home "${managed_acme%/*}" --cert-home "$state/current/acme" --accountconf "$account" -d "$managed_ipv4" --ecc ||
+        printf 'CA revocation failed. Removing local renewal state and files.\n' >&2
+    # Keep the lock inode and inert scheduled runner for later issuance.
+    rm -f -- "$state/current" "$dir/fullchain.pem" "$dir/privkey.pem" || return 1
+    for gen in "$state"/gen.*; do rm -rf -- "$gen" || return 1; done
+)
+
+ip_ssl_write_runner() {
+    local state="$1" temp
+    temp=$(mktemp "$state/.runner.XXXXXX") || return 1
+    if {
+        printf '#!/bin/bash\n# x-ui managed IP certificate deployment v1\n'
+        # The OpenRC service commands live in /sbin on Alpine.
+        # shellcheck disable=SC2016
+        printf 'export PATH="${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n'
+        declare -f ip_ssl_ipv4 ip_ssl_shell_quote ip_ssl_link ip_ssl_lock ip_ssl_legacy_busy \
+            ip_ssl_retire_legacy ip_ssl_recover ip_ssl_aliases ip_ssl_validate_pair ip_ssl_reload \
+            ip_ssl_schedule ip_ssl_account_config ip_ssl_legacy_home ip_ssl_transaction ip_ssl_scheduled
+        # shellcheck disable=SC2016
+        printf '\nip_ssl_scheduled "$(cd -- "$(dirname -- "$0")/.." && pwd -P)"\n'
+    } > "$temp" && chmod 700 -- "$temp" && mv -Tf -- "$temp" "$state/renew-v1"; then
+        return 0
+    fi
+    rm -f -- "$temp" || printf 'Could not remove incomplete renewal helper %s\n' "$temp" >&2
+    return 1
+}
+
+ip_ssl_issue_and_install() (
+    local acme="$1" ipv4="$2" ipv6="$3" port="$4" dir="$5" reload="$6"
+    if ! ip_ssl_ipv4 "$ipv4" || { [[ -n "$ipv6" ]] && ! ip_ssl_public_ipv6 "$ipv6"; }; then
+        printf 'Invalid IP certificate identifier; no ACME request was sent.\n' >&2
+        return 1
+    fi
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || return 1
+    [[ "$acme" == /* && "$acme" != *[$'\n\r']* && "$dir" == /* && "$dir" != *[$'\n\r%']* ]] || return 1
+    command -v crontab >/dev/null || { printf 'IP certificate renewal requires crontab.\n' >&2; return 1; }
+    ip_ssl_lock "$dir" && dir=$(cd -- "$dir" && pwd -P) && acme=$(readlink -f -- "$acme") &&
+        ip_ssl_recover "$dir" || return 1
+    ip_ssl_prepare_listener "$acme" "$port" "$ipv6" &&
+        ip_ssl_write_runner "$dir/.xui-ip-ssl" &&
+        ip_ssl_transaction issue "$acme" "$ipv4" "$ipv6" "$port" "$dir" "$reload"
+)
+# END GENERATED IP SSL HELPERS
 is_ip() {
     is_ipv4 "$1" || is_ipv6 "$1"
 }
@@ -592,7 +1235,15 @@ set_port() {
         LOGD "Cancelled"
         before_show_menu
     else
-        ${xui_folder}/x-ui setting -port ${port}
+        local output
+        output=$(${xui_folder}/x-ui setting -port "${port}" 2>&1)
+        echo "${output}"
+        # The panel refuses a port one of its own inbounds listens on.
+        if ! grep -Fxq "Port set successfully: ${port}" <<< "${output}"; then
+            LOGE "The port was not changed."
+            before_show_menu
+            return
+        fi
         echo -e "The port is set, Please restart the panel now, and use the new port ${green}${port}${plain} to access web panel"
         confirm_restart
     fi
@@ -1331,7 +1982,7 @@ update_geofiles() {
             ;;
         "IR")
             dat_files=(geoip_IR geosite_IR)
-            dat_source="chocolate4u/Iran-v2ray-rules"
+            dat_source="FDeghy/Iran-v2ray-rules"
             ;;
         "RU")
             dat_files=(geoip_RU geosite_RU)
@@ -1396,7 +2047,7 @@ run_geo_update() {
 
 update_geo() {
     echo -e "${green}\t1.${plain} Loyalsoldier (geoip.dat, geosite.dat)"
-    echo -e "${green}\t2.${plain} chocolate4u (geoip_IR.dat, geosite_IR.dat)"
+    echo -e "${green}\t2.${plain} FDeghy (geoip_IR.dat, geosite_IR.dat)"
     echo -e "${green}\t3.${plain} runetfreedom (geoip_RU.dat, geosite_RU.dat)"
     echo -e "${green}\t4.${plain} All"
     echo -e "${green}\t0.${plain} Back to Main Menu"
@@ -1410,7 +2061,7 @@ update_geo() {
             run_geo_update "Loyalsoldier datasets" update_geofiles "main"
             ;;
         2)
-            run_geo_update "chocolate4u datasets" update_geofiles "IR"
+            run_geo_update "FDeghy datasets" update_geofiles "IR"
             ;;
         3)
             run_geo_update "runetfreedom datasets" update_geofiles "RU"
@@ -1479,7 +2130,13 @@ ssl_cert_issue_main() {
                     # tracks the cert under the actual IP address(es). Resolve those so renewal
                     # state is torn down too; otherwise the acme.sh cron re-creates the deleted cert.
                     local acme_ids="${domain}"
-                    if [[ "${domain}" == "ip" ]]; then
+                    if [[ "${domain}" == "ip" && -f /root/cert/ip/.xui-ip-ssl/current/config ]]; then
+                        if ! ip_ssl_revoke_managed /root/cert/ip; then
+                            LOGE "Could not remove the managed IP certificate."
+                            return 1
+                        fi
+                        acme_ids=''
+                    elif [[ "${domain}" == "ip" ]]; then
                         acme_ids=$(~/.acme.sh/acme.sh --list 2> /dev/null | awk 'NR>1 {print $1}' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$|:')
                     fi
                     for id in ${acme_ids}; do
@@ -1490,7 +2147,9 @@ ssl_cert_issue_main() {
                         rm -rf ~/.acme.sh/"${id}" ~/.acme.sh/"${id}_ecc"
                     done
                     # Delete the local certificate files for this domain.
-                    rm -rf "/root/cert/${domain}"
+                    if [[ "${domain}" != "ip" || ! -d /root/cert/ip/.xui-ip-ssl ]]; then
+                        rm -rf "/root/cert/${domain}"
+                    fi
                     LOGI "Certificate revoked and removed for domain: ${domain}"
 
                     # If the panel currently serves this domain's cert, clear the stored paths
@@ -1516,8 +2175,16 @@ ssl_cert_issue_main() {
                 echo "$domains"
                 read -rp "Please enter a domain from the list to renew the SSL certificate: " domain
                 if echo "$domains" | grep -qw "$domain"; then
-                    ~/.acme.sh/acme.sh --renew -d ${domain} --force
-                    LOGI "Certificate forcefully renewed for domain: $domain"
+                    if [[ "$domain" == ip && -f /root/cert/ip/.xui-ip-ssl/current/config ]]; then
+                        if ip_ssl_scheduled /root/cert/ip renew-force; then
+                            LOGI "IP certificate renewed."
+                        else
+                            LOGE "IP certificate renewal failed."
+                        fi
+                    else
+                        ~/.acme.sh/acme.sh --renew -d ${domain} --force
+                        LOGI "Certificate forcefully renewed for domain: $domain"
+                    fi
                 else
                     echo "Invalid domain entered."
                 fi
@@ -1631,6 +2298,7 @@ ssl_cert_issue_main() {
 }
 
 ssl_cert_issue_for_ip() {
+    local certPath="${1:-/root/cert/ip}"
     LOGI "Starting automatic SSL certificate generation for server IP..."
     LOGI "Using Let's Encrypt shortlived profile (~6 days validity, auto-renews)"
 
@@ -1651,7 +2319,7 @@ ssl_cert_issue_for_ip() {
         local response=$(curl -s -w "\n%{http_code}" --max-time 3 "${ip_address}" 2> /dev/null)
         local http_code=$(echo "$response" | tail -n1)
         local ip_result=$(echo "$response" | head -n-1 | tr -d '[:space:]"')
-        if [[ "${http_code}" == "200" && "${ip_result}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        if [[ "${http_code}" == "200" ]] && ip_ssl_ipv4 "$ip_result"; then
             server_ip="${ip_result}"
             break
         fi
@@ -1669,7 +2337,7 @@ ssl_cert_issue_for_ip() {
     while [[ -z "$server_ip" ]]; do
         read -rp "Please enter your server's public IPv4 address: " server_ip
         server_ip="${server_ip// /}"
-        if [[ ! "$server_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        if ! ip_ssl_ipv4 "$server_ip"; then
             LOGE "Invalid IPv4 address. Please try again."
             server_ip=""
         fi
@@ -1677,10 +2345,8 @@ ssl_cert_issue_for_ip() {
 
     LOGI "Issuing certificate for server IP: ${server_ip}"
 
-    # Ask for optional IPv6
-    local ipv6_addr=""
-    read -rp "Do you have an IPv6 address to include? (leave empty to skip): " ipv6_addr
-    ipv6_addr="${ipv6_addr// /}" # Trim whitespace
+    local ipv6_addr
+    ipv6_addr=$(ip_ssl_select_ipv6 1) || return 1
 
     # check for acme.sh first
     if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
@@ -1714,23 +2380,12 @@ ssl_cert_issue_for_ip() {
             zypper refresh > /dev/null 2>&1 && zypper -q install -y socat > /dev/null 2>&1
             ;;
         alpine)
-            apk add socat curl openssl > /dev/null 2>&1
+            apk add socat curl openssl flock dcron > /dev/null 2>&1
             ;;
         *)
             LOGW "Unsupported OS for automatic socat installation"
             ;;
     esac
-
-    # Create certificate directory
-    certPath="/root/cert/ip"
-    mkdir -p "$certPath"
-
-    # Build domain arguments
-    local domain_args="-d ${server_ip}"
-    if [[ -n "$ipv6_addr" ]] && is_ipv6 "$ipv6_addr"; then
-        domain_args="${domain_args} -d ${ipv6_addr}"
-        LOGI "Including IPv6 address: ${ipv6_addr}"
-    fi
 
     # Choose port for HTTP-01 listener (default 80, allow override)
     local WebPort=""
@@ -1771,53 +2426,12 @@ ssl_cert_issue_for_ip() {
     # Reload command - restarts panel after renewal
     local reloadCmd="systemctl restart x-ui 2>/dev/null || rc-service x-ui restart 2>/dev/null"
 
-    # issue the certificate for IP with shortlived profile
-    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force
-    ~/.acme.sh/acme.sh --issue \
-        ${domain_args} \
-        --standalone \
-        --server letsencrypt \
-        --certificate-profile shortlived \
-        --days 6 \
-        --httpport ${WebPort} \
-        --force
-
-    if [ $? -ne 0 ]; then
-        LOGE "Failed to issue certificate for IP: ${server_ip}"
-        LOGE "Make sure port ${WebPort} is open and the server is accessible from the internet"
-        # Cleanup acme.sh data for both IPv4 and IPv6 if specified
-        rm -rf ~/.acme.sh/${server_ip} ~/.acme.sh/${server_ip}_ecc 2> /dev/null
-        [[ -n "$ipv6_addr" ]] && rm -rf ~/.acme.sh/${ipv6_addr} ~/.acme.sh/${ipv6_addr}_ecc 2> /dev/null
-        rm -rf ${certPath} 2> /dev/null
-        return 1
-    else
-        LOGI "Certificate issued successfully for IP: ${server_ip}"
-    fi
-
-    # Install the certificate
-    # Note: acme.sh may report "Reload error" and exit non-zero if reloadcmd fails,
-    # but the cert files are still installed. We check for files instead of exit code.
-    ~/.acme.sh/acme.sh --installcert --force -d ${server_ip} \
-        --key-file "${certPath}/privkey.pem" \
-        --fullchain-file "${certPath}/fullchain.pem" \
-        --reloadcmd "${reloadCmd}" 2>&1 || true
-
-    # Verify certificate files exist (don't rely on exit code - reloadcmd failure causes non-zero)
-    if [[ ! -f "${certPath}/fullchain.pem" || ! -f "${certPath}/privkey.pem" ]]; then
-        LOGE "Certificate files not found after installation"
-        # Cleanup acme.sh data for both IPv4 and IPv6 if specified
-        rm -rf ~/.acme.sh/${server_ip} ~/.acme.sh/${server_ip}_ecc 2> /dev/null
-        [[ -n "$ipv6_addr" ]] && rm -rf ~/.acme.sh/${ipv6_addr} ~/.acme.sh/${ipv6_addr}_ecc 2> /dev/null
-        rm -rf ${certPath} 2> /dev/null
+    ip_ssl_enable_openrc_cron "$release" || return 1
+    if ! ip_ssl_issue_and_install "$HOME/.acme.sh/acme.sh" "$server_ip" "$ipv6_addr" "$WebPort" "$certPath" "$reloadCmd"; then
         return 1
     fi
-
-    LOGI "Certificate files installed successfully"
-
-    # enable auto-renew
+    LOGI "Certificate files installed and verified successfully"
     ~/.acme.sh/acme.sh --upgrade --auto-upgrade > /dev/null 2>&1
-    chmod 600 $certPath/privkey.pem 2> /dev/null
-    chmod 644 $certPath/fullchain.pem 2> /dev/null
 
     # Prompt user to set panel paths after successful certificate installation
     local webCertFile="${certPath}/fullchain.pem"
@@ -1830,8 +2444,11 @@ ssl_cert_issue_for_ip() {
             LOGI "Panel paths set for IP: $server_ip"
             LOGI "  - Certificate File: $webCertFile"
             LOGI "  - Private Key File: $webKeyFile"
-            LOGI "  - Validity: ~6 days (auto-renews via acme.sh cron)"
+            LOGI "  - Validity: ~6 days (auto-renews via the x-ui IP certificate job)"
             echo -e "${green}Access URL: https://${server_ip}:${existing_port}${existing_webBasePath}${plain}"
+            if [[ -n "$ipv6_addr" ]]; then
+                echo -e "${green}IPv6 access URL: https://[${ipv6_addr}]:${existing_port}${existing_webBasePath}${plain}"
+            fi
             LOGI "Panel will restart to apply SSL certificate..."
             restart
         else
@@ -2254,6 +2871,115 @@ run_speedtest() {
     speedtest
 }
 
+run_librespeed() { 
+    local nc=$'\033[0m'
+    local ls_user="librespeed" # username
+    local ls_bin="/usr/local/bin/librespeed-cli" # path to binary file
+    local action launch=0
+
+    if [ "$(id -u)" -ne 0 ]; then # block launch as root
+        echo -e "${red}Run as root (needed for install and user management).${nc}"
+        return 1
+    fi
+
+    echo -e "${yellow}What do you want to do?\n1) Use\n2) Install/Update\n3) Delete${nc}" # Menu section
+    read -rp ": " action 
+
+    case "$action" in #Launch
+        1)
+            if [ -x "$ls_bin" ]; then
+                launch=1
+            else
+                echo -e "${red}LibreSpeed is not installed!${nc}"
+                return 1
+            fi
+            ;;
+
+        2)
+            echo -e "${yellow}Installing/Updating LibreSpeed...${nc}"
+            (
+                set -euo pipefail
+
+                for dep in curl jq tar sha256sum install awk; do
+                    command -v "$dep" &>/dev/null || { echo -e "${red}Missing dependency: $dep${nc}"; exit 1; }
+                done
+
+                # Architecture detection
+                local arch
+                case "$(uname -m)" in
+                    x86_64|amd64)   arch=amd64 ;;
+                    aarch64|arm64)  arch=arm64 ;;
+                    armv7l|armv8l)  arch=armv7 ;;
+                    armv6l)         arch=armv6 ;;
+                    i386|i686)      arch=386 ;;
+                    *) echo -e "${red}Unsupported architecture: $(uname -m)${nc}"; exit 1 ;;
+                esac
+
+                local tmp release_json version asset url sums_url expected actual
+                local curl_opts=(--proto '=https' --tlsv1.2 -fsSL)
+                tmp=$(mktemp -d)
+                trap 'rm -rf "$tmp"' EXIT
+
+                release_json=$(curl "${curl_opts[@]}" "https://api.github.com/repos/librespeed/speedtest-cli/releases/latest") # official github api
+                version=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release_json")
+                asset="librespeed-cli_${version}_linux_${arch}.tar.gz"
+
+                url=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .browser_download_url' <<<"$release_json")
+                [ -n "$url" ] || { echo -e "${red}No release asset named $asset${nc}"; exit 1; }
+
+                echo -e "${yellow}Downloading $asset...${nc}"
+                curl "${curl_opts[@]}" -o "$tmp/$asset" "$url"
+
+                # checking hashsum, but it'll stil empty for else function 
+                sums_url=$(jq -r '[.assets[] | select(.name | test("checksum|sha256";"i"))][0].browser_download_url // empty' <<<"$release_json")
+                if [ -n "$sums_url" ]; then
+                    curl "${curl_opts[@]}" -o "$tmp/checksums" "$sums_url"
+                    expected=$(awk -v f="$asset" '$2==f || $2=="*" f {print $1}' "$tmp/checksums")
+                else
+                    expected=$(jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .digest // empty' <<<"$release_json")
+                    expected=${expected#sha256:}
+                fi
+                [ -n "$expected" ] || { echo -e "${red}No checksum available, aborting.${nc}"; exit 1; }
+
+                actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')
+                if [ "$actual" != "$expected" ]; then
+                    echo -e "${red}Checksum mismatch!\n expected: $expected\n actual:   $actual${nc}" #something is wrong with hashsum
+                    exit 1
+                fi
+                echo -e "${green}Checksum OK.${nc}" # all good with hashsum
+
+                # Extract only the binary; install root-owned so the service user can't modify it
+                tar -xzf "$tmp/$asset" -C "$tmp" librespeed-cli
+                install -o root -g root -m 0755 "$tmp/librespeed-cli" "$ls_bin" # very low privilage permissions
+                rm -f /usr/bin/librespeed-cli   
+            ) || { echo -e "${red}Install failed.${nc}"; return 1; } 
+            launch=1
+            ;;
+
+        3)
+            rm -f "$ls_bin" /usr/bin/librespeed-cli # Deleting librespeed-cli
+            id -u "$ls_user" &>/dev/null && userdel "$ls_user"
+            echo -e "${green}LibreSpeed was deleted!${nc}" 
+            ;;
+
+        *)
+            echo -e "${red}Invalid option.${nc}"
+            return 1
+            ;;
+    esac
+
+    if [ "$launch" -eq 1 ]; then
+        # Create the locked-down system account
+        if ! id -u "$ls_user" &>/dev/null; then
+            useradd --system --no-create-home --home-dir /nonexistent \
+                    --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$ls_user" \
+                || { echo -e "${red}Could not create user $ls_user${nc}"; return 1; }
+        fi
+        echo -e "${green}Starting LibreSpeed...${nc}"
+        runuser -u "$ls_user" -- env -i HOME=/nonexistent PATH=/usr/bin:/bin "$ls_bin"
+    fi
+}
+
 ip_validation() {
     ipv6_regex="^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$"
     ipv4_regex="^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)$"
@@ -2277,7 +3003,8 @@ iplimit_main() {
             show_menu
             ;;
         1)
-            confirm "Proceed with installation of Fail2ban & IP Limit?" "y"
+            echo "IP Limit bans apply host-wide and can interrupt other clients behind a shared relay."
+            confirm "Enable IP Limit and restart the running panel to apply the choice?" "n"
             if [[ $? == 0 ]]; then
                 install_iplimit
             else
@@ -2285,14 +3012,15 @@ iplimit_main() {
             fi
             ;;
         2)
+            local preference
+            if ! preference=$(read_fail2ban_preference) || [[ "$preference" == "false" ]] || ! iplimit_jail_configured; then
+                LOGE "Enable IP Limit before changing its ban duration."
+                iplimit_main
+                return
+            fi
             read -rp "Please enter new Ban Duration in Minutes [default 30]: " NUM
             if [[ $NUM =~ ^[0-9]+$ ]]; then
-                create_iplimit_jails ${NUM}
-                if [[ $release == "alpine" ]]; then
-                    rc-service fail2ban restart
-                else
-                    systemctl restart fail2ban
-                fi
+                create_iplimit_jails "$NUM" && fail2ban-client reload 3x-ipl
             else
                 echo -e "${red}${NUM} is not a number! Please, try again.${plain}"
             fi
@@ -2363,15 +3091,82 @@ iplimit_main() {
     esac
 }
 
-setup_fail2ban_iplimit() {
-    # Honor the same toggle the panel uses (isFail2BanEnabled): enabled when the
-    # var is unset or exactly "true"; any other explicit value means the operator
-    # opted out, so do nothing rather than install a fail2ban the panel ignores.
-    if [[ -n "${XUI_ENABLE_FAIL2BAN+x}" && "${XUI_ENABLE_FAIL2BAN}" != "true" ]]; then
-        echo -e "${yellow}XUI_ENABLE_FAIL2BAN=${XUI_ENABLE_FAIL2BAN}, skipping Fail2ban setup.${plain}\n"
+read_fail2ban_preference() {
+    (
+        local envfile
+        envfile=$(xui_env_file_path)
+        if [[ -e "$envfile" ]]; then
+            # shellcheck disable=SC1090
+            source "$envfile" || return 1
+        fi
+        if [[ ${XUI_ENABLE_FAIL2BAN+x} ]]; then
+            if [[ "$XUI_ENABLE_FAIL2BAN" == "true" ]]; then
+                printf 'true\n'
+            else
+                printf 'false\n'
+            fi
+        fi
+    )
+}
+
+persist_fail2ban_preference() {
+    local choice="$1" envfile temp
+    envfile=$(xui_env_file_path)
+    if [[ -L "$envfile" ]]; then
+        envfile=$(readlink -f -- "$envfile") || return 1
+    fi
+    mkdir -p -- "${envfile%/*}" || return 1
+    temp=$(mktemp "${envfile}.XXXXXX") || return 1
+    if [[ -e "$envfile" ]] && ! {
+        cp -p -- "$envfile" "$temp" &&
+            awk '!/^[[:space:]]*(export[[:space:]]+)?XUI_ENABLE_FAIL2BAN=/' "$envfile" > "$temp"
+    }; then
+        rm -f -- "$temp"
+        return 1
+    fi
+    if ! printf 'XUI_ENABLE_FAIL2BAN=%s\n' "$choice" >> "$temp" || ! mv -f -- "$temp" "$envfile"; then
+        rm -f -- "$temp"
+        return 1
+    fi
+}
+
+iplimit_jail_configured() {
+    [[ -f /etc/fail2ban/jail.d/3x-ipl.conf ]] ||
+        grep -Eq '^[[:space:]]*\[3x-ipl\]' /etc/fail2ban/jail.conf /etc/fail2ban/jail.local 2>/dev/null ||
+        fail2ban-client status 3x-ipl > /dev/null 2>&1
+}
+
+setup_fail2ban_for_lifecycle() {
+    local mode="$1" choice
+    choice=$(read_fail2ban_preference) || return 1
+    if [[ -z "$choice" ]] && iplimit_jail_configured; then
+        # Preserve legacy jails, including later overrides to their enabled state.
+        ensure_iplimit_ban_tools
+        return
+    fi
+    if [[ -z "$choice" ]]; then
+        choice=false
+        if [[ "$mode" == "install" && "${NONINTERACTIVE:-1}" == "0" ]]; then
+            echo "IP Limit bans apply host-wide and can interrupt other clients behind a shared relay."
+            if confirm "Install Fail2ban and enable IP Limit?" "n"; then
+                choice=true
+            fi
+        fi
+    fi
+    persist_fail2ban_preference "$choice" || return 1
+    if [[ "$choice" == "false" ]]; then
+        echo "IP Limit enforcement is opted out."
         return 0
     fi
+    if command -v fail2ban-client > /dev/null 2>&1 && iplimit_jail_configured; then
+        ensure_iplimit_ban_tools || return 1
+        fail2ban-client status 3x-ipl > /dev/null 2>&1 || start_iplimit_jail
+        return
+    fi
+    XUI_ENABLE_FAIL2BAN=true setup_fail2ban_iplimit
+}
 
+setup_fail2ban_iplimit() {
     if ! command -v fail2ban-client &> /dev/null; then
         echo -e "${green}Fail2ban is not installed. Installing now...!${plain}\n"
 
@@ -2389,6 +3184,9 @@ setup_fail2ban_iplimit() {
                 if [[ "${os_version}" -ge 2400 ]]; then
                     apt-get install python3-pip -y
                     python3 -m pip install pyasynchat --break-system-packages
+                fi
+                if [[ "$os_version" -ge 2200 ]]; then
+                    apt-get install -y python3-systemd
                 fi
                 apt-get install fail2ban nftables -y
                 ;;
@@ -2453,107 +3251,142 @@ setup_fail2ban_iplimit() {
     echo -e "${green}Configuring IP Limit...${plain}\n"
 
     # make sure there's no conflict for jail files
-    iplimit_remove_conflicts
+    iplimit_remove_conflicts || return 1
 
     # Check if log file exists
     if ! test -f "${iplimit_banned_log_path}"; then
-        touch ${iplimit_banned_log_path}
+        touch "$iplimit_banned_log_path" || return 1
     fi
 
     # Check if service log file exists so fail2ban won't return error
     if ! test -f "${iplimit_log_path}"; then
-        touch ${iplimit_log_path}
+        touch "$iplimit_log_path" || return 1
     fi
 
     # Create the iplimit jail files
     # we didn't pass the bantime here to use the default value
-    create_iplimit_jails
+    create_iplimit_jails || return 1
 
-    # Launching fail2ban
-    if [[ $release == "alpine" ]]; then
-        if [[ $(rc-service fail2ban status | grep -F 'status: started' -c) == 0 ]]; then
-            rc-service fail2ban start
-        else
-            rc-service fail2ban restart
-        fi
-        rc-update add fail2ban
-    else
-        if ! systemctl is-active --quiet fail2ban; then
-            systemctl start fail2ban
-        else
-            systemctl restart fail2ban
-        fi
-        systemctl enable fail2ban
-    fi
+    start_iplimit_jail || return 1
 
     echo -e "${green}IP Limit installed and configured successfully!${plain}\n"
     return 0
 }
 
-# install_iplimit is the interactive (menu) entry point: it runs the shared
-# setup and then returns to the menu. The non-interactive installer path uses
-# setup_fail2ban_iplimit directly via `x-ui setup-fail2ban`.
+configure_default_sshd_backend() {
+    local config_dir="$1" auth_log="$2" jail_file
+    local override="$config_dir/jail.d/3x-ipl-backend.conf"
+    [[ ( "$release" == "debian" && ${os_version:-0} -ge 12 ) || ( "$release" == "ubuntu" && ${os_version:-0} -ge 2200 ) ]] || return 0
+    [[ ! -e "$auth_log" && ! -e "$override" && ! -L "$override" && ! -e "$config_dir/paths-overrides.local" ]] || return 0
+
+    # Repair the distro's stock SSH jail for journal-only hosts.
+    awk '
+        /^[[:space:]]*\[/ { section = $0 }
+        section ~ /\[DEFAULT\]/ && /^[[:space:]]*backend[[:space:]]*=[[:space:]]*auto[[:space:]]*$/ { stock_backend = 1 }
+        section ~ /\[sshd\]/ && /^[[:space:]]*backend[[:space:]]*=[[:space:]]*%[(]sshd_backend[)]s[[:space:]]*$/ { stock_ssh = 1 }
+        section ~ /\[sshd\]/ && /^[[:space:]]*logpath[[:space:]]*=[[:space:]]*%[(]sshd_log[)]s[[:space:]]*$/ { stock_log = 1 }
+        END { exit !(stock_backend && stock_ssh && stock_log) }
+    ' "$config_dir/jail.conf" 2>/dev/null || return 0
+
+    for jail_file in "$config_dir/jail.local" "$config_dir/jail.d/"*.conf "$config_dir/jail.d/"*.local; do
+        [[ -f "$jail_file" ]] || continue
+        if awk '
+            /^[[:space:]]*\[/ { section = $0 }
+            section ~ /\[(DEFAULT|sshd)\]/ && /^[[:space:]]*(backend|logpath)[[:space:]]*=/ { custom = 1 }
+            END { exit !custom }
+        ' "$jail_file"; then
+            return 0
+        fi
+    done
+
+    if ! /usr/bin/python3 -c 'from systemd import journal' > /dev/null 2>&1; then
+        apt-get install -y python3-systemd || return 1
+    fi
+    printf '[sshd]\nbackend = systemd\n' > "$override"
+}
+
+start_iplimit_jail() {
+    if fail2ban-client ping > /dev/null 2>&1; then
+        fail2ban-client reload --if-exists 3x-ipl || return 1
+    else
+        configure_default_sshd_backend /etc/fail2ban /var/log/auth.log || return 1
+        if [[ $release == "alpine" ]]; then
+            rc-service fail2ban start && rc-update add fail2ban || return 1
+        else
+            systemctl start fail2ban && systemctl enable fail2ban || return 1
+        fi
+    fi
+    fail2ban-client status 3x-ipl > /dev/null 2>&1
+}
+
+apply_iplimit_preference() {
+    local choice="$1"
+    persist_fail2ban_preference "$choice" || {
+        LOGE "Could not save the IP Limit preference."
+        return 1
+    }
+    export XUI_ENABLE_FAIL2BAN="$choice"
+}
+
 install_iplimit() {
-    setup_fail2ban_iplimit
+    if apply_iplimit_preference true && setup_fail2ban_iplimit; then
+        if check_status; then restart 0; fi
+    else
+        LOGE "IP Limit setup did not finish."
+    fi
     before_show_menu
+}
+
+iplimit_can_uninstall() {
+    local status dump jails
+    status=$(LC_ALL=C fail2ban-client status 2>/dev/null) || return 1
+    jails=$(sed -nE 's/^.*Jail list:[[:space:]]*//p' <<< "$status")
+    [[ "$jails" == "3x-ipl" ]] || return 1
+    dump=$(LC_ALL=C fail2ban-client -d 2>/dev/null) || return 1
+    jails=$(grep -E "^\[['\"]add['\"]," <<< "$dump")
+    # Require a known dump containing only the managed jail before removing the package.
+    [[ "$jails" == "['add', '3x-ipl', "* && "$jails" != *$'\n'* ]]
+}
+
+remove_iplimit_jail() {
+    if fail2ban-client status 3x-ipl > /dev/null 2>&1; then
+        fail2ban-client stop 3x-ipl || return 1
+    fi
+    iplimit_remove_conflicts || return 1
+    rm -f -- /etc/fail2ban/filter.d/3x-ipl.conf /etc/fail2ban/action.d/3x-ipl.conf /etc/fail2ban/jail.d/3x-ipl.conf
 }
 
 remove_iplimit() {
     echo -e "${green}\t1.${plain} Only remove IP Limit configurations"
     echo -e "${green}\t2.${plain} Uninstall Fail2ban and IP Limit"
     echo -e "${green}\t0.${plain} Back to Main Menu"
-    read -rp "Choose an option: " num
+    local num uninstall_package=false
+    read -rp "Choose an option (a running panel will restart to apply the change): " num
     case "$num" in
-        1)
-            rm -f /etc/fail2ban/filter.d/3x-ipl.conf
-            rm -f /etc/fail2ban/action.d/3x-ipl.conf
-            rm -f /etc/fail2ban/jail.d/3x-ipl.conf
-            if [[ $release == "alpine" ]]; then
-                rc-service fail2ban restart
-            else
-                systemctl restart fail2ban
+        1 | 2)
+            if [[ "$num" == "2" ]] && iplimit_can_uninstall; then
+                uninstall_package=true
             fi
-            echo -e "${green}IP Limit removed successfully!${plain}\n"
-            before_show_menu
-            ;;
-        2)
-            rm -rf /etc/fail2ban
-            if [[ $release == "alpine" ]]; then
-                rc-service fail2ban stop
-            else
-                systemctl stop fail2ban
+            if ! apply_iplimit_preference false || ! remove_iplimit_jail; then
+                LOGE "IP Limit removal did not finish."
+                return 1
             fi
-            case "${release}" in
-                ubuntu | debian | armbian)
-                    apt-get remove -y fail2ban
-                    apt-get purge -y fail2ban -y
-                    apt-get autoremove -y
-                    ;;
-                fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
-                    dnf remove fail2ban -y
-                    dnf autoremove -y
-                    ;;
-                centos)
-                    if [[ "${VERSION_ID}" =~ ^7 ]]; then
-                        yum remove fail2ban -y
-                        yum autoremove -y
-                    else
-                        dnf remove fail2ban -y
-                        dnf autoremove -y
-                    fi
-                    ;;
-                arch | manjaro | parch)
-                    pacman -Rns --noconfirm fail2ban
-                    ;;
-                alpine)
-                    apk del fail2ban
-                    ;;
-                *)
-                    echo -e "${red}Unsupported operating system. Please uninstall Fail2ban manually.${plain}\n"
-                    exit 1
-                    ;;
-            esac
-            echo -e "${green}Fail2ban and IP Limit removed successfully!${plain}\n"
+            if [[ "$uninstall_package" == "true" ]]; then
+                case "${release}" in
+                    ubuntu | debian | armbian) apt-get remove -y fail2ban ;;
+                    fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol) dnf remove -y fail2ban ;;
+                    centos)
+                        if [[ "${VERSION_ID}" =~ ^7 ]]; then yum remove -y fail2ban; else dnf remove -y fail2ban; fi
+                        ;;
+                    arch | manjaro | parch) pacman -R --noconfirm fail2ban ;;
+                    alpine) apk del fail2ban ;;
+                    *) false ;;
+                esac || LOGE "Could not uninstall Fail2ban."
+            elif [[ "$num" == "2" ]]; then
+                echo "Keeping Fail2ban because other jails are present or its configuration could not be verified."
+            fi
+            if check_status; then restart 0; fi
+            echo -e "${green}IP Limit removed. Future updates will respect this choice.${plain}\n"
             before_show_menu
             ;;
         0)
@@ -2604,24 +3437,40 @@ show_banlog() {
     fail2ban-client status 3x-ipl || echo -e "${yellow}Unable to get jail status${plain}"
 }
 
+iplimit_ban_tools_present() {
+    command -v iptables > /dev/null 2>&1 && command -v ip6tables > /dev/null 2>&1
+}
+
+# The 3x-ipl action bans with iptables and ip6tables, which Debian and Ubuntu do not
+# install with fail2ban; without them a ban is listed by fail2ban and never applied.
+ensure_iplimit_ban_tools() {
+    iplimit_ban_tools_present && return 0
+    case "${release}" in
+        ubuntu | debian | armbian) apt-get update && apt-get install -y iptables ;;
+        fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol) dnf -y install iptables ;;
+        centos)
+            if [[ "${VERSION_ID}" =~ ^7 ]]; then yum -y install iptables; else dnf -y install iptables; fi
+            ;;
+        arch | manjaro | parch) pacman -Sy --noconfirm iptables ;;
+        alpine) apk add iptables ;;
+    esac
+    if ! iplimit_ban_tools_present; then
+        LOGE "IP Limit bans need iptables and ip6tables, which could not be installed."
+        return 1
+    fi
+    # Bans recorded while the tools were missing get their rules when the jail restarts.
+    if fail2ban-client status 3x-ipl > /dev/null 2>&1; then
+        fail2ban-client restart 3x-ipl > /dev/null || return 1
+    fi
+}
+
 create_iplimit_jails() {
     # Use default bantime if not passed => 30 minutes
     local bantime="${1:-30}"
 
-    # Uncomment 'allowipv6 = auto' in fail2ban.conf
-    sed -i 's/#allowipv6 = auto/allowipv6 = auto/g' /etc/fail2ban/fail2ban.conf
+    ensure_iplimit_ban_tools || return 1
 
-    # Debian 12+ / Ubuntu 22.04+ log sshd to the journal only; a jail.d override
-    # survives package upgrades. Only the stock 'backend = auto' is overridden.
-    if [[ ( "${release}" == "debian" && ${os_version} -ge 12 ) || ( "${release}" == "ubuntu" && ${os_version} -ge 2200 ) ]] &&
-        sed -n '0,/action =/p' /etc/fail2ban/jail.conf | grep -q '^backend = auto'; then
-        cat << EOF > /etc/fail2ban/jail.d/3x-ipl-backend.conf
-[DEFAULT]
-backend = systemd
-EOF
-    fi
-
-    cat << EOF > /etc/fail2ban/jail.d/3x-ipl.conf
+    cat << EOF > /etc/fail2ban/jail.d/3x-ipl.conf || return 1
 [3x-ipl]
 enabled=true
 backend=auto
@@ -2633,7 +3482,7 @@ findtime=32
 bantime=${bantime}m
 EOF
 
-    cat << EOF > /etc/fail2ban/filter.d/3x-ipl.conf
+    cat << EOF > /etc/fail2ban/filter.d/3x-ipl.conf || return 1
 [Definition]
 datepattern = ^%%Y/%%m/%%d %%H:%%M:%%S
 failregex   = \[LIMIT_IP\]\s*Email\s*=\s*<F-USER>.+</F-USER>\s*\|\|\s*Disconnecting OLD IP\s*=\s*<ADDR>\s*\|\|\s*Timestamp\s*=\s*\d+
@@ -2652,7 +3501,7 @@ EOF
     local exempt_ports="${ssh_ports}"
     [[ -n "${panel_port}" ]] && exempt_ports="${exempt_ports},${panel_port}"
 
-    cat << EOF > /etc/fail2ban/action.d/3x-ipl.conf
+    cat << EOF > /etc/fail2ban/action.d/3x-ipl.conf || return 1
 [INCLUDES]
 before = iptables-allports.conf
 
@@ -2690,11 +3539,20 @@ iplimit_remove_conflicts() {
         /etc/fail2ban/jail.local
     )
 
+    local file temp
     for file in "${jail_files[@]}"; do
-        # Check for [3x-ipl] config in jail file then remove it
-        if test -f "${file}" && grep -qw '3x-ipl' ${file}; then
-            sed -i "/\[3x-ipl\]/,/^$/d" ${file}
-            echo -e "${yellow}Removing conflicts of [3x-ipl] in jail (${file})!${plain}\n"
+        [[ -f "$file" ]] && grep -Eq '^[[:space:]]*\[3x-ipl\]' "$file" || continue
+        if [[ -L "$file" ]]; then
+            file=$(readlink -f -- "$file") || return 1
+        fi
+        temp=$(mktemp "${file}.XXXXXX") || return 1
+        if ! {
+            cp -p -- "$file" "$temp" &&
+                awk '/^[[:space:]]*\[/ { managed = ($0 ~ /^[[:space:]]*\[3x-ipl\]/) } !managed' "$file" > "$temp" &&
+                mv -f -- "$temp" "$file"
+        }; then
+            rm -f -- "$temp"
+            return 1
         fi
     done
 }
@@ -2792,9 +3650,16 @@ SSH_port_forwarding() {
             fi
             ;;
         2)
-            ${xui_folder}/x-ui setting -listenIP 0.0.0.0 > /dev/null 2>&1
-            echo -e "${green}Listen IP has been cleared.${plain}"
-            restart
+            local cleared
+            cleared=$(${xui_folder}/x-ui setting -listenIP 0.0.0.0 2>&1)
+            # Listening on every address is refused when an inbound holds the panel's port on one.
+            if grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
+                echo -e "${green}Listen IP has been cleared.${plain}"
+                restart
+            else
+                echo "${cleared}"
+                LOGE "The listen IP was not cleared."
+            fi
             ;;
         0)
             show_menu
@@ -3629,10 +4494,11 @@ show_menu() {
 │  ${green}26.${plain} Enable BBR                               │
 │  ${green}27.${plain} Update Geo Files                         │
 │  ${green}28.${plain} Speedtest by Ookla                       │
+│  ${green}29.${plain} Librespeed                               │
 ╚────────────────────────────────────────────────╝
 "
     show_status
-    echo && read -rp "Please enter your selection [0-28]: " num
+    echo && read -rp "Please enter your selection [0-29]: " num
 
     case "${num}" in
         0)
@@ -3722,8 +4588,11 @@ show_menu() {
         28)
             run_speedtest
             ;;
+        29)
+            run_librespeed
+            ;;
         *)
-            LOGE "Please enter the correct number [0-28]"
+            LOGE "Please enter the correct number [0-29]"
             ;;
     esac
 }
@@ -3761,7 +4630,7 @@ if [[ $# -gt 0 ]]; then
             check_install 0 && show_banlog 0
             ;;
         "setup-fail2ban")
-            setup_fail2ban_iplimit
+            setup_fail2ban_for_lifecycle "${2:-update}"
             ;;
         "update")
             check_install 0 && update 0

@@ -28,7 +28,7 @@ export default function HostGroupSelect({ value, onChange, ariaLabel }: HostGrou
       value={value}
       onChange={onChange}
       options={options}
-      optionFilterProp="label"
+      showSearch={{ optionFilterProp: 'label' }}
       aria-label={ariaLabel ?? t('pages.groups.hostRules')}
       tagRender={selectTagRender}
       placeholder={t('pages.groups.hostRulesPlaceholder')}

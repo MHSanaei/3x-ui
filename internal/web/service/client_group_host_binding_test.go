@@ -387,20 +387,20 @@ func TestClientGroup_RenameAndDeleteFollowCanonicalizedJSONCase(t *testing.T) {
 	if rec.Group != "VIP" {
 		t.Fatalf("client group = %q, want canonical VIP", rec.Group)
 	}
-	assertInboundClientGroup(t, db, ib.Id, "case@x", "vip")
+	assertInboundClientGroup(t, db, ib.Id, "vip")
 
 	if _, err := svc.UpdateGroup("VIP", "Gold", nil); err != nil {
 		t.Fatalf("UpdateGroup: %v", err)
 	}
-	assertInboundClientGroup(t, db, ib.Id, "case@x", "Gold")
+	assertInboundClientGroup(t, db, ib.Id, "Gold")
 
 	if _, err := svc.DeleteGroup("Gold"); err != nil {
 		t.Fatalf("DeleteGroup: %v", err)
 	}
-	assertInboundClientGroup(t, db, ib.Id, "case@x", "")
+	assertInboundClientGroup(t, db, ib.Id, "")
 }
 
-func assertInboundClientGroup(t *testing.T, db *gorm.DB, inboundID int, email, want string) {
+func assertInboundClientGroup(t *testing.T, db *gorm.DB, inboundID int, want string) {
 	t.Helper()
 	var settings string
 	if err := db.Model(&model.Inbound{}).Where("id = ?", inboundID).Pluck("settings", &settings).Error; err != nil {
