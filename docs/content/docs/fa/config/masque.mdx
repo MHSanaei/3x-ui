@@ -43,6 +43,11 @@ icon: Waypoints
 | **Headers**                | هدرهای اضافی درخواست. |
 | **TLS**                    | الزامی. ALPN فقط `h2` اتصال را به HTTP/2 روی TCP می‌برد؛ در غیر این صورت HTTP/3 استفاده می‌شود. |
 
+لینک `masque://` این فیلدها را خودکار پر می‌کند: آن را در کادر import در تب **JSON** فرم
+outbound بچسبانید. هر دو شکلِ قالب v2rayNG خوانده می‌شود — لینک WARP (کلید خصوصی در
+userinfo به‌همراه `publickey`، `address` و `dns`) و لینک کلاینت 3x-ui که اطلاعات ورودش
+به‌صورت هدر `Authorization` در بخش **Headers** می‌آید.
+
 ## WARP از طریق MASQUE
 
 ساده‌ترین راه **Xray ← Outbounds ← WARP ← افزودن outbound برای WARP روی MASQUE** است: پنل یک
