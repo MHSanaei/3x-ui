@@ -17,6 +17,7 @@ import {
 import {
   EMPTY_HISTORY_CHART,
   formatFullTimestamp,
+  historyTooltipFormatter,
   historyValueFormatter,
   loadHistoryChart,
 } from '@/lib/history-chart';
@@ -313,6 +314,7 @@ export default function SystemHistoryModal({ open, status, onClose }: SystemHist
           valueMin={0}
           valueMax={activeMetric?.valueMax ?? null}
           yFormatter={yFormatter}
+          tooltipFormatter={historyTooltipFormatter(activeKey, speedUnit)}
           tooltipLabelFormatter={tooltipLabelFormatter}
           extrema={{ show: !activeMetric?.key2, formatter: yFormatter }}
         />

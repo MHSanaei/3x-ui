@@ -1,5 +1,5 @@
 import { act, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ClientSpeedTag } from '@/components/clients/ClientSpeedTag';
 import { setSpeedUnit } from '@/hooks/useSpeedUnit';
@@ -8,7 +8,31 @@ import { NetworkSpeedValues } from '@/pages/nodes/NodeNetworkSpeed';
 import { renderWithProviders } from './test-utils';
 
 describe('speed unit preference', () => {
+  it('keeps the selection for the tab when browser storage throws', () => {
+    // Only the unit's key throws: the theme provider around the tag reads storage unguarded.
+    for (const method of ['getItem', 'setItem'] as const) {
+      const real = Storage.prototype[method] as (...args: string[]) => string | null;
+      vi.spyOn(Storage.prototype, method).mockImplementation(function (
+        this: Storage,
+        ...args: string[]
+      ) {
+        if (args[0] === 'speedUnit') throw new DOMException('blocked', 'SecurityError');
+        return real.apply(this, args) as never;
+      });
+    }
+    const speed = { up: 125_000, down: 250_000 };
+    const first = renderWithProviders(<ClientSpeedTag speed={speed} />);
+
+    act(() => setSpeedUnit('bits'));
+    expect(screen.getByText(/↑ 1\.00 Mbit\/s/)).toBeTruthy();
+
+    first.unmount();
+    renderWithProviders(<ClientSpeedTag speed={speed} />);
+    expect(screen.getByText(/↑ 1\.00 Mbit\/s/)).toBeTruthy();
+  });
+
   afterEach(() => {
+    vi.restoreAllMocks();
     act(() => setSpeedUnit('bytes'));
   });
 

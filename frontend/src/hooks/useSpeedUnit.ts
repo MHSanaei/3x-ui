@@ -6,8 +6,10 @@ export type SpeedUnit = 'bytes' | 'bits';
 
 const STORAGE_KEY = 'speedUnit';
 const listeners = new Set<() => void>();
+// The tab's own copy is the source of truth, so the switch works with storage blocked.
+let currentUnit: SpeedUnit | undefined;
 
-function readUnit(): SpeedUnit {
+function loadUnit(): SpeedUnit {
   try {
     return localStorage.getItem(STORAGE_KEY) === 'bits' ? 'bits' : 'bytes';
   } catch {
@@ -15,7 +17,13 @@ function readUnit(): SpeedUnit {
   }
 }
 
+function readUnit(): SpeedUnit {
+  currentUnit ??= loadUnit();
+  return currentUnit;
+}
+
 export function setSpeedUnit(unit: SpeedUnit) {
+  currentUnit = unit;
   try {
     localStorage.setItem(STORAGE_KEY, unit);
   } catch {}
