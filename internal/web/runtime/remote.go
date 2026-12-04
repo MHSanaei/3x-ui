@@ -144,7 +144,7 @@ type Remote struct {
 	snapshotRevision         string
 	snapshotGeneration       uint64
 	snapshotUnsupportedUntil time.Time
-	snapshotColdFailures     atomic.Uint32
+	snapshotFetchFailures    atomic.Uint32
 	snapshotStructure        *NodeSnapshotStructure
 	snapshotClients          map[int]snapshotClientIdentity
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.

@@ -333,3 +333,53 @@ func TestLegacySnapshotOnlyUnsupportedActivityEnablesNodeWideAttribution(t *test
 		})
 	}
 }
+
+// The warm cache must survive repeated transport failures and earn a bounded
+// retry budget even when the peer's next response has a different revision.
+func TestWarmSnapshotRetryBudgetRecoversChangedRevision(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		tick := calls.Add(1)
+		if tick > 1 && req.URL.Query().Get("revision") != "one" {
+			t.Errorf("cached revision lost on attempt %d", tick)
+		}
+		switch {
+		case tick == 1:
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+		case tick <= 5:
+			w.Header().Set("Content-Length", "1000")
+			fmt.Fprint(w, `{"success":true`)
+		default:
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"two","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+		}
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	first, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const normal = 4 * time.Second
+	for _, want := range []time.Duration{8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second} {
+		if snap, err := remote.FetchTrafficSnapshot(t.Context()); err == nil || snap != nil {
+			t.Fatalf("accepted interrupted warm response: %+v %v", snap, err)
+		}
+		if got := remote.SnapshotFetchBudget(normal); got != want {
+			t.Fatalf("warm budget = %v, want %v", got, want)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := remote.FetchTrafficSnapshot(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	recovered, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil || recovered.StructuralRevision == first.StructuralRevision {
+		t.Fatalf("changed revision recovery: %+v %v", recovered, err)
+	}
+	if got := remote.SnapshotFetchBudget(normal); got != normal {
+		t.Fatalf("recovered budget = %v, want %v", got, normal)
+	}
+}

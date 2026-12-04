@@ -71,12 +71,12 @@ type NodeTrafficSnapshotV1 struct {
 	LastOnlineMap     map[string]int64       `json:"lastOnlineMap"`
 }
 
-const maxColdSnapshotTimeout = 30 * time.Second
+const maxSnapshotFetchTimeout = 30 * time.Second
 
-// SnapshotFetchBudget allows a bounded longer retry only while the node has no valid structure.
+// SnapshotFetchBudget allows a bounded longer retry after interrupted cold or warm fetches.
 func (r *Remote) SnapshotFetchBudget(normal time.Duration) time.Duration {
-	steps := min(r.snapshotColdFailures.Load(), 5)
-	return min(normal<<steps, maxColdSnapshotTimeout)
+	steps := min(r.snapshotFetchFailures.Load(), 5)
+	return min(normal<<steps, maxSnapshotFetchTimeout)
 }
 
 func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
@@ -101,13 +101,13 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	if supported && time.Now().After(r.snapshotUnsupportedUntil) {
 		snap, err := r.fetchCompactSnapshot(ctx)
 		if err == nil {
-			r.snapshotColdFailures.Store(0)
+			r.snapshotFetchFailures.Store(0)
 			return snap, nil
 		}
 		var interrupted *remoteInterruptedError
 		if errors.As(err, &interrupted) {
-			if r.snapshotStructure == nil && !errors.Is(err, context.Canceled) {
-				r.snapshotColdFailures.Add(1)
+			if !errors.Is(err, context.Canceled) {
+				r.snapshotFetchFailures.Store(min(r.snapshotFetchFailures.Load()+1, 5))
 			}
 			return nil, err
 		}
@@ -130,7 +130,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 
 // invalidateSnapshotCache requires the snapshot gate.
 func (r *Remote) invalidateSnapshotCache() {
-	r.snapshotColdFailures.Store(0)
+	r.snapshotFetchFailures.Store(0)
 	r.snapshotGeneration++
 	r.snapshotRevision = ""
 	r.snapshotStructure = nil
@@ -140,7 +140,7 @@ func (r *Remote) invalidateSnapshotCache() {
 func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision)
 	started := time.Now()
-	env, err := r.doWithTimeout(ctx, http.MethodGet, path, nil, maxColdSnapshotTimeout)
+	env, err := r.doWithTimeout(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout)
 	if err != nil {
 		return nil, err
 	}
