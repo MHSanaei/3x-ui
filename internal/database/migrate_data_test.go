@@ -352,8 +352,14 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 		InboundID: inboundID, Epoch: jobs[1].Epoch, Resource: sourceResource, ActiveResource: &sourceResource,
 		SnapshotDigest: digest, SourceBatchID: "867b7af6-456a-4b32-8108-c20be77903e3",
 	})
+	checkpoint := model.InboundMoveCheckpoint{
+		OperationID: jobs[1].OperationID, Step: "quiesce_source", Epoch: jobs[1].Epoch,
+		EvidenceDigest: strings.Repeat("b", 64),
+	}
+	jobs[1].PendingStep = "account_source"
 	require(src.Create(&jobs).Error)
 	require(src.Create(&receipts).Error)
+	require(src.Create(&checkpoint).Error)
 
 	checkCopied := func(db *gorm.DB) {
 		t.Helper()
@@ -366,6 +372,11 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 		require(db.Order("epoch, role").Find(&copiedReceipts).Error)
 		if !reflect.DeepEqual(copiedReceipts, receipts) {
 			t.Fatalf("%s receipts = %+v, want %+v", db.Name(), copiedReceipts, receipts)
+		}
+		var copiedCheckpoint model.InboundMoveCheckpoint
+		require(db.Take(&copiedCheckpoint).Error)
+		if copiedCheckpoint != checkpoint {
+			t.Fatalf("%s checkpoint = %+v, want %+v", db.Name(), copiedCheckpoint, checkpoint)
 		}
 	}
 	generate := func(db *gorm.DB, id int, operationID string) model.InboundMoveJob {

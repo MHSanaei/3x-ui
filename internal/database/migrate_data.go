@@ -68,6 +68,7 @@ func migrationModels() []any {
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
 		&model.InboundMoveJob{},
+		&model.InboundMoveCheckpoint{},
 		&model.InboundMoveParticipant{},
 	}
 }
@@ -267,7 +268,7 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	order := strings.Join(stmt.Schema.PrimaryFieldDBNames, ", ")
 	table := stmt.Schema.Table
 	switch mdl.(type) {
-	case *model.NodePendingClientDelete, *model.InboundMoveJob, *model.InboundMoveParticipant:
+	case *model.NodePendingClientDelete, *model.InboundMoveJob, *model.InboundMoveCheckpoint, *model.InboundMoveParticipant:
 		// Older backups can predate these tables; the destination starts empty.
 		tables, err := src.Migrator().GetTables()
 		if err != nil {

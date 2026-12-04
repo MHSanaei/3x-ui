@@ -99,6 +99,7 @@ func allModels() []any {
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
 		&model.InboundMoveJob{},
+		&model.InboundMoveCheckpoint{},
 		&model.InboundMoveParticipant{},
 	}
 }

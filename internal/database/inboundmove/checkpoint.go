@@ -1,0 +1,139 @@
+package inboundmove
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+)
+
+type Step string
+
+const (
+	ReserveSource       Step = "reserve_source"
+	ReserveDestination  Step = "reserve_destination"
+	CaptureSource       Step = "capture_source"
+	StageDestination    Step = "stage_destination"
+	ValidateDestination Step = "validate_destination"
+	QuiesceSource       Step = "quiesce_source"
+	AccountSource       Step = "account_source"
+	ActivateDestination Step = "activate_destination"
+	VerifyDestination   Step = "verify_destination"
+	FinalizeOwnership   Step = "finalize_ownership"
+	CleanupSource       Step = "cleanup_source"
+	ReleaseSource       Step = "release_source"
+	ReleaseDestination  Step = "release_destination"
+
+	CleanupPending = "cleanup_pending"
+	Completed      = "completed"
+)
+
+var checkpointOrder = [...]Step{
+	ReserveSource, ReserveDestination, CaptureSource, StageDestination, ValidateDestination,
+	QuiesceSource, AccountSource, ActivateDestination, VerifyDestination, FinalizeOwnership,
+	CleanupSource, ReleaseSource, ReleaseDestination,
+}
+
+type CheckpointAck struct {
+	OperationID    string
+	Epoch          int64
+	Step           Step
+	EvidenceDigest string
+}
+
+// AcceptCheckpoint advances exactly one durable intent after the caller verifies its acknowledgement.
+func AcceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck) (model.InboundMoveJob, error) {
+	return acceptCheckpoint(ctx, db, ack, false)
+}
+
+// ResolveCheckpoint accepts fresh evidence for the uncertain step after a recovery status query.
+func ResolveCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck) (model.InboundMoveJob, error) {
+	return acceptCheckpoint(ctx, db, ack, true)
+}
+
+func acceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck, recovering bool) (job model.InboundMoveJob, err error) {
+	index := slices.Index(checkpointOrder[:], ack.Step)
+	if index < 0 || ack.Epoch <= 0 || !validBinding(ack.OperationID, ack.EvidenceDigest) {
+		return job, ErrInvalidPlan
+	}
+	err = write(ctx, db, func(tx *gorm.DB) error {
+		if err := lockMoveJob(tx, ack.OperationID, ack.Epoch, &job); err != nil {
+			return err
+		}
+		var prior model.InboundMoveCheckpoint
+		err := tx.Where("operation_id = ? AND step = ?", ack.OperationID, ack.Step).Take(&prior).Error
+		switch {
+		case err == nil:
+			if prior.Epoch != ack.Epoch || prior.EvidenceDigest != ack.EvidenceDigest {
+				return ErrIdentityMismatch
+			}
+			return nil
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return err
+		}
+		if job.ActiveInboundID == nil || *job.ActiveInboundID != job.InboundID || job.PendingStep != string(ack.Step) {
+			return ErrInvalidPhase
+		}
+		if recovering {
+			if job.Phase != RecoveryRequired {
+				return ErrInvalidPhase
+			}
+		} else if job.Phase != Executing && job.Phase != CleanupPending {
+			return ErrInvalidPhase
+		}
+		if index >= slices.Index(checkpointOrder[:], FinalizeOwnership) {
+			if err := checkDestinationOwnership(tx, &job); err != nil {
+				return err
+			}
+		}
+
+		if err := tx.Create(&model.InboundMoveCheckpoint{
+			OperationID: ack.OperationID, Step: string(ack.Step), Epoch: ack.Epoch, EvidenceDigest: ack.EvidenceDigest,
+		}).Error; err != nil {
+			return err
+		}
+		updates := map[string]any{}
+		if ack.Step == ReleaseDestination {
+			updates["phase"], updates["pending_step"], updates["active_inbound_id"] = Completed, "", nil
+		} else {
+			phase := Executing
+			if index >= slices.Index(checkpointOrder[:], FinalizeOwnership) {
+				phase = CleanupPending
+			}
+			updates["phase"], updates["pending_step"] = phase, string(checkpointOrder[index+1])
+		}
+		return tx.Model(&job).Updates(updates).Error
+	})
+	if err != nil {
+		return model.InboundMoveJob{}, err
+	}
+	return job, nil
+}
+
+func lockMoveJob(tx *gorm.DB, operationID string, epoch int64, job *model.InboundMoveJob) error {
+	if err := locked(tx).Where("operation_id = ?", operationID).Take(job).Error; err != nil {
+		return err
+	}
+	if job.Epoch != epoch {
+		return ErrIdentityMismatch
+	}
+	return nil
+}
+
+func checkDestinationOwnership(tx *gorm.DB, job *model.InboundMoveJob) error {
+	var inbound model.Inbound
+	if err := locked(tx).Select("id", "node_id").Take(&inbound, job.InboundID).Error; err != nil {
+		return err
+	}
+	nodeID := 0
+	if inbound.NodeID != nil {
+		nodeID = *inbound.NodeID
+	}
+	if nodeID != job.DestinationNodeID {
+		return ErrInvalidPhase
+	}
+	return nil
+}

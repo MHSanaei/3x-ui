@@ -50,8 +50,18 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 		return job, ErrInvalidPlan
 	}
 	err = write(ctx, db, func(tx *gorm.DB) error {
+		if p.SourceNodeID == 0 || p.DestinationNodeID == 0 {
+			if err := lockLocalRestartAdmission(tx); err != nil {
+				return err
+			}
+		}
 		if found, err := findJob(tx, p, &job); found || err != nil {
 			return err
+		}
+		if p.SourceNodeID == 0 || p.DestinationNodeID == 0 {
+			if err := checkLocalRestartIdle(tx); err != nil {
+				return err
+			}
 		}
 		if err := checkCurrentHosts(tx, p); err != nil {
 			return err
@@ -166,6 +176,9 @@ func transition(ctx context.Context, db *gorm.DB, operationID string, epoch int6
 			return ErrInvalidPhase
 		}
 		updates := map[string]any{"phase": to}
+		if from == Reserved && to == Executing {
+			updates["pending_step"] = string(ReserveSource)
+		}
 		if to == Cancelled {
 			updates["active_inbound_id"] = nil
 		}

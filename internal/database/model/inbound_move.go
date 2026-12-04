@@ -11,8 +11,19 @@ type InboundMoveJob struct {
 	DestinationNodeID int    `gorm:"not null"`
 	SnapshotDigest    string `gorm:"size:64;not null"`
 	Phase             string `gorm:"size:24;not null"`
+	PendingStep       string `gorm:"size:32;not null;default:''"`
+	PostRestartState  string `gorm:"size:24;not null;default:''"`
 	CreatedAt         int64  `gorm:"autoCreateTime:milli"`
 	UpdatedAt         int64  `gorm:"autoUpdateTime:milli"`
+}
+
+// InboundMoveCheckpoint records an acknowledged stage without storing its sensitive payload.
+type InboundMoveCheckpoint struct {
+	OperationID    string `gorm:"size:36;primaryKey"`
+	Step           string `gorm:"size:32;primaryKey"`
+	Epoch          int64  `gorm:"not null"`
+	EvidenceDigest string `gorm:"size:64;not null"`
+	CreatedAt      int64  `gorm:"autoCreateTime:milli"`
 }
 
 // InboundMoveParticipant is an immutable operation binding with a durable reservation.
