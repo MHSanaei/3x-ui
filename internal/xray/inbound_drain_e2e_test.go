@@ -3,18 +3,24 @@
 package xray
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	stats "github.com/xtls/xray-core/app/stats/command"
 )
 
-func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
+const drainTestTag = "drain-vless"
+
+func openE2EVLESSDrainSession(t *testing.T) (*e2eCore, net.Conn, int) {
+	t.Helper()
 	echo, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -28,12 +34,11 @@ func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
 		}
 	}()
 
-	const tag = "drain-vless"
 	id := uuid.New()
 	port := freePort(t)
 	echoPort := echo.Addr().(*net.TCPAddr).Port
 	core := startE2ECore(t, []any{map[string]any{
-		"listen": "127.0.0.1", "port": port, "protocol": "vless", "tag": tag,
+		"listen": "127.0.0.1", "port": port, "protocol": "vless", "tag": drainTestTag,
 		"settings": map[string]any{
 			"decryption": "none",
 			"clients":    []any{map[string]any{"id": id.String(), "email": "drain-client"}},
@@ -64,6 +69,13 @@ func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
 	if _, err := io.ReadFull(session, reply[:]); err != nil || reply != [3]byte{0, 0, 'a'} {
 		t.Fatalf("VLESS echo before removal = %v, %v", reply, err)
 	}
+	return core, session, port
+}
+
+func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
+	core, session, port := openE2EVLESSDrainSession(t)
+	tag := drainTestTag
+	endpoint := fmt.Sprintf("127.0.0.1:%d", port)
 	core.api.ResetTrafficForManagedProcess()
 	_, initial, err := core.api.GetCompleteTraffic(t.Context(), nil)
 	if err != nil || len(initial) != 1 || initial[0].Email != "drain-client" || initial[0].Up != 1 || initial[0].Down != 1 {
@@ -84,7 +96,8 @@ func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
 	if _, err := session.Write([]byte{'b'}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadFull(session, reply[:1]); err != nil || reply[0] != 'b' {
+	var reply [1]byte
+	if _, err := io.ReadFull(session, reply[:]); err != nil || reply[0] != 'b' {
 		t.Fatalf("VLESS echo after removal = %v, %v", reply[0], err)
 	}
 	if err := core.api.CheckTCPInboundSocketsClosed(t.Context(), pid, tag, port); !errors.Is(err, ErrInboundActiveSessions) {
@@ -110,5 +123,63 @@ func TestXrayE2EInboundDrainTracksEstablishedConnections(t *testing.T) {
 	_, repeated, err := core.api.GetCompleteTraffic(t.Context(), nil)
 	if err != nil || len(repeated) != 1 || repeated[0].Up != 0 || repeated[0].Down != 0 {
 		t.Fatalf("repeated counters = %+v, %v, want no additional traffic", repeated, err)
+	}
+}
+
+func TestXrayE2EGracefulRestartCannotRecoverUnsampledTraffic(t *testing.T) {
+	core, session, _ := openE2EVLESSDrainSession(t)
+	core.api.ResetTrafficForManagedProcess()
+	_, lastSample, err := core.api.GetCompleteTraffic(t.Context(), nil)
+	if err != nil || len(lastSample) != 1 || lastSample[0].Up != 1 {
+		t.Fatalf("last accounting sample = %+v, %v", lastSample, err)
+	}
+	if err := core.api.DelInbound(drainTestTag); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Write([]byte{'b'}); err != nil {
+		t.Fatal(err)
+	}
+	var reply [1]byte
+	if _, err := io.ReadFull(session, reply[:]); err != nil || reply[0] != 'b' {
+		t.Fatalf("established session did not transfer after the last sample: %v, %v", reply, err)
+	}
+	// Observe the second byte directly without advancing 3x-ui's accounting baseline.
+	const counter = "user>>>drain-client>>>traffic>>>uplink"
+	counterCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for {
+		observed, err := (*core.api.StatsServiceClient).GetStats(counterCtx, &stats.GetStatsRequest{Name: counter})
+		if err != nil || observed.GetStat().GetValue() > 2 {
+			t.Fatalf("old process counter = %v, %v", observed, err)
+		}
+		if observed.GetStat().GetValue() == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := core.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- core.cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Xray did not exit gracefully: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = core.cmd.Process.Kill()
+		<-done
+		t.Fatal("Xray did not exit after SIGTERM")
+	}
+	replacement := startE2ECore(t, nil)
+	replacement.api.ResetTrafficForManagedProcess()
+	_, fresh, err := replacement.api.GetCompleteTraffic(t.Context(), nil)
+	if err != nil || len(fresh) != 0 {
+		t.Fatalf("replacement returned old unsampled client bytes: %+v, %v", fresh, err)
+	}
+	if _, _, err := core.api.GetCompleteTraffic(t.Context(), nil); err == nil {
+		t.Fatal("old process counters remained available after graceful stop")
 	}
 }
