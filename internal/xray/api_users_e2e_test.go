@@ -385,6 +385,49 @@ func TestXrayAPI_E2E_ShadowsocksAddIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestXrayAPI_E2E_BoundVLESSRemnant(t *testing.T) {
+	const email = "bound-runtime@example.test"
+	const original = "b831381d-6324-4d53-ad4f-8cda48b30812"
+	const replacement = "b831381d-6324-4d53-ad4f-8cda48b30822"
+	inbound := func(tag, id string) map[string]any {
+		return map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "vless", "tag": tag,
+			"settings": map[string]any{"decryption": "none", "clients": []any{
+				map[string]any{"email": email, "id": id},
+			}},
+		}
+	}
+	c := startE2ECore(t, []any{inbound("obsolete", original), inbound("replacement", replacement)})
+	hasUser := func(tag string) bool {
+		t.Helper()
+		resp, err := (*c.api.HandlerServiceClient).GetInboundUsers(t.Context(), &command.GetInboundUserRequest{Tag: tag, Email: email})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range resp.GetUsers() {
+			if user.GetEmail() == email {
+				return true
+			}
+		}
+		return false
+	}
+	if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !hasUser("obsolete") || !hasUser("replacement") {
+		t.Fatal("failed desired-state proof removed a live user")
+	}
+	checks := 0
+	for range 2 {
+		if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() (bool, error) { checks++; return true, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if obsolete, current, alive := hasUser("obsolete"), hasUser("replacement"), c.alive(); checks != 1 || obsolete || !current || !alive {
+		t.Fatalf("bound cleanup: checks=%d obsolete=%v replacement=%v core=%v", checks, obsolete, current, alive)
+	}
+}
+
 // TestXrayAPI_E2E_NewClientTrafficIsCounted proves against a live core that a
 // counter appearing after the baseline poll is reported in full: xray creates a
 // user's counter on first use, and dropping that first sample lost a new

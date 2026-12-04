@@ -1187,6 +1187,12 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		withdrawClientTombstones(existing.Email)
 		return needRestart, errors.Join(delErrs...)
 	}
+	if identity != "" && !needRestart {
+		if err := s.removeBoundVLESSRemnants(ctx, existing, target); err != nil {
+			withdrawClientTombstones(existing.Email)
+			return false, err
+		}
+	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := ctx.Err(); err != nil {

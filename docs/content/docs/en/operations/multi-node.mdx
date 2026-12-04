@@ -159,6 +159,14 @@ client workflow so the new desired state supersedes the old delete. A receiver
 without binding support must be upgraded before it can verify the queued
 operation. Keep the pending row and generation intact throughout recovery.
 
+A bound delete can also remove a runtime-only VLESS user whose live handler
+reports the bound email and UUID while the original receiver row still exists.
+The receiver rechecks the binding and desired attachments before touching the
+running core. A normal retry can reuse the original row if removal was interrupted.
+Runtime-only users whose identity cannot be established need operator verification.
+A database restore can lose or rewind the original evidence and requires the
+restore/replay precautions tracked in [#7391](https://github.com/MHSanaei/3x-ui/issues/7391).
+
 A replay with a saved receiver binding can remove local settings-only
 memberships when their stored credentials and creation identity match that
 binding. A verify-only replay leaves them intact. For `legacy_membership` or

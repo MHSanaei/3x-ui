@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -17,6 +18,49 @@ type clientAlreadyAbsentError struct{ error }
 func IsClientAlreadyAbsent(err error) bool {
 	var absent *clientAlreadyAbsentError
 	return errors.As(err, &absent)
+}
+
+// Keep the bound row until matching runtime-only VLESS credentials have been removed.
+// A restart before this finishes leaves the receiver able to validate and retry the original binding.
+func (s *ClientService) removeBoundVLESSRemnants(ctx context.Context, record *model.ClientRecord, target clientDeleteTarget) error {
+	mgr := runtime.GetManager()
+	if mgr == nil || record.UUID == "" || record.CreatedAt <= 0 {
+		return nil
+	}
+	local, ok := mgr.Local().(*runtime.Local)
+	if !ok || currentXrayProcess() == nil {
+		return nil
+	}
+	if !lock.TryLock() {
+		return runtime.DeleteInventoryUnavailable
+	}
+	defer lock.Unlock()
+	if pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() {
+		return runtime.DeleteInventoryUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return local.RemoveBoundVLESSRemnants(ctx, record.Email, record.UUID, func() (bool, error) {
+		// The local mutation lock prevents a newer runtime add between this proof and removal.
+		// Keep the traffic writer free while inventory and gRPC removal are in flight.
+		var allowed bool
+		err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+			if err := target.check(tx, record.Email); err != nil {
+				return err
+			}
+			var attached bool
+			if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM client_inbounds WHERE client_id = ?)", record.Id).Scan(&attached).Error; err != nil {
+				return err
+			}
+			if attached {
+				return runtime.DeleteDesiredRecordPresent
+			}
+			memberships, err := s.findInboundIdsByClientEmail(tx, record.Email)
+			allowed = err == nil && len(memberships) == 0
+			return err
+		})
+		return allowed, err
+	})
 }
 
 // VerifyNodeClientDeletion checks the running core and outstanding child deletes.

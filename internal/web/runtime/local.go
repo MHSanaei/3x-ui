@@ -418,6 +418,19 @@ func (l *Local) DeleteClient(context.Context, string) (ClientApplyResult, error)
 	return ClientApplyResult{}, nil
 }
 
+// RemoveBoundVLESSRemnants keeps the live identity check and removal in one core mutation turn.
+func (l *Local) RemoveBoundVLESSRemnants(ctx context.Context, email, id string, mayRemove func() (bool, error)) error {
+	if !l.mu.TryLock() {
+		return DeleteInventoryUnavailable
+	}
+	defer l.mu.Unlock()
+	l.credentialEpoch.Add(1)
+	defer l.credentialEpoch.Add(1)
+	return l.withLockedAPI(func(api *xray.XrayAPI) error {
+		return api.RemoveBoundVLESSUsers(ctx, email, id, mayRemove)
+	})
+}
+
 // VerifyClientAbsent checks the target against runtime credential inventories.
 func (l *Local) VerifyClientAbsent(ctx context.Context, email string) (bool, error) {
 	if tuic.GetManager().HasClient(email) || amneziawgnet.GetManager().HasClient(email) {

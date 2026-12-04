@@ -357,6 +357,18 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL node delete recovery regressions
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce)
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-delete-recovery.log
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-node-delete-recovery.log
+          done
+
       - name: PostgreSQL node merge contention
         run: |
           set -o pipefail

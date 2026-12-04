@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -41,14 +42,15 @@ func panelBinary(t *testing.T) string {
 }
 
 type panel struct {
-	t      *testing.T
-	name   string
-	bin    string
-	dir    string
-	port   int
-	token  string
-	cmd    *exec.Cmd
-	logOut *os.File
+	t        *testing.T
+	name     string
+	bin      string
+	dir      string
+	port     int
+	corePort int
+	token    string
+	cmd      *exec.Cmd
+	logOut   *os.File
 }
 
 // The fixture processes bind after their databases have been prepared. Keep
@@ -141,7 +143,8 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 	db := database.GetDB()
 	if core := os.Getenv("XUI_NODE_E2E_XRAY_BINARY"); core != "" {
 		installFixtureCore(t, p, core)
-		if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: fixtureXrayTemplate(freePort(t))}).Error; err != nil {
+		p.corePort = freePort(t)
+		if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: fixtureXrayTemplate(p.corePort, 0)}).Error; err != nil {
 			t.Fatalf("%s: set Xray template: %v", name, err)
 		}
 	}
@@ -172,15 +175,37 @@ func installFixtureCore(t *testing.T, p *panel, source string) {
 }
 
 // fixtureXrayTemplate enables the local API without external geo assets or fixed ports.
-func fixtureXrayTemplate(port int) string {
+func fixtureXrayTemplate(port, payloadPort int) string {
+	directSettings := "{}"
+	if payloadPort != 0 {
+		// Only the disposable HTTP origin can receive the test's proxy traffic.
+		directSettings = fmt.Sprintf(`{"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":"%d"}]}`, payloadPort)
+	}
 	return fmt.Sprintf(`{
 		"log":{"loglevel":"warning"},
 		"api":{"tag":"api","services":["HandlerService","StatsService"]},
 		"inbounds":[{"listen":"127.0.0.1","port":%d,"tag":"api","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],
-		"outbounds":[{"protocol":"freedom","tag":"direct"}],
+		"outbounds":[{"protocol":"freedom","tag":"direct","settings":%s}],
 		"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},
+		"policy":{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true}}},
 		"stats":{}
-	}`, port)
+	}`, port, directSettings)
+}
+
+func (p *panel) allowFixturePayload(port int) {
+	p.t.Helper()
+	if p.cmd != nil || p.corePort == 0 {
+		p.t.Fatal("payload configuration requires a stopped fixture with Xray")
+	}
+	sharedDBMu.Lock()
+	defer sharedDBMu.Unlock()
+	if err := database.InitDB(filepath.Join(p.dir, "db", "x-ui.db")); err != nil {
+		p.t.Fatalf("open fixture database: %v", err)
+	}
+	defer func() { _ = database.CloseDB() }()
+	if err := database.GetDB().Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Update("value", fixtureXrayTemplate(p.corePort, port)).Error; err != nil {
+		p.t.Fatalf("configure proxy payload fixture: %v", err)
+	}
 }
 
 func (p *panel) start() {
@@ -210,8 +235,23 @@ func (p *panel) stop() {
 	if p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
-	_ = p.cmd.Process.Kill()
-	_, _ = p.cmd.Process.Wait()
+	// Let the panel stop its own Xray. A forced panel exit can leave the old
+	// core sharing the restarted panel's listener through SO_REUSEPORT.
+	cmd := p.cmd
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = cmd.Process.Kill()
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
 	p.cmd = nil
 	if p.logOut != nil {
 		_ = p.logOut.Close()
