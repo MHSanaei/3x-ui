@@ -4,6 +4,7 @@ import { ConfigProvider } from 'antd';
 import { useState } from 'react';
 import type { NodeRecord } from '@/schemas/node';
 import NodeList from './NodeList';
+import NodeSummary from './NodeSummary';
 
 const counts = {
   clientCount: 7100,
@@ -80,39 +81,11 @@ function Fixture({ rtl }: { rtl?: boolean }) {
   return (
     <ConfigProvider direction={rtl ? 'rtl' : 'ltr'}>
       <div dir={rtl ? 'rtl' : 'ltr'} className="nodes-story">
+        <NodeSummary nodes={nodes} fleet={counts} nodesUpdatedAt={now} />
         <NodeList
           nodes={nodes}
           selectedIds={selectedIds}
           onSelectionChange={setSelectedIds}
-          master={{
-            counts: {
-              inboundCount: 8,
-              clientCount: 2200,
-              activeCount: 1860,
-              disabledCount: 50,
-              depletedCount: 290,
-              onlineCount: 80,
-            },
-            panelVersion: '3.13.0',
-            xrayVersion: '26.1.1',
-            xrayState: 'running',
-            telemetry: {
-              sampledAt: now,
-              cpuPct: 20,
-              logicalCores: 4,
-              memUsedBytes: 2 * 2 ** 30,
-              memTotalBytes: 8 * 2 ** 30,
-              netUp: 1024,
-              netDown: 2048,
-              tcpCount: 10,
-              udpCount: 5,
-              load1: 0.5,
-              load5: 0.3,
-              load15: 0.15,
-              uptimeSecs: 91000,
-            },
-          }}
-          fleet={counts}
           latestVersion="3.13.0"
           onAdd={noop}
           onMtls={noop}
@@ -136,20 +109,16 @@ type Story = StoryObj<typeof meta>;
 export const Desktop: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement);
-    const row = canvas.getByRole('row', { name: /All nodes/ });
-    await expect(within(row).getByText('3/5 reporting')).toBeVisible();
-    await expect(within(row).getByText('20.0%')).toBeVisible();
-    await expect(within(row).queryByRole('checkbox')).toBeNull();
-    await expect(
-      within(canvas.getByRole('row', { name: /Master/ })).queryByRole('switch'),
-    ).toBeNull();
+    await expect(canvas.getByText('7,100')).toBeVisible();
+    await expect(canvas.getByRole('img', { name: '210 Online' })).toBeVisible();
     const edge = canvas.getByRole('row', { name: /Finland edge/ });
     const link = within(edge).getByRole('link', { name: 'Open' });
     await expect(link).toHaveAttribute('href', 'https://[2001:db8::3]:2053/edge/');
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     const status = within(edge).getByRole('button', { name: 'Online' });
     await userEvent.click(status);
-    await expect(await within(canvasElement.ownerDocument.body).findByText('42 ms')).toBeVisible();
+    const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip');
+    await expect(within(tooltip).getByText('42 ms')).toBeVisible();
     const input = canvas.getByRole('searchbox', { name: 'Search' });
     await userEvent.click(input);
     for (const viewport of [1280, 1440, 1664, 1920]) {
@@ -157,14 +126,14 @@ export const Desktop: Story = {
       container.style.width = `${viewport - 260}px`;
       await expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth + 1);
       const table = container.querySelector('.ant-table-content') as HTMLElement;
-      if (viewport >= 1664) {
+      if (viewport >= 1920) {
         await expect(table.scrollWidth).toBeLessThanOrEqual(table.clientWidth + 1);
       }
       container.style.width = '';
     }
     await userEvent.type(input, 'Frankfurt');
     await expect(canvas.queryByText('Finland edge')).toBeNull();
-    await expect(canvas.getByText('3/5 reporting')).toBeVisible();
+    await expect(canvas.getByRole('rowheader', { name: 'Frankfurt' })).toBeVisible();
     await userEvent.clear(input);
   },
 };

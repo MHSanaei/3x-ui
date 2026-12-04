@@ -9,7 +9,7 @@ function expires(sample: NodeTelemetry, receivedAt?: number) {
     : sample.sampledAt + FRESHNESS_MS;
 }
 
-export function freshTelemetry(
+function freshTelemetry(
   sample: NodeTelemetry | null | undefined,
   now: number,
   receivedAt?: number,
@@ -17,6 +17,17 @@ export function freshTelemetry(
   if (!sample) return undefined;
   const remaining = expires(sample, receivedAt) - now;
   return remaining > 0 && remaining <= FRESHNESS_MS ? sample : undefined;
+}
+
+// A node's sample counts only while the node is enabled, online and the sample is fresh.
+export function liveTelemetry(
+  node: { enable?: boolean; status?: string; telemetry?: NodeTelemetry | null },
+  now: number,
+  receivedAt?: number,
+) {
+  return node.enable && node.status === 'online'
+    ? freshTelemetry(node.telemetry, now, receivedAt)
+    : undefined;
 }
 
 export function useTelemetryClock(
@@ -55,49 +66,4 @@ export function useTelemetryClock(
     return Math.max(mountedAt, receivedAt ?? 0, latestExpiry);
   };
   return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
-export function aggregateTelemetry(samples: NodeTelemetry[]) {
-  const cpu = samples.filter((host) => host.cpuPct != null);
-  const memory = samples.filter(
-    (host) =>
-      host.memTotalBytes != null &&
-      host.memTotalBytes > 0 &&
-      host.memUsedBytes != null &&
-      host.memUsedBytes <= host.memTotalBytes,
-  );
-  function sum(key: keyof NodeTelemetry, hosts = samples) {
-    let total: number | undefined;
-    for (const sample of hosts) {
-      const value = sample[key];
-      if (typeof value === 'number') total = (total ?? 0) + value;
-    }
-    return total;
-  }
-  const telemetry: NodeTelemetry = {
-    sampledAt: 0,
-    cpuPct: cpu.length ? (sum('cpuPct', cpu) ?? 0) / cpu.length : undefined,
-    logicalCores: cpu.every((host) => host.logicalCores != null)
-      ? sum('logicalCores', cpu)
-      : undefined,
-    memUsedBytes: sum('memUsedBytes', memory),
-    memTotalBytes: sum('memTotalBytes', memory),
-    memAvailableBytes: memory.every((host) => host.memAvailableBytes != null)
-      ? sum('memAvailableBytes', memory)
-      : undefined,
-    netUp: sum('netUp'),
-    netDown: sum('netDown'),
-    tcpCount: sum('tcpCount'),
-    udpCount: sum('udpCount'),
-    load1: sum('load1'),
-    load5: sum('load5'),
-    load15: sum('load15'),
-  };
-  return { telemetry, cpuHosts: cpu.length, memoryHosts: memory.length };
-}
-
-export function reportingSample(sample: NodeTelemetry | null | undefined): sample is NodeTelemetry {
-  if (!sample) return false;
-  const { sampledAt: _time, sampleAgeMillis: _age, resourceScope: _scope, ...metrics } = sample;
-  return Object.values(metrics).some((metric) => typeof metric === 'number');
 }

@@ -12,7 +12,8 @@ const state = vi.hoisted(() => ({
   refetch: vi.fn(),
 }));
 
-vi.mock('@/api/queries/useNodesQuery', () => ({
+vi.mock('@/api/queries/useNodesQuery', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/queries/useNodesQuery')>()),
   useNodeOverviewQuery: () => ({
     nodes: state.nodes,
     loading: false,
