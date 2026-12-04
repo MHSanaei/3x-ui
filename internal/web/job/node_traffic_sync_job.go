@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -48,6 +49,7 @@ type nodePollState struct {
 	deleteCooldownGeneration    int64
 	consecutiveSnapshotFailures int
 	lastAccounting              time.Time
+	nextSnapshotDiagnostic      time.Time
 }
 
 type nodeClientSample struct {
@@ -219,7 +221,7 @@ func (j *NodeTrafficSyncJob) Run() {
 			}()
 			if end, allowed := service.BeginDatabaseWork(); allowed {
 				defer end()
-				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll, state)
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll, state, time.Since(now))
 			} else {
 				j.inboundService.FailNodeOnlinePoll(onlinePoll, "skipped")
 			}
@@ -568,7 +570,7 @@ func (j *NodeTrafficSyncJob) pushGlobals(pollCtx context.Context, node *model.No
 	}
 }
 
-func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll, state *nodePollState) {
+func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll, state *nodePollState, workerWait time.Duration) {
 	fail := func(reason string) {
 		if pollCtx.Err() != nil {
 			reason = "canceled"
@@ -631,28 +633,51 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(pollCtx, rt.SnapshotFetchBudget(fetchTimeout))
+	pollCtx, diagnostic := snapshotdiag.New(pollCtx)
+	diagnostic.Worker = workerWait
+	budget := rt.SnapshotFetchBudget(fetchTimeout)
+	ctx, cancel := context.WithTimeout(pollCtx, budget)
 	defer cancel()
-
 	fetchStarted := time.Now()
+	deadline, _ := ctx.Deadline()
+	diagnostic.Budget = deadline.Sub(fetchStarted)
+	outcome := "prepare"
+	defer func() {
+		if now := time.Now(); !now.Before(state.nextSnapshotDiagnostic) {
+			state.nextSnapshotDiagnostic = now.Add(time.Minute)
+			logNodeSnapshotAttempt(n.Id, outcome, diagnostic)
+		}
+	}()
+
+	diagnostic.Stage = "move_stamp"
 	stamp, err := service.ReadNodeMovePollStamp(ctx, n.Id)
+	diagnostic.MoveStamp = time.Since(fetchStarted)
 	if err != nil {
+		outcome = "move_stamp"
+		if ctx.Err() != nil {
+			outcome = runtime.SnapshotFetchFailure(ctx.Err())
+		}
 		fail("merge")
-		logger.Warningf("node traffic sync: read move state for %s failed: %v", n.Name, err)
 		return
 	}
 	snap, err := rt.FetchTrafficSnapshot(ctx)
+	cancel()
 	prepareStarted := time.Now()
 	if err != nil {
-		state.consecutiveSnapshotFailures++
-		failures := state.consecutiveSnapshotFailures
-		if failures&(failures-1) == 0 {
-			logger.Warningf("node traffic sync: node_id=%d fetch_ms=%d consecutive_failures=%d last_accounting=%s error=%v",
-				n.Id, prepareStarted.Sub(fetchStarted).Milliseconds(), failures, state.lastAccounting.Format(time.RFC3339), err)
+		outcome = runtime.SnapshotFetchFailure(err)
+		if outcome != "canceled" {
+			state.consecutiveSnapshotFailures++
+			failures := state.consecutiveSnapshotFailures
+			if failures&(failures-1) == 0 {
+				logger.Warningf("node traffic snapshot failed: node_id=%d trace=%s mode=%s phase=%s result=%s elapsed_ms=%d consecutive_failures=%d last_accounting=%s",
+					n.Id, diagnostic.ID, diagnostic.Mode, diagnostic.Stage, outcome, prepareStarted.Sub(fetchStarted).Milliseconds(),
+					failures, state.lastAccounting.Format(time.RFC3339))
+			}
 		}
 		fail("fetch")
 		return
 	}
+	diagnostic.Stage = "prepare"
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
 	syncCanAdopt := syncCanAdoptInbounds(n, snap.ManagedAliases)
 	service.FilterNodeSnapshot(n, snap)
@@ -675,12 +700,10 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 			}
 		}
 	}
-	mergeStarted := time.Now()
+	diagnostic.Stage = "writer_wait"
 	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n, snap, dirty, justPushed, onlinePoll, prepareStarted, stamp)
-	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
-		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
-		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
 	if err != nil {
+		outcome = "merge"
 		if errors.Is(err, service.ErrStaleInboundMovePoll) {
 			fail("skipped")
 			return
@@ -689,6 +712,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return
 	}
+	outcome = "success"
 	state.lastAccounting = time.Now()
 	if state.consecutiveSnapshotFailures > 0 {
 		logger.Infof("node traffic sync recovered: node_id=%d failed_fetches=%d accounting_at=%s",
@@ -765,6 +789,14 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 
 // Whether this sync can perform the "first clean adoption" that
 // InboundsAdoptedAt records (#6283).
+func logNodeSnapshotAttempt(nodeID int, outcome string, a *snapshotdiag.Attempt) {
+	logger.Debugf("node snapshot phases: node_id=%d trace=%s mode=%s phase=%s result=%s budget_ms=%d worker_wait_ms=%d move_stamp_ms=%d gate_wait_ms=%d connected_ms=%d ttfb_ms=%d headers_ms=%d body_ms=%d bytes=%d envelope_ms=%d decode_ms=%d expand_ms=%d legacy_ms=%d writer_wait_ms=%d merge_ms=%d",
+		nodeID, a.ID, a.Mode, a.Stage, outcome, a.Budget.Milliseconds(), a.Worker.Milliseconds(), a.MoveStamp.Milliseconds(),
+		a.Gate.Milliseconds(), time.Duration(a.Connection.Load()).Milliseconds(), time.Duration(a.FirstByte.Load()).Milliseconds(),
+		a.Headers.Milliseconds(), a.Body.Milliseconds(), a.Bytes, a.Envelope.Milliseconds(), a.Decode.Milliseconds(),
+		a.Expand.Milliseconds(), a.Legacy.Milliseconds(), a.WriterWait.Milliseconds(), a.Merge.Milliseconds())
+}
+
 func syncCanAdoptInbounds(n *model.Node, adoptedAliases []string) bool {
 	if n == nil || n.InboundSyncMode != "selected" {
 		return true

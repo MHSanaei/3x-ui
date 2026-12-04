@@ -132,6 +132,7 @@ func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
 		if sameRemoteIdentity(rt.node, node) {
 			return rt, nil
 		}
+		rt.invalidateSnapshotIdentity()
 	} else {
 		rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
 		m.remotes[node.Id] = rt
@@ -183,9 +184,7 @@ func (m *Manager) InvalidateNodeSnapshot(id int) {
 	rt := m.remotes[id]
 	m.mu.RUnlock()
 	if rt != nil {
-		rt.mu.Lock()
-		rt.snapshotCapsEpoch++
-		rt.mu.Unlock()
+		rt.invalidateSnapshotIdentity()
 	}
 }
 
@@ -193,7 +192,10 @@ func (m *Manager) InvalidateNodeSnapshot(id int) {
 // only a later call for that node would prune it, and a deleted node never makes one.
 func (m *Manager) InvalidateNode(nodeID int) {
 	m.mu.Lock()
-	delete(m.remotes, nodeID)
+	if rt := m.remotes[nodeID]; rt != nil {
+		rt.invalidateSnapshotIdentity()
+		delete(m.remotes, nodeID)
+	}
 	m.mu.Unlock()
 	nodeClientsMu.Lock()
 	dropNodeClients(nodeID, "")
@@ -224,4 +226,11 @@ func GetManager() *Manager {
 	managerMu.RLock()
 	defer managerMu.RUnlock()
 	return manager
+}
+
+func (r *Remote) invalidateSnapshotIdentity() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.snapshotEpochs.identity++
+	r.snapshotFetchFailures.Store(0)
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -485,6 +486,12 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 	// Node merges take the background lane: a per-client mutation the operator
 	// is waiting on must not queue behind the next batch of 5s snapshots.
 	err := submitTrafficWriteBackground(func() error {
+		started := time.Now()
+		if diagnostic := snapshotdiag.From(ctx); diagnostic != nil {
+			diagnostic.Stage = "merge"
+			diagnostic.WriterWait = started.Sub(queuedAt)
+			defer func() { diagnostic.Merge = time.Since(started) }()
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -497,11 +504,8 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 				return ErrStaleInboundMovePoll
 			}
 		}
-		started := time.Now()
 		var inner error
 		structuralChange, inner = s.setRemoteTrafficObserved(ctx, nodeID, snap, dirty, justPushed, sampledNode, poll, observedAt)
-		logger.Debugf("node traffic writer: node_id=%d queue_wait_ms=%d writer_ms=%d success=%t",
-			nodeID, started.Sub(queuedAt).Milliseconds(), time.Since(started).Milliseconds(), inner == nil)
 		return inner
 	})
 	if err != nil && poll == nil {

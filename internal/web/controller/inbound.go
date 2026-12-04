@@ -17,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
@@ -575,9 +576,12 @@ func (a *InboundController) setFallbacks(c *gin.Context) {
 }
 
 func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
-	started := time.Now()
+	ctx, diagnostic := snapshotdiag.BeginServer(c.Request.Context(), c.GetHeader(snapshotdiag.Header))
 	user := session.GetLoginUser(c)
-	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(c.Request.Context(), user.Id, c.Query("revision"))
+	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(ctx, user.Id, c.Query("revision"))
+	if diagnostic != nil && err != nil {
+		logSnapshotResponse(diagnostic, "build", ctx.Err() != nil, false, false, 0, 0, 0)
+	}
 	if err != nil {
 		jsonObj(c, nil, err)
 		return
@@ -587,8 +591,35 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
 	}
 	snapshot.ActiveInboundTree = a.inboundService.GetActiveInboundsByGuid()
+	if diagnostic == nil {
+		jsonObj(c, snapshot, nil)
+		return
+	}
+	writer := &snapshotResponseWriter{ResponseWriter: c.Writer}
+	c.Writer = writer
+	defer func() { c.Writer = writer.ResponseWriter }()
 	builtAt := time.Now()
 	jsonObj(c, snapshot, nil)
-	logger.Debugf("serve node snapshot: full=%t bytes=%d build_ms=%d encode_write_ms=%d",
-		snapshot.Structure != nil, c.Writer.Size(), builtAt.Sub(started).Milliseconds(), time.Since(builtAt).Milliseconds())
+	logSnapshotResponse(diagnostic, "response", ctx.Err() != nil, snapshot.Structure != nil,
+		writer.Header().Get("Content-Encoding") == "gzip", writer.Size(), time.Since(builtAt)-writer.writeTime, writer.writeTime)
+}
+
+type snapshotResponseWriter struct {
+	gin.ResponseWriter
+	writeTime time.Duration
+}
+
+func (w *snapshotResponseWriter) Write(data []byte) (int, error) {
+	started := time.Now()
+	n, err := w.ResponseWriter.Write(data)
+	w.writeTime += time.Since(started)
+	return n, err
+}
+
+// The writer phase includes streaming gzip when enabled and excludes the
+// middleware's final flush after this handler returns.
+func logSnapshotResponse(a *snapshotdiag.ServerAttempt, phase string, canceled, full, gzip bool, bytes int, encode, write time.Duration) {
+	logger.Debugf("serve node snapshot phases: trace=%s phase=%s canceled=%t full=%t gzip=%t bytes=%d sql_acquire_ms=%d sql_materialize_ms=%d revision_hash_ms=%d sql_finish_ms=%d encode_ms=%d compress_write_ms=%d",
+		a.ID, phase, canceled, full, gzip, bytes, a.Acquire.Milliseconds(), a.Query.Milliseconds(),
+		a.Hash.Milliseconds(), a.Finish.Milliseconds(), encode.Milliseconds(), write.Milliseconds())
 }

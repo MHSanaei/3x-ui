@@ -2,6 +2,7 @@ package job
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,8 +20,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
@@ -388,5 +391,154 @@ func TestNodeTrafficSyncRejectsSnapshotWhenNodeBecomesIneligible(t *testing.T) {
 				t.Fatalf("obsolete poll adopted %d inbounds or recorded a speed sample", adopted)
 			}
 		})
+	}
+}
+
+func TestNodeTrafficSyncRecoversSlowWarmPeerWithoutBlockingAccounting(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "nodeTrafficFetchTimeout", Value: "1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+	mgr := runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }})
+	runtime.SetManager(mgr)
+	t.Cleanup(func() { runtime.SetManager(nil) })
+
+	const slow, healthy = "slow@example.test", "healthy@example.test"
+	reading, timedOut := make(chan struct{}), make(chan struct{})
+	var slowRequests atomic.Int32
+	for i, email := range []string{slow, healthy} {
+		client := model.Client{Email: email, ID: fmt.Sprintf("00000000-0000-4000-8000-00000000000%d", i+1), Enable: true}
+		settings, err := json.Marshal(map[string]any{"clients": []model.Client{client}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+			if !strings.HasSuffix(req.URL.Path, "/trafficSnapshot") {
+				fmt.Fprint(w, `{"success":true,"obj":[]}`)
+				return
+			}
+			index := requests.Add(1)
+			known := req.URL.Query().Get("revision")
+			if email == slow {
+				slowRequests.Add(1)
+				switch index {
+				case 2:
+					if known != "one" {
+						t.Errorf("warm request lost the revision: %q", known)
+					}
+					close(reading)
+					<-req.Context().Done()
+					close(timedOut)
+					return
+				case 3:
+					if known != "one" {
+						t.Errorf("retry discarded the warm revision: %q", known)
+					}
+					timer := time.NewTimer(1200 * time.Millisecond)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-req.Context().Done():
+						t.Error("recovery expired at the ordinary deadline")
+						return
+					}
+				}
+			}
+			revision, usage := "one", int64(0)
+			if email == healthy && index > 1 {
+				usage = 25
+			} else if email == slow && index > 2 {
+				revision, usage = "two", 100
+			}
+			snap := runtime.NodeTrafficSnapshotV1{
+				Version: 1, Revision: revision, InboundTraffic: []runtime.NodeInboundTraffic{{ID: 1, Up: usage}},
+				Clients: []runtime.NodeClientTraffic{{ID: 1, InboundID: 1, Email: email, Enable: true, Up: usage}},
+			}
+			if known != revision {
+				snap.Structure = &runtime.NodeSnapshotStructure{
+					Inbounds:    []*model.Inbound{{Id: 1, Tag: "in-443", Port: 443, Protocol: model.VLESS, Enable: true, Settings: string(settings)}},
+					Attachments: []runtime.NodeSnapshotAttachment{{InboundID: 1, Email: email}},
+				}
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": snap}); err != nil {
+				t.Error(err)
+			}
+		}))
+		t.Cleanup(server.Close)
+		u, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		node := model.Node{
+			Name: email, Guid: fmt.Sprintf("peer-%d", i), Address: u.Hostname(), Port: port, BasePath: "/", Scheme: u.Scheme,
+			Status: "online", Enable: true, ApiToken: "test", AllowPrivateAddress: true,
+		}
+		if err := db.Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+		remote, err := mgr.RemoteFor(&node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := remote.ListInboundOptions(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := NewNodeTrafficSyncJob()
+	t.Cleanup(job.Close)
+	usage := func(email string) int64 {
+		var traffic xray.ClientTraffic
+		if err := db.Where("email = ?", email).Take(&traffic).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatal(err)
+			}
+			return -1
+		}
+		return traffic.Up
+	}
+	wait := func(description string, ready func() bool) {
+		t.Helper()
+		deadline := time.NewTimer(7 * time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for !ready() {
+			select {
+			case <-deadline.C:
+				t.Fatal(description)
+			case <-tick.C:
+				job.Run()
+			}
+		}
+	}
+	signaled := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+	wait("healthy accounting did not progress during the warm stall", func() bool {
+		return signaled(reading) && usage(healthy) == 25
+	})
+	if signaled(timedOut) || usage(slow) != 0 {
+		t.Fatal("healthy accounting only progressed after the stall, or the failed attempt changed counters")
+	}
+	wait("the slow peer never recovered with its changed revision", func() bool { return usage(slow) == 100 })
+	wait("no follow-up poll checked the same cumulative counters", func() bool { return slowRequests.Load() >= 4 })
+	job.workers.Wait()
+	job.Close()
+	if usage(slow) != 100 || usage(healthy) != 25 {
+		t.Fatalf("accounting duplicated a delta after warm recovery: slow=%d healthy=%d", usage(slow), usage(healthy))
 	}
 }
