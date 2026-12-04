@@ -3,6 +3,9 @@ import { z } from 'zod';
 export const BlockerCodeSchema = z.string();
 export type BlockerCode = z.infer<typeof BlockerCodeSchema>;
 
+export const DeletePendingReasonSchema = z.string();
+export type DeletePendingReason = z.infer<typeof DeletePendingReasonSchema>;
+
 export const GeoKindSchema = z.string();
 export type GeoKind = z.infer<typeof GeoKindSchema>;
 
@@ -522,6 +525,7 @@ export type BulkAdjustReport = z.infer<typeof BulkAdjustReportSchema>;
 export const BulkAdjustResultSchema = z.object({
   adjusted: z.number().int(),
   deleteOutcome: z.string().optional(),
+  deletePendingReason: z.string().optional(),
   externalLinks: z.lazy(() => BulkExternalLinksResultSchema).nullable().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
@@ -533,6 +537,7 @@ export type BulkAdjustResult = z.infer<typeof BulkAdjustResultSchema>;
 export const BulkAttachResultSchema = z.object({
   attached: z.array(z.string()),
   deleteOutcome: z.string().optional(),
+  deletePendingReason: z.string().optional(),
   errors: z.array(z.string()),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
@@ -549,6 +554,7 @@ export type BulkCreateReport = z.infer<typeof BulkCreateReportSchema>;
 export const BulkCreateResultSchema = z.object({
   created: z.number().int(),
   deleteOutcome: z.string().optional(),
+  deletePendingReason: z.string().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
   skipped: z.array(z.lazy(() => BulkCreateReportSchema)).optional(),
@@ -563,6 +569,7 @@ export type BulkDeleteReport = z.infer<typeof BulkDeleteReportSchema>;
 
 export const BulkDeleteResultSchema = z.object({
   deleteOutcome: z.string().optional(),
+  deletePendingReason: z.string().optional(),
   deleted: z.number().int(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
@@ -573,6 +580,7 @@ export type BulkDeleteResult = z.infer<typeof BulkDeleteResultSchema>;
 
 export const BulkDetachResultSchema = z.object({
   deleteOutcome: z.string().optional(),
+  deletePendingReason: z.string().optional(),
   detached: z.array(z.string()),
   errors: z.array(z.string()),
   nodePending: z.boolean().optional(),
@@ -597,6 +605,7 @@ export type BulkSetEnableReport = z.infer<typeof BulkSetEnableReportSchema>;
 export const BulkSetEnableResultSchema = z.object({
   changed: z.number().int(),
   deleteOutcome: z.string().optional(),
+  deletePendingReason: z.string().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
   skipped: z.array(z.lazy(() => BulkSetEnableReportSchema)).optional(),
@@ -675,6 +684,7 @@ export type ClientNodeApplyOutcome = z.infer<typeof ClientNodeApplyOutcomeSchema
 
 export const ClientNodeApplyResponseSchema = z.object({
   deleteOutcome: z.string().optional(),
+  deletePendingReason: z.string().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
 });

@@ -2083,6 +2083,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "deleteOutcome": {
         "type": "string"
       },
+      "deletePendingReason": {
+        "type": "string"
+      },
       "externalLinks": {
         "allOf": [
           {
@@ -2128,6 +2131,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "array"
       },
       "deleteOutcome": {
+        "type": "string"
+      },
+      "deletePendingReason": {
         "type": "string"
       },
       "errors": {
@@ -2184,6 +2190,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "deleteOutcome": {
         "type": "string"
       },
+      "deletePendingReason": {
+        "type": "string"
+      },
       "nodePending": {
         "example": true,
         "type": "boolean"
@@ -2227,6 +2236,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "deleteOutcome": {
         "type": "string"
       },
+      "deletePendingReason": {
+        "type": "string"
+      },
       "deleted": {
         "type": "integer"
       },
@@ -2260,6 +2272,9 @@ export const SCHEMAS: Record<string, unknown> = {
     "description": "BulkDetachResult reports the outcome of a bulk detach across target inbounds.",
     "properties": {
       "deleteOutcome": {
+        "type": "string"
+      },
+      "deletePendingReason": {
         "type": "string"
       },
       "detached": {
@@ -2341,6 +2356,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "integer"
       },
       "deleteOutcome": {
+        "type": "string"
+      },
+      "deletePendingReason": {
         "type": "string"
       },
       "nodePending": {
@@ -2677,6 +2695,9 @@ export const SCHEMAS: Record<string, unknown> = {
   "ClientNodeApplyResponse": {
     "properties": {
       "deleteOutcome": {
+        "type": "string"
+      },
+      "deletePendingReason": {
         "type": "string"
       },
       "nodePending": {

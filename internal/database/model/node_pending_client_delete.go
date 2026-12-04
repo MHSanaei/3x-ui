@@ -11,4 +11,5 @@ type NodePendingClientDelete struct {
 	Identity      string `gorm:"not null;default:''"`
 	RemoteRecord  *int   `gorm:"default:null"`
 	RemoteVersion string `gorm:"not null;default:''"`
+	RecoveryState string `gorm:"not null;default:''"`
 }

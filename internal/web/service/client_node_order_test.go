@@ -608,6 +608,38 @@ func TestNodeDeleteCommitChecksIncarnationAndCancellation(t *testing.T) {
 	}
 }
 
+func TestBoundNodeDeleteRepairsMatchingLegacyMembership(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	const email = "legacy-remnant@example.test"
+	original := model.Client{Email: email, ID: uuid.NewString(), SubID: "original", CreatedAt: 123}
+	recreated := original
+	recreated.CreatedAt++
+	unrelated := model.Client{Email: "unrelated@example.test", ID: uuid.NewString()}
+	db := database.GetDB()
+	matching := &model.Inbound{Protocol: model.VLESS, Tag: "legacy-match", Port: 46031, Settings: clientsSettings(t, []model.Client{original, unrelated})}
+	changed := &model.Inbound{Protocol: model.VLESS, Tag: "legacy-changed", Port: 46032, Settings: clientsSettings(t, []model.Client{recreated})}
+	if err := db.Create([]*model.Inbound{matching, changed}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc, inbounds := &ClientService{}, &InboundService{}
+	version := original.ToRecord().ClientDeleteVersion()
+	if _, err := svc.DeleteBoundNodeClient(t.Context(), inbounds, email, version, 0); !IsClientAlreadyAbsent(err) {
+		t.Fatalf("verify-only replay attempted a repair: %v", err)
+	}
+	if _, err := svc.DeleteBoundNodeClient(t.Context(), inbounds, email, version, 42); !errors.Is(err, runtime.DeleteLegacyMembership) {
+		t.Fatalf("unproven incarnation should remain pending: %v", err)
+	}
+	current, err := inbounds.GetInbound(matching.Id)
+	if err != nil || strings.Contains(current.Settings, email) || !strings.Contains(current.Settings, unrelated.Email) {
+		t.Fatalf("scoped repair did not remove only the proven membership: %v", err)
+	}
+	current, err = inbounds.GetInbound(changed.Id)
+	if err != nil || current.Settings != changed.Settings {
+		t.Fatalf("scoped repair changed a recreated membership: %v", err)
+	}
+}
+
 func TestBoundNodeDeleteRejectsRecreatedRecordWithSameCredentials(t *testing.T) {
 	setupClientNodeOrderDB(t)
 	const email = "rebound-delete@example.test"
@@ -629,6 +661,11 @@ func TestBoundNodeDeleteRejectsRecreatedRecordWithSameCredentials(t *testing.T) 
 	replacement.Id = 0
 	if err := db.Create(&replacement).Error; err != nil {
 		t.Fatal(err)
+	}
+	otherIdentity := replacement
+	otherIdentity.SubID = "different-subscription"
+	if _, _, err := svc.BindNodeClientDelete(t.Context(), email, otherIdentity.ClientDeleteIdentity()); !errors.Is(err, ErrNodeDeleteBindingMismatch) {
+		t.Fatalf("mismatched identity was not explicitly rejected: %v", err)
 	}
 	if _, err := svc.DeleteBoundNodeClient(t.Context(), &InboundService{}, email, version, binding); !errors.Is(err, errClientDeleteIncarnationChanged) {
 		t.Fatalf("stale bound request did not reject the replacement: %v", err)
@@ -697,7 +734,7 @@ func TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce(t *testing.T) {
 	if err := pull(false); err != nil {
 		t.Fatal(err)
 	}
-	row := model.NodePendingClientDelete{NodeId: node.Id, Email: deleted, Generation: uuid.NewString()}
+	row := model.NodePendingClientDelete{NodeId: node.Id, Email: deleted, Generation: uuid.NewString(), QueuedAt: time.Now().UnixMilli()}
 	if err := db.Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -724,6 +761,122 @@ func TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce(t *testing.T) {
 		}
 	}
 	assertUpDown(t, readTraffic(t, db, email), 80, 0, "recovered traffic counted once")
+}
+
+func TestMigratedNodeDeleteQueuePreservesOriginalGeneration(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	db := database.GetDB()
+	original := model.ClientRecord{Email: "original@example.test", SubID: "original-subscription"}
+	replacement := model.ClientRecord{Email: "replacement@example.test", SubID: "new-subscription"}
+	if err := db.Create(&[]*model.ClientRecord{&original, &replacement}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var deletes atomic.Int32
+	var legacyPeer atomic.Bool
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !legacyPeer.Load() {
+			w.Header().Set("X-3x-Node-Caps", "bound-client-delete-v1")
+		}
+		reply := map[string]any{"success": true}
+		query := r.URL.Query()
+		switch {
+		case r.URL.Path == "/panel/api/clients/get":
+			switch query.Get("email") {
+			case original.Email:
+				if query.Get("deleteBinding") != original.ClientDeleteIdentity() {
+					t.Error("migration did not reuse the original record's identity")
+				}
+				reply["obj"] = map[string]any{"deleteRecordId": 97, "deleteVersion": strings.Repeat("a", 64)}
+			case replacement.Email:
+				if query.Get("deleteBinding") != "" {
+					t.Error("migration borrowed identity from the replacement")
+				}
+				reply["success"] = false
+				reply["obj"] = map[string]string{"deleteBindingState": "original_identity_unavailable"}
+			default:
+				reply["obj"] = map[string]any{"deleteRecordId": 0}
+			}
+		case r.Method == http.MethodDelete && r.URL.Path == "/panel/api/clients/del":
+			deletes.Add(1)
+			if query.Get("email") == replacement.Email {
+				t.Error("quarantined operation reached the destructive endpoint")
+			}
+			if query.Get("email") == original.Email && (query.Get("recordId") != "97" || query.Get("identity") != strings.Repeat("a", 64)) {
+				t.Error("recovered operation has the wrong receiver binding")
+			}
+			if query.Get("email") == "absent@example.test" && query.Get("recordId") != "0" {
+				t.Error("absent target was not verification-only")
+			}
+			reply["obj"] = map[string]string{"deleteOutcome": "verified_absent"}
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/clients/del"):
+			t.Error("migration attempted an unguarded delete")
+		default:
+			reply["obj"] = []any{}
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))
+	defer peer.Close()
+	node := reconcileTestNode(t, peer, "migrated-delete", "all", nil)
+	if err := db.Migrator().DropTable(&model.NodePendingClientDelete{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE node_pending_client_deletes (
+		node_id BIGINT NOT NULL, email TEXT NOT NULL, client_id BIGINT NOT NULL,
+		generation TEXT NOT NULL, last_attempt_at BIGINT NOT NULL, PRIMARY KEY (node_id, email))`).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows := []model.NodePendingClientDelete{
+		{NodeId: node.Id, Email: original.Email, ClientId: original.Id, Generation: "original"},
+		{NodeId: node.Id, Email: replacement.Email, ClientId: replacement.Id + 100, Generation: "replacement"},
+		{NodeId: node.Id, Email: "absent@example.test", Generation: "absent"},
+	}
+	for _, row := range rows {
+		if err := db.Exec("INSERT INTO node_pending_client_deletes (node_id, email, client_id, generation, last_attempt_at) VALUES (?, ?, ?, ?, 0)",
+			row.NodeId, row.Email, row.ClientId, row.Generation).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AutoMigrate(&model.NodePendingClientDelete{}); err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.NewRemote(node, nil)
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt); !errors.Is(err, runtime.ErrNodeDeleteOriginalUnknown) {
+		t.Fatalf("expected a distinct quarantine result: %v", err)
+	}
+	var kept []model.NodePendingClientDelete
+	if err := db.Find(&kept).Error; err != nil {
+		t.Fatal(err)
+	}
+	if deletes.Load() != 2 || len(kept) != 1 || kept[0].Generation != "replacement" ||
+		kept[0].RecoveryState != "original_identity_unavailable" || kept[0].RemoteRecord != nil {
+		t.Fatalf("unexpected queue after migration: deletes=%d rows=%+v", deletes.Load(), kept)
+	}
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, rt); time.Until(NodeClientDeleteRetryAt(err)) < 4*time.Minute {
+		t.Fatalf("quarantined generation retried without its read-only probe delay: %v", err)
+	}
+	legacyPeer.Store(true)
+	upgrade := model.NodePendingClientDelete{NodeId: node.Id, Email: "legacy-peer@example.test", Generation: "upgrade"}
+	if err := db.Create(&upgrade).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil)); !errors.Is(err, runtime.ErrMigratedDeleteNeedsBoundPeer) {
+		t.Fatalf("expected the legacy peer to require an upgrade: %v", err)
+	}
+	var staged model.NodePendingClientDelete
+	if err := sameNodeClientDelete(db, upgrade).Take(&staged).Error; err != nil || staged.RecoveryState != "bound_peer_required" || deletes.Load() != 2 {
+		t.Fatalf("old peer changed the queued operation: deletes=%d row=%+v err=%v", deletes.Load(), staged, err)
+	}
+	legacyPeer.Store(false)
+	if err := sameNodeClientDelete(db, upgrade).Update("last_attempt_at", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := deliverNodeClientDeletes(t.Context(), node.Id, runtime.NewRemote(node, nil)); !OnlyNodeClientDeleteCoolingDown(err) {
+		t.Fatalf("upgraded receiver did not verify the original generation: %v", err)
+	}
+	if err := sameNodeClientDelete(db, upgrade).Take(&staged).Error; !errors.Is(err, gorm.ErrRecordNotFound) || deletes.Load() != 3 {
+		t.Fatalf("verified generation did not settle: deletes=%d err=%v", deletes.Load(), err)
+	}
 }
 
 func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {

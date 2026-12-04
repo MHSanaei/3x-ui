@@ -509,6 +509,7 @@ export const EXAMPLES: Record<string, unknown> = {
   "BulkAdjustResult": {
     "adjusted": 2,
     "deleteOutcome": "",
+    "deletePendingReason": "",
     "externalLinks": null,
     "nodePending": true,
     "nodeResults": [
@@ -526,6 +527,7 @@ export const EXAMPLES: Record<string, unknown> = {
       ""
     ],
     "deleteOutcome": "",
+    "deletePendingReason": "",
     "errors": [
       ""
     ],
@@ -548,6 +550,7 @@ export const EXAMPLES: Record<string, unknown> = {
   "BulkCreateResult": {
     "created": 0,
     "deleteOutcome": "",
+    "deletePendingReason": "",
     "nodePending": true,
     "nodeResults": [
       {
@@ -569,6 +572,7 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "BulkDeleteResult": {
     "deleteOutcome": "",
+    "deletePendingReason": "",
     "deleted": 0,
     "nodePending": true,
     "nodeResults": [
@@ -588,6 +592,7 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "BulkDetachResult": {
     "deleteOutcome": "",
+    "deletePendingReason": "",
     "detached": [
       ""
     ],
@@ -618,6 +623,7 @@ export const EXAMPLES: Record<string, unknown> = {
   "BulkSetEnableResult": {
     "changed": 0,
     "deleteOutcome": "",
+    "deletePendingReason": "",
     "nodePending": true,
     "nodeResults": [
       {
@@ -715,6 +721,7 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "ClientNodeApplyResponse": {
     "deleteOutcome": "",
+    "deletePendingReason": "",
     "nodePending": true,
     "nodeResults": [
       {

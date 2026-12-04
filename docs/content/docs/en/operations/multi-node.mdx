@@ -140,6 +140,32 @@ On production systems, verify recovery with read-only observations:
   that online observations and counter baselines converge. Leave the queue
   intact and perform fault injection on disposable panels.
 
+### Pending deletes from before an upgrade
+
+The master can recover a binding from the original local record ID when it
+still exists with the original email. When that evidence is gone and the node
+still has a record, the generation stays queued and is quarantined. Its next
+probe can verify that the client is absent without deleting the current record.
+The queue distinguishes `original_identity_unavailable`, `receiver_identity_mismatch`
+and `bound_peer_required`.
+
+Use backups or provisioning history to identify the original incarnation before
+changing desired state. If the original client is still provably the receiver's
+current record and should be removed, use the receiver's supported client
+management interface and let the master's next probe verify runtime absence.
+Keep any replacement that has a different incarnation. When an intended
+replacement belongs on this master, manage its attachment through the normal
+client workflow so the new desired state supersedes the old delete. A receiver
+without binding support must be upgraded before it can verify the queued
+operation. Keep the pending row and generation intact throughout recovery.
+
+A replay with a saved receiver binding can remove local settings-only
+memberships when their stored credentials and creation identity match that
+binding. A verify-only replay leaves them intact. For `legacy_membership` or
+`runtime_remnant`, compare the receiver's desired state and runtime inventory
+for the affected inbound. Confirm the original incarnation before any repair
+and leave the generation pending if the evidence is incomplete.
+
 ## Related
 
 <Cards>

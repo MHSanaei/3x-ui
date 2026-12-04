@@ -59,6 +59,15 @@ var (
 	errLegacyDeleteNeedsUpgrade = errors.New("legacy node reports client missing from storage; upgrade the node to verify runtime deletion")
 )
 
+// ErrNodeDeleteOriginalUnknown identifies a present record that cannot be bound without original evidence.
+var ErrNodeDeleteOriginalUnknown = errors.New("original client identity unavailable; verify the original record before any manual cleanup")
+
+// ErrNodeDeleteBindingMismatch identifies a receiver record that differs from the original.
+var ErrNodeDeleteBindingMismatch = errors.New("receiver identity differs from the queued deletion; verify desired state before repair")
+
+// ErrMigratedDeleteNeedsBoundPeer prevents unguarded replay of a pre-upgrade queue entry.
+var ErrMigratedDeleteNeedsBoundPeer = errors.New("migrated client deletion needs a binding-capable receiver; upgrade the node to verify or recover it")
+
 // readCappedBody reads all of r but rejects bodies larger than limit, returning
 // errRemoteResponseTooLarge. It reads at most limit+1 bytes so a body of exactly
 // limit is accepted and the first oversize byte is detected without buffering
@@ -951,13 +960,22 @@ func (r *Remote) deleteClient(ctx context.Context, email string, legacyOnly bool
 // ClientDeleteFailure reports a queue diagnostic without paths, email addresses or peer-supplied text.
 func ClientDeleteFailure(err error) string {
 	var httpErr *remoteHTTPError
+	var pending DeletePendingReason
 	switch {
+	case errors.Is(err, ErrNodeDeleteOriginalUnknown):
+		return ErrNodeDeleteOriginalUnknown.Error()
+	case errors.Is(err, ErrNodeDeleteBindingMismatch):
+		return ErrNodeDeleteBindingMismatch.Error()
+	case errors.Is(err, ErrMigratedDeleteNeedsBoundPeer):
+		return ErrMigratedDeleteNeedsBoundPeer.Error()
 	case errors.Is(err, errLegacyDeleteNeedsUpgrade):
 		return errLegacyDeleteNeedsUpgrade.Error()
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "client delete request canceled or timed out"
 	case errors.As(err, &httpErr):
 		return fmt.Sprintf("client delete request received HTTP %d", httpErr.code)
+	case errors.As(err, &pending):
+		return pending.Error()
 	default:
 		return "client delete not yet confirmed by the receiver"
 	}
@@ -972,6 +990,17 @@ func (r *Remote) BindClientDelete(ctx context.Context, email, identity string) (
 	query := url.Values{"email": {email}, "deleteBinding": {identity}}
 	env, err := r.do(ctx, http.MethodGet, "panel/api/clients/get?"+query.Encode(), nil)
 	if err != nil {
+		var result struct {
+			State string `json:"deleteBindingState"`
+		}
+		if env != nil && slices.Contains(env.caps, wirecodec.CapBoundClientDelete) && json.Unmarshal(env.Obj, &result) == nil {
+			if identity == "" && result.State == "original_identity_unavailable" {
+				return 0, "", ErrNodeDeleteOriginalUnknown
+			}
+			if identity != "" && result.State == "receiver_identity_mismatch" {
+				return 0, "", ErrNodeDeleteBindingMismatch
+			}
+		}
 		return 0, "", err
 	}
 	var ack struct {
@@ -979,7 +1008,7 @@ func (r *Remote) BindClientDelete(ctx context.Context, email, identity string) (
 		Version  string `json:"deleteVersion"`
 	}
 	if !slices.Contains(env.caps, wirecodec.CapBoundClientDelete) || json.Unmarshal(env.Obj, &ack) != nil ||
-		ack.RecordID == nil || *ack.RecordID < 0 || (*ack.RecordID > 0 && len(ack.Version) != 64) {
+		ack.RecordID == nil || *ack.RecordID < 0 || (*ack.RecordID > 0 && (identity == "" || len(ack.Version) != 64)) {
 		return 0, "", errors.New("invalid node client deletion binding")
 	}
 	return *ack.RecordID, ack.Version, nil
@@ -998,8 +1027,9 @@ func (r *Remote) DeleteBoundClient(ctx context.Context, email, identity string, 
 
 func decodeClientDeleteOutcome(env *envelope, requireTyped bool) (ClientApplyResult, error) {
 	var result struct {
-		NodePending bool            `json:"nodePending"`
-		Outcome     json.RawMessage `json:"deleteOutcome"`
+		NodePending bool                `json:"nodePending"`
+		Outcome     json.RawMessage     `json:"deleteOutcome"`
+		Reason      DeletePendingReason `json:"deletePendingReason"`
 	}
 	if len(env.Obj) != 0 {
 		if err := json.Unmarshal(env.Obj, &result); err != nil {
@@ -1012,7 +1042,7 @@ func decodeClientDeleteOutcome(env *envelope, requireTyped bool) (ClientApplyRes
 	}
 	switch string(result.Outcome) {
 	case `"pending"`:
-		return ClientApplyResult{DownstreamPending: true}, nil
+		return ClientApplyResult{DownstreamPending: true, DeletePendingReason: result.Reason}, nil
 	case `"applied"`, `"verified_absent"`:
 		if !result.NodePending {
 			return ClientApplyResult{}, nil

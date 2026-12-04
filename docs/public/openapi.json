@@ -2109,6 +2109,9 @@
           "deleteOutcome": {
             "type": "string"
           },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "externalLinks": {
             "allOf": [
               {
@@ -2154,6 +2157,9 @@
             "type": "array"
           },
           "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
             "type": "string"
           },
           "errors": {
@@ -2210,6 +2216,9 @@
           "deleteOutcome": {
             "type": "string"
           },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "nodePending": {
             "example": true,
             "type": "boolean"
@@ -2253,6 +2262,9 @@
           "deleteOutcome": {
             "type": "string"
           },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "deleted": {
             "type": "integer"
           },
@@ -2286,6 +2298,9 @@
         "description": "BulkDetachResult reports the outcome of a bulk detach across target inbounds.",
         "properties": {
           "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
             "type": "string"
           },
           "detached": {
@@ -2367,6 +2382,9 @@
             "type": "integer"
           },
           "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
             "type": "string"
           },
           "nodePending": {
@@ -2703,6 +2721,9 @@
       "ClientNodeApplyResponse": {
         "properties": {
           "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
             "type": "string"
           },
           "nodePending": {
@@ -11679,6 +11700,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11857,6 +11879,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11944,6 +11967,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12031,6 +12055,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12118,6 +12143,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12203,6 +12229,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12300,6 +12327,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12396,6 +12424,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13286,6 +13315,7 @@
                   "obj": {
                     "adjusted": 2,
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "externalLinks": null,
                     "nodePending": true,
                     "nodeResults": [
@@ -13353,6 +13383,7 @@
                   "obj": {
                     "changed": 0,
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13423,6 +13454,7 @@
                   "obj": {
                     "changed": 0,
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13523,6 +13555,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "deleted": 0,
                     "nodePending": true,
                     "nodeResults": [
@@ -13659,6 +13692,7 @@
                   "obj": {
                     "created": 0,
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13929,6 +13963,7 @@
                       ""
                     ],
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "errors": [
                       ""
                     ],
@@ -14219,6 +14254,7 @@
                   "success": true,
                   "obj": {
                     "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "detached": [
                       ""
                     ],

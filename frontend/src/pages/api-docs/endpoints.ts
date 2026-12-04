@@ -1543,13 +1543,24 @@ export const sections: readonly Section[] = [
       {
         method: 'DELETE',
         path: '/panel/api/clients/del',
-        summary: 'Apply a client delete against the receiver record previously identified by a node push.',
+        summary:
+          'Apply a client delete against the receiver record previously identified by a node push.',
         description:
           'Requires the authenticated node push header and the binding returned by GET /clients/get. Replays retain the original record ID. Record ID zero requests absence verification only.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email.' },
-          { name: 'identity', in: 'query', type: 'string', desc: 'Expected client identity digest.' },
-          { name: 'recordId', in: 'query', type: 'integer', desc: 'The previously bound node record ID.' },
+          {
+            name: 'identity',
+            in: 'query',
+            type: 'string',
+            desc: 'Expected client identity digest.',
+          },
+          {
+            name: 'recordId',
+            in: 'query',
+            type: 'integer',
+            desc: 'The previously bound node record ID.',
+          },
         ],
         ...clientNodeApplyResponse,
       },

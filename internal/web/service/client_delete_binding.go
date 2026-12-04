@@ -15,8 +15,13 @@ type clientDeleteTarget struct {
 	identity string
 }
 
+var (
+	ErrNodeDeleteOriginalUnknown = errors.New("original client identity is unavailable")
+	ErrNodeDeleteBindingMismatch = errors.New("receiver record has a different client identity")
+)
+
 func (t clientDeleteTarget) check(tx *gorm.DB, email string) error {
-	if t.identity == "" {
+	if t.id == 0 || t.identity == "" {
 		var currentID int
 		if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", email).Scan(&currentID).Error; err != nil {
 			return err
@@ -48,8 +53,11 @@ func (s *ClientService) BindNodeClientDelete(ctx context.Context, email, identit
 	if err != nil {
 		return 0, "", err
 	}
-	if identity == "" || record.ClientDeleteIdentity() != identity {
-		return 0, "", errClientDeleteIncarnationChanged
+	if identity == "" {
+		return 0, "", ErrNodeDeleteOriginalUnknown
+	}
+	if record.ClientDeleteIdentity() != identity {
+		return 0, "", ErrNodeDeleteBindingMismatch
 	}
 	return record.Id, record.ClientDeleteVersion(), nil
 }
@@ -58,6 +66,9 @@ func (s *ClientService) BindNodeClientDelete(ctx context.Context, email, identit
 func (s *ClientService) DeleteBoundNodeClient(ctx context.Context, inbounds *InboundService, email, identity string, recordID int) (bool, error) {
 	current, err := s.GetRecordByEmail(database.GetDB().WithContext(ctx), email)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if recordID > 0 && identity != "" {
+			return s.deleteLegacyClientByEmail(ctx, inbounds, email, true, clientDeleteTarget{identity: identity})
+		}
 		return false, &clientAlreadyAbsentError{errors.New("bound client has no desired record")}
 	}
 	if err != nil {

@@ -41,7 +41,7 @@ func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string) ([]model.
 	}
 	err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
-		DoUpdates: clause.AssignmentColumns([]string{"client_id", "generation", "last_attempt_at", "identity", "remote_record", "remote_version", "queued_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"client_id", "generation", "last_attempt_at", "identity", "remote_record", "remote_version", "queued_at", "recovery_state"}),
 	}).CreateInBatches(rows, 200).Error
 	return rows, err
 }
@@ -86,11 +86,22 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 		}
 		if isRemote && bound {
 			if target.RemoteRecord == nil {
-				record, version, bindErr := remote.BindClientDelete(ctx, row.Email, row.Identity)
+				identity, err := recoverQueuedDeleteIdentity(db, row)
+				if err != nil {
+					return applied, false, err
+				}
+				record, version, bindErr := remote.BindClientDelete(ctx, row.Email, identity)
 				if bindErr != nil {
+					if errors.Is(bindErr, runtime.ErrNodeDeleteOriginalUnknown) {
+						bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "original_identity_unavailable"))
+					} else if errors.Is(bindErr, runtime.ErrNodeDeleteBindingMismatch) {
+						bindErr = errors.Join(bindErr, quarantineNodeClientDelete(db, row, "receiver_identity_mismatch"))
+					}
 					return applied, false, bindErr
 				}
-				bound := sameNodeClientDelete(db, row).Updates(map[string]any{"remote_record": record, "remote_version": version})
+				bound := sameNodeClientDelete(db, row).Updates(map[string]any{
+					"identity": identity, "remote_record": record, "remote_version": version, "recovery_state": "",
+				})
 				if bound.Error != nil || bound.RowsAffected == 0 {
 					return applied, false, bound.Error
 				}
@@ -98,6 +109,8 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 				target.RemoteVersion = version
 			}
 			applied, err = remote.DeleteBoundClient(ctx, row.Email, target.RemoteVersion, *target.RemoteRecord)
+		} else if row.QueuedAt == 0 && row.Identity == "" {
+			return applied, false, errors.Join(runtime.ErrMigratedDeleteNeedsBoundPeer, quarantineNodeClientDelete(db, row, "bound_peer_required"))
 		} else if isRemote {
 			applied, err = remote.DeleteLegacyClient(ctx, row.Email)
 		} else {
@@ -113,10 +126,30 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 	return applied, !target.Desired, sameNodeClientDelete(db, row).Delete(&model.NodePendingClientDelete{}).Error
 }
 
+// Only the original local primary key can supply evidence for a migrated row.
+func recoverQueuedDeleteIdentity(db *gorm.DB, row model.NodePendingClientDelete) (string, error) {
+	if row.Identity != "" || row.QueuedAt != 0 || row.ClientId <= 0 {
+		return row.Identity, nil
+	}
+	var original model.ClientRecord
+	err := db.Select("id", "email", "created_at", "sub_id").Where("id = ? AND email = ?", row.ClientId, row.Email).Take(&original).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	return original.ClientDeleteIdentity(), err
+}
+
+func quarantineNodeClientDelete(db *gorm.DB, row model.NodePendingClientDelete, state string) error {
+	return sameNodeClientDelete(db, row).Update("recovery_state", state).Error
+}
+
 const (
 	nodeClientDeletePage       = 200
 	nodeClientDeleteRetryDelay = 30 * time.Second
+	nodeClientDeleteProbeDelay = 5 * time.Minute
 )
+
+const nodeDeleteRetryDue = "last_attempt_at + CASE WHEN recovery_state = '' THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END"
 
 var ErrNodeClientDeleteCoolingDown = errors.New("node client deletes awaiting the next retry window")
 
@@ -164,7 +197,9 @@ func OnlyNodeClientDeleteCoolingDown(err error) bool {
 func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtime) error {
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingClientDelete
-	if err := db.Where("node_id = ? AND last_attempt_at <= ?", nodeID, time.Now().Add(-nodeClientDeleteRetryDelay).UnixNano()).Order("last_attempt_at, email").
+	now := time.Now()
+	if err := db.Where("node_id = ? AND last_attempt_at <= ? AND (recovery_state = '' OR last_attempt_at <= ?)", nodeID,
+		now.Add(-nodeClientDeleteRetryDelay).UnixNano(), now.Add(-nodeClientDeleteProbeDelay).UnixNano()).Order("last_attempt_at, email").
 		Limit(nodeClientDeletePage).Find(&rows).Error; err != nil {
 		return err
 	}
@@ -184,7 +219,7 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 		}
 		applied, _, err := applyNodeClientDelete(sendCtx, rt, row)
 		if applied.DownstreamPending && err == nil {
-			err = errors.New("node client deletion remains pending downstream")
+			err = applied.DeletePendingReason
 		}
 		if err != nil {
 			if firstErr == nil {
@@ -203,12 +238,15 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 
 func pendingNodeClientDeletes(db *gorm.DB, nodeID int) error {
 	var backlog struct {
-		Remaining int
-		Oldest    int64
-		LastTurn  int64
+		Remaining   int
+		Quarantined int
+		Oldest      int64
+		NextTurn    int64
 	}
 	if err := db.Model(&model.NodePendingClientDelete{}).Where("node_id = ?", nodeID).
-		Select("COUNT(*) AS remaining, COALESCE(MIN(NULLIF(queued_at, 0)), 0) AS oldest, COALESCE(MIN(last_attempt_at), 0) AS last_turn").
+		Select("COUNT(*) AS remaining, COUNT(*) FILTER (WHERE recovery_state <> '') AS quarantined, "+
+			"COALESCE(MIN(NULLIF(queued_at, 0)), 0) AS oldest, COALESCE(MIN("+nodeDeleteRetryDue+"), 0) AS next_turn",
+			nodeClientDeleteRetryDelay.Nanoseconds(), nodeClientDeleteProbeDelay.Nanoseconds()).
 		Scan(&backlog).Error; err != nil {
 		return err
 	}
@@ -217,8 +255,8 @@ func pendingNodeClientDeletes(db *gorm.DB, nodeID int) error {
 		if backlog.Oldest != 0 {
 			age = max(time.Now().UnixMilli()-backlog.Oldest, 0)
 		}
-		logger.Debugf("node delete backlog: node_id=%d pending=%d oldest_ms=%d", nodeID, backlog.Remaining, age)
-		return &nodeClientDeleteCooldown{until: time.Unix(0, backlog.LastTurn).Add(nodeClientDeleteRetryDelay)}
+		logger.Debugf("node delete backlog: node_id=%d pending=%d quarantined=%d oldest_ms=%d", nodeID, backlog.Remaining, backlog.Quarantined, age)
+		return &nodeClientDeleteCooldown{until: time.Unix(0, backlog.NextTurn)}
 	}
 	return nil
 }

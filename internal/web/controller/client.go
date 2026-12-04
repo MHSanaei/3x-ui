@@ -12,6 +12,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 
@@ -218,7 +219,13 @@ func (a *ClientController) get(c *gin.Context) {
 	}
 	if c.Request.URL.Query().Has("deleteBinding") && c.GetHeader(wirecodec.MasterPushHeader) == "1" {
 		id, version, err := a.clientService.BindNodeClientDelete(c.Request.Context(), email, c.Query("deleteBinding"))
-		jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), gin.H{"deleteRecordId": id, "deleteVersion": version}, err)
+		result := gin.H{"deleteRecordId": id, "deleteVersion": version}
+		if errors.Is(err, service.ErrNodeDeleteOriginalUnknown) {
+			result["deleteBindingState"] = "original_identity_unavailable"
+		} else if errors.Is(err, service.ErrNodeDeleteBindingMismatch) {
+			result["deleteBindingState"] = "receiver_identity_mismatch"
+		}
+		jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), result, err)
 		return
 	}
 	rec, err := a.clientService.GetRecordByEmail(nil, email)
@@ -379,18 +386,27 @@ func (a *ClientController) delete(c *gin.Context) {
 		notifyClientsChanged()
 	}
 	response := clientSvc.NodeApplyResponse()
-	if nodeOutcome && (err == nil || service.IsClientAlreadyAbsent(err)) {
+	var pendingReason runtime.DeletePendingReason
+	if nodeOutcome && (err == nil || service.IsClientAlreadyAbsent(err) || errors.As(err, &pendingReason)) {
 		if response == nil {
 			response = &service.ClientNodeApplyResponse{}
 		}
 		response.DeleteOutcome = "pending"
-		if !needRestart && !response.NodePending {
+		if pendingReason != "" {
+			response.DeletePendingReason = string(pendingReason)
+		} else if response.NodePending {
+			response.DeletePendingReason = string(runtime.DeleteChildPending)
+		} else if !needRestart {
 			verified, verifyErr := a.xrayService.VerifyNodeClientDeletion(c.Request.Context(), email)
 			if verifyErr == nil && verified {
 				response.DeleteOutcome = "applied"
 				if service.IsClientAlreadyAbsent(err) {
 					response.DeleteOutcome = "verified_absent"
 				}
+			} else {
+				reason := runtime.DeleteInventoryUnavailable
+				_ = errors.As(verifyErr, &reason)
+				response.DeletePendingReason = string(reason)
 			}
 		}
 		response.NodePending = response.DeleteOutcome == "pending"

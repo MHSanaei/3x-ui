@@ -1457,6 +1457,11 @@ func (s *ClientService) DeleteByEmailContext(ctx context.Context, inboundSvc *In
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
+	return s.deleteLegacyClientByEmail(ctx, inboundSvc, email, keepTraffic, clientDeleteTarget{})
+}
+
+// deleteLegacyClientByEmail handles settings-only memberships after the canonical row is gone.
+func (s *ClientService) deleteLegacyClientByEmail(ctx context.Context, inboundSvc *InboundService, email string, keepTraffic bool, noClientRecord clientDeleteTarget) (bool, error) {
 	inboundIds, idsErr := s.findInboundIdsByClientEmail(database.GetDB().WithContext(ctx), email)
 	if idsErr != nil {
 		return false, idsErr
@@ -1464,7 +1469,6 @@ func (s *ClientService) DeleteByEmailContext(ctx context.Context, inboundSvc *In
 	if len(inboundIds) == 0 {
 		return false, &clientAlreadyAbsentError{common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))}
 	}
-	var noClientRecord clientDeleteTarget
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {

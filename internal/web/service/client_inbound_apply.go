@@ -1259,6 +1259,10 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		return false, err
 	}
 	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
+	boundLegacy := target != nil && target.id == 0 && target.identity != ""
+	if boundLegacy && oldInbound.NodeID != nil {
+		return false, runtime.DeleteLegacyMembership
+	}
 
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
@@ -1277,9 +1281,20 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 	for _, client := range interfaceClients {
 		c, ok := client.(map[string]any)
 		if !ok {
+			if boundLegacy {
+				newClients = append(newClients, client)
+			}
 			continue
 		}
 		if cEmail, ok := c["email"].(string); ok && cEmail == email {
+			if boundLegacy {
+				// The inbound lock protects the raw credentials until the settings commit.
+				data, err := json.Marshal(c)
+				var legacy model.Client
+				if err != nil || json.Unmarshal(data, &legacy) != nil || legacy.CreatedAt <= 0 || legacy.ToRecord().ClientDeleteVersion() != target.identity {
+					return false, runtime.DeleteLegacyMembership
+				}
+			}
 			found = true
 			needApiDel, _ = c["enable"].(bool)
 		} else {
@@ -1291,7 +1306,9 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 	}
 	db := database.GetDB()
-	newClients = compactOrphans(db, newClients)
+	if !boundLegacy {
+		newClients = compactOrphans(db, newClients)
+	}
 	if newClients == nil {
 		newClients = []any{}
 	}

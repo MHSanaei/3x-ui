@@ -50,25 +50,33 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 	if err != nil {
 		return false, err
 	}
-	if !absent {
-		// Retry through the normal reconciler when the live core still has the user.
-		s.SetToNeedReconcile()
-		return false, nil
-	}
-	var clear bool
 	if err := readNodeSnapshot(db, func(tx *gorm.DB) error {
-		var blocked bool
-		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM clients WHERE email = ?) OR "+
-			"EXISTS(SELECT 1 FROM node_pending_client_deletes WHERE email = ?)", email, email).Scan(&blocked).Error; err != nil || blocked {
+		var blocked string
+		if err := tx.Raw("SELECT CASE WHEN EXISTS(SELECT 1 FROM clients WHERE email = ?) THEN 'desired_record_present' "+
+			"WHEN EXISTS(SELECT 1 FROM node_pending_client_deletes WHERE email = ?) THEN 'child_delete_pending' ELSE '' END",
+			email, email).Scan(&blocked).Error; err != nil {
 			return err
 		}
+		if blocked != "" {
+			return runtime.DeletePendingReason(blocked)
+		}
 		legacyMemberships, err := (&ClientService{}).findInboundIdsByClientEmail(tx, email)
-		clear = err == nil && len(legacyMemberships) == 0
-		return err
+		if err != nil {
+			return err
+		}
+		if len(legacyMemberships) != 0 {
+			return runtime.DeleteLegacyMembership
+		}
+		return nil
 	}); err != nil {
 		return false, err
 	}
-	if !clear || !lock.TryLock() {
+	if !absent {
+		// Reconcile only after ruling out desired records, memberships and child work.
+		s.SetToNeedReconcile()
+		return false, runtime.DeleteRuntimeRemnant
+	}
+	if !lock.TryLock() {
 		return false, nil
 	}
 	defer lock.Unlock()
