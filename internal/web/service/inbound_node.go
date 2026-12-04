@@ -472,18 +472,9 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if sampledNode != nil {
-			current, err := (&NodeService{}).GetById(nodeID)
-			if err != nil {
-				return err
-			}
-			if !current.Enable || current.Status != "online" || !runtime.SameNodeSnapshotScope(sampledNode, current) {
-				return context.Canceled
-			}
-		}
 		started := time.Now()
 		var inner error
-		structuralChange, inner = s.setRemoteTrafficObserved(ctx, nodeID, snap, dirty, justPushed, poll, observedAt)
+		structuralChange, inner = s.setRemoteTrafficObserved(ctx, nodeID, snap, dirty, justPushed, sampledNode, poll, observedAt)
 		logger.Debugf("node traffic writer: node_id=%d queue_wait_ms=%d writer_ms=%d success=%t",
 			nodeID, started.Sub(queuedAt).Milliseconds(), time.Since(started).Milliseconds(), inner == nil)
 		return inner
@@ -615,10 +606,35 @@ func snapshotAttachedEmails(settings string) (map[string]struct{}, bool) {
 }
 
 func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
-	return s.setRemoteTrafficObserved(context.Background(), nodeID, snap, dirty, justPushed, nil, time.Now())
+	return s.setRemoteTrafficObserved(context.Background(), nodeID, snap, dirty, justPushed, nil, nil, time.Now())
 }
 
-func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, poll *xray.NodeOnlinePoll, observedAt time.Time) (bool, error) {
+// loadNodeMergeScope uses one projected read for both eligibility and merge scope.
+// It runs inside the serialized writer; never reuse the dispatch-time dirty flag
+// or cached node credentials for this check.
+func loadNodeMergeScope(db *gorm.DB, nodeID int, sampledNode *model.Node) (model.Node, error) {
+	var row model.Node
+	if sampledNode == nil {
+		// Direct/internal callers retain their existing narrow merge lookup.
+		db.Select("guid", "config_dirty", "inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&row)
+		row.Id = nodeID
+		return row, nil
+	}
+	err := db.Select("id", "enable", "status", "guid", "uptime_secs", "scheme",
+		"address", "port", "base_path", "api_token", "allow_private_address",
+		"tls_verify_mode", "pinned_cert_sha256", "outbound_tag", "config_dirty",
+		"inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&row).Error
+	if err != nil {
+		return row, err
+	}
+	decryptToken(&row)
+	if !row.Enable || row.Status != "online" || !runtime.SameNodeSnapshotScope(sampledNode, &row) {
+		return row, context.Canceled
+	}
+	return row, nil
+}
+
+func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time) (bool, error) {
 	nodeSnapshotMergeMu.Lock()
 	defer nodeSnapshotMergeMu.Unlock()
 	if snap == nil || nodeID <= 0 {
@@ -636,8 +652,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	// collapse two physical nodes into one bucket. Only a DIFFERENT, non-empty
 	// origin (an inbound the node forwards from its own sub-node) is kept as-is,
 	// so a chained Node1->Node2->Node3 still attributes Node3's inbounds to Node3.
-	var nodeRow model.Node
-	db.Select("guid", "config_dirty", "inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&nodeRow)
+	nodeRow, err := loadNodeMergeScope(db, nodeID, sampledNode)
+	if err != nil {
+		return false, err
+	}
 	// Re-read inside the serialized writer: a client added while this snapshot
 	// was in flight marks the node dirty after the caller sampled the flag.
 	dirty = dirty || nodeRow.ConfigDirty

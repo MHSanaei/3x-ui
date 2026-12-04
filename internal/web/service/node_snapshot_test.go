@@ -28,6 +28,74 @@ func (l *snapshotReadLog) Trace(_ context.Context, _ time.Time, fc func() (strin
 	l.statements = append(l.statements, q)
 }
 
+// The online merge's scope and fresh dirty flag must come from one projected
+// row, while all identity and eligibility fences still fail closed.
+func TestNodeMergeScopeProjectedRead(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "scope.db"))
+	seedNodeRow(t, db, &model.Node{
+		Id: 1, Name: "scope", Address: "127.0.0.1", Scheme: "https", Port: 2096,
+		BasePath: "/", ApiToken: "token", Enable: true, Status: "online", Guid: "peer",
+		UptimeSecs: 123, InboundSyncMode: "selected", InboundTags: []string{"a", "b"},
+		AllowPrivateAddress: true, TlsVerifyMode: "pin", PinnedCertSha256: "test-pin", OutboundTag: "direct",
+	})
+	sampled, err := (&NodeService{}).GetById(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Node{}).Where("id = ?", 1).Update("config_dirty", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	log := &snapshotReadLog{Interface: logger.Discard}
+	measured := db.Session(&gorm.Session{Logger: log})
+	row, err := loadNodeMergeScope(measured, 1, sampled)
+	if err != nil || !row.ConfigDirty {
+		t.Fatalf("current scope did not include latest dirty state: dirty=%v err=%v", row.ConfigDirty, err)
+	}
+	if len(log.statements) != 1 {
+		t.Fatalf("scope lookup used %d statements, want one", len(log.statements))
+	}
+	q := strings.ToLower(log.statements[0])
+	if strings.Contains(q, "select *") || strings.Contains(q, "telemetry") || strings.Contains(q, "unavailable_metrics") {
+		t.Fatal("scope lookup loaded unrelated telemetry")
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*model.Node)
+	}{
+		{"disabled", func(n *model.Node) { n.Enable = false }},
+		{"offline", func(n *model.Node) { n.Status = "offline" }},
+		{"address", func(n *model.Node) { n.Address = "different" }},
+		{"token", func(n *model.Node) { n.ApiToken = "different" }},
+		{"guid", func(n *model.Node) { n.Guid = "different" }},
+		{"restart", func(n *model.Node) { n.UptimeSecs = 122 }},
+		{"scope", func(n *model.Node) { n.InboundTags = []string{"other"} }},
+		{"outbound", func(n *model.Node) { n.OutboundTag = "other" }},
+		{"tls", func(n *model.Node) { n.PinnedCertSha256 = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := row
+			tc.change(&changed)
+			// Update all fields, including zero/false values.
+			if err := db.Model(&model.Node{}).Where("id = ?", 1).Select(
+				"enable", "status", "address", "api_token", "guid", "uptime_secs",
+				"inbound_tags", "outbound_tag", "pinned_cert_sha256").Updates(&changed).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadNodeMergeScope(db, 1, sampled); !errors.Is(err, context.Canceled) {
+				t.Fatalf("stale or ineligible sample accepted: %v", err)
+			}
+			if err := db.Model(&model.Node{}).Where("id = ?", 1).Select(
+				"enable", "status", "address", "api_token", "guid", "uptime_secs",
+				"inbound_tags", "outbound_tag", "pinned_cert_sha256").Updates(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if _, err := loadNodeMergeScope(db, 2, sampled); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing node accepted: %v", err)
+	}
+}
+
 func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) {
 	initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "snapshot.db"))
 	db := database.GetDB()

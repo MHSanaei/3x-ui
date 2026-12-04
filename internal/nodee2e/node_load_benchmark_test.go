@@ -52,17 +52,19 @@ func TestPairedDisposableNodeLoad(t *testing.T) {
 	for _, kind := range variants {
 		for _, pending := range []bool{false, true} {
 			for _, phase := range []string{"cold", "warm"} {
-				var foreground, wait, hold, merge []int
+				var foreground, wait, hold, merge, turn, rpc []int
 				for _, row := range pooled[kind.name] {
 					if row.pending == pending && row.phase == phase {
 						foreground = append(foreground, row.foreground...)
 						wait = append(wait, row.wait...)
 						hold = append(hold, row.hold...)
 						merge = append(merge, row.merge...)
+						turn = append(turn, row.turn...)
+						rpc = append(rpc, row.rpc...)
 					}
 				}
-				t.Logf("pooled=%s pending=%v phase=%s foreground_ms=%s writer_wait_ms=%s writer_hold_ms=%s merge_writer_ms=%s",
-					kind.name, pending, phase, loadPercentiles(foreground), loadPercentiles(wait), loadPercentiles(hold), loadPercentiles(merge))
+				t.Logf("pooled=%s pending=%v phase=%s foreground_ms=%s writer_wait_ms=%s writer_hold_ms=%s merge_writer_ms=%s node_turn_ms=%s node_rpc_ms=%s",
+					kind.name, pending, phase, loadPercentiles(foreground), loadPercentiles(wait), loadPercentiles(hold), loadPercentiles(merge), loadPercentiles(turn), loadPercentiles(rpc))
 			}
 		}
 	}
@@ -71,9 +73,9 @@ func TestPairedDisposableNodeLoad(t *testing.T) {
 type (
 	loadSample      struct{ node, ms, size int }
 	loadMeasurement struct {
-		pending                       bool
-		phase                         string
-		foreground, wait, hold, merge []int
+		pending                                  bool
+		phase                                    string
+		foreground, wait, hold, merge, turn, rpc []int
 	}
 )
 
@@ -237,7 +239,7 @@ func runPairedLoad(t *testing.T, binary string) []loadMeasurement {
 				}
 			}
 			logs, _ := os.ReadFile(logPath)
-			var wait, hold, merge []int
+			var wait, hold, merge, turn, rpc []int
 			logs = bytes.TrimPrefix(logs, logsBefore)
 			writes := regexp.MustCompile(`client node save: node_id=\d+ writer_wait_ms=(\d+) tx_ms=(\d+) success=true`)
 			for _, match := range writes.FindAllSubmatch(logs, -1) {
@@ -249,9 +251,14 @@ func runPairedLoad(t *testing.T, binary string) []loadMeasurement {
 				ms, _ := strconv.Atoi(string(match[1]))
 				merge = append(merge, ms)
 			}
-			t.Logf("pending=%v phase=%s refused=%d accounted_ms=%v snapshot_bytes=%d snapshots=%v affected_ms=%s foreground_ms=%s writer_wait_ms=%s writer_hold_ms=%s merge_writer_ms=%s",
-				blocked, stage, refused.Load(), recovered, bytesSeen, byNode, loadPercentiles(durations), loadPercentiles(foreground), loadPercentiles(wait), loadPercentiles(hold), loadPercentiles(merge))
-			measurements = append(measurements, loadMeasurement{blocked, stage, foreground, wait, hold, merge})
+			for _, match := range regexp.MustCompile(`client node apply: node_id=\d+ queue_wait_ms=(\d+) rpc_ms=(\d+) complete=true downstream_pending=false`).FindAllSubmatch(logs, -1) {
+				a, _ := strconv.Atoi(string(match[1]))
+				b, _ := strconv.Atoi(string(match[2]))
+				turn, rpc = append(turn, a), append(rpc, b)
+			}
+			t.Logf("pending=%v phase=%s refused=%d accounted_ms=%v snapshot_bytes=%d snapshots=%v affected_ms=%s foreground_ms=%s writer_wait_ms=%s writer_hold_ms=%s merge_writer_ms=%s node_turn_ms=%s node_rpc_ms=%s",
+				blocked, stage, refused.Load(), recovered, bytesSeen, byNode, loadPercentiles(durations), loadPercentiles(foreground), loadPercentiles(wait), loadPercentiles(hold), loadPercentiles(merge), loadPercentiles(turn), loadPercentiles(rpc))
+			measurements = append(measurements, loadMeasurement{blocked, stage, foreground, wait, hold, merge, turn, rpc})
 		}
 	}
 	return measurements
