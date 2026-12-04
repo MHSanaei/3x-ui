@@ -31,8 +31,12 @@ type foregroundLatencies struct {
 }
 
 func (s foregroundLatencies) String() string {
-	return fmt.Sprintf("samples=%d wait_p50/p95/p99_ms=%s total_p50/p95/p99_ms=%s",
-		len(s.wait), metricPercentiles(s.wait), metricPercentiles(s.total))
+	hold := make([]time.Duration, len(s.wait))
+	for i := range hold {
+		hold[i] = s.total[i] - s.wait[i]
+	}
+	return fmt.Sprintf("samples=%d wait_p50/p95/p99_ms=%s hold_p50/p95/p99_ms=%s total_p50/p95/p99_ms=%s",
+		len(s.wait), metricPercentiles(s.wait), metricPercentiles(hold), metricPercentiles(s.total))
 }
 
 func metricPercentiles(values []time.Duration) string {
