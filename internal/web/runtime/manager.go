@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -166,6 +167,24 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 		a.TlsVerifyMode == b.TlsVerifyMode &&
 		a.PinnedCertSha256 == b.PinnedCertSha256 &&
 		a.OutboundTag == b.OutboundTag
+}
+
+// SameNodeSnapshotScope checks the peer identity and inbound selection sampled by a poll.
+func SameNodeSnapshotScope(a, b *model.Node) bool {
+	return a != nil && b != nil && sameRemoteIdentity(a, b) && a.Guid == b.Guid &&
+		a.InboundSyncMode == b.InboundSyncMode && slices.Equal(a.InboundTags, b.InboundTags)
+}
+
+// InvalidateNodeSnapshot fences in-flight snapshots after a detected peer restart or GUID change.
+func (m *Manager) InvalidateNodeSnapshot(id int) {
+	m.mu.RLock()
+	rt := m.remotes[id]
+	m.mu.RUnlock()
+	if rt != nil {
+		rt.mu.Lock()
+		rt.snapshotCapsEpoch++
+		rt.mu.Unlock()
+	}
 }
 
 // InvalidateNode forgets everything cached for a node, its pooled HTTP client too:

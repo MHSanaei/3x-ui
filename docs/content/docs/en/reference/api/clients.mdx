@@ -935,7 +935,11 @@ _openapi:
           For several inbounds on one node, the least complete result is
           reported. `obj.nodePending` is true when any local change still needs
           reconciliation. The outer `success` continues to report local save
-          success. `obj` is null when no node result is available.
+          success. `obj` is null when no node result is available. Node sync
+          requests with deleteOutcome=1 and the X-3x-Master-Push header receive
+          an explicit deleteOutcome. Applied and verified_absent acknowledge
+          convergence. Pending keeps the operation queued while runtime or
+          downstream cleanup remains unverified.
         heading: delete-a-client-by-email-removes-it-from-every-attached-inbound-and-drops-its-traffic-record-unless-keeptraffic1-is-passed
       - content: >-
           Query-parameter alias for the path endpoint. Use email=. or email=..
@@ -958,7 +962,8 @@ _openapi:
           For several inbounds on one node, the least complete result is
           reported. `obj.nodePending` is true when any local change still needs
           reconciliation. The outer `success` continues to report local save
-          success. `obj` is null when no node result is available.
+          success. `obj` is null when no node result is available. The node sync
+          deleteOutcome option works the same as on the path endpoint.
         heading: delete-a-client-by-email-removes-it-from-every-attached-inbound-and-drops-its-traffic-record-unless-keeptraffic1-is-passed-1
       - content: >-
           A WireGuard client brings its stored `allowedIPs` into the new inbound

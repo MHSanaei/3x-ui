@@ -22,6 +22,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const settleTimeout = 30 * time.Second
@@ -138,6 +139,12 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 		t.Fatalf("%s: open db: %v", name, err)
 	}
 	db := database.GetDB()
+	if core := os.Getenv("XUI_NODE_E2E_XRAY_BINARY"); core != "" {
+		installFixtureCore(t, p, core)
+		if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: fixtureXrayTemplate(freePort(t))}).Error; err != nil {
+			t.Fatalf("%s: set Xray template: %v", name, err)
+		}
+	}
 	db.Exec("DELETE FROM settings WHERE key = ?", "subPort")
 	if err := db.Exec("INSERT INTO settings(key, value) VALUES (?, ?)", "subPort", strconv.Itoa(freePort(t))).Error; err != nil {
 		t.Fatalf("%s: set subPort: %v", name, err)
@@ -147,6 +154,33 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 	}
 	t.Cleanup(p.stop)
 	return p
+}
+
+func installFixtureCore(t *testing.T, p *panel, source string) {
+	t.Helper()
+	target := filepath.Join(p.dir, "bin", xray.GetBinaryName())
+	if err := os.Link(source, target); err == nil {
+		return
+	}
+	data, err := os.ReadFile(source)
+	if err == nil {
+		err = os.WriteFile(target, data, 0o755)
+	}
+	if err != nil {
+		t.Fatalf("install fixture Xray: %v", err)
+	}
+}
+
+// fixtureXrayTemplate enables the local API without external geo assets or fixed ports.
+func fixtureXrayTemplate(port int) string {
+	return fmt.Sprintf(`{
+		"log":{"loglevel":"warning"},
+		"api":{"tag":"api","services":["HandlerService","StatsService"]},
+		"inbounds":[{"listen":"127.0.0.1","port":%d,"tag":"api","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],
+		"outbounds":[{"protocol":"freedom","tag":"direct"}],
+		"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},
+		"stats":{}
+	}`, port)
 }
 
 func (p *panel) start() {

@@ -521,6 +521,7 @@ export type BulkAdjustReport = z.infer<typeof BulkAdjustReportSchema>;
 
 export const BulkAdjustResultSchema = z.object({
   adjusted: z.number().int(),
+  deleteOutcome: z.string().optional(),
   externalLinks: z.lazy(() => BulkExternalLinksResultSchema).nullable().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
@@ -531,6 +532,7 @@ export type BulkAdjustResult = z.infer<typeof BulkAdjustResultSchema>;
 
 export const BulkAttachResultSchema = z.object({
   attached: z.array(z.string()),
+  deleteOutcome: z.string().optional(),
   errors: z.array(z.string()),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
@@ -546,6 +548,7 @@ export type BulkCreateReport = z.infer<typeof BulkCreateReportSchema>;
 
 export const BulkCreateResultSchema = z.object({
   created: z.number().int(),
+  deleteOutcome: z.string().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
   skipped: z.array(z.lazy(() => BulkCreateReportSchema)).optional(),
@@ -559,6 +562,7 @@ export const BulkDeleteReportSchema = z.object({
 export type BulkDeleteReport = z.infer<typeof BulkDeleteReportSchema>;
 
 export const BulkDeleteResultSchema = z.object({
+  deleteOutcome: z.string().optional(),
   deleted: z.number().int(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
@@ -568,6 +572,7 @@ export const BulkDeleteResultSchema = z.object({
 export type BulkDeleteResult = z.infer<typeof BulkDeleteResultSchema>;
 
 export const BulkDetachResultSchema = z.object({
+  deleteOutcome: z.string().optional(),
   detached: z.array(z.string()),
   errors: z.array(z.string()),
   nodePending: z.boolean().optional(),
@@ -591,6 +596,7 @@ export type BulkSetEnableReport = z.infer<typeof BulkSetEnableReportSchema>;
 
 export const BulkSetEnableResultSchema = z.object({
   changed: z.number().int(),
+  deleteOutcome: z.string().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
   skipped: z.array(z.lazy(() => BulkSetEnableReportSchema)).optional(),
@@ -668,6 +674,7 @@ export const ClientNodeApplyOutcomeSchema = z.object({
 export type ClientNodeApplyOutcome = z.infer<typeof ClientNodeApplyOutcomeSchema>;
 
 export const ClientNodeApplyResponseSchema = z.object({
+  deleteOutcome: z.string().optional(),
   nodePending: z.boolean().optional(),
   nodeResults: z.array(z.lazy(() => ClientNodeApplyOutcomeSchema)).optional(),
 });
@@ -1284,6 +1291,7 @@ export const NodeFleetCountsSchema = z.object({
   depletedCount: z.number().int(),
   disabledCount: z.number().int(),
   inboundCount: z.number().int(),
+  onlineComplete: z.boolean().nullable().optional(),
   onlineCount: z.number().int(),
 });
 export type NodeFleetCounts = z.infer<typeof NodeFleetCountsSchema>;
@@ -1324,6 +1332,15 @@ export const NodeMutationRequestSchema = z.object({
   tlsVerifyMode: z.enum(['verify', 'skip', 'pin', 'mtls']),
 });
 export type NodeMutationRequest = z.infer<typeof NodeMutationRequestSchema>;
+
+export const NodeOnlineObservationSchema = z.object({
+  failure: z.string().optional(),
+  observedAt: z.number().int().optional(),
+  status: z.string(),
+  synced: z.number().int(),
+  total: z.number().int(),
+});
+export type NodeOnlineObservation = z.infer<typeof NodeOnlineObservationSchema>;
 
 export const NodeOverviewSchema = z.object({
   fleet: z.lazy(() => NodeFleetCountsSchema),
@@ -1406,6 +1423,7 @@ export const NodeViewSchema = z.object({
   netDown: z.number().int(),
   netUp: z.number().int(),
   onlineCount: z.number().int(),
+  onlineObservation: z.lazy(() => NodeOnlineObservationSchema).nullable().optional(),
   onlineTotalCount: z.number().int(),
   outboundTag: z.string(),
   panelVersion: z.string(),

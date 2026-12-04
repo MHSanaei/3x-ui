@@ -17,6 +17,7 @@ import type { BadgeProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   ApartmentOutlined,
+  ClockCircleOutlined,
   CloudDownloadOutlined,
   ClusterOutlined,
   DeleteOutlined,
@@ -205,17 +206,51 @@ function useRelativeTime() {
   );
 }
 
-function OnlineTag({ node }: { node: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'> }) {
-  const { t } = useTranslation();
-  const counts = onlineCounts(node);
-  if (!counts) return null;
-  const title =
-    counts.total > counts.synced
-      ? t('pages.nodes.onlineOnNode', { synced: counts.synced, total: counts.total })
+function OnlineTag({
+  node,
+}: {
+  node: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount' | 'onlineObservation'>;
+}) {
+  const { t, i18n } = useTranslation();
+  const observation = node.onlineObservation;
+  const stale = observation?.status === 'stale';
+  const unavailable = observation?.status === 'unknown' || observation?.status === 'expired';
+  const counts =
+    observation?.status === 'fresh' || stale
+      ? onlineCounts({ onlineCount: observation.synced, onlineTotalCount: observation.total })
+      : onlineCounts(node);
+  if (!observation && !counts) return null;
+  const state = unavailable
+    ? t('pages.nodes.onlineUnavailable')
+    : stale
+      ? t('pages.nodes.onlineStale')
       : t('online');
+  const countTitle =
+    !unavailable && counts && counts.total > counts.synced
+      ? t('pages.nodes.onlineOnNode', { synced: counts.synced, total: counts.total })
+      : null;
+  const title = [
+    stale || !countTitle ? state : null,
+    countTitle,
+    observation?.observedAt
+      ? new Intl.DateTimeFormat(i18n.language, {
+          dateStyle: 'short',
+          timeStyle: 'medium',
+        }).format(observation.observedAt)
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <Tooltip title={title}>
-      <Tag color="blue">{counts.label}</Tag>
+      <Tag
+        color={unavailable ? undefined : stale ? 'gold' : 'blue'}
+        aria-label={title}
+        tabIndex={0}
+      >
+        {stale && <ClockCircleOutlined aria-hidden />}
+        {unavailable ? '—' : (counts?.label ?? '0')}
+      </Tag>
     </Tooltip>
   );
 }
@@ -391,6 +426,7 @@ function ClientCounts({
     | 'depletedCount'
     | 'onlineCount'
     | 'onlineTotalCount'
+    | 'onlineObservation'
   >;
 }) {
   const { t } = useTranslation();
@@ -978,6 +1014,9 @@ export default function NodeList({
                   ? t('pages.nodes.fleet.acrossNodes', { total: row.registered })
                   : nf.format(row.host.counts.inboundCount) + ' ' + t('pages.nodes.inboundTags')}
               </small>
+              {row.kind === 'fleet' && row.counts.onlineComplete === false && (
+                <small>{t('pages.nodes.onlineIncomplete')}</small>
+              )}
             </div>
           ),
       },

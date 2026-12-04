@@ -453,15 +453,15 @@ func (s *InboundService) SnapshotHasUnadoptedInbounds(nodeID int, snap *runtime.
 // SetRemoteTraffic merges a node snapshot. justPushed marks the tick whose
 // config push just landed, whose snapshot may still predate it (#6228).
 func (s *InboundService) SetRemoteTraffic(nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
-	return s.mergeNodeTraffic(context.Background(), nodeID, snap, dirty, justPushed, false)
+	return s.mergeNodeTraffic(context.Background(), nodeID, snap, dirty, justPushed, nil, nil, time.Now())
 }
 
 // MergeOnlineNodeTraffic rechecks eligibility inside the serialized writer.
-func (s *InboundService) MergeOnlineNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
-	return s.mergeNodeTraffic(ctx, nodeID, snap, dirty, justPushed, true)
+func (s *InboundService) MergeOnlineNodeTraffic(ctx context.Context, node *model.Node, snap *runtime.TrafficSnapshot, dirty, justPushed bool, poll xray.NodeOnlinePoll, observedAt time.Time) (bool, error) {
+	return s.mergeNodeTraffic(ctx, node.Id, snap, dirty, justPushed, node, &poll, observedAt)
 }
 
-func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed, requireOnline bool) (bool, error) {
+func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time) (bool, error) {
 	var structuralChange bool
 	queuedAt := time.Now()
 	// Node merges take the background lane: a per-client mutation the operator
@@ -470,23 +470,23 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if requireOnline {
-			enabled, status, _, _, err := (&NodeService{}).NodeSyncState(nodeID)
+		if sampledNode != nil {
+			current, err := (&NodeService{}).GetById(nodeID)
 			if err != nil {
 				return err
 			}
-			if !enabled || status != "online" {
+			if !current.Enable || current.Status != "online" || !runtime.SameNodeSnapshotScope(sampledNode, current) {
 				return context.Canceled
 			}
 		}
 		started := time.Now()
 		var inner error
-		structuralChange, inner = s.setRemoteTrafficLocked(nodeID, snap, dirty, justPushed)
+		structuralChange, inner = s.setRemoteTrafficObserved(ctx, nodeID, snap, dirty, justPushed, poll, observedAt)
 		logger.Debugf("node traffic writer: node_id=%d queue_wait_ms=%d writer_ms=%d success=%t",
 			nodeID, started.Sub(queuedAt).Milliseconds(), time.Since(started).Milliseconds(), inner == nil)
 		return inner
 	})
-	if err != nil {
+	if err != nil && poll == nil {
 		// As on a failed fetch: a node whose snapshot did not merge keeps no online set.
 		s.ClearNodeOnlineClients(nodeID)
 	}
@@ -613,6 +613,10 @@ func snapshotAttachedEmails(settings string) (map[string]struct{}, bool) {
 }
 
 func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
+	return s.setRemoteTrafficObserved(context.Background(), nodeID, snap, dirty, justPushed, nil, time.Now())
+}
+
+func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, poll *xray.NodeOnlinePoll, observedAt time.Time) (bool, error) {
 	nodeSnapshotMergeMu.Lock()
 	defer nodeSnapshotMergeMu.Unlock()
 	if snap == nil || nodeID <= 0 {
@@ -1704,6 +1708,10 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	}
 
 	ownOnlineTotal := reportedOwnOnlineTotal(snap, nodeRow.Guid)
+	_, ownOnlineReported := snap.OnlineTree[nodeRow.Guid]
+	onlineAvailable := ownOnlineReported || len(snap.OnlineTree) == 0 && snap.OnlineEmails != nil
+	onlineAvailable = onlineAvailable && !slices.Contains(snap.ActiveInboundTree[nodeRow.Guid], xray.PartialInboundActivityTag)
+	missingOnlineReason := "unavailable"
 
 	// The online report outlives this merge, so it is cut first to the node's own clients.
 	if len(snap.OnlineTree) > 0 || len(snap.OnlineEmails) > 0 {
@@ -1712,6 +1720,8 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			logger.Warningf("setRemoteTraffic: load the clients of node %d failed, dropping its online report: %v", nodeID, err)
 			snap.OnlineTree = nil
 			snap.OnlineEmails = nil
+			onlineAvailable = false
+			missingOnlineReason = "merge"
 		} else {
 			keepAttachedOnlineEmails(snap, attached)
 		}
@@ -1733,8 +1743,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				tree = remapGuidTreeKey(tree, nodeRow.Guid, selfKey)
 			}
 		}
-		process.SetNodeOnlineTree(nodeID, filterGuidTreeKeys(tree, hostedGuids))
-		process.SetNodeOnlineTotal(nodeID, ownOnlineTotal)
+		tree = filterGuidTreeKeys(tree, hostedGuids)
 
 		activeTree := normalizeActiveInboundTreeTags(snap.ActiveInboundTree, tagToCentral)
 		if guidShared && len(activeTree) > 0 {
@@ -1751,10 +1760,29 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			}
 			activeTree[selfKey] = nil
 		}
-		process.SetNodeActiveInboundTree(nodeID, activeTree)
+		switch {
+		case poll == nil:
+			process.SetNodeOnlineTree(nodeID, tree)
+			process.SetNodeOnlineTotal(nodeID, ownOnlineTotal)
+			process.SetNodeActiveInboundTree(nodeID, activeTree)
+		case ctx.Err() != nil:
+			poll.Fail(process, "canceled")
+		case !onlineAvailable:
+			poll.Fail(process, missingOnlineReason)
+		default:
+			poll.Publish(process, tree, activeTree, selfKey, ownOnlineTotal, observedAt)
+		}
 	}
 
 	return structuralChange, nil
+}
+
+func (*InboundService) BeginNodeOnlinePoll(nodeID int) xray.NodeOnlinePoll {
+	return currentXrayProcess().BeginNodeOnlinePoll(nodeID)
+}
+
+func (*InboundService) FailNodeOnlinePoll(poll xray.NodeOnlinePoll, reason string) {
+	poll.Fail(currentXrayProcess(), reason)
 }
 
 func (s *InboundService) restartRemoteNodesOnDepletion(nodeIDs []int) {

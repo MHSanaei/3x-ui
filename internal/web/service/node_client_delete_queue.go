@@ -74,6 +74,9 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 		if err != nil {
 			return applied, false, err
 		}
+		if applied.DownstreamPending {
+			return applied, true, nil
+		}
 	}
 	return applied, !target.Desired, sameNodeClientDelete(db, row).Delete(&model.NodePendingClientDelete{}).Error
 }
@@ -96,7 +99,11 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 	defer cancel()
 	var firstErr error
 	for _, row := range rows {
-		if _, _, err := applyNodeClientDelete(sendCtx, rt, row); err != nil {
+		applied, _, err := applyNodeClientDelete(sendCtx, rt, row)
+		if applied.DownstreamPending && err == nil {
+			err = errors.New("node client deletion remains pending downstream")
+		}
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}

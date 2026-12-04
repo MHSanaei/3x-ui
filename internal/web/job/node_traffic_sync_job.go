@@ -203,6 +203,7 @@ func (j *NodeTrafficSyncJob) Run() {
 		state.busy = true
 		state.cancel = cancel
 		j.inFlight++
+		onlinePoll := j.inboundService.BeginNodeOnlinePoll(node.Id)
 		j.startWorker("node-traffic-sync:"+node.Name, func() {
 			defer func() {
 				cancel()
@@ -214,7 +215,9 @@ func (j *NodeTrafficSyncJob) Run() {
 			}()
 			if end, allowed := service.BeginDatabaseWork(); allowed {
 				defer end()
-				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout)
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll)
+			} else {
+				j.inboundService.FailNodeOnlinePoll(onlinePoll, "skipped")
 			}
 		})
 	}
@@ -561,9 +564,16 @@ func (j *NodeTrafficSyncJob) pushGlobals(pollCtx context.Context, node *model.No
 	}
 }
 
-func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration) {
+func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll) {
+	fail := func(reason string) {
+		if pollCtx.Err() != nil {
+			reason = "canceled"
+		}
+		j.inboundService.FailNodeOnlinePoll(onlinePoll, reason)
+	}
 	rt, err := mgr.RemoteFor(n)
 	if err != nil {
+		fail("lookup")
 		logger.Warningf("node traffic sync: remote lookup failed for %s: %v", n.Name, err)
 		return
 	}
@@ -582,6 +592,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		reconcileErr := j.inboundService.ReconcileNode(reconcileCtx, rt, n)
 		reconcileCancel()
 		if pollCtx.Err() != nil {
+			fail("canceled")
 			return
 		}
 		if reconcileErr != nil {
@@ -607,6 +618,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 	resetCancel()
 	if pollCtx.Err() != nil {
+		fail("canceled")
 		return
 	}
 
@@ -618,7 +630,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	prepareStarted := time.Now()
 	if err != nil {
 		logger.Warningf("node traffic sync: fetch from %s failed after %dms: %v", n.Name, prepareStarted.Sub(fetchStarted).Milliseconds(), err)
-		j.inboundService.ClearNodeOnlineClients(n.Id)
+		fail("fetch")
 		return
 	}
 	snap.ManagedAliases = rt.AdoptedInboundAliases()
@@ -626,7 +638,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	service.FilterNodeSnapshot(n, snap)
 	enabled, status, dirty, _, err := j.nodeService.NodeSyncState(n.Id)
 	if err != nil || !enabled || status != "online" {
-		j.inboundService.ClearNodeOnlineClients(n.Id)
+		fail("merge")
 		return
 	}
 	if !dirty {
@@ -644,11 +656,12 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		}
 	}
 	mergeStarted := time.Now()
-	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n.Id, snap, dirty, justPushed)
+	changed, err := j.inboundService.MergeOnlineNodeTraffic(pollCtx, n, snap, dirty, justPushed, onlinePoll, prepareStarted)
 	logger.Debugf("node traffic sync timing: node_id=%d compact=%t fetch_ms=%d prepare_ms=%d merge_ms=%d",
 		n.Id, snap.StructuralRevision != "", prepareStarted.Sub(fetchStarted).Milliseconds(),
 		mergeStarted.Sub(prepareStarted).Milliseconds(), time.Since(mergeStarted).Milliseconds())
 	if err != nil {
+		fail("merge")
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return
 	}
@@ -657,7 +670,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 	enabled, status, _, _, err = j.nodeService.NodeSyncState(n.Id)
 	if err != nil || !enabled || status != "online" || pollCtx.Err() != nil {
-		j.inboundService.ClearNodeOnlineClients(n.Id)
+		fail("merge")
 		return
 	}
 	j.recordNodeClientSpeed(pollCtx, n.Id, snap, time.Now())

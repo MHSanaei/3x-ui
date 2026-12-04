@@ -481,6 +481,16 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c2 gone", got)
 					}
 				}},
+				{"DeleteClient does not verify absence while the runtime is unavailable", []string{"DeleteClient"}, func() error {
+					result, err := master.DeleteClient(ctx, "c2")
+					if err != nil {
+						return err
+					}
+					if !result.DownstreamPending {
+						return fmt.Errorf("receiver verified absence without a runtime")
+					}
+					return nil
+				}, nil},
 				{"DelInbound removes the inbound", []string{"DelInbound"}, func() error {
 					return master.DelInbound(ctx, masterInbound("updated", false))
 				}, func(t *testing.T) {

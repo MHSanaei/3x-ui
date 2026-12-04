@@ -1423,7 +1423,7 @@ func (s *ClientService) DeleteByEmail(inboundSvc *InboundService, email string, 
 		return false, idsErr
 	}
 	if len(inboundIds) == 0 {
-		return false, common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))
+		return false, &clientAlreadyAbsentError{common.NewError(fmt.Sprintf("client %q not found in any inbound or client record", email))}
 	}
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {

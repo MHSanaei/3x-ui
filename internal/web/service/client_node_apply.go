@@ -16,8 +16,9 @@ type ClientNodeApplyOutcome struct {
 }
 
 type ClientNodeApplyResponse struct {
-	NodePending bool                     `json:"nodePending,omitempty" example:"true"`
-	NodeResults []ClientNodeApplyOutcome `json:"nodeResults,omitempty"`
+	DeleteOutcome string                   `json:"deleteOutcome,omitempty" enum:"applied,verified_absent,pending"`
+	NodePending   bool                     `json:"nodePending,omitempty" example:"true"`
+	NodeResults   []ClientNodeApplyOutcome `json:"nodeResults,omitempty"`
 }
 
 type clientNodeApplyReport struct {

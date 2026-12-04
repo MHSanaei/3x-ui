@@ -1281,6 +1281,9 @@
       "subNodeTip": "Hanya-baca: node turunan yang dijangkau melalui {parent}. Kelola dari panel {parent} sendiri.",
       "deleteConfirmTitle": "Hapus node \"{name}\"?",
       "deleteConfirmContent": "Ini menghentikan pemantauan node. Panel jarak jauh itu sendiri tidak terpengaruh.",
+      "onlineStale": "Jumlah daring terakhir yang diketahui",
+      "onlineUnavailable": "Jumlah daring tidak tersedia",
+      "onlineIncomplete": "Jumlah daring seluruh node belum lengkap",
       "fleet": {
         "allNodes": "Semua node",
         "master": "Utama",

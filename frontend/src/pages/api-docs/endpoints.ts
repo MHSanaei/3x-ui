@@ -1484,9 +1484,17 @@ export const sections: readonly Section[] = [
           'Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.',
         description:
           'The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.' +
-          clientNodeApplyDescription,
+          clientNodeApplyDescription +
+          ' Node sync requests with deleteOutcome=1 and the X-3x-Master-Push header receive an explicit deleteOutcome. Applied and verified_absent acknowledge convergence. Pending keeps the operation queued while runtime or downstream cleanup remains unverified.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteOutcome',
+            in: 'query',
+            type: 'integer',
+            desc: 'Internal node sync. Pass 1 to request runtime convergence status.',
+            optional: true,
+          },
           {
             name: 'keepTraffic',
             in: 'query',
@@ -1504,9 +1512,17 @@ export const sections: readonly Section[] = [
           'Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.',
         description:
           'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.' +
-          clientNodeApplyDescription,
+          clientNodeApplyDescription +
+          ' The node sync deleteOutcome option works the same as on the path endpoint.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteOutcome',
+            in: 'query',
+            type: 'integer',
+            desc: 'Internal node sync. Pass 1 to request runtime convergence status.',
+            optional: true,
+          },
           {
             name: 'keepTraffic',
             in: 'query',

@@ -133,6 +133,7 @@ func TestRemoteSnapshotRejectsUnknownPartialAndRecovers(t *testing.T) {
 func TestRemoteSnapshotConcurrentWaitHonorsDeadline(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
 		close(entered)
 		<-release
 		fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
@@ -152,6 +153,39 @@ func TestRemoteSnapshotConcurrentWaitHonorsDeadline(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRemoteSnapshotRetainsRevisionAcrossInterruptedBody(t *testing.T) {
+	var tick atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		switch tick.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+		case 2:
+			w.Header().Set("Content-Length", "1000")
+			fmt.Fprint(w, `{"success":true`)
+		case 3:
+			if got := req.URL.Query().Get("revision"); got != "one" {
+				t.Errorf("recovery requested revision %q, want one", got)
+			}
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","clients":[],"inboundTraffic":[]}}`)
+		}
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	first, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if partial, err := remote.FetchTrafficSnapshot(t.Context()); err == nil || partial != nil {
+		t.Fatalf("accepted interrupted body: %+v %v", partial, err)
+	}
+	last, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil || last.StructuralRevision != first.StructuralRevision {
+		t.Fatalf("compact recovery failed: %+v %v", last, err)
 	}
 }
 

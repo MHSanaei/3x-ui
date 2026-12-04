@@ -1281,6 +1281,9 @@
       "subNodeTip": "読み取り専用: {parent} を経由して到達する下位ノードです。{parent} 自身のパネルから管理してください。",
       "deleteConfirmTitle": "ノード「{name}」を削除しますか？",
       "deleteConfirmContent": "ノードの監視を停止します。リモートパネル自体には影響しません。",
+      "onlineStale": "前回確認したオンライン数",
+      "onlineUnavailable": "オンライン数を取得できません",
+      "onlineIncomplete": "全ノードのオンライン数は未集計です",
       "fleet": {
         "allNodes": "全ノード",
         "master": "マスター",

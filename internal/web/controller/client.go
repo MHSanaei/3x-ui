@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
@@ -344,11 +345,30 @@ func (a *ClientController) delete(c *gin.Context) {
 	if needRestart || err == nil {
 		notifyClientsChanged()
 	}
+	response := clientSvc.NodeApplyResponse()
+	if c.Query("deleteOutcome") == "1" && c.GetHeader(wirecodec.MasterPushHeader) == "1" &&
+		(err == nil || service.IsClientAlreadyAbsent(err)) {
+		if response == nil {
+			response = &service.ClientNodeApplyResponse{}
+		}
+		response.DeleteOutcome = "pending"
+		if !needRestart && !response.NodePending {
+			verified, verifyErr := a.xrayService.VerifyNodeClientDeletion(c.Request.Context(), email)
+			if verifyErr == nil && verified {
+				response.DeleteOutcome = "applied"
+				if service.IsClientAlreadyAbsent(err) {
+					response.DeleteOutcome = "verified_absent"
+				}
+			}
+		}
+		response.NodePending = response.DeleteOutcome == "pending"
+		err = nil
+	}
 	if err != nil {
-		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), clientSvc.NodeApplyResponse(), err)
+		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), response, err)
 		return
 	}
-	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), clientSvc.NodeApplyResponse(), nil)
+	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), response, nil)
 }
 
 type attachDetachBody struct {

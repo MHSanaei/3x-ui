@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -85,10 +87,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	r.mu.RUnlock()
 	if capsEpoch != r.snapshotSeenCapsEpoch {
 		r.snapshotSeenCapsEpoch = capsEpoch
-		r.snapshotGeneration++
-		r.snapshotRevision = ""
-		r.snapshotStructure = nil
-		r.snapshotClients = nil
+		r.invalidateSnapshotCache()
 		r.snapshotUnsupportedUntil = time.Time{}
 	}
 	if supported && time.Now().After(r.snapshotUnsupportedUntil) {
@@ -96,10 +95,11 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 		if err == nil {
 			return snap, nil
 		}
-		r.snapshotGeneration++
-		r.snapshotRevision = ""
-		r.snapshotStructure = nil
-		r.snapshotClients = nil
+		var interrupted *remoteInterruptedError
+		if errors.As(err, &interrupted) {
+			return nil, err
+		}
+		r.invalidateSnapshotCache()
 		if !nodeEndpointUnsupported(err) {
 			return nil, err
 		}
@@ -111,20 +111,27 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 		err = ctx.Err()
 	}
 	if err != nil {
-		r.snapshotGeneration++
-		r.snapshotRevision = ""
-		r.snapshotStructure = nil
-		r.snapshotClients = nil
+		r.invalidateSnapshotCache()
 	}
 	return snap, err
 }
 
+// invalidateSnapshotCache requires the snapshot gate.
+func (r *Remote) invalidateSnapshotCache() {
+	r.snapshotGeneration++
+	r.snapshotRevision = ""
+	r.snapshotStructure = nil
+	r.snapshotClients = nil
+}
+
 func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision)
+	started := time.Now()
 	env, err := r.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
+	decodeStarted := time.Now()
 	wire, err := decodeNodeTrafficSnapshot(env.Obj)
 	if err != nil {
 		return nil, fmt.Errorf("decode traffic snapshot: %w", err)
@@ -152,21 +159,29 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, er
 		return nil, err
 	}
 	snap.StructuralRevision = fmt.Sprintf("%p/%d/%s", r, r.snapshotGeneration, wire.Revision)
+	identities := r.snapshotClients
 	if wire.Structure != nil {
-		identities := make(map[int]snapshotClientIdentity, len(wire.Clients))
+		identities = make(map[int]snapshotClientIdentity, len(wire.Clients))
 		for _, row := range wire.Clients {
 			if _, duplicate := identities[row.ID]; row.ID <= 0 || duplicate {
 				return nil, fmt.Errorf("invalid snapshot client identity")
 			}
 			identities[row.ID] = snapshotClientIdentity{InboundID: row.InboundID, Email: row.Email}
 		}
-		r.snapshotClients = identities
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.snapshotCapsEpoch != r.snapshotSeenCapsEpoch {
+		return nil, fmt.Errorf("node snapshot capability changed during fetch")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, &remoteInterruptedError{err}
 	}
 	r.snapshotRevision = wire.Revision
 	r.snapshotStructure = structure
+	r.snapshotClients = identities
+	logger.Debugf("node traffic snapshot: node_id=%d full=%t body_bytes=%d request_ms=%d decode_ms=%d",
+		r.node.Id, wire.Structure != nil, env.bodyBytes, decodeStarted.Sub(started).Milliseconds(), time.Since(decodeStarted).Milliseconds())
 	return snap, nil
 }
 

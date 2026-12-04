@@ -585,7 +585,7 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 			mgr := useTestRuntimeManager(t)
 			const email = "durable-delete@example.test"
 			const tag = "in-46019"
-			var remoteRecord, remoteLink, dropAck atomic.Bool
+			var remoteRecord, remoteLink, dropAck, runtimePending atomic.Bool
 			var deletes atomic.Int32
 			remoteRecord.Store(true)
 			remoteLink.Store(true)
@@ -607,12 +607,14 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 					deletes.Add(1)
 					remoteLink.Store(false)
 					if !remoteRecord.Swap(false) {
-						response["success"] = false
-						response["msg"] = fmt.Sprintf("Error (client %q not found in any inbound or client record)", email)
+						response["obj"] = map[string]string{"deleteOutcome": "verified_absent"}
 					}
 					if dropAck.CompareAndSwap(true, false) {
 						<-r.Context().Done()
 						return
+					}
+					if runtimePending.Load() {
+						response["obj"] = map[string]string{"deleteOutcome": "pending"}
 					}
 				default:
 					http.NotFound(w, r)
@@ -698,13 +700,24 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 			}
 			if mode == "lost acknowledgment" {
 				dropAck.Store(true)
+				runtimePending.Store(true)
 				ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 				err := inboundSvc.ReconcileNode(ctx, remote, node)
 				cancel()
 				if !errors.Is(err, context.DeadlineExceeded) || remoteRecord.Load() || remoteLink.Load() {
 					t.Fatalf("expected remote commit with an uncertain reply: %v", err)
 				}
-				wantCalls = 2
+				if err := inboundSvc.ReconcileNode(t.Context(), remote, node); err == nil {
+					t.Fatal("reconcile accepted a delete while runtime cleanup was pending")
+				}
+				var pending int64
+				err = database.GetDB().Model(&model.NodePendingClientDelete{}).
+					Where("node_id = ? AND email = ?", node.Id, email).Count(&pending).Error
+				if err != nil || pending != 1 {
+					t.Fatalf("pending runtime cleanup lost: %d (%v)", pending, err)
+				}
+				runtimePending.Store(false)
+				wantCalls = 3
 			}
 			if err := inboundSvc.ReconcileNode(t.Context(), remote, node); err != nil {
 				t.Fatal(err)

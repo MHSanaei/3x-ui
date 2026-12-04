@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
@@ -70,9 +71,11 @@ func readCappedBody(r io.Reader, limit int64) ([]byte, error) {
 }
 
 type envelope struct {
-	Success bool            `json:"success"`
-	Msg     string          `json:"msg"`
-	Obj     json.RawMessage `json:"obj"`
+	Success   bool            `json:"success"`
+	Msg       string          `json:"msg"`
+	Obj       json.RawMessage `json:"obj"`
+	caps      []string
+	bodyBytes int
 }
 
 type remoteHTTPError struct {
@@ -87,6 +90,22 @@ func (e *remoteHTTPError) Error() string { return e.err.Error() }
 type remoteAPIError struct{ msg string }
 
 func (e *remoteAPIError) Error() string { return "remote: " + e.msg }
+
+type remoteInterruptedError struct{ error }
+
+func (e *remoteInterruptedError) Unwrap() error { return e.error }
+
+func remoteIOError(err error) error {
+	var network net.Error
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EPIPE) || (errors.As(err, &network) && network.Timeout()) {
+		return &remoteInterruptedError{err}
+	}
+	return err
+}
 
 type Remote struct {
 	node *model.Node
@@ -396,7 +415,7 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, path, err)
+		return nil, fmt.Errorf("%s %s: %w", method, path, remoteIOError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
@@ -428,13 +447,15 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 		if errors.Is(err, errRemoteResponseTooLarge) {
 			return nil, fmt.Errorf("%s %s: %w (cap %d bytes)", method, path, err, maxRemoteResponseBytes)
 		}
-		return nil, fmt.Errorf("read body: %w", err)
+		return nil, fmt.Errorf("read body: %w", remoteIOError(err))
 	}
 
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, fmt.Errorf("decode envelope: %w", err)
 	}
+	env.caps = strings.Split(resp.Header.Get(wirecodec.CapsHeader), ",")
+	env.bodyBytes = len(raw)
 	if !env.Success {
 		env.Msg = truncateNodeMessage(env.Msg)
 		return &env, &remoteAPIError{msg: env.Msg}
@@ -874,21 +895,36 @@ func (r *Remote) DeleteClient(ctx context.Context, email string) (ClientApplyRes
 	if email == "" {
 		return ClientApplyResult{}, nil
 	}
-	env, err := r.do(ctx, http.MethodPost,
-		"panel/api/clients/del/"+url.PathEscape(email), nil)
-	r.forgetPushedClient(email)
-	if err == nil {
-		return remoteClientApplyResult(env, nil)
+	path := "panel/api/clients/del/" + url.PathEscape(email) + "?deleteOutcome=1"
+	if email == "." || email == ".." {
+		path = "panel/api/clients/del?deleteOutcome=1&email=" + url.QueryEscape(email)
 	}
-	var apiErr *remoteAPIError
-	if errors.As(err, &apiErr) {
-		absent := fmt.Sprintf("client %q not found in any inbound or client record", email)
-		message := strings.TrimSpace(apiErr.msg)
-		if message == absent || strings.HasSuffix(message, " ("+absent+")") {
+	env, err := r.do(ctx, http.MethodPost, path, nil)
+	r.forgetPushedClient(email)
+	if err != nil {
+		return ClientApplyResult{}, err
+	}
+	var result struct {
+		NodePending bool            `json:"nodePending"`
+		Outcome     json.RawMessage `json:"deleteOutcome"`
+	}
+	if len(env.Obj) != 0 {
+		if err := json.Unmarshal(env.Obj, &result); err != nil {
+			return ClientApplyResult{}, fmt.Errorf("decode client deletion result: %w", err)
+		}
+	}
+	if result.Outcome == nil && !slices.Contains(env.caps, wirecodec.CapClientDeleteOutcome) {
+		return ClientApplyResult{DownstreamPending: result.NodePending}, nil
+	}
+	switch string(result.Outcome) {
+	case `"pending"`:
+		return ClientApplyResult{DownstreamPending: true}, nil
+	case `"applied"`, `"verified_absent"`:
+		if !result.NodePending {
 			return ClientApplyResult{}, nil
 		}
 	}
-	return ClientApplyResult{}, err
+	return ClientApplyResult{}, errors.New("invalid node client deletion outcome")
 }
 
 func (r *Remote) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {

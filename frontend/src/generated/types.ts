@@ -498,6 +498,7 @@ export interface BulkAdjustReport {
 
 export interface BulkAdjustResult {
   adjusted: number;
+  deleteOutcome?: string;
   externalLinks?: BulkExternalLinksResult | null;
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
@@ -507,6 +508,7 @@ export interface BulkAdjustResult {
 
 export interface BulkAttachResult {
   attached: string[];
+  deleteOutcome?: string;
   errors: string[];
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
@@ -520,6 +522,7 @@ export interface BulkCreateReport {
 
 export interface BulkCreateResult {
   created: number;
+  deleteOutcome?: string;
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
   skipped?: BulkCreateReport[];
@@ -531,6 +534,7 @@ export interface BulkDeleteReport {
 }
 
 export interface BulkDeleteResult {
+  deleteOutcome?: string;
   deleted: number;
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
@@ -539,6 +543,7 @@ export interface BulkDeleteResult {
 }
 
 export interface BulkDetachResult {
+  deleteOutcome?: string;
   detached: string[];
   errors: string[];
   nodePending?: boolean;
@@ -559,6 +564,7 @@ export interface BulkSetEnableReport {
 
 export interface BulkSetEnableResult {
   changed: number;
+  deleteOutcome?: string;
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
   skipped?: BulkSetEnableReport[];
@@ -630,6 +636,7 @@ export interface ClientNodeApplyOutcome {
 }
 
 export interface ClientNodeApplyResponse {
+  deleteOutcome?: string;
   nodePending?: boolean;
   nodeResults?: ClientNodeApplyOutcome[];
 }
@@ -1197,6 +1204,7 @@ export interface NodeFleetCounts {
   depletedCount: number;
   disabledCount: number;
   inboundCount: number;
+  onlineComplete?: boolean | null;
   onlineCount: number;
 }
 
@@ -1232,6 +1240,14 @@ export interface NodeMutationRequest {
   remark: string;
   scheme: string;
   tlsVerifyMode: string;
+}
+
+export interface NodeOnlineObservation {
+  failure?: string;
+  observedAt?: number;
+  status: string;
+  synced: number;
+  total: number;
 }
 
 export interface NodeOverview {
@@ -1310,6 +1326,7 @@ export interface NodeView {
   netDown: number;
   netUp: number;
   onlineCount: number;
+  onlineObservation?: NodeOnlineObservation | null;
   onlineTotalCount: number;
   outboundTag: string;
   panelVersion: string;

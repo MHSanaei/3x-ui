@@ -400,6 +400,21 @@ func (l *Local) DeleteClient(context.Context, string) (ClientApplyResult, error)
 	return ClientApplyResult{}, nil
 }
 
+// VerifyClientAbsent checks Xray and refuses verification while sidecar state is unobservable.
+func (l *Local) VerifyClientAbsent(ctx context.Context, email string) (bool, error) {
+	if mtproto.GetManager().HasRunning() || tuic.GetManager().HasRunning() ||
+		amneziawgnet.GetManager().HasRunning() || amneziawgkern.GetManager().HasRunning() {
+		return false, errors.New("sidecar client absence is unverified")
+	}
+	var present bool
+	err := l.withAPI(func(api *xray.XrayAPI) error {
+		var err error
+		present, err = api.HasInboundUser(ctx, email)
+		return err
+	})
+	return !present && err == nil, err
+}
+
 func (l *Local) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {
 	if oldEmail != "" {
 		if err := l.RemoveUser(ctx, ib, oldEmail); err != nil && !strings.Contains(err.Error(), "not found") {

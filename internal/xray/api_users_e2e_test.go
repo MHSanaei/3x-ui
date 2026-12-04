@@ -246,8 +246,14 @@ func TestXrayAPI_E2E_Users(t *testing.T) {
 				}
 			}
 
+			if present, err := c.api.HasInboundUser(t.Context(), email); err != nil || !present {
+				t.Fatalf("runtime presence before removal: %v, %v", present, err)
+			}
 			if err := c.api.RemoveUser(tt.tag, email); err != nil {
 				t.Fatalf("RemoveUser: %v", err)
+			}
+			if present, err := c.api.HasInboundUser(t.Context(), email); err != nil || present {
+				t.Fatalf("runtime presence after removal: %v, %v", present, err)
 			}
 			err := c.api.RemoveUser(tt.tag, email)
 			if err == nil {
