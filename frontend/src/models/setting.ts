@@ -75,8 +75,11 @@ export class AllSetting {
   subClashPath = '/clash/';
   subDomain = '';
   externalTrafficInformEnable = false;
+  externalTrafficInformInterval = 5;
   externalTrafficInformURI = '';
   restartXrayOnClientDisable = true;
+  restartXrayOnClientDepleted = true;
+  nodeTrafficFetchTimeout = 4;
   mcpEnable = false;
   subCertFile = '';
   subKeyFile = '';

@@ -9,12 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/valyala/fasthttp"
 	stats "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
@@ -24,6 +24,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -90,9 +91,9 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	oldClient := externalInformClient
-	externalInformClient = &fasthttp.Client{Dial: func(string) (net.Conn, error) {
-		return net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-	}}
+	externalInformClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}}}
 	t.Cleanup(func() { externalInformClient = oldClient })
 
 	hub := websocket.NewHub()
@@ -141,13 +142,20 @@ func TestXrayTrafficRunFinishesCommittedSampleWhileStopped(t *testing.T) {
 	if client.Up != 10 || client.Enable {
 		t.Errorf("stored client has up=%d enabled=%t, want up=10 enabled=false", client.Up, client.Enable)
 	}
-	if !job.xrayService.IsNeedRestartAndSetFalse() {
-		t.Error("restart was not queued after disabling a client with Xray stopped")
+	if job.xrayService.IsNeedRestartAndSetFalse() {
+		t.Error("disabling an unattached client with Xray stopped queued an unnecessary restart")
 	}
-	if len(informs) != 1 {
-		t.Errorf("sent %d external reports, want 1", len(informs))
-	} else if report := <-informs; len(report.Clients) != 1 || report.Clients[0].Email != client.Email || report.Clients[0].Up != 10 {
-		t.Errorf("external report did not include the committed delta: %+v", report)
+	// The report leaves the accounting tick on its own goroutine, and the idle second run adds none.
+	select {
+	case report := <-informs:
+		if len(report.Clients) != 1 || report.Clients[0].Email != client.Email || report.Clients[0].Up != 10 {
+			t.Errorf("external report did not include the committed delta: %+v", report)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the committed delta was never reported")
+	}
+	if len(informs) != 0 {
+		t.Errorf("sent %d extra external reports, want exactly 1", len(informs))
 	}
 	select {
 	case data := <-listener.Send:
@@ -295,5 +303,78 @@ func testXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 			poll(counter)
 			assertTotals(t, 100+counter)
 		})
+	}
+}
+
+func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+	cleanup, err := testpg.IsolatePackage("online_retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+	db := database.GetDB()
+	inbound := model.Inbound{Tag: "old-core", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'Xray 0.0.0 test'; exit 0; fi\nexec sleep 60\n"
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startCore := func(name string) *xray.Process {
+		t.Helper()
+		core := xray.NewTestProcess(&xray.Config{}, filepath.Join(dir, name+".json"))
+		if err := core.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = core.Stop() })
+		t.Cleanup(service.SetXrayProcessForTest(core))
+		return core
+	}
+	old := startCore("old")
+
+	const failure = "test:fail_pending_commit"
+	callback := db.Callback().Update()
+	if err := callback.Before("gorm:update").Register(failure, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			_ = tx.AddError(errors.New("injected inbound traffic write failure"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job := NewXrayTrafficJob()
+	sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
+		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, nil
+	})
+	if sample != nil || job.pending == nil {
+		t.Fatal("the old core's sample was not retained for retry")
+	}
+	if err := callback.Remove(failure); err != nil {
+		t.Fatal(err)
+	}
+
+	replacement := startCore("replacement")
+	job.Run()
+	if job.pending != nil {
+		t.Fatal("the old core's sample should still commit its accounting delta")
+	}
+	if err := db.First(&inbound, inbound.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if inbound.Up != 11 {
+		t.Fatalf("inbound up=%d, want committed delta 11", inbound.Up)
+	}
+	for _, core := range []*xray.Process{old, replacement} {
+		if emails, tags := core.LocalOnlineSnapshot(time.Now().UnixMilli(), 20_000); emails != nil || tags != nil {
+			t.Fatalf("retry published online state across core replacement: %v / %v", emails, tags)
+		}
 	}
 }

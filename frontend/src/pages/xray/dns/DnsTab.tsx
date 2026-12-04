@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -44,6 +44,9 @@ interface DnsTabProps {
   setTemplateSettings: SetTemplate;
 }
 
+// Never equal to a serialized hosts object, so turning DNS off always clears the rows.
+const DNS_OFF = 'off';
+
 export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTabProps) {
   const { t } = useTranslation();
   const { isMobile } = useMediaQuery();
@@ -59,23 +62,19 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
   const dnsEnabled = !!dns;
   const sourceHosts = dns?.hosts;
   const incomingHosts = JSON.stringify(sourceHosts ?? {});
-  const lastWrittenHostsRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!dnsEnabled) {
-      lastWrittenHostsRef.current = '{}';
-      setHostsList([]);
-      return;
-    }
-    if (incomingHosts === lastWrittenHostsRef.current) return;
-    lastWrittenHostsRef.current = incomingHosts;
+  // The rows are re-seeded only by hosts this tab did not write itself, so a
+  // half-typed row survives the template round trip.
+  const templateHosts = dnsEnabled ? incomingHosts : DNS_OFF;
+  const [seededHosts, setSeededHosts] = useState<string | null>(null);
+  if (templateHosts !== seededHosts) {
+    setSeededHosts(templateHosts);
     setHostsList(
       Object.entries(sourceHosts ?? {}).map(([domain, values]) => ({
         domain,
         values: Array.isArray(values) ? [...values] : [String(values)],
       })),
     );
-  }, [dnsEnabled, incomingHosts, sourceHosts]);
+  }
 
   const mutate = useCallback(
     (mutator: (next: XraySettingsValue) => void) => {
@@ -121,7 +120,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
       if (vals.length === 0) continue;
       obj[row.domain] = vals.length === 1 ? vals[0] : vals;
     }
-    lastWrittenHostsRef.current = JSON.stringify(obj);
+    setSeededHosts(JSON.stringify(obj));
     setHostsList(next);
     mutate((tt) => {
       if (!tt.dns) return;

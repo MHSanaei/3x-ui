@@ -45,7 +45,7 @@ export class HttpUtil {
         typeof msg.obj === 'object' &&
         (msg.obj as { nodePending?: unknown }).nodePending === true
       ) {
-        getMessage().warning(i18next.t('pages.inbounds.toasts.savedNodeOfflineWillSync'));
+        getMessage().warning(i18next.t('pages.inbounds.toasts.savedNodeApplyPending'));
       }
       return;
     }
@@ -762,6 +762,11 @@ export class CPUFormatter {
 
   static cpuCoreFormat(cores: number): string {
     return cores === 1 ? '1 Core' : cores + ' Cores';
+  }
+
+  static cpuSpecFormat(cores: number, threads: number, speedMhz: number): string {
+    const spec = `${CPUFormatter.cpuCoreFormat(cores)} / ${threads}T`;
+    return speedMhz > 0 ? `${spec} · ${CPUFormatter.cpuSpeedFormat(speedMhz)}` : spec;
   }
 }
 

@@ -39,18 +39,22 @@ func NewInboundController(g *gin.RouterGroup) *InboundController {
 // Mirrors the same heuristic used by the periodic traffic job.
 const broadcastInboundsUpdateClientLimit = 5000
 
-// broadcastInboundsUpdate fetches and broadcasts the inbound list for userId.
-// At scale (10k+ clients) the marshaled JSON exceeds the WS payload ceiling,
-// so we send an invalidate signal instead — frontend re-fetches via REST.
-// Skipped entirely when no WebSocket clients are connected.
+// broadcastInboundsUpdate sends either a small snapshot or an invalidate.
+// Skip all snapshot work when no WebSocket clients are connected.
 func (a *InboundController) broadcastInboundsUpdate(userId int) {
 	if !websocket.HasClients() {
+		return
+	}
+	overLimit, err := a.inboundService.InboundClientStatsOverLimit(userId, broadcastInboundsUpdateClientLimit)
+	if err != nil || overLimit {
+		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
 		return
 	}
 	inbounds, err := a.inboundService.GetInbounds(userId)
 	if err != nil {
 		return
 	}
+	// Stats can grow between the probe and the snapshot read.
 	totalClients := 0
 	for _, ib := range inbounds {
 		totalClients += len(ib.ClientStats)
@@ -77,10 +81,14 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 // initRouter initializes the routes for inbound-related operations.
 func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/list", a.getInbounds)
+	g.GET("/trafficSnapshot", a.getTrafficSnapshot)
 	g.GET("/list/slim", a.getInboundsSlim)
 	g.GET("/options", a.getInboundOptions)
+	g.GET("/catalog", a.getInboundCatalog)
 	g.GET("/allLinks", a.getAllInboundLinks)
 	g.GET("/get/:id", a.getInbound)
+	g.GET("/:id/info", a.getInboundInfo)
+	g.GET(inboundPeerExportRoute, a.exportInboundPeers)
 	g.GET("/:id/fallbacks", a.getFallbacks)
 	g.GET("/amneziawgKernelReadiness", a.getAmneziaWGKernelReadiness)
 
@@ -140,6 +148,15 @@ func (a *InboundController) getAllInboundLinks(c *gin.Context) {
 func (a *InboundController) getInboundOptions(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	options, err := a.inboundService.GetInboundOptions(user.Id)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, options, nil)
+}
+
+func (a *InboundController) getInboundCatalog(c *gin.Context) {
+	options, err := a.inboundService.GetInboundCatalog(session.GetLoginUser(c).Id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -522,4 +539,19 @@ func (a *InboundController) setFallbacks(c *gin.Context) {
 	}
 	a.xrayService.SetToNeedRestart()
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), nil)
+}
+
+func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
+	user := session.GetLoginUser(c)
+	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(c.Request.Context(), user.Id, c.Query("revision"))
+	if err != nil {
+		jsonObj(c, nil, err)
+		return
+	}
+	snapshot.OnlineTree = a.inboundService.GetOnlineClientsByGuid()
+	if len(snapshot.OnlineTree) == 0 {
+		snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
+	}
+	snapshot.ActiveInboundTree = a.inboundService.GetActiveInboundsByGuid()
+	jsonObj(c, snapshot, nil)
 }

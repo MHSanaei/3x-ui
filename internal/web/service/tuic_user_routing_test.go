@@ -425,7 +425,7 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 			}
 			after.InboundConfigs = append(after.InboundConfigs, ordinary)
 			diff, hot := xray.ComputeHotDiff(before, after)
-			if !hot || svc.restartToDropClients(diff) || applyTuicRelayReplacements(api, diff.TuicRelayChanges) != nil || !applyXrayHotDiff(api, diff) {
+			if !hot || svc.restartToDropClients(diff) || applyTuicRelayReplacements(api, diff.TuicRelayChanges) != nil || applyXrayHotDiff(api, diff).step != "" {
 				t.Fatalf("account update requires a core restart: hot=%t diff=%+v", hot, diff)
 			}
 			native, err := (&InboundService{}).DesiredTuicInstances()

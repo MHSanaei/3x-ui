@@ -52,7 +52,7 @@ func TestSplitMovedClientTraffics(t *testing.T) {
 		moved, emails, active := splitMovedClientTraffics([]*xray.ClientTraffic{
 			{Email: "a@x"}, {Email: "b@x"},
 		})
-		if len(moved) != 0 || len(emails) != 0 || len(active) != 0 {
+		if moved == nil || emails == nil || active == nil || len(moved) != 0 || len(emails) != 0 || len(active) != 0 {
 			t.Fatalf("expected an empty split, got %d/%d/%d", len(moved), len(emails), len(active))
 		}
 	})

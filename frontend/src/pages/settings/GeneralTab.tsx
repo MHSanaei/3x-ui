@@ -402,6 +402,26 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
                   onChange={(v) => updateSetting({ restartXrayOnClientDisable: v })}
                 />
               </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.restartXrayOnClientDepleted')}
+              >
+                <Switch
+                  aria-label={t('pages.settings.restartXrayOnClientDepleted')}
+                  checked={allSetting.restartXrayOnClientDepleted}
+                  onChange={(v) => updateSetting({ restartXrayOnClientDepleted: v })}
+                />
+              </SettingListItem>
+              <SettingListItem paddings="small" title={t('pages.settings.nodeTrafficFetchTimeout')}>
+                <InputNumber
+                  min={1}
+                  max={30}
+                  precision={0}
+                  aria-label={t('pages.settings.nodeTrafficFetchTimeout')}
+                  value={allSetting.nodeTrafficFetchTimeout}
+                  onChange={onNumber((v) => updateSetting({ nodeTrafficFetchTimeout: v }))}
+                />
+              </SettingListItem>
 
               <SettingListItem paddings="small" title={t('pages.settings.language')}>
                 <Select
@@ -515,6 +535,19 @@ export default function GeneralTab({ allSetting, updateSetting }: GeneralTabProp
                   value={allSetting.externalTrafficInformURI}
                   placeholder="(http|https)://domain[:port]/path/"
                   onChange={(e) => updateSetting({ externalTrafficInformURI: e.target.value })}
+                />
+              </SettingListItem>
+              <SettingListItem
+                paddings="small"
+                title={t('pages.settings.externalTrafficInformInterval')}
+              >
+                <InputNumber
+                  min={5}
+                  max={3600}
+                  precision={0}
+                  aria-label={t('pages.settings.externalTrafficInformInterval')}
+                  value={allSetting.externalTrafficInformInterval}
+                  onChange={onNumber((v) => updateSetting({ externalTrafficInformInterval: v }))}
                 />
               </SettingListItem>
             </>

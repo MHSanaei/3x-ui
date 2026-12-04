@@ -117,7 +117,9 @@ func TestRecountByGuid_SplitsClonedNodesWithSharedGuid(t *testing.T) {
 	}
 
 	nodes := []*model.Node{n1, n2, n3}
-	svc.recountByGuid(nodes, selfGuid)
+	if _, _, err := svc.countNodeFleet(nodes, selfGuid, false); err != nil {
+		t.Fatal(err)
+	}
 
 	if n1.InboundCount != 1 || n2.InboundCount != 1 {
 		t.Errorf("cloned nodes must not share inbound counts: n1=%d n2=%d, want 1,1", n1.InboundCount, n2.InboundCount)
