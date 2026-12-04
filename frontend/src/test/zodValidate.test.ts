@@ -61,4 +61,22 @@ describe('fetchXrayConfig', () => {
       ]),
     );
   });
+
+  it('keeps the Xray `source` key on routing rules through the parse', async () => {
+    vi.spyOn(HttpUtil, 'post').mockResolvedValue(
+      new Msg(
+        true,
+        '',
+        JSON.stringify({
+          xraySetting: {
+            routing: { rules: [{ type: 'field', source: ['::0/0'], outboundTag: 'proxy' }] },
+          },
+        }),
+      ),
+    );
+
+    const config = await fetchXrayConfig();
+    const rules = config.xraySetting?.routing?.rules ?? [];
+    expect(rules[0]).toMatchObject({ source: ['::0/0'] });
+  });
 });

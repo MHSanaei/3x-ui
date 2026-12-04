@@ -73,7 +73,7 @@ export default function RoutingTab({
           r.sourcePort = rule.sourcePort;
           r.vlessRoute = rule.vlessRoute;
           r.network = rule.network;
-          r.sourceIP = arrJoin(rule.sourceIP);
+          r.sourceIP = arrJoin(rule.source ?? rule.sourceIP);
           r.user = arrJoin(rule.user);
           r.inboundTag = arrJoin(rule.inboundTag);
           r.protocol = arrJoin(rule.protocol);

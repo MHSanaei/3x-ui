@@ -23,6 +23,7 @@ export const RuleObjectSchema = z.object({
   localPort: PortValueSchema.optional(),
   network: z.string().optional(),
   sourceIP: z.array(z.string()).optional(),
+  source: z.array(z.string()).optional(),
   localIP: z.array(z.string()).optional(),
   user: z.array(z.string()).optional(),
   vlessRoute: PortValueSchema.optional(),

@@ -44,6 +44,57 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
     expect(onConfirm.mock.calls[0][0]).toMatchObject({ ruleTag: 'my-tag' });
   });
 
+  it('preserves the backend `source` key when editing a rule that uses it', () => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
+    const onConfirm = vi.fn();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{ type: 'field', source: ['::0/0'], outboundTag: 'proxy' }}
+        inboundTags={[]}
+        outboundTags={['proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const sourceField = screen.getByLabelText('Source IPs') as HTMLInputElement;
+    expect(sourceField.value).toBe('::0/0');
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    const saved = onConfirm.mock.calls[0][0] as Record<string, unknown>;
+    expect(saved).toMatchObject({ source: ['::0/0'] });
+    expect(saved).not.toHaveProperty('sourceIP');
+  });
+
+  it('keeps the panel `sourceIP` key for rules created in the UI', () => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
+    const onConfirm = vi.fn();
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={null}
+        inboundTags={[]}
+        outboundTags={['direct']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Source IPs'), {
+      target: { value: '192.168.0.0/16' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    const saved = onConfirm.mock.calls[0][0] as Record<string, unknown>;
+    expect(saved).toMatchObject({ sourceIP: ['192.168.0.0/16'] });
+    expect(saved).not.toHaveProperty('source');
+  });
+
   it('selects existing clients for the user criterion', async () => {
     const get = mockUserSuggestions('alice@example.com', 'bob@example.com');
     const onConfirm = vi.fn();

@@ -23,6 +23,7 @@ export interface RoutingRule {
   vlessRoute?: string;
   network?: string;
   sourceIP?: string | string[];
+  source?: string | string[];
   user?: string | string[];
   inboundTag?: string[];
   protocol?: string[];
@@ -166,7 +167,13 @@ export default function RuleFormModal({
         sourcePort: rule.sourcePort || '',
         vlessRoute: rule.vlessRoute || '',
         network: rule.network || '',
-        sourceIP: Array.isArray(rule.sourceIP) ? rule.sourceIP.join(',') : rule.sourceIP || '',
+        sourceIP: ((): string => {
+          // The backend stores Xray's `source` key while the panel editor uses
+          // `sourceIP`; read either so the field round-trips instead of being
+          // silently dropped on save (see issue #7385).
+          const raw = rule.source ?? rule.sourceIP;
+          return Array.isArray(raw) ? raw.join(',') : raw || '';
+        })(),
         user: Array.isArray(rule.user) ? rule.user.join(',') : rule.user || '',
         inboundTag: rule.inboundTag || [],
         protocol: rule.protocol || [],
@@ -185,6 +192,11 @@ export default function RuleFormModal({
     const validated = RuleFormSchema.safeParse(methods.getValues());
     if (!validated.success) return;
     const v = validated.data;
+    const sourceIPList = csv(v.sourceIP);
+    // Rules stored by the backend / Xray use the `source` key; rules created in
+    // the panel use the legacy `sourceIP` key. Write the restriction back under
+    // whichever key the original rule used so it is not silently dropped.
+    const sourceKey = rule?.source !== undefined ? 'source' : 'sourceIP';
     const built: Record<string, unknown> = {
       type: 'field',
       enabled: v.enabled,
@@ -195,7 +207,7 @@ export default function RuleFormModal({
       sourcePort: v.sourcePort,
       vlessRoute: v.vlessRoute,
       network: v.network,
-      sourceIP: csv(v.sourceIP),
+      [sourceKey]: sourceIPList,
       user: csv(v.user),
       inboundTag: v.inboundTag,
       protocol: v.protocol,
@@ -203,7 +215,7 @@ export default function RuleFormModal({
       outboundTag: v.outboundTag === '' ? undefined : v.outboundTag,
       balancerTag: v.balancerTag === '' ? undefined : v.balancerTag,
     };
-    const managedKeys = new Set(Object.keys(built));
+    const managedKeys = new Set([...Object.keys(built), 'source', 'sourceIP']);
     const out: Record<string, unknown> = {};
     if (rule) {
       for (const [key, value] of Object.entries(rule)) {
