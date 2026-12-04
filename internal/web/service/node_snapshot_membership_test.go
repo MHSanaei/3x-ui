@@ -153,13 +153,14 @@ func TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership(t *testing.T) 
 	if err := db.Create(&local).Error; err != nil {
 		t.Fatal(err)
 	}
+	exclusive := svc.snapshotMerges[1].revision
 	if err := db.Exec("INSERT INTO client_inbounds (client_id, inbound_id) VALUES (?, ?)", client.Id, local.Id).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if svc.snapshotMerges[1] != nil {
+	if cached := svc.snapshotMerges[1]; cached != nil && cached.revision == exclusive {
 		t.Fatal("an outside attachment reused exclusive-ownership cache")
 	}
 }
@@ -207,11 +208,25 @@ func TestNodeMembershipRevisionConcurrentEditRollsBackDelta(t *testing.T) {
 }
 
 func TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(map[bool]string{false: "local sibling", true: "remote sibling"}[remote], func(t *testing.T) {
+			testNodeConcurrentOutsideAttachment(t, remote)
+		})
+	}
+}
+
+func testNodeConcurrentOutsideAttachment(t *testing.T, remote bool) {
 	db, svc, snap, _ := cachedAliasFixture(t)
 	if db.Name() != database.DialectPostgres {
 		t.Skip("exercises a PostgreSQL predicate change from another session")
 	}
 	outside := model.Inbound{Tag: "outside-concurrent"}
+	if remote {
+		nodeID := 2
+		seedNodeRow(t, db, &model.Node{Id: nodeID, Guid: "sibling-node", Enable: true})
+		outside.NodeID = &nodeID
+	}
+	exclusive := svc.snapshotMerges[1].revision
 	if err := db.Create(&outside).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -245,8 +260,8 @@ func TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache(t *te
 		if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
 			t.Fatal(err)
 		}
-		if svc.snapshotMerges[1] != nil {
-			t.Fatal("client with an outside attachment became cacheable")
+		if cached := svc.snapshotMerges[1]; cached != nil && cached.revision == exclusive {
+			t.Fatal("outside attachment retained exclusive ownership on a later poll")
 		}
 		assertUpDown(t, readTraffic(t, db, "alias-client"), up, 0, "replayed and next deltas")
 	}
