@@ -1,3 +1,4 @@
+import { splitCsv, splitMatcherCsv } from '@/lib/xray/csv';
 import type { RuleRow } from './types';
 
 export function arrJoin(v: unknown): string | undefined {
@@ -44,34 +45,22 @@ export function originalRuleIndex(rows: RuleRow[], positionalIndex: number): num
 }
 
 export function csv(value?: string): string[] {
-  if (!value) return [];
-  const src = String(value);
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === '\\') {
-      i++;
-      continue;
-    }
-    if (ch === '{') depth++;
-    else if (ch === '}' && depth > 0) depth--;
-    else if (ch === ',' && depth === 0) {
-      const item = src.slice(start, i).trim();
-      if (item) out.push(item);
-      start = i + 1;
-    }
-  }
-  const tail = src.slice(start).trim();
-  if (tail) out.push(tail);
-  return out;
+  return splitCsv(value);
 }
 
+export { splitMatcherCsv };
+
+/**
+ * Decode a stored matcher value following Xray-core's `StringList.UnmarshalJSON`
+ * (`infra/conf/common.go`): arrays keep each entry verbatim, while stored strings
+ * split literally on `,` without trimming whitespace or honoring `{...}`/`\\`.
+ */
 export function toMatcherEntries(value: unknown): string[] {
   if (value == null) return [];
-  if (Array.isArray(value)) return value.map((v) => String(v)).filter(Boolean);
-  return csv(String(value));
+  if (Array.isArray(value)) return value.map((v) => String(v)).filter((v) => v !== '');
+  const raw = String(value);
+  if (raw === '') return [];
+  return raw.split(',');
 }
 
 export function chipPreviewParts(parts: string[]): string {
@@ -81,7 +70,7 @@ export function chipPreviewParts(parts: string[]): string {
 }
 
 export function chipPreview(value?: string): string {
-  return chipPreviewParts(csv(value));
+  return chipPreviewParts(splitMatcherCsv(value));
 }
 
 /** Same lookup as RuleFormModal inbound select: remark first, else tag. */

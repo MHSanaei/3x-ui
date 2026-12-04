@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import RuleFormModal from '@/pages/xray/routing/RuleFormModal';
+import { toMatcherEntries } from '@/pages/xray/routing/helpers';
 import { HttpUtil, Msg } from '@/utils';
 
 import { renderWithProviders } from './test-utils';
@@ -441,5 +442,94 @@ describe('RuleFormModal edit preserves unsurfaced fields', () => {
     expect(saved).not.toHaveProperty('domains');
 
     domainRender.unmount();
+  });
+
+  it('decodes and preserves stored string aliases with whitespace, braces, or escapes verbatim without UI CSV re-tokenization', () => {
+    mockUserSuggestions();
+    expect(toMatcherEntries('full:a.example, full:b.example')).toEqual([
+      'full:a.example',
+      ' full:b.example',
+    ]);
+    expect(toMatcherEntries('regexp:^a{1,2}$,full:b.example')).toEqual([
+      'regexp:^a{1',
+      '2}$',
+      'full:b.example',
+    ]);
+    expect(toMatcherEntries('full:a\\,b.example')).toEqual(['full:a\\', 'b.example']);
+
+    const onConfirm = vi.fn();
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domains: 'full:a.example, full:b.example',
+          source: '10.0.0.1, 10.0.0.2',
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const selects = screen.getAllByRole('combobox');
+    const outboundSelect = selects[selects.length - 2];
+    fireEvent.mouseDown(outboundSelect);
+    fireEvent.click(screen.getByText('proxy', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const saved = onConfirm.mock.calls[0][0];
+    expect(saved.domain).toBe('full:a.example, full:b.example');
+    expect(saved.sourceIP).toBe('10.0.0.1, 10.0.0.2');
+    expect(saved).not.toHaveProperty('domains');
+    expect(saved).not.toHaveProperty('source');
+  });
+
+  it('rejects ambiguous inline edits to complex array matchers with an Advanced JSON error while still allowing preserve or clear', async () => {
+    mockUserSuggestions();
+    const onConfirm = vi.fn();
+    const complexMatcher = 'regexp:^[ab,]+[.]example$';
+
+    renderWithProviders(
+      <RuleFormModal
+        open
+        rule={{
+          type: 'field',
+          domain: [complexMatcher],
+          outboundTag: 'direct',
+        }}
+        inboundTags={[]}
+        outboundTags={['direct', 'proxy']}
+        balancerTags={[]}
+        onClose={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // Unrelated edit leaves the complex regex entry intact.
+    const selects = screen.getAllByRole('combobox');
+    const outboundSelect = selects[selects.length - 2];
+    fireEvent.mouseDown(outboundSelect);
+    fireEvent.click(screen.getByText('proxy', { selector: '.ant-select-item-option-content' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0][0].domain).toEqual([complexMatcher]);
+
+    // Attempting an inline text edit fails validation rather than splitting inside [ab,].
+    const domainInput = screen.getByPlaceholderText('google.com, geosite:cn') as HTMLInputElement;
+    fireEvent.change(domainInput, { target: { value: `${complexMatcher}, geosite:cn` } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(screen.getByText(/Advanced JSON/i)).toBeTruthy());
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    // Clearing the field remains allowed.
+    fireEvent.change(domainInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+    expect(onConfirm.mock.calls[1][0]).not.toHaveProperty('domain');
   });
 });

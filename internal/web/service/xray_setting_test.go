@@ -424,4 +424,29 @@ func TestGetXrayConfig_SourceAndDomainsAliasSemanticsPreserved(t *testing.T) {
 			t.Fatalf("expected broken split regexp quantifier to alter compiled router config")
 		}
 	})
+
+	t.Run("stored string aliases preserve literal comma and whitespace semantics across canonicalization", func(t *testing.T) {
+		beforeString := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domains":"domain:a.example, domain:b.example","outboundTag":"direct"}]}}`)
+		afterPreserved := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":"domain:a.example, domain:b.example","outboundTag":"direct"}]}}`)
+		if !proto.Equal(beforeString, afterPreserved) {
+			t.Fatalf("preserving stored string alias altered compiled router config")
+		}
+
+		// UI CSV trimming strips the leading space on the second element, producing a different Xray domain value.
+		trimmedRewritten := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["domain:a.example","domain:b.example"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(beforeString, trimmedRewritten) {
+			t.Fatalf("expected UI-trimmed entries to differ from raw Xray StringList string decoding")
+		}
+
+		// A stored string containing `{1,2}` is split on every comma by Xray's StringList.UnmarshalJSON.
+		beforeBraceString := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domains":"domain:a{1,2},domain:b.example","outboundTag":"direct"}]}}`)
+		afterBracePreserved := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":"domain:a{1,2},domain:b.example","outboundTag":"direct"}]}}`)
+		if !proto.Equal(beforeBraceString, afterBracePreserved) {
+			t.Fatalf("preserving stored brace string alias altered compiled router config")
+		}
+		braceJoinedArray := buildRouting(`{"outbounds":[{"protocol":"freedom","tag":"direct"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","domain":["domain:a{1,2}","domain:b.example"],"outboundTag":"direct"}]}}`)
+		if proto.Equal(beforeBraceString, braceJoinedArray) {
+			t.Fatalf("expected brace-aware CSV array splitting to differ from Xray StringList string decoding")
+		}
+	})
 }

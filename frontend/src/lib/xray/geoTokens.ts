@@ -1,5 +1,5 @@
 import type { GeoKind } from '@/generated/types';
-import { csv } from '@/pages/xray/routing/helpers';
+import { splitMatcherCsv } from './csv';
 
 const DEFAULT_SITE_FILE = 'geosite.dat';
 const DEFAULT_IP_FILE = 'geoip.dat';
@@ -10,7 +10,7 @@ const LONG_FORMS: Array<[RegExp, string]> = [
 ];
 
 export function parseTokens(value: string): string[] {
-  return csv(value);
+  return splitMatcherCsv(value);
 }
 
 export function formatTokens(tokens: string[]): string {

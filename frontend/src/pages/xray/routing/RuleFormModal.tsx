@@ -18,6 +18,7 @@ import {
   isApiRule,
   resolveEffectiveRuleDomain,
   resolveEffectiveRuleSource,
+  splitMatcherCsv,
   toMatcherEntries,
 } from './helpers';
 
@@ -75,7 +76,24 @@ const NETWORKS = ['', 'tcp', 'udp', 'tcp,udp'];
 const PROTOCOLS = ['http', 'tls', 'bittorrent', 'quic'];
 
 type MatcherArrayField = 'domain' | 'ip' | 'sourceIP' | 'user';
-type MatcherSnapshot = Record<MatcherArrayField, { display: string; entries: string[] }>;
+type MatcherSnapshot = Record<
+  MatcherArrayField,
+  { raw: unknown; display: string; entries: string[]; lossy: boolean }
+>;
+
+const COMPLEX_MATCHER_EDIT_ERROR =
+  'This matcher contains commas or spacing that cannot be safely edited here; clear it or use Advanced JSON.';
+
+function arraysEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function snapshotMatcher(raw: unknown, splitFn: (value?: string) => string[]) {
+  const display = arrJoin(raw) ?? '';
+  const entries = toMatcherEntries(raw);
+  const lossy = raw != null && display !== '' && !arraysEqual(splitFn(display), entries);
+  return { raw, display, entries, lossy };
+}
 
 function RoutingUserField({ active }: { active: boolean }) {
   const { t } = useTranslation();
@@ -171,11 +189,12 @@ export default function RuleFormModal({
       const sourceIPDisplay = arrJoin(sourceRaw) ?? '';
       const userDisplay = arrJoin(rule.user) ?? '';
       initialMatchersRef.current = {
-        domain: { display: domainDisplay, entries: toMatcherEntries(domainRaw) },
-        ip: { display: ipDisplay, entries: toMatcherEntries(rule.ip) },
-        sourceIP: { display: sourceIPDisplay, entries: toMatcherEntries(sourceRaw) },
-        user: { display: userDisplay, entries: toMatcherEntries(rule.user) },
+        domain: snapshotMatcher(domainRaw, splitMatcherCsv),
+        ip: snapshotMatcher(rule.ip, splitMatcherCsv),
+        sourceIP: snapshotMatcher(sourceRaw, splitMatcherCsv),
+        user: snapshotMatcher(rule.user, csv),
       };
+      methods.clearErrors();
       methods.reset({
         enabled: rule.enabled !== false,
         comment: rule.comment || '',
@@ -195,36 +214,58 @@ export default function RuleFormModal({
       });
     } else {
       initialMatchersRef.current = null;
+      methods.clearErrors();
       methods.reset(initialForm());
     }
   }, [open, rule, methods]);
 
   const attrs = useWatch({ control: methods.control, name: 'attrs' }) ?? [];
 
-  function resolveSubmittedMatcher(field: MatcherArrayField, current: string): string[] {
+  function resolveSubmittedMatcher(
+    field: MatcherArrayField,
+    current: string,
+  ): { ok: true; value: string | string[] } | { ok: false } {
     const snap = initialMatchersRef.current?.[field];
     if (snap && current === snap.display) {
-      return snap.entries;
+      methods.clearErrors(field);
+      if (typeof snap.raw === 'string') {
+        return { ok: true, value: snap.raw };
+      }
+      return { ok: true, value: snap.entries };
     }
-    return csv(current);
+    if (current.trim() === '') {
+      methods.clearErrors(field);
+      return { ok: true, value: [] };
+    }
+    if (snap?.lossy) {
+      methods.setError(field, { type: 'manual', message: COMPLEX_MATCHER_EDIT_ERROR });
+      return { ok: false };
+    }
+    methods.clearErrors(field);
+    return { ok: true, value: field === 'user' ? csv(current) : splitMatcherCsv(current) };
   }
 
   function submit() {
     const validated = RuleFormSchema.safeParse(methods.getValues());
     if (!validated.success) return;
     const v = validated.data;
+    const domainRes = resolveSubmittedMatcher('domain', v.domain);
+    const ipRes = resolveSubmittedMatcher('ip', v.ip);
+    const sourceIPRes = resolveSubmittedMatcher('sourceIP', v.sourceIP);
+    const userRes = resolveSubmittedMatcher('user', v.user);
+    if (!domainRes.ok || !ipRes.ok || !sourceIPRes.ok || !userRes.ok) return;
     const built: Record<string, unknown> = {
       type: 'field',
       enabled: v.enabled,
       comment: v.comment,
-      domain: resolveSubmittedMatcher('domain', v.domain),
-      ip: resolveSubmittedMatcher('ip', v.ip),
+      domain: domainRes.value,
+      ip: ipRes.value,
       port: v.port,
       sourcePort: v.sourcePort,
       vlessRoute: v.vlessRoute,
       network: v.network,
-      sourceIP: resolveSubmittedMatcher('sourceIP', v.sourceIP),
-      user: resolveSubmittedMatcher('user', v.user),
+      sourceIP: sourceIPRes.value,
+      user: userRes.value,
       inboundTag: v.inboundTag,
       protocol: v.protocol,
       attrs: Object.fromEntries(v.attrs.filter(([k]) => k)),
