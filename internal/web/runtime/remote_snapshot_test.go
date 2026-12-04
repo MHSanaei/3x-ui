@@ -189,6 +189,40 @@ func TestRemoteSnapshotRetainsRevisionAcrossInterruptedBody(t *testing.T) {
 	}
 }
 
+func TestRemoteSnapshotRetainsRevisionAcrossHeaderTimeout(t *testing.T) {
+	var tick atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		switch tick.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"known","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+		case 2:
+			<-req.Context().Done()
+		default:
+			if got := req.URL.Query().Get("revision"); got != "known" {
+				t.Errorf("recovery revision = %q, want known", got)
+			}
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"known","clients":[],"inboundTraffic":[]}}`)
+		}
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	first, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if snapshot, err := remote.FetchTrafficSnapshot(ctx); snapshot != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("header timeout: %+v %v", snapshot, err)
+	}
+	recovered, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil || recovered.StructuralRevision != first.StructuralRevision {
+		t.Fatalf("compact recovery: %+v %v", recovered, err)
+	}
+}
+
 func TestSnapshotExpansionRequiresCompleteCounters(t *testing.T) {
 	structure := &NodeSnapshotStructure{Inbounds: []*model.Inbound{{Id: 1}, {Id: 2}}, Attachments: []NodeSnapshotAttachment{{InboundID: 2, Email: "shared"}}}
 	wire := NodeTrafficSnapshotV1{InboundTraffic: []NodeInboundTraffic{{ID: 1}}, Clients: []NodeClientTraffic{}}

@@ -7,7 +7,7 @@ import (
 
 func TestNodeOnlineObservationSeparatesSamplesFromLiveAttribution(t *testing.T) {
 	p := NewProcess(&Config{})
-	now := time.Unix(1000, 0)
+	now := time.Now()
 	const id = 12
 	if _, ok := p.GetNodeOnlineObservations(now)[id]; ok {
 		t.Fatal("new process already has a sample")
@@ -38,6 +38,20 @@ func TestNodeOnlineObservationSeparatesSamplesFromLiveAttribution(t *testing.T) 
 	}
 	if expired := p.GetNodeOnlineObservations(now.Add(time.Minute))[id]; expired.Status != "expired" || expired.Total != 0 {
 		t.Fatalf("expired sample: %+v", expired)
+	}
+}
+
+func TestNodeLiveReadsExpireWithoutAnotherDispatch(t *testing.T) {
+	p := NewProcess(&Config{})
+	now := time.Now()
+	poll := p.BeginNodeOnlinePoll(1)
+	poll.Publish(p, map[string][]string{"edge": {"old"}}, map[string][]string{"edge": {"tag"}}, "edge", 1, now.Add(-nodeOnlineFreshFor), "")
+	if len(p.GetOnlineClients()) != 0 || len(p.GetMergedNodeTrees()) != 0 ||
+		len(p.GetMergedActiveInboundTrees()) != 0 || len(p.GetNodeOnlineTotals()) != 0 {
+		t.Fatal("aged sample leaked through live attribution reads")
+	}
+	if sample := p.GetNodeOnlineObservations(now)[1]; sample.Status != "stale" || sample.Total != 1 {
+		t.Fatalf("stale presentation sample: %+v", sample)
 	}
 }
 

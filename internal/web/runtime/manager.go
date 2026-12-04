@@ -172,6 +172,7 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 // SameNodeSnapshotScope checks the peer identity and inbound selection sampled by a poll.
 func SameNodeSnapshotScope(a, b *model.Node) bool {
 	return a != nil && b != nil && sameRemoteIdentity(a, b) && a.Guid == b.Guid &&
+		(b.UptimeSecs == 0 || b.UptimeSecs >= a.UptimeSecs) &&
 		a.InboundSyncMode == b.InboundSyncMode && slices.Equal(a.InboundTags, b.InboundTags)
 }
 

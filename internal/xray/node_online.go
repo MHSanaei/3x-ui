@@ -3,9 +3,16 @@ package xray
 import "time"
 
 const (
+	// Three normal 5s dispatch intervals. Late reports surface as stale coverage.
 	nodeOnlineFreshFor = 15 * time.Second
 	nodeOnlineKeepFor  = time.Minute
 )
+
+// nodeLiveAt is called under onlineMu. Unstamped entries come from the legacy setters.
+func (p *Process) nodeLiveAt(id int, now time.Time) bool {
+	sample, sampled := p.nodeOnlineSamples[id]
+	return !sampled || now.Sub(sample.liveAt) < nodeOnlineFreshFor
+}
 
 // NodeOnlineObservation is for display only. It carries no live identities.
 type NodeOnlineObservation struct {

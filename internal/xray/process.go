@@ -455,7 +455,11 @@ func (p *Process) GetOnlineClients() []string {
 		}
 	}
 	add(p.onlineClients)
-	for _, tree := range p.nodeOnlineTrees {
+	now := time.Now()
+	for id, tree := range p.nodeOnlineTrees {
+		if !p.nodeLiveAt(id, now) {
+			continue
+		}
 		for _, emails := range tree {
 			add(emails)
 		}
@@ -482,14 +486,17 @@ func (p *Process) GetLocalOnlineClients() []string {
 func (p *Process) GetMergedNodeTrees() map[string][]string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	return mergeNodeOnlineTrees(p.nodeOnlineTrees, false)
+	return p.mergeNodeOnlineTrees(p.nodeOnlineTrees, false, time.Now())
 }
 
-func mergeNodeOnlineTrees(trees map[int]map[string][]string, inboundActivity bool) map[string][]string {
+func (p *Process) mergeNodeOnlineTrees(trees map[int]map[string][]string, inboundActivity bool, now time.Time) map[string][]string {
 	out := make(map[string][]string)
 	seen := make(map[string]map[string]struct{})
 	complete := make(map[string]struct{})
-	for _, tree := range trees {
+	for id, tree := range trees {
+		if !p.nodeLiveAt(id, now) {
+			continue
+		}
 		for guid, values := range tree {
 			if guid == "" {
 				continue
@@ -551,7 +558,7 @@ func (p *Process) GetLocalActiveInbounds() []string {
 func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	return mergeNodeOnlineTrees(p.nodeActiveInboundTrees, true)
+	return p.mergeNodeOnlineTrees(p.nodeActiveInboundTrees, true, time.Now())
 }
 
 // PartialInboundActivityTag marks a report whose listed tags are known but
@@ -697,8 +704,11 @@ func (p *Process) GetNodeOnlineTotals() map[int]int {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
 	out := make(map[int]int, len(p.nodeOnlineTotals))
+	now := time.Now()
 	for nodeID, total := range p.nodeOnlineTotals {
-		out[nodeID] = total
+		if p.nodeLiveAt(nodeID, now) {
+			out[nodeID] = total
+		}
 	}
 	return out
 }
