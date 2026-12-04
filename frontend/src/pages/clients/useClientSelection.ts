@@ -14,15 +14,15 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
     pageRowsRef.current = pageRows;
   }, [pageRows]);
 
-  // An edit (e.g. a regenerated subId) must not leave a stale remembered record.
-  // Keyed on record identity, not pageRows, which is rebuilt every render while loading.
+  // Same id: refresh (e.g. a regenerated subId). New id under that email is a recreated
+  // client, so drop the pick. Keyed on record identity; pageRows is rebuilt while loading.
   let refreshed: Map<string, ClientRecord | undefined> | null = null;
   for (const [email, remembered] of selection) {
     const fresh = pageRows.get(email);
-    if (fresh && fresh !== remembered) {
-      refreshed ??= new Map(selection);
-      refreshed.set(email, fresh);
-    }
+    if (!fresh || fresh === remembered) continue;
+    refreshed ??= new Map(selection);
+    if (remembered && fresh.id !== remembered.id) refreshed.delete(email);
+    else refreshed.set(email, fresh);
   }
   if (refreshed) setSelection(refreshed);
 
@@ -33,7 +33,7 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
       const emails = typeof next === 'function' ? next([...prev.keys()]) : next;
       const out = new Map<string, ClientRecord | undefined>();
       for (const email of emails) {
-        out.set(email, pageRowsRef.current.get(email) ?? prev.get(email));
+        out.set(email, prev.has(email) ? prev.get(email) : pageRowsRef.current.get(email));
       }
       return out;
     });
@@ -51,14 +51,10 @@ export function useClientSelection(pageRows: Map<string, ClientRecord>) {
     [setSelectedRowKeys],
   );
 
-  const selectedClients = useMemo(() => {
-    const out: ClientRecord[] = [];
-    for (const [email, remembered] of selection) {
-      const record = pageRows.get(email) ?? remembered;
-      if (record) out.push(record);
-    }
-    return out;
-  }, [selection, pageRows]);
+  const selectedClients = useMemo(
+    () => [...selection.values()].filter((record) => record !== undefined),
+    [selection],
+  );
 
   let selectedOnPage = 0;
   for (const email of pageRows.keys()) if (selection.has(email)) selectedOnPage++;

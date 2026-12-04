@@ -4,8 +4,17 @@ import { expect, it } from 'vitest';
 import type { ClientRecord } from '@/hooks/useClients';
 import { useClientSelection } from '@/pages/clients/useClientSelection';
 
-function page(...clients: Array<Pick<ClientRecord, 'email' | 'subId'>>) {
-  return new Map(clients.map((c) => [c.email, c as ClientRecord]));
+type Row = Pick<ClientRecord, 'email' | 'subId'> & { id?: number };
+const ids = new Map<string, number>();
+
+// Each email keeps one id unless a test passes another, i.e. a recreated client.
+function page(...clients: Row[]) {
+  return new Map(
+    clients.map((c) => {
+      const id = c.id ?? ids.get(c.email) ?? ids.set(c.email, ids.size + 1).get(c.email)!;
+      return [c.email, { ...c, id } as ClientRecord];
+    }),
+  );
 }
 
 // #7357: a client ticked on page 1 vanished from Subscription Links opened on page 2.
@@ -70,4 +79,22 @@ it('selects and clears only the visible page, keeping other pages picks', () => 
 
   act(() => result.current.selectPage(false));
   expect(result.current.selectedRowKeys).toEqual(['alice', 'amy']);
+});
+
+// A client deleted and recreated under the same email is a different client: the
+// old pick must not silently become the new one.
+it('drops a selection whose email reappears under a new id', () => {
+  const { result, rerender } = renderHook(({ rows }) => useClientSelection(rows), {
+    initialProps: { rows: page({ email: 'alice', subId: 'old', id: 1 }) },
+  });
+
+  act(() => result.current.setSelectedRowKeys(['alice']));
+  rerender({ rows: page({ email: 'bob', subId: 'b' }) });
+  rerender({ rows: page({ email: 'alice', subId: 'new', id: 99 }) });
+
+  expect(result.current.selectedRowKeys).toEqual([]);
+  expect(result.current.selectedClients).toEqual([]);
+
+  act(() => result.current.setSelectedRowKeys(['alice']));
+  expect(result.current.selectedClients.map((c) => [c.id, c.subId])).toEqual([[99, 'new']]);
 });

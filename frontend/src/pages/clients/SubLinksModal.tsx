@@ -102,6 +102,7 @@ export default function SubLinksModal({
     queryFn: ({ signal }) => verifySelectedClients(selected, signal),
     enabled: verifySelection,
     retry: false,
+    staleTime: 0,
     gcTime: 0,
     networkMode: 'always',
     refetchOnMount: 'always',
