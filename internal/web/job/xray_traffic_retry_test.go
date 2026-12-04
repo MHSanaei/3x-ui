@@ -9,20 +9,24 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	stats "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -58,6 +62,52 @@ func startTrafficRetryStats(t *testing.T) (*trafficRetryStats, *grpc.Server, int
 
 func TestXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 	testXrayTrafficPollRetriesRolledBackSample(t)
+}
+
+func TestFlushDrainedTCPInboundKeepsPendingUsageWithoutClaimingDrain(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "drain.db"))
+	db := database.GetDB()
+	client := xray.ClientTraffic{Email: "drain@example.test", Enable: true}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	source := inboundmove.ParticipantRequest{
+		OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), Epoch: 3, InboundID: 17,
+		Role: inboundmove.Source, Resource: "tag:move-source", SnapshotDigest: strings.Repeat("a", 64),
+	}
+	if _, err := inboundmove.ReserveParticipant(t.Context(), db, source); err != nil {
+		t.Fatal(err)
+	}
+	job := NewXrayTrafficJob()
+	job.pending = &xrayTrafficSample{
+		id: "before-source-drain", clients: []*xray.ClientTraffic{{Email: client.Email, Up: 25, Down: 50}},
+	}
+	if err := db.Migrator().DropTable(&model.XrayTrafficReceipt{}); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := job.FlushDrainedTCPInbound(t.Context(), source, nil, "move-source", 8443, nil); id != "" ||
+		err == nil || !strings.Contains(err.Error(), "xray_traffic_receipts") {
+		t.Fatalf("failed pending sample = %q, %v, want receipt write failure", id, err)
+	}
+	if job.pending == nil || job.pending.id != "before-source-drain" {
+		t.Fatal("failed commit lost the pending sample")
+	}
+	if err := db.AutoMigrate(&model.XrayTrafficReceipt{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		id, err := job.FlushDrainedTCPInbound(t.Context(), source, nil, "move-source", 8443, nil)
+		if id != "" || err == nil || err.Error() != "the expected Xray process has no current accounting baseline" {
+			t.Fatalf("flush without an attributable core = %q, %v", id, err)
+		}
+	}
+	var receipt model.XrayTrafficReceipt
+	if err := db.First(&receipt, 1).Error; err != nil || receipt.BatchID != "before-source-drain" {
+		t.Fatalf("pending sample receipt = %+v, %v", receipt, err)
+	}
+	if err := db.First(&client, client.Id).Error; err != nil || client.Up != 25 || client.Down != 50 {
+		t.Fatalf("retried client counters = %d/%d, %v, want 25/50", client.Up, client.Down, err)
+	}
 }
 
 type trafficRetryWebServer struct {
@@ -301,5 +351,78 @@ func testXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 			poll(counter)
 			assertTotals(t, 100+counter)
 		})
+	}
+}
+
+func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+	cleanup, err := testpg.IsolatePackage("online_retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+	db := database.GetDB()
+	inbound := model.Inbound{Tag: "old-core", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'Xray 0.0.0 test'; exit 0; fi\nexec sleep 60\n"
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startCore := func(name string) *xray.Process {
+		t.Helper()
+		core := xray.NewTestProcess(&xray.Config{}, filepath.Join(dir, name+".json"))
+		if err := core.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = core.Stop() })
+		t.Cleanup(service.SetXrayProcessForTest(core))
+		return core
+	}
+	old := startCore("old")
+
+	const failure = "test:fail_pending_commit"
+	callback := db.Callback().Update()
+	if err := callback.Before("gorm:update").Register(failure, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			_ = tx.AddError(errors.New("injected inbound traffic write failure"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job := NewXrayTrafficJob()
+	sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
+		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, nil
+	})
+	if sample != nil || job.pending == nil {
+		t.Fatal("the old core's sample was not retained for retry")
+	}
+	if err := callback.Remove(failure); err != nil {
+		t.Fatal(err)
+	}
+
+	replacement := startCore("replacement")
+	job.Run()
+	if job.pending != nil {
+		t.Fatal("the old core's sample should still commit its accounting delta")
+	}
+	if err := db.First(&inbound, inbound.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if inbound.Up != 11 {
+		t.Fatalf("inbound up=%d, want committed delta 11", inbound.Up)
+	}
+	for _, core := range []*xray.Process{old, replacement} {
+		if emails, tags := core.LocalOnlineSnapshot(time.Now().UnixMilli(), 20_000); emails != nil || tags != nil {
+			t.Fatalf("retry published online state across core replacement: %v / %v", emails, tags)
+		}
 	}
 }

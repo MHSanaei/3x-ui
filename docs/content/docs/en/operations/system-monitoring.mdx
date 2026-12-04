@@ -8,7 +8,7 @@ The overview page combines a current server snapshot with short time-series char
 
 ## Choose a chart window
 
-Each overview chart has the same time-range selector in its upper-right corner. The default is **2m**. The choices are **2m**, **5m**, **30m**, **1h**, **6h**, and **12h**. Changing any selector changes the window on every overview chart.
+Use **Time range** beside **Xray Metrics** to change the window on every overview chart. The choices are **2m**, **5m**, **30m**, **1h**, **6h**, and **12h**. The default is **2m**. This browser remembers your selection for the panel across reloads and panel restarts.
 
 The number of chart points stays capped at 60. Short windows use finer samples; longer windows use averages. At **2m** the charts are live: every status poll, once every 2 seconds, adds a point. A longer window is read from the server's stored history and refreshed once per point, at most once a minute.
 
@@ -19,12 +19,21 @@ The **System history** dialog has per-metric tabs and longer windows: **2m**, **
 The overview charts show:
 
 - CPU use, memory use, swap use, and disk use as percentages.
-- Network upload and download throughput in bytes per second.
+- Network upload and download throughput, in bytes or bits per second (see [Speed units](#speed-units)).
 - Current TCP and UDP connection counts.
 
 System history adds packet rates, disk read/write rates, Xray online clients, and the 1, 5, and 15 minute load averages. CPU and swap follow the panel's resource scope when it runs inside a container; unavailable scoped metrics are left empty instead of being filled with host values.
 
 Chart summaries show the average and peak inside the selected window. For Persian labels, the text and numeric value are isolated separately so right-to-left text direction does not reorder the number or percent sign.
+
+## Speed units
+
+The **B/s | bit/s** switch on the network throughput card changes how network rates are shown. This browser remembers the choice; the default is **B/s**.
+
+- **B/s** uses binary steps: 1 KB/s is 1,024 bytes per second.
+- **bit/s** multiplies the byte rate by 8 and uses SI steps: 1 Kbit/s is 1,000 bits per second, as ISPs and speed tests count. A rate shown as 24.18 MB/s is about 202.84 Mbit/s.
+
+The switch applies to the throughput card, the network chart in **System history**, the live inbound and client speed tags, and the live speeds on the **Nodes** page. Per-node history charts, disk I/O, packet rates, and traffic totals and limits keep their own units.
 
 ## Collection and retention
 

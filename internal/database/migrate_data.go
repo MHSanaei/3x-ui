@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,12 +60,18 @@ func migrationModels() []any {
 		&model.NodeClientIp{},
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
+		&model.NodePendingClientDelete{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},
 		&model.TuicTrafficReceipt{},
 		&model.XrayTrafficReceipt{},
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
+		&model.InboundMoveJob{},
+		&model.InboundMoveCheckpoint{},
+		&model.InboundMoveParticipant{},
+		&model.InboundMoveParticipantAction{},
+		&model.InboundMovePeer{},
 	}
 }
 
@@ -74,6 +81,27 @@ func migrationModels() []any {
 // so a failed migration leaves the destination data unchanged. Source data is
 // left untouched.
 func MigrateData(srcPath, dstDSN string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), MaintenanceWait)
+	defer cancel()
+	lease, err := AcquirePostgresMaintenance(ctx, dstDSN, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	return lease.MigrateData(srcPath, dstDSN)
+}
+
+// MigrateData copies into PostgreSQL while the destination connection holds an execution fence.
+func (l *MaintenanceLease) MigrateData(srcPath, dstDSN string) error {
+	return l.migrateData(srcPath, dstDSN, false)
+}
+
+// RestoreSQLiteData copies into a target already marked for restore recovery.
+func (l *MaintenanceLease) RestoreSQLiteData(srcPath, dstDSN string) error {
+	return l.migrateData(srcPath, dstDSN, true)
+}
+
+func (l *MaintenanceLease) migrateData(srcPath, dstDSN string, restoring bool) error {
 	if _, err := os.Stat(srcPath); err != nil {
 		return fmt.Errorf("source sqlite not found at %s: %w", srcPath, err)
 	}
@@ -107,6 +135,22 @@ func MigrateData(srcPath, dstDSN string) error {
 	defer dstSQL.Close()
 	dstSQL.SetConnMaxLifetime(time.Hour)
 
+	return l.WithPostgresWork(dst, func(conn *gorm.DB) error {
+		pending, err := PendingPostgresRestoreForSchema(conn)
+		if err != nil {
+			return err
+		}
+		if pending && !restoring {
+			return ErrPostgresRestorePending
+		}
+		if restoring && !pending {
+			return errors.New("PostgreSQL restore must be marked pending before copying data")
+		}
+		return copyMigrationData(src, conn)
+	})
+}
+
+func copyMigrationData(src, dst *gorm.DB) error {
 	log.Println("Creating destination schema...")
 	for _, m := range migrationModels() {
 		if err := dst.AutoMigrate(m); err != nil {
@@ -141,7 +185,7 @@ func MigrateData(srcPath, dstDSN string) error {
 			totalRows += n
 			log.Printf("  %-32s %d rows", reflect.TypeOf(m).Elem().Name(), n)
 		}
-		return nil
+		return restartInboundMoveSequence(tx)
 	})
 	if txErr != nil {
 		return txErr
@@ -155,6 +199,26 @@ func MigrateData(srcPath, dstDSN string) error {
 
 	log.Printf("Migration complete: %d rows across %d tables.", totalRows, len(migrationModels()))
 	log.Println("Set XUI_DB_TYPE=postgres and XUI_DB_DSN=... in /etc/default/x-ui, then restart x-ui.")
+	return nil
+}
+
+// ALTER SEQUENCE RESTART is transactional in PostgreSQL. The copied history
+// and its epoch floor must become visible together.
+func restartInboundMoveSequence(tx *gorm.DB) error {
+	var statement string
+	if err := tx.Raw(`
+		SELECT format('ALTER SEQUENCE %s RESTART WITH %s', seq::regclass, next_epoch)
+		FROM (SELECT pg_get_serial_sequence('inbound_move_jobs', 'id') AS seq,
+		             COALESCE(MAX(id), 0) + 1 AS next_epoch FROM inbound_move_jobs) AS epoch
+		WHERE seq IS NOT NULL`).Scan(&statement).Error; err != nil {
+		return fmt.Errorf("read inbound move epoch sequence: %w", err)
+	}
+	if statement == "" {
+		return errors.New("inbound move epoch sequence is missing")
+	}
+	if err := tx.Exec(statement).Error; err != nil {
+		return fmt.Errorf("restart inbound move epoch sequence: %w", err)
+	}
 	return nil
 }
 
@@ -225,6 +289,18 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	}
 	order := strings.Join(stmt.Schema.PrimaryFieldDBNames, ", ")
 	table := stmt.Schema.Table
+	switch mdl.(type) {
+	case *model.NodePendingClientDelete, *model.InboundMoveJob, *model.InboundMoveCheckpoint,
+		*model.InboundMoveParticipant, *model.InboundMoveParticipantAction, *model.InboundMovePeer:
+		// Older backups can predate these tables; the destination starts empty.
+		tables, err := src.Migrator().GetTables()
+		if err != nil {
+			return 0, err
+		}
+		if !slices.Contains(tables, table) {
+			return 0, nil
+		}
+	}
 	columns := stmt.Schema.DBNames
 
 	ctx := context.Background()
@@ -296,6 +372,11 @@ func resetPostgresSequences(dst *gorm.DB) error {
 // composite-PK tables are skipped — Postgres rejects MAX(id) at parse time and logs it (#5665).
 func resyncPostgresSequences(db *gorm.DB, models []any) error {
 	for _, m := range models {
+		// The ownership sequence is repaired transactionally by migration.
+		// A best-effort reset must not rewind it during startup or after copy.
+		if _, ok := m.(*model.InboundMoveJob); ok {
+			continue
+		}
 		t, ok := tableWithIdColumn(db, m)
 		if !ok {
 			continue

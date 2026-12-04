@@ -33,9 +33,15 @@ const (
 	// an older node ignores them and keeps only the client's first peer.
 	CapWireguardDevices = "wg-devices"
 	// CapTrafficSnapshot marks a node that serves revisioned traffic snapshots.
-	CapTrafficSnapshot = "traffic-snapshot-v1"
+	CapTrafficSnapshot     = "traffic-snapshot-v1"
+	CapClientDeleteOutcome = "client-delete-outcome-v1"
+	CapBoundClientDelete   = "bound-client-delete-v1"
+	CapScopedInboundRemark = "scoped-inbound-remark-v1"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapScopedInboundRemark
+
+	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
+	MaxDeleteFenceEmails = 64
 
 	// maxDecodeBytes bounds in-memory decompression to defuse a zstd bomb from
 	// an (authenticated) node-API caller.

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -152,6 +153,7 @@ type managed struct {
 	tag          string
 	structuralFP string
 	secretsFP    string
+	clientNames  map[string]struct{}
 	apiPort      int
 	apiToken     string
 	last         map[string]clientCounters
@@ -162,8 +164,9 @@ type managed struct {
 
 // Manager owns the set of running mtg processes keyed by inbound id.
 type Manager struct {
-	mu    sync.Mutex
-	procs map[int]*managed
+	credentialEpoch atomic.Uint64
+	mu              sync.Mutex
+	procs           map[int]*managed
 	// swept records that the one-time startup cleanup of orphaned mtg
 	// processes (survivors of a previous x-ui run) has already run.
 	swept bool
@@ -282,6 +285,8 @@ const (
 func (m *Manager) Ensure(inst Instance) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.sweepOrphansLocked()
 	return m.ensureLocked(inst)
 }
@@ -340,13 +345,21 @@ func (m *Manager) ensureLocked(inst Instance) error {
 			if applySecrets(cur.apiPort, cur.apiToken, inst) {
 				cur.tag = inst.Tag
 				cur.secretsFP = secFP
+				cur.clientNames = inst.clientNames()
 				logger.Infof("mtproto: applied secret update to inbound %d in place", inst.Id)
 				return nil
+			}
+			// An interrupted reload leaves either the old or new secrets loaded.
+			cur.secretsFP = ""
+			for name := range inst.clientNames() {
+				cur.clientNames[name] = struct{}{}
 			}
 			logger.Warningf("mtproto: live secret update unavailable for inbound %d, restarting", inst.Id)
 			fallthrough
 		case ensureRestart:
-			_ = cur.proc.Stop()
+			if err := cur.proc.Stop(); err != nil && cur.proc.IsRunning() {
+				return err
+			}
 			delete(m.procs, inst.Id)
 		}
 	}
@@ -371,6 +384,7 @@ func (m *Manager) ensureLocked(inst Instance) error {
 		tag:          inst.Tag,
 		structuralFP: structFP,
 		secretsFP:    secFP,
+		clientNames:  inst.clientNames(),
 		apiPort:      apiPort,
 		apiToken:     apiToken,
 		last:         map[string]clientCounters{},
@@ -379,12 +393,39 @@ func (m *Manager) ensureLocked(inst Instance) error {
 	return nil
 }
 
+func (inst Instance) clientNames() map[string]struct{} {
+	names := make(map[string]struct{}, len(inst.Secrets))
+	for _, secret := range inst.Secrets {
+		names[secret.Name] = struct{}{}
+	}
+	return names
+}
+
+// ClientPresence reports whether a managed process could still accept this client.
+func (m *Manager) ClientPresence(email string) (present, known bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cur := range m.procs {
+		if cur.proc.IsRunning() {
+			if _, ok := cur.clientNames[email]; ok {
+				return true, true
+			}
+		}
+	}
+	return false, m.swept
+}
+
 // Remove stops and forgets the mtg process for an inbound id.
 func (m *Manager) Remove(id int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	if cur, ok := m.procs[id]; ok {
-		_ = cur.proc.Stop()
+		if err := cur.proc.Stop(); err != nil && cur.proc.IsRunning() {
+			logger.Warningf("mtproto: stopping inbound %d failed: %v", id, err)
+			return
+		}
 		delete(m.procs, id)
 		_ = os.Remove(configPathForID(id))
 		logger.Infof("mtproto: stopped mtg for inbound %d", id)
@@ -397,6 +438,8 @@ func (m *Manager) Remove(id int) {
 func (m *Manager) Reconcile(desired []Instance) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.sweepOrphansLocked()
 	want := make(map[int]struct{}, len(desired))
 	for _, inst := range desired {
@@ -404,7 +447,10 @@ func (m *Manager) Reconcile(desired []Instance) {
 	}
 	for id, cur := range m.procs {
 		if _, ok := want[id]; !ok {
-			_ = cur.proc.Stop()
+			if err := cur.proc.Stop(); err != nil && cur.proc.IsRunning() {
+				logger.Warningf("mtproto: stopping inbound %d failed: %v", id, err)
+				continue
+			}
 			delete(m.procs, id)
 			_ = os.Remove(configPathForID(id))
 		}
@@ -420,6 +466,8 @@ func (m *Manager) Reconcile(desired []Instance) {
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	for id, cur := range m.procs {
 		_ = cur.proc.Stop()
 		_ = os.Remove(configPathForID(id))
@@ -429,7 +477,8 @@ func (m *Manager) StopAll() {
 
 // CollectTraffic scrapes each running mtg /stats endpoint for the byte deltas since the
 // previous scrape, per client and per inbound's fronted connections, and the online emails.
-func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
+// The returned tags identify inbounds whose scrape succeeded, including idle ones.
+func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string, []string) {
 	type snap struct {
 		id       int
 		apiPort  int
@@ -453,7 +502,7 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 
 	var out []Traffic
 	var fronted []FrontedTraffic
-	var online []string
+	var online, observedTags []string
 	now := time.Now().Unix()
 	for _, s := range snaps {
 		stats, ok := scrapeStats(s.apiPort, s.apiToken)
@@ -466,6 +515,7 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 			m.mu.Unlock()
 			continue
 		}
+		observedTags = append(observedTags, s.tag)
 		newLast := make(map[string]clientCounters, len(stats.Users))
 		for email, u := range stats.Users {
 			now := u.counters()
@@ -495,7 +545,7 @@ func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 		}
 		m.mu.Unlock()
 	}
-	return out, fronted, online
+	return out, fronted, online, observedTags
 }
 
 // ClientIPs returns the addresses mtg reported connected at the last scrape,
@@ -538,6 +588,9 @@ func activeIPsSince(prev map[string]map[string]int64, users map[string]statsUser
 	}
 	return out
 }
+
+// CredentialEpoch changes around each credential inventory mutation.
+func (m *Manager) CredentialEpoch() uint64 { return m.credentialEpoch.Load() }
 
 func (m *Manager) HasRunning() bool {
 	m.mu.Lock()

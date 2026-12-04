@@ -18,6 +18,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/mtproto"
@@ -199,6 +200,32 @@ func (s *InboundService) GetInbounds(userId int) ([]*model.Inbound, error) {
 	return inbounds, nil
 }
 
+// InboundClientStatsOverLimit probes direct stats and eligible sibling counters
+// without fetching inbound settings or materializing stats.
+func (s *InboundService) InboundClientStatsOverLimit(userID, limit int) (bool, error) {
+	var count int
+	// Exact email matches include every row eligible for backfill. Case folding
+	// can only reduce the number actually appended by backfillClientStats.
+	err := database.GetDB().Raw(`
+		SELECT COUNT(*) FROM (
+			SELECT 1
+			FROM inbounds AS ib
+			JOIN client_traffics AS stats ON stats.inbound_id = ib.id
+			WHERE ib.user_id = ?
+			UNION ALL
+			SELECT 1
+			FROM inbounds AS ib
+			JOIN client_inbounds AS link ON link.inbound_id = ib.id
+			JOIN clients AS client ON client.id = link.client_id
+			JOIN client_traffics AS stats ON stats.email = client.email
+			WHERE ib.user_id = ? AND client.email <> ''
+				AND (stats.inbound_id <> ib.id OR stats.inbound_id IS NULL)
+			LIMIT ?
+		) AS candidate_stats
+	`, userID, userID, limit+1).Row().Scan(&count)
+	return count > limit, err
+}
+
 func (s *InboundService) getInboundsFromDB(db *gorm.DB, userId int) ([]*model.Inbound, error) {
 	var inbounds []*model.Inbound
 	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
@@ -245,8 +272,7 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 // for the edit/info/qr/export/clone flows that need it.
 func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	db := database.GetDB()
-	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
+	inbounds, err := loadSlimInboundRows(db, userId)
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -257,14 +283,11 @@ func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	s.annotateLocalOriginGuid(inbounds)
 	// Top up stats rows owned by sibling inbounds (multi-attached clients)
 	// so the list's depleted/expiring badges see every client; the UUID/SubId
-	// enrichment stays skipped. Must run before slimming strips the settings.
+	// enrichment stays skipped.
 	s.backfillClientStats(db, inbounds)
 	// Slim feeds the panel UI only (masters poll the full list), so the badge
 	// math may see the cross-panel totals a master pushed.
 	s.overlayInboundsClientStats(db, inbounds)
-	for _, ib := range inbounds {
-		ib.Settings = slimSettingsClients(ib.Settings)
-	}
 	return inbounds, nil
 }
 
@@ -376,6 +399,17 @@ type InboundOption struct {
 	Listen            string `json:"listen,omitempty"`
 	ShareAddr         string `json:"shareAddr,omitempty"`
 	ShareAddrStrategy string `json:"shareAddrStrategy,omitempty"`
+}
+
+// GetInboundCatalog selects the fields needed for remote inbound lookup and reconciliation.
+func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundOption, error) {
+	catalog := make([]runtime.RemoteInboundOption, 0)
+	err := database.GetDB().Model(&model.Inbound{}).
+		Select("id", "tag", "remark", "listen", "protocol", "port").
+		Where("user_id = ?", userID).
+		Order("id ASC").
+		Find(&catalog).Error
+	return catalog, err
 }
 
 func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) {
@@ -1652,6 +1686,13 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	return inbound, needRestart, err
 }
 
+func differentInboundHosts(a, b *int) bool {
+	if a == nil || b == nil {
+		return a != b
+	}
+	return *a != *b
+}
+
 func (s *InboundService) DelInbound(id int) (bool, error) {
 	defer InvalidateSubData()
 	needRestart, nodePush, err := s.delInbound(id)
@@ -1711,6 +1752,17 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	}
 
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var stored model.Inbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "node_id", "tag").
+			Where("id = ?", id).Find(&stored).Error; err != nil {
+			return err
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
+			return err
+		}
+		if loadErr == nil && stored.Id != 0 && (differentInboundHosts(ib.NodeID, stored.NodeID) || ib.Tag != stored.Tag) {
+			return inboundmove.ErrIdentityMismatch
+		}
 		if err := s.deleteInboundRow(tx, id); err != nil {
 			return err
 		}
@@ -1925,28 +1977,46 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	db := database.GetDB()
-	// Enabling puts this row's ports into the running config, and the guards ran
-	// only if it was saved: a restored or hand-edited row reaches it unchecked.
-	if enable && inbound.NodeID == nil {
-		conflict, err := checkPortConflictTx(db, inbound, inbound.Id)
-		if err != nil {
-			return false, err
+	changed := false
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var stored model.Inbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&stored, id).Error; err != nil {
+			return err
 		}
-		if conflict != nil {
-			return false, common.NewError(conflict.String())
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
+			return err
 		}
-	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
+		if differentInboundHosts(inbound.NodeID, stored.NodeID) || inbound.Tag != stored.Tag {
+			return inboundmove.ErrIdentityMismatch
+		}
+		inbound = &stored
+		if inbound.Enable == enable {
+			return nil
+		}
+		// A restored or hand-edited row may reach activation with unchecked ports.
+		if enable && inbound.NodeID == nil {
+			conflict, err := checkPortConflictTx(tx, inbound, id)
+			if err != nil {
+				return err
+			}
+			if conflict != nil {
+				return common.NewError(conflict.String())
+			}
+		}
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("enable", enable).Error; err != nil {
 			return err
 		}
+		changed = true
 		if inbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
 	}); err != nil {
 		return false, err
+	}
+	if !changed {
+		return false, nil
 	}
 	inbound.Enable = enable
 
@@ -2134,8 +2204,14 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		// Re-read inside the writer: a traffic tick since the read above moved the
 		// counters and may have renewed or disabled clients.
 		stored := &model.Inbound{}
-		if err := tx.First(stored, inbound.Id).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(stored, inbound.Id).Error; err != nil {
 			return err
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, stored.Id); err != nil {
+			return err
+		}
+		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
+			return inboundmove.ErrIdentityMismatch
 		}
 		running := *stored
 		oldInbound = stored
@@ -2605,6 +2681,7 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 
 	// Drop stats rows for removed emails — but not when a sibling inbound
 	// still references the email, since the row is the shared accumulator.
+	var removedIPs []string
 	for i := range oldClients {
 		email := oldClients[i].Email
 		if email == "" {
@@ -2623,11 +2700,11 @@ func (s *InboundService) updateClientTraffics(tx *gorm.DB, inboundId int, oldCli
 		if err := s.DelClientStat(tx, email); err != nil {
 			return err
 		}
-		// Keep inbound_client_ips in sync when the inbound edit drops an
-		// email, so the IP-limit job doesn't keep a ghost tracking row (#4963).
-		if err := s.DelClientIPs(tx, email); err != nil {
-			return err
-		}
+		removedIPs = append(removedIPs, email)
+	}
+	// The IP-limit job must not keep tracking removed clients (#4963).
+	if err := s.delClientIPsByEmails(tx, removedIPs); err != nil {
+		return err
 	}
 	keptEmails := make([]string, 0, len(newClients))
 	keptClients := make(map[string]*model.Client, len(newClients))

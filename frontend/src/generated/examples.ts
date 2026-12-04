@@ -508,13 +508,136 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "BulkAdjustResult": {
     "adjusted": 2,
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "externalLinks": null,
-    "skipped": []
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [],
+    "skippedCount": 0
+  },
+  "BulkAttachResult": {
+    "attached": [
+      ""
+    ],
+    "deleteOutcome": "",
+    "deletePendingReason": "",
+    "errors": [
+      ""
+    ],
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      ""
+    ]
+  },
+  "BulkCreateReport": {
+    "email": "",
+    "reason": ""
+  },
+  "BulkCreateResult": {
+    "created": 0,
+    "deleteOutcome": "",
+    "deletePendingReason": "",
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      {
+        "email": "",
+        "reason": ""
+      }
+    ]
+  },
+  "BulkDeleteReport": {
+    "email": "",
+    "reason": ""
+  },
+  "BulkDeleteResult": {
+    "deleteOutcome": "",
+    "deletePendingReason": "",
+    "deleted": 0,
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      {
+        "email": "",
+        "reason": ""
+      }
+    ],
+    "skippedCount": 0
+  },
+  "BulkDetachResult": {
+    "deleteOutcome": "",
+    "deletePendingReason": "",
+    "detached": [
+      ""
+    ],
+    "errors": [
+      ""
+    ],
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      ""
+    ]
   },
   "BulkExternalLinksResult": {
     "added": 4,
     "errors": 0,
     "skipped": 0
+  },
+  "BulkSetEnableReport": {
+    "email": "",
+    "reason": ""
+  },
+  "BulkSetEnableResult": {
+    "changed": 0,
+    "deleteOutcome": "",
+    "deletePendingReason": "",
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ],
+    "skipped": [
+      {
+        "email": "",
+        "reason": ""
+      }
+    ]
   },
   "Client": {
     "adTag": "0123456789abcdef0123456789abcdef",
@@ -579,11 +702,34 @@ export const EXAMPLES: Record<string, unknown> = {
     "oldValue": "10737418240",
     "source": "panel"
   },
+  "ClientEmailSuggestions": {
+    "emails": [
+      "alice@example.com",
+      "bob@example.com"
+    ]
+  },
   "ClientInbound": {
     "clientId": 0,
     "createdAt": 0,
     "flowOverride": "",
     "inboundId": 0
+  },
+  "ClientNodeApplyOutcome": {
+    "nodeId": 7,
+    "reason": "timeout",
+    "status": "pending"
+  },
+  "ClientNodeApplyResponse": {
+    "deleteOutcome": "",
+    "deletePendingReason": "",
+    "nodePending": true,
+    "nodeResults": [
+      {
+        "nodeId": 7,
+        "reason": "timeout",
+        "status": "pending"
+      }
+    ]
   },
   "ClientNodeUsage": {
     "down": 2097152,
@@ -817,6 +963,43 @@ export const EXAMPLES: Record<string, unknown> = {
     "onlineCount": 1,
     "total": 2000
   },
+  "DetachCandidate": {
+    "comment": "",
+    "email": "",
+    "enable": false,
+    "id": 0,
+    "inScope": false
+  },
+  "DetachCandidatePage": {
+    "attached": 0,
+    "items": [
+      {
+        "comment": "",
+        "email": "",
+        "enable": false,
+        "id": 0,
+        "inScope": false
+      }
+    ],
+    "total": 0
+  },
+  "DetachJobStatus": {
+    "error": "",
+    "processed": 0,
+    "result": null,
+    "running": false,
+    "total": 0
+  },
+  "DetachScopeSummary": {
+    "scopeToken": "",
+    "total": 0
+  },
+  "DetachSelectionResult": {
+    "detached": 0,
+    "errors": 0,
+    "nodePending": false,
+    "skipped": 0
+  },
   "ExternalLinkInput": {
     "enable": true,
     "expiryTime": 0,
@@ -876,6 +1059,42 @@ export const EXAMPLES: Record<string, unknown> = {
     "file": "geosite.dat",
     "reason": "categoryMissing",
     "token": "geosite:blabla"
+  },
+  "GroupClientPage": {
+    "items": [
+      {
+        "comment": "Example client",
+        "email": "alice",
+        "enable": true,
+        "group": "staff",
+        "id": 1,
+        "inScope": true,
+        "subId": "example-sub-id"
+      }
+    ],
+    "maxId": 0,
+    "scopeToken": "",
+    "total": 120
+  },
+  "GroupClientRow": {
+    "comment": "Example client",
+    "email": "alice",
+    "enable": true,
+    "group": "staff",
+    "id": 1,
+    "inScope": true,
+    "subId": "example-sub-id"
+  },
+  "GroupClientSelection": {
+    "clientIds": [
+      0
+    ],
+    "excludedClientIds": [
+      0
+    ],
+    "mode": "allMatching",
+    "scopeToken": "",
+    "search": ""
   },
   "HappLinkResult": {
     "encryptedLink": "happ://crypt5/example"
@@ -1061,6 +1280,32 @@ export const EXAMPLES: Record<string, unknown> = {
     "sortOrder": 0,
     "xver": 0
   },
+  "InboundInfoPage": {
+    "inbound": null,
+    "peerOffset": 50,
+    "totalPeers": 120
+  },
+  "InboundMovePreview": {
+    "clientCount": 80,
+    "inboundId": 42,
+    "port": 443,
+    "snapshotDigest": "",
+    "sourceAddress": "192.0.2.1",
+    "sourceName": "Master",
+    "sourceNodeId": 0,
+    "targetAddress": "192.0.2.2",
+    "targetName": "Edge",
+    "targetNodeId": 2,
+    "wasEnabled": true
+  },
+  "InboundMoveStatus": {
+    "inboundId": 0,
+    "operationId": "",
+    "phase": "",
+    "sourceNodeId": 0,
+    "step": "",
+    "targetNodeId": 0
+  },
   "InboundOption": {
     "awgServer": null,
     "enable": true,
@@ -1173,6 +1418,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "remark": "",
     "scheme": "https",
     "status": "online",
+    "telemetry": null,
     "tlsVerifyMode": "verify",
     "transitive": false,
     "unavailableMetrics": [
@@ -1200,10 +1446,35 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 10737418240,
     "up": 1048576
   },
+  "NodeFleetCounts": {
+    "activeCount": 90,
+    "clientCount": 100,
+    "depletedCount": 2,
+    "disabledCount": 8,
+    "inboundCount": 8,
+    "onlineComplete": null,
+    "onlineCount": 20
+  },
   "NodeInboundTraffic": {
     "down": 0,
     "id": 1,
     "up": 0
+  },
+  "NodeMasterView": {
+    "counts": {
+      "activeCount": 90,
+      "clientCount": 100,
+      "depletedCount": 2,
+      "disabledCount": 8,
+      "inboundCount": 8,
+      "onlineComplete": null,
+      "onlineCount": 20
+    },
+    "panelVersion": "v3.12.0",
+    "telemetry": null,
+    "xrayError": "",
+    "xrayState": "running",
+    "xrayVersion": "26.1.1"
   },
   "NodeMutationRequest": {
     "address": "",
@@ -1225,6 +1496,43 @@ export const EXAMPLES: Record<string, unknown> = {
     "scheme": "http",
     "tlsVerifyMode": "verify"
   },
+  "NodeOnlineObservation": {
+    "failure": "fetch",
+    "observedAt": 1735689600000,
+    "status": "fresh",
+    "synced": 5,
+    "total": 9
+  },
+  "NodeOverview": {
+    "fleet": {
+      "activeCount": 90,
+      "clientCount": 100,
+      "depletedCount": 2,
+      "disabledCount": 8,
+      "inboundCount": 8,
+      "onlineComplete": null,
+      "onlineCount": 20
+    },
+    "master": {
+      "counts": {
+        "activeCount": 90,
+        "clientCount": 100,
+        "depletedCount": 2,
+        "disabledCount": 8,
+        "inboundCount": 8,
+        "onlineComplete": null,
+        "onlineCount": 20
+      },
+      "panelVersion": "v3.12.0",
+      "telemetry": null,
+      "xrayError": "",
+      "xrayState": "running",
+      "xrayVersion": "26.1.1"
+    },
+    "nodes": [
+      null
+    ]
+  },
   "NodeSnapshotAttachment": {
     "email": "user1",
     "inboundId": 1
@@ -1239,6 +1547,25 @@ export const EXAMPLES: Record<string, unknown> = {
     "inbounds": [
       null
     ]
+  },
+  "NodeTelemetry": {
+    "cpuPct": 12.5,
+    "load1": 0.25,
+    "load15": 0.12,
+    "load5": 0.18,
+    "logicalCores": 8,
+    "memAvailableBytes": 1073741824,
+    "memTotalBytes": 4294967296,
+    "memUsedBytes": 2147483648,
+    "netDown": 2048,
+    "netUp": 1024,
+    "physicalCores": 4,
+    "resourceScope": "container",
+    "sampleAgeMillis": 125,
+    "sampledAt": 1700000000000,
+    "tcpCount": 75,
+    "udpCount": 12,
+    "uptimeSecs": 3600
   },
   "NodeTrafficSnapshotV1": {
     "activeInboundTree": {},
@@ -1306,6 +1633,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "netDown": 1048576,
     "netUp": 2097152,
     "onlineCount": 5,
+    "onlineObservation": null,
     "onlineTotalCount": 9,
     "outboundTag": "direct",
     "panelVersion": "v3.x.x",
@@ -1315,6 +1643,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "remark": "Primary edge",
     "scheme": "https",
     "status": "online",
+    "telemetry": null,
     "tlsVerifyMode": "verify",
     "transitive": false,
     "unavailableMetrics": [
@@ -1443,6 +1772,14 @@ export const EXAMPLES: Record<string, unknown> = {
     ],
     "target": "old.example.com:443"
   },
+  "RemoteInboundOption": {
+    "id": 7,
+    "listen": "127.0.0.1",
+    "port": 443,
+    "protocol": "vless",
+    "remark": "VLESS-443",
+    "tag": "in-443"
+  },
   "ServerSettings": {
     "contentPaddingAddition": "",
     "disableCookies": false,
@@ -1542,6 +1879,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "panelVersion": "",
     "publicIP": null,
     "resourceScope": "",
+    "sampleAgeMillis": 125,
     "swap": null,
     "tcpCount": 0,
     "udpCount": 0,

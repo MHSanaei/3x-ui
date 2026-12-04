@@ -130,10 +130,15 @@ func seedSnapshotMaster(t *testing.T, source *gorm.DB, nodeCount int) {
 func TestNodeSnapshotCycleScale(t *testing.T) {
 	for _, n := range scaleSizes(t, 1000, 10000, 20000) {
 		for _, inbounds := range []int{1, 8} {
-			for _, nodes := range []int{1, 2} {
+			for _, nodes := range []int{1, 2, 4} {
 				t.Run(fmt.Sprintf("%d/%d/%d", n, inbounds, nodes), func(t *testing.T) {
 					source, _ := snapshotSourceFixture(t, n, inbounds)
 					db := database.GetDB()
+					measureWriter := os.Getenv("XUI_SNAPSHOT_WRITER_BENCH") == "1"
+					if measureWriter {
+						startSerializedWriter(t)
+						initBenchForeground(t, db)
+					}
 					for _, mode := range []string{"legacy", "compact"} {
 						if selected := os.Getenv("XUI_SNAPSHOT_MODE"); selected != "" && mode != selected {
 							continue
@@ -252,6 +257,10 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 									t.Fatal(err)
 								}
 							}
+							var stopForeground func() (foregroundLatencies, error)
+							if measureWriter {
+								stopForeground = sampleForegroundWrites(t.Context())
+							}
 							var times []float64
 							var allocated, allocs uint64
 							for range 12 {
@@ -269,6 +278,13 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 								runtime.ReadMemStats(&after)
 								allocated += after.TotalAlloc - before.TotalAlloc
 								allocs += after.Mallocs - before.Mallocs
+							}
+							if stopForeground != nil {
+								samples, err := stopForeground()
+								if err != nil {
+									t.Fatal(err)
+								}
+								t.Logf("FOREGROUND scenario=%s nodes=%d %s", scenario, nodes, samples)
 							}
 							if profile != nil {
 								pprof.StopCPUProfile()

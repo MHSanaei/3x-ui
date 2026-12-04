@@ -133,6 +133,7 @@ func TestRemoteSnapshotRejectsUnknownPartialAndRecovers(t *testing.T) {
 func TestRemoteSnapshotConcurrentWaitHonorsDeadline(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
 		close(entered)
 		<-release
 		fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
@@ -155,6 +156,73 @@ func TestRemoteSnapshotConcurrentWaitHonorsDeadline(t *testing.T) {
 	}
 }
 
+func TestRemoteSnapshotRetainsRevisionAcrossInterruptedBody(t *testing.T) {
+	var tick atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		switch tick.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+		case 2:
+			w.Header().Set("Content-Length", "1000")
+			fmt.Fprint(w, `{"success":true`)
+		case 3:
+			if got := req.URL.Query().Get("revision"); got != "one" {
+				t.Errorf("recovery requested revision %q, want one", got)
+			}
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","clients":[],"inboundTraffic":[]}}`)
+		}
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	first, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if partial, err := remote.FetchTrafficSnapshot(t.Context()); err == nil || partial != nil {
+		t.Fatalf("accepted interrupted body: %+v %v", partial, err)
+	}
+	last, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil || last.StructuralRevision != first.StructuralRevision {
+		t.Fatalf("compact recovery failed: %+v %v", last, err)
+	}
+}
+
+func TestRemoteSnapshotRetainsRevisionAcrossHeaderTimeout(t *testing.T) {
+	var tick atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		switch tick.Add(1) {
+		case 1:
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"known","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+		case 2:
+			<-req.Context().Done()
+		default:
+			if got := req.URL.Query().Get("revision"); got != "known" {
+				t.Errorf("recovery revision = %q, want known", got)
+			}
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"known","clients":[],"inboundTraffic":[]}}`)
+		}
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	first, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if snapshot, err := remote.FetchTrafficSnapshot(ctx); snapshot != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("header timeout: %+v %v", snapshot, err)
+	}
+	recovered, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil || recovered.StructuralRevision != first.StructuralRevision {
+		t.Fatalf("compact recovery: %+v %v", recovered, err)
+	}
+}
+
 func TestSnapshotExpansionRequiresCompleteCounters(t *testing.T) {
 	structure := &NodeSnapshotStructure{Inbounds: []*model.Inbound{{Id: 1}, {Id: 2}}, Attachments: []NodeSnapshotAttachment{{InboundID: 2, Email: "shared"}}}
 	wire := NodeTrafficSnapshotV1{InboundTraffic: []NodeInboundTraffic{{ID: 1}}, Clients: []NodeClientTraffic{}}
@@ -169,6 +237,37 @@ func TestSnapshotExpansionRequiresCompleteCounters(t *testing.T) {
 	}
 	if len(snap.Inbounds[0].ClientStats) != 2 || len(snap.Inbounds[1].ClientStats) != 2 || snap.Inbounds[1].ClientStats[1].Up != 50 {
 		t.Fatalf("lost shared/orphan stats: %+v", snap.Inbounds)
+	}
+}
+
+func TestColdSnapshotRetryBudgetResetsAfterCompleteFetch(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		if calls.Add(1) <= 3 {
+			w.Header().Set("Content-Length", "1000")
+			fmt.Fprint(w, `{"success":true`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"cold","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	const normal = 5 * time.Second
+	for _, want := range []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second} {
+		if snap, err := remote.FetchTrafficSnapshot(t.Context()); err == nil || snap != nil {
+			t.Fatalf("accepted interrupted cold snapshot: %+v %v", snap, err)
+		}
+		if got := remote.SnapshotFetchBudget(normal); got != want {
+			t.Fatalf("cold budget = %v, want %v", got, want)
+		}
+	}
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := remote.SnapshotFetchBudget(normal); got != normal {
+		t.Fatalf("recovered budget = %v, want %v", got, normal)
 	}
 }
 
@@ -192,5 +291,45 @@ func TestRemoteSnapshotRejectsTruncatedUnchangedCounters(t *testing.T) {
 	partial, err := remote.FetchTrafficSnapshot(context.Background())
 	if partial != nil || err == nil || err.Error() != "traffic snapshot omitted client counters" {
 		t.Fatalf("partial counters could reach full merge: %+v %v", partial, err)
+	}
+}
+
+func TestLegacySnapshotOnlyUnsupportedActivityEnablesNodeWideAttribution(t *testing.T) {
+	for _, code := range []int{200, 404, 405, 403, 500} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/panel/api/inbounds/list", "/panel/api/clients/onlines":
+					fmt.Fprint(w, `{"success":true,"obj":[]}`)
+				case "/panel/api/clients/onlinesByGuid":
+					http.NotFound(w, req)
+				case "/panel/api/clients/activeInbounds":
+					if code == http.StatusOK {
+						fmt.Fprint(w, `{"success":true,"obj":{"online-guid":[],"legacy-descendant":null}}`)
+					} else {
+						w.WriteHeader(code)
+					}
+				default:
+					fmt.Fprint(w, `{"success":true,"obj":{}}`)
+				}
+			}))
+			defer server.Close()
+			remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+			snapshot, err := remote.FetchTrafficSnapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := code == 404 || code == 405; snapshot.LegacyInboundActivity != want {
+				t.Fatalf("legacy activity=%v, want %v", snapshot.LegacyInboundActivity, want)
+			}
+			if code == http.StatusOK {
+				if idle := snapshot.ActiveInboundTree["online-guid"]; idle == nil || len(idle) != 0 {
+					t.Fatalf("lost successful idle sample: %v", snapshot.ActiveInboundTree)
+				}
+				if legacy, present := snapshot.ActiveInboundTree["legacy-descendant"]; !present || legacy != nil {
+					t.Fatalf("lost confirmed legacy descendant: %v", snapshot.ActiveInboundTree)
+				}
+			}
+		})
 	}
 }

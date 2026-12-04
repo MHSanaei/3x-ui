@@ -27,6 +27,14 @@ func dropSnapshotRevisionTriggers(db *gorm.DB) error {
 				}
 			}
 		}
+		if err := dropMembershipRevisionTriggers(tx); err != nil {
+			return err
+		}
+		// A concurrent reader or a process restarting after interrupted DDL
+		// must not trust tokens from before the triggers were removed.
+		if tx.Migrator().HasTable(membershipRevisionTable) {
+			return tx.Exec("DELETE FROM " + membershipRevisionTable).Error
+		}
 		return nil
 	})
 }
@@ -86,6 +94,6 @@ func migrateSnapshotRevisions(db *gorm.DB) error {
 				}
 			}
 		}
-		return nil
+		return migrateMembershipRevisions(tx)
 	})
 }
