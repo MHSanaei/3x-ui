@@ -1,16 +1,109 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
+
+func TestReconcileNodeKeepsStagedMoveDestination(t *testing.T) {
+	db := initNodeSnapshotDB(t, t.TempDir()+"/move-reconcile.db")
+	ts, deleted := fakeNodePanel(t, map[string]int{"move-target": 101, "orphan": 102})
+	node := reconcileTestNode(t, ts, "destination", "all", nil)
+	seedInboundConflictNode(t, "move-target", "", 4443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, nil)
+	var inbound model.Inbound
+	if err := db.Where("tag = ?", "move-target").First(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	plan := inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, DestinationNodeID: node.Id,
+		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}
+	svc := &InboundService{}
+	turn := reserveNodeConfigTurn(node.Id, 0, nodeFullReconcile)
+	t.Cleanup(turn.release)
+	wait, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	if _, err := svc.ReserveInboundMove(wait, plan); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("reservation overtook admitted reconciliation: %v", err)
+	}
+	if err := inboundmove.CheckInboundFence(t.Context(), db, inbound.Id); err != nil {
+		t.Fatalf("cancelled waiter left a reservation: %v", err)
+	}
+	turn.release()
+	job, err := svc.ReserveInboundMove(t.Context(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileNode(t.Context(), runtime.NewRemote(node, nil), node); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Errorf("active move should keep reconciliation pending: %v", err)
+	}
+	if got := deleted(); !slices.Equal(got, []int{102}) {
+		t.Fatalf("reconcile deleted %v, want only the unrelated orphan deleted", got)
+	}
+	if err := inboundmove.CancelBeforeExecution(t.Context(), db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileNode(t.Context(), runtime.NewRemote(node, nil), node); err != nil {
+		t.Fatalf("reconcile after releasing the fence: %v", err)
+	}
+	if got := deleted(); !slices.Contains(got, 101) {
+		t.Fatalf("released tag did not return to ordinary reconciliation: %v", got)
+	}
+}
+
+func TestNodeSnapshotPreservesReservedSourceAndSkipsStagedCopy(t *testing.T) {
+	db := initNodeSnapshotDB(t, t.TempDir()+"/move-snapshot.db")
+	source := &model.Node{Name: "source", Address: "192.0.2.1", Port: 2053, Enable: true}
+	destination := &model.Node{Name: "destination", Address: "192.0.2.2", Port: 2053, Enable: true}
+	seedNodeRow(t, db, source)
+	seedNodeRow(t, db, destination)
+	const tag, port = "moving-inbound", 4443
+	inbound := model.Inbound{Tag: tag, Port: port, NodeID: &source.Id, Protocol: model.VLESS, Enable: true, Settings: `{"clients":[]}`}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	if _, err := svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, SourceNodeID: source.Id, DestinationNodeID: destination.Id,
+		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ordinary := func(tag string, port int) *model.Inbound {
+		return &model.Inbound{Tag: tag, Port: port, Protocol: model.VLESS, Enable: true, Settings: `{"clients":[]}`}
+	}
+	if _, err := svc.SetRemoteTraffic(source.Id, &runtime.TrafficSnapshot{
+		Inbounds: []*model.Inbound{ordinary("source-sibling", 4444)},
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&inbound, inbound.Id).Error; err != nil {
+		t.Fatalf("snapshot swept the reserved source: %v", err)
+	}
+	if _, err := svc.SetRemoteTraffic(destination.Id, &runtime.TrafficSnapshot{
+		Inbounds: []*model.Inbound{ordinary(tag, port), ordinary("destination-sibling", 4445)},
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	var tags []string
+	if err := db.Model(&model.Inbound{}).Where("node_id = ?", destination.Id).Order("tag").Pluck("tag", &tags).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tags, []string{"destination-sibling"}) {
+		t.Fatalf("destination adopted %v, want only the unrelated inbound", tags)
+	}
+}
 
 func TestInboundMoveFenceProtectsOrdinaryEditsAndBulkDelete(t *testing.T) {
 	db := initNodeSnapshotDB(t, t.TempDir()+"/move-fence.db")

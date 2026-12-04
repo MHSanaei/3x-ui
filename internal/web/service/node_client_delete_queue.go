@@ -82,10 +82,14 @@ const nodeClientDeletePage = 200
 
 // Reconciliation holds the exclusive node turn while delivering one bounded
 // page. A failed page keeps the node dirty so snapshots cannot readopt clients.
-func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtime) error {
+func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtime, fences nodeMoveFences) error {
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingClientDelete
-	if err := db.Where("node_id = ?", nodeID).Order("last_attempt_at, email").
+	eligible := db.Where("node_id = ?", nodeID)
+	if len(fences.inbounds) > 0 {
+		eligible = eligible.Where("LOWER(email) NOT IN (?)", fences.clientMemberships(db).Select("LOWER(client.email)"))
+	}
+	if err := eligible.Order("last_attempt_at, email").
 		Limit(nodeClientDeletePage).Find(&rows).Error; err != nil {
 		return err
 	}

@@ -51,6 +51,7 @@ const (
 	nodeClientDelta nodeConfigWork = iota
 	nodeFullClientDelete
 	nodeFullReconcile
+	nodeInboundMoveAdmission
 )
 
 func reserveNodeConfigTurn(nodeID, inboundID int, work nodeConfigWork) *nodeConfigTurn {
