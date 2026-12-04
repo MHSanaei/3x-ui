@@ -807,8 +807,8 @@ select_panel_port() {
 install_base() {
     case "${release}" in
         ubuntu | debian | armbian)
-            apt-get update && apt-get install -y -q $(command -v crontab >/dev/null || \
-                { apt-get install -s systemd-cron 2>/dev/null && echo systemd-cron || echo cron }) curl tar tzdata socat ca-certificates openssl
+            apt-get update && apt-get install -y -q curl tar tzdata socat ca-certificates openssl && \
+                (command -v crontab >/dev/null 2>&1 || apt-get install -y -q systemd-cron 2>/dev/null || apt-get install -y -q cron)
             ;;
         fedora | amzn | virtuozzo | rhel | almalinux | rocky | ol)
             dnf makecache -y && dnf install -y -q cronie curl tar tzdata socat ca-certificates openssl
