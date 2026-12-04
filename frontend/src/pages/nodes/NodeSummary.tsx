@@ -45,6 +45,8 @@ export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummar
     return { up, down };
   }, [nodes, now, nodesUpdatedAt]);
   const count = new Intl.NumberFormat(i18n.language);
+  const onlineLabel =
+    fleet?.onlineComplete === false ? t('pages.nodes.onlineIncomplete') : t('online');
 
   return (
     <Card size="small" hoverable className="summary-card">
@@ -85,14 +87,21 @@ export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummar
             value={fleet ? count.format(fleet.clientCount) : '-'}
             prefix={<TeamOutlined aria-hidden />}
             suffix={
-              !!fleet?.onlineCount && (
-                <Tooltip title={t('online')}>
+              fleet &&
+              (fleet.onlineCount > 0 || fleet.onlineComplete === false) && (
+                <Tooltip title={onlineLabel}>
                   <span
                     role="img"
                     className="node-summary-online"
-                    aria-label={count.format(fleet.onlineCount) + ' ' + t('online')}
+                    aria-label={
+                      fleet.onlineCount > 0
+                        ? count.format(fleet.onlineCount) + ' ' + onlineLabel
+                        : onlineLabel
+                    }
                   >
-                    <span aria-hidden>{count.format(fleet.onlineCount)}</span>
+                    <span aria-hidden>
+                      {fleet.onlineCount > 0 ? count.format(fleet.onlineCount) : '—'}
+                    </span>
                   </span>
                 </Tooltip>
               )

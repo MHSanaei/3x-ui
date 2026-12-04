@@ -1309,6 +1309,9 @@
       "subNodeTip": "Salt okunur: {parent} üzerinden erişilen bir alt düğüm. Bunu {parent} panelinden yönetin.",
       "deleteConfirmTitle": "\"{name}\" düğümü silinsin mi?",
       "deleteConfirmContent": "Bu işlem düğüm izlemeyi durdurur. Uzak panelin kendisi etkilenmez.",
+      "onlineStale": "Son bilinen çevrimiçi sayısı",
+      "onlineUnavailable": "Çevrimiçi sayısı kullanılamıyor",
+      "onlineIncomplete": "Tüm düğümlerin çevrimiçi sayısı eksik",
       "fleet": {
         "allStatuses": "Tüm durumlar",
         "open": "Aç",

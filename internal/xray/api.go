@@ -1112,13 +1112,16 @@ func (x *XrayAPI) RemoveWireguardPeer(inboundTag, publicKey string) error {
 
 // RemoveUser removes a user from an inbound in the Xray core by email.
 func (x *XrayAPI) RemoveUser(inboundTag, email string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return x.removeUser(ctx, inboundTag, email)
+}
+
+func (x *XrayAPI) removeUser(ctx context.Context, inboundTag, email string) error {
 	if x.HandlerServiceClient == nil {
 		return common.NewError("xray HandlerServiceClient is not initialized")
 	}
 	client := *x.HandlerServiceClient
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 
 	op := &command.RemoveUserOperation{Email: email}
 	req := &command.AlterInboundRequest{

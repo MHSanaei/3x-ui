@@ -1309,6 +1309,9 @@
       "subNodeTip": "Somente leitura: um nó descendente acessado através de {parent}. Gerencie-o pelo próprio painel de {parent}.",
       "deleteConfirmTitle": "Excluir o nó \"{name}\"?",
       "deleteConfirmContent": "Isso interrompe o monitoramento do nó. O painel remoto em si não é afetado.",
+      "onlineStale": "Última contagem online conhecida",
+      "onlineUnavailable": "Contagem online indisponível",
+      "onlineIncomplete": "A contagem online da frota está incompleta",
       "fleet": {
         "allStatuses": "Todos os estados",
         "open": "Abrir",

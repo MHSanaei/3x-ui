@@ -9,7 +9,9 @@ import { renderWithProviders } from './test-utils';
 
 const noop = () => {};
 
-function renderNode(counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>) {
+function renderNode(
+  counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount' | 'onlineObservation'>,
+) {
   const node: NodeRecord = {
     id: 1,
     name: 'edge',
@@ -54,6 +56,32 @@ describe('NodeList online total', () => {
     renderNode({ onlineCount: 0, onlineTotalCount: 5 });
 
     expect(screen.getByText('0 / 5')).toBeTruthy();
+  });
+
+  it('shows a measured zero as a count', () => {
+    renderNode({ onlineObservation: { status: 'fresh', synced: 0, total: 0 } });
+
+    expect(screen.getByText('0', { selector: '[tabindex="0"]' })).toBeTruthy();
+  });
+
+  it('shows an unavailable observation without a count', () => {
+    renderNode({ onlineObservation: { status: 'unknown', synced: 0, total: 0 } });
+
+    expect(screen.getByLabelText('Online count unavailable').textContent).toBe('—');
+  });
+
+  it('labels the last known count after a poll fails', () => {
+    renderNode({
+      onlineObservation: {
+        status: 'stale',
+        synced: 3,
+        total: 12,
+        failure: 'fetch',
+        observedAt: Date.UTC(2026, 10, 1),
+      },
+    });
+
+    expect(screen.getByLabelText(/Last known online count/).textContent?.trim()).toBe('3 / 12');
   });
 
   it.each<[string, Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>]>([

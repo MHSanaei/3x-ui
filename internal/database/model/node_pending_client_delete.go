@@ -7,4 +7,9 @@ type NodePendingClientDelete struct {
 	ClientId      int    `gorm:"not null"`
 	Generation    string `gorm:"not null"`
 	LastAttemptAt int64  `gorm:"not null;index:idx_node_delete_order,priority:2"`
+	QueuedAt      int64  `gorm:"not null;default:0"`
+	Identity      string `gorm:"not null;default:''"`
+	RemoteRecord  *int   `gorm:"default:null"`
+	RemoteVersion string `gorm:"not null;default:''"`
+	RecoveryState string `gorm:"not null;default:''"`
 }

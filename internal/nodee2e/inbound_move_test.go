@@ -24,7 +24,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -33,22 +32,13 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		t.Skip("the no-restart assertion uses Linux child process IDs")
 	}
 	bin := panelBinary(t)
-	core := os.Getenv("XUI_NODE_E2E_XRAY")
-	if core == "" {
+	if os.Getenv("XUI_NODE_E2E_XRAY_BINARY") == "" {
 		t.Skip("run make node-e2e with the pinned Xray binary")
-	}
-	core, err := filepath.Abs(core)
-	if err != nil {
-		t.Fatal(err)
 	}
 	master := newPanel(t, bin, "move-master")
 	first := newPanel(t, bin, "move-first")
 	second := newPanel(t, bin, "move-second")
 	for _, p := range []*panel{master, first, second} {
-		if err := os.Symlink(core, filepath.Join(p.dir, "bin", xray.GetBinaryName())); err != nil {
-			t.Fatal(err)
-		}
-		p.seedMoveCoreTemplate()
 		p.start()
 	}
 	var loseStageReply, failBeforeStage atomic.Bool
@@ -111,7 +101,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/reserve", input), &reserved); err != nil || reserved.OperationID == "" {
 				t.Fatalf("reserve: %v", err)
 			}
-			before := moveCorePIDs(t, core, master, first, second)
+			before := moveCorePIDs(t, master, first, second)
 			if direction.target == firstID {
 				loseStageReply.Store(true)
 			}
@@ -139,7 +129,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 				return result.Phase == "completed", string(raw)
 			})
 			waitMovePort(t, port, false)
-			if got := moveCorePIDs(t, core, master, first, second); got != before {
+			if got := moveCorePIDs(t, master, first, second); got != before {
 				t.Fatalf("movement restarted Xray: PIDs before=%v after=%v", before, got)
 			}
 			if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
@@ -249,7 +239,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 				t.Fatalf("reserve abort: %v", err)
 			}
 			op := "/panel/api/inbounds/move/operation/" + reserved.OperationID
-			before := moveCorePIDs(t, core, master, first, second)
+			before := moveCorePIDs(t, master, first, second)
 			if scenario.staged {
 				loseStageReply.Store(true)
 			} else {
@@ -284,7 +274,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 					t.Fatalf("abort intent not durable: %s", raw)
 				}
 				restartMoveTestPanel(t, scenario.peer)
-				before = moveCorePIDs(t, core, master, first, second)
+				before = moveCorePIDs(t, master, first, second)
 			}
 			master.call(http.MethodPost, op+"/cancel", nil)
 			master.call(http.MethodPost, op+"/cancel", nil)
@@ -298,7 +288,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 				}
 			}
 			waitMovePort(t, port, true)
-			if got := moveCorePIDs(t, core, master, first, second); got != before {
+			if got := moveCorePIDs(t, master, first, second); got != before {
 				t.Fatal("abort restarted Xray")
 			}
 			if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
@@ -349,7 +339,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		}
 		restartMoveTestPanel(t, master)
 		waitMovePort(t, port, true)
-		before := moveCorePIDs(t, core, master, first, second)
+		before := moveCorePIDs(t, master, first, second)
 		peerDB, err := sql.Open("sqlite3", filepath.Join(first.dir, "db", "x-ui.db")+"?_busy_timeout=5000")
 		if err != nil {
 			t.Fatal(err)
@@ -387,7 +377,7 @@ RETURNING client_id, inbound_id, COALESCE(flow_override, '')`, email).Scan(&clie
 			t.Fatalf("local recovery did not complete: %s", raw)
 		}
 		waitMovePort(t, port, false)
-		if got := moveCorePIDs(t, core, master, first, second); got != before {
+		if got := moveCorePIDs(t, master, first, second); got != before {
 			t.Fatal("recovery restarted Xray")
 		}
 		if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
@@ -511,31 +501,6 @@ RETURNING client_id, inbound_id, COALESCE(flow_override, '')`, email).Scan(&clie
 	})
 }
 
-func (p *panel) seedMoveCoreTemplate() {
-	p.t.Helper()
-	sharedDBMu.Lock()
-	defer sharedDBMu.Unlock()
-	if err := database.InitDB(filepath.Join(p.dir, "db", "x-ui.db")); err != nil {
-		p.t.Fatal(err)
-	}
-	defer func() { _ = database.CloseDB() }()
-	config := fmt.Sprintf(`{
-		"log":{"loglevel":"warning"},
-		"api":{"tag":"api","services":["HandlerService","StatsService"]},
-		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"tunnel","tag":"api","settings":{"rewriteAddress":"127.0.0.1"}}],
-		"outbounds":[{"protocol":"freedom","tag":"direct","settings":{}}],
-		"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},
-		"stats":{}
-	}`, freePort(p.t))
-	db := database.GetDB()
-	if err := db.Exec("DELETE FROM settings WHERE key = ?", "xrayTemplateConfig").Error; err != nil {
-		p.t.Fatal(err)
-	}
-	if err := db.Exec("INSERT INTO settings(key, value) VALUES (?, ?)", "xrayTemplateConfig", config).Error; err != nil {
-		p.t.Fatal(err)
-	}
-}
-
 func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply, failBefore *atomic.Bool) int {
 	t.Helper()
 	local, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(peer.port))
@@ -629,14 +594,11 @@ func restartMoveTestPanel(t *testing.T, p *panel) {
 	p.start()
 }
 
-func moveCorePIDs(t *testing.T, core string, master, first, second *panel) [3]int {
+func moveCorePIDs(t *testing.T, master, first, second *panel) [3]int {
 	t.Helper()
-	path, err := filepath.EvalSymlinks(core)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var pids [3]int
 	for i, p := range []*panel{master, first, second} {
+		path := filepath.Join(p.dir, "bin", xray.GetBinaryName())
 		eventually(t, 8*time.Second, "find the running Xray child of "+p.name, func() (bool, string) {
 			tasks, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", p.cmd.Process.Pid))
 			for _, task := range tasks {

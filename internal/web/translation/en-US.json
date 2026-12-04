@@ -1436,6 +1436,9 @@
       "subNodeTip": "Read-only: a downstream node reached through {parent}. Manage it from {parent}'s own panel.",
       "deleteConfirmTitle": "Delete node \"{name}\"?",
       "deleteConfirmContent": "This stops monitoring the node. The remote panel itself is unaffected.",
+      "onlineStale": "Last known online count",
+      "onlineUnavailable": "Online count unavailable",
+      "onlineIncomplete": "Fleet online count is incomplete",
       "fleet": {
         "allStatuses": "All statuses",
         "open": "Open",

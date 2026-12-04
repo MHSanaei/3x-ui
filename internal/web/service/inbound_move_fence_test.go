@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -128,9 +132,9 @@ func TestInboundMoveSnapshotVersionRejectsPollSpanningCancellation(t *testing.T)
 	if err := inboundmove.CancelBeforeExecution(t.Context(), db, job.OperationID, job.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.MergeOnlineNodeTraffic(t.Context(), node.Id, &runtime.TrafficSnapshot{
+	if _, err := svc.MergeOnlineNodeTraffic(t.Context(), node, &runtime.TrafficSnapshot{
 		Inbounds: []*model.Inbound{&inbound},
-	}, false, false, stamp); !errors.Is(err, ErrStaleInboundMovePoll) {
+	}, false, false, svc.BeginNodeOnlinePoll(node.Id), time.Now(), stamp); !errors.Is(err, ErrStaleInboundMovePoll) {
 		t.Fatalf("a snapshot fetched before the fence changed was accepted: %v", err)
 	}
 	var count int64
@@ -240,5 +244,89 @@ func TestInboundMoveFenceProtectsNodeAdministration(t *testing.T) {
 	}
 	if err := svc.Delete(destination.Id); err != nil {
 		t.Fatalf("delete destination after release: %v", err)
+	}
+}
+
+func TestInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T) {
+	db := initNodeSnapshotDB(t, t.TempDir()+"/move-delete-reconcile.db")
+	const movingTag, siblingTag, email = "moving", "sibling", "moving@example.test"
+	remarks := make(chan string, 4)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+		var obj any
+		switch r.URL.Path {
+		case "/panel/api/inbounds/catalog":
+			obj = []runtime.RemoteInboundOption{
+				{Id: 101, Tag: movingTag, Remark: "old", Port: 4443, Protocol: model.VLESS},
+				{Id: 102, Tag: siblingTag, Remark: "old", Port: 4444, Protocol: model.VLESS},
+			}
+		case "/panel/api/inbounds/101/guardedRemark", "/panel/api/inbounds/102/guardedRemark":
+			if err := r.ParseForm(); err != nil || !slices.Contains(r.PostForm["deleteFenceEmail"], email) {
+				t.Error("guarded remark lost the pending delete identity")
+			}
+			remarks <- r.PostFormValue("tag")
+		default:
+			t.Errorf("reconcile sent an unsafe request while the queue was pending: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected route", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": obj})
+	}))
+	t.Cleanup(peer.Close)
+	node := reconcileTestNode(t, peer, "destination", "all", nil)
+	moving := model.Inbound{Tag: movingTag, Port: 4443, Protocol: model.VLESS, NodeID: &node.Id, Remark: "moving desired"}
+	sibling := model.Inbound{Tag: siblingTag, Port: 4444, Protocol: model.VLESS, NodeID: &node.Id, Remark: "sibling desired"}
+	client := model.ClientRecord{Email: email, UUID: uuid.NewString()}
+	destination := model.Node{Name: "other-node", Address: "192.0.2.2", Port: 2053, Enable: true}
+	receiver := model.Inbound{UserId: 42, Tag: "receiver-participant", Port: 4445, Protocol: model.VLESS, Settings: `{"clients":[]}`}
+	for _, row := range []any{&moving, &sibling, &client, &destination, &receiver} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.ClientInbound{InboundId: moving.Id, ClientId: client.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	queued := []model.NodePendingClientDelete{
+		{NodeId: node.Id, Email: email, Generation: uuid.NewString()},
+		{NodeId: node.Id, Email: "backoff@example.test", Generation: uuid.NewString(), LastAttemptAt: time.Now().UnixNano(), RecoveryState: "bound_peer_required"},
+	}
+	if err := db.Create(&queued).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	_, err := svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: moving.Id, SourceNodeID: node.Id, DestinationNodeID: destination.Id,
+		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileNode(t.Context(), runtime.NewRemote(node, nil), node); !errors.Is(err, inboundmove.ErrReserved) ||
+		!errors.Is(err, ErrNodeClientDeleteCoolingDown) {
+		t.Fatalf("reconcile lost the reservation or queue retry: %v", err)
+	}
+	if len(remarks) != 1 || <-remarks != siblingTag {
+		t.Fatal("only the unrelated inbound should receive guarded remark repair")
+	}
+	var untouched []model.NodePendingClientDelete
+	if err := db.Order("email").Find(&untouched).Error; err != nil || !slices.Equal(untouched, []model.NodePendingClientDelete{queued[1], queued[0]}) {
+		t.Fatalf("skip changed queued generations or retry times: %+v, %v", untouched, err)
+	}
+	receiverJob, err := svc.ReserveInboundMove(t.Context(), inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: receiver.Id, DestinationNodeID: destination.Id,
+		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileInboundRemark(receiver.UserId, receiver.Id, receiver.Tag, "blocked", []string{"unrelated@example.test"}); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("guarded remark bypassed the receiving panel's move fence: %v", err)
+	}
+	if err := inboundmove.CancelBeforeExecution(t.Context(), db, receiverJob.OperationID, receiverJob.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileInboundRemark(receiver.UserId, receiver.Id, receiver.Tag, "allowed", []string{"unrelated@example.test"}); err != nil {
+		t.Fatalf("remark stayed fenced after cancellation: %v", err)
 	}
 }

@@ -8,7 +8,35 @@ import (
 
 // ClientApplyResult describes an acknowledged mutation. The direct peer retries its own downstream nodes.
 type ClientApplyResult struct {
-	DownstreamPending bool
+	DownstreamPending   bool
+	DeletePendingReason DeletePendingReason
+}
+
+type DeletePendingReason string
+
+const (
+	DeleteDesiredRecordPresent DeletePendingReason = "desired_record_present"
+	DeleteChildPending         DeletePendingReason = "child_delete_pending"
+	DeleteLegacyMembership     DeletePendingReason = "legacy_membership"
+	DeleteRuntimeRemnant       DeletePendingReason = "runtime_remnant"
+	DeleteInventoryUnavailable DeletePendingReason = "verification_unavailable"
+)
+
+func (reason DeletePendingReason) Error() string {
+	switch reason {
+	case DeleteDesiredRecordPresent:
+		return "receiver still has a desired client record"
+	case DeleteChildPending:
+		return "receiver is waiting for a child node delete"
+	case DeleteLegacyMembership:
+		return "receiver retains legacy inbound membership; verify the original identity before repair"
+	case DeleteRuntimeRemnant:
+		return "receiver still sees runtime credentials and is waiting for reconciliation"
+	case DeleteInventoryUnavailable:
+		return "receiver could not verify the runtime inventory"
+	default:
+		return "client delete not yet confirmed by the receiver"
+	}
 }
 
 type Runtime interface {
