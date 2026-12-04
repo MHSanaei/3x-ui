@@ -220,6 +220,7 @@
       "ipAddresses": "IP Adresleri",
       "toggleIpVisibility": "IP görünürlüğünü değiştir",
       "overallSpeed": "Genel Hız",
+      "speedUnit": "Hız birimi",
       "upload": "Yükleme",
       "download": "İndirme",
       "sent": "Gönderilen",

@@ -220,6 +220,7 @@
       "ipAddresses": "IP Addresses",
       "toggleIpVisibility": "Toggle visibility of the IP",
       "overallSpeed": "Overall Speed",
+      "speedUnit": "Speed unit",
       "upload": "Upload",
       "download": "Download",
       "sent": "Sent",

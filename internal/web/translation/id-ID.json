@@ -220,6 +220,7 @@
       "ipAddresses": "Alamat IP",
       "toggleIpVisibility": "Alihkan visibilitas IP",
       "overallSpeed": "Kecepatan keseluruhan",
+      "speedUnit": "Satuan kecepatan",
       "upload": "Unggah",
       "download": "Unduh",
       "sent": "Dikirim",

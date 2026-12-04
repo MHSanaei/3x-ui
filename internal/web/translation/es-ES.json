@@ -220,6 +220,7 @@
       "ipAddresses": "Direcciones IP",
       "toggleIpVisibility": "Alternar visibilidad de la IP",
       "overallSpeed": "Velocidad general",
+      "speedUnit": "Unidad de velocidad",
       "upload": "Subida",
       "download": "Descargar",
       "sent": "Enviado",

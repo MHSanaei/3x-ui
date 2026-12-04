@@ -220,6 +220,7 @@
       "ipAddresses": "عناوين IP",
       "toggleIpVisibility": "بدل إظهار IP",
       "overallSpeed": "السرعة الكلية",
+      "speedUnit": "وحدة السرعة",
       "upload": "رفع",
       "download": "تنزيل",
       "sent": "مرسل",

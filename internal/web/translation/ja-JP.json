@@ -220,6 +220,7 @@
       "ipAddresses": "IPアドレス",
       "toggleIpVisibility": "IPの表示を切り替える",
       "overallSpeed": "全体の速度",
+      "speedUnit": "速度の単位",
       "upload": "アップロード",
       "download": "ダウンロード",
       "sent": "送信",

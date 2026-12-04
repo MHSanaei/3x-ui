@@ -220,6 +220,7 @@
       "ipAddresses": "آدرس‌های IP",
       "toggleIpVisibility": "تغییر وضعیت نمایش IP",
       "overallSpeed": "سرعت کلی",
+      "speedUnit": "واحد سرعت",
       "upload": "آپلود",
       "download": "دانلود",
       "sent": "ارسال شده",

@@ -220,6 +220,7 @@
       "ipAddresses": "IP 地址",
       "toggleIpVisibility": "切换 IP 可见性",
       "overallSpeed": "整体速度",
+      "speedUnit": "速度单位",
       "upload": "上传",
       "download": "下载",
       "sent": "已发送",

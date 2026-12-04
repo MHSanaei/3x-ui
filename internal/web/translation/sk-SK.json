@@ -220,6 +220,7 @@
       "ipAddresses": "IP adresy",
       "toggleIpVisibility": "Zobraziť alebo skryť IP adresu",
       "overallSpeed": "Celková rýchlosť",
+      "speedUnit": "Jednotka rýchlosti",
       "upload": "Odosielanie",
       "download": "Sťahovanie",
       "sent": "Odoslané",
