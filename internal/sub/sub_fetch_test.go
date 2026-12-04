@@ -10,11 +10,12 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestRecordSubscriptionFetch(t *testing.T) {
-	initSubDB(t)
+	initSubFetchDB(t)
 	db := database.GetDB()
 
 	clients := []model.ClientRecord{
@@ -31,7 +32,7 @@ func TestRecordSubscriptionFetch(t *testing.T) {
 	}
 
 	before := time.Now().UnixMilli()
-	if err := (&SubService{}).RecordSubscriptionFetch("sub-alpha"); err != nil {
+	if err := (&SubService{}).RecordSubscriptionFetch(t.Context(), "sub-alpha"); err != nil {
 		t.Fatalf("RecordSubscriptionFetch: %v", err)
 	}
 
@@ -49,16 +50,16 @@ func TestRecordSubscriptionFetch(t *testing.T) {
 		t.Fatalf("bravo lastSubFetch = %d, want 0", bravo.LastSubFetch)
 	}
 
-	if err := (&SubService{}).RecordSubscriptionFetch("unknown"); err != nil {
+	if err := (&SubService{}).RecordSubscriptionFetch(t.Context(), "unknown"); err != nil {
 		t.Fatalf("unknown subId: %v", err)
 	}
-	if err := (&SubService{}).RecordSubscriptionFetch(""); err != nil {
+	if err := (&SubService{}).RecordSubscriptionFetch(t.Context(), ""); err != nil {
 		t.Fatalf("empty subId: %v", err)
 	}
 }
 
 func TestRecordSubscriptionFetchStatusGate(t *testing.T) {
-	initSubDB(t)
+	initSubFetchDB(t)
 	db := database.GetDB()
 	client := &model.ClientRecord{Email: "alpha@example.com", SubID: "sub-alpha", Enable: true}
 	if err := db.Create(client).Error; err != nil {
@@ -96,4 +97,14 @@ func TestRecordSubscriptionFetchStatusGate(t *testing.T) {
 	if traffic.LastSubFetch == 0 {
 		t.Fatal("200 did not update lastSubFetch")
 	}
+}
+
+func initSubFetchDB(t *testing.T) {
+	t.Helper()
+	cleanup, err := testpg.IsolatePackage("subscription_fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	initSubDB(t)
 }

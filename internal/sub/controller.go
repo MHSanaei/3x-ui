@@ -593,8 +593,8 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context) {
 	if c.Request == nil || c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
 		return
 	}
-	if err := a.subService.RecordSubscriptionFetch(c.Param("subid")); err != nil {
-		logger.Warning("Failed to record subscription fetch:", err)
+	if err := a.subService.RecordSubscriptionFetch(c.Request.Context(), c.Param("subid")); err != nil {
+		logger.Warning("Failed to record subscription fetch")
 	}
 }
 

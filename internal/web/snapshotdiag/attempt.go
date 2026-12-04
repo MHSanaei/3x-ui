@@ -76,6 +76,7 @@ type Attempt struct {
 	Connection, FirstByte                           atomic.Int64
 	Headers, Body, Envelope, Decode, Expand         Duration
 	Legacy, WriterWait, Merge                       Duration
+	AccountingConflicts, AccountingRetries          int
 	Bytes                                           int
 }
 

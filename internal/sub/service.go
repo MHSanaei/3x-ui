@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -491,13 +492,9 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 }
 
 // RecordSubscriptionFetch records a successful subscription response for all clients sharing subId.
-func (s *SubService) RecordSubscriptionFetch(subId string) error {
-	if strings.TrimSpace(subId) == "" {
-		return nil
-	}
-	return database.GetDB().Model(&xray.ClientTraffic{}).
-		Where("email IN (SELECT email FROM clients WHERE sub_id = ?)", subId).
-		Update("last_sub_fetch", time.Now().UnixMilli()).Error
+func (s *SubService) RecordSubscriptionFetch(ctx context.Context, subId string) error {
+	_, err := service.QueueSubscriptionFetch(ctx, subId, time.Now().UnixMilli())
+	return err
 }
 
 // GetSubs retrieves subscription links for a given subscription ID and host.

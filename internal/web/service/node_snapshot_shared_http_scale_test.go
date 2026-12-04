@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -33,7 +35,7 @@ import (
 // Use only a disposable database. The fixture resets its test tables.
 // SQLite: XUI_SCALE_TEST=1 XUI_SHARED_HTTP_BENCH=1 go test ./internal/web/service -run '^TestNodeSnapshotSharedHTTPScale$' -v -count=1 -timeout=30m
 // PostgreSQL: use XUI_DB_TYPE=postgres and a disposable XUI_DB_DSN instead of XUI_SCALE_TEST.
-// Copy this file unchanged to the baseline checkout for A/B; XUI_SCALE_SIZES=20 is a smoke run.
+// Use XUI_SCALE_SIZES=20 for a smoke run.
 func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 	if os.Getenv("XUI_SHARED_HTTP_BENCH") != "1" {
 		t.Skip("set XUI_SHARED_HTTP_BENCH=1 and use a disposable scale database")
@@ -85,7 +87,6 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			}
 			seedSnapshotMaster(t, source, nodes)
 			startSerializedWriter(t)
-			initBenchForeground(t, db)
 			svc := &InboundService{}
 			var remotes []*noderuntime.Remote
 			var peerNodes []*model.Node
@@ -179,7 +180,8 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			}
 
 			var fetchTimes, mergeTimes, cycleTimes []time.Duration
-			var serializationFailures int
+			var writerWait []time.Duration
+			var serializationFailures, conflicts, retries int
 			cycle := func(allowConflict bool) {
 				t.Helper()
 				start := time.Now()
@@ -203,7 +205,11 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					}
 					fetchTimes = append(fetchTimes, durations[i])
 					started := time.Now()
-					_, err := svc.SetRemoteTraffic(i+1, snaps[i], false, false)
+					ctx, diag := snapshotdiag.New(t.Context())
+					_, err := svc.mergeNodeTraffic(ctx, i+1, snaps[i], false, false, nil, nil, time.Now(), nil)
+					writerWait = append(writerWait, diag.WriterWait.Elapsed())
+					conflicts += diag.AccountingConflicts
+					retries += diag.AccountingRetries
 					mergeTimes = append(mergeTimes, time.Since(started))
 					if err != nil {
 						var state interface{ SQLState() string }
@@ -220,12 +226,29 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			for range 4 {
 				cycle(false)
 			}
-			// Same SQL shape as RecordSubscriptionFetch; do not import the sub
-			// package or include subscription rendering in the serialized writer.
-			var target model.ClientRecord
-			if err := db.Where("sub_id <> ''").Order("id").First(&target).Error; err != nil {
+			var targets []model.ClientRecord
+			if err := db.Where("sub_id <> ''").Order("id").Limit(8).Find(&targets).Error; err != nil || len(targets) != 8 {
+				t.Fatalf("subscription targets=%d err=%v", len(targets), err)
+			}
+			emails := make([]string, 0, len(targets))
+			for _, target := range targets {
+				emails = append(emails, target.Email)
+			}
+			const probe = "foreground-probe"
+			if err := db.Create(&model.ClientRecord{Email: probe, Enable: true}).Error; err != nil {
 				t.Fatal(err)
 			}
+			if err := db.Create(&xray.ClientTraffic{Email: probe, Enable: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+			foregroundServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := (&ClientService{}).ResetTrafficByEmail(svc, probe); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(foregroundServer.Close)
 			samples := 24
 			if raw := os.Getenv("XUI_SHARED_HTTP_SAMPLES"); raw != "" {
 				var err error
@@ -234,27 +257,29 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					t.Fatal("XUI_SHARED_HTTP_SAMPLES must be between 1 and 1000")
 				}
 			}
-			if err := source.Model(&xray.ClientTraffic{}).Where("email = ?", target.Email).Update("up", 0).Error; err != nil {
+			if err := source.Model(&xray.ClientTraffic{}).Where("email IN ?", emails).Updates(map[string]any{"up": 0, "down": 0}).Error; err != nil {
 				t.Fatal(err)
 			}
 			for _, scenario := range []string{"idle", "counters-and-subscription-churn"} {
-				fetchTimes, mergeTimes, cycleTimes = nil, nil, nil
+				fetchTimes, mergeTimes, cycleTimes, writerWait = nil, nil, nil, nil
 				measurements.Lock()
 				measurements.full, measurements.wireBytes, measurements.rawBytes = 0, 0, 0
 				measurements.build, measurements.encode, measurements.compress = nil, nil, nil
 				measurements.Unlock()
-				beforeFailures := serializationFailures
+				beforeFailures, beforeConflicts, beforeRetries := serializationFailures, conflicts, retries
 				var before, after runtime.MemStats
 				runtime.ReadMemStats(&before)
 				cpu := []metrics.Sample{{Name: "/cpu/classes/user:cpu-seconds"}, {Name: "/cpu/classes/gc/total:cpu-seconds"}}
 				metrics.Read(cpu)
 				cpuBefore := cpu[0].Value.Float64() + cpu[1].Value.Float64()
-				stopForeground := sync.OnceValues(sampleForegroundWrites(t.Context()))
+				stopForeground := sync.OnceValues(sampleSharedHTTPForeground(t.Context(), foregroundServer))
 				t.Cleanup(func() { _, _ = stopForeground() })
 				touchCtx, stopTouch := context.WithCancel(t.Context())
 				done := make(chan struct{})
 				var touchErr error
-				var touches int
+				var touches, touchErrors int
+				var touchLatencies, admissionLatencies []time.Duration
+				lastTouch := make(map[string]int64)
 				go func() {
 					defer close(done)
 					if scenario == "idle" || db.Name() != database.DialectPostgres {
@@ -267,11 +292,22 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 						case <-touchCtx.Done():
 							return
 						case <-ticker.C:
-							touchErr = db.Exec("UPDATE client_traffics SET last_sub_fetch = ? WHERE email IN (SELECT email FROM clients WHERE sub_id = ?)", time.Now().UnixMilli(), target.SubID).Error
-							if touchErr != nil {
-								return
+							target := targets[(touches+touchErrors)%len(targets)]
+							start := time.Now()
+							// Let an admitted write complete at the sampling boundary.
+							done, err := QueueSubscriptionFetch(t.Context(), target.SubID, start.UnixMilli())
+							admissionLatencies = append(admissionLatencies, time.Since(start))
+							if err == nil {
+								err = <-done
 							}
-							touches++
+							touchErr = err
+							touchLatencies = append(touchLatencies, time.Since(start))
+							if touchErr != nil {
+								touchErrors++
+							} else {
+								touches++
+								lastTouch[target.Email] = start.UnixMilli()
+							}
 						}
 					}
 				}()
@@ -284,12 +320,12 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				peakHeap := before.HeapAlloc
 				for sample := range samples {
 					if scenario != "idle" {
-						if err := source.Exec("UPDATE client_traffics SET up = up + 100, down = down + 200 WHERE email = ?", target.Email).Error; err != nil {
+						if err := source.Exec("UPDATE client_traffics SET up = up + 100, down = down + 200 WHERE email IN ?", emails).Error; err != nil {
 							t.Fatal(err)
 						}
 						// A stats-only quota edit invalidates the slave revision.
 						if sample%6 == 0 {
-							if err := source.Model(&xray.ClientTraffic{}).Where("email = ?", target.Email).Update("total", int64(100+sample/6)<<30).Error; err != nil {
+							if err := source.Model(&xray.ClientTraffic{}).Where("email IN ?", emails).Update("total", int64(100+sample/6)<<30).Error; err != nil {
 								t.Fatal(err)
 							}
 						}
@@ -304,13 +340,23 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if touchErr != nil {
-					t.Fatal(touchErr)
+				if scenario != "idle" && db.Name() == database.DialectPostgres && touches == 0 {
+					t.Fatalf("no active subscription touches; last error: %v", touchErr)
+				}
+				var inexact int
+				for _, email := range emails {
+					got := readTraffic(t, db, email)
+					if got.LastSubFetch != lastTouch[email] {
+						t.Fatalf("last subscription fetch mismatch: got %d, want %d", got.LastSubFetch, lastTouch[email])
+					}
+					if scenario != "idle" && (got.Up != int64(nodes*samples)*100 || got.Down != int64(nodes*samples)*200) {
+						inexact++
+					}
 				}
 				runtime.ReadMemStats(&after)
 				metrics.Read(cpu)
-				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_touches=%d serialization_failures=%d writer_%s",
-					scenario, n, memberships, nodes, samples, measurements.full, measurements.rawBytes, measurements.wireBytes, metricPercentiles(measurements.build), metricPercentiles(measurements.encode), metricPercentiles(measurements.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, touches, serializationFailures-beforeFailures, foreground)
+				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_touches=%d subscription_errors=%d subscription_admit_p50/p95/p99_ms=%s subscription_persist_p50/p95/p99_ms=%s serialization_failures=%d conflicts=%d retries=%d inexact_before_replay=%d writer_wait_p50/p95/p99_ms=%s foreground_http_samples=%d foreground_http_p50/p95/p99_ms=%s",
+					scenario, n, memberships, nodes, samples, measurements.full, measurements.rawBytes, measurements.wireBytes, metricPercentiles(measurements.build), metricPercentiles(measurements.encode), metricPercentiles(measurements.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, touches, touchErrors, metricPercentiles(admissionLatencies), metricPercentiles(touchLatencies), serializationFailures-beforeFailures, conflicts-beforeConflicts, retries-beforeRetries, inexact, metricPercentiles(writerWait), len(foreground), metricPercentiles(foreground))
 			}
 			// Stop all competing writes before replaying final counters. The
 			// ordinary next poll must recover any aborted accounting transaction.
@@ -325,10 +371,50 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			cycle(false)
 			t.Logf("SHARED_HTTP_COLD phase=recovery elapsed_ms=%.2f full_responses=%d gzip_bytes=%d", float64(time.Since(recoveryStart))/float64(time.Millisecond), measurements.full-fullBefore, measurements.wireBytes-bytesBefore)
 			cycle(false)
-			got := readTraffic(t, db, target.Email)
-			if got.Up != int64(nodes*samples)*100 || got.Down != int64(nodes*samples)*200 {
-				t.Fatalf("final replay changed accumulated usage: %d/%d", got.Up, got.Down)
+			for _, email := range emails {
+				got := readTraffic(t, db, email)
+				if got.Up != int64(nodes*samples)*100 || got.Down != int64(nodes*samples)*200 {
+					t.Fatalf("final replay changed accumulated usage: %d/%d", got.Up, got.Down)
+				}
 			}
+			t.Logf("SHARED_HTTP_EXACT targets=%d up=%d down=%d", len(targets), nodes*samples*100, nodes*samples*200)
 		})
+	}
+}
+
+func sampleSharedHTTPForeground(ctx context.Context, server *httptest.Server) func() ([]time.Duration, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var latencies []time.Duration
+	var err error
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			start := time.Now()
+			var resp *http.Response
+			resp, err = server.Client().Post(server.URL, "application/json", nil)
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				err = fmt.Errorf("foreground HTTP returned %s", resp.Status)
+				return
+			}
+			latencies = append(latencies, time.Since(start))
+		}
+	}()
+	return func() ([]time.Duration, error) {
+		cancel()
+		<-done
+		return latencies, err
 	}
 }

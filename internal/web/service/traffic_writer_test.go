@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -443,4 +446,65 @@ func TestDelDepletedClientsRunsOnTheSerialWriter(t *testing.T) {
 	if traffics != 0 {
 		t.Fatalf("traffic rows for the depleted client = %d, want 0", traffics)
 	}
+}
+
+func TestTrafficWriterCanceledAdmissionLeavesForegroundAvailable(t *testing.T) {
+	startSerializedWriter(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	background := make(chan error, 1)
+	go func() {
+		background <- submitTrafficWriteBackground(func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, started, "background writer did not start")
+
+	twMu.Lock()
+	for len(twBgQueue) < cap(twBgQueue) {
+		twBgQueue <- &trafficWriteRequest{apply: func() error { return nil }, done: make(chan error, 1)}
+	}
+	twMu.Unlock()
+	requestCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	admitting := &writerAdmissionTestContext{Context: requestCtx, entered: make(chan struct{})}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- submitTrafficWriteContext(admitting, func() error {
+			return errors.New("canceled request executed")
+		}, true)
+	}()
+	waitTrafficWriterSignal(t, admitting.entered, "background request did not reach queue admission")
+	foregroundQueued := make(chan struct{})
+	go func() {
+		req := &trafficWriteRequest{apply: func() error { return nil }, done: make(chan error, 1)}
+		queued, err := enqueueTrafficWrite(t.Context(), req, false)
+		if !queued || err != nil {
+			t.Errorf("foreground admission: queued=%t err=%v", queued, err)
+		}
+		close(foregroundQueued)
+	}()
+	waitTrafficWriterSignal(t, foregroundQueued, "full background queue blocked foreground admission")
+	cancel()
+	if err := waitTrafficWriterErr(t, errCh); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	releaseOnce.Do(func() { close(release) })
+	if err := waitTrafficWriterErr(t, background); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type writerAdmissionTestContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (ctx *writerAdmissionTestContext) Done() <-chan struct{} {
+	ctx.once.Do(func() { close(ctx.entered) })
+	return ctx.Context.Done()
 }
