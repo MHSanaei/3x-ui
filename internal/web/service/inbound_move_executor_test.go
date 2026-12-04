@@ -20,7 +20,10 @@ type inboundMoveDriverProbe struct {
 	wrongStatus bool
 }
 
-func (d *inboundMoveDriverProbe) ExecuteMoveStep(_ context.Context, job model.InboundMoveJob, step inboundmove.Step) (inboundmove.CheckpointAck, error) {
+func (d *inboundMoveDriverProbe) ExecuteMoveStep(_ context.Context, job model.InboundMoveJob, step inboundmove.Step, snapshot *inboundMoveSnapshot) (inboundmove.CheckpointAck, error) {
+	if step == inboundmove.CaptureSource && (snapshot == nil || snapshot.Inbound.Id != job.InboundID) {
+		return inboundmove.CheckpointAck{}, inboundmove.ErrIdentityMismatch
+	}
 	d.sent = append(d.sent, step)
 	d.ack = inboundmove.CheckpointAck{
 		OperationID: job.OperationID, Epoch: job.Epoch, Step: step, EvidenceDigest: strings.Repeat("b", 64),

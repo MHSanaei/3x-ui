@@ -16,7 +16,7 @@ const inboundMoveRPCTimeout = 10 * time.Second
 // inboundMoveStepDriver returns validated evidence from the bound participant.
 // Looking up a step must be read-only even when the participant has no receipt.
 type inboundMoveStepDriver interface {
-	ExecuteMoveStep(context.Context, model.InboundMoveJob, inboundmove.Step) (inboundmove.CheckpointAck, error)
+	ExecuteMoveStep(context.Context, model.InboundMoveJob, inboundmove.Step, *inboundMoveSnapshot) (inboundmove.CheckpointAck, error)
 	LookupMoveStep(context.Context, model.InboundMoveJob, inboundmove.Step) (inboundmove.CheckpointAck, error)
 }
 
@@ -50,11 +50,20 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 
 	stepCtx, cancel := context.WithTimeout(ctx, inboundMoveRPCTimeout)
 	defer cancel()
-	invoke := driver.ExecuteMoveStep
+	var ack inboundmove.CheckpointAck
 	if dispatch.LookupOnly {
-		invoke = driver.LookupMoveStep
+		ack, err = driver.LookupMoveStep(stepCtx, dispatch.Job, step)
+	} else {
+		var snapshot *inboundMoveSnapshot
+		if step == inboundmove.CaptureSource {
+			var captured inboundMoveSnapshot
+			captured, err = readInboundMoveSnapshot(stepCtx, db, operationID, epoch)
+			snapshot = &captured
+		}
+		if err == nil {
+			ack, err = driver.ExecuteMoveStep(stepCtx, dispatch.Job, step, snapshot)
+		}
 	}
-	ack, err := invoke(stepCtx, dispatch.Job, step)
 	if err == nil && (ack.OperationID != operationID || ack.Epoch != epoch || ack.Step != step) {
 		err = inboundmove.ErrIdentityMismatch
 	}
