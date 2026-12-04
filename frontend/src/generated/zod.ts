@@ -1186,6 +1186,7 @@ export const InboundOptionSchema = z.object({
   tag: z.string(),
   tlsFlowCapable: z.boolean(),
   tuicServer: z.lazy(() => TuicServerSettingsSchema).nullable().optional(),
+  wgClientAllowedIPs: z.string().optional(),
   wgDns: z.string().optional(),
   wgMtu: z.number().int().optional(),
   wgPublicKey: z.string().optional(),
@@ -1608,6 +1609,7 @@ export const RemoteInboundOptionSchema = z.object({
 export type RemoteInboundOption = z.infer<typeof RemoteInboundOptionSchema>;
 
 export const ServerSettingsSchema = z.object({
+  clientAllowedIPs: z.string().optional(),
   contentPaddingAddition: z.string().optional(),
   disableCookies: z.boolean(),
   externalInterface: z.string().optional(),

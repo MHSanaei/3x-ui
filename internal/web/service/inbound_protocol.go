@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/version"
@@ -180,6 +181,43 @@ func validateTunWfpBlockLeak(protocol, settings string) error {
 	}
 	if err := xray.ValidateTunWfpBlockLeak(tunSettings.AutoSystemWfpBlockLeak); err != nil {
 		return common.NewError("TUN autoSystemWfpBlockLeak: ", err)
+	}
+	return nil
+}
+
+// validateClientConfigAllowedIPs checks the export-only [Peer] AllowedIPs that
+// WireGuard/AmneziaWG .conf downloads, QRs and vpn:// links carry (#7343, #7072).
+func validateClientConfigAllowedIPs(protocol model.Protocol, settings string) error {
+	if protocol != model.WireGuard && protocol != model.AmneziaWG {
+		return nil
+	}
+	var parsed struct {
+		ClientAllowedIPs string `json:"clientAllowedIPs"`
+		Server           *struct {
+			ClientAllowedIPs string `json:"clientAllowedIPs"`
+		} `json:"server"`
+	}
+	if json.Unmarshal([]byte(settings), &parsed) != nil {
+		return nil
+	}
+	value := parsed.ClientAllowedIPs
+	if protocol == model.AmneziaWG {
+		value = ""
+		if parsed.Server != nil {
+			value = parsed.Server.ClientAllowedIPs
+		}
+	}
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	// TrimSpace below would also strip a trailing newline that then splits the line.
+	if err := amneziawg.ValidateConfigValue("clientAllowedIPs", value); err != nil {
+		return err
+	}
+	for entry := range strings.SplitSeq(value, ",") {
+		if _, ok := parseWireguardAllowedIP(entry); !ok {
+			return common.NewErrorf("clientAllowedIPs: invalid entry %q", strings.TrimSpace(entry))
+		}
 	}
 	return nil
 }

@@ -108,6 +108,12 @@ export default function RealityForm({
   };
   return (
     <>
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 12 }}
+        title={t('pages.inbounds.form.realityMlkemNote')}
+      />
       <FormField
         name={['streamSettings', 'realitySettings', 'show']}
         label={t('pages.inbounds.form.show')}

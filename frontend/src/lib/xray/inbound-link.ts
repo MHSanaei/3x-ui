@@ -17,7 +17,7 @@ import type { XHttpStreamSettings } from '@/schemas/protocols/stream/xhttp';
 import { resolveXmuxExclusivity } from './stream-wire-normalize';
 import { parseGeckoPacketSize } from '@/lib/xray/forms/transport/FinalMaskForm';
 import { UTLS_FINGERPRINT } from '@/schemas/primitives';
-import { hasWgQuickHook, joinConfLines } from './conf-lines';
+import { hasWgQuickHook, joinConfLines, peerAllowedIPsLine } from './conf-lines';
 import { getHeaderValue } from './headers';
 import { canEnableTlsFlow } from './protocol-capabilities';
 import { deriveSpiderX } from './spider-x';
@@ -1133,7 +1133,13 @@ export function genWireguardConfig(input: GenWireguardLinkInput): string {
   if (typeof settings.mtu === 'number' && settings.mtu > 0) {
     lines.push(`MTU = ${settings.mtu}`);
   }
-  lines.push('', `# ${remark}`, '[Peer]', `PublicKey = ${pubKey}`, 'AllowedIPs = 0.0.0.0/0, ::/0');
+  lines.push(
+    '',
+    `# ${remark}`,
+    '[Peer]',
+    `PublicKey = ${pubKey}`,
+    peerAllowedIPsLine(settings.clientAllowedIPs),
+  );
   lines.push(`Endpoint = ${address}:${port}`);
   if (peer.preSharedKey && peer.preSharedKey.length > 0) {
     lines.push(`PresharedKey = ${peer.preSharedKey}`);
@@ -1236,7 +1242,7 @@ export function genAmneziaWGConfig(input: GenAmneziaWGLinkInput): string {
   if (client.preSharedKey && client.preSharedKey.length > 0) {
     lines.push(`PresharedKey = ${client.preSharedKey}`);
   }
-  lines.push('AllowedIPs = 0.0.0.0/0, ::/0', `Endpoint = ${address}:${port}`);
+  lines.push(peerAllowedIPsLine(server.clientAllowedIPs), `Endpoint = ${address}:${port}`);
   if (typeof client.keepAlive === 'string') {
     if (!AmneziaWGKeepAliveRangeSchema.safeParse(client.keepAlive).success) return '';
     lines.push(`PersistentKeepalive = ${client.keepAlive}`);

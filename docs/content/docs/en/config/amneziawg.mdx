@@ -30,6 +30,7 @@ fingerprint gets through.
 | **Subnet**                | The tunnel's IPv4 subnet (e.g. `10.8.1.0/24`); each client gets an address from it. |
 | **MTU**                   | Interface MTU. Leave at the default unless you have a reason to change it. |
 | **DNS (primary/secondary)** | Seeded into downloadable client configs; the server's own interface doesn't need one. |
+| **Client AllowedIPs**     | Comma-separated IPs/CIDRs written to `[Peer] AllowedIPs` in downloaded configs, QR codes and `vpn://` links, for split tunnelling. Blank keeps `0.0.0.0/0, ::/0`. Server-side peers are not affected. Another 3x-ui panel importing such a link as an outbound only passes these ranges; traffic its routing sends there for other destinations is dropped. |
 | **External interface**    | The host NIC a peer's IPv6 address gets aliased onto when IPv6 is enabled (see below). Leave blank to auto-detect. |
 
 ### Obfuscation (AmneziaWG 3.1)
