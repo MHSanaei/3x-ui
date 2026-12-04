@@ -2,12 +2,16 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -80,6 +84,7 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 
 // initRouter initializes the routes for inbound-related operations.
 func (a *InboundController) initRouter(g *gin.RouterGroup) {
+	a.registerMoveRoutes(g)
 	g.GET("/list", a.getInbounds)
 	g.GET("/trafficSnapshot", a.getTrafficSnapshot)
 	g.GET("/list/slim", a.getInboundsSlim)
@@ -88,6 +93,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/allLinks", a.getAllInboundLinks)
 	g.GET("/get/:id", a.getInbound)
 	g.GET("/:id/info", a.getInboundInfo)
+	g.POST("/:id/guardedRemark", a.reconcileInboundRemark)
 	g.GET(inboundPeerExportRoute, a.exportInboundPeers)
 	g.GET("/:id/fallbacks", a.getFallbacks)
 	g.GET("/amneziawgKernelReadiness", a.getAmneziaWGKernelReadiness)
@@ -104,6 +110,33 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.POST("/import", a.importInbound)
 	g.POST("/:id/fallbacks", a.setFallbacks)
 	g.POST("/pushClientTraffics", a.pushClientTraffics)
+}
+
+func (a *InboundController) reconcileInboundRemark(c *gin.Context) {
+	if c.GetHeader(wirecodec.MasterPushHeader) != "1" {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	var form struct {
+		Tag    string   `form:"tag" binding:"required"`
+		Remark string   `form:"remark"`
+		Emails []string `form:"deleteFenceEmail"`
+	}
+	if err := c.ShouldBind(&form); err != nil || len(form.Emails) == 0 || len(form.Emails) > wirecodec.MaxDeleteFenceEmails {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	err = a.inboundService.ReconcileInboundRemark(session.GetLoginUser(c).Id, id, form.Tag, form.Remark, form.Emails)
+	if errors.Is(err, service.ErrInboundDeleteFence) {
+		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), gin.H{"deleteFenceBlocked": true}, err)
+		return
+	}
+	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), err)
 }
 
 // getInbounds retrieves the list of inbounds for the logged-in user.
@@ -542,6 +575,7 @@ func (a *InboundController) setFallbacks(c *gin.Context) {
 }
 
 func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
+	started := time.Now()
 	user := session.GetLoginUser(c)
 	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(c.Request.Context(), user.Id, c.Query("revision"))
 	if err != nil {
@@ -553,5 +587,8 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
 	}
 	snapshot.ActiveInboundTree = a.inboundService.GetActiveInboundsByGuid()
+	builtAt := time.Now()
 	jsonObj(c, snapshot, nil)
+	logger.Debugf("serve node snapshot: full=%t bytes=%d build_ms=%d encode_write_ms=%d",
+		snapshot.Structure != nil, c.Writer.Size(), builtAt.Sub(started).Milliseconds(), time.Since(builtAt).Milliseconds())
 }

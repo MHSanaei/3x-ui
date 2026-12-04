@@ -192,8 +192,11 @@ type process struct {
 	nodeActiveInboundTrees map[int]map[string][]string
 	// nodeOnlineTotals is, per direct node id, how many clients that node reported online
 	// on its own core: a number only, since most are not this panel's clients.
-	nodeOnlineTotals map[int]int
-	onlineMu         sync.RWMutex
+	nodeOnlineTotals      map[int]int
+	nodeOnlineSamples     map[int]nodeOnlineSample
+	nodeOnlineGenerations map[int]uint64
+	nodeOnlineSequence    uint64
+	onlineMu              sync.RWMutex
 
 	// onlineAPISupport caches whether the running core implements the
 	// online-stats RPCs (GetUsersStats). A new process is created on every
@@ -452,7 +455,11 @@ func (p *Process) GetOnlineClients() []string {
 		}
 	}
 	add(p.onlineClients)
-	for _, tree := range p.nodeOnlineTrees {
+	now := time.Now()
+	for id, tree := range p.nodeOnlineTrees {
+		if !p.nodeLiveAt(id, now) {
+			continue
+		}
 		for _, emails := range tree {
 			add(emails)
 		}
@@ -479,14 +486,17 @@ func (p *Process) GetLocalOnlineClients() []string {
 func (p *Process) GetMergedNodeTrees() map[string][]string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	return mergeNodeOnlineTrees(p.nodeOnlineTrees, false)
+	return p.mergeNodeOnlineTrees(p.nodeOnlineTrees, false, time.Now())
 }
 
-func mergeNodeOnlineTrees(trees map[int]map[string][]string, inboundActivity bool) map[string][]string {
+func (p *Process) mergeNodeOnlineTrees(trees map[int]map[string][]string, inboundActivity bool, now time.Time) map[string][]string {
 	out := make(map[string][]string)
 	seen := make(map[string]map[string]struct{})
 	complete := make(map[string]struct{})
-	for _, tree := range trees {
+	for id, tree := range trees {
+		if !p.nodeLiveAt(id, now) {
+			continue
+		}
 		for guid, values := range tree {
 			if guid == "" {
 				continue
@@ -548,7 +558,7 @@ func (p *Process) GetLocalActiveInbounds() []string {
 func (p *Process) GetMergedActiveInboundTrees() map[string][]string {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
-	return mergeNodeOnlineTrees(p.nodeActiveInboundTrees, true)
+	return p.mergeNodeOnlineTrees(p.nodeActiveInboundTrees, true, time.Now())
 }
 
 // PartialInboundActivityTag marks a report whose listed tags are known but
@@ -637,6 +647,10 @@ func recentOnlineObservations(last map[string]int64, now, graceMs int64) []strin
 func (p *Process) SetNodeOnlineTree(nodeID int, tree map[string][]string) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	p.setNodeOnlineTree(nodeID, tree)
+}
+
+func (p *Process) setNodeOnlineTree(nodeID int, tree map[string][]string) {
 	if len(tree) == 0 {
 		delete(p.nodeOnlineTrees, nodeID)
 		return
@@ -652,6 +666,10 @@ func (p *Process) SetNodeOnlineTree(nodeID int, tree map[string][]string) {
 func (p *Process) SetNodeActiveInboundTree(nodeID int, tree map[string][]string) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	p.setNodeActiveInboundTree(nodeID, tree)
+}
+
+func (p *Process) setNodeActiveInboundTree(nodeID int, tree map[string][]string) {
 	if len(tree) == 0 {
 		delete(p.nodeActiveInboundTrees, nodeID)
 		return
@@ -667,6 +685,10 @@ func (p *Process) SetNodeActiveInboundTree(nodeID int, tree map[string][]string)
 func (p *Process) SetNodeOnlineTotal(nodeID, total int) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	p.setNodeOnlineTotal(nodeID, total)
+}
+
+func (p *Process) setNodeOnlineTotal(nodeID, total int) {
 	if total <= 0 {
 		delete(p.nodeOnlineTotals, nodeID)
 		return
@@ -682,8 +704,11 @@ func (p *Process) GetNodeOnlineTotals() map[int]int {
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
 	out := make(map[int]int, len(p.nodeOnlineTotals))
+	now := time.Now()
 	for nodeID, total := range p.nodeOnlineTotals {
-		out[nodeID] = total
+		if p.nodeLiveAt(nodeID, now) {
+			out[nodeID] = total
+		}
 	}
 	return out
 }
@@ -694,9 +719,21 @@ func (p *Process) GetNodeOnlineTotals() map[int]int {
 func (p *Process) ClearNodeOnlineClients(nodeID int) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	p.clearNodeOnlineClients(nodeID)
+}
+
+func (p *Process) clearNodeOnlineClients(nodeID int) {
 	delete(p.nodeOnlineTrees, nodeID)
 	delete(p.nodeActiveInboundTrees, nodeID)
 	delete(p.nodeOnlineTotals, nodeID)
+}
+
+func (p *Process) InvalidateNodeOnlinePolls(nodeID int) {
+	p.onlineMu.Lock()
+	defer p.onlineMu.Unlock()
+	p.clearNodeOnlineClients(nodeID)
+	delete(p.nodeOnlineSamples, nodeID)
+	delete(p.nodeOnlineGenerations, nodeID)
 }
 
 // RetainNodeOnlineClients drops the subtree of every direct node keep rejects: nodes
@@ -717,6 +754,18 @@ func (p *Process) RetainNodeOnlineClients(keep func(nodeID int) bool) {
 	for nodeID := range p.nodeOnlineTotals {
 		if !keep(nodeID) {
 			delete(p.nodeOnlineTotals, nodeID)
+		}
+	}
+	for id := range p.nodeOnlineGenerations {
+		if !keep(id) {
+			delete(p.nodeOnlineGenerations, id)
+			delete(p.nodeOnlineSamples, id)
+		}
+	}
+	now := time.Now()
+	for id, sample := range p.nodeOnlineSamples {
+		if now.Sub(sample.liveAt) >= nodeOnlineFreshFor {
+			p.clearNodeOnlineClients(id)
 		}
 	}
 }

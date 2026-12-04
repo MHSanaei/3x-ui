@@ -15,17 +15,13 @@ import { summarizeNodes } from '@/api/queries/useNodesQuery';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { NodeFleetCounts } from '@/generated/types';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { SizeFormatter } from '@/utils';
+import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
 
 interface NodeSummaryProps {
   nodes: NodeRecord[];
   fleet?: NodeFleetCounts;
   nodesUpdatedAt?: number;
-}
-
-function rate(bytesPerSecond?: number) {
-  return bytesPerSecond == null ? '—' : SizeFormatter.speedFormat(bytesPerSecond);
 }
 
 export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummaryProps) {
@@ -45,6 +41,11 @@ export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummar
     return { up, down };
   }, [nodes, now, nodesUpdatedAt]);
   const count = new Intl.NumberFormat(i18n.language);
+  const onlineLabel =
+    fleet?.onlineComplete === false ? t('pages.nodes.onlineIncomplete') : t('online');
+  const formatSpeed = useSpeedFormatter();
+  const rate = (bytesPerSecond?: number) =>
+    bytesPerSecond == null ? '—' : formatSpeed(bytesPerSecond);
 
   return (
     <Card size="small" hoverable className="summary-card">
@@ -85,14 +86,21 @@ export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummar
             value={fleet ? count.format(fleet.clientCount) : '-'}
             prefix={<TeamOutlined aria-hidden />}
             suffix={
-              !!fleet?.onlineCount && (
-                <Tooltip title={t('online')}>
+              fleet &&
+              (fleet.onlineCount > 0 || fleet.onlineComplete === false) && (
+                <Tooltip title={onlineLabel}>
                   <span
                     role="img"
                     className="node-summary-online"
-                    aria-label={count.format(fleet.onlineCount) + ' ' + t('online')}
+                    aria-label={
+                      fleet.onlineCount > 0
+                        ? count.format(fleet.onlineCount) + ' ' + onlineLabel
+                        : onlineLabel
+                    }
                   >
-                    <span aria-hidden>{count.format(fleet.onlineCount)}</span>
+                    <span aria-hidden>
+                      {fleet.onlineCount > 0 ? count.format(fleet.onlineCount) : '—'}
+                    </span>
                   </span>
                 </Tooltip>
               )

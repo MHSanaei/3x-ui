@@ -2008,6 +2008,13 @@ func (s *ServerService) ImportDBContext(ctx context.Context, file multipart.File
 			}
 		}
 	}()
+	history, err := database.ReadInboundMoveRestoreHistory(database.GetDB())
+	if err != nil {
+		return err
+	}
+	if err := history.CheckSQLite(tempPath); err != nil {
+		return err
+	}
 	xrayStopped = true
 	if errStop := s.stopXrayService(XrayOriginDatabaseRestore); errStop != nil {
 		logger.Warningf("Failed to stop Xray before DB import: %v", errStop)
@@ -2443,6 +2450,14 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 			}
 		}
 	}()
+	moveHistory, err := database.ReadInboundMoveRestoreHistory(database.GetDB())
+	if err != nil {
+		return err
+	}
+	clearHistory, verifyHistory, err := moveHistory.PostgresCommands()
+	if err != nil {
+		return err
+	}
 	if err := lease.WithPostgresWork(database.GetDB(), database.MarkPostgresRestorePending); err != nil {
 		return fmt.Errorf("persist PostgreSQL restore marker: %w", err)
 	}
@@ -2461,9 +2476,19 @@ func (s *ServerService) restorePostgresDump(ctx context.Context, file multipart.
 		keepMaintenance, xrayStopped = true, false
 		return err
 	}
-	cmd := exec.CommandContext(fence.Context, psql, "--no-psqlrc", "--quiet",
+	psqlArgs := []string{
+		"--no-psqlrc", "--quiet",
 		"--single-transaction", "--set=ON_ERROR_STOP=1", "--dbname", dbname,
-		"--command", fence.TransactionFenceSQL(), "--file", sqlFile.Name())
+		"--command", fence.TransactionFenceSQL(),
+	}
+	if clearHistory != "" {
+		psqlArgs = append(psqlArgs, "--command", clearHistory)
+	}
+	psqlArgs = append(psqlArgs, "--file", sqlFile.Name())
+	if verifyHistory != "" {
+		psqlArgs = append(psqlArgs, "--command", verifyHistory)
+	}
+	cmd := exec.CommandContext(fence.Context, psql, psqlArgs...)
 	cmd.Env = env
 	stderr.Reset()
 	cmd.Stderr = &stderr
@@ -2545,6 +2570,13 @@ func (s *ServerService) migrateSQLiteIntoPostgres(file multipart.File, isSQLDump
 			}
 		}
 	}()
+	history, err := database.ReadInboundMoveRestoreHistory(database.GetDB())
+	if err != nil {
+		return err
+	}
+	if err := history.CheckSQLite(dbPath); err != nil {
+		return err
+	}
 	if err := lease.WithPostgresWork(database.GetDB(), database.MarkPostgresRestorePending); err != nil {
 		return fmt.Errorf("persist PostgreSQL restore marker: %w", err)
 	}

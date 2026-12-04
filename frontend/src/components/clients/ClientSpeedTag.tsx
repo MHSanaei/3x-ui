@@ -1,6 +1,6 @@
 import { Tag } from 'antd';
 
-import { SizeFormatter } from '@/utils';
+import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import type { ClientSpeedEntry } from '@/hooks/useClients';
 import { SPEED_TAG_CLASS_NAME, SPEED_TAG_STYLE } from '@/components/utility/speedTagStyle';
 
@@ -16,14 +16,15 @@ interface ClientSpeedTagProps {
 }
 
 export function ClientSpeedTag({ speed, tableCell = false }: ClientSpeedTagProps) {
+  const formatSpeed = useSpeedFormatter();
   return (
     <Tag
       color="blue"
       className={tableCell ? SPEED_TAG_CLASS_NAME : undefined}
       style={tableCell ? SPEED_TAG_STYLE : undefined}
     >
-      ↑ {SizeFormatter.speedFormat(speed.up)}
-      {' / '}↓ {SizeFormatter.speedFormat(speed.down)}
+      ↑ {formatSpeed(speed.up)}
+      {' / '}↓ {formatSpeed(speed.down)}
     </Tag>
   );
 }

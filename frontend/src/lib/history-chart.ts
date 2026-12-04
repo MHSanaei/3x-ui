@@ -1,8 +1,28 @@
+import type { SpeedUnit } from '@/hooks/useSpeedUnit';
 import { HttpUtil, SizeFormatter } from '@/utils';
 
-export function historyValueFormatter(unit: string, activeKey: string): (v: number) => string {
+function isBitRate(activeKey: string, speedUnit: SpeedUnit) {
+  return speedUnit === 'bits' && activeKey === 'netUp';
+}
+
+export function historyTooltipFormatter(activeKey: string, speedUnit: SpeedUnit) {
+  return isBitRate(activeKey, speedUnit) ? SizeFormatter.bitSpeedFormat : null;
+}
+
+export function historyValueFormatter(
+  unit: string,
+  activeKey: string,
+  speedUnit: SpeedUnit = 'bytes',
+): (v: number) => string {
   if (unit === 'B/s') {
-    return (v) => `${SizeFormatter.sizeFormat(Math.max(0, Number(v) || 0)).replace(/\.\d+/, '')}/s`;
+    // The preference covers network rates only; three significant digits fit the chart's axis gutter.
+    if (isBitRate(activeKey, speedUnit)) {
+      return (v) =>
+        SizeFormatter.bitSpeedFormat(v).replace(/^[\d.]+/, (n) =>
+          String(Number(Number(n).toPrecision(3))),
+        );
+    }
+    return (v) => SizeFormatter.speedFormat(Math.max(0, Number(v) || 0)).replace(/\.\d+/, '');
   }
   if (unit === 'pkt/s') {
     return (v) => `${Math.round(Math.max(0, Number(v) || 0)).toLocaleString()}/s`;

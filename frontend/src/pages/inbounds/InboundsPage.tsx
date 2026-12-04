@@ -52,6 +52,7 @@ import { InboundList } from './list';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
 const CloneInboundModal = lazy(() => import('./CloneInboundModal'));
+const MoveInboundModal = lazy(() => import('./MoveInboundModal'));
 const InboundInfoModal = lazy(() => import('./info/PagedInboundInfoModal'));
 const AttachClientsModal = lazy(() => import('./clients/AttachClientsModal'));
 const AttachExistingClientsModal = lazy(() => import('./clients/AttachExistingClientsModal'));
@@ -59,6 +60,7 @@ const DetachClientsModal = lazy(() => import('./clients/DetachClientsModal'));
 const AddClientsToGroupModal = lazy(() => import('./clients/AddClientsToGroupModal'));
 
 type RowAction =
+  | 'move'
   | 'edit'
   | 'showInfo'
   | 'export'
@@ -112,6 +114,7 @@ export default function InboundsPage() {
   }, [messageApi]);
 
   const { nodes: nodesList, fetched: nodesFetched } = useNodesQuery();
+  const [moveTarget, setMoveTarget] = useState<DBInbound | null>(null);
   // MTProto share links are generated from this list, so an empty one must mean
   // "no hosts" and not "not loaded yet" — the gate below waits for it.
   const {
@@ -684,6 +687,9 @@ export default function InboundsPage() {
         case 'clone':
           confirmClone(target);
           break;
+        case 'move':
+          setMoveTarget(target);
+          break;
         default:
           messageApi.info(`Action "${key}" — coming in a later 5f subphase`);
       }
@@ -908,6 +914,16 @@ export default function InboundsPage() {
           />
         </LazyMount>
 
+        {moveTarget && (
+          <LazyMount when>
+            <MoveInboundModal
+              record={moveTarget}
+              nodes={nodesList}
+              onMoved={refresh}
+              onClose={() => setMoveTarget(null)}
+            />
+          </LazyMount>
+        )}
         <LazyMount when={textOpen}>
           <TextModal
             open={textOpen}

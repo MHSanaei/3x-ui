@@ -67,6 +67,11 @@ func migrationModels() []any {
 		&model.XrayTrafficReceipt{},
 		&model.ClientTrafficWindow{},
 		&model.ClientChangeLog{},
+		&model.InboundMoveJob{},
+		&model.InboundMoveCheckpoint{},
+		&model.InboundMoveParticipant{},
+		&model.InboundMoveParticipantAction{},
+		&model.InboundMovePeer{},
 	}
 }
 
@@ -180,7 +185,7 @@ func copyMigrationData(src, dst *gorm.DB) error {
 			totalRows += n
 			log.Printf("  %-32s %d rows", reflect.TypeOf(m).Elem().Name(), n)
 		}
-		return nil
+		return restartInboundMoveSequence(tx)
 	})
 	if txErr != nil {
 		return txErr
@@ -194,6 +199,26 @@ func copyMigrationData(src, dst *gorm.DB) error {
 
 	log.Printf("Migration complete: %d rows across %d tables.", totalRows, len(migrationModels()))
 	log.Println("Set XUI_DB_TYPE=postgres and XUI_DB_DSN=... in /etc/default/x-ui, then restart x-ui.")
+	return nil
+}
+
+// ALTER SEQUENCE RESTART is transactional in PostgreSQL. The copied history
+// and its epoch floor must become visible together.
+func restartInboundMoveSequence(tx *gorm.DB) error {
+	var statement string
+	if err := tx.Raw(`
+		SELECT format('ALTER SEQUENCE %s RESTART WITH %s', seq::regclass, next_epoch)
+		FROM (SELECT pg_get_serial_sequence('inbound_move_jobs', 'id') AS seq,
+		             COALESCE(MAX(id), 0) + 1 AS next_epoch FROM inbound_move_jobs) AS epoch
+		WHERE seq IS NOT NULL`).Scan(&statement).Error; err != nil {
+		return fmt.Errorf("read inbound move epoch sequence: %w", err)
+	}
+	if statement == "" {
+		return errors.New("inbound move epoch sequence is missing")
+	}
+	if err := tx.Exec(statement).Error; err != nil {
+		return fmt.Errorf("restart inbound move epoch sequence: %w", err)
+	}
 	return nil
 }
 
@@ -264,8 +289,10 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	}
 	order := strings.Join(stmt.Schema.PrimaryFieldDBNames, ", ")
 	table := stmt.Schema.Table
-	if _, optional := mdl.(*model.NodePendingClientDelete); optional {
-		// Backups predating the outbox have no pending deletes to copy.
+	switch mdl.(type) {
+	case *model.NodePendingClientDelete, *model.InboundMoveJob, *model.InboundMoveCheckpoint,
+		*model.InboundMoveParticipant, *model.InboundMoveParticipantAction, *model.InboundMovePeer:
+		// Older backups can predate these tables; the destination starts empty.
 		tables, err := src.Migrator().GetTables()
 		if err != nil {
 			return 0, err
@@ -345,6 +372,11 @@ func resetPostgresSequences(dst *gorm.DB) error {
 // composite-PK tables are skipped — Postgres rejects MAX(id) at parse time and logs it (#5665).
 func resyncPostgresSequences(db *gorm.DB, models []any) error {
 	for _, m := range models {
+		// The ownership sequence is repaired transactionally by migration.
+		// A best-effort reset must not rewind it during startup or after copy.
+		if _, ok := m.(*model.InboundMoveJob); ok {
+			continue
+		}
 		t, ok := tableWithIdColumn(db, m)
 		if !ok {
 			continue

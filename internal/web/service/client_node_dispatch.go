@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -49,6 +51,7 @@ const (
 	nodeClientDelta nodeConfigWork = iota
 	nodeFullClientDelete
 	nodeFullReconcile
+	nodeInboundMoveAdmission
 )
 
 func reserveNodeConfigTurn(nodeID, inboundID int, work nodeConfigWork) *nodeConfigTurn {
@@ -194,15 +197,29 @@ func (m *inboundClientMutation) commit(inbound *model.Inbound, work nodeConfigWo
 }
 
 func (m *inboundClientMutation) commitThen(inbound *model.Inbound, work nodeConfigWork, write func(*gorm.DB) error, afterCommit func()) error {
+	guardedWrite := func(tx *gorm.DB) error {
+		var stored model.Inbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "node_id").Take(&stored, inbound.Id).Error; err != nil {
+			return err
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, inbound.Id); err != nil {
+			return err
+		}
+		if differentInboundHosts(inbound.NodeID, stored.NodeID) {
+			return inboundmove.ErrIdentityMismatch
+		}
+		return write(tx)
+	}
 	if inbound.NodeID == nil {
-		return runSerializedTxThen(write, afterCommit)
+		return runSerializedTxThen(guardedWrite, afterCommit)
 	}
 	nodeID := *inbound.NodeID
 	queuedAt := time.Now()
 	var startedAt time.Time
 	err := runSerializedTxThen(func(tx *gorm.DB) error {
 		startedAt = time.Now()
-		if err := write(tx); err != nil {
+		if err := guardedWrite(tx); err != nil {
 			return err
 		}
 		return (&NodeService{}).MarkNodeDirtyTx(tx, nodeID)

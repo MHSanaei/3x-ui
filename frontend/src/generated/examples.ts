@@ -508,6 +508,8 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "BulkAdjustResult": {
     "adjusted": 2,
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "externalLinks": null,
     "nodePending": true,
     "nodeResults": [
@@ -524,6 +526,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "attached": [
       ""
     ],
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "errors": [
       ""
     ],
@@ -545,6 +549,8 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "BulkCreateResult": {
     "created": 0,
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "nodePending": true,
     "nodeResults": [
       {
@@ -565,6 +571,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "reason": ""
   },
   "BulkDeleteResult": {
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "deleted": 0,
     "nodePending": true,
     "nodeResults": [
@@ -583,6 +591,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "skippedCount": 0
   },
   "BulkDetachResult": {
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "detached": [
       ""
     ],
@@ -612,6 +622,8 @@ export const EXAMPLES: Record<string, unknown> = {
   },
   "BulkSetEnableResult": {
     "changed": 0,
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "nodePending": true,
     "nodeResults": [
       {
@@ -708,6 +720,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "status": "pending"
   },
   "ClientNodeApplyResponse": {
+    "deleteOutcome": "",
+    "deletePendingReason": "",
     "nodePending": true,
     "nodeResults": [
       {
@@ -1276,6 +1290,27 @@ export const EXAMPLES: Record<string, unknown> = {
     "peerOffset": 50,
     "totalPeers": 120
   },
+  "InboundMovePreview": {
+    "clientCount": 80,
+    "inboundId": 42,
+    "port": 443,
+    "snapshotDigest": "",
+    "sourceAddress": "192.0.2.1",
+    "sourceName": "Master",
+    "sourceNodeId": 0,
+    "targetAddress": "192.0.2.2",
+    "targetName": "Edge",
+    "targetNodeId": 2,
+    "wasEnabled": true
+  },
+  "InboundMoveStatus": {
+    "inboundId": 0,
+    "operationId": "",
+    "phase": "",
+    "sourceNodeId": 0,
+    "step": "",
+    "targetNodeId": 0
+  },
   "InboundOption": {
     "awgServer": null,
     "enable": true,
@@ -1295,6 +1330,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
     "tuicServer": null,
+    "wgClientAllowedIPs": "",
     "wgDns": "",
     "wgMtu": 0,
     "wgPublicKey": ""
@@ -1422,6 +1458,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "depletedCount": 2,
     "disabledCount": 8,
     "inboundCount": 8,
+    "onlineComplete": null,
     "onlineCount": 20
   },
   "NodeInboundTraffic": {
@@ -1436,6 +1473,7 @@ export const EXAMPLES: Record<string, unknown> = {
       "depletedCount": 2,
       "disabledCount": 8,
       "inboundCount": 8,
+      "onlineComplete": null,
       "onlineCount": 20
     },
     "panelVersion": "v3.12.0",
@@ -1464,6 +1502,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "scheme": "http",
     "tlsVerifyMode": "verify"
   },
+  "NodeOnlineObservation": {
+    "failure": "fetch",
+    "observedAt": 1735689600000,
+    "status": "fresh",
+    "synced": 5,
+    "total": 9
+  },
   "NodeOverview": {
     "fleet": {
       "activeCount": 90,
@@ -1471,6 +1516,7 @@ export const EXAMPLES: Record<string, unknown> = {
       "depletedCount": 2,
       "disabledCount": 8,
       "inboundCount": 8,
+      "onlineComplete": null,
       "onlineCount": 20
     },
     "master": {
@@ -1480,6 +1526,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "depletedCount": 2,
         "disabledCount": 8,
         "inboundCount": 8,
+        "onlineComplete": null,
         "onlineCount": 20
       },
       "panelVersion": "v3.12.0",
@@ -1592,6 +1639,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "netDown": 1048576,
     "netUp": 2097152,
     "onlineCount": 5,
+    "onlineObservation": null,
     "onlineTotalCount": 9,
     "outboundTag": "direct",
     "panelVersion": "v3.x.x",
@@ -1739,6 +1787,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "tag": "in-443"
   },
   "ServerSettings": {
+    "clientAllowedIPs": "",
     "contentPaddingAddition": "",
     "disableCookies": false,
     "externalInterface": "",
