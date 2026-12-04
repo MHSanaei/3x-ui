@@ -232,5 +232,5 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.snapshotEpochs.identity++
-	r.snapshotFetchFailures.Store(0)
+	r.snapshotBudgetSteps.Store(0)
 }

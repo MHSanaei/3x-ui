@@ -87,7 +87,7 @@ type snapshotEpochs struct {
 
 // SnapshotFetchBudget bounds deadline growth before shifting the duration.
 func (r *Remote) SnapshotFetchBudget(normal time.Duration) time.Duration {
-	steps := min(r.snapshotFetchFailures.Load(), 5)
+	steps := min(r.snapshotBudgetSteps.Load(), 5)
 	if normal > maxSnapshotFetchTimeout>>steps {
 		return maxSnapshotFetchTimeout
 	}
@@ -150,12 +150,12 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	case r.snapshotGate <- struct{}{}:
 	case <-ctx.Done():
 		if a != nil {
-			a.Gate = time.Since(gateStarted)
+			a.Gate = snapshotdiag.Measure(time.Since(gateStarted))
 		}
 		return nil, ctx.Err()
 	}
 	if a != nil {
-		a.Gate = time.Since(gateStarted)
+		a.Gate = snapshotdiag.Measure(time.Since(gateStarted))
 	}
 	defer func() { <-r.snapshotGate }()
 	if err := ctx.Err(); err != nil {
@@ -177,6 +177,8 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 				a.Mode = "warm"
 			}
 		}
+		started := time.Now()
+		deadline, _ := ctx.Deadline()
 		snap, err := r.fetchCompactSnapshot(ctx)
 		r.mu.RLock()
 		changed := r.snapshotEpochError(epochs, true)
@@ -184,12 +186,15 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 			r.invalidateSnapshotCache()
 		}
 		if changed == nil && err == nil {
-			r.snapshotFetchFailures.Store(0)
+			r.observeSnapshotSuccess(time.Since(started), deadline.Sub(started))
 		}
 		var interrupted *remoteInterruptedError
 		isInterrupted := errors.As(err, &interrupted)
-		if changed == nil && isInterrupted && retryableSnapshotInterruption(err) {
-			r.snapshotFetchFailures.Store(min(r.snapshotFetchFailures.Load()+1, 5))
+		if changed == nil && isInterrupted && !errors.Is(err, context.Canceled) {
+			r.snapshotFastSuccesses = 0
+			if retryableSnapshotInterruption(err) {
+				r.snapshotBudgetSteps.Store(min(r.snapshotBudgetSteps.Load()+1, 5))
+			}
 		}
 		r.mu.RUnlock()
 
@@ -218,7 +223,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	}
 	snap, err := r.fetchLegacyTrafficSnapshot(ctx)
 	if a != nil {
-		a.Legacy = time.Since(legacyStarted)
+		a.Legacy = snapshotdiag.Measure(time.Since(legacyStarted))
 	}
 	r.mu.RLock()
 	changed := r.snapshotEpochError(epochs, false)
@@ -251,9 +256,25 @@ func retryableSnapshotInterruption(err error) bool {
 	return SnapshotFetchFailure(err) == "deadline" || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
+// A half-window is a conservative lower step even when the current step was
+// capped. Include slack for variation and for gate/admission time on the next poll.
+func (r *Remote) observeSnapshotSuccess(elapsed, window time.Duration) {
+	steps := r.snapshotBudgetSteps.Load()
+	if steps == 0 || elapsed > (window/2)*3/4 {
+		r.snapshotFastSuccesses = 0
+		return
+	}
+	r.snapshotFastSuccesses++
+	if r.snapshotFastSuccesses == 3 {
+		r.snapshotFastSuccesses = 0
+		r.snapshotBudgetSteps.Store(steps - 1)
+	}
+}
+
 // invalidateSnapshotCache requires the snapshot gate.
 func (r *Remote) invalidateSnapshotCache() {
-	r.snapshotFetchFailures.Store(0)
+	r.snapshotBudgetSteps.Store(0)
+	r.snapshotFastSuccesses = 0
 	r.snapshotGeneration++
 	r.snapshotRevision = ""
 	r.snapshotStructure = nil
@@ -276,7 +297,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	started := time.Now()
 	wire, err := decodeNodeTrafficSnapshot(env.Obj)
 	if a != nil {
-		a.Decode = time.Since(started)
+		a.Decode = snapshotdiag.Measure(time.Since(started))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("decode traffic snapshot: %w", err)
@@ -290,7 +311,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	started = time.Now()
 	defer func() {
 		if a != nil {
-			a.Expand = time.Since(started)
+			a.Expand = snapshotdiag.Measure(time.Since(started))
 		}
 	}()
 	if wire.Version != 1 || wire.Revision == "" || wire.Clients == nil || wire.InboundTraffic == nil {

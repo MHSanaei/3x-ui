@@ -483,19 +483,23 @@ func (s *InboundService) MergeOnlineNodeTraffic(ctx context.Context, node *model
 func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time, stamp *NodeMovePollStamp) (bool, error) {
 	var structuralChange bool
 	queuedAt := time.Now()
+	diagnostic := snapshotdiag.From(ctx)
 	// Node merges take the background lane: a per-client mutation the operator
 	// is waiting on must not queue behind the next batch of 5s snapshots.
 	err := submitTrafficWriteBackground(func() error {
 		started := time.Now()
-		if diagnostic := snapshotdiag.From(ctx); diagnostic != nil {
+		if diagnostic != nil {
 			diagnostic.Stage = "merge"
-			diagnostic.WriterWait = started.Sub(queuedAt)
-			defer func() { diagnostic.Merge = time.Since(started) }()
+			diagnostic.WriterWait = snapshotdiag.Measure(started.Sub(queuedAt))
+			defer func() { diagnostic.Merge = snapshotdiag.Measure(time.Since(started)) }()
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if stamp != nil {
+			if diagnostic != nil {
+				diagnostic.Stage = "move_stamp_recheck"
+			}
 			current, err := ReadNodeMovePollStamp(ctx, nodeID)
 			if err != nil {
 				return err
@@ -504,10 +508,16 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 				return ErrStaleInboundMovePoll
 			}
 		}
+		if diagnostic != nil {
+			diagnostic.Stage = "merge"
+		}
 		var inner error
 		structuralChange, inner = s.setRemoteTrafficObserved(ctx, nodeID, snap, dirty, justPushed, sampledNode, poll, observedAt)
 		return inner
 	})
+	if diagnostic != nil && diagnostic.WriterWait == 0 {
+		diagnostic.WriterWait = snapshotdiag.Measure(time.Since(queuedAt))
+	}
 	if err != nil && poll == nil {
 		// As on a failed fetch: a node whose snapshot did not merge keeps no online set.
 		s.ClearNodeOnlineClients(nodeID)
@@ -638,6 +648,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	return s.setRemoteTrafficObserved(context.Background(), nodeID, snap, dirty, justPushed, nil, nil, time.Now())
 }
 
+// Keep cancellation matching for existing consumers of the merge result.
+var ErrIneligibleNodeSnapshot = fmt.Errorf("node snapshot scope changed: %w", context.Canceled)
+
 // loadNodeMergeScope uses one projected read for both eligibility and merge scope.
 // It runs inside the serialized writer; never reuse the dispatch-time dirty flag
 // or cached node credentials for this check.
@@ -658,7 +671,7 @@ func loadNodeMergeScope(db *gorm.DB, nodeID int, sampledNode *model.Node) (model
 	}
 	decryptToken(&row)
 	if !row.Enable || row.Status != "online" || !runtime.SameNodeSnapshotScope(sampledNode, &row) {
-		return row, context.Canceled
+		return row, ErrIneligibleNodeSnapshot
 	}
 	return row, nil
 }

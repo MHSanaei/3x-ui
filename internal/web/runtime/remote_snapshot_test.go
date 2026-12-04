@@ -271,8 +271,16 @@ func TestColdSnapshotRetryBudgetResetsAfterCompleteFetch(t *testing.T) {
 	if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	for range 8 {
+		ctx, cancel := context.WithTimeout(t.Context(), remote.SnapshotFetchBudget(normal))
+		_, err := remote.FetchTrafficSnapshot(ctx)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if got := remote.SnapshotFetchBudget(normal); got != normal {
-		t.Fatalf("recovered budget = %v, want %v", got, normal)
+		t.Fatalf("fast recovery did not decay to normal: %v, want %v", got, normal)
 	}
 }
 
@@ -346,7 +354,7 @@ func TestWarmSnapshotRetryBudgetRecoversChangedRevision(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
 		tick := calls.Add(1)
-		if tick > 1 && req.URL.Query().Get("revision") != "one" {
+		if tick > 1 && tick <= 6 && req.URL.Query().Get("revision") != "one" {
 			t.Errorf("cached revision lost on attempt %d", tick)
 		}
 		switch {
@@ -384,8 +392,16 @@ func TestWarmSnapshotRetryBudgetRecoversChangedRevision(t *testing.T) {
 	if err != nil || recovered.StructuralRevision == first.StructuralRevision {
 		t.Fatalf("changed revision recovery: %+v %v", recovered, err)
 	}
+	for range 11 {
+		ctx, cancel := context.WithTimeout(t.Context(), remote.SnapshotFetchBudget(normal))
+		_, err := remote.FetchTrafficSnapshot(ctx)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	if got := remote.SnapshotFetchBudget(normal); got != normal {
-		t.Fatalf("recovered budget = %v, want %v", got, normal)
+		t.Fatalf("fast recovery did not decay to normal: %v, want %v", got, normal)
 	}
 }
 
@@ -459,7 +475,7 @@ func TestSnapshotAdaptiveDeadlinesCoverHeadersBodyAndChangedResponse(t *testing.
 	defer cancel()
 	started := time.Now()
 	snap, err := remote.FetchTrafficSnapshot(ctx)
-	if err != nil || snap.StructuralRevision == initial.StructuralRevision || remote.SnapshotFetchBudget(normal) != normal {
+	if err != nil || snap.StructuralRevision == initial.StructuralRevision || remote.SnapshotFetchBudget(normal) != 4*normal {
 		t.Fatalf("changed full response did not recover: %v", err)
 	}
 	t.Logf("warm recovery after 2 deadline failures and 1 cancellation: %v (normal deadline %v)", time.Since(started), normal)
@@ -568,5 +584,62 @@ func TestSnapshotNonDeadlineFailureDoesNotGrowBudget(t *testing.T) {
 		if interrupted := remoteIOError(err); retryableSnapshotInterruption(interrupted) {
 			t.Errorf("fast or canceled interruption increased budget: %v", interrupted)
 		}
+	}
+}
+
+func TestSnapshotBudgetHoldsForSlowSuccessesAndDecaysWithHeadroom(t *testing.T) {
+	remote := &Remote{}
+	remote.snapshotBudgetSteps.Store(1)
+	for range 10 {
+		remote.observeSnapshotSuccess(1200*time.Millisecond, 2*time.Second)
+	}
+	if got := remote.SnapshotFetchBudget(time.Second); got != 2*time.Second {
+		t.Fatalf("slow successes lost their learned budget: %v", got)
+	}
+	for range 2 {
+		remote.observeSnapshotSuccess(200*time.Millisecond, 2*time.Second)
+	}
+	remote.observeSnapshotSuccess(800*time.Millisecond, 2*time.Second)
+	for range 2 {
+		remote.observeSnapshotSuccess(200*time.Millisecond, 2*time.Second)
+	}
+	if got := remote.SnapshotFetchBudget(time.Second); got != 2*time.Second {
+		t.Fatalf("a slow success did not restart the decay streak: %v", got)
+	}
+	remote.observeSnapshotSuccess(200*time.Millisecond, 2*time.Second)
+	if got := remote.SnapshotFetchBudget(time.Second); got != time.Second {
+		t.Fatalf("three fast successes did not decay the learned budget: %v", got)
+	}
+}
+
+func TestSnapshotTraceAcknowledgementRetainsPartialBodyMetrics(t *testing.T) {
+	for _, selected := range []bool{true, false} {
+		t.Run(strconv.FormatBool(selected), func(t *testing.T) {
+			ctx, trace := snapshotdiag.New(t.Context())
+			trace.Selected = selected
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if header := r.Header.Get(snapshotdiag.Header); header != "" {
+					if !selected || header != trace.Traceparent() {
+						t.Error("unexpected trace sent")
+					}
+					w.Header().Set(snapshotdiag.Header, header)
+				}
+				w.Header().Set("Content-Length", "1000")
+				fmt.Fprint(w, `{"success":true`)
+			}))
+			t.Cleanup(server.Close)
+			remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+			remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+			_, err := remote.FetchTrafficSnapshot(ctx)
+			want := "unrequested"
+			if selected {
+				want = "admitted"
+			}
+			if SnapshotFetchFailure(err) != "interrupted" || trace.ServerSample() != want || trace.Body == 0 ||
+				trace.Bytes != len(`{"success":true`) || trace.Envelope != 0 {
+				t.Fatalf("truncated body lost its trace or partial metrics: %v, server=%s body=%s bytes=%d envelope=%s",
+					err, trace.ServerSample(), trace.Body, trace.Bytes, trace.Envelope)
+			}
+		})
 	}
 }

@@ -3,6 +3,8 @@ package snapshotdiag
 import (
 	"context"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -34,5 +36,48 @@ func TestSnapshotTraceCorrelationAndRateLimit(t *testing.T) {
 		if got := timer.allow(tc.when.Nanoseconds()); got != tc.want {
 			t.Errorf("rate limit at %v = %v, want %v", tc.when, got, tc.want)
 		}
+	}
+}
+
+func TestSnapshotSamplingSeparatesSuccessAndFailure(t *testing.T) {
+	now := time.Now()
+	var sample Sampling
+	if !sample.Select(now) || sample.Finish(true, false) || sample.Select(now) {
+		t.Fatal("success should use one success slot")
+	}
+	for n := 1; n <= 9; n++ {
+		wantWarning := n == 1 || n == 2 || n == 4 || n == 8
+		if selected := sample.Select(now); selected != (n > 1 && wantWarning) {
+			t.Fatalf("failure %d selected for remote trace = %t", n, selected)
+		}
+		if warning := sample.Finish(false, true); warning != wantWarning {
+			t.Fatalf("failure %d warned = %t", n, warning)
+		}
+	}
+	if sample.Finish(false, false) || sample.Finish(true, false) || sample.Select(now) || !sample.Finish(false, true) {
+		t.Fatal("cancellation or recovery mishandled the next failure or consumed success sampling")
+	}
+	if !sample.Select(now.Add(time.Minute)) {
+		t.Fatal("success sampling did not reopen")
+	}
+	if Duration(0).String() != "missing" || Measure(0).String() != "0" || Count(0, false) != "missing" || Count(0, true) != "0" {
+		t.Fatal("a missing measurement was conflated with measured zero")
+	}
+}
+
+func TestSnapshotServerLimiterBoundsConcurrentAdmission(t *testing.T) {
+	var limiter serverLimiter
+	var admitted atomic.Int32
+	var workers sync.WaitGroup
+	for range 32 {
+		workers.Go(func() {
+			if limiter.allow(0) {
+				admitted.Add(1)
+			}
+		})
+	}
+	workers.Wait()
+	if admitted.Load() != 1 || limiter.allow(time.Millisecond.Nanoseconds()) {
+		t.Fatal("concurrent callers exceeded the per-server sampling budget")
 	}
 }

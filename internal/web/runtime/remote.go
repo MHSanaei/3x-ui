@@ -149,7 +149,8 @@ type Remote struct {
 	snapshotRevision         string
 	snapshotGeneration       uint64
 	snapshotUnsupportedUntil time.Time
-	snapshotFetchFailures    atomic.Uint32
+	snapshotBudgetSteps      atomic.Uint32
+	snapshotFastSuccesses    uint8
 	snapshotStructure        *NodeSnapshotStructure
 	snapshotClients          map[int]snapshotClientIdentity
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
@@ -203,7 +204,7 @@ func (r *Remote) recordCaps(h http.Header) {
 func (r *Remote) recordCapsLocked(caps []string) {
 	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) {
 		r.snapshotEpochs.capability++
-		r.snapshotFetchFailures.Store(0)
+		r.snapshotBudgetSteps.Store(0)
 	}
 	r.nodeCaps = caps
 	if slices.Contains(caps, wirecodec.CapZstd) {
@@ -468,21 +469,29 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	}
 	if diagnostic != nil {
 		diagnostic.Stage = "headers"
-		req.Header.Set(snapshotdiag.Header, diagnostic.Traceparent())
+		if diagnostic.Selected {
+			diagnostic.Requested = true
+			req.Header.Set(snapshotdiag.Header, diagnostic.Traceparent())
+		}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-			GotConn:              func(httptrace.GotConnInfo) { diagnostic.Connection.Store(time.Since(started).Nanoseconds()) },
-			GotFirstResponseByte: func() { diagnostic.FirstByte.Store(time.Since(started).Nanoseconds()) },
+			GotConn: func(httptrace.GotConnInfo) {
+				diagnostic.Connection.Store(int64(snapshotdiag.Measure(time.Since(started))))
+			},
+			GotFirstResponseByte: func() { diagnostic.FirstByte.Store(int64(snapshotdiag.Measure(time.Since(started)))) },
 		}))
 	}
 	resp, err := client.Do(req)
 	if diagnostic != nil {
-		diagnostic.Headers = time.Since(started)
+		diagnostic.Headers = snapshotdiag.Measure(time.Since(started))
 	}
 	if err != nil {
 		return nil, &remoteRequestError{fmt.Errorf("%s %s: %w", method, path, remoteIOError(err))}
 	}
 	headersAt := time.Now()
 	defer resp.Body.Close()
+	if diagnostic != nil && diagnostic.Requested {
+		diagnostic.Acknowledged = resp.Header.Get(snapshotdiag.Header) == diagnostic.Traceparent()
+	}
 	// Only a validated compact response may replace its capability evidence.
 	// A proxy's interrupted 200 can omit the header while the peer remains warm.
 	if resp.StatusCode == http.StatusOK && !compactSnapshot {
@@ -519,7 +528,7 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	}
 	raw, err := readCappedBody(reader, maxRemoteResponseBytes)
 	if diagnostic != nil {
-		diagnostic.Body = time.Since(headersAt)
+		diagnostic.Body = snapshotdiag.Measure(time.Since(headersAt))
 	}
 	if err != nil {
 		if errors.Is(err, errRemoteResponseTooLarge) {
@@ -538,7 +547,7 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	var env envelope
 	err = json.Unmarshal(raw, &env)
 	if diagnostic != nil {
-		diagnostic.Envelope = time.Since(bodyAt)
+		diagnostic.Envelope = snapshotdiag.Measure(time.Since(bodyAt))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("decode envelope: %w", err)

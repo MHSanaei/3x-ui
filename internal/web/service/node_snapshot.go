@@ -47,10 +47,10 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
 		if diagnostic != nil {
 			entered = time.Now()
-			diagnostic.Acquire = entered.Sub(started)
+			diagnostic.Acquire = snapshotdiag.Measure(entered.Sub(started))
 			defer func() {
 				left = time.Now()
-				diagnostic.Query = left.Sub(entered) - diagnostic.Hash
+				diagnostic.Query = snapshotdiag.Measure(left.Sub(entered) - diagnostic.Hash.Elapsed())
 			}()
 		}
 		var versions []snapshotInboundVersion
@@ -96,7 +96,7 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 		}
 		result.Revision = hex.EncodeToString(hash.Sum(nil))
 		if diagnostic != nil {
-			diagnostic.Hash = time.Since(hashStarted)
+			diagnostic.Hash = snapshotdiag.Measure(time.Since(hashStarted))
 		}
 		if result.Revision != knownRevision {
 			structure := &runtime.NodeSnapshotStructure{Inbounds: make([]*model.Inbound, 0), Attachments: make([]runtime.NodeSnapshotAttachment, 0)}
@@ -121,9 +121,9 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 	})
 	if diagnostic != nil {
 		if entered.IsZero() {
-			diagnostic.Acquire = time.Since(started)
+			diagnostic.Acquire = snapshotdiag.Measure(time.Since(started))
 		} else {
-			diagnostic.Finish = time.Since(left)
+			diagnostic.Finish = snapshotdiag.Measure(time.Since(left))
 		}
 	}
 	return result, err

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -540,5 +542,232 @@ func TestNodeTrafficSyncRecoversSlowWarmPeerWithoutBlockingAccounting(t *testing
 	job.Close()
 	if usage(slow) != 100 || usage(healthy) != 25 {
 		t.Fatalf("accounting duplicated a delta after warm recovery: slow=%d healthy=%d", usage(slow), usage(healthy))
+	}
+}
+
+func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T) {
+	for _, stage := range []string{"move_stamp", "prepare_scope"} {
+		t.Run(stage, func(t *testing.T) {
+			dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
+			db := database.GetDB()
+			var fetched atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+				if strings.HasSuffix(r.URL.Path, "/trafficSnapshot") {
+					fetched.Add(1)
+					fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+					return
+				}
+				fmt.Fprint(w, `{"success":true,"obj":[]}`)
+			}))
+			t.Cleanup(server.Close)
+			u, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(u.Port())
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := model.Node{
+				Id: 10201, Name: "private endpoint fixture", Enable: true, Status: "online",
+				Address: u.Hostname(), Port: port, Scheme: u.Scheme, ApiToken: "fixture", AllowPrivateAddress: true,
+			}
+			if err := db.Create(&node).Error; err != nil {
+				t.Fatal(err)
+			}
+			mgr := runtime.NewManager(runtime.LocalDeps{})
+			remote, err := mgr.RemoteFor(&node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := remote.ListInboundOptions(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			const callback = "test_snapshot_read_failure"
+			failure := errors.New("private database diagnostic")
+			switch stage {
+			case "move_stamp":
+				row := db.Callback().Row()
+				if err := row.Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "inbound_move_jobs" {
+						_ = tx.AddError(failure)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = row.Remove(callback) })
+			case "prepare_scope":
+				query := db.Callback().Query()
+				if err := query.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "config_dirty_at") {
+						_ = tx.AddError(failure)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = query.Remove(callback) })
+			}
+			job := NewNodeTrafficSyncJob()
+			t.Cleanup(job.Close)
+			state := &nodePollState{}
+			state.snapshotSampling.Select(time.Now()) // A success just used the ordinary slot.
+			for range 5 {
+				job.syncOne(t.Context(), mgr, &node, false, false, time.Second, xray.NodeOnlinePoll{}, state, 0)
+			}
+			warnings := 0
+			for _, entry := range logger.GetLogs(100, "WARNING") {
+				if !strings.Contains(entry, "node_id=10201 trace=") ||
+					!strings.Contains(entry, "phase="+stage+" result=database") {
+					continue
+				}
+				warnings++
+				if strings.Contains(entry, failure.Error()) || strings.Contains(entry, node.Name) ||
+					strings.Contains(entry, "fetch_total_ms=missing") || (stage == "prepare_scope" && strings.Contains(entry, "prepare_ms=missing")) {
+					t.Fatalf("unsafe or incomplete warning: %s", entry)
+				}
+			}
+			wantFetches := int32(0)
+			if stage == "prepare_scope" {
+				wantFetches = 5
+			}
+			if warnings != 3 || fetched.Load() != wantFetches || !state.lastAccounting.IsZero() || state.consecutiveSnapshotFailures != 0 {
+				t.Fatalf("warnings=%d fetches=%d accounting=%v transport_failures=%d", warnings, fetched.Load(), state.lastAccounting, state.consecutiveSnapshotFailures)
+			}
+		})
+	}
+}
+
+func TestSnapshotWorkerSaturationBoundsHealthyObservationGaps(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
+	db := database.GetDB()
+	if err := db.Create(&model.Setting{Key: "nodeTrafficFetchTimeout", Value: "1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+	mgr := runtime.NewManager(runtime.LocalDeps{})
+	runtime.SetManager(mgr)
+	t.Cleanup(func() { runtime.SetManager(nil) })
+
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var blocked atomic.Bool
+	var timedOut atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+		if strings.HasSuffix(req.URL.Path, "/trafficSnapshot") {
+			if blocked.Load() && strings.HasPrefix(req.URL.Path, "/slow/") {
+				select {
+				case <-req.Context().Done():
+					timedOut.Add(1)
+					return
+				case <-release:
+				}
+			}
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"obj":[]}`)
+	}))
+	t.Cleanup(server.Close)
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const slow = nodeTrafficSyncConcurrency
+	const healthy = 2
+	nodes := make([]model.Node, 0, slow+healthy)
+	for i := range slow + healthy {
+		base := "/slow/"
+		if i >= slow {
+			base = "/healthy/"
+		}
+		node := model.Node{
+			Name: fmt.Sprintf("peer-%d", i), Address: u.Hostname(), Port: port, Scheme: u.Scheme,
+			BasePath: base, ApiToken: "fixture", Enable: true, Status: "online", AllowPrivateAddress: true,
+		}
+		if err := db.Create(&node).Error; err != nil {
+			t.Fatal(err)
+		}
+		remote, err := mgr.RemoteFor(&node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := remote.ListInboundOptions(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		nodes = append(nodes, node)
+	}
+	blocked.Store(true)
+	job := NewNodeTrafficSyncJob()
+	t.Cleanup(func() { unblock(); job.Close() })
+	begin := time.Now()
+	job.Run()
+	job.dispatch.Lock()
+	firstInFlight := job.inFlight
+	job.dispatch.Unlock()
+	if firstInFlight != slow {
+		t.Fatalf("fixture did not saturate all worker slots: %d", firstInFlight)
+	}
+	tick := time.NewTicker(15 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	var timestamps [healthy]time.Time
+	var samples [healthy]int
+	var maxFirst, maxGap time.Duration
+	for samples[0] < 2 || samples[1] < 2 {
+		select {
+		case <-deadline.C:
+			t.Fatalf("healthy peers starved, samples=%v", samples)
+		case <-tick.C:
+		}
+		job.dispatch.Lock()
+		for i, node := range nodes[slow:] {
+			if state := job.polls[node.Id]; state != nil && !state.busy && state.lastAccounting.After(timestamps[i]) {
+				if samples[i] == 0 {
+					maxFirst = max(maxFirst, state.lastAccounting.Sub(begin))
+				} else {
+					maxGap = max(maxGap, state.lastAccounting.Sub(timestamps[i]))
+				}
+				timestamps[i] = state.lastAccounting
+				samples[i]++
+			}
+		}
+		job.dispatch.Unlock()
+		job.Run()
+	}
+	if timedOut.Load() < 2 || maxFirst > 3500*time.Millisecond || maxGap > 3500*time.Millisecond {
+		t.Fatalf("unexpected saturation measurements: timeouts=%d first=%v gap=%v", timedOut.Load(), maxFirst, maxGap)
+	}
+	t.Logf("saturated fleet (%d slow, %d healthy): max first accounting=%v max healthy gap=%v", slow, healthy, maxFirst, maxGap)
+
+	unblock()
+	recovered := make(map[int]bool, slow)
+	for len(recovered) < slow {
+		job.dispatch.Lock()
+		for _, node := range nodes[:slow] {
+			if state := job.polls[node.Id]; state != nil && !state.busy && state.lastAccounting.After(begin) {
+				recovered[node.Id] = true
+			}
+		}
+		job.dispatch.Unlock()
+		if len(recovered) == slow {
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("%d/%d slow peers recovered after release", len(recovered), slow)
+		case <-tick.C:
+			job.Run()
+		}
 	}
 }
