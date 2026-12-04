@@ -308,6 +308,7 @@
     },
     "inbounds": {
       "move": {
+        "reservationExpired": "Bảng điều khiển đã khởi động lại sau khi đặt trước việc di chuyển. Hãy hủy đặt trước và tạo bản xem trước mới trước khi bắt đầu.",
         "safeAbort": "Hủy di chuyển an toàn",
         "aborting": "Đang chờ hủy. Thử hủy an toàn lại để giải phóng các đặt chỗ; không xóa bản sao tạm thời thủ công.",
         "title": "Chuyển sang nút khác",

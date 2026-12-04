@@ -120,6 +120,8 @@ func (a *InboundController) enrollMoveNode(c *gin.Context) {
 func writeMoveRequestError(c *gin.Context, err error) {
 	code, key := http.StatusConflict, "pages.inbounds.move.unavailable"
 	switch {
+	case errors.Is(err, service.ErrMoveReservationExpired):
+		key = "pages.inbounds.move.reservationExpired"
 	case errors.Is(err, inboundmove.ErrInvalidPlan):
 		code, key = http.StatusBadRequest, "pages.inbounds.move.invalid"
 	case errors.Is(err, gorm.ErrRecordNotFound):

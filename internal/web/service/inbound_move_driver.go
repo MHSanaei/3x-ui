@@ -151,6 +151,12 @@ func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboun
 			preview.TargetName, preview.TargetAddress = node.Name, node.Address
 			request.Step, request.RequestDigest, request.Stage = string(inboundmove.StageDestination), digest, body
 		}
+		if role == inboundmove.Destination {
+			binding.ConfigDigest, err = moveSourceConfigDigest(row, clients)
+			if err != nil {
+				return preview, plan, err
+			}
+		}
 		request.Resource = binding.Resource
 		if err := remote.CheckInboundMovePeer(ctx, request); err != nil {
 			return preview, plan, err
@@ -504,9 +510,16 @@ func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, act
 	}
 	switch action {
 	case "start":
-		return inboundmove.BeginExecution(ctx, db, operationID, job.Epoch)
+		err := inboundmove.BeginExecution(ctx, db, operationID, job.Epoch)
+		if job.Phase == inboundmove.Reserved && errors.Is(err, inboundmove.ErrPeerRecovery) {
+			return ErrMoveReservationExpired
+		}
+		return err
 	case "cancel":
-		if job.Phase == inboundmove.Reserved || job.Phase == inboundmove.Cancelled {
+		if job.Phase == inboundmove.Cancelled {
+			return nil
+		}
+		if job.Phase == inboundmove.Reserved && job.CoordinatorIncarnation == inboundmove.CurrentIncarnation() {
 			return inboundmove.CancelBeforeExecution(ctx, db, operationID, job.Epoch)
 		}
 		return abortDisabledInboundMove(ctx, db, operationID, job.Epoch)

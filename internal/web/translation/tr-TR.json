@@ -308,6 +308,7 @@
     },
     "inbounds": {
       "move": {
+        "reservationExpired": "Taşıma rezerve edildikten sonra panel yeniden başlatıldı. Başlamadan önce rezervasyonu iptal edip yeni bir önizleme oluşturun.",
         "safeAbort": "Taşımayı güvenle iptal et",
         "aborting": "İptal bekliyor. Rezervasyonları serbest bırakmak için güvenli iptali yeniden deneyin; geçici kopyayı elle silmeyin.",
         "title": "Başka bir düğüme taşı",

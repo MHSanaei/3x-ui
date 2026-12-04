@@ -22,7 +22,8 @@ func CanAbortBeforeCutover(phase string, step Step) bool {
 	if phase == Aborting {
 		return step == AbortDestination || step == AbortSource
 	}
-	return phase == RecoveryRequired && (step == CaptureSource || step == StageDestination || step == ValidateDestination)
+	return phase == RecoveryRequired && (step == ReserveSource || step == ReserveDestination ||
+		step == CaptureSource || step == StageDestination || step == ValidateDestination)
 }
 
 func checkAbortSourceOwnership(tx *gorm.DB, job *model.InboundMoveJob) error {
@@ -37,9 +38,9 @@ func checkAbortSourceOwnership(tx *gorm.DB, job *model.InboundMoveJob) error {
 	return nil
 }
 
-// BeginAbort persists the terminal direction before any release request. Both
-// reservations must have been acknowledged; never infer that a missing reserve
-// receipt means a delayed reserve cannot still arrive.
+// BeginAbort persists the terminal direction before any release request.
+// During reservation, absent acknowledgements require terminal peer receipts;
+// they do not prove a delayed reserve cannot arrive.
 func BeginAbort(ctx context.Context, db *gorm.DB, operationID string, epoch int64) (job model.InboundMoveJob, err error) {
 	err = write(ctx, db, func(tx *gorm.DB) error {
 		if err := lockMoveJob(tx, operationID, epoch, &job); err != nil {
@@ -60,10 +61,15 @@ func BeginAbort(ctx context.Context, db *gorm.DB, operationID string, epoch int6
 		}
 		for _, step := range []Step{ReserveSource, ReserveDestination} {
 			var ack model.InboundMoveCheckpoint
-			if err := tx.Where("operation_id = ? AND step = ? AND epoch = ?", operationID, step, epoch).Take(&ack).Error; err != nil {
+			err := tx.Where("operation_id = ? AND step = ?", operationID, step).Take(&ack).Error
+			reserving := job.PendingStep == string(ReserveSource) || job.PendingStep == string(ReserveDestination)
+			if reserving && errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			if err != nil {
 				return err
 			}
-			if ack.EvidenceDigest != job.SnapshotDigest {
+			if ack.Epoch != epoch || ack.EvidenceDigest != job.SnapshotDigest {
 				return ErrIdentityMismatch
 			}
 		}
@@ -131,7 +137,9 @@ func AcceptAbort(ctx context.Context, db *gorm.DB, ack CheckpointAck) (job model
 // exact reservation. No new forward action can run after active_resource is cleared.
 func ApplyParticipantAbort(ctx context.Context, db *gorm.DB, intent ParticipantIntent, apply func(*gorm.DB, *model.InboundMoveParticipant) error) (receipt model.InboundMoveParticipant, action model.InboundMoveParticipantAction, err error) {
 	p := intent.Participant
-	if !p.KeepDisabled || !validAuthority(p.Authority) || !validBinding(p.OperationID, p.SnapshotDigest) ||
+	if p.Epoch <= 0 || p.InboundID <= 0 || !validLabel(p.CoordinatorGUID, 128) || !validLabel(p.Resource, 255) ||
+		(p.Role == Source && p.ExpectedLocalID <= 0) || (p.Role == Destination && p.ExpectedLocalID != 0) ||
+		!p.KeepDisabled || !validAuthority(p.Authority) || !validBinding(p.OperationID, p.SnapshotDigest) ||
 		intent.Step != AbortBeforeCutover || intent.RequestDigest != p.SnapshotDigest || apply == nil ||
 		(p.Role != Source && p.Role != Destination) {
 		return receipt, action, ErrInvalidPlan
@@ -139,6 +147,14 @@ func ApplyParticipantAbort(ctx context.Context, db *gorm.DB, intent ParticipantI
 	err = write(ctx, db, func(tx *gorm.DB) error {
 		var err error
 		receipt, err = lockAuthorizedParticipant(tx, p)
+		if errors.Is(err, gorm.ErrRecordNotFound) && intent.AllowUnreservedAbort {
+			receipt, err = sealUnreservedParticipant(tx, p)
+			if err != nil {
+				return err
+			}
+			action = abortAction(intent)
+			return tx.Create(&action).Error
+		}
 		if err != nil {
 			return err
 		}
@@ -159,6 +175,9 @@ func ApplyParticipantAbort(ctx context.Context, db *gorm.DB, intent ParticipantI
 		if err := tx.Where("operation_id = ? AND role = ?", p.OperationID, p.Role).Find(&prior).Error; err != nil {
 			return err
 		}
+		if intent.AllowUnreservedAbort && len(prior) != 0 {
+			return ErrPeerRecovery
+		}
 		staged := false
 		for _, item := range prior {
 			if item.Epoch != p.Epoch || item.ResultDigest == "" {
@@ -178,7 +197,7 @@ func ApplyParticipantAbort(ctx context.Context, db *gorm.DB, intent ParticipantI
 		if err := apply(tx, &receipt); err != nil {
 			return err
 		}
-		action = model.InboundMoveParticipantAction{OperationID: p.OperationID, Role: p.Role, Epoch: p.Epoch, Step: string(AbortBeforeCutover), RequestDigest: intent.RequestDigest, ResultDigest: intent.RequestDigest}
+		action = abortAction(intent)
 		if err := tx.Create(&action).Error; err != nil {
 			return err
 		}
@@ -188,4 +207,35 @@ func ApplyParticipantAbort(ctx context.Context, db *gorm.DB, intent ParticipantI
 		return model.InboundMoveParticipant{}, model.InboundMoveParticipantAction{}, err
 	}
 	return
+}
+
+func abortAction(intent ParticipantIntent) model.InboundMoveParticipantAction {
+	p := intent.Participant
+	return model.InboundMoveParticipantAction{
+		OperationID: p.OperationID, Role: p.Role, Epoch: p.Epoch,
+		Step: string(AbortBeforeCutover), RequestDigest: intent.RequestDigest, ResultDigest: intent.RequestDigest,
+	}
+}
+
+// sealUnreservedParticipant inserts a terminal receipt in the same serialization
+// scope as Reserve. A delayed Reserve can only replay this inactive receipt.
+func sealUnreservedParticipant(tx *gorm.DB, p ParticipantRequest) (model.InboundMoveParticipant, error) {
+	var latest model.InboundMoveParticipant
+	if err := lockParticipantEpoch(tx, p); err != nil {
+		return latest, err
+	}
+	err := locked(tx).Where("coordinator_guid = ? AND inbound_id = ?", p.CoordinatorGUID, p.InboundID).
+		Order("epoch DESC").Take(&latest).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return latest, err
+	}
+	if latest.Epoch >= p.Epoch || latest.ActiveResource != nil {
+		return latest, ErrPeerRecovery
+	}
+	receipt := model.InboundMoveParticipant{
+		OperationID: p.OperationID, Role: p.Role, CoordinatorGUID: p.CoordinatorGUID,
+		InboundID: p.InboundID, LocalInboundID: p.ExpectedLocalID, Epoch: p.Epoch, Resource: p.Resource,
+		SnapshotDigest: p.SnapshotDigest, KeepDisabled: true, Authority: p.Authority,
+	}
+	return receipt, tx.Create(&receipt).Error
 }

@@ -308,6 +308,7 @@
     },
     "inbounds": {
       "move": {
+        "reservationExpired": "O painel foi reiniciado após a reserva da migração. Cancele a reserva e gere uma nova prévia antes de iniciar.",
         "safeAbort": "Cancelar transferência com segurança",
         "aborting": "Cancelamento pendente. Tente novamente para liberar as reservas; não exclua manualmente a cópia temporária.",
         "title": "Mover para outro nó",

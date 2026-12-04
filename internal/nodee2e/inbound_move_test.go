@@ -65,6 +65,25 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 	}
 	waitMovePort(t, port, true)
 	master.call(http.MethodPost, "/panel/api/clients/updateTraffic/"+email, map[string]any{"upload": 123, "download": 456})
+	t.Run("cancel-reserved-move-after-master-restart", func(t *testing.T) {
+		prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
+		op := reserveMoveForTest(t, master, prefix, firstID)
+		restartMoveTestPanel(t, master)
+		waitMovePort(t, port, true)
+		if _, err := master.try(http.MethodPost, op+"/start", nil); err == nil || !strings.Contains(err.Error(), "Cancel it and create a new preview") {
+			t.Fatalf("stale Start did not explain how to recover: %v", err)
+		}
+		master.call(http.MethodPost, op+"/cancel", nil)
+		master.call(http.MethodPost, op+"/cancel", nil)
+		if raw := master.call(http.MethodGet, prefix+"/status", nil); !strings.Contains(string(raw), "cancelled") {
+			t.Fatalf("old reservation did not cancel: %s", raw)
+		}
+		waitMovePort(t, port, true)
+		master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/move/enroll/%d", secondID), nil)
+	})
+	if t.Failed() {
+		return
+	}
 	for _, direction := range []struct {
 		name   string
 		target int
@@ -174,6 +193,33 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		if t.Failed() {
 			return
 		}
+	}
+	t.Run("abort-after-destination-reservation-refusal", func(t *testing.T) {
+		prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
+		op := reserveMoveForTest(t, master, prefix, secondID)
+		conflict := vlessInbound("unrelated conflicting inbound", port, nil)
+		conflict["enable"] = false
+		var existing inboundView
+		if err := json.Unmarshal(second.call(http.MethodPost, "/panel/api/inbounds/add", conflict), &existing); err != nil || existing.Id == 0 {
+			t.Fatalf("create conflicting destination: %v", err)
+		}
+		master.call(http.MethodPost, op+"/start", nil)
+		eventually(t, 20*time.Second, "destination reservation refuses an existing inbound", func() (bool, string) {
+			raw := master.call(http.MethodGet, prefix+"/status", nil)
+			return strings.Contains(string(raw), "recovery_required") && strings.Contains(string(raw), "reserve_destination"), string(raw)
+		})
+		master.call(http.MethodPost, op+"/cancel", nil)
+		if raw := master.call(http.MethodGet, prefix+"/status", nil); !strings.Contains(string(raw), "cancelled") {
+			t.Fatalf("partial reservation did not cancel: %s", raw)
+		}
+		if row, found := second.inboundOnPort(port); !found || row.Id != existing.Id {
+			t.Fatalf("partial abort removed unrelated inbound: %+v", row)
+		}
+		waitMovePort(t, port, true)
+		second.call(http.MethodPost, "/panel/api/inbounds/del/"+strconv.Itoa(existing.Id), nil)
+	})
+	if t.Failed() {
+		return
 	}
 	// Exercise the actual admin cancellation endpoint, authenticated peer
 	// abort and replay after loss of a committed abort acknowledgement.
@@ -304,6 +350,37 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		restartMoveTestPanel(t, master)
 		waitMovePort(t, port, true)
 		before := moveCorePIDs(t, core, master, first, second)
+		peerDB, err := sql.Open("sqlite3", filepath.Join(first.dir, "db", "x-ui.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peerDB.Close()
+		if _, err := peerDB.Exec("UPDATE clients SET uuid = ? WHERE email = ?", uuid.NewString(), email); err != nil {
+			t.Fatal(err)
+		}
+		reply, err = master.try(http.MethodPost, op+"/recover", nil)
+		if err == nil && reply.Success {
+			t.Fatal("recovery accepted a staged destination with changed credentials")
+		}
+		waitMovePort(t, port, true)
+		if _, err := peerDB.Exec("UPDATE clients SET uuid = ? WHERE email = ?", client["id"], email); err != nil {
+			t.Fatal(err)
+		}
+		var clientID, inboundID int
+		var flow string
+		if err := peerDB.QueryRow(`
+DELETE FROM client_inbounds WHERE client_id = (SELECT id FROM clients WHERE email = ?)
+RETURNING client_id, inbound_id, COALESCE(flow_override, '')`, email).Scan(&clientID, &inboundID, &flow); err != nil {
+			t.Fatal(err)
+		}
+		reply, err = master.try(http.MethodPost, op+"/recover", nil)
+		if err == nil && reply.Success {
+			t.Fatal("recovery accepted a staged destination with a missing client association")
+		}
+		waitMovePort(t, port, true)
+		if _, err := peerDB.Exec("INSERT INTO client_inbounds(client_id,inbound_id,flow_override) VALUES(?,?,?)", clientID, inboundID, flow); err != nil {
+			t.Fatal(err)
+		}
 		master.call(http.MethodPost, op+"/recover", nil)
 		raw := master.call(http.MethodGet, prefix+"/status", nil)
 		if !strings.Contains(string(raw), "completed") {
@@ -509,6 +586,25 @@ func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply, failBef
 	})
 	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/move/enroll/%d", node.ID), nil)
 	return node.ID
+}
+
+func reserveMoveForTest(t *testing.T, p *panel, prefix string, target int) string {
+	t.Helper()
+	input := map[string]any{"destinationId": target}
+	var preview struct {
+		SnapshotDigest string `json:"snapshotDigest"`
+	}
+	if err := json.Unmarshal(p.call(http.MethodPost, prefix+"/preview", input), &preview); err != nil || preview.SnapshotDigest == "" {
+		t.Fatalf("preview: %v", err)
+	}
+	input["snapshotDigest"] = preview.SnapshotDigest
+	var reservation struct {
+		OperationID string `json:"operationId"`
+	}
+	if err := json.Unmarshal(p.call(http.MethodPost, prefix+"/reserve", input), &reservation); err != nil || reservation.OperationID == "" {
+		t.Fatalf("reserve: %v", err)
+	}
+	return "/panel/api/inbounds/move/operation/" + reservation.OperationID
 }
 
 // Send SIGTERM so the old panel also stops its Xray child and closes the DB.

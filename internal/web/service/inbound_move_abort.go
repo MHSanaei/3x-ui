@@ -28,10 +28,11 @@ func abortMoveParticipant(ctx context.Context, intent inboundmove.ParticipantInt
 	}
 	p := intent.Participant
 	prior, _, err = inboundmove.ReadPeerStepStatus(ctx, db, inboundmove.ParticipantIntent{Participant: p})
-	if err != nil {
+	missing := errors.Is(err, gorm.ErrRecordNotFound) && intent.AllowUnreservedAbort
+	if err != nil && !missing {
 		return receipt, action, err
 	}
-	if prior.ActiveResource == nil {
+	if !missing && prior.ActiveResource == nil {
 		return receipt, action, inboundmove.ErrInvalidPhase
 	}
 	if p.Role == inboundmove.Destination && prior.LocalInboundID != 0 {
@@ -48,7 +49,7 @@ func abortMoveParticipant(ctx context.Context, intent inboundmove.ParticipantInt
 	}
 	err = submitTrafficWrite(func() error {
 		receipt, action, err = inboundmove.ApplyParticipantAbort(ctx, db, intent, func(tx *gorm.DB, current *model.InboundMoveParticipant) error {
-			if current.LocalInboundID != prior.LocalInboundID {
+			if !missing && current.LocalInboundID != prior.LocalInboundID {
 				return inboundmove.ErrIdentityMismatch
 			}
 			if p.Role == inboundmove.Destination && current.LocalInboundID == 0 {
@@ -91,7 +92,8 @@ func abortDisabledInboundMove(ctx context.Context, db *gorm.DB, operationID stri
 	if job.Phase == inboundmove.Cancelled {
 		return nil
 	}
-	if !inboundmove.CanAbortBeforeCutover(job.Phase, inboundmove.Step(job.PendingStep)) {
+	unstarted := job.Phase == inboundmove.Reserved && job.CoordinatorIncarnation != inboundmove.CurrentIncarnation()
+	if !unstarted && !inboundmove.CanAbortBeforeCutover(job.Phase, inboundmove.Step(job.PendingStep)) {
 		return inboundmove.ErrInvalidPhase
 	}
 	guid, err := (&SettingService{}).GetPanelGuid()
@@ -127,9 +129,23 @@ func abortDisabledInboundMove(ctx context.Context, db *gorm.DB, operationID stri
 			if err != nil {
 				return err
 			}
+			reserveStep := inboundmove.ReserveDestination
+			if role == inboundmove.Source {
+				reserveStep = inboundmove.ReserveSource
+			}
+			var reservation model.InboundMoveCheckpoint
+			err = db.WithContext(ctx).Where("operation_id = ? AND step = ?", operationID, reserveStep).Take(&reservation).Error
+			unacknowledged := errors.Is(err, gorm.ErrRecordNotFound)
+			if err != nil && !unacknowledged {
+				return err
+			}
+			if !unacknowledged && (reservation.Epoch != epoch || reservation.EvidenceDigest != job.SnapshotDigest) {
+				return inboundmove.ErrIdentityMismatch
+			}
 			req := runtime.InboundMovePeerRequest{
-				Peer:            runtime.InboundMovePeerIdentity{Version: runtime.InboundMovePeerVersion, GUID: peerGUID, Incarnation: binding.Incarnation},
-				CoordinatorGUID: guid, CoordinatorIncarnation: job.CoordinatorIncarnation, OperationID: job.OperationID, Epoch: job.Epoch,
+				AllowUnreservedAbort: unacknowledged,
+				Peer:                 runtime.InboundMovePeerIdentity{Version: runtime.InboundMovePeerVersion, GUID: peerGUID, Incarnation: binding.Incarnation},
+				CoordinatorGUID:      guid, CoordinatorIncarnation: job.CoordinatorIncarnation, OperationID: job.OperationID, Epoch: job.Epoch,
 				InboundID: job.InboundID, Role: role, Resource: binding.Resource, ExpectedLocalID: binding.InboundID, KeepDisabled: true,
 				SnapshotDigest: job.SnapshotDigest, Step: string(inboundmove.AbortBeforeCutover), RequestDigest: job.SnapshotDigest,
 			}
@@ -140,12 +156,8 @@ func abortDisabledInboundMove(ctx context.Context, db *gorm.DB, operationID stri
 			if status.Active || status.EvidenceDigest != req.RequestDigest || (role == inboundmove.Source && status.LocalInboundID != binding.InboundID) {
 				return inboundmove.ErrIdentityMismatch
 			}
-		} else if role == inboundmove.Destination {
-			// The master has no separate staged row; prove the destination tag inactive.
-			if err := checkMoveSourceListener(ctx, job.InboundTag, false); err != nil {
-				return err
-			}
 		}
+		// The master has no separate staged row to release before ownership commits.
 		if err := submitTrafficWrite(func() error {
 			job, err = inboundmove.AcceptAbort(ctx, db, inboundmove.CheckpointAck{OperationID: operationID, Epoch: epoch, Step: step, EvidenceDigest: job.SnapshotDigest})
 			return err

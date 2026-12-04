@@ -228,3 +228,91 @@ func TestRebindParticipantRequiresAuthenticatedMatchingHistory(t *testing.T) {
 		t.Fatalf("new generation did not retain the reservation: %+v, %v", receipt, err)
 	}
 }
+
+func TestDisabledMoveCancelsOldUnstartedReservation(t *testing.T) {
+	path := openMoveDB(t)
+	ctx := t.Context()
+	plan := newPlan(t)
+	plan.KeepDisabled = true
+	plan.CoordinatorIncarnation = inboundmove.CurrentIncarnation()
+	job, err := inboundmove.Reserve(ctx, database.GetDB(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitDB(path); err != nil {
+		t.Fatal(err)
+	}
+	db := database.GetDB()
+	stale := model.InboundMoveCheckpoint{OperationID: job.OperationID, Epoch: job.Epoch, Step: string(inboundmove.ReserveSource), EvidenceDigest: plan.SnapshotDigest}
+	if err := db.Create(&stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.CommitCoordinatorRebind(ctx, db, &job, "", ""); !errors.Is(err, inboundmove.ErrPeerRecovery) {
+		t.Fatalf("allowed cancellation with prior history: %v", err)
+	}
+	if err := db.Delete(&stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	startErr, cancelErr := contend(
+		func() error { return inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch) },
+		func() error { return inboundmove.CommitCoordinatorRebind(ctx, db, &job, "", "") },
+	)
+	if startErr == nil || cancelErr != nil {
+		t.Fatalf("old Start raced with cancellation: start=%v cancel=%v", startErr, cancelErr)
+	}
+	for _, step := range []inboundmove.Step{inboundmove.AbortDestination, inboundmove.AbortSource} {
+		ack := inboundmove.CheckpointAck{OperationID: job.OperationID, Epoch: job.Epoch, Step: step, EvidenceDigest: job.SnapshotDigest}
+		if _, err := inboundmove.AcceptAbort(ctx, db, ack); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := inboundmove.CheckInboundFence(ctx, db, plan.InboundID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDisabledMovePartialAbortSealsDelayedReserve(t *testing.T) {
+	openMoveDB(t)
+	ctx, db := t.Context(), database.GetDB()
+	for _, reserveArrived := range []bool{false, true} {
+		p := newParticipantRequest()
+		p.Resource = "tag:" + p.OperationID
+		p.KeepDisabled = true
+		p.Authority = testMoveAuthority()
+		p.Authority.CredentialDigest = p.SnapshotDigest
+		if reserveArrived {
+			p.Authority.CredentialDigest = strings.Repeat("d", 64)
+		}
+		if err := inboundmove.EnrollPeer(ctx, db, p.CoordinatorGUID, p.Authority); err != nil {
+			t.Fatal(err)
+		}
+		if reserveArrived {
+			if _, err := inboundmove.ReserveParticipant(ctx, db, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		intent := inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.AbortBeforeCutover, RequestDigest: p.SnapshotDigest}
+		unmodified := func(_ *gorm.DB, row *model.InboundMoveParticipant) error {
+			if row.LocalInboundID != 0 {
+				return inboundmove.ErrInvalidPhase
+			}
+			return nil
+		}
+		if !reserveArrived {
+			if _, _, err := inboundmove.ApplyParticipantAbort(ctx, db, intent, unmodified); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("missing acknowledged receipt was accepted: %v", err)
+			}
+		}
+		intent.AllowUnreservedAbort = true
+		for range 2 {
+			receipt, action, err := inboundmove.ApplyParticipantAbort(ctx, db, intent, unmodified)
+			if err != nil || receipt.ActiveResource != nil || action.ResultDigest != p.SnapshotDigest {
+				t.Fatalf("terminal abort failed after reserve arrived=%t: %+v %+v %v", reserveArrived, receipt, action, err)
+			}
+		}
+		receipt, err := inboundmove.ReserveParticipant(ctx, db, p)
+		if err != nil || receipt.ActiveResource != nil {
+			t.Fatalf("delayed reserve revived a cancelled participant: %+v %v", receipt, err)
+		}
+	}
+}

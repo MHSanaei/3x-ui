@@ -154,6 +154,7 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 		(mode == "reserve" && (req.Step != "" || req.RequestDigest != "")) ||
 		(mode != "apply" && mode != "preflight" && len(req.Stage) > 0) ||
 		(mode != "apply" && req.RecoverRuntime) ||
+		(req.AllowUnreservedAbort && (mode != "apply" || req.Step != string(inboundmove.AbortBeforeCutover))) ||
 		(req.Rebind != nil && (mode != "apply" || req.Step != "" || req.RequestDigest != "" || len(req.Stage) != 0 || req.RecoverRuntime)) {
 		writeMovePeerError(c, inboundmove.ErrInvalidPlan)
 		return
@@ -207,7 +208,7 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 	var receipt model.InboundMoveParticipant
 	var action model.InboundMoveParticipantAction
 	intent := inboundmove.ParticipantIntent{
-		Participant: p, Step: inboundmove.Step(req.Step), RequestDigest: req.RequestDigest,
+		Participant: p, Step: inboundmove.Step(req.Step), RequestDigest: req.RequestDigest, AllowUnreservedAbort: req.AllowUnreservedAbort,
 	}
 	switch mode {
 	case "preflight":

@@ -308,6 +308,7 @@
     },
     "inbounds": {
       "move": {
+        "reservationExpired": "El panel se reinició después de reservar el traslado. Cancela la reserva y crea una vista previa nueva antes de empezar.",
         "safeAbort": "Cancelar traslado de forma segura",
         "aborting": "Cancelación pendiente. Reintenta la cancelación segura para liberar las reservas; no elimines manualmente la copia provisional.",
         "title": "Mover a otro nodo",

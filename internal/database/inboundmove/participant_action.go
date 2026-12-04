@@ -20,9 +20,10 @@ var (
 )
 
 type ParticipantIntent struct {
-	Participant   ParticipantRequest
-	Step          Step
-	RequestDigest string
+	Participant          ParticipantRequest
+	Step                 Step
+	RequestDigest        string
+	AllowUnreservedAbort bool
 }
 
 // BeginParticipantAction records an intent before a runtime side effect may be attempted.

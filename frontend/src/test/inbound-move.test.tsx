@@ -223,6 +223,7 @@ it.each([
   { phase: 'recovery_required', step: 'stage_destination', allowed: true },
   { phase: 'recovery_required', step: 'validate_destination', allowed: true },
   { phase: 'recovery_required', step: 'quiesce_source', allowed: false },
+  { phase: 'recovery_required', step: 'reserve_destination', allowed: true },
   { phase: 'aborting', step: 'abort_source', allowed: true },
 ])('offers safe cancellation only at $phase / $step', async ({ phase, step, allowed }) => {
   const status = {

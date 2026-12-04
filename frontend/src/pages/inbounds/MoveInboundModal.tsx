@@ -46,7 +46,13 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
   const abortable =
     status?.phase === 'aborting' ||
     (status?.phase === 'recovery_required' &&
-      ['capture_source', 'stage_destination', 'validate_destination'].includes(status.step));
+      [
+        'reserve_source',
+        'reserve_destination',
+        'capture_source',
+        'stage_destination',
+        'validate_destination',
+      ].includes(status.step));
 
   useEffect(() => {
     // Do not let a status response issued before a mutation overwrite its

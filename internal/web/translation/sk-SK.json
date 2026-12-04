@@ -308,6 +308,7 @@
     },
     "inbounds": {
       "move": {
+        "reservationExpired": "Panel sa reštartoval po rezervácii presunu. Pred spustením zrušte rezerváciu a vytvorte nový náhľad.",
         "safeAbort": "Bezpečne zrušiť presun",
         "aborting": "Zrušenie čaká na dokončenie. Zopakujte bezpečné zrušenie na uvoľnenie rezervácií; dočasnú kópiu neodstraňujte ručne.",
         "title": "Presunúť na iný uzol",

@@ -18,6 +18,8 @@ type RebindProof struct {
 	Pending             Step   `json:"pending"`
 	Aborting            bool   `json:"aborting"`
 	SourceDigest        string `json:"sourceDigest,omitempty"`
+	DestinationDigest   string `json:"destinationDigest,omitempty"`
+	Unstarted           bool   `json:"unstarted,omitempty"`
 }
 
 // RebindParticipant rotates only the exact authenticated operation after matching both ledgers.
@@ -48,8 +50,11 @@ func RebindParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest, p
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if receipt.Epoch > p.Epoch || (receipt.Epoch < p.Epoch && (proof.Reserved || len(proof.Required) != 0 || receipt.ActiveResource != nil ||
-			(proof.Pending != "" && proof.Pending != ReserveSource && proof.Pending != ReserveDestination))) {
+		mayBeAbsent := !proof.Reserved && len(proof.Required) == 0 && receipt.ActiveResource == nil &&
+			(proof.Pending == "" || proof.Pending == ReserveSource || proof.Pending == ReserveDestination ||
+				(proof.Aborting && proof.Pending == AbortBeforeCutover))
+		if receipt.Epoch > p.Epoch || (receipt.Epoch < p.Epoch && !mayBeAbsent) ||
+			(proof.Unstarted && receipt.Epoch == p.Epoch) {
 			return ErrPeerRecovery
 		}
 		if receipt.Epoch == p.Epoch {
@@ -100,7 +105,7 @@ func matchRebindLedger(p ParticipantRequest, proof RebindProof, receipt model.In
 			digest = proof.SourceDigest
 		}
 		required := slices.Contains(proof.Required, step)
-		allowedAbort := proof.Aborting && (step == CaptureSource || step == StageDestination || step == ValidateDestination)
+		allowedAbort := proof.Aborting && proof.Reserved && (step == CaptureSource || step == StageDestination || step == ValidateDestination)
 		validStep := slices.Contains(participantSteps(p), step) || (proof.Aborting && step == AbortBeforeCutover)
 		if !validStep || action.Epoch != p.Epoch || digest == "" || action.RequestDigest != digest ||
 			(!required && step != proof.Pending && !allowedAbort) ||
@@ -137,6 +142,27 @@ func CommitCoordinatorRebind(ctx context.Context, db *gorm.DB, job *model.Inboun
 			stored.CoordinatorIncarnation != job.CoordinatorIncarnation || stored.Phase != job.Phase || stored.PendingStep != job.PendingStep ||
 			stored.SourceBinding != job.SourceBinding || stored.DestinationBinding != job.DestinationBinding {
 			return ErrPeerRecovery
+		}
+		if stored.Phase == Reserved {
+			if stored.CoordinatorIncarnation == current || stored.PendingStep != "" || stored.StepDispatchUntil != 0 {
+				return ErrPeerRecovery
+			}
+			var checkpoints int64
+			if err := tx.Model(&model.InboundMoveCheckpoint{}).Where("operation_id = ?", stored.OperationID).Count(&checkpoints).Error; err != nil {
+				return err
+			}
+			if checkpoints != 0 {
+				return ErrPeerRecovery
+			}
+			if err := checkAbortSourceOwnership(tx, &stored); err != nil {
+				return err
+			}
+			// Adopt the old reservation only for cancellation, atomically so
+			// Start cannot run between rebinding and persisting the abort.
+			return tx.Model(&stored).Updates(map[string]any{
+				"coordinator_incarnation": current, "phase": Aborting, "pending_step": string(AbortDestination),
+				"source_binding_incarnation": source, "destination_binding_incarnation": destination,
+			}).Error
 		}
 		var finalized int64
 		if err := tx.Model(&model.InboundMoveCheckpoint{}).Where("operation_id = ? AND epoch = ? AND step = ?", job.OperationID, job.Epoch, FinalizeOwnership).

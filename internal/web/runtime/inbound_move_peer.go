@@ -47,6 +47,7 @@ type InboundMovePeerRequest struct {
 	Stage                  json.RawMessage          `json:"stage,omitempty"`
 	ExpectedLocalID        int                      `json:"expectedLocalId,omitempty"`
 	RecoverRuntime         bool                     `json:"recoverRuntime,omitempty"`
+	AllowUnreservedAbort   bool                     `json:"allowUnreservedAbort,omitempty"`
 	Rebind                 *inboundmove.RebindProof `json:"rebind,omitempty"`
 }
 

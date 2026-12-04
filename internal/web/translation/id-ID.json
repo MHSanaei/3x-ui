@@ -308,6 +308,7 @@
     },
     "inbounds": {
       "move": {
+        "reservationExpired": "Panel dimulai ulang setelah pemindahan dicadangkan. Batalkan reservasi dan buat pratinjau baru sebelum memulai.",
         "safeAbort": "Batalkan pemindahan dengan aman",
         "aborting": "Pembatalan tertunda. Ulangi pembatalan aman untuk melepas reservasi; jangan hapus salinan sementara secara manual.",
         "title": "Pindahkan ke node lain",

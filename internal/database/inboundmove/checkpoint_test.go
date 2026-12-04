@@ -230,16 +230,6 @@ func TestDisabledMoveSafeAbortRequiresBothReceipts(t *testing.T) {
 	if err := inboundmove.RequireRecovery(ctx, db, job.OperationID, job.Epoch, inboundmove.ReserveDestination); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := inboundmove.BeginAbort(ctx, db, job.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
-		t.Fatalf("abort with uncertain reservation: %v", err)
-	}
-	ack.Step = inboundmove.ReserveDestination
-	if _, err := inboundmove.ResolveCheckpoint(ctx, db, ack); err != nil {
-		t.Fatal(err)
-	}
-	if err := inboundmove.RequireRecovery(ctx, db, job.OperationID, job.Epoch, inboundmove.CaptureSource); err != nil {
-		t.Fatal(err)
-	}
 	if got, err := inboundmove.BeginAbort(ctx, db, job.OperationID, job.Epoch); err != nil || got.Phase != inboundmove.Aborting {
 		t.Fatalf("begin abort: %+v %v", got, err)
 	}

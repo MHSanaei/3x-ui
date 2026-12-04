@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -13,17 +14,28 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
+var ErrMoveReservationExpired = errors.New("inbound move reservation was created before the panel restarted")
+
 // reconcileDisabledMoveAuthority is used only by explicit recovery and abort.
 // Each participant reconciles its own ledger before the coordinator rotates
 // its job. A lost reply can be retried against the same operation.
 func reconcileDisabledMoveAuthority(ctx context.Context, db *gorm.DB, job *model.InboundMoveJob, guid string) error {
+	unstarted := job.Phase == inboundmove.Reserved && job.CoordinatorIncarnation != inboundmove.CurrentIncarnation()
 	if !job.KeepDisabled || job.ActiveInboundID == nil ||
-		(job.Phase != inboundmove.RecoveryRequired && job.Phase != inboundmove.Aborting) {
+		(!unstarted && job.Phase != inboundmove.RecoveryRequired && job.Phase != inboundmove.Aborting) {
 		return inboundmove.ErrInvalidPhase
 	}
 	var checkpoints []model.InboundMoveCheckpoint
-	if err := db.WithContext(ctx).Where("operation_id = ? AND epoch = ?", job.OperationID, job.Epoch).Find(&checkpoints).Error; err != nil {
+	if err := db.WithContext(ctx).Where("operation_id = ?", job.OperationID).Find(&checkpoints).Error; err != nil {
 		return err
+	}
+	if unstarted && (job.PendingStep != "" || job.StepDispatchUntil != 0 || len(checkpoints) != 0) {
+		return inboundmove.ErrPeerRecovery
+	}
+	for _, checkpoint := range checkpoints {
+		if checkpoint.Epoch != job.Epoch || checkpoint.EvidenceDigest != job.SnapshotDigest {
+			return inboundmove.ErrIdentityMismatch
+		}
 	}
 	source, err := reconcileDisabledMovePeer(ctx, db, *job, guid, inboundmove.Source, checkpoints)
 	if err != nil {
@@ -83,7 +95,8 @@ func reconcileDisabledMovePeer(ctx context.Context, db *gorm.DB, job model.Inbou
 	proof := inboundmove.RebindProof{
 		PreviousCoordinator: evidence.CoordinatorIncarnation,
 		PreviousParticipant: evidence.ParticipantIncarnation,
-		SourceDigest:        binding.ConfigDigest, Aborting: job.Phase == inboundmove.Aborting,
+		SourceDigest:        job.SourceBinding.ConfigDigest, DestinationDigest: job.DestinationBinding.ConfigDigest,
+		Aborting: job.Phase == inboundmove.Aborting, Unstarted: job.Phase == inboundmove.Reserved,
 		Pending: moveRecoveryPeerStep(job, role, inboundmove.Step(job.PendingStep)),
 	}
 	for _, checkpoint := range checkpoints {
@@ -93,9 +106,6 @@ func reconcileDisabledMovePeer(ctx context.Context, db *gorm.DB, job model.Inbou
 			proof.Reserved = true
 		default:
 			proof.Required = append(proof.Required, step)
-		}
-		if checkpoint.EvidenceDigest != job.SnapshotDigest {
-			return "", inboundmove.ErrIdentityMismatch
 		}
 	}
 	_, err = remote.ApplyInboundMovePeer(ctx, runtime.InboundMovePeerRequest{
@@ -137,8 +147,19 @@ func RebindInboundMoveParticipant(ctx context.Context, p inboundmove.Participant
 		return inboundmove.ErrInvalidPlan
 	}
 	db := database.GetDB()
-	// Include an unacknowledged stage: the write may have committed before its reply was lost.
-	if p.Role == inboundmove.Destination || slices.Contains(proof.Required, inboundmove.QuiesceSource) {
+	// A reserve refusal can leave an unrelated inbound with the target tag.
+	// Check the live listener only for a copy recorded by this operation.
+	var staged bool
+	if p.Role == inboundmove.Destination {
+		var count int64
+		if err := db.WithContext(ctx).Model(&model.InboundMoveParticipant{}).
+			Where("operation_id = ? AND role = ? AND coordinator_guid = ? AND epoch = ? AND resource = ? AND local_inbound_id > 0 AND active_resource IS NOT NULL",
+				p.OperationID, p.Role, p.CoordinatorGUID, p.Epoch, p.Resource).Count(&count).Error; err != nil {
+			return err
+		}
+		staged = count != 0
+	}
+	if staged || slices.Contains(proof.Required, inboundmove.QuiesceSource) {
 		if err := checkMoveSourceListener(ctx, tag, false); err != nil {
 			return err
 		}
@@ -186,6 +207,12 @@ func checkMoveRebindState(tx *gorm.DB, p inboundmove.ParticipantRequest, proof i
 		return verifyMoveSourceConfig(tx, &row, proof.SourceDigest)
 	}
 	if p.Role == inboundmove.Destination && receipt.ActiveResource != nil {
+		if proof.DestinationDigest == "" {
+			return inboundmove.ErrPeerRecovery
+		}
+		if err := verifyMoveSourceConfig(tx, &row, proof.DestinationDigest); err != nil {
+			return errors.Join(inboundmove.ErrPeerRecovery, err)
+		}
 		return checkMoveStageDestination(tx, &row, nil)
 	}
 	return nil
