@@ -138,6 +138,7 @@ type Server struct {
 
 	bus                  *eventbus.Bus
 	cron                 *cron.Cron
+	cronGuard            *cronClockGuard
 	nodeTrafficJob       *job.NodeTrafficSyncJob
 	discordNotifyEntryID cron.EntryID
 	wechatNotifyEntryID  cron.EntryID
@@ -588,6 +589,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		),
 	)
 	s.cron.Start()
+	s.cronGuard = startCronClockGuard(s.ctx, s.cron)
 
 	// Wire the inbound-runtime manager once so InboundService can route
 	// add/update/delete to either the local xray or a remote node panel.
@@ -838,7 +840,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 			return fmt.Errorf("drain old panel HTTP requests: %w", err1)
 		}
 	}
-	if s.cron != nil {
+	if s.cronGuard != nil {
+		_ = runPanelStopPhase("cron drain", func() error {
+			s.cronGuard.stop()
+			return nil
+		})
+	} else if s.cron != nil {
 		_ = runPanelStopPhase("cron drain", func() error {
 			<-s.cron.Stop().Done()
 			return nil
