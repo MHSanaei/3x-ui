@@ -148,6 +148,50 @@ func TestCronClockGuardReschedulesStalledJob(t *testing.T) {
 	}
 }
 
+// A backward excursion undone within one guard tick shows no net shift, yet robfig/cron
+// is left asleep on a duration timer with its entries overdue (seen on lima VMs).
+func TestCronClockGuardReschedulesOverdueJobWithoutNetShift(t *testing.T) {
+	c := cron.New(cron.WithLocation(time.UTC), cron.WithSeconds())
+	fired := make(chan struct{}, 1)
+	c.Schedule(&steppedSchedule{first: 2 * time.Hour, after: 15 * time.Millisecond}, cron.FuncJob(func() {
+		select {
+		case fired <- struct{}{}:
+		default:
+		}
+	}))
+	c.Start()
+
+	// The guard's wall reads past the entry's Next until a restart realigns cron with it.
+	var wallOffset atomic.Int64
+	wallOffset.Store(int64(3 * time.Hour))
+	sample := func() clockSample {
+		now := time.Now()
+		return clockSample{mono: now, wall: now.Round(0).Add(time.Duration(wallOffset.Load()))}
+	}
+	resynced := make(chan struct{}, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	guard := newCronClockGuard(ctx, c, 10*time.Millisecond, 2*time.Second, sample, func(time.Duration) {
+		wallOffset.Store(0)
+		select {
+		case resynced <- struct{}{}:
+		default:
+		}
+	})
+	defer guard.stop()
+
+	select {
+	case <-resynced:
+	case <-time.After(time.Second):
+		t.Fatal("cronClockGuard did not reschedule an overdue entry")
+	}
+	select {
+	case <-fired:
+	case <-time.After(time.Second):
+		t.Fatal("overdue cron job did not run after resync")
+	}
+}
+
 // Verifies shutdown while a clock-step resync waits on an in-flight job
 // cannot resurrect the stopped scheduler or panic on WaitGroup reuse.
 func TestCronClockGuardStopDuringResyncDoesNotResurrectCron(t *testing.T) {
