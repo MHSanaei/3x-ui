@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -13,6 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -36,7 +38,21 @@ func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int,
 
 func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*runtime.NodeTrafficSnapshotV1, error) {
 	result := &runtime.NodeTrafficSnapshotV1{Version: 1, Clients: make([]runtime.NodeClientTraffic, 0), InboundTraffic: make([]runtime.NodeInboundTraffic, 0)}
+	diagnostic := snapshotdiag.ServerFrom(db.Statement.Context)
+	var entered, left time.Time
+	var started time.Time
+	if diagnostic != nil {
+		started = time.Now()
+	}
 	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
+		if diagnostic != nil {
+			entered = time.Now()
+			diagnostic.Acquire = snapshotdiag.Measure(entered.Sub(started))
+			defer func() {
+				left = time.Now()
+				diagnostic.Query = snapshotdiag.Measure(left.Sub(entered) - diagnostic.Hash.Elapsed())
+			}()
+		}
 		var versions []snapshotInboundVersion
 		if err := tx.Table("inbounds").Select("id, snapshot_revision, up, down").Where("user_id = ?", userID).Order("id").Scan(&versions).Error; err != nil {
 			return err
@@ -49,6 +65,10 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 		attached := tx.Table("clients c").Select("c.email").Joins("JOIN client_inbounds ci ON ci.client_id = c.id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ? AND c.email <> ?", userID, "")
 		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
 			return err
+		}
+		var hashStarted time.Time
+		if diagnostic != nil {
+			hashStarted = time.Now()
 		}
 		hash := sha256.New()
 		encoder := json.NewEncoder(hash)
@@ -75,6 +95,9 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 			}
 		}
 		result.Revision = hex.EncodeToString(hash.Sum(nil))
+		if diagnostic != nil {
+			diagnostic.Hash = snapshotdiag.Measure(time.Since(hashStarted))
+		}
 		if result.Revision != knownRevision {
 			structure := &runtime.NodeSnapshotStructure{Inbounds: make([]*model.Inbound, 0), Attachments: make([]runtime.NodeSnapshotAttachment, 0)}
 			if err := tx.Model(&model.Inbound{}).Where("user_id = ?", userID).Order("id").Find(&structure.Inbounds).Error; err != nil {
@@ -96,6 +119,13 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 		result.LastOnlineMap, err = clientsLastOnline(tx)
 		return err
 	})
+	if diagnostic != nil {
+		if entered.IsZero() {
+			diagnostic.Acquire = snapshotdiag.Measure(time.Since(started))
+		} else {
+			diagnostic.Finish = snapshotdiag.Measure(time.Since(left))
+		}
+	}
 	return result, err
 }
 

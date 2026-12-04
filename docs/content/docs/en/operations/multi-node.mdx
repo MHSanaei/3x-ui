@@ -130,9 +130,22 @@ On production systems, verify recovery with read-only observations:
 - Compare node heartbeat, the online observation time, and the last successful
   accounting merge. Heartbeat availability and accounting freshness are
   independent.
-- Use the snapshot stage logs to distinguish response build, response headers,
-  body transfer, decoding and accounting writer time. A cold snapshot that
-  times out can receive a longer retry budget of up to 30 seconds.
+- Warm and cold snapshot timeouts can earn a longer retry budget, capped at
+  30 seconds. Three sufficiently fast successful polls reduce the budget by one
+  step. Consistently slow successful polls keep their learned budget.
+- The master logs detailed failure timings at the first failure and at
+  power-of-two milestones. Use Debug logging to see sampled successful polls.
+  Match the trace ID across panels when the master reports
+  `server_sample=admitted`. An `unconfirmed` trace may have reached the slave
+  even if the master received no acknowledgement. The slave limits sampling to
+  one admitted trace per second.
+- Phase logs use `missing` for unmeasured values and `0` for measured values
+  that round down to zero. Connection acquisition includes connection reuse or
+  setup, and TTFB is elapsed request time. Body bytes are counted after
+  transparent decompression. SQL acquisition includes opening the snapshot
+  transaction, and materialization includes queries, row scans, and non-hash
+  builder work. Response write timing includes streaming compression, while
+  final gzip flush and kernel transfer are unmeasured.
 - Check the pending delete count and oldest age. A legacy receiver that only
   confirms storage absence must be upgraded before it can verify runtime
   cleanup. Healthy nodes should continue to sync while another node retries.
