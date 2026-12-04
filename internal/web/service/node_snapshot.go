@@ -37,12 +37,26 @@ func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int,
 func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*runtime.NodeTrafficSnapshotV1, error) {
 	result := &runtime.NodeTrafficSnapshotV1{Version: 1, Clients: make([]runtime.NodeClientTraffic, 0), InboundTraffic: make([]runtime.NodeInboundTraffic, 0)}
 	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
-		var versions []snapshotInboundVersion
-		if err := tx.Table("inbounds").Select("id, snapshot_revision, up, down").Where("user_id = ?", userID).Order("id").Scan(&versions).Error; err != nil {
+		var inboundRows []struct {
+			ID                 int
+			SnapshotRevision   string
+			Up, Down           int64
+			MembershipRevision string
+		}
+		if err := tx.Table("inbounds ib").
+			Select("ib.id, ib.snapshot_revision, ib.up, ib.down, COALESCE(m.revision, '') AS membership_revision").
+			Joins("LEFT JOIN inbound_membership_revisions m ON m.inbound_id = ib.id").
+			Where("ib.user_id = ?", userID).Order("ib.id").Scan(&inboundRows).Error; err != nil {
 			return err
 		}
-		var memberships []snapshotMembershipVersion
-		if err := tx.Table("client_inbounds ci").Select("ci.*, c.snapshot_revision").Joins("JOIN clients c ON c.id = ci.client_id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&memberships).Error; err != nil {
+		versions := make([]snapshotInboundVersion, 0, len(inboundRows))
+		tokens := make([]string, 0, len(inboundRows))
+		for _, row := range inboundRows {
+			versions = append(versions, snapshotInboundVersion{ID: row.ID, SnapshotRevision: row.SnapshotRevision, Up: row.Up, Down: row.Down})
+			tokens = append(tokens, row.MembershipRevision)
+		}
+		mode, memberships, err := servingMembershipVersions(tx, userID, tokens)
+		if err != nil {
 			return err
 		}
 		owned := tx.Table("inbounds").Select("id").Where("user_id = ?", userID)
@@ -52,7 +66,7 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 		}
 		hash := sha256.New()
 		encoder := json.NewEncoder(hash)
-		for _, value := range []any{nodeSnapshotBootID, database.ConnectionGeneration(), guid, userID, memberships} {
+		for _, value := range []any{nodeSnapshotBootID, database.ConnectionGeneration(), guid, userID, mode, memberships} {
 			if err := encoder.Encode(value); err != nil {
 				return err
 			}
@@ -92,11 +106,38 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string) (*
 			}
 			result.Structure = structure
 		}
-		var err error
 		result.LastOnlineMap, err = clientsLastOnline(tx)
 		return err
 	})
 	return result, err
+}
+
+// servingMembershipVersions uses the same durable membership tokens as the
+// master revision check. When any token is missing or malformed, use the full
+// projection rather than risk omitting a changed structure.
+func servingMembershipVersions(tx *gorm.DB, userID int, tokens []string) (string, any, error) {
+	for _, token := range tokens {
+		if decoded, err := hex.DecodeString(token); err != nil || len(decoded) != 16 {
+			var links []snapshotMembershipVersion
+			err := tx.Table("client_inbounds ci").Select("ci.*, c.snapshot_revision").
+				Joins("JOIN clients c ON c.id = ci.client_id").
+				Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").
+				Where("ib.user_id = ?", userID).Order("ci.inbound_id, ci.client_id").Scan(&links).Error
+			return "serving-full-memberships-v1", links, err
+		}
+	}
+	var clients []struct {
+		ClientID         int
+		SnapshotRevision string
+	}
+	err := tx.Raw(`SELECT c.id AS client_id, c.snapshot_revision
+		FROM (SELECT DISTINCT ci.client_id FROM client_inbounds ci
+		JOIN inbounds ib ON ib.id = ci.inbound_id WHERE ib.user_id = ?) attached
+		JOIN clients c ON c.id = attached.client_id ORDER BY c.id`, userID).Scan(&clients).Error
+	return "serving-membership-tokens-v1", struct {
+		Tokens  []string
+		Clients any
+	}{tokens, clients}, err
 }
 
 // SQLite's default write transaction is IMMEDIATE; snapshots need a deferred WAL reader.
