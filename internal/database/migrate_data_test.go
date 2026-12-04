@@ -1,6 +1,7 @@
 package database
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -420,12 +421,34 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 		return next
 	}
 
-	require(MigrateData(srcPath, dsn))
 	pg, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
 	require(err)
 	pool, err := pg.DB()
 	require(err)
 	t.Cleanup(func() { _ = pool.Close() })
+	require(pg.AutoMigrate(&model.InboundMoveJob{}))
+	previous := jobs[0]
+	previous.Epoch = 314
+	require(pg.Create(&previous).Error)
+	const fault = "test:inbound_step_sequence_restart"
+	injected := errors.New("injected failure restarting inbound move sequence")
+	require(pg.Callback().Raw().Before("gorm:raw").Register(fault, func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.SQL.String(), "ALTER SEQUENCE ") {
+			tx.AddError(injected)
+		}
+	}))
+	err = copyMigrationData(src, pg)
+	require(pg.Callback().Raw().Remove(fault))
+	if !errors.Is(err, injected) {
+		t.Fatalf("migration did not report sequence repair failure: %v", err)
+	}
+	var retained []model.InboundMoveJob
+	require(pg.Find(&retained).Error)
+	if !reflect.DeepEqual(retained, []model.InboundMoveJob{previous}) {
+		t.Fatalf("failed sequence repair published copied history: %+v", retained)
+	}
+	require(MigrateData(srcPath, dsn))
+	require(MigrateData(srcPath, dsn))
 	checkCopied(pg)
 	jobs = append(jobs, generate(pg, 8, "507c181f-0ace-4608-a1e1-543ee106b633"))
 

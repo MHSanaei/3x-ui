@@ -33,6 +33,7 @@ var (
 	ErrReserved         = errors.New("inbound move resource is reserved")
 	ErrInvalidPhase     = errors.New("inbound move phase does not allow this transition")
 	ErrStaleEpoch       = errors.New("stale inbound move epoch")
+	ErrEpochSequence    = errors.New("invalid PostgreSQL inbound move epoch sequence")
 )
 
 // Plan binds an idempotency key to a logical inbound and a preview digest. Node ID zero denotes the master.
@@ -76,7 +77,24 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 				return err
 			}
 		}
+		var epoch int64
+		if tx.Name() == database.DialectPostgres {
+			// Serialize new epochs in this schema so the committed high-water
+			// mark cannot advance between the check and the insert.
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(?, hashtext(current_schema()))", 0x584d4550).Error; err != nil {
+				return err
+			}
+			if found, err := findJob(tx, p, &job); found || err != nil {
+				return err
+			}
+			var err error
+			epoch, err = nextPostgresEpoch(tx)
+			if err != nil {
+				return err
+			}
+		}
 		job = model.InboundMoveJob{
+			Epoch:       epoch,
 			OperationID: p.OperationID, InboundID: p.InboundID, ActiveInboundID: &p.InboundID,
 			SourceNodeID: p.SourceNodeID, DestinationNodeID: p.DestinationNodeID,
 			SnapshotDigest: p.SnapshotDigest, Phase: Reserved, CoordinatorIncarnation: p.CoordinatorIncarnation,
@@ -84,7 +102,9 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 		if err := bindCurrentHosts(tx, &job); err != nil {
 			return err
 		}
-		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&job)
+		result := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "active_inbound_id"}}, DoNothing: true,
+		}).Create(&job)
 		if result.Error != nil || result.RowsAffected == 1 {
 			return result.Error
 		}
@@ -97,6 +117,20 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 		return model.InboundMoveJob{}, err
 	}
 	return job, nil
+}
+
+func nextPostgresEpoch(tx *gorm.DB) (int64, error) {
+	var epoch struct{ Next, HighWater int64 }
+	if err := tx.Raw(`
+		SELECT COALESCE(nextval(pg_get_serial_sequence('inbound_move_jobs', 'id')), 0) AS next,
+		       COALESCE(MAX(id), 0) AS high_water
+		FROM inbound_move_jobs`).Scan(&epoch).Error; err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrEpochSequence, err)
+	}
+	if epoch.Next <= epoch.HighWater || epoch.Next <= 0 {
+		return 0, fmt.Errorf("%w: allocated %d, high-water mark %d", ErrEpochSequence, epoch.Next, epoch.HighWater)
+	}
+	return epoch.Next, nil
 }
 
 func findJob(tx *gorm.DB, p Plan, job *model.InboundMoveJob) (bool, error) {
