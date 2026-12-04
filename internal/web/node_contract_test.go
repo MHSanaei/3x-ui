@@ -2,8 +2,12 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -427,6 +431,40 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					_, err := master.ListRemoteTags(ctx)
 					return err
+				}, nil},
+				{"inbound move negotiation fails closed while the routes are unmounted", []string{
+					"IdentifyInboundMovePeer", "ReserveInboundMovePeer", "LookupInboundMovePeer", "ReadInboundMoveRecovery",
+				}, func() error {
+					srv := httptest.NewTLSServer(node.srv.Config.Handler)
+					defer srv.Close()
+					address := srv.Listener.Addr().(*net.TCPAddr)
+					pin := sha256.Sum256(srv.Certificate().Raw)
+					peer := runtime.InboundMovePeerIdentity{
+						Version: runtime.InboundMovePeerVersion, GUID: "contract-guid", Incarnation: strings.Repeat("a", 64),
+					}
+					remote := runtime.NewRemote(&model.Node{
+						Scheme: "https", Address: address.IP.String(), Port: address.Port, Guid: peer.GUID,
+						BasePath: "/", ApiToken: "contract-" + scope, AllowPrivateAddress: true,
+						TlsVerifyMode: "pin", PinnedCertSha256: hex.EncodeToString(pin[:]),
+					}, nil)
+					if _, err := remote.IdentifyInboundMovePeer(ctx); err == nil {
+						return errors.New("move negotiation succeeded on an unsupported peer")
+					} else if !errors.Is(err, runtime.ErrInboundMovePeerUnsupported) {
+						return fmt.Errorf("expected an unsupported move peer: %w", err)
+					}
+					req := runtime.InboundMovePeerRequest{Peer: peer, KeepDisabled: true}
+					_, reserveErr := remote.ReserveInboundMovePeer(ctx, req)
+					_, statusErr := remote.LookupInboundMovePeer(ctx, req)
+					_, recoveryErr := remote.ReadInboundMoveRecovery(ctx, runtime.InboundMovePeerRecoveryRequest{Peer: peer})
+					for _, err := range []error{reserveErr, statusErr, recoveryErr} {
+						if err == nil {
+							return errors.New("unmounted move route unexpectedly succeeded")
+						}
+						if !strings.Contains(err.Error(), "HTTP 404") {
+							return fmt.Errorf("expected HTTP 404 from the unmounted move route: %w", err)
+						}
+					}
+					return nil
 				}, nil},
 				{"RestartXray is accepted by the node", []string{"RestartXray"}, func() error {
 					// No core binary here: only the node's own restart failure may come back.
