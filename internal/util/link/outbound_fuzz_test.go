@@ -15,6 +15,7 @@ func FuzzParseLink(f *testing.F) {
 		"ss://YWVzLTI1Ni1nY206cGFzcw==@a.com:8388#x",
 		"hysteria2://pass@a.com:443?sni=a.com#x",
 		"wireguard://cGsdkey@a.com:51820?publickey=pub#x",
+		"masque://key@a.com:443?publickey=pub&address=172.16.0.2&headers=%7B%22X-A%22%3A%22b%22%7D#x",
 	}
 	for _, s := range seeds {
 		f.Add(s)

@@ -784,6 +784,87 @@ export function parseHysteria2Link(link: string): Raw | null {
   };
 }
 
+// The tunnel IPv4 Cloudflare gives every WARP device; v2rayNG falls back to it as well
+// when a link names no address, and the core refuses a warp block without one.
+const WARP_DEVICE_ADDRESS = '172.16.0.2/32';
+
+function splitComma(value: string | null): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function masqueLinkHeaders(raw: string): Record<string, string> | null {
+  try {
+    const headers: unknown = JSON.parse(raw);
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return null;
+    const entries = Object.entries(headers);
+    if (entries.some(([, value]) => typeof value !== 'string')) return null;
+    return Object.fromEntries(entries) as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+// v2rayNG's masque:// form: the userinfo is a WARP private key, and a server login
+// rides the headers param (the form 3x-ui writes for its own inbounds).
+export function parseMasqueLink(link: string): Raw | null {
+  const url = parseUrlLink(link, 'masque');
+  if (!url) return null;
+  let privateKey: string;
+  try {
+    privateKey = decodeURIComponent(url.username);
+  } catch {
+    privateKey = url.username;
+  }
+  // v2rayNG reads a query "+" as a literal plus, and WARP keys are base64.
+  const params = new URLSearchParams(url.search.replace(/\+/g, '%2B'));
+  const publicKey = params.get('publickey') ?? '';
+
+  const masqueSettings: Raw = {};
+  const host = params.get('host');
+  if (host) masqueSettings.host = host;
+  const path = params.get('path');
+  if (path) masqueSettings.path = path;
+  const rawHeaders = params.get('headers');
+  if (rawHeaders) {
+    const headers = masqueLinkHeaders(rawHeaders);
+    if (!headers) return null;
+    masqueSettings.headers = headers;
+  }
+  if (privateKey || publicKey) {
+    const address = splitComma(params.get('address'));
+    masqueSettings.warp = {
+      privateKey,
+      publicKey,
+      address: address.length > 0 ? address : [WARP_DEVICE_ADDRESS],
+    };
+  }
+
+  const stream: Raw = {
+    network: 'masque',
+    security: 'tls',
+    masqueSettings,
+    tlsSettings: {
+      serverName: '',
+      alpn: ['h3'],
+      fingerprint: '',
+      echConfigList: '',
+      verifyPeerCertByName: '',
+      pinnedPeerCertSha256: '',
+    },
+  };
+  applySecurityParams(stream, params);
+  applyFinalMaskParam(stream, params);
+
+  const settings: Raw = { address: url.hostname, port: Number(url.port) || 443 };
+  const remoteDNS = splitComma(params.get('dns'));
+  if (remoteDNS.length > 0) settings.remoteDNS = remoteDNS;
+
+  return { protocol: 'masque', tag: decodeRemark(url), settings, streamSettings: stream };
+}
+
 function firstParam(params: URLSearchParams, ...keys: string[]): string | null {
   for (const k of keys) {
     const v = params.get(k);
@@ -1009,6 +1090,7 @@ export async function parseOutboundLink(link: string): Promise<Raw | null> {
     parseShadowsocksLink(trimmed) ??
     parseHysteria2Link(trimmed) ??
     parseWireguardLink(trimmed) ??
+    parseMasqueLink(trimmed) ??
     (await parseAmneziaVPNLink(trimmed));
   if (outbound) dropHostLocalKeys(outbound);
   return outbound;

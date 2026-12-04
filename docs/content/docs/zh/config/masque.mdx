@@ -39,6 +39,10 @@ HTTPS 流量无异的完整三层隧道。xray-core 原生支持它；3x-ui 将�
 | **Headers**         | 额外的请求头。 |
 | **TLS**             | 必需。ALPN 仅为 `h2` 时改用 TCP 上的 HTTP/2；否则使用 HTTP/3。 |
 
+`masque://` 链接可以自动填好这些字段：把它粘贴到出站表单 **JSON** 选项卡的导入框中即可。
+v2rayNG 格式的两种形态都能读取——WARP 链接（私钥在 userinfo 中，另有 `publickey`、`address` 和 `dns`）
+以及 3x-ui 客户端链接，后者的登录信息会作为 `Authorization` 请求头出现在 **Headers** 中。
+
 ## 通过 MASQUE 使用 WARP
 
 最简单的方式是 **Xray → 出站 → WARP → 添加 WARP over MASQUE 出站**：面板会单独注册一个 WARP 设备、为其注册 MASQUE 密钥，
