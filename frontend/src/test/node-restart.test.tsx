@@ -23,7 +23,6 @@ vi.mock('@/api/queries/useNodesQuery', async (importOriginal) => ({
   }),
 }));
 vi.mock('@/pages/nodes/NodeFormModal', () => ({ default: () => null }));
-vi.mock('@/pages/nodes/NodeHistoryPanel', () => ({ default: () => null }));
 vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
 
 beforeEach(() => {

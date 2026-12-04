@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   Checkbox,
+  Descriptions,
   Dropdown,
   Input,
   Select,
@@ -26,18 +27,18 @@ import {
   EyeInvisibleOutlined,
   EyeOutlined,
   InfoCircleOutlined,
+  LineChartOutlined,
   MinusSquareOutlined,
   SearchOutlined,
   MoreOutlined,
   PlusOutlined,
-  PlusSquareOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   TeamOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 
-import NodeHistoryPanel from './NodeHistoryPanel';
+import NodeHistoryModal from './NodeHistoryModal';
 import { NetworkSpeedValues } from './NodeNetworkSpeed';
 import { liveTelemetry, useTelemetryClock } from './fleetTelemetry';
 import type { NodeTelemetry } from '@/generated/types';
@@ -218,6 +219,27 @@ interface NodeRow {
   telemetry?: NodeTelemetry;
 }
 
+type StatusFields = Pick<NodeRecord, 'status' | 'xrayState' | 'enable'>;
+
+function effectiveStatus(node: StatusFields) {
+  return node.enable === false && node.status !== 'offline' ? 'disabled' : node.status;
+}
+
+function StatusText({ node }: { node: StatusFields }) {
+  const { t } = useTranslation();
+  const status = effectiveStatus(node);
+  return (
+    <>
+      <StatusDot status={status} xrayState={node.xrayState} />
+      {status === 'disabled' ? (
+        t('disabled')
+      ) : (
+        <StatusLabel status={status} xrayState={node.xrayState} />
+      )}
+    </>
+  );
+}
+
 function HealthStatus({
   node,
   relativeTime,
@@ -236,7 +258,7 @@ function HealthStatus({
   relativeTime: (ts?: number) => string;
 }) {
   const { t } = useTranslation();
-  const status = node.enable === false && node.status !== 'offline' ? 'disabled' : node.status;
+  const status = effectiveStatus(node);
   const { tip, iconColor } = statusIssue(node);
   return (
     <Tooltip
@@ -280,12 +302,7 @@ function HealthStatus({
             : undefined
         }
       >
-        <StatusDot status={status} xrayState={node.xrayState} />
-        {status === 'disabled' ? (
-          t('disabled')
-        ) : (
-          <StatusLabel status={status} xrayState={node.xrayState} />
-        )}
+        <StatusText node={node} />
         {tip ? (
           <ExclamationCircleOutlined style={{ color: iconColor }} aria-label={tip} />
         ) : (
@@ -457,7 +474,7 @@ export default function NodeList({
   const relativeTime = useRelativeTime();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
-  const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
+  const [historyId, setHistoryId] = useState<number>();
   const [showAddress, setShowAddress] = useState(false);
   const hasNodes = nodes.length > 0;
   const samples = useMemo(() => nodes.map((node) => node.telemetry), [nodes]);
@@ -508,6 +525,8 @@ export default function NodeList({
     [nodes],
   );
 
+  // One node needs no bulk selection: its row already has the update action.
+  const selectable = useMemo(() => nodes.filter((node) => !node.transitive).length > 1, [nodes]);
   const selectableIds = useMemo(() => rows.filter(canSelect).map((row) => row.node.id), [rows]);
   const allSelected =
     selectableIds.length > 0 && selectableIds.every((id) => selectedIds.includes(id));
@@ -531,42 +550,27 @@ export default function NodeList({
         render: (_value, row) => {
           const managed = managedNode(row);
           if (managed) {
-            const expanded = opened.has(managed.id);
             return (
               <div className="node-actions">
-                <Button
-                  type="text"
-                  size="small"
-                  aria-expanded={expanded}
-                  aria-label={t('pages.nodes.fleet.history') + ' · ' + managed.name}
-                  icon={
-                    expanded ? (
-                      <MinusSquareOutlined aria-hidden />
-                    ) : (
-                      <PlusSquareOutlined aria-hidden />
-                    )
-                  }
-                  onClick={() =>
-                    setOpened((existing) => {
-                      const next = new Set(existing);
-                      if (next.has(managed.id)) next.delete(managed.id);
-                      else next.add(managed.id);
-                      return next;
-                    })
-                  }
+                <RowAction
+                  label={t('pages.nodes.fleet.history')}
+                  icon={<LineChartOutlined aria-hidden />}
+                  onClick={() => setHistoryId(managed.id)}
                 />
-                <Checkbox
-                  checked={selectedIds.includes(managed.id)}
-                  disabled={!canSelect(row)}
-                  aria-label={actionsTitle + ' · ' + managed.name}
-                  onChange={(event) =>
-                    onSelectionChange(
-                      event.target.checked
-                        ? [...new Set([...selectedIds, managed.id])]
-                        : selectedIds.filter((id) => id !== managed.id),
-                    )
-                  }
-                />
+                {selectable && (
+                  <Checkbox
+                    checked={selectedIds.includes(managed.id)}
+                    disabled={!canSelect(row)}
+                    aria-label={actionsTitle + ' · ' + managed.name}
+                    onChange={(event) =>
+                      onSelectionChange(
+                        event.target.checked
+                          ? [...new Set([...selectedIds, managed.id])]
+                          : selectedIds.filter((id) => id !== managed.id),
+                      )
+                    }
+                  />
+                )}
                 <RowAction
                   label={t('pages.nodes.probe')}
                   icon={<ThunderboltOutlined aria-hidden />}
@@ -805,13 +809,6 @@ export default function NodeList({
         pagination={false}
         columns={columns}
         dataSource={rows}
-        expandable={{
-          showExpandColumn: false,
-          expandedRowKeys: [...opened],
-          expandedRowClassName: 'node-history-row',
-          rowExpandable: (row) => managedNode(row) !== undefined,
-          expandedRowRender: (row) => <NodeHistoryPanel node={row.node} />,
-        }}
         locale={{
           emptyText: (
             <div className="card-empty">
@@ -833,15 +830,16 @@ export default function NodeList({
     onSelectionChange,
     onToggleEnable,
     onUpdateNode,
-    opened,
     relativeTime,
     restartingIds,
     rows,
+    selectable,
     selectedIds,
     showAddress,
     t,
   ]);
 
+  const historyNode = nodes.find((node) => node.id === historyId && !node.transitive);
   const filterOptions = [
     { value: 'all', label: t('pages.nodes.fleet.allStatuses') },
     { value: 'online', label: t('pages.nodes.statusValues.online') },
@@ -877,7 +875,7 @@ export default function NodeList({
             value={filter}
             onChange={setFilter}
           />
-          {selectableIds.length > 0 && (
+          {selectable && selectableIds.length > 0 && (
             <Button
               icon={
                 allSelected ? (
@@ -910,6 +908,50 @@ export default function NodeList({
           {table}
         </div>
       </Card>
+      <NodeHistoryModal
+        node={historyNode}
+        onClose={() => setHistoryId(undefined)}
+        summary={
+          historyNode && (
+            <Descriptions
+              size="small"
+              className="node-history-summary"
+              column={{ xs: 2, sm: 3, md: 5 }}
+              items={[
+                {
+                  key: 'status',
+                  label: t('pages.nodes.status'),
+                  children: (
+                    <span className="node-status-text">
+                      <StatusText node={historyNode} />
+                    </span>
+                  ),
+                },
+                {
+                  key: 'latency',
+                  label: t('pages.nodes.latency'),
+                  children: historyNode.latencyMs ? historyNode.latencyMs + ' ms' : '—',
+                },
+                {
+                  key: 'heartbeat',
+                  label: t('pages.nodes.lastHeartbeat'),
+                  children: relativeTime(historyNode.lastHeartbeat),
+                },
+                {
+                  key: 'xray',
+                  label: t('pages.nodes.xrayVersion'),
+                  children: <bdi>{historyNode.xrayVersion || '—'}</bdi>,
+                },
+                {
+                  key: 'panel',
+                  label: t('pages.nodes.panelVersion'),
+                  children: <bdi>{historyNode.panelVersion || '—'}</bdi>,
+                },
+              ]}
+            />
+          )
+        }
+      />
     </section>
   );
 }

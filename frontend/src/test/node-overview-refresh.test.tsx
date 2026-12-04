@@ -46,7 +46,7 @@ it('keeps node actions and the current filter after an overview refresh fails', 
   }
 });
 
-it('summarises the fleet in a card: disabled nodes count as neither online nor offline', async () => {
+it('summarises the fleet in a card: disabled nodes count as neither online nor offline, and no online clients shows no online figure', async () => {
   const counts = {
     inboundCount: 0,
     clientCount: 0,
@@ -80,6 +80,7 @@ it('summarises the fleet in a card: disabled nodes count as neither online nor o
     expect(tile('Online')).toBe('2');
     expect(tile('Offline')).toBe('1');
     expect(tile('Avg Latency')).toBe('50 ms');
+    expect(tile('Clients')).toBe('0');
   } finally {
     get.mockRestore();
   }

@@ -162,3 +162,18 @@ it('colours the status label green only for a healthy online node', () => {
   expect(healthy('xray-down')).toBe(false);
   expect(healthy('unreachable')).toBe(false);
 });
+
+it('offers no selection for a single node: its own update action is enough', () => {
+  function list(nodes: NodeRecord[]) {
+    return <NodeList {...actions} nodes={nodes} selectedIds={[]} onSelectionChange={noop} />;
+  }
+  const one: NodeRecord = { id: 1, name: 'only', enable: true, status: 'online', guid: 'a' };
+  const view = renderWithProviders(
+    list([one, { id: 0, name: 'child', guid: 'c', parentGuid: 'a', transitive: true }]),
+  );
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Select all' })).toBeNull();
+  view.rerender(list([one, { id: 2, name: 'second', enable: true, status: 'online' }]));
+  expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'Select all' })).toBeTruthy();
+});

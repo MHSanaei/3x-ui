@@ -66,9 +66,15 @@
 .node-client-counts .ant-tag {
   margin: 0;
 }
-.node-summary-online,
 .node-status-healthy {
   color: var(--ant-color-success-text);
+}
+/* No single primary token is readable on both card backgrounds (2.1:1 dark). */
+.node-summary-online {
+  color: var(--ant-color-primary-text-active);
+}
+.dark .node-summary-online {
+  color: var(--ant-color-primary-text-hover);
 }
 .node-name,
 .node-cell-stack {
@@ -96,14 +102,20 @@
   height: auto;
   padding: 0;
 }
-.node-status-button {
+.node-status-button,
+.node-status-text {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
 }
+.node-history-summary {
+  margin-block-end: 8px;
+}
 .node-status-button .online-dot,
-.node-status-button .xray-error-dot {
+.node-status-button .xray-error-dot,
+.node-status-text .online-dot,
+.node-status-text .xray-error-dot {
   margin-inline-end: 0;
 }
 .node-status-info {

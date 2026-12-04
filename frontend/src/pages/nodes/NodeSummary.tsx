@@ -85,14 +85,13 @@ export default function NodeSummary({ nodes, fleet, nodesUpdatedAt }: NodeSummar
             value={fleet ? count.format(fleet.clientCount) : '-'}
             prefix={<TeamOutlined aria-hidden />}
             suffix={
-              fleet && (
+              !!fleet?.onlineCount && (
                 <Tooltip title={t('online')}>
                   <span
                     role="img"
                     className="node-summary-online"
                     aria-label={count.format(fleet.onlineCount) + ' ' + t('online')}
                   >
-                    <span className="online-dot" aria-hidden />
                     <span aria-hidden>{count.format(fleet.onlineCount)}</span>
                   </span>
                 </Tooltip>
