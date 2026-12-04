@@ -172,8 +172,11 @@ tag and both stored and normalized client membership in the same database write.
 This path does not change credentials, endpoints, subscriptions' sort order, or
 the running core. Whole-inbound replacements, creates, and sweeps remain deferred
 on that receiver. Traffic snapshots, targeted mutations, and other nodes continue.
-The affected node stays dirty until its backlog settles. With an older receiver,
-an ambiguous tag, or an oversized backlog, automatic remark repair also waits.
+The affected node reports `configDirty: true` in the master node API until its
+backlog settles. The master's `node traffic sync: reconcile for <node> failed`
+warning gives the reason for the retry while traffic collection continues. With
+an older receiver, an ambiguous tag, or an oversized backlog, automatic remark
+repair also waits.
 For an urgent unrelated structural edit, verify the exact inbound and its client
 memberships on the receiver, then apply the scoped edit there and reflect that
 intent on the master. Preserve the pending generation for verification.

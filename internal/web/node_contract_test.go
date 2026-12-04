@@ -304,8 +304,12 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}},
 				{"Guarded remark preserves clients and enable", []string{"SupportsScopedInboundRemark", "ReconcileInboundRemark"}, func() error {
-					if supported, err := master.SupportsScopedInboundRemark(ctx); err != nil || !supported {
-						return fmt.Errorf("receiver did not advertise scoped remarks: supported=%v err=%v", supported, err)
+					supported, err := master.SupportsScopedInboundRemark(ctx)
+					if err != nil {
+						return fmt.Errorf("check scoped remark capability: %w", err)
+					}
+					if !supported {
+						return fmt.Errorf("receiver did not advertise scoped remarks")
 					}
 					ib, ok := nodeRow(t, contractTag)
 					if !ok {
