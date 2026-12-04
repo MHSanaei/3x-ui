@@ -313,6 +313,20 @@ export const sections: readonly Section[] = [
             optional: true,
             desc: 'Opaque revision of the last validated complete catalog. Omit when no catalog is cached.',
           },
+          {
+            name: 'includeInboundTraffic',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Use only with a matching revision for the optional pair counters, or 1 for the combined legacy response.',
+          },
+          {
+            name: 'knownBreakdown',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Digest of the last accepted pair section. A matching digest omits unchanged pair counters.',
+          },
         ],
         responseSchema: 'NodeTrafficSnapshotV1',
       },
@@ -1324,6 +1338,22 @@ export const sections: readonly Section[] = [
           },
         ],
         responseSchema: 'ClientPageResponse',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/inboundTraffic/:id',
+        summary: 'Fetch measured inbound traffic for one client.',
+        params: [
+          { name: 'id', in: 'path', type: 'integer', desc: 'Client record ID.' },
+          {
+            name: 'email',
+            in: 'query',
+            type: 'string',
+            desc: 'Current email of this client.',
+          },
+        ],
+        responseSchema: 'ClientInboundUsage',
+        responseSchemaArray: true,
       },
       {
         method: 'GET',

@@ -384,6 +384,10 @@ Per-client and per-inbound up/down counters originate from Xray's stats API and 
 to the DB. The Xray traffic job polls the core; node traffic is pulled from child nodes and
 merged with GUID-based baselines to avoid double counting after resets.
 
+The Clients dialog shows measured bytes for each inbound. Existing shared usage has no inbound breakdown.
+Measurement starts with the first attributable sample. MASQUE supplies only shared usage.
+Raw Xray logs and statistics can contain inbound-scoped user names. The panel resolves them to the client email.
+
 **Key files:** `service/inbound_traffic.go`, `service/traffic_writer.go`,
 `job/xray_traffic_job.go`, `job/node_traffic_sync_job.go`, `service/inbound_node.go`
 (`SetRemoteTraffic` / `upsertNodeBaseline`), models `xray.ClientTraffic`,

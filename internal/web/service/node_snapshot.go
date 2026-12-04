@@ -35,7 +35,15 @@ func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int,
 	return nodeTrafficSnapshot(database.GetDB().WithContext(ctx), userID, knownRevision, s.panelGuid(), includeBreakdown)
 }
 
+func (s *InboundService) GetNodeInboundBreakdown(ctx context.Context, userID int, revision, knownBreakdown string) (*runtime.NodeTrafficSnapshotV1, error) {
+	return readTrafficSnapshotSection(database.GetDB().WithContext(ctx), userID, revision, s.panelGuid(), true, true, knownBreakdown)
+}
+
 func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, includeBreakdown bool) (*runtime.NodeTrafficSnapshotV1, error) {
+	return readTrafficSnapshotSection(db, userID, knownRevision, guid, includeBreakdown, false, "")
+}
+
+func readTrafficSnapshotSection(db *gorm.DB, userID int, knownRevision, guid string, includeBreakdown, onlyBreakdown bool, knownBreakdown string) (*runtime.NodeTrafficSnapshotV1, error) {
 	result := &runtime.NodeTrafficSnapshotV1{Version: 1, Clients: make([]runtime.NodeClientTraffic, 0), InboundTraffic: make([]runtime.NodeInboundTraffic, 0)}
 	err := readNodeSnapshot(db, func(tx *gorm.DB) error {
 		generation := database.ConnectionGeneration()
@@ -51,17 +59,6 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, in
 		attached := tx.Table("clients c").Select("c.email").Joins("JOIN client_inbounds ci ON ci.client_id = c.id").Joins("JOIN inbounds ib ON ib.id = ci.inbound_id").Where("ib.user_id = ? AND c.email <> ?", userID, "")
 		if err := tx.Model(&xray.ClientTraffic{}).Select("id, inbound_id, email, enable, up, down, total, expiry_time, reset, reset_day, reset_weekday, reset_max, reset_count, last_online").Where("inbound_id IN (?) OR email IN (?)", owned, attached).Order("id").Find(&result.Clients).Error; err != nil {
 			return err
-		}
-		if includeBreakdown {
-			result.InboundTrafficEpoch = nodeSnapshotBootID + "/" + strconv.FormatUint(generation, 10)
-			if err := tx.Table("client_inbound_traffics t").
-				Select("t.inbound_id, t.client_id, c.email, t.period, t.up, t.down, t.lifetime_up, t.lifetime_down").
-				Joins("JOIN client_inbounds ci ON ci.client_id = t.client_id AND ci.inbound_id = t.inbound_id").
-				Joins("JOIN clients c ON c.id = t.client_id").
-				Where("t.inbound_id IN (?) AND t.started_at > 0", owned).Order("t.inbound_id, t.client_id").
-				Scan(&result.ClientInboundTraffic).Error; err != nil {
-				return err
-			}
 		}
 		hash := sha256.New()
 		encoder := json.NewEncoder(hash)
@@ -88,6 +85,35 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, in
 			}
 		}
 		result.Revision = hex.EncodeToString(hash.Sum(nil))
+		if onlyBreakdown && result.Revision != knownRevision {
+			result.Clients, result.InboundTraffic = nil, nil
+			return nil
+		}
+		if includeBreakdown {
+			result.InboundTrafficEpoch = nodeSnapshotBootID + "/" + strconv.FormatUint(generation, 10)
+			if err := tx.Table("client_inbound_traffics t").
+				Select("t.inbound_id, t.client_id, c.email, t.period, t.up, t.down, t.lifetime_up, t.lifetime_down").
+				Joins("JOIN client_inbounds ci ON ci.client_id = t.client_id AND ci.inbound_id = t.inbound_id").
+				Joins("JOIN clients c ON c.id = t.client_id").
+				Where("t.inbound_id IN (?) AND t.started_at > 0", owned).Order("t.inbound_id, t.client_id").
+				Scan(&result.ClientInboundTraffic).Error; err != nil {
+				return err
+			}
+		}
+		if onlyBreakdown {
+			hash.Reset()
+			for _, value := range []any{result.Revision, result.InboundTrafficEpoch, result.ClientInboundTraffic} {
+				if err := encoder.Encode(value); err != nil {
+					return err
+				}
+			}
+			result.InboundTrafficDigest = hex.EncodeToString(hash.Sum(nil))
+			if result.InboundTrafficDigest == knownBreakdown {
+				result.ClientInboundTraffic = nil
+			}
+			result.Clients, result.InboundTraffic = nil, nil
+			return nil
+		}
 		if result.Revision != knownRevision {
 			structure := &runtime.NodeSnapshotStructure{Inbounds: make([]*model.Inbound, 0), Attachments: make([]runtime.NodeSnapshotAttachment, 0)}
 			if err := tx.Model(&model.Inbound{}).Where("user_id = ?", userID).Order("id").Find(&structure.Inbounds).Error; err != nil {

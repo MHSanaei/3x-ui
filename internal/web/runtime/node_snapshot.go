@@ -76,6 +76,7 @@ type NodeTrafficSnapshotV1 struct {
 	InboundTraffic       []NodeInboundTraffic       `json:"inboundTraffic"`
 	Clients              []NodeClientTraffic        `json:"clients"`
 	ClientInboundTraffic []NodeClientInboundTraffic `json:"clientInboundTraffic,omitempty"`
+	InboundTrafficDigest string                     `json:"inboundTrafficDigest,omitempty"`
 	InboundTrafficEpoch  string                     `json:"inboundTrafficEpoch,omitempty"`
 	OnlineEmails         []string                   `json:"onlineEmails"`
 	OnlineTree           map[string][]string        `json:"onlineTree"`
@@ -106,9 +107,13 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (snapshot *TrafficSna
 	}()
 	r.mu.RLock()
 	supported := slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot)
+	breakdown := slices.Contains(r.nodeCaps, wirecodec.CapInboundTraffic)
 	capsEpoch := r.snapshotCapsEpoch
 	r.mu.RUnlock()
 	if capsEpoch != r.snapshotSeenCapsEpoch {
+		r.breakdownRetryAfter = time.Time{}
+		r.breakdownDigest, r.breakdownEpoch = "", ""
+		r.breakdownCounters = nil
 		r.snapshotSeenCapsEpoch = capsEpoch
 		r.snapshotGeneration++
 		r.snapshotRevision = ""
@@ -117,12 +122,20 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (snapshot *TrafficSna
 		r.snapshotUnsupportedUntil = time.Time{}
 	}
 	if supported && time.Now().After(r.snapshotUnsupportedUntil) {
-		snap, err := r.fetchCompactSnapshot(ctx, true)
-		if errors.Is(err, errRemoteResponseTooLarge) {
-			// Use the same revision and resume quota synchronization without the optional breakdown.
-			snap, err = r.fetchCompactSnapshot(ctx, false)
-		}
+		snap, err := r.fetchCompactSnapshot(ctx)
 		if err == nil {
+			if breakdown && time.Now().After(r.breakdownRetryAfter) {
+				budget := 3 * time.Second
+				if deadline, ok := ctx.Deadline(); ok {
+					budget = min(budget, time.Until(deadline)/2)
+				}
+				optional, cancel := context.WithTimeout(ctx, budget)
+				err := r.fetchInboundBreakdown(optional, snap)
+				cancel()
+				if err != nil {
+					r.breakdownRetryAfter = time.Now().Add(5 * time.Minute)
+				}
+			}
 			return snap, nil
 		}
 		r.snapshotGeneration++
@@ -148,11 +161,56 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (snapshot *TrafficSna
 	return snap, err
 }
 
-func (r *Remote) fetchCompactSnapshot(ctx context.Context, includeBreakdown bool) (*TrafficSnapshot, error) {
-	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision)
-	if includeBreakdown {
-		path += "&" + NodeSnapshotBreakdownParam + "=1"
+// Fetch the optional section only after accepting the aggregate. Failure leaves
+// both the aggregate and the last durable pair baseline available.
+func (r *Remote) fetchInboundBreakdown(ctx context.Context, snap *TrafficSnapshot) error {
+	path := "panel/api/inbounds/trafficSnapshot?" + NodeSnapshotBreakdownParam + "=only&revision=" + url.QueryEscape(r.snapshotRevision)
+	if r.breakdownDigest != "" {
+		path += "&knownBreakdown=" + url.QueryEscape(r.breakdownDigest)
 	}
+	env, err := r.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return err
+	}
+	wire, err := decodeInboundBreakdown(env.Obj)
+	if err != nil {
+		return err
+	}
+	if wire.Version == 1 && wire.Revision != "" && wire.Revision != r.snapshotRevision {
+		// Membership or lifecycle changed between reads. Try the next aggregate revision.
+		return nil
+	}
+	if wire.Version != 1 || wire.Revision == "" || wire.InboundTrafficEpoch == "" {
+		return fmt.Errorf("unavailable inbound traffic for requested revision")
+	}
+	if len(wire.InboundTrafficDigest) > 64 {
+		return fmt.Errorf("invalid inbound traffic digest")
+	}
+	if wire.InboundTrafficDigest != "" && wire.InboundTrafficDigest == r.breakdownDigest && len(wire.ClientInboundTraffic) == 0 {
+		if wire.InboundTrafficEpoch != r.breakdownEpoch || r.snapshotRevision != r.breakdownRevision {
+			return fmt.Errorf("stale inbound traffic digest")
+		}
+		snap.ClientInboundTraffic, snap.InboundTrafficEpoch = slices.Clone(r.breakdownCounters), wire.InboundTrafficEpoch
+		return nil
+	}
+	byID := make(map[int]*model.Inbound, len(snap.Inbounds))
+	for _, ib := range snap.Inbounds {
+		byID[ib.Id] = ib
+	}
+	if err := wire.validateInboundBreakdown(byID); err != nil {
+		return err
+	}
+	r.breakdownDigest, r.breakdownEpoch, r.breakdownRevision = wire.InboundTrafficDigest, wire.InboundTrafficEpoch, wire.Revision
+	r.breakdownCounters = nil
+	if r.breakdownDigest != "" {
+		r.breakdownCounters = slices.Clone(wire.ClientInboundTraffic)
+	}
+	snap.ClientInboundTraffic, snap.InboundTrafficEpoch = wire.ClientInboundTraffic, wire.InboundTrafficEpoch
+	return nil
+}
+
+func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
+	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision)
 	env, err := r.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -206,9 +264,6 @@ func (w *NodeTrafficSnapshotV1) expand(structure *NodeSnapshotStructure) (*Traff
 	if structure.Inbounds == nil || structure.Attachments == nil {
 		return nil, fmt.Errorf("incomplete traffic snapshot structure")
 	}
-	if len(w.InboundTrafficEpoch) > 64 {
-		return nil, fmt.Errorf("invalid snapshot inbound traffic epoch")
-	}
 	snap := &TrafficSnapshot{Inbounds: make([]*model.Inbound, 0, len(structure.Inbounds)), OnlineEmails: w.OnlineEmails, OnlineTree: w.OnlineTree, ActiveInboundTree: w.ActiveInboundTree, LastOnlineMap: w.LastOnlineMap, ClientInboundTraffic: w.ClientInboundTraffic, InboundTrafficEpoch: w.InboundTrafficEpoch}
 	byID := make(map[int]*model.Inbound, len(structure.Inbounds))
 	seen := make(map[int]map[string]bool, len(structure.Inbounds))
@@ -243,18 +298,8 @@ func (w *NodeTrafficSnapshotV1) expand(structure *NodeSnapshotStructure) (*Traff
 	if len(totals) != len(byID) {
 		return nil, fmt.Errorf("missing snapshot inbound counters")
 	}
-	type inboundClient struct {
-		inboundID int
-		email     string
-	}
-	measured := make(map[inboundClient]bool, len(w.ClientInboundTraffic))
-	for _, counter := range w.ClientInboundTraffic {
-		key := inboundClient{counter.InboundID, counter.Email}
-		if byID[counter.InboundID] == nil || counter.ClientID < 0 || counter.Email == "" || measured[key] || counter.Period <= 0 ||
-			counter.Up < 0 || counter.Down < 0 || counter.LifetimeUp < counter.Up || counter.LifetimeDown < counter.Down {
-			return nil, fmt.Errorf("invalid snapshot client inbound counters")
-		}
-		measured[key] = true
+	if err := w.validateInboundBreakdown(byID); err != nil {
+		return nil, err
 	}
 	stats := make(map[string]xray.ClientTraffic, len(w.Clients))
 	clientIDs := make(map[int]bool, len(w.Clients))
@@ -288,4 +333,24 @@ func (w *NodeTrafficSnapshotV1) expand(structure *NodeSnapshotStructure) (*Traff
 		}
 	}
 	return snap, nil
+}
+
+func (w *NodeTrafficSnapshotV1) validateInboundBreakdown(byID map[int]*model.Inbound) error {
+	if len(w.InboundTrafficEpoch) > 64 {
+		return fmt.Errorf("invalid snapshot inbound traffic epoch")
+	}
+	type inboundClient struct {
+		inboundID int
+		email     string
+	}
+	measured := make(map[inboundClient]bool, len(w.ClientInboundTraffic))
+	for _, counter := range w.ClientInboundTraffic {
+		key := inboundClient{counter.InboundID, counter.Email}
+		if byID[counter.InboundID] == nil || counter.ClientID < 0 || counter.Email == "" || measured[key] || counter.Period <= 0 ||
+			counter.Up < 0 || counter.Down < 0 || counter.LifetimeUp < counter.Up || counter.LifetimeDown < counter.Down {
+			return fmt.Errorf("invalid snapshot client inbound counters")
+		}
+		measured[key] = true
+	}
+	return nil
 }

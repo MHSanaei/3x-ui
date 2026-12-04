@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { HttpUtil } from '@/utils';
 import { keys } from '@/api/queryKeys';
 import type { ClientInboundUsage } from '@/generated/zod';
 import ClientInboundTraffic from '@/pages/clients/ClientInboundTraffic';
@@ -20,13 +21,13 @@ const first: ClientInboundUsage = {
 
 function renderTraffic(rows: ClientInboundUsage[]) {
   const queryClient = makeTestQueryClient();
-  const key = keys.clients.inboundTraffic(email);
+  const key = keys.clients.inboundTraffic(1, email);
   queryClient.setQueryDefaults(key, { staleTime: Infinity });
   queryClient.setQueryData(key, rows);
   return renderWithProviders(
     <table>
       <tbody>
-        <ClientInboundTraffic email={email} inboundsById={{}} protocolColors={{}} />
+        <ClientInboundTraffic id={1} email={email} inboundsById={{}} protocolColors={{}} />
       </tbody>
     </table>,
     { queryClient },
@@ -58,6 +59,55 @@ describe('ClientInboundTraffic', () => {
     fireEvent.click(more);
     expect(more.getAttribute('aria-expanded')).toBe('false');
     await waitFor(() => expect(screen.queryByText('Second inbound')).toBeNull(), { timeout: 2500 });
+  });
+
+  it('cancels a closed dialog and isolates a recreated client with the same email', async () => {
+    const queryClient = makeTestQueryClient();
+    queryClient.setQueryData(keys.clients.inboundTraffic(1, email), [first]);
+    const get = vi.spyOn(HttpUtil, 'get').mockImplementation(() => new Promise(() => {}));
+    try {
+      const dialog = (id: number) =>
+        renderWithProviders(
+          <table>
+            <tbody>
+              <ClientInboundTraffic id={id} email={email} inboundsById={{}} protocolColors={{}} />
+            </tbody>
+          </table>,
+          { queryClient },
+        );
+      const old = dialog(1);
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+      const signal = get.mock.calls[0]?.[2]?.signal;
+      old.unmount();
+      expect(signal?.aborted).toBe(true);
+      const current = dialog(2);
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      expect(get.mock.calls[1]?.[0]).toBe('/panel/api/clients/inboundTraffic/2');
+      expect(screen.queryByText('First inbound')).toBeNull();
+      current.unmount();
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it('hides cached rows when refetch fails', async () => {
+    const queryClient = makeTestQueryClient();
+    queryClient.setQueryData(keys.clients.inboundTraffic(1, email), [first]);
+    const get = vi.spyOn(HttpUtil, 'get').mockRejectedValue(new Error('offline'));
+    try {
+      renderWithProviders(
+        <table>
+          <tbody>
+            <ClientInboundTraffic id={1} email={email} inboundsById={{}} protocolColors={{}} />
+          </tbody>
+        </table>,
+        { queryClient },
+      );
+      expect(await screen.findByText('Could not load traffic by inbound.')).toBeTruthy();
+      expect(screen.queryByText('First inbound')).toBeNull();
+    } finally {
+      get.mockRestore();
+    }
   });
 
   it('omits the overflow button for a single row', () => {

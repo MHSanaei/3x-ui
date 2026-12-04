@@ -546,6 +546,20 @@ func (a *InboundController) setFallbacks(c *gin.Context) {
 
 func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 	user := session.GetLoginUser(c)
+	if c.Query(runtime.NodeSnapshotBreakdownParam) == "only" {
+		snapshot, err := a.inboundService.GetNodeInboundBreakdown(c.Request.Context(), user.Id, c.Query("revision"), c.Query("knownBreakdown"))
+		if err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		body, err := marshalNodeTrafficSnapshot(snapshot, runtime.MaxNodeSnapshotResponseBytes)
+		if err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+		return
+	}
 	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(c.Request.Context(), user.Id, c.Query("revision"), c.Query(runtime.NodeSnapshotBreakdownParam) == "1")
 	if err != nil {
 		jsonObj(c, nil, err)
@@ -574,6 +588,7 @@ func marshalNodeTrafficSnapshot(snapshot *runtime.NodeTrafficSnapshotV1, limit i
 	aggregate := *snapshot
 	aggregate.ClientInboundTraffic = nil
 	aggregate.InboundTrafficEpoch = ""
+	aggregate.InboundTrafficDigest = ""
 	reply.Obj = &aggregate
 	return json.Marshal(reply)
 }

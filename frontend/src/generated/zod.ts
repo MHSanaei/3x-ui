@@ -666,6 +666,7 @@ export const ClientInboundUsageSchema = z.object({
   down: z.number().int(),
   inboundId: z.number().int(),
   inboundName: z.string(),
+  stale: z.boolean().optional(),
   startedAt: z.number().int(),
   synchronizedAt: z.number().int(),
   up: z.number().int(),
@@ -1273,6 +1274,7 @@ export const NodeSchema = z.object({
 export type Node = z.infer<typeof NodeSchema>;
 
 export const NodeClientInboundTrafficSchema = z.object({
+  clientId: z.number().int().optional(),
   down: z.number().int(),
   email: z.string(),
   inboundId: z.number().int(),
@@ -1393,6 +1395,7 @@ export const NodeTrafficSnapshotV1Schema = z.object({
   clientInboundTraffic: z.array(z.lazy(() => NodeClientInboundTrafficSchema)).optional(),
   clients: z.array(z.lazy(() => NodeClientTrafficSchema)),
   inboundTraffic: z.array(z.lazy(() => NodeInboundTrafficSchema)),
+  inboundTrafficDigest: z.string().optional(),
   inboundTrafficEpoch: z.string().optional(),
   lastOnlineMap: z.record(z.string(), z.number().int()),
   onlineEmails: z.array(z.string()),

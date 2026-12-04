@@ -629,6 +629,7 @@ export interface ClientInboundUsage {
   down: number;
   inboundId: number;
   inboundName: string;
+  stale?: boolean;
   startedAt: number;
   synchronizedAt: number;
   up: number;
@@ -1186,6 +1187,7 @@ export interface Node {
 }
 
 export interface NodeClientInboundTraffic {
+  clientId?: number;
   down: number;
   email: string;
   inboundId: number;
@@ -1296,6 +1298,7 @@ export interface NodeTrafficSnapshotV1 {
   clientInboundTraffic?: NodeClientInboundTraffic[];
   clients: NodeClientTraffic[];
   inboundTraffic: NodeInboundTraffic[];
+  inboundTrafficDigest?: string;
   inboundTrafficEpoch?: string;
   lastOnlineMap: Record<string, number>;
   onlineEmails: string[];

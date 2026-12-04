@@ -16,12 +16,16 @@ type ClientInboundTraffic struct {
 	SourceUp        int64
 	SourceDown      int64
 	Synchronized    int64
+	Observed        bool `gorm:"not null;default:false"`
 	AwaitingReset   bool
 	SourceEpoch     string `gorm:"not null;default:''"`
 }
 
 type NodeInboundUsageSnapshot struct {
-	NodeID    int `gorm:"primaryKey;autoIncrement:false"`
-	Epoch     string
-	FetchedAt int64
+	NodeID      int `gorm:"primaryKey;autoIncrement:false"`
+	Epoch       string
+	FetchedAt   int64
+	ObservedAt  int64
+	Fingerprint string
+	Unavailable bool `gorm:"not null;default:false"`
 }

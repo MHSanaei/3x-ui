@@ -9,12 +9,14 @@ import type { InboundOption } from '@/hooks/useClients';
 import { HttpUtil, IntlUtil, SizeFormatter } from '@/utils';
 
 interface ClientInboundTrafficProps {
+  id: number;
   email: string;
   inboundsById: Record<number, InboundOption>;
   protocolColors: Record<string, string>;
 }
 
 export default function ClientInboundTraffic({
+  id,
   email,
   inboundsById,
   protocolColors,
@@ -23,18 +25,18 @@ export default function ClientInboundTraffic({
   const { datepicker } = useDatepicker();
   const [overflowOpen, setOverflowOpen] = useState(false);
   const query = useQuery({
-    queryKey: keys.clients.inboundTraffic(email),
+    queryKey: keys.clients.inboundTraffic(id, email),
     refetchInterval: 5000,
-    queryFn: async () => {
-      const response = await HttpUtil.get<{ inboundTraffic: ClientInboundUsage[] }>(
-        '/panel/api/clients/get',
-        { email, includeInboundTraffic: 1 },
-        { silent: true },
+    queryFn: async ({ signal }) => {
+      const response = await HttpUtil.get<ClientInboundUsage[]>(
+        `/panel/api/clients/inboundTraffic/${id}`,
+        { email },
+        { silent: true, signal },
       );
-      if (!response?.success || !Array.isArray(response.obj?.inboundTraffic)) {
+      if (!response?.success || !Array.isArray(response.obj)) {
         throw new Error(response?.msg || 'Failed to load per-inbound traffic');
       }
-      return response.obj.inboundTraffic;
+      return response.obj;
     },
   });
   const [first, ...overflow] = query.data ?? [];
@@ -59,7 +61,18 @@ export default function ClientInboundTraffic({
           )}
           {row.attachment === 'deleted' && <span>{t('pages.clients.inboundTrafficDeleted')}</span>}
         </span>
-        <bdi className="client-inbound-traffic-amount">{usage}</bdi>
+        <bdi className="client-inbound-traffic-amount">
+          {usage}
+          {row.stale && !row.awaitingReset && row.synchronizedAt > 0 && (
+            <small>
+              {' '}
+              ·{' '}
+              {t('pages.clients.inboundTrafficSynced', {
+                date: IntlUtil.formatDate(row.synchronizedAt, datepicker),
+              })}
+            </small>
+          )}
+        </bdi>
       </>
     );
     if (row.awaitingReset || (row.startedAt <= 0 && row.synchronizedAt <= 0)) {
@@ -98,7 +111,7 @@ export default function ClientInboundTraffic({
     <tr className="client-inbound-traffic">
       <td>{heading}</td>
       <td>
-        {first ? (
+        {first && !query.isError ? (
           <div className="client-inbound-traffic-preview">
             {renderUsage(first)}
             {overflow.length > 0 && (

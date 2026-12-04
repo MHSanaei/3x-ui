@@ -3,13 +3,16 @@ package controller
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -212,5 +215,53 @@ func TestClientPathEmailTakesPrecedenceOverQuery(t *testing.T) {
 	}
 	if err := db.Model(&model.ClientRecord{}).Where("id = ?", legacy.Id).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("query overrode the path identity: count=%d err=%v", count, err)
+	}
+}
+
+func TestClientInboundTrafficProjectionWithManyTunnelPeers(t *testing.T) {
+	router, client, inbound := seedLegacyDotClient(t, "measured")
+	const peers = 10000
+	roster := make([]map[string]any, peers)
+	for i := range roster {
+		roster[i] = map[string]any{"email": fmt.Sprintf("peer-%d", i), "allowedIPs": []string{fmt.Sprintf("10.0.%d.%d/32", i/256, i%256)}}
+	}
+	roster[peers-1]["email"] = client.Email
+	settings, err := json.Marshal(map[string]any{"clients": roster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(&inbound).Updates(map[string]any{"protocol": model.WireGuard, "settings": string(settings)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	lookup := "get?includeInboundTraffic=1&email=measured"
+	projection := fmt.Sprintf("inboundTraffic/%d?email=measured", client.Id)
+	var expected []byte
+	for _, path := range []string{lookup, projection} {
+		var times []time.Duration
+		for range 12 {
+			started := time.Now()
+			w := dotClientRequest(t, router, http.MethodGet, path, nil)
+			times = append(times, time.Since(started))
+			assertDotClientSuccess(t, w)
+			var reply struct {
+				Obj json.RawMessage `json:"obj"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+				t.Fatal(err)
+			}
+			if path == lookup {
+				var full struct {
+					InboundTraffic json.RawMessage `json:"inboundTraffic"`
+				}
+				if err := json.Unmarshal(reply.Obj, &full); err != nil {
+					t.Fatal(err)
+				}
+				expected = full.InboundTraffic
+			} else if !bytes.Equal(reply.Obj, expected) {
+				t.Fatalf("projection %s differs from full lookup %s", reply.Obj, expected)
+			}
+		}
+		slices.Sort(times)
+		t.Logf("%s peers=%d p50=%v p95=%v", path, peers, times[5], times[11])
 	}
 }

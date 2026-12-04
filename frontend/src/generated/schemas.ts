@@ -2660,6 +2660,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "Frankfurt",
         "type": "string"
       },
+      "stale": {
+        "type": "boolean"
+      },
       "startedAt": {
         "description": "Unix milliseconds. Zero before an exact source is available.",
         "example": 1796181398241,
@@ -5146,6 +5149,9 @@ export const SCHEMAS: Record<string, unknown> = {
   "NodeClientInboundTraffic": {
     "description": "NodeClientInboundTraffic identifies one measured pair and carries its period and lifetime counters.",
     "properties": {
+      "clientId": {
+        "type": "integer"
+      },
       "down": {
         "format": "int64",
         "type": "integer"
@@ -5643,6 +5649,9 @@ export const SCHEMAS: Record<string, unknown> = {
           "$ref": "#/components/schemas/NodeInboundTraffic"
         },
         "type": "array"
+      },
+      "inboundTrafficDigest": {
+        "type": "string"
       },
       "inboundTrafficEpoch": {
         "type": "string"

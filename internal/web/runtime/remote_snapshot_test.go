@@ -54,20 +54,108 @@ func TestRemoteSnapshotNegotiatesUnchangedStructure(t *testing.T) {
 	}
 }
 
-func TestRemoteSnapshotRetriesOversizedBreakdownWithSameRevision(t *testing.T) {
+func TestOptionalSnapshotFailurePreservesAggregateBudget(t *testing.T) {
+	for _, failure := range []string{"malformed", "invalid", "timeout", "unsupported"} {
+		t.Run(failure, func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1,client-inbound-traffic-v1")
+				optional := `,"clientInboundTraffic":{},"inboundTrafficEpoch":[]`
+				if req.URL.Query().Get(NodeSnapshotBreakdownParam) == "only" {
+					attempts.Add(1)
+					switch failure {
+					case "malformed":
+						optional = `,"inboundTrafficEpoch":"e","clientInboundTraffic":{}`
+					case "invalid":
+						optional = `,"inboundTrafficEpoch":"e","clientInboundTraffic":[{"period":-1}]`
+					case "timeout":
+						<-req.Context().Done()
+						return
+					case "unsupported":
+						http.NotFound(w, req)
+						return
+					}
+				}
+				if failure == "timeout" && req.URL.Query().Get(NodeSnapshotBreakdownParam) == "" {
+					time.Sleep(600 * time.Millisecond)
+				}
+				fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"a","structure":{"inbounds":[{"id":1}],"attachments":[]},"clients":[],"inboundTraffic":[{"id":1,"up":42}]%s}}`, optional)
+			}))
+			defer server.Close()
+			remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+			remote.recordCaps(http.Header{"X-3x-Node-Caps": {"traffic-snapshot-v1,client-inbound-traffic-v1"}})
+			for range 2 {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				snap, err := remote.FetchTrafficSnapshot(ctx)
+				cancel()
+				if err != nil || len(snap.Inbounds) != 1 || snap.Inbounds[0].Up != 42 || snap.InboundTrafficEpoch != "" {
+					t.Fatalf("aggregate after %s: %+v, %v", failure, snap, err)
+				}
+			}
+			if attempts.Load() != 1 {
+				t.Fatalf("optional requests: %d", attempts.Load())
+			}
+		})
+	}
+}
+
+func TestRemoteReusesOnlyMatchingInboundBreakdown(t *testing.T) {
+	var optionalCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1,client-inbound-traffic-v1")
+		if req.URL.Query().Get(NodeSnapshotBreakdownParam) == "" {
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"r","structure":{"inbounds":[{"id":7}],"attachments":[]},"clients":[],"inboundTraffic":[{"id":7}]}}`)
+			return
+		}
+		pairs := ""
+		switch optionalCalls.Add(1) {
+		case 1:
+			pairs = `,"clientInboundTraffic":[{"inboundId":7,"email":"a","period":1,"up":42,"lifetimeUp":42}]`
+		case 2:
+			if req.URL.Query().Get("knownBreakdown") != "digest" {
+				t.Error("missing pair validator")
+			}
+		default:
+			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"changed"}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"r","inboundTrafficEpoch":"e","inboundTrafficDigest":"digest"%s}}`, pairs)
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": {"traffic-snapshot-v1,client-inbound-traffic-v1"}})
+	for poll := range 3 {
+		snap, err := remote.FetchTrafficSnapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if poll == 2 {
+			if snap.InboundTrafficEpoch != "" || snap.ClientInboundTraffic != nil {
+				t.Fatal("mixed two structural revisions")
+			}
+			continue
+		}
+		if len(snap.ClientInboundTraffic) != 1 || snap.ClientInboundTraffic[0].Up != 42 {
+			t.Fatalf("poll %d: %+v", poll, snap.ClientInboundTraffic)
+		}
+		snap.ClientInboundTraffic[0].Up = 0
+	}
+}
+
+func TestRemoteSnapshotBacksOffOversizedBreakdownWithSameRevision(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1,client-inbound-traffic-v1")
 		if req.URL.Path != "/panel/api/inbounds/trafficSnapshot" {
 			t.Errorf("unexpected request %s", req.URL.Path)
 		}
 		tick := calls.Add(1)
 		query := req.URL.Query()
-		if (query.Get(NodeSnapshotBreakdownParam) == "1") != (tick != 3) ||
+		if (query.Get(NodeSnapshotBreakdownParam) == "only") != (tick == 2 || tick == 4) ||
 			(query.Get("revision") == "rev") != (tick > 1) {
 			t.Errorf("request %d has unexpected query %s", tick, req.URL.RawQuery)
 		}
-		if tick == 2 {
+		if tick == 4 {
 			w.Header().Set("Content-Length", strconv.Itoa(maxRemoteResponseBytes+1))
 			w.WriteHeader(http.StatusOK)
 			return
@@ -76,16 +164,16 @@ func TestRemoteSnapshotRetriesOversizedBreakdownWithSameRevision(t *testing.T) {
 		if tick == 1 {
 			structure = `{"inbounds":[{"id":7,"tag":"edge"}],"attachments":[]}`
 		}
-		if tick != 3 {
+		if tick == 2 {
 			breakdown = `,"clientInboundTraffic":[{"inboundId":7,"clientId":80,"email":"test","period":1,"up":10,"lifetimeUp":10}],"inboundTrafficEpoch":"epoch"`
 		}
 		fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"rev","structure":%s,"clients":[{"id":1,"inboundId":7,"email":"test","up":%d}],"inboundTraffic":[{"id":7}]%s}}`, structure, tick, breakdown)
 	}))
 	defer server.Close()
 	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
-	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1,client-inbound-traffic-v1"}})
 	var revision string
-	for _, up := range []int64{1, 3, 4} {
+	for _, up := range []int64{1, 3, 5} {
 		snapshot, err := remote.FetchTrafficSnapshot(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -95,15 +183,15 @@ func TestRemoteSnapshotRetriesOversizedBreakdownWithSameRevision(t *testing.T) {
 		}
 		if snapshot.StructuralRevision != revision || len(snapshot.Inbounds) != 1 ||
 			snapshot.Inbounds[0].Tag != "edge" || len(snapshot.Inbounds[0].ClientStats) != 1 ||
-			snapshot.Inbounds[0].ClientStats[0].Up != up || (snapshot.InboundTrafficEpoch != "") != (up != 3) {
+			snapshot.Inbounds[0].ClientStats[0].Up != up || (snapshot.InboundTrafficEpoch != "") != (up == 1) {
 			t.Fatalf("unexpected snapshot: %+v", snapshot)
 		}
-		if up != 3 && (len(snapshot.ClientInboundTraffic) != 1 || snapshot.ClientInboundTraffic[0].ClientID != 80) {
+		if up == 1 && (len(snapshot.ClientInboundTraffic) != 1 || snapshot.ClientInboundTraffic[0].ClientID != 80) {
 			t.Fatalf("snapshot lost the remote client ID: %+v", snapshot.ClientInboundTraffic)
 		}
 	}
-	if calls.Load() != 4 {
-		t.Fatalf("got %d requests, want 4", calls.Load())
+	if calls.Load() != 5 {
+		t.Fatalf("got %d requests, want 5", calls.Load())
 	}
 }
 

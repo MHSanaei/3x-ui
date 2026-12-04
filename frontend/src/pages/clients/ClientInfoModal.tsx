@@ -425,8 +425,9 @@ export default function ClientInfoModal({
                     </span>
                   </td>
                 </tr>
-                {open && (
+                {open && client.id != null && (
                   <ClientInboundTraffic
+                    id={client.id}
                     email={client.email}
                     inboundsById={inboundsById}
                     protocolColors={INBOUND_PROTOCOL_COLORS}

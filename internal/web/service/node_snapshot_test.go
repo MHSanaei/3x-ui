@@ -69,6 +69,18 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 		second.ClientInboundTraffic[0].ClientID != client.Id || second.ClientInboundTraffic[0].LifetimeUp != 10 {
 		t.Fatalf("missing attached client counters in the unchanged snapshot: %+v", second.ClientInboundTraffic)
 	}
+	only, err := readTrafficSnapshotSection(measured, 1, second.Revision, "node", true, true, "")
+	if err != nil || len(only.ClientInboundTraffic) != 1 || only.InboundTrafficDigest == "" || only.Clients != nil || only.Structure != nil {
+		t.Fatalf("optional section: %+v, %v", only, err)
+	}
+	idle, err := readTrafficSnapshotSection(measured, 1, second.Revision, "node", true, true, only.InboundTrafficDigest)
+	if err != nil || idle.InboundTrafficDigest != only.InboundTrafficDigest || idle.ClientInboundTraffic != nil {
+		t.Fatalf("idle section: %+v, %v", idle, err)
+	}
+	outdated, err := readTrafficSnapshotSection(measured, 1, "old revision", "node", true, true, only.InboundTrafficDigest)
+	if err != nil || outdated.InboundTrafficEpoch != "" || outdated.Clients != nil {
+		t.Fatalf("outdated section: %+v, %v", outdated, err)
+	}
 	log.statements = nil
 	legacy, err := nodeTrafficSnapshot(measured, 1, first.Revision, "node", false)
 	if err != nil {

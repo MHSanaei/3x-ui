@@ -35,7 +35,8 @@ const (
 	// CapTrafficSnapshot marks a node that serves revisioned traffic snapshots.
 	CapTrafficSnapshot = "traffic-snapshot-v1"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot
+	CapInboundTraffic = "client-inbound-traffic-v1"
+	NodeCaps          = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapInboundTraffic
 
 	// maxDecodeBytes bounds in-memory decompression to defuse a zstd bomb from
 	// an (authenticated) node-API caller.

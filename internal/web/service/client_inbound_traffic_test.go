@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -111,7 +112,10 @@ func TestClientInboundTrafficDoesNotFollowReusedClientID(t *testing.T) {
 	if err := db.Create(&newClient).Error; err != nil {
 		t.Fatal(err)
 	}
-	rows, err := svc.ClientInboundTraffic(newClient.Id)
+	if _, err := svc.ClientInboundTrafficByIdentity(t.Context(), client.Id, client.Email); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("reused ID matched the deleted identity: %v", err)
+	}
+	rows, err := svc.ClientInboundTrafficByIdentity(t.Context(), newClient.Id, newClient.Email)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("replacement client inherited the deleted client's breakdown: %+v: %v", rows, err)
 	}
@@ -177,7 +181,7 @@ func TestNodeInboundUsageMigratesBaselineWithoutRemoteID(t *testing.T) {
 	}
 }
 
-func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T) {
+func TestNodeSnapshotPreservesSharedUsageWhenBreakdownFails(t *testing.T) {
 	db := initTrafficTestDB(t)
 	resetTrafficWriterForTest(t)
 	const email = "node-shared@example.com"
@@ -203,7 +207,7 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 	sync := func(raw, bytes int64, period int64, epoch string) {
 		t.Helper()
 		snap := &runtime.TrafficSnapshot{
-			FetchedAt: fetchedAt, InboundTrafficEpoch: epoch,
+			StructuralRevision: "test-node-structure", FetchedAt: fetchedAt, InboundTrafficEpoch: epoch,
 			Inbounds: []*model.Inbound{{Id: remoteInboundID, Tag: tag, Settings: inbound.Settings,
 				ClientStats: []xray.ClientTraffic{{Email: email, Enable: true, Up: raw}}}},
 		}
@@ -276,6 +280,57 @@ func TestNodeSnapshotMergesBreakdownAndSharedUsageInSameTransaction(t *testing.T
 	}
 	sync(10, 10, 1, "boot")
 	assertUsage(86, 85, true, false)
+
+	var writes int
+	reject := false
+	const hook = "test:pair-writes"
+	err = db.Callback().Create().Before("gorm:create").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "client_inbound_traffics" {
+			writes++
+			if reject {
+				tx.AddError(errors.New("pair storage offline"))
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Callback().Create().Remove(hook) })
+	sync(10, 10, 1, "boot")
+	if writes != 0 {
+		t.Fatalf("idle snapshot issued %d pair writes", writes)
+	}
+	reject = true
+	sync(20, 20, 1, "boot")
+	assertUsage(96, 85, true, false)
+	rows, err := svc.ClientInboundTraffic(record.Id)
+	if err != nil || len(rows) != 1 || !rows[0].Stale {
+		t.Fatalf("failed pair merge: %+v, %v", rows, err)
+	}
+	reject = false
+	sync(25, 25, 1, "boot")
+	sync(25, 25, 1, "boot")
+	assertUsage(101, 100, true, false)
+	rows, err = svc.ClientInboundTraffic(record.Id)
+	if err != nil || len(rows) != 1 || rows[0].Stale {
+		t.Fatalf("recovered pair: %+v, %v", rows, err)
+	}
+	lastSeen := rows[0].SynchronizedAt
+	oldFetch := fetchedAt
+	fetchedAt++
+	sync(25, 0, 0, "")
+	fetchedAt = oldFetch
+	sync(25, 25, 1, "boot")
+	rows, err = svc.ClientInboundTraffic(record.Id)
+	if err != nil || len(rows) != 1 || !rows[0].Stale {
+		t.Fatalf("late data freshened a newer missing snapshot: %+v, %v", rows, err)
+	}
+	sync(25, 0, 0, "boot")
+	sync(25, 0, 0, "boot")
+	rows, err = svc.ClientInboundTraffic(record.Id)
+	if err != nil || len(rows) != 1 || !rows[0].Stale || rows[0].SynchronizedAt != lastSeen {
+		t.Fatalf("missing pair observation: %+v, %v", rows, err)
+	}
 }
 
 func TestNodeSharedQuotaChargesAfterAwaitedAttachmentIsRemoved(t *testing.T) {

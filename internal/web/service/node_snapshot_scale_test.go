@@ -26,6 +26,7 @@ type snapshotQueryMeter struct {
 	count, rows           int64
 	readRows, writtenRows int64
 	fullSettingsReads     int64
+	pairWrites            int64
 	elapsed               time.Duration
 }
 
@@ -45,6 +46,9 @@ func (m *snapshotQueryMeter) Trace(ctx context.Context, begin time.Time, fc func
 		m.readRows += max(rows, 0)
 	} else {
 		m.writtenRows += max(rows, 0)
+		if strings.HasPrefix(strings.ToUpper(q), "INSERT INTO") && strings.Contains(q, "client_inbound_traffics") {
+			m.pairWrites += max(rows, 0)
+		}
 	}
 	m.elapsed += time.Since(begin)
 }

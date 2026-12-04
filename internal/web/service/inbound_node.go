@@ -251,7 +251,7 @@ func upsertNodeBaselines(tx *gorm.DB, changes map[string]model.NodeClientTraffic
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
 		DoUpdates: clause.AssignmentColumns([]string{"up", "down", "dipped_while_frozen"}),
-	}).CreateInBatches(rows, sqliteMaxVars/6).Error
+	}).CreateInBatches(rows, sqliteMaxVars/7).Error
 }
 
 type nodeClientTrafficWrite struct {
@@ -279,10 +279,7 @@ func (write nodeClientTrafficWrite) apply(tx *gorm.DB, now int64) error {
 		).Error; err != nil {
 			return err
 		}
-		if err := clearGlobalTraffic(tx, cs.Email); err != nil {
-			return err
-		}
-		return resetClientInboundUsage(tx, []string{cs.Email})
+		return clearGlobalTraffic(tx, cs.Email)
 	}
 	if write.frozen {
 		return tx.Exec(
@@ -771,6 +768,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	nodeBaselines := make(map[string]nodeTrafficCounter)
 	dippedWhileFrozen := make(map[string]bool)
 	staleResetEmails := make(map[string]bool)
+	pendingPairRenewals := make(map[string]bool)
 	var baselineRows []model.NodeClientTraffic
 	if err := readDB.Model(&model.NodeClientTraffic{}).
 		Where("node_id = ?", nodeID).
@@ -778,6 +776,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		return false, err
 	}
 	for i := range baselineRows {
+		if baselineRows[i].InboundResetPending {
+			pendingPairRenewals[baselineRows[i].Email] = true
+		}
 		nodeBaselines[baselineRows[i].Email] = nodeTrafficCounter{Up: baselineRows[i].Up, Down: baselineRows[i].Down}
 		if snap.FetchedAt > 0 && snap.FetchedAt <= baselineRows[i].ResetAcknowledgedAt {
 			staleResetEmails[baselineRows[i].Email] = true
@@ -1398,6 +1399,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				// and enable state, drop stale pushes (mirrors autoRenewClients).
 				trafficWrites = append(trafficWrites, nodeClientTrafficWrite{stats: cs, canon: canon, renewed: true})
 				renewedWithNode[cs.Email] = true
+				pendingPairRenewals[cs.Email] = true
 				existing.Up = canon.Up
 				existing.Down = canon.Down
 				existing.Enable = cs.Enable
@@ -1614,14 +1616,22 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 	}
 
-	if err := mergeRemoteInboundUsage(tx, nodeID, now, snap, tagToCentral, owedResets, staleResetEmails, renewedWithNode); err != nil {
-		return false, err
+	for _, batch := range chunkStrings(slices.Sorted(maps.Keys(renewedWithNode)), sqlInChunk) {
+		if err := tx.Model(&model.NodeClientTraffic{}).Where("node_id = ? AND email IN ?", nodeID, batch).Update("inbound_reset_pending", true).Error; err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit().Error; err != nil {
 		return false, err
 	}
 	committed = true
 	logger.Debugf("node traffic transaction: node_id=%d tx_ms=%d committed=true", nodeID, time.Since(txStarted).Milliseconds())
+	revision := masterRevision
+	if !trustedMembership || structuralChange || lifecycleFrozen {
+		revision = ""
+	}
+	mergeNodeBreakdown(db, nodeID, now, snap, tagToCentral, owedResets, staleResetEmails, pendingPairRenewals,
+		revision, len(syncFailedInbounds) != 0 || len(degradedInbounds) != 0)
 	if adoptedSettingsChanged {
 		InvalidateSubData()
 	}

@@ -35,6 +35,17 @@ func snapshotSourceFixture(t *testing.T, n, inbounds int) (*gorm.DB, scaleDatase
 	ds := seedScaleDataset(t, n, inbounds)
 	source := database.GetDB()
 	shareSnapshotScaleClients(t, source, ds, n, inbounds)
+	if err := source.Exec("DELETE FROM client_inbound_traffics").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Exec(`INSERT INTO client_inbound_traffics (client_id, inbound_id, started_at, period, up, down, lifetime_up, lifetime_down)
+        SELECT client_id, inbound_id, 1, 1, 0, 0, 0, 0 FROM client_inbounds`).Error; err != nil {
+		t.Fatal(err)
+	}
+	// A detached measurement remains in storage but must never enter the wire response.
+	if err := source.Create(&model.ClientInboundTraffic{ClientID: 1, InboundID: 999999, StartedAt: 1, Period: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
 	reader, err := gorm.Open(source.Dialector, &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
 	if err != nil {
 		t.Fatal(err)
@@ -139,12 +150,15 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 						startSerializedWriter(t)
 						initBenchForeground(t, db)
 					}
-					for _, mode := range []string{"legacy", "compact"} {
+					for _, mode := range []string{"legacy", "compact", "breakdown"} {
 						if selected := os.Getenv("XUI_SNAPSHOT_MODE"); selected != "" && mode != selected {
 							continue
 						}
-						resetScaleTables(t, db, "inbounds", "clients", "client_inbounds", "client_traffics", "nodes", "node_client_traffics")
+						resetScaleTables(t, db, "inbounds", "clients", "client_inbounds", "client_traffics", "nodes", "node_client_traffics", "client_inbound_traffics", "node_inbound_usage_snapshots")
 						if err := source.Exec("UPDATE client_traffics SET up = 0, down = 0").Error; err != nil {
+							t.Fatal(err)
+						}
+						if err := source.Exec("UPDATE client_inbound_traffics SET up = 0, down = 0, lifetime_up = 0, lifetime_down = 0").Error; err != nil {
 							t.Fatal(err)
 						}
 						seedSnapshotMaster(t, source, nodes)
@@ -159,7 +173,9 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 						for node := 1; node <= nodes; node++ {
 							guid := fmt.Sprint("bench-guid-", node)
 							server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-								if mode == "compact" {
+								if mode == "breakdown" {
+									w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1,client-inbound-traffic-v1")
+								} else if mode == "compact" {
 									w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
 								}
 								measured := source.Session(&gorm.Session{Logger: nodeSQL})
@@ -177,7 +193,8 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 								case "/panel/api/inbounds/trafficSnapshot":
 									var snap *noderuntime.NodeTrafficSnapshotV1
 									query := req.URL.Query()
-									snap, err = nodeTrafficSnapshot(measured, 1, query.Get("revision"), guid, query.Get(noderuntime.NodeSnapshotBreakdownParam) == "1")
+									section := query.Get(noderuntime.NodeSnapshotBreakdownParam)
+									snap, err = readTrafficSnapshotSection(measured, 1, query.Get("revision"), guid, section != "", section == "only", query.Get("knownBreakdown"))
 									value = snap
 									if err == nil && snap.Structure != nil {
 										full.Add(1)
@@ -232,13 +249,26 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 						for range 5 {
 							cycle()
 						}
+						if mode == "breakdown" {
+							var measured, attached int64
+							if err := db.Model(&model.ClientInboundTraffic{}).Where("observed").Count(&measured).Error; err != nil {
+								t.Fatal(err)
+							}
+							if err := source.Model(&model.ClientInbound{}).Count(&attached).Error; err != nil {
+								t.Fatal(err)
+							}
+							if measured != attached*int64(nodes) {
+								t.Fatalf("measured %d pairs, want %d", measured, attached*int64(nodes))
+							}
+						}
 						measurePG := source.Name() == database.DialectPostgres && os.Getenv("XUI_SNAPSHOT_PG_STATS") == "1"
-						for _, scenario := range []string{"idle", "counters"} {
+						for _, scenario := range []string{"idle", "counters", "busy"} {
 							if measurePG {
 								if err := source.Exec("SELECT public.pg_stat_statements_reset()").Error; err != nil {
 									t.Fatal(err)
 								}
 							}
+							beforePairs := masterSQL.pairWrites
 							beforeStructural := masterSQL.fullSettingsReads
 							beforeMasterRead, beforeMasterWritten := masterSQL.readRows, masterSQL.writtenRows
 							beforeNodeCount, beforeNodeRows, beforeNodeTime := nodeSQL.count, nodeSQL.rows, nodeSQL.elapsed
@@ -265,8 +295,16 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 							var times []float64
 							var allocated, allocs uint64
 							for range 12 {
-								if scenario == "counters" {
-									if err := source.Exec("/*snapshot-fixture*/ UPDATE client_traffics SET up = up + 100, down = down + 200 WHERE id IN (SELECT id FROM client_traffics ORDER BY id LIMIT 100)").Error; err != nil {
+								if scenario != "idle" {
+									limit := 100
+									if scenario == "busy" {
+										limit = n
+									}
+									if err := source.Exec(`/*snapshot-fixture*/ UPDATE client_inbound_traffics SET up = up + 100, lifetime_up = lifetime_up + 100, down = down + 200, lifetime_down = lifetime_down + 200
+                                        WHERE client_id IN (SELECT id FROM clients ORDER BY id LIMIT ?)`, limit).Error; err != nil {
+										t.Fatal(err)
+									}
+									if err := source.Exec("/*snapshot-fixture*/ UPDATE client_traffics SET up = up + 100, down = down + 200 WHERE id IN (SELECT id FROM client_traffics ORDER BY id LIMIT ?)", limit).Error; err != nil {
 										t.Fatal(err)
 									}
 								}
@@ -291,6 +329,16 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 								pprof.StopCPUProfile()
 								_ = profile.Close()
 							}
+							if mode == "breakdown" {
+								pairWrites := masterSQL.pairWrites - beforePairs
+								t.Logf("PAIR_WRITES scenario=%s rows_per_cycle=%.0f", scenario, float64(pairWrites)/12)
+								if scenario == "idle" && pairWrites != 0 {
+									t.Fatalf("idle poll rewrote %d pairs", pairWrites)
+								}
+								if scenario != "idle" && pairWrites == 0 {
+									t.Fatal("busy fixture did not update any pair baselines")
+								}
+							}
 							sort.Float64s(times)
 							serverMS := 0.0
 							serverMetric := "n/a"
@@ -304,6 +352,9 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 							t.Logf("CYCLE scenario=%s mode=%s n=%d inbounds=%d nodes=%d samples=12 node_sql=%.1f node_rows=%.0f node_query_scan_ms=%.2f master_sql=%.1f master_rows=%.0f master_rows_read=%.0f master_rows_affected=%.0f master_query_scan_ms=%.2f bytes=%d encode_ms=%.2f allocs=%d allocated=%d full_fetches=%d structural_polls=%d pg_exec_ms=%s p50_ms=%.2f p95_ms=%.2f", scenario, mode, n, inbounds, nodes, float64(nodeSQL.count-beforeNodeCount)/12, float64(nodeSQL.rows-beforeNodeRows)/12, float64((nodeSQL.elapsed-beforeNodeTime).Microseconds())/12000, float64(masterSQL.count-beforeMasterCount)/12, float64(masterSQL.rows-beforeMasterRows)/12, float64(masterSQL.readRows-beforeMasterRead)/12, float64(masterSQL.writtenRows-beforeMasterWritten)/12, float64((masterSQL.elapsed-beforeMasterTime).Microseconds())/12000, (bytes.Load()-beforeBytes)/12, float64(encodeNanos.Load()-beforeEncode)/12000000, allocs/12, allocated/12, full.Load()-beforeFull, masterSQL.fullSettingsReads-beforeStructural, serverMetric, times[5], times[11])
 						}
 
+						if measureWriter {
+							measureForegroundClientOperations(t, db, cycle)
+						}
 						var eventInbound model.Inbound
 						if err := source.Order("id").First(&eventInbound).Error; err != nil {
 							t.Fatal(err)

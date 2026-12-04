@@ -82,24 +82,21 @@ func snapshotConfigString(raw json.RawMessage) string {
 
 func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, error) {
 	var fields struct {
-		Version              int             `json:"version"`
-		Revision             string          `json:"revision"`
-		Structure            json.RawMessage `json:"structure"`
-		InboundTraffic       json.RawMessage `json:"inboundTraffic"`
-		Clients              json.RawMessage `json:"clients"`
-		ClientInboundTraffic json.RawMessage `json:"clientInboundTraffic"`
-		InboundTrafficEpoch  string          `json:"inboundTrafficEpoch"`
-		OnlineEmails         json.RawMessage `json:"onlineEmails"`
-		OnlineTree           json.RawMessage `json:"onlineTree"`
-		ActiveInboundTree    json.RawMessage `json:"activeInboundTree"`
-		LastOnlineMap        json.RawMessage `json:"lastOnlineMap"`
+		Version           int             `json:"version"`
+		Revision          string          `json:"revision"`
+		Structure         json.RawMessage `json:"structure"`
+		InboundTraffic    json.RawMessage `json:"inboundTraffic"`
+		Clients           json.RawMessage `json:"clients"`
+		OnlineEmails      json.RawMessage `json:"onlineEmails"`
+		OnlineTree        json.RawMessage `json:"onlineTree"`
+		ActiveInboundTree json.RawMessage `json:"activeInboundTree"`
+		LastOnlineMap     json.RawMessage `json:"lastOnlineMap"`
 	}
 	var wire NodeTrafficSnapshotV1
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return wire, err
 	}
 	wire.Version, wire.Revision = fields.Version, fields.Revision
-	wire.InboundTrafficEpoch = fields.InboundTrafficEpoch
 	if len(fields.Structure) > 0 && !bytes.Equal(bytes.TrimSpace(fields.Structure), []byte("null")) {
 		var structure struct {
 			Inbounds    json.RawMessage `json:"inbounds"`
@@ -120,9 +117,6 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 	var err error
 	if wire.Clients, err = decodeSnapshotList[NodeClientTraffic](fields.Clients, maxNodeSnapshotClients); err != nil {
 		return wire, fmt.Errorf("clients: %w", err)
-	}
-	if wire.ClientInboundTraffic, err = decodeSnapshotList[NodeClientInboundTraffic](fields.ClientInboundTraffic, maxNodeSnapshotClients); err != nil {
-		return wire, fmt.Errorf("clientInboundTraffic: %w", err)
 	}
 	if wire.InboundTraffic, err = decodeSnapshotList[NodeInboundTraffic](fields.InboundTraffic, maxNodeInbounds); err != nil {
 		return wire, fmt.Errorf("inboundTraffic: %w", err)
@@ -145,5 +139,26 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 			}
 		}
 	}
+	return wire, nil
+}
+
+func decodeInboundBreakdown(raw json.RawMessage) (NodeTrafficSnapshotV1, error) {
+	var fields struct {
+		Version  int             `json:"version"`
+		Revision string          `json:"revision"`
+		Epoch    string          `json:"inboundTrafficEpoch"`
+		Digest   string          `json:"inboundTrafficDigest"`
+		Pairs    json.RawMessage `json:"clientInboundTraffic"`
+	}
+	var wire NodeTrafficSnapshotV1
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return wire, err
+	}
+	pairs, err := decodeSnapshotList[NodeClientInboundTraffic](fields.Pairs, maxNodeSnapshotClients)
+	if err != nil {
+		return wire, err
+	}
+	wire.Version, wire.Revision = fields.Version, fields.Revision
+	wire.InboundTrafficEpoch, wire.InboundTrafficDigest, wire.ClientInboundTraffic = fields.Epoch, fields.Digest, pairs
 	return wire, nil
 }

@@ -2686,6 +2686,9 @@
             "example": "Frankfurt",
             "type": "string"
           },
+          "stale": {
+            "type": "boolean"
+          },
           "startedAt": {
             "description": "Unix milliseconds. Zero before an exact source is available.",
             "example": 1796181398241,
@@ -5172,6 +5175,9 @@
       "NodeClientInboundTraffic": {
         "description": "NodeClientInboundTraffic identifies one measured pair and carries its period and lifetime counters.",
         "properties": {
+          "clientId": {
+            "type": "integer"
+          },
           "down": {
             "format": "int64",
             "type": "integer"
@@ -5669,6 +5675,9 @@
               "$ref": "#/components/schemas/NodeInboundTraffic"
             },
             "type": "array"
+          },
+          "inboundTrafficDigest": {
+            "type": "string"
           },
           "inboundTrafficEpoch": {
             "type": "string"
@@ -7667,6 +7676,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "includeInboundTraffic",
+            "in": "query",
+            "required": false,
+            "description": "Use only with a matching revision for the optional pair counters, or 1 for the combined legacy response.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "knownBreakdown",
+            "in": "query",
+            "required": false,
+            "description": "Digest of the last accepted pair section. A matching digest omits unchanged pair counters.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7694,6 +7721,7 @@
                     "activeInboundTree": {},
                     "clientInboundTraffic": [
                       {
+                        "clientId": 0,
                         "down": 0,
                         "email": "",
                         "inboundId": 0,
@@ -7728,6 +7756,7 @@
                         "up": 0
                       }
                     ],
+                    "inboundTrafficDigest": "",
                     "inboundTrafficEpoch": "",
                     "lastOnlineMap": {},
                     "onlineEmails": [
@@ -11432,6 +11461,77 @@
                     },
                     "total": 2000
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/inboundTraffic/{id}": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Fetch measured inbound traffic for one client.",
+        "operationId": "get_panel_api_clients_inboundTraffic_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Client record ID.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "description": "Current email of this client.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ClientInboundUsage"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "attachment": "attached",
+                      "awaitingReset": false,
+                      "down": 52428800,
+                      "inboundId": 5,
+                      "inboundName": "Frankfurt",
+                      "stale": false,
+                      "startedAt": 1796181398241,
+                      "synchronizedAt": 0,
+                      "up": 1048576
+                    }
+                  ]
                 }
               }
             }

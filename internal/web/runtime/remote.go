@@ -103,15 +103,18 @@ type Remote struct {
 	// supportsZstd is learned from the node's X-3x-Node-Caps response header; once
 	// seen, config pushes to this node are zstd-compressed. Old nodes never set
 	// it, so they keep receiving plain bodies (mixed-version safe).
-	supportsZstd             bool
-	snapshotGate             chan struct{}
-	snapshotCapsEpoch        uint64
-	snapshotSeenCapsEpoch    uint64
-	snapshotRevision         string
-	snapshotGeneration       uint64
-	snapshotUnsupportedUntil time.Time
-	snapshotStructure        *NodeSnapshotStructure
-	snapshotClients          map[int]snapshotClientIdentity
+	supportsZstd                                       bool
+	snapshotGate                                       chan struct{}
+	snapshotCapsEpoch                                  uint64
+	snapshotSeenCapsEpoch                              uint64
+	snapshotRevision                                   string
+	snapshotGeneration                                 uint64
+	snapshotUnsupportedUntil                           time.Time
+	breakdownRetryAfter                                time.Time
+	breakdownCounters                                  []NodeClientInboundTraffic
+	breakdownDigest, breakdownEpoch, breakdownRevision string
+	snapshotStructure                                  *NodeSnapshotStructure
+	snapshotClients                                    map[int]snapshotClientIdentity
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
 	nodeCaps []string
 
@@ -158,7 +161,8 @@ func (r *Remote) recordCaps(h http.Header) {
 	caps := strings.Split(h.Get(wirecodec.CapsHeader), ",")
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) {
+	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) ||
+		slices.Contains(caps, wirecodec.CapInboundTraffic) != slices.Contains(r.nodeCaps, wirecodec.CapInboundTraffic) {
 		r.snapshotCapsEpoch++
 	}
 	r.nodeCaps = caps

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"gorm.io/gorm"
@@ -22,26 +23,51 @@ type ClientInboundUsage struct {
 	Down           int64  `json:"down" example:"52428800"`
 	StartedAt      int64  `json:"startedAt" example:"1796181398241"` // Unix milliseconds. Zero before an exact source is available.
 	SynchronizedAt int64  `json:"synchronizedAt" example:"0"`        // Unix milliseconds. Zero before accepting a node snapshot.
+	Stale          bool   `json:"stale,omitempty"`
 	AwaitingReset  bool   `json:"awaitingReset" example:"false"`
 	Attachment     string `json:"attachment" example:"attached"` // Attached, detached, or deleted, in lower case.
 }
 
 func (s *InboundService) ClientInboundTraffic(clientID int) ([]ClientInboundUsage, error) {
+	return clientInboundTraffic(database.GetDB(), clientID)
+}
+
+func (s *InboundService) ClientInboundTrafficByIdentity(ctx context.Context, id int, email string) ([]ClientInboundUsage, error) {
+	var rows []ClientInboundUsage
+	err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+		var client model.ClientRecord
+		if err := tx.Select("id").Take(&client, "id = ? AND email = ?", id, email).Error; err != nil {
+			return err
+		}
+		var err error
+		rows, err = clientInboundTraffic(tx, id)
+		return err
+	})
+	return rows, err
+}
+
+func clientInboundTraffic(db *gorm.DB, clientID int) ([]ClientInboundUsage, error) {
 	rows := make([]ClientInboundUsage, 0)
-	err := database.GetDB().Raw(`
+	err := db.Raw(`
 		WITH pair_ids AS (
 			SELECT inbound_id FROM client_inbounds WHERE client_id = ?
 			UNION SELECT inbound_id FROM client_inbound_traffics WHERE client_id = ? AND started_at > 0
 		)
 		SELECT p.inbound_id, COALESCE(NULLIF(i.remark, ''), NULLIF(i.tag, ''), t.inbound_name, '') AS inbound_name,
 		       COALESCE(t.up, 0) AS up, COALESCE(t.down, 0) AS down, COALESCE(t.started_at, 0) AS started_at,
-		       COALESCE(t.synchronized, 0) AS synchronized_at, COALESCE(t.awaiting_reset, FALSE) AS awaiting_reset,
+		       CASE WHEN t.observed AND ci.client_id IS NOT NULL AND NOT t.awaiting_reset
+		            THEN COALESCE(ns.observed_at, t.synchronized, 0) ELSE COALESCE(t.synchronized, 0) END AS synchronized_at,
+		       COALESCE(t.awaiting_reset, FALSE) AS awaiting_reset,
+		       CASE WHEN i.node_id IS NOT NULL AND ci.client_id IS NOT NULL AND t.source_period > 0
+		            THEN NOT COALESCE(t.observed, FALSE) OR COALESCE(ns.unavailable, TRUE) OR COALESCE(ns.observed_at, 0) < ?
+		            ELSE FALSE END AS stale,
 		       CASE WHEN i.id IS NULL THEN 'deleted' WHEN ci.client_id IS NULL THEN 'detached' ELSE 'attached' END AS attachment
 		FROM pair_ids p
 		LEFT JOIN client_inbound_traffics t ON t.client_id = ? AND t.inbound_id = p.inbound_id
 		LEFT JOIN inbounds i ON i.id = p.inbound_id
+		LEFT JOIN node_inbound_usage_snapshots ns ON ns.node_id = i.node_id AND ns.epoch = t.source_epoch
 		LEFT JOIN client_inbounds ci ON ci.client_id = ? AND ci.inbound_id = p.inbound_id
-		ORDER BY p.inbound_id`, clientID, clientID, clientID, clientID).Scan(&rows).Error
+		ORDER BY p.inbound_id`, clientID, clientID, time.Now().Add(-time.Minute).UnixMilli(), clientID, clientID).Scan(&rows).Error
 	return rows, err
 }
 
@@ -143,6 +169,12 @@ func saveLocalInboundUsage(tx *gorm.DB, rows []model.ClientInboundTraffic) error
 }
 
 func resetClientInboundUsage(tx *gorm.DB, emails []string) error {
+	if emails != nil && len(emails) == 0 {
+		return nil
+	}
+	if err := invalidateInboundUsageFingerprints(tx, emails); err != nil {
+		return err
+	}
 	now := time.Now().UnixMilli()
 	const linked = "EXISTS (SELECT 1 FROM client_inbounds ci WHERE ci.client_id = client_inbound_traffics.client_id AND ci.inbound_id = client_inbound_traffics.inbound_id)"
 	updates := map[string]any{

@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 const benchForegroundUpdate = "UPDATE snapshot_bench_foreground SET version = version + 1 WHERE id = 1"
@@ -80,4 +83,56 @@ func sampleForegroundWrites(ctx context.Context) func() (foregroundLatencies, er
 		<-done
 		return samples, err
 	}
+}
+
+func measureForegroundClientOperations(t *testing.T, db *gorm.DB, cycle func()) {
+	t.Helper()
+	inbound := model.Inbound{UserId: 1, Protocol: model.VLESS, Tag: "foreground-bench", Port: 39999, Settings: `{"clients":[]}`}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	type sample struct {
+		create, renew, reset time.Duration
+		err                  error
+	}
+	done := make(chan []sample, 1)
+	go func() {
+		var samples []sample
+		clients, inbounds := &ClientService{}, &InboundService{}
+		for range 12 {
+			client := model.Client{Email: "bench-" + uuid.NewString(), ID: uuid.NewString(), ExpiryTime: time.Now().Add(24 * time.Hour).UnixMilli(), Enable: true}
+			emails := []string{client.Email}
+			var times sample
+			start := time.Now()
+			_, times.err = clients.Create(inbounds, &ClientCreatePayload{Client: client, InboundIds: []int{inbound.Id}})
+			times.create = time.Since(start)
+			if times.err == nil {
+				start = time.Now()
+				_, _, times.err = clients.BulkAdjust(inbounds, emails, 1, 0, "", nil, "")
+				times.renew = time.Since(start)
+			}
+			if times.err == nil {
+				start = time.Now()
+				_, times.err = clients.BulkResetTraffic(inbounds, emails)
+				times.reset = time.Since(start)
+			}
+			samples = append(samples, times)
+			if times.err != nil {
+				break
+			}
+		}
+		done <- samples
+	}()
+	cycle()
+	var creates, renewals, resets []time.Duration
+	for _, sample := range <-done {
+		if sample.err != nil {
+			t.Fatal(sample.err)
+		}
+		creates = append(creates, sample.create)
+		renewals = append(renewals, sample.renew)
+		resets = append(resets, sample.reset)
+	}
+	t.Logf("CLIENT_OPERATIONS samples=%d create_p50/p95/p99_ms=%s renew_p50/p95/p99_ms=%s reset_p50/p95/p99_ms=%s",
+		len(creates), metricPercentiles(creates), metricPercentiles(renewals), metricPercentiles(resets))
 }

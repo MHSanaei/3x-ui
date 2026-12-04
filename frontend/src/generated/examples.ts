@@ -708,6 +708,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "down": 52428800,
     "inboundId": 5,
     "inboundName": "Frankfurt",
+    "stale": false,
     "startedAt": 1796181398241,
     "synchronizedAt": 0,
     "up": 1048576
@@ -1406,6 +1407,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "xrayVersion": "25.10.31"
   },
   "NodeClientInboundTraffic": {
+    "clientId": 0,
     "down": 0,
     "email": "",
     "inboundId": 0,
@@ -1544,6 +1546,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "activeInboundTree": {},
     "clientInboundTraffic": [
       {
+        "clientId": 0,
         "down": 0,
         "email": "",
         "inboundId": 0,
@@ -1578,6 +1581,7 @@ export const EXAMPLES: Record<string, unknown> = {
         "up": 0
       }
     ],
+    "inboundTrafficDigest": "",
     "inboundTrafficEpoch": "",
     "lastOnlineMap": {},
     "onlineEmails": [

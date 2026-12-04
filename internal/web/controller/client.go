@@ -62,6 +62,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.GET("/get/:email", a.get)
 	g.GET("/get/subId/:subId", a.getBySubId)
 	g.GET("/get/tgId/:tgId", a.getByTgId)
+	g.GET("/inboundTraffic/:id", a.getInboundTraffic)
 	g.GET("/traffic/:email", a.getTrafficByEmail)
 	g.GET("/usageHistory/:email", a.getUsageHistory)
 	g.GET("/subLinks/:subId", a.getSubLinks)
@@ -110,6 +111,16 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/clientIpsByGuid", a.clientIpsByGuid)
 	g.POST("/activeInbounds", a.activeInbounds)
 	g.POST("/lastOnline", a.lastOnline)
+}
+
+func (a *ClientController) getInboundTraffic(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 || c.Query("email") == "" {
+		jsonObj(c, nil, errors.New("expected a positive client ID and an email"))
+		return
+	}
+	rows, err := a.inboundService.ClientInboundTrafficByIdentity(c.Request.Context(), id, c.Query("email"))
+	jsonObj(c, rows, err)
 }
 
 func (a *ClientController) list(c *gin.Context) {

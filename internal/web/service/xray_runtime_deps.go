@@ -29,20 +29,33 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 	}
 }
 
+var errTrafficRoutingBusy = errors.New("Xray is reconciling; apply this change through the next reconciliation")
+
 func (s *XrayService) applyWithTrafficRouting(
 	api *xray.XrayAPI, change runtime.TrafficRoutingChange, apply func() error,
 ) error {
-	// An in-place operation may hold a database transaction while a reconcile reads it.
+	// Ordinary hot adds can overlap. A routing policy change still excludes
+	// them, so an account cannot enter the core before its rule is installed.
+	if !lock.TryRLock() {
+		return errTrafficRoutingBusy
+	}
+	process := currentXrayProcess()
+	if process == nil || process.GetConfig() == nil || len(process.GetConfig().TrafficRoutingTemplate) == 0 {
+		defer lock.RUnlock()
+		return apply()
+	}
+	lock.RUnlock()
+	// A caller may hold a database transaction needed by the reconcile.
 	if !lock.TryLock() {
-		return errors.New("Xray is reconciling; apply this change through the next reconciliation")
+		return errTrafficRoutingBusy
 	}
 	defer lock.Unlock()
-	process := currentXrayProcess()
+	process = currentXrayProcess()
 	if process == nil {
 		return apply()
 	}
 	current := process.GetConfig()
-	if len(current.TrafficRoutingTemplate) == 0 {
+	if current == nil || len(current.TrafficRoutingTemplate) == 0 {
 		return apply()
 	}
 	if !process.IsRunning() {

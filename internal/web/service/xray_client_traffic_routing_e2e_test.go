@@ -21,6 +21,26 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+func TestHotAddWithoutRegexpSharesReadLock(t *testing.T) {
+	previous, _ := xrayState.snapshot()
+	xrayState.replace(xray.NewProcess(&xray.Config{}))
+	t.Cleanup(func() { xrayState.replace(previous) })
+	lock.RLock()
+	called := false
+	err := (&XrayService{}).applyWithTrafficRouting(nil, runtime.TrafficRoutingChange{}, func() error { called = true; return nil })
+	lock.RUnlock()
+	if err != nil || !called {
+		t.Fatalf("parallel ordinary hot add: called=%t, err=%v", called, err)
+	}
+	lock.Lock()
+	defer lock.Unlock()
+	called = false
+	err = (&XrayService{}).applyWithTrafficRouting(nil, runtime.TrafficRoutingChange{}, func() error { called = true; return nil })
+	if !errors.Is(err, errTrafficRoutingBusy) || called {
+		t.Fatalf("hot add raced a policy change: called=%t, err=%v", called, err)
+	}
+}
+
 func TestScopedRegexpRoutingMatchesEmailAndHotAddedClients(t *testing.T) {
 	binary := os.Getenv("XRAY_E2E_BINARY")
 	if binary == "" {

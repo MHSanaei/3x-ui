@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	lock                sync.Mutex
+	lock                sync.RWMutex
 	isNeedXrayReconcile atomic.Bool
 	pendingXrayRestart  atomic.Pointer[XrayOrigin] // First trigger in the pending restart batch
 	isManuallyStopped   atomic.Bool                // Indicates that Xray was stopped manually from the panel
