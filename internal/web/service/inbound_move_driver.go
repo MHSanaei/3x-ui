@@ -447,12 +447,16 @@ func executeDisabledInboundMove(ctx context.Context, operationID string, retry b
 	if err := db.WithContext(ctx).Where("operation_id = ?", operationID).Take(&job).Error; err != nil {
 		return err
 	}
-	if job.CoordinatorIncarnation != inboundmove.CurrentIncarnation() {
-		return inboundmove.ErrPeerRecovery
-	}
 	guid, err := (&SettingService{}).GetPanelGuid()
 	if err != nil {
 		return err
+	}
+	if retry {
+		if err := reconcileDisabledMoveAuthority(ctx, db, &job, guid); err != nil {
+			return err
+		}
+	} else if job.CoordinatorIncarnation != inboundmove.CurrentIncarnation() {
+		return inboundmove.ErrPeerRecovery
 	}
 	driver := disabledInboundMoveDriver{db: db, coordinatorGUID: guid, retry: retry}
 	for range 11 {

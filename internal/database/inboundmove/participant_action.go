@@ -149,9 +149,10 @@ func ReadParticipantAction(ctx context.Context, db *gorm.DB, intent ParticipantI
 // step evidence together. A reader never creates or advances either receipt.
 func ReadPeerStepStatus(ctx context.Context, db *gorm.DB, intent ParticipantIntent) (receipt model.InboundMoveParticipant, action model.InboundMoveParticipantAction, err error) {
 	p := intent.Participant
+	allowedStep := slices.Contains(participantSteps(p), intent.Step) || (p.KeepDisabled && intent.Step == AbortBeforeCutover)
 	if !validAuthority(p.Authority) || !validBinding(p.OperationID, p.SnapshotDigest) ||
 		(intent.Step == "" && intent.RequestDigest != "") ||
-		(intent.Step != "" && ((!slices.Contains(participantSteps(p), intent.Step) && !(p.KeepDisabled && intent.Step == AbortBeforeCutover)) || !validDigest(intent.RequestDigest))) {
+		(intent.Step != "" && (!allowedStep || !validDigest(intent.RequestDigest))) {
 		return receipt, action, ErrInvalidPlan
 	}
 	err = write(ctx, db, func(tx *gorm.DB) error {

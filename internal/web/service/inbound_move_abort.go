@@ -85,6 +85,22 @@ func abortDisabledInboundMove(ctx context.Context, db *gorm.DB, operationID stri
 	}
 	defer release()
 	var job model.InboundMoveJob
+	if err := db.WithContext(ctx).Where("operation_id = ? AND id = ?", operationID, epoch).Take(&job).Error; err != nil {
+		return err
+	}
+	if job.Phase == inboundmove.Cancelled {
+		return nil
+	}
+	if !inboundmove.CanAbortBeforeCutover(job.Phase, inboundmove.Step(job.PendingStep)) {
+		return inboundmove.ErrInvalidPhase
+	}
+	guid, err := (&SettingService{}).GetPanelGuid()
+	if err != nil {
+		return err
+	}
+	if err := reconcileDisabledMoveAuthority(ctx, db, &job, guid); err != nil {
+		return err
+	}
 	if err := submitTrafficWrite(func() error {
 		job, err = inboundmove.BeginAbort(ctx, db, operationID, epoch)
 		return err
@@ -93,10 +109,6 @@ func abortDisabledInboundMove(ctx context.Context, db *gorm.DB, operationID stri
 	}
 	if job.Phase == inboundmove.Cancelled {
 		return nil
-	}
-	guid, err := (&SettingService{}).GetPanelGuid()
-	if err != nil {
-		return err
 	}
 	for range 2 {
 		step := inboundmove.Step(job.PendingStep)

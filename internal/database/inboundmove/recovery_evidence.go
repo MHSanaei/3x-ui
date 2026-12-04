@@ -63,6 +63,9 @@ func ReadPeerRecoveryEvidence(ctx context.Context, db *gorm.DB, coordinator, cre
 		evidence.Role, evidence.Resource, evidence.SnapshotDigest = latest.Role, latest.Resource, latest.SnapshotDigest
 		evidence.KeepDisabled = latest.KeepDisabled
 		evidence.Active = latest.ActiveResource != nil
+		evidence.RecoveryRequired = evidence.RecoveryRequired ||
+			latest.Authority.CoordinatorIncarnation != peer.CoordinatorIncarnation ||
+			latest.Authority.ParticipantIncarnation != peer.ParticipantIncarnation
 		return nil
 	})
 	if err != nil {

@@ -153,7 +153,8 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 	if err := bindMovePeerBody(c, &req); err != nil ||
 		(mode == "reserve" && (req.Step != "" || req.RequestDigest != "")) ||
 		(mode != "apply" && mode != "preflight" && len(req.Stage) > 0) ||
-		(mode != "apply" && req.RecoverRuntime) {
+		(mode != "apply" && req.RecoverRuntime) ||
+		(req.Rebind != nil && (mode != "apply" || req.Step != "" || req.RequestDigest != "" || len(req.Stage) != 0 || req.RecoverRuntime)) {
 		writeMovePeerError(c, inboundmove.ErrInvalidPlan)
 		return
 	}
@@ -176,6 +177,17 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 		},
 	}
 	ctx, db := c.Request.Context(), database.GetDB()
+	if req.Rebind != nil {
+		if err := service.RebindInboundMoveParticipant(ctx, p, *req.Rebind); err != nil {
+			writeMovePeerError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{
+			Peer: peer, OperationID: p.OperationID, Epoch: p.Epoch, InboundID: p.InboundID, Role: p.Role,
+			Resource: p.Resource, SnapshotDigest: p.SnapshotDigest, KeepDisabled: p.KeepDisabled,
+		}})
+		return
+	}
 	if mode == "enroll" {
 		err := inboundmove.EnrollPeer(ctx, db, req.CoordinatorGUID, p.Authority)
 		if errors.Is(err, inboundmove.ErrIdentityMismatch) {

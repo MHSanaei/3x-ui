@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -182,7 +183,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		peer   *panel
 		staged bool
 	}{
-		{"abort-staged-lost-ack", firstID, first, true},
+		{"abort-staged-lost-ack-after-peer-restart", firstID, first, true},
 		{"abort-before-stage", secondID, second, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -236,6 +237,8 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 				if !strings.Contains(string(raw), "aborting") {
 					t.Fatalf("abort intent not durable: %s", raw)
 				}
+				restartMoveTestPanel(t, scenario.peer)
+				before = moveCorePIDs(t, core, master, first, second)
 			}
 			master.call(http.MethodPost, op+"/cancel", nil)
 			master.call(http.MethodPost, op+"/cancel", nil)
@@ -260,7 +263,7 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			return
 		}
 	}
-	t.Run("local-recovery-before-disable-commit", func(t *testing.T) {
+	t.Run("local-recovery-after-coordinator-restart", func(t *testing.T) {
 		prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
 		input := map[string]any{"destinationId": firstID}
 		var preview struct {
@@ -285,7 +288,6 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			t.Fatal(err)
 		}
 		op := "/panel/api/inbounds/move/operation/" + reserved.OperationID
-		before := moveCorePIDs(t, core, master, first, second)
 		master.call(http.MethodPost, op+"/start", nil)
 		eventually(t, 20*time.Second, "local quiesce recovery", func() (bool, string) {
 			raw := master.call(http.MethodGet, prefix+"/status", nil)
@@ -299,6 +301,9 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		if _, err := db.Exec("DROP TRIGGER fail_local_move_disable"); err != nil {
 			t.Fatal(err)
 		}
+		restartMoveTestPanel(t, master)
+		waitMovePort(t, port, true)
+		before := moveCorePIDs(t, core, master, first, second)
 		master.call(http.MethodPost, op+"/recover", nil)
 		raw := master.call(http.MethodGet, prefix+"/status", nil)
 		if !strings.Contains(string(raw), "completed") {
@@ -311,6 +316,8 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
 			t.Fatalf("recovery changed usage: %d/%d", up, down)
 		}
+		// This idle peer was not part of the move that rebound the coordinator.
+		master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/move/enroll/%d", secondID), nil)
 	})
 	if t.Failed() {
 		return
@@ -502,6 +509,28 @@ func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply, failBef
 	})
 	master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/move/enroll/%d", node.ID), nil)
 	return node.ID
+}
+
+// Send SIGTERM so the old panel also stops its Xray child and closes the DB.
+func restartMoveTestPanel(t *testing.T, p *panel) {
+	t.Helper()
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(settleTimeout):
+		_ = p.cmd.Process.Kill()
+		<-done
+		t.Fatalf("%s did not exit on SIGTERM", p.name)
+	}
+	p.stop()
+	p.start()
 }
 
 func moveCorePIDs(t *testing.T, core string, master, first, second *panel) [3]int {

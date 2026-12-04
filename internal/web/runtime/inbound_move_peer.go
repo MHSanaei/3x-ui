@@ -32,21 +32,22 @@ type InboundMovePeerIdentity struct {
 // InboundMovePeerRequest identifies a previously enrolled peer and a single
 // receipt. Authentication data always comes from the transport.
 type InboundMovePeerRequest struct {
-	Peer                   InboundMovePeerIdentity `json:"peer"`
-	CoordinatorGUID        string                  `json:"coordinatorGuid"`
-	CoordinatorIncarnation string                  `json:"coordinatorIncarnation"`
-	OperationID            string                  `json:"operationId"`
-	Epoch                  int64                   `json:"epoch"`
-	InboundID              int                     `json:"inboundId"`
-	Role                   string                  `json:"role"`
-	Resource               string                  `json:"resource"`
-	SnapshotDigest         string                  `json:"snapshotDigest"`
-	KeepDisabled           bool                    `json:"keepDisabled"`
-	Step                   string                  `json:"step,omitempty"`
-	RequestDigest          string                  `json:"requestDigest,omitempty"`
-	Stage                  json.RawMessage         `json:"stage,omitempty"`
-	ExpectedLocalID        int                     `json:"expectedLocalId,omitempty"`
-	RecoverRuntime         bool                    `json:"recoverRuntime,omitempty"`
+	Peer                   InboundMovePeerIdentity  `json:"peer"`
+	CoordinatorGUID        string                   `json:"coordinatorGuid"`
+	CoordinatorIncarnation string                   `json:"coordinatorIncarnation"`
+	OperationID            string                   `json:"operationId"`
+	Epoch                  int64                    `json:"epoch"`
+	InboundID              int                      `json:"inboundId"`
+	Role                   string                   `json:"role"`
+	Resource               string                   `json:"resource"`
+	SnapshotDigest         string                   `json:"snapshotDigest"`
+	KeepDisabled           bool                     `json:"keepDisabled"`
+	Step                   string                   `json:"step,omitempty"`
+	RequestDigest          string                   `json:"requestDigest,omitempty"`
+	Stage                  json.RawMessage          `json:"stage,omitempty"`
+	ExpectedLocalID        int                      `json:"expectedLocalId,omitempty"`
+	RecoverRuntime         bool                     `json:"recoverRuntime,omitempty"`
+	Rebind                 *inboundmove.RebindProof `json:"rebind,omitempty"`
 }
 
 type InboundMovePeerStatus struct {

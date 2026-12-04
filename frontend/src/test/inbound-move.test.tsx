@@ -262,5 +262,5 @@ it.each([
     undefined,
     expect.anything(),
   );
-  expect(await screen.findByRole('button', { name: 'New move' })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'New move' })).toBeVisible());
 });

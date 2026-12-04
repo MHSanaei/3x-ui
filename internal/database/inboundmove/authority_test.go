@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
@@ -166,5 +167,64 @@ func testMoveAuthority() model.InboundMoveAuthority {
 		CoordinatorIncarnation: strings.Repeat("a", 64),
 		ParticipantIncarnation: inboundmove.CurrentIncarnation(),
 		CredentialDigest:       strings.Repeat("b", 64),
+	}
+}
+
+func TestRebindParticipantRequiresAuthenticatedMatchingHistory(t *testing.T) {
+	path := openMoveDB(t)
+	ctx, db := t.Context(), database.GetDB()
+	p := newParticipantRequest()
+	p.KeepDisabled = true
+	p.Authority = testMoveAuthority()
+	if err := inboundmove.EnrollPeer(ctx, db, p.CoordinatorGUID, p.Authority); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inboundmove.ReserveParticipant(ctx, db, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitDB(path); err != nil {
+		t.Fatal(err)
+	}
+	db = database.GetDB()
+	current := p
+	current.Authority.CoordinatorIncarnation = strings.Repeat("c", 64)
+	current.Authority.ParticipantIncarnation = inboundmove.CurrentIncarnation()
+	proof := inboundmove.RebindProof{
+		PreviousCoordinator: p.Authority.CoordinatorIncarnation,
+		PreviousParticipant: p.Authority.ParticipantIncarnation,
+		Reserved:            true,
+	}
+	check := func(_ *gorm.DB, receipt model.InboundMoveParticipant, _ []model.InboundMoveParticipantAction) error {
+		if receipt.ActiveResource == nil || *receipt.ActiveResource != p.Resource {
+			return inboundmove.ErrPeerRecovery
+		}
+		return nil
+	}
+	foreign := current
+	foreign.Authority.CredentialDigest = strings.Repeat("f", 64)
+	if err := inboundmove.RebindParticipant(ctx, db, foreign, proof, check); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("foreign credential rebound reservation: %v", err)
+	}
+	for _, epoch := range []int64{p.Epoch - 1, p.Epoch + 1} {
+		wrong := current
+		wrong.Epoch = epoch
+		if err := inboundmove.RebindParticipant(ctx, db, wrong, proof, check); !errors.Is(err, inboundmove.ErrPeerRecovery) {
+			t.Fatalf("rebind accepted mismatched epoch %d: %v", epoch, err)
+		}
+	}
+	missing := proof
+	missing.Required = []inboundmove.Step{inboundmove.StageDestination}
+	if err := inboundmove.RebindParticipant(ctx, db, current, missing, check); !errors.Is(err, inboundmove.ErrPeerRecovery) {
+		t.Fatalf("rebind accepted missing acknowledged stage: %v", err)
+	}
+	if err := inboundmove.RebindParticipant(ctx, db, current, proof, check); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inboundmove.ReadPeerStepStatus(ctx, db, inboundmove.ParticipantIntent{Participant: p}); !errors.Is(err, inboundmove.ErrPeerRecovery) {
+		t.Fatalf("stale generation could read operation: %v", err)
+	}
+	receipt, _, err := inboundmove.ReadPeerStepStatus(ctx, db, inboundmove.ParticipantIntent{Participant: current})
+	if err != nil || receipt.ActiveResource == nil || receipt.Authority != current.Authority {
+		t.Fatalf("new generation did not retain the reservation: %+v, %v", receipt, err)
 	}
 }
