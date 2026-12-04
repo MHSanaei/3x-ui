@@ -2106,6 +2106,12 @@
             "example": 2,
             "type": "integer"
           },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "externalLinks": {
             "allOf": [
               {
@@ -2149,6 +2155,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
           },
           "errors": {
             "items": {
@@ -2201,6 +2213,12 @@
           "created": {
             "type": "integer"
           },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "nodePending": {
             "example": true,
             "type": "boolean"
@@ -2241,6 +2259,12 @@
       "BulkDeleteResult": {
         "description": "BulkDeleteResult mirrors BulkAdjustResult: total deleted plus per-email\nskip reasons when an email could not be processed.",
         "properties": {
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "deleted": {
             "type": "integer"
           },
@@ -2273,6 +2297,12 @@
       "BulkDetachResult": {
         "description": "BulkDetachResult reports the outcome of a bulk detach across target inbounds.",
         "properties": {
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "detached": {
             "items": {
               "type": "string"
@@ -2350,6 +2380,12 @@
         "properties": {
           "changed": {
             "type": "integer"
+          },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
           },
           "nodePending": {
             "example": true,
@@ -2684,6 +2720,12 @@
       },
       "ClientNodeApplyResponse": {
         "properties": {
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "nodePending": {
             "example": true,
             "type": "boolean"
@@ -5213,6 +5255,10 @@
             "example": 8,
             "type": "integer"
           },
+          "onlineComplete": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "onlineCount": {
             "example": 20,
             "type": "integer"
@@ -5371,6 +5417,38 @@
           "remark",
           "scheme",
           "tlsVerifyMode"
+        ],
+        "type": "object"
+      },
+      "NodeOnlineObservation": {
+        "description": "NodeOnlineObservation is for display only. It carries no live identities.",
+        "properties": {
+          "failure": {
+            "example": "fetch",
+            "type": "string"
+          },
+          "observedAt": {
+            "example": 1735689600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "example": "fresh",
+            "type": "string"
+          },
+          "synced": {
+            "example": 5,
+            "type": "integer"
+          },
+          "total": {
+            "example": 9,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "synced",
+          "total"
         ],
         "type": "object"
       },
@@ -5740,6 +5818,14 @@
           "onlineCount": {
             "example": 5,
             "type": "integer"
+          },
+          "onlineObservation": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NodeOnlineObservation"
+              }
+            ],
+            "nullable": true
           },
           "onlineTotalCount": {
             "example": 9,
@@ -8322,6 +8408,97 @@
               },
               "example": {
                 "enable": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/guardedRemark": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Reconcile the remark of an independent inbound during a pending node delete.",
+        "operationId": "post_panel_api_inbounds_id_guardedRemark",
+        "description": "Internal master-to-node operation. The receiver checks the expected tag, local ownership and stored client memberships before saving the remark. An ambiguous scope or matching pending client returns HTTP 200 with success:false and obj.deleteFenceBlocked:true. The operation leaves client attachments and the running core intact.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID on the receiver.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-3x-Master-Push",
+            "in": "header",
+            "required": true,
+            "description": "Required on a master push.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "description": "Expected receiver inbound tag."
+                  },
+                  "remark": {
+                    "type": "string",
+                    "description": "Desired remark. Omit or pass an empty string to clear it."
+                  },
+                  "deleteFenceEmail": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Pending client emails on this receiver. Send one to 64 repeated form values."
+                  }
+                },
+                "required": [
+                  "tag",
+                  "deleteFenceEmail"
+                ]
+              },
+              "encoding": {
+                "deleteFenceEmail": {
+                  "style": "form",
+                  "explode": true
+                }
               }
             }
           }
@@ -11380,6 +11557,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "deleteBinding",
+            "in": "query",
+            "required": false,
+            "description": "Internal node push. Resolve the record ID for the expected client identity.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11604,6 +11790,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11781,6 +11969,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11867,6 +12057,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11890,7 +12082,7 @@
         ],
         "summary": "Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.",
         "operationId": "post_panel_api_clients_del_email",
-        "description": "The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available. Node sync requests with deleteOutcome=1 and the X-3x-Master-Push header receive an explicit deleteOutcome. Applied and verified_absent acknowledge convergence. Pending keeps the operation queued while runtime or downstream cleanup remains unverified.",
         "parameters": [
           {
             "name": "email",
@@ -11899,6 +12091,15 @@
             "description": "Client email (unique identifier).",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "deleteOutcome",
+            "in": "query",
+            "required": false,
+            "description": "Internal node sync. Pass 1 to request runtime convergence status.",
+            "schema": {
+              "type": "integer"
             }
           },
           {
@@ -11944,6 +12145,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11967,7 +12170,7 @@
         ],
         "summary": "Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.",
         "operationId": "post_panel_api_clients_del",
-        "description": "Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available. The node sync deleteOutcome option works the same as on the path endpoint.",
         "parameters": [
           {
             "name": "email",
@@ -11976,6 +12179,15 @@
             "description": "Client email (unique identifier).",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "deleteOutcome",
+            "in": "query",
+            "required": false,
+            "description": "Internal node sync. Pass 1 to request runtime convergence status.",
+            "schema": {
+              "type": "integer"
             }
           },
           {
@@ -12021,6 +12233,94 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
+                    "nodePending": true,
+                    "nodeResults": [
+                      {
+                        "nodeId": 7,
+                        "reason": "timeout",
+                        "status": "pending"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Apply a client delete against the receiver record previously identified by a node push.",
+        "operationId": "delete_panel_api_clients_del",
+        "description": "Requires the authenticated node push header and the binding returned by GET /clients/get. Replays retain the original record ID. Record ID zero requests absence verification only.",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "description": "Client email.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "query",
+            "required": true,
+            "description": "Expected client identity digest.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recordId",
+            "in": "query",
+            "required": true,
+            "description": "The previously bound node record ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/ClientNodeApplyResponse"
+                        },
+                        {
+                          "type": "object",
+                          "nullable": true,
+                          "enum": [
+                            null
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12117,6 +12417,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12212,6 +12514,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13101,6 +13405,8 @@
                   "success": true,
                   "obj": {
                     "adjusted": 2,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "externalLinks": null,
                     "nodePending": true,
                     "nodeResults": [
@@ -13167,6 +13473,8 @@
                   "success": true,
                   "obj": {
                     "changed": 0,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13236,6 +13544,8 @@
                   "success": true,
                   "obj": {
                     "changed": 0,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13335,6 +13645,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "deleted": 0,
                     "nodePending": true,
                     "nodeResults": [
@@ -13470,6 +13782,8 @@
                   "success": true,
                   "obj": {
                     "created": 0,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13739,6 +14053,8 @@
                     "attached": [
                       ""
                     ],
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "errors": [
                       ""
                     ],
@@ -14028,6 +14344,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "detached": [
                       ""
                     ],
@@ -15632,6 +15950,7 @@
                       "netDown": 1048576,
                       "netUp": 2097152,
                       "onlineCount": 5,
+                      "onlineObservation": null,
                       "onlineTotalCount": 9,
                       "outboundTag": "direct",
                       "panelVersion": "v3.x.x",
@@ -15696,6 +16015,7 @@
                       "depletedCount": 2,
                       "disabledCount": 8,
                       "inboundCount": 8,
+                      "onlineComplete": null,
                       "onlineCount": 20
                     },
                     "master": {
@@ -15705,6 +16025,7 @@
                         "depletedCount": 2,
                         "disabledCount": 8,
                         "inboundCount": 8,
+                        "onlineComplete": null,
                         "onlineCount": 20
                       },
                       "panelVersion": "v3.12.0",
@@ -15902,6 +16223,7 @@
                     "netDown": 1048576,
                     "netUp": 2097152,
                     "onlineCount": 5,
+                    "onlineObservation": null,
                     "onlineTotalCount": 9,
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
@@ -16058,6 +16380,7 @@
                     "netDown": 1048576,
                     "netUp": 2097152,
                     "onlineCount": 5,
+                    "onlineObservation": null,
                     "onlineTotalCount": 9,
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
@@ -21862,6 +22185,7 @@
                   "netDown": 1048576,
                   "netUp": 2097152,
                   "onlineCount": 5,
+                  "onlineObservation": null,
                   "onlineTotalCount": 9,
                   "outboundTag": "direct",
                   "panelVersion": "v3.x.x",

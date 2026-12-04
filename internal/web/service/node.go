@@ -428,6 +428,7 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
+	invalidateNodeOnlinePolls(id)
 	return nil
 }
 
@@ -746,6 +747,7 @@ func (s *NodeService) Delete(id int) error {
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
+	invalidateNodeOnlinePolls(id)
 	for _, metric := range NodeMetricKeys {
 		nodeMetrics.drop(nodeMetricKey(id, metric))
 	}
@@ -761,7 +763,14 @@ func (s *NodeService) SetEnable(id int, enable bool) error {
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
+	invalidateNodeOnlinePolls(id)
 	return nil
+}
+
+func invalidateNodeOnlinePolls(id int) {
+	if process := currentXrayProcess(); process != nil {
+		process.InvalidateNodeOnlinePolls(id)
+	}
 }
 
 // GetWebCertFiles asks a node for its own web TLS certificate/key file paths,
@@ -844,6 +853,12 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	db := database.GetDB()
+	var old model.Node
+	if p.Guid != "" {
+		if err := db.Select("guid", "uptime_secs").First(&old, id).Error; err != nil {
+			return err
+		}
+	}
 	// Map updates bypass GORM field serializers. Encode the availability list
 	// explicitly so it survives list requests and panel restarts.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
@@ -879,6 +894,13 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	}
 	if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		return err
+	}
+	peerChanged := p.Guid != "" && (old.Guid != p.Guid || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
+	if p.Status != "online" || peerChanged {
+		invalidateNodeOnlinePolls(id)
+	}
+	if mgr := runtime.GetManager(); mgr != nil && peerChanged {
+		mgr.InvalidateNodeSnapshot(id)
 	}
 	if p.Status == "online" {
 		now := time.Unix(p.LastHeartbeat, 0)

@@ -1410,6 +1410,9 @@
       "subNodeTip": "Iba na čítanie: podriadený server dostupný cez {parent}. Spravujte ho z panelu servera {parent}.",
       "deleteConfirmTitle": "Odstrániť server „{name}“?",
       "deleteConfirmContent": "Prestane sa sledovať tento server. Samotný vzdialený panel sa nezmení.",
+      "onlineStale": "Posledný známy počet online",
+      "onlineUnavailable": "Počet online nie je dostupný",
+      "onlineIncomplete": "Počet online za všetky uzly je neúplný",
       "fleet": {
         "allStatuses": "Všetky stavy",
         "open": "Otvoriť",

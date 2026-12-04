@@ -1283,6 +1283,9 @@
       "subNodeTip": "只读：通过 {parent} 接入的下游节点。请在 {parent} 自己的面板中管理。",
       "deleteConfirmTitle": "删除节点 \"{name}\"？",
       "deleteConfirmContent": "这将停止监控该节点。远程面板本身不受影响。",
+      "onlineStale": "最近已知的在线人数",
+      "onlineUnavailable": "在线人数不可用",
+      "onlineIncomplete": "所有节点的在线人数统计不完整",
       "fleet": {
         "allStatuses": "所有状态",
         "open": "打开",

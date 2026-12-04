@@ -303,6 +303,29 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node subSortIndex = %d, want 7", ib.SubSortIndex)
 					}
 				}},
+				{"Guarded remark preserves clients and enable", []string{"SupportsScopedInboundRemark", "ReconcileInboundRemark"}, func() error {
+					supported, err := master.SupportsScopedInboundRemark(ctx)
+					if err != nil {
+						return fmt.Errorf("check scoped remark capability: %w", err)
+					}
+					if !supported {
+						return fmt.Errorf("receiver did not advertise scoped remarks")
+					}
+					ib, ok := nodeRow(t, contractTag)
+					if !ok {
+						return fmt.Errorf("inbound %q is missing", contractTag)
+					}
+					target := runtime.RemoteInboundOption{Id: ib.Id, Tag: ib.Tag}
+					return master.ReconcileInboundRemark(ctx, target, "guarded", []string{"unrelated-pending@example.test"})
+				}, func(t *testing.T) {
+					ib, _ := nodeRow(t, contractTag)
+					if ib.Remark != "guarded" || ib.Enable {
+						t.Fatalf("node remark=%q enable=%v, want guarded/false", ib.Remark, ib.Enable)
+					}
+					if got := nodeEmails(t); strings.Join(got, ",") != "c0,c1,c2" {
+						t.Fatalf("node clients = %v, want c0,c1,c2", got)
+					}
+				}},
 				{"AddClient attaches one client", []string{"AddClient"}, func() error {
 					_, err := master.AddClient(ctx, masterInbound("updated", false), model.Client{
 						Email: "c3", ID: "0b6d5c2e-7c1a-4f4e-9d3b-000000000003", SubID: "s-c3", Enable: true,
@@ -481,6 +504,42 @@ func TestMasterNodeContract(t *testing.T) {
 						t.Fatalf("node clients = %v, want c2 gone", got)
 					}
 				}},
+				{"DeleteClient does not verify absence while the runtime is unavailable", []string{"DeleteClient"}, func() error {
+					result, err := master.DeleteClient(ctx, "c2")
+					if err != nil {
+						return err
+					}
+					if !result.DownstreamPending {
+						return fmt.Errorf("receiver verified absence without a runtime")
+					}
+					return nil
+				}, nil},
+				{"Bound deletion verifies an absent target without treating the unavailable runtime as complete", []string{"SupportsBoundClientDelete", "BindClientDelete", "DeleteBoundClient"}, func() error {
+					if supported, err := master.SupportsBoundClientDelete(ctx); err != nil || !supported {
+						return fmt.Errorf("receiver did not advertise bound deletion")
+					}
+					id, version, err := master.BindClientDelete(ctx, "c2", "")
+					if err != nil {
+						return fmt.Errorf("check absent binding: %w", err)
+					}
+					if id != 0 {
+						return fmt.Errorf("absent binding returned record ID %d", id)
+					}
+					result, err := master.DeleteBoundClient(ctx, "c2", version, id)
+					if err != nil {
+						return fmt.Errorf("verify absent client: %w", err)
+					}
+					if !result.DownstreamPending {
+						return fmt.Errorf("absence without runtime inspection: %+v", result)
+					}
+					return nil
+				}, nil},
+				{"Legacy-only delete is denied after a receiver upgrade", []string{"DeleteLegacyClient"}, func() error {
+					if _, err := master.DeleteLegacyClient(ctx, "c2"); err == nil {
+						return fmt.Errorf("receiver accepted a legacy-only delete")
+					}
+					return nil
+				}, nil},
 				{"DelInbound removes the inbound", []string{"DelInbound"}, func() error {
 					return master.DelInbound(ctx, masterInbound("updated", false))
 				}, func(t *testing.T) {
@@ -528,6 +587,7 @@ func TestMasterNodeContract(t *testing.T) {
 
 // Remote methods that never reach the node, or that this table must not run.
 var remoteMethodsOutsideContract = map[string]string{
+	"SnapshotFetchBudget":         "local retry budgeting",
 	"Name":                        "local label",
 	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
 	"AdoptInboundAlias":           "local alias bookkeeping",

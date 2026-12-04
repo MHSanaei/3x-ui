@@ -256,6 +256,10 @@ func TestNodeFleetQuotaClassificationAtInt64Limits(t *testing.T) {
 				InboundCount: 1, ClientCount: 1, ActiveCount: 1 - tc.depleted - disabledCount,
 				DisabledCount: disabledCount, DepletedCount: tc.depleted,
 			}
+			if overview.Fleet.OnlineComplete == nil || *overview.Fleet.OnlineComplete {
+				t.Fatal("fleet claims online coverage before any samples")
+			}
+			overview.Fleet.OnlineComplete = nil
 			if overview.Fleet != want || len(overview.Nodes) != 1 {
 				t.Fatalf("fleet counts = %+v, nodes = %d, want %+v and one node", overview.Fleet, len(overview.Nodes), want)
 			}

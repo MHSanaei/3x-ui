@@ -1283,6 +1283,9 @@
       "subNodeTip": "唯讀：透過 {parent} 連接的下游節點。請在 {parent} 自己的面板中管理。",
       "deleteConfirmTitle": "刪除節點「{name}」？",
       "deleteConfirmContent": "這將停止監控該節點。遠端面板本身不受影響。",
+      "onlineStale": "最近已知的上線人數",
+      "onlineUnavailable": "無法取得上線人數",
+      "onlineIncomplete": "所有節點的上線人數統計不完整",
       "fleet": {
         "allStatuses": "所有狀態",
         "open": "開啟",
