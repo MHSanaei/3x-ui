@@ -115,6 +115,31 @@ formats** or **scoped to specific nodes**.
   private while clients connect through the CDN edge.
 </Callout>
 
+## Verify recovery from interrupted node sync
+
+Run fault tests on a disposable master and node. Give a synthetic client an
+inbound and a known traffic counter, then interrupt one snapshot reply and
+discard a delete reply after the node processes it. Keep the heartbeat path
+available. Check that the master retains the pending delete generation until it
+receives a verified response. A failed snapshot leaves its accounting baseline
+in place. After the next successful snapshot, compare the change with the
+known counter delta and confirm that replaying it adds no additional usage.
+
+On production systems, verify recovery with read-only observations:
+
+- Compare node heartbeat, the online observation time, and the last successful
+  accounting merge. Heartbeat availability and accounting freshness are
+  independent.
+- Use the snapshot stage logs to distinguish response build, response headers,
+  body transfer, decoding and accounting writer time. A cold snapshot that
+  times out can receive a longer retry budget of up to 30 seconds.
+- Check the pending delete count and oldest age. A legacy receiver that only
+  confirms storage absence must be upgraded before it can verify runtime
+  cleanup. Healthy nodes should continue to sync while another node retries.
+- After recovery, confirm that the intended generation leaves the queue and
+  that online observations and counter baselines converge. Leave the queue
+  intact and perform fault injection on disposable panels.
+
 ## Related
 
 <Cards>

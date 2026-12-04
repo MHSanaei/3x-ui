@@ -240,6 +240,37 @@ func TestSnapshotExpansionRequiresCompleteCounters(t *testing.T) {
 	}
 }
 
+func TestColdSnapshotRetryBudgetResetsAfterCompleteFetch(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		if calls.Add(1) <= 3 {
+			w.Header().Set("Content-Length", "1000")
+			fmt.Fprint(w, `{"success":true`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"cold","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
+	}))
+	defer server.Close()
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	const normal = 5 * time.Second
+	for _, want := range []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second} {
+		if snap, err := remote.FetchTrafficSnapshot(t.Context()); err == nil || snap != nil {
+			t.Fatalf("accepted interrupted cold snapshot: %+v %v", snap, err)
+		}
+		if got := remote.SnapshotFetchBudget(normal); got != want {
+			t.Fatalf("cold budget = %v, want %v", got, want)
+		}
+	}
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := remote.SnapshotFetchBudget(normal); got != normal {
+		t.Fatalf("recovered budget = %v, want %v", got, normal)
+	}
+}
+
 func TestRemoteSnapshotRejectsTruncatedUnchangedCounters(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

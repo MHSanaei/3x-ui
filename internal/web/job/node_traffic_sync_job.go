@@ -41,9 +41,13 @@ type inboundSample struct {
 }
 
 type nodePollState struct {
-	busy                bool
-	cancel              context.CancelFunc
-	lastIP, lastGlobals time.Time
+	busy                        bool
+	cancel                      context.CancelFunc
+	lastIP, lastGlobals         time.Time
+	deleteCooldownUntil         time.Time
+	deleteCooldownGeneration    int64
+	consecutiveSnapshotFailures int
+	lastAccounting              time.Time
 }
 
 type nodeClientSample struct {
@@ -215,7 +219,7 @@ func (j *NodeTrafficSyncJob) Run() {
 			}()
 			if end, allowed := service.BeginDatabaseWork(); allowed {
 				defer end()
-				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll)
+				j.syncOne(pollCtx, mgr, node, doIPSync, pushGlobals, fetchTimeout, onlinePoll, state)
 			} else {
 				j.inboundService.FailNodeOnlinePoll(onlinePoll, "skipped")
 			}
@@ -564,7 +568,7 @@ func (j *NodeTrafficSyncJob) pushGlobals(pollCtx context.Context, node *model.No
 	}
 }
 
-func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll) {
+func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manager, n *model.Node, doIpSync, pushGlobals bool, fetchTimeout time.Duration, onlinePoll xray.NodeOnlinePoll, state *nodePollState) {
 	fail := func(reason string) {
 		if pollCtx.Err() != nil {
 			reason = "canceled"
@@ -587,10 +591,13 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 
 	justPushed := false
-	if n.ConfigDirty {
+	reconcileCoolingDown := state.deleteCooldownGeneration == n.ConfigDirtyAt && time.Now().Before(state.deleteCooldownUntil)
+	if n.ConfigDirty && !reconcileCoolingDown {
 		reconcileCtx, reconcileCancel := context.WithTimeout(pollCtx, nodeReconcileTimeout)
 		reconcileErr := j.inboundService.ReconcileNode(reconcileCtx, rt, n)
 		reconcileCancel()
+		state.deleteCooldownUntil = service.NodeClientDeleteRetryAt(reconcileErr)
+		state.deleteCooldownGeneration = n.ConfigDirtyAt
 		if pollCtx.Err() != nil {
 			fail("canceled")
 			return
@@ -599,7 +606,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 			// The dirty flag stays set so reconcile retries next tick, but traffic
 			// accounting must keep flowing: one rejected inbound used to starve the
 			// whole node's traffic/online sync forever (#5685).
-			if !errors.Is(reconcileErr, service.ErrNodeClientDeleteCoolingDown) {
+			if !service.OnlyNodeClientDeleteCoolingDown(reconcileErr) {
 				logger.Warningf("node traffic sync: reconcile for %s failed, continuing with traffic pull: %v", n.Name, reconcileErr)
 			}
 		} else {
@@ -624,14 +631,19 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(pollCtx, fetchTimeout)
+	ctx, cancel := context.WithTimeout(pollCtx, rt.SnapshotFetchBudget(fetchTimeout))
 	defer cancel()
 
 	fetchStarted := time.Now()
 	snap, err := rt.FetchTrafficSnapshot(ctx)
 	prepareStarted := time.Now()
 	if err != nil {
-		logger.Warningf("node traffic sync: fetch from %s failed after %dms: %v", n.Name, prepareStarted.Sub(fetchStarted).Milliseconds(), err)
+		state.consecutiveSnapshotFailures++
+		failures := state.consecutiveSnapshotFailures
+		if failures&(failures-1) == 0 {
+			logger.Warningf("node traffic sync: node_id=%d fetch_ms=%d consecutive_failures=%d last_accounting=%s error=%v",
+				n.Id, prepareStarted.Sub(fetchStarted).Milliseconds(), failures, state.lastAccounting.Format(time.RFC3339), err)
+		}
 		fail("fetch")
 		return
 	}
@@ -666,6 +678,12 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		fail("merge")
 		logger.Warningf("node traffic sync: merge for %s failed: %v", n.Name, err)
 		return
+	}
+	state.lastAccounting = time.Now()
+	if state.consecutiveSnapshotFailures > 0 {
+		logger.Infof("node traffic sync recovered: node_id=%d failed_fetches=%d accounting_at=%s",
+			n.Id, state.consecutiveSnapshotFailures, state.lastAccounting.Format(time.RFC3339))
+		state.consecutiveSnapshotFailures = 0
 	}
 	if changed {
 		j.structural.set()

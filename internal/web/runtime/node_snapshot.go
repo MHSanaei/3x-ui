@@ -71,6 +71,14 @@ type NodeTrafficSnapshotV1 struct {
 	LastOnlineMap     map[string]int64       `json:"lastOnlineMap"`
 }
 
+const maxColdSnapshotTimeout = 30 * time.Second
+
+// SnapshotFetchBudget allows a bounded longer retry only while the node has no valid structure.
+func (r *Remote) SnapshotFetchBudget(normal time.Duration) time.Duration {
+	steps := min(r.snapshotColdFailures.Load(), 5)
+	return min(normal<<steps, maxColdSnapshotTimeout)
+}
+
 func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	select {
 	case r.snapshotGate <- struct{}{}:
@@ -93,10 +101,14 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	if supported && time.Now().After(r.snapshotUnsupportedUntil) {
 		snap, err := r.fetchCompactSnapshot(ctx)
 		if err == nil {
+			r.snapshotColdFailures.Store(0)
 			return snap, nil
 		}
 		var interrupted *remoteInterruptedError
 		if errors.As(err, &interrupted) {
+			if r.snapshotStructure == nil && !errors.Is(err, context.Canceled) {
+				r.snapshotColdFailures.Add(1)
+			}
 			return nil, err
 		}
 		r.invalidateSnapshotCache()
@@ -118,6 +130,7 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 
 // invalidateSnapshotCache requires the snapshot gate.
 func (r *Remote) invalidateSnapshotCache() {
+	r.snapshotColdFailures.Store(0)
 	r.snapshotGeneration++
 	r.snapshotRevision = ""
 	r.snapshotStructure = nil
@@ -127,7 +140,7 @@ func (r *Remote) invalidateSnapshotCache() {
 func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
 	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision)
 	started := time.Now()
-	env, err := r.do(ctx, http.MethodGet, path, nil)
+	env, err := r.doWithTimeout(ctx, http.MethodGet, path, nil, maxColdSnapshotTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -180,8 +193,9 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	r.snapshotRevision = wire.Revision
 	r.snapshotStructure = structure
 	r.snapshotClients = identities
-	logger.Debugf("node traffic snapshot: node_id=%d full=%t body_bytes=%d request_ms=%d decode_ms=%d",
-		r.node.Id, wire.Structure != nil, env.bodyBytes, decodeStarted.Sub(started).Milliseconds(), time.Since(decodeStarted).Milliseconds())
+	logger.Debugf("node traffic snapshot: node_id=%d full=%t body_bytes=%d headers_ms=%d body_ms=%d request_ms=%d decode_ms=%d",
+		r.node.Id, wire.Structure != nil, env.bodyBytes, env.headerTime.Milliseconds(), env.bodyTime.Milliseconds(),
+		decodeStarted.Sub(started).Milliseconds(), time.Since(decodeStarted).Milliseconds())
 	return snap, nil
 }
 

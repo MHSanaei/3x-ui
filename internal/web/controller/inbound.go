@@ -5,9 +5,11 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -542,6 +544,7 @@ func (a *InboundController) setFallbacks(c *gin.Context) {
 }
 
 func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
+	started := time.Now()
 	user := session.GetLoginUser(c)
 	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(c.Request.Context(), user.Id, c.Query("revision"))
 	if err != nil {
@@ -553,5 +556,8 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
 	}
 	snapshot.ActiveInboundTree = a.inboundService.GetActiveInboundsByGuid()
+	builtAt := time.Now()
 	jsonObj(c, snapshot, nil)
+	logger.Debugf("serve node snapshot: full=%t bytes=%d build_ms=%d encode_write_ms=%d",
+		snapshot.Structure != nil, c.Writer.Size(), builtAt.Sub(started).Milliseconds(), time.Since(builtAt).Milliseconds())
 }
