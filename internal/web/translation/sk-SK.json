@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "Bezpečne zrušiť presun",
+        "aborting": "Zrušenie čaká na dokončenie. Zopakujte bezpečné zrušenie na uvoľnenie rezervácií; dočasnú kópiu neodstraňujte ručne.",
         "title": "Presunúť na iný uzol",
         "destination": "Cieľ",
         "master": "Hlavný panel",

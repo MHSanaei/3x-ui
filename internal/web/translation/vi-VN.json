@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "Hủy di chuyển an toàn",
+        "aborting": "Đang chờ hủy. Thử hủy an toàn lại để giải phóng các đặt chỗ; không xóa bản sao tạm thời thủ công.",
         "title": "Chuyển sang nút khác",
         "destination": "Đích",
         "master": "Bảng điều khiển chính",

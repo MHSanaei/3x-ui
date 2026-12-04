@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "Safely cancel move",
+        "aborting": "Cancellation is pending. Retry safe cancellation to release the reservations; do not manually remove the staged copy.",
         "title": "Move to another node",
         "destination": "Destination",
         "master": "Master",

@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "安全取消遷移",
+        "aborting": "取消尚未完成。請重試安全取消以釋放保留資源，不要手動刪除暫存副本。",
         "title": "遷移至其他節點",
         "destination": "目標",
         "master": "主面板",

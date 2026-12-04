@@ -13,14 +13,20 @@ import (
 // QuiesceLocalInboundMoveSource stops new connections after the coordinator
 // has committed the disabled state. The destination will stay disabled.
 func (s *XrayService) QuiesceLocalInboundMoveSource(ctx context.Context, operationID string, epoch int64) error {
-	return s.checkLocalInboundMoveSource(ctx, operationID, epoch, true)
+	return s.checkLocalInboundMoveSource(ctx, operationID, epoch, true, false)
 }
 
 func (s *XrayService) verifyLocalInboundMoveSourceDisabled(ctx context.Context, operationID string, epoch int64) error {
-	return s.checkLocalInboundMoveSource(ctx, operationID, epoch, false)
+	return s.checkLocalInboundMoveSource(ctx, operationID, epoch, false, false)
 }
 
-func (s *XrayService) checkLocalInboundMoveSource(ctx context.Context, operationID string, epoch int64, detach bool) error {
+// recoverLocalInboundMoveSource is only called after the explicit recovery
+// path has revalidated the destination and committed the fenced disabled state.
+func (s *XrayService) recoverLocalInboundMoveSource(ctx context.Context, operationID string, epoch int64) error {
+	return s.checkLocalInboundMoveSource(ctx, operationID, epoch, true, true)
+}
+
+func (s *XrayService) checkLocalInboundMoveSource(ctx context.Context, operationID string, epoch int64, detach, recovering bool) error {
 	end, ok := BeginDatabaseWork()
 	if !ok {
 		return ErrDatabaseRestoring
@@ -39,7 +45,7 @@ func (s *XrayService) checkLocalInboundMoveSource(ctx context.Context, operation
 		job.PendingStep != string(inboundmove.QuiesceSource) || job.StepDispatchUntil == 0 {
 		return inboundmove.ErrInvalidPhase
 	}
-	if job.Phase != inboundmove.Executing && (detach || job.Phase != inboundmove.RecoveryRequired) {
+	if (recovering && job.Phase != inboundmove.RecoveryRequired) || (!recovering && job.Phase != inboundmove.Executing && (detach || job.Phase != inboundmove.RecoveryRequired)) {
 		return inboundmove.ErrInvalidPhase
 	}
 	if job.CoordinatorIncarnation != "" && job.CoordinatorIncarnation != inboundmove.CurrentIncarnation() {

@@ -217,3 +217,50 @@ it.each([
     }
   },
 );
+
+it.each([
+  { phase: 'recovery_required', step: 'capture_source', allowed: true },
+  { phase: 'recovery_required', step: 'stage_destination', allowed: true },
+  { phase: 'recovery_required', step: 'validate_destination', allowed: true },
+  { phase: 'recovery_required', step: 'quiesce_source', allowed: false },
+  { phase: 'aborting', step: 'abort_source', allowed: true },
+])('offers safe cancellation only at $phase / $step', async ({ phase, step, allowed }) => {
+  const status = {
+    operationId: 'abort-operation',
+    inboundId: 11,
+    sourceNodeId: 0,
+    targetNodeId: 2,
+    phase,
+    step,
+  };
+  let cancelled = false;
+  vi.spyOn(HttpUtil, 'get').mockImplementation(
+    async () => new Msg(true, '', cancelled ? { ...status, phase: 'cancelled', step: '' } : status),
+  );
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async () => {
+    cancelled = true;
+    return new Msg(true);
+  });
+  renderWithProviders(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <MoveInboundModal
+        record={new DBInbound({ id: 11, protocol: 'vless', port: 443 })}
+        nodes={[{ id: 2, name: 'Edge', enable: true } as NodeRecord]}
+        onClose={() => {}}
+        onMoved={async () => {}}
+      />
+    </ConfigProvider>,
+  );
+  if (!allowed) {
+    await screen.findByRole('button', { name: 'Check recovery' });
+    expect(screen.queryByRole('button', { name: 'Safely cancel move' })).not.toBeInTheDocument();
+    return;
+  }
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Safely cancel move' }));
+  expect(post).toHaveBeenCalledWith(
+    '/panel/api/inbounds/move/operation/abort-operation/cancel',
+    undefined,
+    expect.anything(),
+  );
+  expect(await screen.findByRole('button', { name: 'New move' })).toBeVisible();
+});

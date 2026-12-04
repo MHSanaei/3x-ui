@@ -269,3 +269,155 @@ func TestXrayE2ERecoverPendingRemoteMoveRuntimeIntent(t *testing.T) {
 		})
 	}
 }
+
+func TestXrayE2ERecoverLocalMoveQuiescence(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("desired_state_committed_%t", disabled), func(t *testing.T) {
+			db := prepareXrayMoveE2E(t)
+			ctx := t.Context()
+			row := model.Inbound{Tag: "local-recovery", Listen: "127.0.0.1", Port: freeLoopbackPort(t), Enable: true, Protocol: model.VLESS, Settings: `{"decryption":"none","clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`}
+			dest := model.Node{Name: "destination", Address: "192.0.2.1", Port: 2053, Enable: true, Guid: uuid.NewString()}
+			for _, record := range []any{&row, &dest} {
+				if err := db.Create(record).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Take(&row, row.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			clients, err := (&ClientService{}).ListForInbound(db, row.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, digest, err := encodeDisabledMoveStage(row, clients)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := (&XrayService{}).RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+				t.Fatal(err)
+			}
+			first := currentXrayProcess()
+			if err := verifyPostMoveCore(ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			job, err := inboundmove.Reserve(ctx, db, inboundmove.Plan{OperationID: uuid.NewString(), InboundID: row.Id, DestinationNodeID: dest.Id, SnapshotDigest: digest, KeepDisabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []inboundmove.Step{inboundmove.ReserveSource, inboundmove.ReserveDestination, inboundmove.CaptureSource, inboundmove.StageDestination, inboundmove.ValidateDestination} {
+				job, err = inboundmove.AcceptCheckpoint(ctx, db, inboundmove.CheckpointAck{OperationID: job.OperationID, Epoch: job.Epoch, Step: step, EvidenceDigest: digest})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := inboundmove.ClaimPendingStep(ctx, db, job.OperationID, job.Epoch, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if disabled {
+				if err := inboundmove.DisableSourceForMove(ctx, db, job.OperationID, job.Epoch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := inboundmove.RequireRecovery(ctx, db, job.OperationID, job.Epoch, inboundmove.QuiesceSource); err != nil {
+				t.Fatal(err)
+			}
+			blocked := errors.New("destination proof unavailable")
+			if err := recoverLocalQuiescence(ctx, db, job, func() error { return blocked }); !errors.Is(err, blocked) {
+				t.Fatalf("unverified destination: %v", err)
+			}
+			if err := checkMoveSourceListener(ctx, row.Tag, false); !errors.Is(err, xray.ErrInboundStillListening) {
+				t.Fatalf("source listener changed before proof: %v", err)
+			}
+			if err := recoverLocalQuiescence(ctx, db, job, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if err := recoverLocalQuiescence(ctx, db, job, func() error { return nil }); err != nil {
+				t.Fatalf("idempotent recovery: %v", err)
+			}
+			if err := checkMoveSourceListener(ctx, row.Tag, false); err != nil || currentXrayProcess() != first {
+				t.Fatalf("source not quiesced on original core: %v", err)
+			}
+			if err := db.Take(&row, row.Id).Error; err != nil || row.Enable {
+				t.Fatalf("source desired state not disabled: %v", err)
+			}
+			if err := inboundmove.CheckInboundFence(ctx, db, row.Id); !errors.Is(err, inboundmove.ErrReserved) {
+				t.Fatalf("lost fence: %v", err)
+			}
+			got, err := advanceInboundMove(ctx, db, &inboundMoveDriverProbe{}, job.OperationID, job.Epoch)
+			if err != nil || got.PendingStep != string(inboundmove.VerifyDestination) {
+				t.Fatalf("could not resolve exact checkpoint: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestXrayE2EAbortStagedMovePreservesSharedClient(t *testing.T) {
+	db := prepareXrayMoveE2E(t)
+	ctx := t.Context()
+	if err := (&XrayService{}).RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+		t.Fatal(err)
+	}
+	first := currentXrayProcess()
+	if err := verifyPostMoveCore(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	existing := model.Inbound{Tag: "existing-sibling", Port: freeLoopbackPort(t), Protocol: model.VLESS, Settings: `{"decryption":"none","clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`}
+	if err := db.Create(&existing).Error; err != nil {
+		t.Fatal(err)
+	}
+	shared := model.Client{ID: uuid.NewString(), Email: "shared-abort@example.test", SubID: "stable-shared", Enable: true}
+	if err := (&ClientService{}).SyncInbound(db, existing.Id, []model.Client{shared}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: existing.Id, Email: shared.Email, Up: 123, Down: 456, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	clients, err := (&ClientService{}).ListForInbound(db, existing.Id)
+	if err != nil || len(clients) != 1 {
+		t.Fatalf("fixture clients: %v", err)
+	}
+	p := inboundmove.ParticipantRequest{OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), InboundID: 42, Epoch: 7, Role: inboundmove.Destination, Resource: "tag:abort-stage", SnapshotDigest: strings.Repeat("a", 64), KeepDisabled: true, Authority: model.InboundMoveAuthority{CoordinatorIncarnation: strings.Repeat("b", 64), ParticipantIncarnation: inboundmove.CurrentIncarnation(), CredentialDigest: strings.Repeat("c", 64)}}
+	if err := inboundmove.EnrollPeer(ctx, db, p.CoordinatorGUID, p.Authority); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReserveInboundMoveParticipant(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	stage := inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.StageDestination, RequestDigest: p.SnapshotDigest}
+	payload := &MoveStagePayload{Inbound: model.Inbound{Tag: "abort-stage", Port: freeLoopbackPort(t), Protocol: model.VLESS, Settings: `{"decryption":"none","clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`}, Clients: clients}
+	staged, _, err := ApplyInboundMoveParticipant(ctx, stage, payload, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abort := inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.AbortBeforeCutover, RequestDigest: p.SnapshotDigest}
+	for range 2 {
+		receipt, evidence, err := ApplyInboundMoveParticipant(ctx, abort, nil, false)
+		if err != nil || receipt.ActiveResource != nil || evidence.ResultDigest != p.SnapshotDigest {
+			t.Fatalf("abort receipt: %+v, %v", evidence, err)
+		}
+	}
+	var count int64
+	if err := db.Model(&model.Inbound{}).Where("id = ?", staged.LocalInboundID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("staged inbound remains: %d %v", count, err)
+	}
+	if err := db.Model(&model.ClientInbound{}).Where("inbound_id = ?", staged.LocalInboundID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("stage memberships remain: %d %v", count, err)
+	}
+	got, err := (&ClientService{}).ListForInbound(db, existing.Id)
+	if err != nil || len(got) != 1 || got[0].SubID != shared.SubID || got[0].ID != shared.ID {
+		t.Fatalf("shared client changed: %v", err)
+	}
+	var stats xray.ClientTraffic
+	if err := db.Where("email = ?", shared.Email).Take(&stats).Error; err != nil || stats.Up != 123 || stats.Down != 456 || stats.InboundId != existing.Id {
+		t.Fatalf("shared traffic changed: %+v %v", stats, err)
+	}
+	if _, _, err := ApplyInboundMoveParticipant(ctx, inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.ValidateDestination, RequestDigest: p.SnapshotDigest}, nil, false); !errors.Is(err, inboundmove.ErrInvalidPhase) {
+		t.Fatalf("late forward mutation allowed: %v", err)
+	}
+	if currentXrayProcess() != first {
+		t.Fatal("abort restarted core")
+	}
+}

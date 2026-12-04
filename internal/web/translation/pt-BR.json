@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "Cancelar transferência com segurança",
+        "aborting": "Cancelamento pendente. Tente novamente para liberar as reservas; não exclua manualmente a cópia temporária.",
         "title": "Mover para outro nó",
         "destination": "Destino",
         "master": "Principal",

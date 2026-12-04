@@ -37,11 +37,11 @@ func ReadInboundMoveRestoreHistory(db *gorm.DB) (InboundMoveRestoreHistory, erro
 	if active != 0 {
 		return history, ErrInboundMoveRestoreHistory
 	}
-	if err := db.Select("operation_id, id").Where("keep_disabled = ? AND phase = ?", true, "completed").Find(&history.jobs).Error; err != nil {
+	if err := db.Select("operation_id, id, phase").Where("keep_disabled = ? AND phase IN ?", true, []string{"completed", "cancelled"}).Find(&history.jobs).Error; err != nil {
 		return history, err
 	}
 	if err := db.Select("operation_id, role, epoch").
-		Where("keep_disabled = ? AND local_inbound_id > 0 AND active_resource IS NULL", true).Find(&history.participants).Error; err != nil {
+		Where("keep_disabled = ? AND active_resource IS NULL", true).Find(&history.participants).Error; err != nil {
 		return history, err
 	}
 	return history, nil
@@ -63,7 +63,7 @@ func (h InboundMoveRestoreHistory) CheckSQLite(path string) error {
 	for _, job := range h.jobs {
 		var count int64
 		err := db.Model(&model.InboundMoveJob{}).
-			Where("operation_id = ? AND id = ? AND keep_disabled = ? AND phase = ?", job.OperationID, job.Epoch, true, "completed").
+			Where("operation_id = ? AND id = ? AND keep_disabled = ? AND phase = ?", job.OperationID, job.Epoch, true, job.Phase).
 			Count(&count).Error
 		if err != nil || count != 1 {
 			return errors.Join(ErrInboundMoveRestoreHistory, err)
@@ -93,8 +93,11 @@ func (h InboundMoveRestoreHistory) PostgresCommands() (clear, verify string, err
 		if err != nil {
 			return "", "", ErrInboundMoveRestoreHistory
 		}
-		fmt.Fprintf(&sql, "IF NOT EXISTS (SELECT 1 FROM inbound_move_jobs WHERE operation_id = '%s' AND id = %d AND keep_disabled AND phase = 'completed') THEN RAISE EXCEPTION 'backup is missing completed inbound move history'; END IF;\n",
-			operation.String(), job.Epoch)
+		if job.Phase != "completed" && job.Phase != "cancelled" {
+			return "", "", ErrInboundMoveRestoreHistory
+		}
+		fmt.Fprintf(&sql, "IF NOT EXISTS (SELECT 1 FROM inbound_move_jobs WHERE operation_id = '%s' AND id = %d AND keep_disabled AND phase = '%s') THEN RAISE EXCEPTION 'backup is missing %s inbound move history'; END IF;\n",
+			operation.String(), job.Epoch, job.Phase, job.Phase)
 	}
 	for _, receipt := range h.participants {
 		operation, err := uuid.Parse(receipt.OperationID)

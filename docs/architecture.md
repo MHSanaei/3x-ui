@@ -607,6 +607,8 @@ The participant compares its stored inbound configuration and current client mem
 
 A lost reply can be reconciled from the same authenticated participant's durable step receipt. Explicit recovery can retry the exact bound request when the peer has no receipt or verify and finish a pending runtime intent. Changed process or database generations leave in-flight transitions paused with their reservations. Idle enrollment can be refreshed by an administrator with the same credential. The panel's restore endpoints require backups to preserve completed move history and wait for active moves to be resolved. SQLite checks the uploaded image before replacement. PostgreSQL archive restores validate history inside the restore transaction. Replacing a database outside these restore endpoints requires operator reconciliation with the other panel.
 
+For a disabled move that failed before source quiescence, with both reservations acknowledged, the administrator can safely cancel. The coordinator persists the abort direction before sending requests, releases the disabled destination first (deleting only its bound staged inbound after proving its listener absent), then releases the source without changing it. Each release has an exact durable receipt; retrying cancellation after a lost acknowledgement resumes the same abort. The central fence stays until both acknowledgements commit. Once quiescence is uncertain, cancellation is refused; explicit recovery may reverify the bound disabled destination, revalidate the local master source, commit the missing disable and remove only its listener. Independent process/database generation changes remain fail-closed.
+
 ---
 
 ## 9. Build / Test / Lint (verify your changes)

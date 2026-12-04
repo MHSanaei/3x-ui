@@ -320,7 +320,7 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/inbounds/move/operation/:operation/cancel',
-        summary: 'Cancel a move before the executor contacts either participant.',
+        summary: 'Cancel a reservation or safely abort before source quiescence.',
       },
       {
         method: 'POST',

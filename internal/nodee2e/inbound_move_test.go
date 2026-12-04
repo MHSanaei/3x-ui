@@ -174,6 +174,210 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			return
 		}
 	}
+	// Exercise the actual admin cancellation endpoint, authenticated peer
+	// abort and replay after loss of a committed abort acknowledgement.
+	for _, scenario := range []struct {
+		name   string
+		target int
+		peer   *panel
+		staged bool
+	}{
+		{"abort-staged-lost-ack", firstID, first, true},
+		{"abort-before-stage", secondID, second, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
+			input := map[string]any{"destinationId": scenario.target}
+			var preview struct {
+				SnapshotDigest string `json:"snapshotDigest"`
+			}
+			if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/preview", input), &preview); err != nil || preview.SnapshotDigest == "" {
+				t.Fatalf("preview abort: %v", err)
+			}
+			input["snapshotDigest"] = preview.SnapshotDigest
+			var reserved struct {
+				OperationID string `json:"operationId"`
+			}
+			if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/reserve", input), &reserved); err != nil || reserved.OperationID == "" {
+				t.Fatalf("reserve abort: %v", err)
+			}
+			op := "/panel/api/inbounds/move/operation/" + reserved.OperationID
+			before := moveCorePIDs(t, core, master, first, second)
+			if scenario.staged {
+				loseStageReply.Store(true)
+			} else {
+				failBeforeStage.Store(true)
+			}
+			master.call(http.MethodPost, op+"/start", nil)
+			eventually(t, 20*time.Second, "stage recovery before abort", func() (bool, string) {
+				raw := master.call(http.MethodGet, prefix+"/status", nil)
+				return strings.Contains(string(raw), "recovery_required") && strings.Contains(string(raw), "stage_destination"), string(raw)
+			})
+			copies := 0
+			for _, row := range scenario.peer.inbounds() {
+				if row.Tag == original.Tag {
+					copies++
+					if row.Enable {
+						t.Fatal("staged destination enabled")
+					}
+				}
+			}
+			if (copies == 1) != scenario.staged {
+				t.Fatalf("wrong staged count: %d", copies)
+			}
+			waitMovePort(t, port, true)
+			if scenario.staged {
+				loseStageReply.Store(true)
+				reply, err := master.try(http.MethodPost, op+"/cancel", nil)
+				if err == nil && reply.Success {
+					t.Fatal("lost abort response unexpectedly acknowledged")
+				}
+				raw := master.call(http.MethodGet, prefix+"/status", nil)
+				if !strings.Contains(string(raw), "aborting") {
+					t.Fatalf("abort intent not durable: %s", raw)
+				}
+			}
+			master.call(http.MethodPost, op+"/cancel", nil)
+			master.call(http.MethodPost, op+"/cancel", nil)
+			raw := master.call(http.MethodGet, prefix+"/status", nil)
+			if !strings.Contains(string(raw), "cancelled") {
+				t.Fatalf("abort did not complete: %s", raw)
+			}
+			for _, row := range scenario.peer.inbounds() {
+				if row.Tag == original.Tag {
+					t.Fatal("aborted destination remains")
+				}
+			}
+			waitMovePort(t, port, true)
+			if got := moveCorePIDs(t, core, master, first, second); got != before {
+				t.Fatal("abort restarted Xray")
+			}
+			if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
+				t.Fatalf("abort changed usage: %d/%d", up, down)
+			}
+		})
+		if t.Failed() {
+			return
+		}
+	}
+	t.Run("local-recovery-before-disable-commit", func(t *testing.T) {
+		prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
+		input := map[string]any{"destinationId": firstID}
+		var preview struct {
+			SnapshotDigest string `json:"snapshotDigest"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/preview", input), &preview); err != nil || preview.SnapshotDigest == "" {
+			t.Fatalf("preview: %v", err)
+		}
+		input["snapshotDigest"] = preview.SnapshotDigest
+		var reserved struct {
+			OperationID string `json:"operationId"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/reserve", input), &reserved); err != nil || reserved.OperationID == "" {
+			t.Fatalf("reserve: %v", err)
+		}
+		db, err := sql.Open("sqlite3", filepath.Join(master.dir, "db", "x-ui.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(fmt.Sprintf("CREATE TRIGGER fail_local_move_disable BEFORE UPDATE OF enable ON inbounds WHEN OLD.id = %d AND OLD.enable = 1 AND NEW.enable = 0 BEGIN SELECT RAISE(ABORT, 'injected move disable failure'); END", original.Id)); err != nil {
+			t.Fatal(err)
+		}
+		op := "/panel/api/inbounds/move/operation/" + reserved.OperationID
+		before := moveCorePIDs(t, core, master, first, second)
+		master.call(http.MethodPost, op+"/start", nil)
+		eventually(t, 20*time.Second, "local quiesce recovery", func() (bool, string) {
+			raw := master.call(http.MethodGet, prefix+"/status", nil)
+			return strings.Contains(string(raw), "recovery_required") && strings.Contains(string(raw), "quiesce_source"), string(raw)
+		})
+		waitMovePort(t, port, true)
+		reply, err := master.try(http.MethodPost, op+"/cancel", nil)
+		if err == nil && reply.Success {
+			t.Fatal("uncertain quiesce was cancelled")
+		}
+		if _, err := db.Exec("DROP TRIGGER fail_local_move_disable"); err != nil {
+			t.Fatal(err)
+		}
+		master.call(http.MethodPost, op+"/recover", nil)
+		raw := master.call(http.MethodGet, prefix+"/status", nil)
+		if !strings.Contains(string(raw), "completed") {
+			t.Fatalf("local recovery did not complete: %s", raw)
+		}
+		waitMovePort(t, port, false)
+		if got := moveCorePIDs(t, core, master, first, second); got != before {
+			t.Fatal("recovery restarted Xray")
+		}
+		if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
+			t.Fatalf("recovery changed usage: %d/%d", up, down)
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	t.Run("abort-stale-remote-source-after-reservation", func(t *testing.T) {
+		master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/setEnable/%d", original.Id), map[string]any{"enable": true})
+		waitMovePort(t, port, true)
+		prefix := "/panel/api/inbounds/move/" + strconv.Itoa(original.Id)
+		input := map[string]any{"destinationId": secondID}
+		var preview struct {
+			SnapshotDigest string `json:"snapshotDigest"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/preview", input), &preview); err != nil || preview.SnapshotDigest == "" {
+			t.Fatalf("preview: %v", err)
+		}
+		input["snapshotDigest"] = preview.SnapshotDigest
+		var reserved struct {
+			OperationID string `json:"operationId"`
+		}
+		if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/reserve", input), &reserved); err != nil || reserved.OperationID == "" {
+			t.Fatalf("reserve: %v", err)
+		}
+		db, err := sql.Open("sqlite3", filepath.Join(first.dir, "db", "x-ui.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		changed := uuid.NewString()
+		if _, err := db.Exec("UPDATE clients SET uuid = ? WHERE email = ?", changed, email); err != nil {
+			t.Fatal(err)
+		}
+		op := "/panel/api/inbounds/move/operation/" + reserved.OperationID
+		master.call(http.MethodPost, op+"/start", nil)
+		eventually(t, 20*time.Second, "stale capture stops before staging", func() (bool, string) {
+			raw := master.call(http.MethodGet, prefix+"/status", nil)
+			return strings.Contains(string(raw), "recovery_required") && strings.Contains(string(raw), "capture_source"), string(raw)
+		})
+		waitMovePort(t, port, true)
+		master.call(http.MethodPost, op+"/cancel", nil)
+		raw := master.call(http.MethodGet, prefix+"/status", nil)
+		if !strings.Contains(string(raw), "cancelled") {
+			t.Fatalf("remote-source abort: %s", raw)
+		}
+		for _, row := range second.inbounds() {
+			if row.Tag == original.Tag {
+				t.Fatal("stale source staged")
+			}
+		}
+		var uuidAfter string
+		if err := db.QueryRow("SELECT uuid FROM clients WHERE email = ?", email).Scan(&uuidAfter); err != nil || uuidAfter != changed {
+			t.Fatalf("abort overwrote authoritative source: %v", err)
+		}
+		waitMovePort(t, port, true)
+		if _, err := db.Exec("UPDATE clients SET uuid = ? WHERE email = ?", client["id"], email); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 20*time.Second, "fresh preview after cancellation", func() (bool, string) {
+			reply, err := master.try(http.MethodPost, prefix+"/preview", input)
+			if err != nil {
+				return false, err.Error()
+			}
+			return reply.Success, reply.Msg
+		})
+	})
+	if t.Failed() {
+		return
+	}
 	t.Run("source edit after preview refuses the stale move", func(t *testing.T) {
 		const editedEmail = "unsynced-move@example.test"
 		inbound := vlessInbound("unsynced source", freePort(t), &firstID, vlessClient(editedEmail))

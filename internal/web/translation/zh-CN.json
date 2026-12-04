@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "安全取消迁移",
+        "aborting": "取消尚未完成。请重试安全取消以释放预留资源，不要手动删除暂存副本。",
         "title": "迁移到其他节点",
         "destination": "目标",
         "master": "主面板",

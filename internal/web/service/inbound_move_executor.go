@@ -14,7 +14,7 @@ import (
 const inboundMoveRPCTimeout = 10 * time.Second
 
 // inboundMoveStepDriver returns validated evidence from the bound participant.
-// Looking up a step must be read-only even when the participant has no receipt.
+// Background lookup is read-only; an explicit recovery driver may retry the same bound intent.
 type inboundMoveStepDriver interface {
 	ExecuteMoveStep(context.Context, model.InboundMoveJob, inboundmove.Step, *inboundMoveSnapshot) (inboundmove.CheckpointAck, error)
 	LookupMoveStep(context.Context, model.InboundMoveJob, inboundmove.Step) (inboundmove.CheckpointAck, error)
@@ -67,7 +67,14 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 	if err == nil {
 		switch {
 		case quiescing && dispatch.Job.SourceNodeID == 0:
-			ack, err = quiesceLocalMoveSource(stepCtx, dispatch)
+			if recovery, ok := driver.(interface {
+				RecoverLocalQuiescence(context.Context, model.InboundMoveJob) error
+			}); dispatch.LookupOnly && ok {
+				err = recovery.RecoverLocalQuiescence(stepCtx, dispatch.Job)
+			}
+			if err == nil {
+				ack, err = quiesceLocalMoveSource(stepCtx, dispatch)
+			}
 		case dispatch.LookupOnly:
 			ack, err = driver.LookupMoveStep(stepCtx, dispatch.Job, step)
 		default:

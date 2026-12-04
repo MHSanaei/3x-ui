@@ -43,6 +43,10 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
   const [ignoredOperation, setIgnoredOperation] = useState<string>();
   const terminal = status?.phase === 'completed' || status?.phase === 'cancelled';
   const running = status?.phase === 'executing' || status?.phase === 'cleanup_pending';
+  const abortable =
+    status?.phase === 'aborting' ||
+    (status?.phase === 'recovery_required' &&
+      ['capture_source', 'stage_destination', 'validate_destination'].includes(status.step));
 
   useEffect(() => {
     // Do not let a status response issued before a mutation overwrite its
@@ -133,7 +137,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
       );
       if (!result.success) setError(result.msg);
       else if (action === 'start') setStatus({ ...status, phase: 'executing' });
-      else if (action === 'cancel') setStatus({ ...status, phase: 'cancelled' });
+      else if (action === 'cancel') setStatus({ ...status, phase: 'cancelled', step: '' });
     } finally {
       setBusy(false);
     }
@@ -195,6 +199,11 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
                 {t('pages.inbounds.move.start')}
               </Button>
             </>
+          )}
+          {abortable && (
+            <Button danger disabled={busy} onClick={() => void change('cancel')}>
+              {t('pages.inbounds.move.safeAbort')}
+            </Button>
           )}
           {status?.phase === 'recovery_required' && (
             <Button loading={busy} onClick={() => void change('recover')}>
@@ -265,6 +274,9 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
             percent={Math.round((Math.max(steps.indexOf(status.step), 0) / steps.length) * 100)}
             aria-label={t('pages.inbounds.move.progress')}
           />
+        )}
+        {status?.phase === 'aborting' && (
+          <Alert type="warning" title={t('pages.inbounds.move.aborting')} />
         )}
         {status?.phase === 'cleanup_pending' && (
           <Alert type="warning" title={t('pages.inbounds.move.cleanup')} />

@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "Batalkan pemindahan dengan aman",
+        "aborting": "Pembatalan tertunda. Ulangi pembatalan aman untuk melepas reservasi; jangan hapus salinan sementara secara manual.",
         "title": "Pindahkan ke node lain",
         "destination": "Tujuan",
         "master": "Master",

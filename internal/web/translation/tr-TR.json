@@ -308,6 +308,8 @@
     },
     "inbounds": {
       "move": {
+        "safeAbort": "Taşımayı güvenle iptal et",
+        "aborting": "İptal bekliyor. Rezervasyonları serbest bırakmak için güvenli iptali yeniden deneyin; geçici kopyayı elle silmeyin.",
         "title": "Başka bir düğüme taşı",
         "destination": "Hedef",
         "master": "Ana panel",

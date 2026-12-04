@@ -77,14 +77,21 @@ func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.Partici
 		"tag:"+payload.Inbound.Tag != intent.Participant.Resource || !moveSupportsProtocol(payload.Inbound.Protocol)) {
 		return receipt, action, inboundmove.ErrInvalidPlan
 	}
+	// Serialize move-only actions with abort, including a late stage request.
+	moveParticipantRuntimeMu.Lock()
+	defer moveParticipantRuntimeMu.Unlock()
+	if intent.Step == inboundmove.AbortBeforeCutover {
+		if recoverRuntime {
+			return receipt, action, inboundmove.ErrInvalidPlan
+		}
+		return abortMoveParticipant(ctx, intent)
+	}
 	runtimeStep := intent.Step == inboundmove.QuiesceSource || intent.Step == inboundmove.VerifyDestination
 	if recoverRuntime && !runtimeStep {
 		return receipt, action, inboundmove.ErrInvalidPlan
 	}
 	result := intent.RequestDigest
 	if runtimeStep {
-		moveParticipantRuntimeMu.Lock()
-		defer moveParticipantRuntimeMu.Unlock()
 		result = ""
 	}
 	var applied bool
@@ -110,6 +117,11 @@ func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.Partici
 			return confirmMoveParticipantRuntime(ctx, intent, receipt, true)
 		}
 		return checked, evidence, err
+	}
+	if err == nil && !applied && recoverRuntime && intent.Step == inboundmove.VerifyDestination {
+		// An old acknowledgement is not fresh runtime evidence. While the
+		// reservation is still held, verify the same inactive destination.
+		return confirmMoveParticipantRuntime(ctx, intent, receipt, false)
 	}
 	if err != nil || !applied {
 		return receipt, action, err

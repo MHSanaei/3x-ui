@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -256,8 +257,8 @@ func (d disabledInboundMoveDriver) moveStep(ctx context.Context, job model.Inbou
 		if d.retry && errors.Is(err, runtime.ErrInboundMovePeerNoReceipt) {
 			return d.retryMissingReceipt(ctx, job, step)
 		}
-		if d.retry && err == nil && status.Active && status.EvidenceDigest == "" &&
-			(step == inboundmove.QuiesceSource || step == inboundmove.VerifyDestination) {
+		if d.retry && err == nil && status.Active &&
+			(step == inboundmove.VerifyDestination || (step == inboundmove.QuiesceSource && status.EvidenceDigest == "")) {
 			request.RecoverRuntime = true
 			status, err = remote.ApplyInboundMovePeer(ctx, request)
 		}
@@ -275,6 +276,58 @@ func (d disabledInboundMoveDriver) moveStep(ctx context.Context, job model.Inbou
 		return ack, inboundmove.ErrIdentityMismatch
 	}
 	return ack, nil
+}
+
+// Explicit recovery verifies the same disabled destination before retrying
+// the missing local source effect. Background recovery remains read-only.
+func (d disabledInboundMoveDriver) RecoverLocalQuiescence(ctx context.Context, job model.InboundMoveJob) error {
+	if !d.retry {
+		return nil
+	}
+	return recoverLocalQuiescence(ctx, d.db, job, func() error {
+		_, err := d.LookupMoveStep(ctx, job, inboundmove.VerifyDestination)
+		return err
+	})
+}
+
+func recoverLocalQuiescence(ctx context.Context, db *gorm.DB, job model.InboundMoveJob, verifyDestination func() error) error {
+	if err := verifyDestination(); err != nil {
+		return err
+	}
+	if err := submitTrafficWrite(func() error {
+		return inboundmove.RecoverLocalSourceForMove(ctx, db, job.OperationID, job.Epoch, func(tx *gorm.DB, current *model.InboundMoveJob) error {
+			var row model.Inbound
+			if err := tx.Take(&row, current.InboundID).Error; err != nil {
+				return err
+			}
+			if row.NodeID != nil || row.Tag != current.InboundTag || !moveSupportsProtocol(row.Protocol) {
+				return inboundmove.ErrIdentityMismatch
+			}
+			var dependencies int64
+			if err := tx.Model(&model.InboundFallback{}).Where("master_id = ? OR child_id = ?", row.Id, row.Id).Count(&dependencies).Error; err != nil {
+				return err
+			}
+			if dependencies != 0 {
+				return ErrMoveDependencies
+			}
+			clients, err := (&ClientService{}).ListForInbound(tx, row.Id)
+			if err != nil {
+				return err
+			}
+			_, digest, err := encodeDisabledMoveStage(row, clients)
+			if err != nil {
+				return err
+			}
+			if digest != current.SnapshotDigest {
+				return inboundmove.ErrSourceStateChanged
+			}
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	InvalidateSubData()
+	return (&XrayService{}).recoverLocalInboundMoveSource(ctx, job.OperationID, job.Epoch)
 }
 
 func (d disabledInboundMoveDriver) retryMissingReceipt(ctx context.Context, job model.InboundMoveJob, step inboundmove.Step) (inboundmove.CheckpointAck, error) {
@@ -367,7 +420,23 @@ func ExecuteDisabledInboundMove(ctx context.Context, operationID string) error {
 	return executeDisabledInboundMove(ctx, operationID, false)
 }
 
+// One local driver per operation; incarnation fencing prevents a different
+// process generation from taking over the same in-flight operation.
+var disabledMoveDrivers sync.Map
+
+func acquireDisabledMoveDriver(operationID string) (func(), error) {
+	if _, loaded := disabledMoveDrivers.LoadOrStore(operationID, struct{}{}); loaded {
+		return nil, inboundmove.ErrDispatchInProgress
+	}
+	return func() { disabledMoveDrivers.Delete(operationID) }, nil
+}
+
 func executeDisabledInboundMove(ctx context.Context, operationID string, retry bool) error {
+	release, err := acquireDisabledMoveDriver(operationID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	end, ok := BeginDatabaseWork()
 	if !ok {
 		return ErrDatabaseRestoring
@@ -433,7 +502,10 @@ func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, act
 	case "start":
 		return inboundmove.BeginExecution(ctx, db, operationID, job.Epoch)
 	case "cancel":
-		return inboundmove.CancelBeforeExecution(ctx, db, operationID, job.Epoch)
+		if job.Phase == inboundmove.Reserved || job.Phase == inboundmove.Cancelled {
+			return inboundmove.CancelBeforeExecution(ctx, db, operationID, job.Epoch)
+		}
+		return abortDisabledInboundMove(ctx, db, operationID, job.Epoch)
 	case "recover":
 		if job.Phase != inboundmove.RecoveryRequired {
 			return inboundmove.ErrInvalidPhase

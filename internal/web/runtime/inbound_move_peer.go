@@ -13,7 +13,7 @@ import (
 
 const (
 	InboundMovePeerPath    = "/panel/api/inboundMovePeer"
-	InboundMovePeerVersion = 1
+	InboundMovePeerVersion = 2
 )
 
 var (

@@ -66,6 +66,32 @@ func TestInboundMoveRestoreRequiresCompletedHistory(t *testing.T) {
 	if err := history.CheckSQLite(path); err != nil {
 		t.Fatalf("backup with completed history rejected: %v", err)
 	}
+	cancelled := model.InboundMoveJob{Epoch: 52, OperationID: uuid.NewString(), InboundID: 25, KeepDisabled: true, Phase: "cancelled"}
+	unstaged := model.InboundMoveParticipant{OperationID: uuid.NewString(), Role: "destination", CoordinatorGUID: uuid.NewString(), InboundID: 26, Epoch: 53, Resource: "tag:unstaged", KeepDisabled: true}
+	for _, record := range []any{&cancelled, &unstaged} {
+		if err := current.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, err = ReadInboundMoveRestoreHistory(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := history.CheckSQLite(path); !errors.Is(err, ErrInboundMoveRestoreHistory) {
+		t.Fatalf("missing cancelled history accepted: %v", err)
+	}
+	if err := backup.Create(&cancelled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := history.CheckSQLite(path); !errors.Is(err, ErrInboundMoveRestoreHistory) {
+		t.Fatalf("missing unstaged abort receipt accepted: %v", err)
+	}
+	if err := backup.Create(&unstaged).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := history.CheckSQLite(path); err != nil {
+		t.Fatalf("backup with cancelled history rejected: %v", err)
+	}
 	if err := current.Model(&row).Update("active_resource", row.Resource).Error; err != nil {
 		t.Fatal(err)
 	}

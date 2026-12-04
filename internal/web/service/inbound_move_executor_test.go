@@ -183,3 +183,33 @@ func TestInboundMoveLeavesDestinationDisabledForManualActivation(t *testing.T) {
 		t.Fatalf("completed move still fences manual edits: %v", err)
 	}
 }
+
+func TestInboundMoveDriverExcludesConcurrentRecoveryAndAbort(t *testing.T) {
+	operation := uuid.NewString()
+	release, err := acquireDisabledMoveDriver(operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		unlock, err := acquireDisabledMoveDriver(operation)
+		if unlock != nil {
+			unlock()
+		}
+		done <- err
+	}()
+	if err := <-done; !errors.Is(err, inboundmove.ErrDispatchInProgress) {
+		t.Fatalf("same operation admitted concurrently: %v", err)
+	}
+	other, err := acquireDisabledMoveDriver(uuid.NewString())
+	if err != nil {
+		t.Fatalf("unrelated operation was blocked: %v", err)
+	}
+	other()
+	release()
+	again, err := acquireDisabledMoveDriver(operation)
+	if err != nil {
+		t.Fatalf("operation could not be retried: %v", err)
+	}
+	again()
+}

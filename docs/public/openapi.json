@@ -7893,7 +7893,7 @@
         "tags": [
           "Inbounds"
         ],
-        "summary": "Cancel a move before the executor contacts either participant.",
+        "summary": "Cancel a reservation or safely abort before source quiescence.",
         "operationId": "post_panel_api_inbounds_move_operation_operation_cancel",
         "parameters": [
           {

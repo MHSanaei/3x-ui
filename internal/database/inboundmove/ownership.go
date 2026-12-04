@@ -25,6 +25,32 @@ func DisableSourceForMove(ctx context.Context, db *gorm.DB, operationID string, 
 	})
 }
 
+// RecoverLocalSourceForMove authorizes only the missing local disable effect of
+// the same fenced operation. Destination validation must already be durable.
+func RecoverLocalSourceForMove(ctx context.Context, db *gorm.DB, operationID string, epoch int64, verify func(*gorm.DB, *model.InboundMoveJob) error) error {
+	return write(ctx, db, func(tx *gorm.DB) error {
+		var job model.InboundMoveJob
+		if err := lockMoveJob(tx, operationID, epoch, &job); err != nil {
+			return err
+		}
+		if !job.KeepDisabled || job.SourceNodeID != 0 || job.ActiveInboundID == nil || *job.ActiveInboundID != job.InboundID ||
+			job.PendingStep != string(QuiesceSource) || job.Phase != RecoveryRequired || job.StepDispatchUntil == 0 || verify == nil {
+			return ErrInvalidPhase
+		}
+		var validated model.InboundMoveCheckpoint
+		if err := tx.Where("operation_id = ? AND step = ? AND epoch = ?", operationID, ValidateDestination, epoch).Take(&validated).Error; err != nil {
+			return err
+		}
+		if validated.EvidenceDigest != job.SnapshotDigest {
+			return ErrIdentityMismatch
+		}
+		if err := verify(tx, &job); err != nil {
+			return err
+		}
+		return setMoveSourceDisabled(tx, &job)
+	})
+}
+
 func setMoveSourceDisabled(tx *gorm.DB, job *model.InboundMoveJob) error {
 	var inbound model.Inbound
 	if err := locked(tx).Select("id", "node_id", "tag", "enable").Take(&inbound, job.InboundID).Error; err != nil {

@@ -151,7 +151,7 @@ func ReadPeerStepStatus(ctx context.Context, db *gorm.DB, intent ParticipantInte
 	p := intent.Participant
 	if !validAuthority(p.Authority) || !validBinding(p.OperationID, p.SnapshotDigest) ||
 		(intent.Step == "" && intent.RequestDigest != "") ||
-		(intent.Step != "" && (!slices.Contains(participantSteps(p), intent.Step) || !validDigest(intent.RequestDigest))) {
+		(intent.Step != "" && ((!slices.Contains(participantSteps(p), intent.Step) && !(p.KeepDisabled && intent.Step == AbortBeforeCutover)) || !validDigest(intent.RequestDigest))) {
 		return receipt, action, ErrInvalidPlan
 	}
 	err = write(ctx, db, func(tx *gorm.DB) error {

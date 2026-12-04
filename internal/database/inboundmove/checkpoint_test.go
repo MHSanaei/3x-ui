@@ -209,3 +209,63 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 		t.Fatalf("repeating a completed restart: %v", err)
 	}
 }
+
+func TestDisabledMoveSafeAbortRequiresBothReceipts(t *testing.T) {
+	openMoveDB(t)
+	ctx, db := t.Context(), database.GetDB()
+	plan := newPlan(t)
+	plan.KeepDisabled = true
+	job, err := inboundmove.Reserve(ctx, db, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	ack := inboundmove.CheckpointAck{OperationID: job.OperationID, Epoch: job.Epoch, EvidenceDigest: plan.SnapshotDigest}
+	ack.Step = inboundmove.ReserveSource
+	if _, err := inboundmove.AcceptCheckpoint(ctx, db, ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.RequireRecovery(ctx, db, job.OperationID, job.Epoch, inboundmove.ReserveDestination); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inboundmove.BeginAbort(ctx, db, job.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
+		t.Fatalf("abort with uncertain reservation: %v", err)
+	}
+	ack.Step = inboundmove.ReserveDestination
+	if _, err := inboundmove.ResolveCheckpoint(ctx, db, ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.RequireRecovery(ctx, db, job.OperationID, job.Epoch, inboundmove.CaptureSource); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := inboundmove.BeginAbort(ctx, db, job.OperationID, job.Epoch); err != nil || got.Phase != inboundmove.Aborting {
+		t.Fatalf("begin abort: %+v %v", got, err)
+	}
+	ack.Step = inboundmove.AbortSource
+	if _, err := inboundmove.AcceptAbort(ctx, db, ack); !errors.Is(err, inboundmove.ErrInvalidPhase) {
+		t.Fatalf("source released first: %v", err)
+	}
+	ack.Step = inboundmove.AbortDestination
+	if _, err := inboundmove.AcceptAbort(ctx, db, ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.CheckInboundFence(ctx, db, plan.InboundID); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("central fence released early: %v", err)
+	}
+	if got, err := inboundmove.BeginAbort(ctx, db, job.OperationID, job.Epoch); err != nil || got.PendingStep != string(inboundmove.AbortSource) {
+		t.Fatalf("abort resume: %+v %v", got, err)
+	}
+	ack.Step = inboundmove.AbortSource
+	if got, err := inboundmove.AcceptAbort(ctx, db, ack); err != nil || got.Phase != inboundmove.Cancelled || got.ActiveInboundID != nil {
+		t.Fatalf("abort final: %+v %v", got, err)
+	}
+	if err := inboundmove.CheckInboundFence(ctx, db, plan.InboundID); err != nil {
+		t.Fatal(err)
+	}
+	plan.OperationID = uuid.NewString()
+	if next, err := inboundmove.Reserve(ctx, db, plan); err != nil || next.Epoch <= job.Epoch {
+		t.Fatalf("new reservation: %+v %v", next, err)
+	}
+}
