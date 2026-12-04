@@ -22,8 +22,8 @@ func (x *XrayAPI) HasInboundUser(ctx context.Context, email string) (bool, error
 	for _, inbound := range list.GetInbounds() {
 		users, err := client.GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: inbound.GetTag(), Email: email})
 		if err != nil {
-			// Xray uses this exact status for handlers that cannot contain users.
-			if st := status.Convert(err); st.Code() == codes.Unknown && st.Message() == "app/proxyman/command: proxy is not a UserManager" {
+			// The panel's Xray API handler does not serve clients.
+			if st := status.Convert(err); inbound.GetTag() == "api" && st.Code() == codes.Unknown && st.Message() == "app/proxyman/command: proxy is not a UserManager" {
 				continue
 			}
 			return false, err

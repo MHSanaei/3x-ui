@@ -1245,6 +1245,10 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 }
 
 func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (restartNeeded bool, saveErr error) {
+	return s.delInboundClientByEmail(context.Background(), inboundSvc, inboundId, email, keepTraffic, fullDelete, nil)
+}
+
+func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, expectedClientID *int) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundId)
 	defer mutation.close()
@@ -1339,6 +1343,18 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		work = nodeFullClientDelete
 	}
 	if txErr := mutation.commit(oldInbound, work, func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if expectedClientID != nil {
+			var currentID int
+			if err := tx.Model(&model.ClientRecord{}).Select("id").Where("email = ?", email).Scan(&currentID).Error; err != nil {
+				return err
+			}
+			if currentID != *expectedClientID {
+				return errClientDeleteIncarnationChanged
+			}
+		}
 		if !emailShared && !keepTraffic {
 			if e := inboundSvc.DelClientIPs(tx, email); e != nil {
 				logger.Error("Error in delete client IPs")

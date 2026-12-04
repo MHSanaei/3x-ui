@@ -400,11 +400,18 @@ func (l *Local) DeleteClient(context.Context, string) (ClientApplyResult, error)
 	return ClientApplyResult{}, nil
 }
 
-// VerifyClientAbsent checks Xray and refuses verification while sidecar state is unobservable.
+// VerifyClientAbsent checks the target against runtime credential inventories.
 func (l *Local) VerifyClientAbsent(ctx context.Context, email string) (bool, error) {
-	if mtproto.GetManager().HasRunning() || tuic.GetManager().HasRunning() ||
-		amneziawgnet.GetManager().HasRunning() || amneziawgkern.GetManager().HasRunning() {
-		return false, errors.New("sidecar client absence is unverified")
+	if tuic.GetManager().HasClient(email) || amneziawgnet.GetManager().HasClient(email) {
+		return false, nil
+	}
+	if present, known := mtproto.GetManager().ClientPresence(email); !known {
+		return false, errors.New("MTProto runtime inventory is still initializing")
+	} else if present {
+		return false, nil
+	}
+	if present, err := amneziawgkern.GetManager().HasClient(ctx, email); err != nil || present {
+		return false, err
 	}
 	var present bool
 	err := l.withAPI(func(api *xray.XrayAPI) error {

@@ -902,6 +902,14 @@ func (r *Remote) DeleteClient(ctx context.Context, email string) (ClientApplyRes
 	env, err := r.do(ctx, http.MethodPost, path, nil)
 	r.forgetPushedClient(email)
 	if err != nil {
+		var apiErr *remoteAPIError
+		if env != nil && !slices.Contains(env.caps, wirecodec.CapClientDeleteOutcome) && errors.As(err, &apiErr) {
+			absent := fmt.Sprintf("client %q not found in any inbound or client record", email)
+			message := strings.TrimSpace(apiErr.msg)
+			if message == absent || strings.HasSuffix(message, " ("+absent+")") || strings.HasSuffix(message, " ("+absent+"\n)") {
+				return ClientApplyResult{}, errors.New("legacy node reports client missing from storage; upgrade the node to verify runtime deletion")
+			}
+		}
 		return ClientApplyResult{}, err
 	}
 	var result struct {
@@ -914,6 +922,7 @@ func (r *Remote) DeleteClient(ctx context.Context, email string) (ClientApplyRes
 		}
 	}
 	if result.Outcome == nil && !slices.Contains(env.caps, wirecodec.CapClientDeleteOutcome) {
+		// Legacy success means the receiver accepted the write. Older peers do not verify runtime state.
 		return ClientApplyResult{DownstreamPending: result.NodePending}, nil
 	}
 	switch string(result.Outcome) {

@@ -46,12 +46,33 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 			master.start()
 			node.start()
 			var catalogs, lists, compact, full, unchanged, clientAdds atomic.Int32
+			var dropDeleteReply, verifiedDelete atomic.Bool
 			target, err := url.Parse(node.url())
 			if err != nil {
 				t.Fatal(err)
 			}
 			proxy := httputil.NewSingleHostReverseProxy(target)
 			proxy.ModifyResponse = func(response *http.Response) error {
+				if response.Request.URL.Path == "/panel/api/clients/del/matrix-added" && version.compact {
+					if dropDeleteReply.Swap(false) {
+						return fmt.Errorf("fixture dropped the first client-delete response")
+					}
+					body, err := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if err != nil {
+						return err
+					}
+					response.Body = io.NopCloser(bytes.NewReader(body))
+					var result struct {
+						Obj struct {
+							DeleteOutcome string `json:"deleteOutcome"`
+						} `json:"obj"`
+					}
+					if json.Unmarshal(body, &result) == nil && result.Obj.DeleteOutcome == "verified_absent" {
+						verifiedDelete.Store(true)
+					}
+					return nil
+				}
 				if response.Request.URL.Path != "/panel/api/inbounds/trafficSnapshot" || response.StatusCode != http.StatusOK {
 					return nil
 				}
@@ -209,6 +230,14 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 					}
 				}
 			}
+			dropDeleteReply.Store(version.compact)
+			master.call(http.MethodPost, "/panel/api/clients/del/matrix-added", nil)
+			eventually(t, 2*settleTimeout, "delete reaches the node and a lost modern receipt is recovered", func() (bool, string) {
+				ib, ok := node.inboundOnPort(inboundPort)
+				removed := ok && ib.client("matrix-added") == nil
+				verified := verifiedDelete.Load()
+				return removed && (!version.compact || verified), fmt.Sprintf("removed=%v verified=%v", removed, verified)
+			})
 		})
 	}
 }

@@ -352,6 +352,20 @@ func (m *Manager) HasRunning() bool {
 	return len(m.ifaces) > 0
 }
 
+// HasClient checks the peer configuration last successfully applied to each device.
+func (m *Manager) HasClient(email string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, iface := range m.ifaces {
+		for _, peer := range iface.inst.Peers {
+			if peer.Email == email {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Lookup returns the running device and current peer snapshot for diagnostics,
 // tests, and other callers outside the packet-delivery path.
 func (m *Manager) Lookup(id int) (dev *Device, peers *PeerIndex, ok bool) {

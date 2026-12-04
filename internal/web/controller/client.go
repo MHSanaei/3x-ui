@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -334,7 +335,12 @@ func (a *ClientController) delete(c *gin.Context) {
 	}
 	keepTraffic := c.Query("keepTraffic") == "1"
 	clientSvc := a.clientService.TrackNodeApplies()
-	needRestart, err := clientSvc.DeleteByEmail(&a.inboundService, email, keepTraffic)
+	nodeOutcome := c.Query("deleteOutcome") == "1" && c.GetHeader(wirecodec.MasterPushHeader) == "1"
+	deleteCtx := context.Background()
+	if nodeOutcome {
+		deleteCtx = c.Request.Context()
+	}
+	needRestart, err := clientSvc.DeleteByEmailContext(deleteCtx, &a.inboundService, email, keepTraffic)
 	// Flagged before the error check: a partly-applied delete already removed
 	// the client from the inbounds that succeeded, and those need the restart.
 	if needRestart {
@@ -346,8 +352,7 @@ func (a *ClientController) delete(c *gin.Context) {
 		notifyClientsChanged()
 	}
 	response := clientSvc.NodeApplyResponse()
-	if c.Query("deleteOutcome") == "1" && c.GetHeader(wirecodec.MasterPushHeader) == "1" &&
-		(err == nil || service.IsClientAlreadyAbsent(err)) {
+	if nodeOutcome && (err == nil || service.IsClientAlreadyAbsent(err)) {
 		if response == nil {
 			response = &service.ClientNodeApplyResponse{}
 		}

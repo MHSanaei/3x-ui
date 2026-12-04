@@ -5,8 +5,9 @@ import (
 	"errors"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -33,13 +34,11 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	db := database.GetDB().WithContext(ctx)
-	var sidecar int
-	// Configured sidecars can still own credentials before their managers are reattached.
-	if err := db.Model(&model.Inbound{}).Select("1").Where("node_id IS NULL AND protocol IN ?",
-		[]model.Protocol{model.MTProto, model.TUIC, model.AmneziaWG}).Limit(1).Scan(&sidecar).Error; err != nil || sidecar != 0 {
-		return false, err
-	}
 	process := currentXrayProcess()
+	if process == nil || pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() {
+		return false, nil
+	}
+	appliedConfig := process.GetConfig()
 	absent, err := verifier.VerifyClientAbsent(ctx, email)
 	if err != nil {
 		return false, err
@@ -49,13 +48,23 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 		s.SetToNeedReconcile()
 		return false, nil
 	}
-	var obligation int
-	if err := db.Model(&model.NodePendingClientDelete{}).Select("1").Where("email = ?", email).Limit(1).Scan(&obligation).Error; err != nil {
+	var clear bool
+	if err := readNodeSnapshot(db, func(tx *gorm.DB) error {
+		var blocked bool
+		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM clients WHERE email = ?) OR "+
+			"EXISTS(SELECT 1 FROM node_pending_client_deletes WHERE email = ?)", email, email).Scan(&blocked).Error; err != nil || blocked {
+			return err
+		}
+		legacyMemberships, err := (&ClientService{}).findInboundIdsByClientEmail(tx, email)
+		clear = err == nil && len(legacyMemberships) == 0
+		return err
+	}); err != nil {
 		return false, err
 	}
-	var desired int64
-	if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Count(&desired).Error; err != nil {
-		return false, err
+	if !clear || !lock.TryLock() {
+		return false, nil
 	}
-	return obligation == 0 && desired == 0 && process == currentXrayProcess(), ctx.Err()
+	defer lock.Unlock()
+	return process == currentXrayProcess() && appliedConfig == process.GetConfig() &&
+		pendingXrayRestart.Load() == nil && !isNeedXrayReconcile.Load(), ctx.Err()
 }

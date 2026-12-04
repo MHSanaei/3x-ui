@@ -152,6 +152,7 @@ type managed struct {
 	tag          string
 	structuralFP string
 	secretsFP    string
+	clientNames  map[string]struct{}
 	apiPort      int
 	apiToken     string
 	last         map[string]clientCounters
@@ -340,13 +341,20 @@ func (m *Manager) ensureLocked(inst Instance) error {
 			if applySecrets(cur.apiPort, cur.apiToken, inst) {
 				cur.tag = inst.Tag
 				cur.secretsFP = secFP
+				cur.clientNames = inst.clientNames()
 				logger.Infof("mtproto: applied secret update to inbound %d in place", inst.Id)
 				return nil
+			}
+			// An interrupted reload leaves either the old or new secrets loaded.
+			for name := range inst.clientNames() {
+				cur.clientNames[name] = struct{}{}
 			}
 			logger.Warningf("mtproto: live secret update unavailable for inbound %d, restarting", inst.Id)
 			fallthrough
 		case ensureRestart:
-			_ = cur.proc.Stop()
+			if err := cur.proc.Stop(); err != nil && cur.proc.IsRunning() {
+				return err
+			}
 			delete(m.procs, inst.Id)
 		}
 	}
@@ -371,6 +379,7 @@ func (m *Manager) ensureLocked(inst Instance) error {
 		tag:          inst.Tag,
 		structuralFP: structFP,
 		secretsFP:    secFP,
+		clientNames:  inst.clientNames(),
 		apiPort:      apiPort,
 		apiToken:     apiToken,
 		last:         map[string]clientCounters{},
@@ -379,12 +388,37 @@ func (m *Manager) ensureLocked(inst Instance) error {
 	return nil
 }
 
+func (inst Instance) clientNames() map[string]struct{} {
+	names := make(map[string]struct{}, len(inst.Secrets))
+	for _, secret := range inst.Secrets {
+		names[secret.Name] = struct{}{}
+	}
+	return names
+}
+
+// ClientPresence reports whether a managed process could still accept this client.
+func (m *Manager) ClientPresence(email string) (present, known bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cur := range m.procs {
+		if cur.proc.IsRunning() {
+			if _, ok := cur.clientNames[email]; ok {
+				return true, true
+			}
+		}
+	}
+	return false, m.swept
+}
+
 // Remove stops and forgets the mtg process for an inbound id.
 func (m *Manager) Remove(id int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cur, ok := m.procs[id]; ok {
-		_ = cur.proc.Stop()
+		if err := cur.proc.Stop(); err != nil && cur.proc.IsRunning() {
+			logger.Warningf("mtproto: stopping inbound %d failed: %v", id, err)
+			return
+		}
 		delete(m.procs, id)
 		_ = os.Remove(configPathForID(id))
 		logger.Infof("mtproto: stopped mtg for inbound %d", id)
@@ -404,7 +438,10 @@ func (m *Manager) Reconcile(desired []Instance) {
 	}
 	for id, cur := range m.procs {
 		if _, ok := want[id]; !ok {
-			_ = cur.proc.Stop()
+			if err := cur.proc.Stop(); err != nil && cur.proc.IsRunning() {
+				logger.Warningf("mtproto: stopping inbound %d failed: %v", id, err)
+				continue
+			}
 			delete(m.procs, id)
 			_ = os.Remove(configPathForID(id))
 		}

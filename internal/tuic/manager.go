@@ -49,6 +49,18 @@ func (m *Manager) HasRunning() bool {
 	return false
 }
 
+// HasClient checks the live authentication registries, including runtime-only users.
+func (m *Manager) HasClient(email string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, mg := range m.servers {
+		if mg.server != nil && mg.server.IsRunning() && mg.server.users.hasClient(email) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) Ensure(inst Instance) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

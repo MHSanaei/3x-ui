@@ -82,23 +82,33 @@ func applyNodeClientDelete(ctx context.Context, rt runtime.Runtime, row model.No
 }
 
 const nodeClientDeletePage = 200
+const nodeClientDeleteRetryDelay = 30 * time.Second
+
+var ErrNodeClientDeleteCoolingDown = errors.New("node client deletes awaiting the next retry window")
 
 // Reconciliation holds the exclusive node turn while delivering one bounded
 // page. A failed page keeps the node dirty so snapshots cannot readopt clients.
 func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtime) error {
 	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingClientDelete
-	if err := db.Where("node_id = ?", nodeID).Order("last_attempt_at, email").
+	if err := db.Where("node_id = ? AND last_attempt_at <= ?", nodeID, time.Now().Add(-nodeClientDeleteRetryDelay).UnixNano()).Order("last_attempt_at, email").
 		Limit(nodeClientDeletePage).Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) == 0 {
-		return nil
+		return pendingNodeClientDeletes(db, nodeID)
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, nodeClientPushTimeout)
 	defer cancel()
 	var firstErr error
 	for _, row := range rows {
+		if err := sendCtx.Err(); err != nil {
+			return errors.Join(firstErr, err)
+		}
+		// Record the turn before the RPC so a timed-out reply still has a retry window.
+		if err := sameNodeClientDelete(db, row).Update("last_attempt_at", time.Now().UnixNano()).Error; err != nil {
+			return errors.Join(firstErr, err)
+		}
 		applied, _, err := applyNodeClientDelete(sendCtx, rt, row)
 		if applied.DownstreamPending && err == nil {
 			err = errors.New("node client deletion remains pending downstream")
@@ -106,10 +116,6 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
-			}
-			// Rotate a failing row behind entries that have not had a turn.
-			if err := sameNodeClientDelete(db, row).Update("last_attempt_at", time.Now().UnixNano()).Error; err != nil {
-				return errors.Join(firstErr, err)
 			}
 			if sendCtx.Err() != nil {
 				break
@@ -119,15 +125,17 @@ func deliverNodeClientDeletes(ctx context.Context, nodeID int, rt runtime.Runtim
 	if firstErr != nil {
 		return fmt.Errorf("deliver node client deletes: %w", firstErr)
 	}
-	if len(rows) == nodeClientDeletePage {
-		var remaining int64
-		if err := db.Model(&model.NodePendingClientDelete{}).Where("node_id = ?", nodeID).
-			Limit(1).Select("1").Scan(&remaining).Error; err != nil {
-			return err
-		}
-		if remaining != 0 {
-			return errors.New("more node client deletes awaiting delivery")
-		}
+	return pendingNodeClientDeletes(db, nodeID)
+}
+
+func pendingNodeClientDeletes(db *gorm.DB, nodeID int) error {
+	var remaining int
+	if err := db.Model(&model.NodePendingClientDelete{}).Where("node_id = ?", nodeID).
+		Limit(1).Select("1").Scan(&remaining).Error; err != nil {
+		return err
+	}
+	if remaining != 0 {
+		return ErrNodeClientDeleteCoolingDown
 	}
 	return nil
 }

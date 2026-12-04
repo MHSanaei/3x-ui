@@ -578,6 +578,36 @@ func TestNodeWideDeleteSkipsReattachmentSentByQueuedReconcile(t *testing.T) {
 	}
 }
 
+func TestNodeDeleteCommitChecksIncarnationAndCancellation(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	const email = "delete-incarnation@example.test"
+	node := &model.Node{Name: "delete-incarnation", Address: "127.0.0.1", Port: 2096}
+	if err := database.GetDB().Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbound := nodeInbound(t, node.Id, 46023, []model.Client{{
+		Email: email, ID: uuid.NewString(), SubID: "delete-incarnation", Enable: true,
+	}})
+	record := lookupClientRecord(t, email)
+	svc := &ClientService{}
+	inbounds := &InboundService{}
+
+	staleID := record.Id + 1
+	if _, err := svc.delInboundClientByEmail(t.Context(), inbounds, inbound.Id, email, false, true, &staleID); !errors.Is(err, errClientDeleteIncarnationChanged) {
+		t.Fatalf("stale delete reached the current incarnation: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.delInboundClientByEmail(ctx, inbounds, inbound.Id, email, false, true, &record.Id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled delete passed the mutation fence: %v", err)
+	}
+	got, err := inbounds.GetInbound(inbound.Id)
+	if err != nil || !strings.Contains(got.Settings, email) {
+		t.Fatalf("rejected deletions changed the inbound: %v", err)
+	}
+}
+
 func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 	for _, mode := range []string{"expired queue", "lost acknowledgment", "recreated client", "recreated on another node"} {
 		t.Run(mode, func(t *testing.T) {
@@ -707,6 +737,15 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 				if !errors.Is(err, context.DeadlineExceeded) || remoteRecord.Load() || remoteLink.Load() {
 					t.Fatalf("expected remote commit with an uncertain reply: %v", err)
 				}
+				db := database.GetDB().Model(&model.NodePendingClientDelete{}).
+					Where("node_id = ? AND email = ?", node.Id, email)
+				if err := inboundSvc.ReconcileNode(t.Context(), remote, node); !errors.Is(err, ErrNodeClientDeleteCoolingDown) || deletes.Load() != 1 {
+					t.Fatalf("delete retried during cooldown: calls=%d err=%v", deletes.Load(), err)
+				}
+				expired := time.Now().Add(-nodeClientDeleteRetryDelay).UnixNano()
+				if err := db.Update("last_attempt_at", expired).Error; err != nil {
+					t.Fatal(err)
+				}
 				if err := inboundSvc.ReconcileNode(t.Context(), remote, node); err == nil {
 					t.Fatal("reconcile accepted a delete while runtime cleanup was pending")
 				}
@@ -717,6 +756,9 @@ func TestNodeWideDeleteRetriesAfterQueueExpiry(t *testing.T) {
 					t.Fatalf("pending runtime cleanup lost: %d (%v)", pending, err)
 				}
 				runtimePending.Store(false)
+				if err := db.Update("last_attempt_at", expired).Error; err != nil {
+					t.Fatal(err)
+				}
 				wantCalls = 3
 			}
 			if err := inboundSvc.ReconcileNode(t.Context(), remote, node); err != nil {
