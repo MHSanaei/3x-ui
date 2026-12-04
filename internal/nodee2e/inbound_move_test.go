@@ -131,14 +131,29 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			if !found {
 				t.Fatal("master lost the original logical row")
 			}
+			// Require exactly one disabled destination copy, rather than only
+			// checking the copies that happen to be present. A missing remote
+			// destination must fail even if the master's logical row is correct.
 			for _, peer := range []*panel{first, second} {
+				copies := 0
 				for _, row := range peer.inbounds() {
-					if row.Port != port {
+					if row.Port != port && row.Tag != original.Tag {
 						continue
 					}
-					if peer != direction.owner || row.Enable || row.client(email)["id"] != client["id"] {
+					copies++
+					if peer != direction.owner || row.Enable || row.NodeID != nil ||
+						row.Port != port || row.Tag != original.Tag ||
+						row.client(email)["id"] != client["id"] ||
+						row.client(email)["subId"] != "stable-move-sub" {
 						t.Fatalf("unexpected local copy on %s: enabled=%t", peer.name, row.Enable)
 					}
+				}
+				want := 0
+				if peer == direction.owner {
+					want = 1
+				}
+				if copies != want {
+					t.Fatalf("%s has %d copies, want %d", peer.name, copies, want)
 				}
 			}
 			master.call(http.MethodPost, fmt.Sprintf("/panel/api/inbounds/setEnable/%d", original.Id), map[string]any{"enable": true})

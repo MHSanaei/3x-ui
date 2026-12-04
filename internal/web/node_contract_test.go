@@ -254,6 +254,13 @@ func nodeEmails(t *testing.T) []string {
 func TestMasterNodeContract(t *testing.T) {
 	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeNodeSync} {
 		t.Run(scope, func(t *testing.T) {
+			// A temporary SQLite path is already isolated. PostgreSQL needs a
+			// separate schema per scope, including move receipts and API tokens.
+			cleanup, err := testpg.IsolatePackage("node_contract_" + scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(cleanup)
 			node := startContractNode(t)
 			master := node.masterWithToken(t, scope)
 			ctx := context.Background()

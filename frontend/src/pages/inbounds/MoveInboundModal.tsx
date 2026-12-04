@@ -33,7 +33,7 @@ interface Props {
 
 export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Props) {
   const { t } = useTranslation();
-  const sourceID = record.nodeId ?? 0;
+  const [sourceID, setSourceID] = useState(record.nodeId ?? 0);
   const [target, setTarget] = useState<number>();
   const [preview, setPreview] = useState<InboundMovePreview | null>(null);
   const [status, setStatus] = useState<InboundMoveStatus | null>(null);
@@ -45,6 +45,9 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
   const running = status?.phase === 'executing' || status?.phase === 'cleanup_pending';
 
   useEffect(() => {
+    // Do not let a status response issued before a mutation overwrite its
+    // result. Read again immediately once the mutation has settled.
+    if (busy) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function readStatus() {
@@ -77,7 +80,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
       disposed = true;
       clearTimeout(timer);
     };
-  }, [record.id, onMoved, ignoredOperation]);
+  }, [record.id, onMoved, ignoredOperation, busy]);
 
   const destinations = [
     { value: 0, label: t('pages.inbounds.move.master') },
@@ -161,8 +164,13 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
             <Button
               onClick={() => {
                 setIgnoredOperation(status.operationId);
+                setSourceID(
+                  status.phase === 'completed' ? status.targetNodeId : status.sourceNodeId,
+                );
+                setTarget(undefined);
                 setStatus(null);
                 setPreview(null);
+                setError('');
               }}
             >
               {t('pages.inbounds.move.new')}
@@ -243,7 +251,7 @@ export default function MoveInboundModal({ record, nodes, onClose, onMoved }: Pr
                 label: t('pages.inbounds.move.endpoint'),
                 children: (
                   <bdi>
-                    {preview.sourceAddress || preview.sourceName}:{preview.port} â†’{' '}
+                    {preview.sourceAddress || preview.sourceName}:{preview.port} →{' '}
                     {preview.targetAddress || preview.targetName}:{preview.port}
                   </bdi>
                 ),
