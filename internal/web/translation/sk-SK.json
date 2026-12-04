@@ -725,6 +725,7 @@
         "maxClientVerBelowMin": "Najvyššia verzia klienta nesmie byť nižšia ako najnižšia",
         "shortIds": "Krátke ID",
         "realityTargetHint": "Povinné. Cieľ musí obsahovať port (napr. example.com:443). Bez portu sa Xray-core nespustí.",
+        "realityMlkemNote": "Xray-core v26.9.8+ odmieta REALITY handshaky klientov, ktorí neposielajú key share X25519MLKEM768, so záznamom \"REALITY: processed invalid connection\" v logu. Aktualizujte týchto klientov alebo v ručne napísanej konfigurácii Mihomo/Clash nastavte support-x25519mlkem768: true v reality-opts.",
         "realityTargetRequired": "Zadajte cieľ REALITY",
         "tlsCertificateRequired": "Pred uložením importujte certifikát TLS alebo zadajte cestu k jeho súboru",
         "tlsPrivateKeyRequired": "Pred uložením importujte súkromný kľúč TLS alebo zadajte cestu k jeho súboru",

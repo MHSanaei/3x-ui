@@ -723,6 +723,7 @@
         "maxClientVerBelowMin": "حداکثر نسخهٔ کلاینت نباید از حداقل نسخهٔ کلاینت کمتر باشد",
         "shortIds": "Short IDها",
         "realityTargetHint": "الزامی است. باید شامل پورت باشد (مثلاً example.com:443). بدون پورت، Xray-core اجرا نمی‌شود.",
+        "realityMlkemNote": "Xray-core نسخهٔ v26.9.8 و بالاتر، هندشیک REALITY کلاینت‌هایی را که X25519MLKEM768 key share ارسال نمی‌کنند رد می‌کند و در لاگ «REALITY: processed invalid connection» ثبت می‌شود. این کلاینت‌ها را به‌روزرسانی کنید، یا در پیکربندی دستی Mihomo/Clash مقدار support-x25519mlkem768: true را زیر reality-opts تنظیم کنید.",
         "realityTargetRequired": "هدف REALITY الزامی است",
         "tlsCertificateRequired": "پیش از ذخیره، گواهی TLS را وارد کنید یا مسیر فایل آن را بنویسید",
         "tlsPrivateKeyRequired": "پیش از ذخیره، کلید خصوصی TLS را وارد کنید یا مسیر فایل آن را بنویسید",
