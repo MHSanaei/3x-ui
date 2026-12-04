@@ -125,6 +125,32 @@ func ReadParticipantAction(ctx context.Context, db *gorm.DB, intent ParticipantI
 	return result, err
 }
 
+// ReadPeerStepStatus checks the current enrollment and reads participant and
+// step evidence together. A reader never creates or advances either receipt.
+func ReadPeerStepStatus(ctx context.Context, db *gorm.DB, intent ParticipantIntent) (receipt model.InboundMoveParticipant, action model.InboundMoveParticipantAction, err error) {
+	p := intent.Participant
+	if !validAuthority(p.Authority) || !validBinding(p.OperationID, p.SnapshotDigest) ||
+		(intent.Step == "" && intent.RequestDigest != "") ||
+		(intent.Step != "" && (!slices.Contains(participantSteps(p.Role), intent.Step) || !validDigest(intent.RequestDigest))) {
+		return receipt, action, ErrInvalidPlan
+	}
+	err = write(ctx, db, func(tx *gorm.DB) error {
+		receipt, err = lockAuthorizedParticipant(tx, p)
+		if err != nil || intent.Step == "" {
+			return err
+		}
+		action, err = readParticipantAction(tx, p, intent.Step)
+		if err == nil && action.RequestDigest != intent.RequestDigest {
+			return ErrIdentityMismatch
+		}
+		return err
+	})
+	if err != nil {
+		return model.InboundMoveParticipant{}, model.InboundMoveParticipantAction{}, err
+	}
+	return receipt, action, nil
+}
+
 func lockAuthorizedParticipant(tx *gorm.DB, p ParticipantRequest) (model.InboundMoveParticipant, error) {
 	var receipt model.InboundMoveParticipant
 	if err := authorizePeerAction(tx, p); err != nil {

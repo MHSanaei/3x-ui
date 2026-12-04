@@ -315,6 +315,10 @@ func (r *Remote) baseURL() (string, error) {
 }
 
 func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelope, error) {
+	return r.doRequest(ctx, method, path, body, false)
+}
+
+func (r *Remote) doRequest(ctx context.Context, method, path string, body any, refuseRedirects bool) (*envelope, error) {
 	// mtls nodes authenticate via the client certificate, so a bearer token is
 	// optional for them; every other mode still requires one.
 	if r.node.ApiToken == "" && r.node.TlsVerifyMode != "mtls" {
@@ -393,6 +397,11 @@ func (r *Remote) do(ctx context.Context, method, path string, body any) (*envelo
 	client, err := r.httpClient()
 	if err != nil {
 		return nil, err
+	}
+	if refuseRedirects {
+		strict := *client
+		strict.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &strict
 	}
 	resp, err := client.Do(req)
 	if err != nil {

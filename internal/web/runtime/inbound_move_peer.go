@@ -1,0 +1,153 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+)
+
+const (
+	InboundMovePeerPath    = "/panel/api/inboundMovePeer"
+	InboundMovePeerVersion = 1
+)
+
+var (
+	ErrInboundMovePeerConflict    = errors.New("inbound move peer reply did not match the requested binding")
+	ErrInboundMovePeerTLS         = errors.New("inbound moves require a verified HTTPS node connection")
+	ErrInboundMovePeerUnsupported = errors.New("inbound move peer does not expose the required protocol")
+)
+
+type InboundMovePeerIdentity struct {
+	Version     int    `json:"version"`
+	GUID        string `json:"guid"`
+	Incarnation string `json:"incarnation"`
+}
+
+// InboundMovePeerRequest identifies a previously enrolled peer and a single
+// receipt. Authentication data always comes from the transport.
+type InboundMovePeerRequest struct {
+	Peer                   InboundMovePeerIdentity `json:"peer"`
+	CoordinatorGUID        string                  `json:"coordinatorGuid"`
+	CoordinatorIncarnation string                  `json:"coordinatorIncarnation"`
+	OperationID            string                  `json:"operationId"`
+	Epoch                  int64                   `json:"epoch"`
+	InboundID              int                     `json:"inboundId"`
+	Role                   string                  `json:"role"`
+	Resource               string                  `json:"resource"`
+	SnapshotDigest         string                  `json:"snapshotDigest"`
+	Step                   string                  `json:"step,omitempty"`
+	RequestDigest          string                  `json:"requestDigest,omitempty"`
+}
+
+type InboundMovePeerStatus struct {
+	Peer           InboundMovePeerIdentity `json:"peer"`
+	OperationID    string                  `json:"operationId"`
+	Epoch          int64                   `json:"epoch"`
+	InboundID      int                     `json:"inboundId"`
+	Role           string                  `json:"role"`
+	Resource       string                  `json:"resource"`
+	SnapshotDigest string                  `json:"snapshotDigest"`
+	Step           string                  `json:"step,omitempty"`
+	RequestDigest  string                  `json:"requestDigest,omitempty"`
+	EvidenceDigest string                  `json:"evidenceDigest,omitempty"`
+	Active         bool                    `json:"active"`
+}
+
+type InboundMovePeerRecoveryRequest struct {
+	Peer            InboundMovePeerIdentity `json:"peer"`
+	CoordinatorGUID string                  `json:"coordinatorGuid"`
+	InboundID       int                     `json:"inboundId"`
+}
+
+type InboundMovePeerRecoveryStatus struct {
+	Peer     InboundMovePeerIdentity          `json:"peer"`
+	Evidence inboundmove.PeerRecoveryEvidence `json:"evidence"`
+}
+
+func (r *Remote) ReadInboundMoveRecovery(ctx context.Context, req InboundMovePeerRecoveryRequest) (InboundMovePeerRecoveryStatus, error) {
+	var status InboundMovePeerRecoveryStatus
+	if err := r.requireMovePeerTLS(); err != nil {
+		return status, err
+	}
+	if req.Peer.Version != InboundMovePeerVersion || req.Peer.GUID == "" || req.Peer.GUID != r.node.Guid {
+		return status, ErrInboundMovePeerConflict
+	}
+	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+"/recoveryStatus", req, true)
+	if err != nil {
+		return status, err
+	}
+	if err := json.Unmarshal(env.Obj, &status); err != nil || status.Peer != req.Peer ||
+		status.Evidence.CoordinatorGUID != req.CoordinatorGUID || status.Evidence.InboundID != req.InboundID {
+		return InboundMovePeerRecoveryStatus{}, ErrInboundMovePeerConflict
+	}
+	return status, nil
+}
+
+func (r *Remote) IdentifyInboundMovePeer(ctx context.Context) (InboundMovePeerIdentity, error) {
+	var peer InboundMovePeerIdentity
+	if err := r.requireMovePeerTLS(); err != nil {
+		return peer, err
+	}
+	env, err := r.doRequest(ctx, http.MethodGet, InboundMovePeerPath+"/identity", nil, true)
+	if err != nil {
+		var status *remoteHTTPError
+		if errors.As(err, &status) && (status.code == http.StatusNotFound || status.code == http.StatusMethodNotAllowed) {
+			return peer, ErrInboundMovePeerUnsupported
+		}
+		return peer, err
+	}
+	if err := json.Unmarshal(env.Obj, &peer); err != nil ||
+		peer.Version != InboundMovePeerVersion || peer.GUID == "" || peer.GUID != r.node.Guid || len(peer.Incarnation) != 64 {
+		return InboundMovePeerIdentity{}, ErrInboundMovePeerConflict
+	}
+	return peer, nil
+}
+
+func (r *Remote) ReserveInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
+	status, err := r.inboundMovePeerStatus(ctx, "/reserve", req)
+	if err == nil && !status.Active {
+		return InboundMovePeerStatus{}, ErrInboundMovePeerConflict
+	}
+	return status, err
+}
+
+func (r *Remote) LookupInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
+	return r.inboundMovePeerStatus(ctx, "/status", req)
+}
+
+func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
+	var status InboundMovePeerStatus
+	if err := r.requireMovePeerTLS(); err != nil {
+		return status, err
+	}
+	if req.Peer.Version != InboundMovePeerVersion || req.Peer.GUID == "" || req.Peer.GUID != r.node.Guid {
+		return status, ErrInboundMovePeerConflict
+	}
+	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+suffix, req, true)
+	if err != nil {
+		return status, err
+	}
+	if err := json.Unmarshal(env.Obj, &status); err != nil ||
+		status.Peer != req.Peer || status.OperationID != req.OperationID || status.Epoch != req.Epoch || status.InboundID != req.InboundID ||
+		status.Role != req.Role || status.Resource != req.Resource || status.SnapshotDigest != req.SnapshotDigest ||
+		status.Step != req.Step || status.RequestDigest != req.RequestDigest {
+		return InboundMovePeerStatus{}, ErrInboundMovePeerConflict
+	}
+	return status, nil
+}
+
+func (r *Remote) requireMovePeerTLS() error {
+	if strings.EqualFold(r.node.Scheme, "http") {
+		return ErrInboundMovePeerTLS
+	}
+	switch r.node.TlsVerifyMode {
+	case "", "verify", "pin", "mtls":
+		return nil
+	default:
+		return ErrInboundMovePeerTLS
+	}
+}
