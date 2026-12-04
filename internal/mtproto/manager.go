@@ -346,6 +346,7 @@ func (m *Manager) ensureLocked(inst Instance) error {
 				return nil
 			}
 			// An interrupted reload leaves either the old or new secrets loaded.
+			cur.secretsFP = ""
 			for name := range inst.clientNames() {
 				cur.clientNames[name] = struct{}{}
 			}

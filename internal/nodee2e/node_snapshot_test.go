@@ -57,12 +57,10 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 					if dropDeleteReply.Swap(false) {
 						return fmt.Errorf("fixture dropped the first client-delete response")
 					}
-					body, err := io.ReadAll(response.Body)
-					_ = response.Body.Close()
+					body, err := matrixResponseJSON(response)
 					if err != nil {
 						return err
 					}
-					response.Body = io.NopCloser(bytes.NewReader(body))
 					var result struct {
 						Obj struct {
 							DeleteOutcome string `json:"deleteOutcome"`
@@ -76,23 +74,9 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 				if response.Request.URL.Path != "/panel/api/inbounds/trafficSnapshot" || response.StatusCode != http.StatusOK {
 					return nil
 				}
-				data, err := io.ReadAll(response.Body)
-				_ = response.Body.Close()
+				data, err := matrixResponseJSON(response)
 				if err != nil {
 					return err
-				}
-				response.Body = io.NopCloser(bytes.NewReader(data))
-				if response.Header.Get("Content-Encoding") == "gzip" {
-					reader, err := gzip.NewReader(bytes.NewReader(data))
-					if err != nil {
-						return err
-					}
-					decoded, readErr := io.ReadAll(reader)
-					_ = reader.Close()
-					if readErr != nil {
-						return readErr
-					}
-					data = decoded
 				}
 				var env struct {
 					Obj struct {
@@ -240,4 +224,22 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 			})
 		})
 	}
+}
+
+func matrixResponseJSON(response *http.Response) ([]byte, error) {
+	data, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(data))
+	if response.Header.Get("Content-Encoding") != "gzip" {
+		return data, nil
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	return io.ReadAll(reader)
 }
