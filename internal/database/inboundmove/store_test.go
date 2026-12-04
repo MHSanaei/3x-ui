@@ -81,7 +81,7 @@ func TestReservationsSurviveLostReplyAndProcessRestart(t *testing.T) {
 	if err := inboundmove.BeginExecution(ctx, db, plan.OperationID, job.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	if err := inboundmove.RequireRecovery(ctx, db, plan.OperationID, job.Epoch); err != nil {
+	if err := inboundmove.RequireRecovery(ctx, db, plan.OperationID, job.Epoch, inboundmove.ReserveSource); err != nil {
 		t.Fatal(err)
 	}
 	if err := inboundmove.CancelBeforeExecution(ctx, db, plan.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {

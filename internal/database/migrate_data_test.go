@@ -356,10 +356,28 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 		OperationID: jobs[1].OperationID, Step: "quiesce_source", Epoch: jobs[1].Epoch,
 		EvidenceDigest: strings.Repeat("b", 64),
 	}
+	authority := model.InboundMoveAuthority{
+		CoordinatorIncarnation: strings.Repeat("c", 64),
+		ParticipantIncarnation: strings.Repeat("d", 64),
+		CredentialDigest:       strings.Repeat("e", 64),
+	}
+	peer := model.InboundMovePeer{
+		CoordinatorGUID: "coordinator", CoordinatorIncarnation: authority.CoordinatorIncarnation,
+		ParticipantIncarnation: authority.ParticipantIncarnation, CredentialDigest: authority.CredentialDigest,
+		RecoveryRequired: true,
+	}
+	action := model.InboundMoveParticipantAction{
+		OperationID: jobs[1].OperationID, Role: "source", Epoch: jobs[1].Epoch, Step: "quiesce_source",
+		RequestDigest: digest, ResultDigest: checkpoint.EvidenceDigest,
+	}
+	receipts[2].Authority = authority
+	jobs[1].CoordinatorIncarnation = authority.CoordinatorIncarnation
 	jobs[1].PendingStep = "account_source"
 	require(src.Create(&jobs).Error)
 	require(src.Create(&receipts).Error)
 	require(src.Create(&checkpoint).Error)
+	require(src.Create(&peer).Error)
+	require(src.Create(&action).Error)
 
 	checkCopied := func(db *gorm.DB) {
 		t.Helper()
@@ -377,6 +395,16 @@ func TestMigrateData_InboundMoveReservationsRoundTrip(t *testing.T) {
 		require(db.Take(&copiedCheckpoint).Error)
 		if copiedCheckpoint != checkpoint {
 			t.Fatalf("%s checkpoint = %+v, want %+v", db.Name(), copiedCheckpoint, checkpoint)
+		}
+		var copiedPeer model.InboundMovePeer
+		require(db.Take(&copiedPeer).Error)
+		if copiedPeer != peer {
+			t.Fatalf("%s peer recovery record = %+v, want %+v", db.Name(), copiedPeer, peer)
+		}
+		var copiedAction model.InboundMoveParticipantAction
+		require(db.Take(&copiedAction).Error)
+		if copiedAction != action {
+			t.Fatalf("%s participant action = %+v, want %+v", db.Name(), copiedAction, action)
 		}
 	}
 	generate := func(db *gorm.DB, id int, operationID string) model.InboundMoveJob {

@@ -120,7 +120,7 @@ func lockMoveJob(tx *gorm.DB, operationID string, epoch int64, job *model.Inboun
 	if job.Epoch != epoch {
 		return ErrIdentityMismatch
 	}
-	return nil
+	return checkCoordinatorIncarnation(job.CoordinatorIncarnation)
 }
 
 func checkDestinationOwnership(tx *gorm.DB, job *model.InboundMoveJob) error {

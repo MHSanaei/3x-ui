@@ -71,3 +71,47 @@ func TestInboundMoveFenceProtectsOrdinaryEditsAndBulkDelete(t *testing.T) {
 		t.Fatalf("delete after releasing the reservation: %v", err)
 	}
 }
+
+func TestInboundMoveFenceProtectsNodeAdministration(t *testing.T) {
+	db := initNodeSnapshotDB(t, t.TempDir()+"/move-node-fence.db")
+	source := model.Node{Name: "source", Scheme: "https", Address: "192.0.2.1", Port: 2053, Enable: true}
+	destination := model.Node{Name: "destination", Scheme: "https", Address: "192.0.2.2", Port: 2053, Enable: true}
+	unrelated := model.Node{Name: "unrelated", Address: "192.0.2.3", Port: 2053, Enable: true}
+	for _, node := range []*model.Node{&source, &destination, &unrelated} {
+		if err := db.Create(node).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbound := model.Inbound{Tag: "reserved-remote", Port: 4443, NodeID: &source.Id}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	job, err := inboundmove.Reserve(t.Context(), db, inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, SourceNodeID: source.Id, DestinationNodeID: destination.Id,
+		SnapshotDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &NodeService{}
+	if err := svc.Delete(destination.Id); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("delete unpopulated destination while reserved = %v", err)
+	}
+	if err := svc.SetEnable(source.Id, false); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("disable source while reserved = %v", err)
+	}
+	edit := destination
+	edit.Address = "192.0.2.4"
+	if err := svc.Update(destination.Id, &edit); !errors.Is(err, inboundmove.ErrReserved) {
+		t.Fatalf("edit destination transport while reserved = %v", err)
+	}
+	if err := svc.Delete(unrelated.Id); err != nil {
+		t.Fatalf("delete unrelated node: %v", err)
+	}
+	if err := inboundmove.CancelBeforeExecution(t.Context(), db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Delete(destination.Id); err != nil {
+		t.Fatalf("delete destination after release: %v", err)
+	}
+}

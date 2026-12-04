@@ -101,6 +101,8 @@ func allModels() []any {
 		&model.InboundMoveJob{},
 		&model.InboundMoveCheckpoint{},
 		&model.InboundMoveParticipant{},
+		&model.InboundMoveParticipantAction{},
+		&model.InboundMovePeer{},
 	}
 }
 

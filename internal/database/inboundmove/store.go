@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -36,11 +37,12 @@ var (
 
 // Plan binds an idempotency key to a logical inbound and a preview digest. Node ID zero denotes the master.
 type Plan struct {
-	OperationID       string
-	InboundID         int
-	SourceNodeID      int
-	DestinationNodeID int
-	SnapshotDigest    string
+	OperationID            string
+	InboundID              int
+	SourceNodeID           int
+	DestinationNodeID      int
+	SnapshotDigest         string
+	CoordinatorIncarnation string
 }
 
 // Reserve claims the current inbound for one move. A replay returns the original job, even after cancellation.
@@ -49,7 +51,13 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 		p.DestinationNodeID < 0 || p.SourceNodeID == p.DestinationNodeID {
 		return job, ErrInvalidPlan
 	}
+	if p.CoordinatorIncarnation != "" && !validDigest(p.CoordinatorIncarnation) {
+		return job, ErrInvalidPlan
+	}
 	err = write(ctx, db, func(tx *gorm.DB) error {
+		if err := checkCoordinatorIncarnation(p.CoordinatorIncarnation); err != nil {
+			return err
+		}
 		if p.SourceNodeID == 0 || p.DestinationNodeID == 0 {
 			if err := lockLocalRestartAdmission(tx); err != nil {
 				return err
@@ -63,13 +71,18 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 				return err
 			}
 		}
+		for _, id := range []int{min(p.SourceNodeID, p.DestinationNodeID), max(p.SourceNodeID, p.DestinationNodeID)} {
+			if err := lockNodeMoveAdmission(tx, id); err != nil {
+				return err
+			}
+		}
 		if err := checkCurrentHosts(tx, p); err != nil {
 			return err
 		}
 		job = model.InboundMoveJob{
 			OperationID: p.OperationID, InboundID: p.InboundID, ActiveInboundID: &p.InboundID,
 			SourceNodeID: p.SourceNodeID, DestinationNodeID: p.DestinationNodeID,
-			SnapshotDigest: p.SnapshotDigest, Phase: Reserved,
+			SnapshotDigest: p.SnapshotDigest, Phase: Reserved, CoordinatorIncarnation: p.CoordinatorIncarnation,
 		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&job)
 		if result.Error != nil || result.RowsAffected == 1 {
@@ -96,7 +109,8 @@ func findJob(tx *gorm.DB, p Plan, job *model.InboundMoveJob) (bool, error) {
 		return false, err
 	}
 	if existing.InboundID != p.InboundID || existing.SourceNodeID != p.SourceNodeID ||
-		existing.DestinationNodeID != p.DestinationNodeID || existing.SnapshotDigest != p.SnapshotDigest {
+		existing.DestinationNodeID != p.DestinationNodeID || existing.SnapshotDigest != p.SnapshotDigest ||
+		existing.CoordinatorIncarnation != p.CoordinatorIncarnation {
 		return true, ErrIdentityMismatch
 	}
 	*job = existing
@@ -145,14 +159,59 @@ func CheckInboundFence(ctx context.Context, db *gorm.DB, inboundID int) error {
 	return nil
 }
 
+// GuardNodeMutation orders a node configuration mutation against reservation creation.
+// The caller must use the same write transaction for this check and the mutation.
+func GuardNodeMutation(tx *gorm.DB, id int) error {
+	if id <= 0 {
+		return nil
+	}
+	if err := lockNodeMoveAdmission(tx, id); err != nil {
+		return err
+	}
+	var epoch int64
+	result := tx.Model(&model.InboundMoveJob{}).Select("id").
+		Where("active_inbound_id IS NOT NULL AND (source_node_id = ? OR destination_node_id = ?)", id, id).
+		Limit(1).Scan(&epoch)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 0 {
+		return ErrReserved
+	}
+	return nil
+}
+
+func lockNodeMoveAdmission(tx *gorm.DB, id int) error {
+	if id <= 0 || tx.Name() != database.DialectPostgres {
+		return nil
+	}
+	return tx.Exec("SELECT pg_advisory_xact_lock(?, hashtext(?))", 0x584d4e44, strconv.Itoa(id)).Error
+}
+
 // BeginExecution records intent before a participant call. Replaying it does not authorize replaying an RPC.
 func BeginExecution(ctx context.Context, db *gorm.DB, operationID string, epoch int64) error {
 	return transition(ctx, db, operationID, epoch, Reserved, Executing)
 }
 
-// RequireRecovery keeps the reservation when a participant's state is uncertain.
-func RequireRecovery(ctx context.Context, db *gorm.DB, operationID string, epoch int64) error {
-	return transition(ctx, db, operationID, epoch, Executing, RecoveryRequired)
+// RequireRecovery keeps the reservation when the current step lacks verified participant evidence.
+func RequireRecovery(ctx context.Context, db *gorm.DB, operationID string, epoch int64, step Step) error {
+	return write(ctx, db, func(tx *gorm.DB) error {
+		var job model.InboundMoveJob
+		if err := lockMoveJob(tx, operationID, epoch, &job); err != nil {
+			return err
+		}
+		if step == "" || job.PendingStep != string(step) || job.ActiveInboundID == nil {
+			return ErrInvalidPhase
+		}
+		switch job.Phase {
+		case Executing, CleanupPending:
+			return tx.Model(&job).Update("phase", RecoveryRequired).Error
+		case RecoveryRequired:
+			return nil
+		default:
+			return ErrInvalidPhase
+		}
+	})
 }
 
 // CancelBeforeExecution frees a reservation only before any participant call could have started.
@@ -163,11 +222,8 @@ func CancelBeforeExecution(ctx context.Context, db *gorm.DB, operationID string,
 func transition(ctx context.Context, db *gorm.DB, operationID string, epoch int64, from, to string) error {
 	return write(ctx, db, func(tx *gorm.DB) error {
 		var job model.InboundMoveJob
-		if err := locked(tx).Where("operation_id = ?", operationID).Take(&job).Error; err != nil {
+		if err := lockMoveJob(tx, operationID, epoch, &job); err != nil {
 			return err
-		}
-		if job.Epoch != epoch {
-			return ErrIdentityMismatch
 		}
 		if job.Phase == to {
 			return nil
@@ -195,6 +251,7 @@ type ParticipantRequest struct {
 	Role            string
 	Resource        string
 	SnapshotDigest  string
+	Authority       model.InboundMoveAuthority
 }
 
 // ReserveParticipant durably reserves the resource before staging or quiescing an inbound.
@@ -205,6 +262,9 @@ func ReserveParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) 
 		return receipt, ErrInvalidPlan
 	}
 	err = write(ctx, db, func(tx *gorm.DB) error {
+		if err := authorizePeerAction(tx, p); err != nil {
+			return err
+		}
 		if err := lockParticipantEpoch(tx, p); err != nil {
 			return err
 		}
@@ -227,7 +287,7 @@ func ReserveParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) 
 		receipt = model.InboundMoveParticipant{
 			OperationID: p.OperationID, Role: p.Role, CoordinatorGUID: p.CoordinatorGUID,
 			InboundID: p.InboundID, Epoch: p.Epoch, Resource: p.Resource,
-			ActiveResource: &p.Resource, SnapshotDigest: p.SnapshotDigest,
+			ActiveResource: &p.Resource, SnapshotDigest: p.SnapshotDigest, Authority: p.Authority,
 		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&receipt)
 		if result.Error != nil || result.RowsAffected == 1 {
@@ -247,6 +307,9 @@ func ReserveParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) 
 // ReleaseParticipant releases the exact receipt. The caller must have proved that its reservation is safe to release.
 func ReleaseParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) error {
 	return write(ctx, db, func(tx *gorm.DB) error {
+		if err := authorizePeerAction(tx, p); err != nil {
+			return err
+		}
 		var receipt model.InboundMoveParticipant
 		found, err := findParticipant(locked(tx), p, &receipt)
 		if err != nil {
@@ -257,6 +320,9 @@ func ReleaseParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) 
 		}
 		if receipt.ActiveResource == nil {
 			return nil
+		}
+		if p.Authority != (model.InboundMoveAuthority{}) {
+			return ErrInvalidPhase
 		}
 		return tx.Model(&receipt).Update("active_resource", nil).Error
 	})
@@ -278,6 +344,9 @@ func RecordSourceBatch(tx *gorm.DB, p ParticipantRequest, batchID string) (bool,
 	if p.Role != Source || !validBinding(batchID, p.SnapshotDigest) {
 		return false, ErrInvalidPlan
 	}
+	if err := authorizePeerAction(tx, p); err != nil {
+		return false, err
+	}
 	var receipt model.InboundMoveParticipant
 	found, err := findParticipant(locked(tx), p, &receipt)
 	if err != nil {
@@ -291,6 +360,15 @@ func RecordSourceBatch(tx *gorm.DB, p ParticipantRequest, batchID string) (bool,
 	}
 	if receipt.ActiveResource == nil || receipt.SourceBatchID != "" {
 		return false, ErrInvalidPhase
+	}
+	if p.Authority != (model.InboundMoveAuthority{}) {
+		action, err := readParticipantAction(tx, p, AccountSource)
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && action.ResultDigest != "") {
+			return false, ErrInvalidPhase
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Model(&receipt).Update("source_batch_id", batchID).Error; err != nil {
 		return false, err
@@ -308,7 +386,7 @@ func findParticipant(tx *gorm.DB, p ParticipantRequest, receipt *model.InboundMo
 		return false, err
 	}
 	if existing.CoordinatorGUID != p.CoordinatorGUID || existing.InboundID != p.InboundID || existing.Epoch != p.Epoch ||
-		existing.Resource != p.Resource || existing.SnapshotDigest != p.SnapshotDigest {
+		existing.Resource != p.Resource || existing.SnapshotDigest != p.SnapshotDigest || existing.Authority != p.Authority {
 		return true, ErrIdentityMismatch
 	}
 	*receipt = existing
@@ -339,10 +417,14 @@ func locked(tx *gorm.DB) *gorm.DB {
 
 func validBinding(operationID, digest string) bool {
 	id, err := uuid.Parse(operationID)
-	if err != nil || id == uuid.Nil || id.String() != operationID || len(digest) != 64 {
+	return err == nil && id != uuid.Nil && id.String() == operationID && validDigest(digest)
+}
+
+func validDigest(digest string) bool {
+	if len(digest) != 64 {
 		return false
 	}
-	_, err = hex.DecodeString(digest)
+	_, err := hex.DecodeString(digest)
 	return err == nil && strings.ToLower(digest) == digest
 }
 

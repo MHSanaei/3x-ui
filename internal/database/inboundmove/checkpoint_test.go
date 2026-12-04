@@ -35,7 +35,10 @@ func TestMoveCheckpointsRecoverByExactReceiptAndKeepTheFence(t *testing.T) {
 	if got, err := inboundmove.AcceptCheckpoint(ctx, db, reservation); err != nil || got.PendingStep != string(inboundmove.ReserveDestination) {
 		t.Fatalf("source receipt = %+v, %v", got, err)
 	}
-	if err := inboundmove.RequireRecovery(ctx, db, move.OperationID, move.Epoch); err != nil {
+	if err := inboundmove.RequireRecovery(ctx, db, move.OperationID, move.Epoch, inboundmove.ReserveSource); !errors.Is(err, inboundmove.ErrInvalidPhase) {
+		t.Fatalf("late failure of an acknowledged step triggered recovery: %v", err)
+	}
+	if err := inboundmove.RequireRecovery(ctx, db, move.OperationID, move.Epoch, inboundmove.ReserveDestination); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.InitDB(path); err != nil {
@@ -109,7 +112,13 @@ func TestOwnershipAndCleanupMustFinishBeforePostMoveRestart(t *testing.T) {
 	if _, err := inboundmove.BeginPostMoveRestart(ctx, db, move.OperationID, move.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
 		t.Fatalf("restart during cleanup: %v", err)
 	}
-	accept(inboundmove.CleanupSource)
+	if err := inboundmove.RequireRecovery(ctx, db, move.OperationID, move.Epoch, inboundmove.CleanupSource); err != nil {
+		t.Fatalf("record uncertain cleanup: %v", err)
+	}
+	ack.Step = inboundmove.CleanupSource
+	if got, err := inboundmove.ResolveCheckpoint(ctx, db, ack); err != nil || got.Phase != inboundmove.CleanupPending || got.ActiveInboundID == nil {
+		t.Fatalf("verified cleanup = %+v, %v, want ownership and release fence intact", got, err)
+	}
 	accept(inboundmove.ReleaseSource)
 	if got := accept(inboundmove.ReleaseDestination); got.Phase != inboundmove.Completed || got.ActiveInboundID != nil || got.PendingStep != "" {
 		t.Fatalf("completion = %+v, want no remaining reservation", got)
