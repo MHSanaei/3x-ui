@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import NodeList from '@/pages/nodes/NodeList';
 import NodeNetworkSpeed from '@/pages/nodes/NodeNetworkSpeed';
@@ -63,8 +63,8 @@ describe('node metric availability', () => {
       />,
     );
     expect(screen.getByText('0.0%')).not.toBeNull();
-    const cell = within(screen.getAllByRole('row')[1]).getByTitle('Uptime');
-    expect(cell.textContent).toBe('Up —');
+    const uptime = screen.getAllByRole('row')[1].querySelector('[data-label="Uptime"]');
+    expect(uptime?.textContent).toBe('—');
   });
 });
 
