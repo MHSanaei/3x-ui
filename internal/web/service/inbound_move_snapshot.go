@@ -38,19 +38,20 @@ func readInboundMoveSnapshot(ctx context.Context, db *gorm.DB, operationID strin
 			return inboundmove.ErrPeerRecovery
 		}
 		stagingDisabled := job.KeepDisabled && step == inboundmove.StageDestination
-		if job.ActiveInboundID == nil || *job.ActiveInboundID != job.InboundID || job.Phase != inboundmove.Executing ||
+		capturePhase := job.Phase == inboundmove.Executing || (job.KeepDisabled && job.Phase == inboundmove.RecoveryRequired)
+		if job.ActiveInboundID == nil || *job.ActiveInboundID != job.InboundID || !capturePhase ||
 			job.PendingStep != string(step) || (step != inboundmove.CaptureSource && !stagingDisabled) {
 			return inboundmove.ErrInvalidPhase
 		}
 		if err := tx.Take(&snap.Inbound, job.InboundID).Error; err != nil {
 			return err
 		}
-		if stagingDisabled && snap.Inbound.Enable {
-			return inboundmove.ErrInvalidPhase
-		}
 		if job.KeepDisabled {
 			snap.Inbound.Up = 0
 			snap.Inbound.Down = 0
+			if stagingDisabled {
+				snap.Inbound.Enable = false
+			}
 		}
 		source := 0
 		if snap.Inbound.NodeID != nil {

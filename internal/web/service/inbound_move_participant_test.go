@@ -38,15 +38,15 @@ func TestInboundMoveParticipantStagesOneInactiveCopyAndFencesManualEnable(t *tes
 	}
 	intent := inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.StageDestination, RequestDigest: strings.Repeat("d", 64)}
 	payload.Inbound.Enable = true
-	if _, _, err := ApplyInboundMoveParticipant(ctx, intent, &payload); !errors.Is(err, inboundmove.ErrInvalidPlan) {
+	if _, _, err := ApplyInboundMoveParticipant(ctx, intent, &payload, false); !errors.Is(err, inboundmove.ErrInvalidPlan) {
 		t.Fatalf("an enabled stage was accepted: %v", err)
 	}
 	payload.Inbound.Enable = false
-	first, action, err := ApplyInboundMoveParticipant(ctx, intent, &payload)
+	first, action, err := ApplyInboundMoveParticipant(ctx, intent, &payload, false)
 	if err != nil || first.LocalInboundID <= 0 || action.ResultDigest == "" {
 		t.Fatalf("stage failed: id=%d receipt=%q err=%v", first.LocalInboundID, action.ResultDigest, err)
 	}
-	replay, _, err := ApplyInboundMoveParticipant(ctx, intent, &payload)
+	replay, _, err := ApplyInboundMoveParticipant(ctx, intent, &payload, false)
 	if err != nil || replay.LocalInboundID != first.LocalInboundID {
 		t.Fatalf("stage replay differed: id=%d err=%v", replay.LocalInboundID, err)
 	}

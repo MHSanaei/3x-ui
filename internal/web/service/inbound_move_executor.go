@@ -55,7 +55,7 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 	stepCtx, cancel := context.WithTimeout(ctx, inboundMoveRPCTimeout)
 	defer cancel()
 	quiescing := dispatch.Job.KeepDisabled && step == inboundmove.QuiesceSource
-	if quiescing && !dispatch.LookupOnly {
+	if quiescing && dispatch.Job.SourceNodeID == 0 && !dispatch.LookupOnly {
 		err = submitTrafficWrite(func() error {
 			return inboundmove.DisableSourceForMove(stepCtx, db, operationID, epoch)
 		})
@@ -81,6 +81,9 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 	defer stopRecording()
 	if err == nil {
 		if job, acceptErr := record(recordCtx, ack); acceptErr == nil {
+			if quiescing && dispatch.Job.SourceNodeID != 0 {
+				InvalidateSubData()
+			}
 			return job, nil
 		} else {
 			err = acceptErr

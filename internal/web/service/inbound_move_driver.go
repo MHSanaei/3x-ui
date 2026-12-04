@@ -139,6 +139,11 @@ func (s *InboundService) previewDisabledMove(ctx context.Context, userID, inboun
 				return preview, plan, err
 			}
 			binding.InboundID, binding.Resource = option.Id, "tag:"+option.Tag
+			binding.ConfigDigest, err = moveSourceConfigDigest(row, clients)
+			if err != nil {
+				return preview, plan, err
+			}
+			request.Step, request.RequestDigest = string(inboundmove.CaptureSource), binding.ConfigDigest
 			request.ExpectedLocalID = option.Id
 			preview.SourceName, preview.SourceAddress = node.Name, node.Address
 		} else {
@@ -183,6 +188,7 @@ func (s *InboundService) ReserveDisabledInboundMove(ctx context.Context, userID,
 type disabledInboundMoveDriver struct {
 	db              *gorm.DB
 	coordinatorGUID string
+	retry           bool
 }
 
 func (d disabledInboundMoveDriver) ExecuteMoveStep(ctx context.Context, job model.InboundMoveJob, step inboundmove.Step, snapshot *inboundMoveSnapshot) (inboundmove.CheckpointAck, error) {
@@ -230,6 +236,9 @@ func (d disabledInboundMoveDriver) moveStep(ctx context.Context, job model.Inbou
 		request.Step = string(step)
 		request.RequestDigest = job.SnapshotDigest
 	}
+	if step == inboundmove.CaptureSource {
+		request.RequestDigest = binding.ConfigDigest
+	}
 	if step == inboundmove.StageDestination && !lookup {
 		raw, digest, err := encodeDisabledMoveSnapshot(snapshot)
 		if err != nil {
@@ -244,6 +253,14 @@ func (d disabledInboundMoveDriver) moveStep(ctx context.Context, job model.Inbou
 	switch {
 	case lookup:
 		status, err = remote.LookupInboundMovePeer(ctx, request)
+		if d.retry && errors.Is(err, runtime.ErrInboundMovePeerNoReceipt) {
+			return d.retryMissingReceipt(ctx, job, step)
+		}
+		if d.retry && err == nil && status.Active && status.EvidenceDigest == "" &&
+			(step == inboundmove.QuiesceSource || step == inboundmove.VerifyDestination) {
+			request.RecoverRuntime = true
+			status, err = remote.ApplyInboundMovePeer(ctx, request)
+		}
 	case reserving:
 		status, err = remote.ReserveInboundMovePeer(ctx, request)
 	default:
@@ -260,6 +277,18 @@ func (d disabledInboundMoveDriver) moveStep(ctx context.Context, job model.Inbou
 	return ack, nil
 }
 
+func (d disabledInboundMoveDriver) retryMissingReceipt(ctx context.Context, job model.InboundMoveJob, step inboundmove.Step) (inboundmove.CheckpointAck, error) {
+	var snapshot *inboundMoveSnapshot
+	if step == inboundmove.CaptureSource || step == inboundmove.StageDestination {
+		state, err := readInboundMoveSnapshot(ctx, d.db, job.OperationID, job.Epoch, step)
+		if err != nil {
+			return inboundmove.CheckpointAck{}, err
+		}
+		snapshot = &state
+	}
+	return d.moveStep(ctx, job, step, snapshot, false)
+}
+
 func moveStepHost(job model.InboundMoveJob, step inboundmove.Step) (int, string, model.InboundMoveHostBinding, string) {
 	switch step {
 	case inboundmove.ReserveSource, inboundmove.CaptureSource, inboundmove.QuiesceSource, inboundmove.CleanupSource, inboundmove.ReleaseSource:
@@ -273,7 +302,11 @@ func (d disabledInboundMoveDriver) checkLocal(ctx context.Context, job model.Inb
 	switch step {
 	case inboundmove.CaptureSource, inboundmove.StageDestination:
 		if lookup {
-			return inboundmove.ErrActionUncertain
+			state, err := readInboundMoveSnapshot(ctx, d.db, job.OperationID, job.Epoch, step)
+			if err != nil {
+				return err
+			}
+			snapshot = &state
 		}
 		_, digest, err := encodeDisabledMoveSnapshot(snapshot)
 		if err != nil {
@@ -282,7 +315,20 @@ func (d disabledInboundMoveDriver) checkLocal(ctx context.Context, job model.Inb
 		if digest != job.SnapshotDigest {
 			return inboundmove.ErrIdentityMismatch
 		}
-	case inboundmove.ReserveDestination, inboundmove.ValidateDestination, inboundmove.VerifyDestination:
+	case inboundmove.ValidateDestination:
+		var dest model.Inbound
+		if err := d.db.WithContext(ctx).Take(&dest, job.InboundID).Error; err != nil {
+			return err
+		}
+		if dest.Tag != job.InboundTag || dest.NodeID == nil || *dest.NodeID != job.SourceNodeID {
+			return inboundmove.ErrIdentityMismatch
+		}
+		dest.NodeID, dest.Enable = nil, false
+		if err := checkMoveStageDestination(d.db.WithContext(ctx), &dest, nil); err != nil {
+			return err
+		}
+		return checkMoveSourceListener(ctx, job.InboundTag, false)
+	case inboundmove.ReserveDestination, inboundmove.VerifyDestination:
 		return checkMoveSourceListener(ctx, job.InboundTag, false)
 	case inboundmove.ReserveSource, inboundmove.CleanupSource, inboundmove.ReleaseSource, inboundmove.ReleaseDestination:
 		return nil // The original coordinator row also serves as the local participant's row.
@@ -318,6 +364,10 @@ func encodeDisabledMoveStage(row model.Inbound, clients []model.Client) (json.Ra
 }
 
 func ExecuteDisabledInboundMove(ctx context.Context, operationID string) error {
+	return executeDisabledInboundMove(ctx, operationID, false)
+}
+
+func executeDisabledInboundMove(ctx context.Context, operationID string, retry bool) error {
 	end, ok := BeginDatabaseWork()
 	if !ok {
 		return ErrDatabaseRestoring
@@ -335,7 +385,7 @@ func ExecuteDisabledInboundMove(ctx context.Context, operationID string) error {
 	if err != nil {
 		return err
 	}
-	driver := disabledInboundMoveDriver{db: db, coordinatorGUID: guid}
+	driver := disabledInboundMoveDriver{db: db, coordinatorGUID: guid, retry: retry}
 	for range 11 {
 		job, err = advanceInboundMove(ctx, db, driver, operationID, job.Epoch)
 		if err != nil {
@@ -388,7 +438,7 @@ func ChangeDisabledInboundMove(ctx context.Context, userID int, operationID, act
 		if job.Phase != inboundmove.RecoveryRequired {
 			return inboundmove.ErrInvalidPhase
 		}
-		return ExecuteDisabledInboundMove(ctx, operationID)
+		return executeDisabledInboundMove(ctx, operationID, true)
 	default:
 		return inboundmove.ErrInvalidPlan
 	}

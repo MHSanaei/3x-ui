@@ -2,6 +2,7 @@ package nodee2e
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,17 +14,23 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the no-restart assertion uses Linux child process IDs")
+	}
 	bin := panelBinary(t)
 	core := os.Getenv("XUI_NODE_E2E_XRAY")
 	if core == "" {
@@ -43,9 +50,9 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 		p.seedMoveCoreTemplate()
 		p.start()
 	}
-	var loseStageReply atomic.Bool
-	firstID := registerMoveTestPanel(t, master, first, &loseStageReply)
-	secondID := registerMoveTestPanel(t, master, second, nil)
+	var loseStageReply, failBeforeStage atomic.Bool
+	firstID := registerMoveTestPanel(t, master, first, &loseStageReply, nil)
+	secondID := registerMoveTestPanel(t, master, second, nil, &failBeforeStage)
 	const email = "inbound-move@example.test"
 	port := freePort(t)
 	client := vlessClient(email)
@@ -84,16 +91,20 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			if err := json.Unmarshal(master.call(http.MethodPost, prefix+"/reserve", input), &reserved); err != nil || reserved.OperationID == "" {
 				t.Fatalf("reserve: %v", err)
 			}
-			before := moveCoreStartCounts(t, master, first, second)
+			before := moveCorePIDs(t, core, master, first, second)
 			if direction.target == firstID {
 				loseStageReply.Store(true)
 			}
+			if direction.target == secondID {
+				failBeforeStage.Store(true)
+			}
 			master.call(http.MethodPost, "/panel/api/inbounds/move/operation/"+reserved.OperationID+"/start", nil)
-			if direction.target == firstID {
-				eventually(t, 20*time.Second, "a lost stage acknowledgement pauses the move", func() (bool, string) {
+			if direction.target != 0 {
+				eventually(t, 20*time.Second, "a failed stage dispatch pauses the move", func() (bool, string) {
 					raw := master.call(http.MethodGet, prefix+"/status", nil)
 					return strings.Contains(string(raw), "recovery_required") && strings.Contains(string(raw), "stage_destination"), string(raw)
 				})
+				waitMovePort(t, port, true)
 				master.call(http.MethodPost, "/panel/api/inbounds/move/operation/"+reserved.OperationID+"/recover", nil)
 			}
 			eventually(t, 45*time.Second, "move completes", func() (bool, string) {
@@ -108,8 +119,8 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 				return result.Phase == "completed", string(raw)
 			})
 			waitMovePort(t, port, false)
-			if got := moveCoreStartCounts(t, master, first, second); got != before {
-				t.Fatalf("movement restarted Xray: starts before=%v after=%v", before, got)
+			if got := moveCorePIDs(t, core, master, first, second); got != before {
+				t.Fatalf("movement restarted Xray: PIDs before=%v after=%v", before, got)
 			}
 			if up, down := panelTraffic(t, master, email); up != 123 || down != 456 {
 				t.Fatalf("movement changed recorded usage: %d/%d", up, down)
@@ -163,6 +174,53 @@ func TestMoveInboundThroughAllHostsWithoutRestartingXray(t *testing.T) {
 			return
 		}
 	}
+	t.Run("source edit after preview refuses the stale move", func(t *testing.T) {
+		const editedEmail = "unsynced-move@example.test"
+		inbound := vlessInbound("unsynced source", freePort(t), &firstID, vlessClient(editedEmail))
+		var source inboundView
+		if err := json.Unmarshal(master.call(http.MethodPost, "/panel/api/inbounds/add", inbound), &source); err != nil || source.Id == 0 {
+			t.Fatalf("create remote source: %v", err)
+		}
+		prefix := fmt.Sprintf("/panel/api/inbounds/move/%d", source.Id)
+		input := map[string]any{"destinationId": secondID}
+		var preview struct {
+			SnapshotDigest string `json:"snapshotDigest"`
+		}
+		eventually(t, 20*time.Second, "the newly assigned remote inbound can be previewed", func() (bool, string) {
+			reply, err := master.try(http.MethodPost, prefix+"/preview", input)
+			if err != nil {
+				return false, err.Error()
+			}
+			if !reply.Success {
+				return false, reply.Msg
+			}
+			err = json.Unmarshal(reply.Obj, &preview)
+			return err == nil && preview.SnapshotDigest != "", "waiting for a verified preview"
+		})
+		db, err := sql.Open("sqlite3", filepath.Join(first.dir, "db", "x-ui.db")+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		changed, err := db.Exec("UPDATE clients SET uuid = ? WHERE email = ?", uuid.NewString(), editedEmail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count, err := changed.RowsAffected(); err != nil || count != 1 {
+			t.Fatalf("actual node membership did not change: rows=%d err=%v", count, err)
+		}
+		input["snapshotDigest"] = preview.SnapshotDigest
+		if _, err := master.try(http.MethodPost, prefix+"/reserve", input); err == nil ||
+			!strings.Contains(err.Error(), "HTTP 409") || !strings.Contains(err.Error(), "The inbound changed") {
+			t.Fatalf("expected an explicit stale-source rejection, got %v", err)
+		}
+		waitMovePort(t, source.Port, true)
+		for _, row := range second.inbounds() {
+			if row.Port == source.Port {
+				t.Fatal("destination staged the stale source")
+			}
+		}
+	})
 }
 
 func (p *panel) seedMoveCoreTemplate() {
@@ -190,7 +248,7 @@ func (p *panel) seedMoveCoreTemplate() {
 	}
 }
 
-func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply *atomic.Bool) int {
+func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply, failBefore *atomic.Bool) int {
 	t.Helper()
 	local, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(peer.port))
 	if err != nil {
@@ -209,7 +267,13 @@ func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply *atomic.
 		}
 		return nil
 	}
-	tls := httptest.NewTLSServer(proxy)
+	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/panel/api/inboundMovePeer/apply" && failBefore != nil && failBefore.CompareAndSwap(true, false) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
 	t.Cleanup(tls.Close)
 	address := tls.Listener.Addr().(*net.TCPAddr)
 	pin := sha256.Sum256(tls.Certificate().Raw)
@@ -236,20 +300,33 @@ func registerMoveTestPanel(t *testing.T, master, peer *panel, loseReply *atomic.
 	return node.ID
 }
 
-func moveCoreStartCounts(t *testing.T, master, first, second *panel) [3]int {
+func moveCorePIDs(t *testing.T, core string, master, first, second *panel) [3]int {
 	t.Helper()
-	var counts [3]int
-	for i, p := range []*panel{master, first, second} {
-		log, err := os.ReadFile(filepath.Join(p.dir, "stdout.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		counts[i] = strings.Count(string(log), "xray_lifecycle event=started")
-		if counts[i] == 0 {
-			t.Fatalf("no Xray start was recorded on %s", p.name)
-		}
+	path, err := filepath.EvalSymlinks(core)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return counts
+	var pids [3]int
+	for i, p := range []*panel{master, first, second} {
+		eventually(t, 8*time.Second, "find the running Xray child of "+p.name, func() (bool, string) {
+			tasks, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", p.cmd.Process.Pid))
+			for _, task := range tasks {
+				children, err := os.ReadFile(task)
+				if err != nil {
+					continue
+				}
+				for _, candidate := range strings.Fields(string(children)) {
+					binary, err := os.Readlink(filepath.Join("/proc", candidate, "exe"))
+					if err == nil && binary == path {
+						pids[i], _ = strconv.Atoi(candidate)
+						return pids[i] > 0, candidate
+					}
+				}
+			}
+			return false, "Xray child is not running"
+		})
+	}
+	return pids
 }
 
 func waitMovePort(t *testing.T, port int, wantOpen bool) {

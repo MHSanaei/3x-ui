@@ -151,6 +151,11 @@ func TestInboundMovePeerBindsReservationsToAuthenticatedIdentity(t *testing.T) {
 }
 
 func TestInboundMovePeerOverPinnedHTTPS(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("inbound_move_pinned_https")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
 	engine, api := newAPIAuthTestEngine(t)
 	api.registerInboundMovePeerRoutes(engine.Group(""))
 	const token = "pinned-transport-test-token"

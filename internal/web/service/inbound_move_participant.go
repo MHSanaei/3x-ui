@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -21,7 +22,10 @@ type MoveStagePayload struct {
 	Clients []model.Client `json:"clients"`
 }
 
-var ErrMoveDestinationConflict = errors.New("inbound move conflicts with existing destination configuration")
+var (
+	ErrMoveDestinationConflict = errors.New("inbound move conflicts with existing destination configuration")
+	moveParticipantRuntimeMu   sync.Mutex
+)
 
 func ReserveInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantRequest) (receipt model.InboundMoveParticipant, err error) {
 	tag, ok := strings.CutPrefix(p.Resource, "tag:")
@@ -65,7 +69,7 @@ func moveSupportsProtocol(protocol model.Protocol) bool {
 	}
 }
 
-func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.ParticipantIntent, payload *MoveStagePayload) (receipt model.InboundMoveParticipant, action model.InboundMoveParticipantAction, err error) {
+func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.ParticipantIntent, payload *MoveStagePayload, recoverRuntime bool) (receipt model.InboundMoveParticipant, action model.InboundMoveParticipantAction, err error) {
 	if !intent.Participant.KeepDisabled || (payload != nil) != (intent.Step == inboundmove.StageDestination) {
 		return receipt, action, inboundmove.ErrInvalidPlan
 	}
@@ -74,8 +78,13 @@ func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.Partici
 		return receipt, action, inboundmove.ErrInvalidPlan
 	}
 	runtimeStep := intent.Step == inboundmove.QuiesceSource || intent.Step == inboundmove.VerifyDestination
+	if recoverRuntime && !runtimeStep {
+		return receipt, action, inboundmove.ErrInvalidPlan
+	}
 	result := intent.RequestDigest
 	if runtimeStep {
+		moveParticipantRuntimeMu.Lock()
+		defer moveParticipantRuntimeMu.Unlock()
 		result = ""
 	}
 	var applied bool
@@ -84,13 +93,24 @@ func ApplyInboundMoveParticipant(ctx context.Context, intent inboundmove.Partici
 		txCtx := context.WithValue(ctx, serializedTxContextKey{}, state)
 		receipt, action, applied, err = inboundmove.ApplyParticipantStep(txCtx, database.GetDB(), intent, result,
 			func(tx *gorm.DB, current *model.InboundMoveParticipant) error {
-				return moveParticipantDatabaseStep(tx, current, intent.Step, payload)
+				return moveParticipantDatabaseStep(tx, current, intent, payload)
 			})
 		if err == nil {
 			withdrawClientTombstones(state.createdClientEmails...)
 		}
 		return err
 	})
+	if recoverRuntime && errors.Is(err, inboundmove.ErrActionUncertain) {
+		receipt, _, err = inboundmove.ReadPeerStepStatus(ctx, database.GetDB(), intent)
+		if err != nil {
+			return receipt, action, err
+		}
+		checked, evidence, err := confirmMoveParticipantRuntime(ctx, intent, receipt, false)
+		if intent.Step == inboundmove.QuiesceSource && errors.Is(err, xray.ErrInboundStillListening) {
+			return confirmMoveParticipantRuntime(ctx, intent, receipt, true)
+		}
+		return checked, evidence, err
+	}
 	if err != nil || !applied {
 		return receipt, action, err
 	}
@@ -119,7 +139,8 @@ func confirmMoveParticipantRuntime(ctx context.Context, intent inboundmove.Parti
 	return inboundmove.ReadPeerStepStatus(ctx, db, intent)
 }
 
-func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticipant, step inboundmove.Step, payload *MoveStagePayload) error {
+func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticipant, intent inboundmove.ParticipantIntent, payload *MoveStagePayload) error {
+	step := intent.Step
 	if step == inboundmove.StageDestination {
 		return stageMoveParticipantInbound(tx, receipt, payload)
 	}
@@ -130,9 +151,19 @@ func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticip
 	if err != nil {
 		return err
 	}
+	if step == inboundmove.QuiesceSource || step == inboundmove.CleanupSource {
+		var capture model.InboundMoveParticipantAction
+		if err := tx.Where("operation_id = ? AND role = ? AND step = ? AND epoch = ?", receipt.OperationID, receipt.Role, inboundmove.CaptureSource, receipt.Epoch).
+			Take(&capture).Error; err != nil {
+			return err
+		}
+		if err := verifyMoveSourceConfig(tx, &row, capture.ResultDigest); err != nil {
+			return err
+		}
+	}
 	switch step {
 	case inboundmove.CaptureSource:
-		return nil
+		return verifyMoveSourceConfig(tx, &row, intent.RequestDigest)
 	case inboundmove.QuiesceSource:
 		return tx.Model(&row).Update("enable", false).Error
 	case inboundmove.CleanupSource:
@@ -143,6 +174,9 @@ func moveParticipantDatabaseStep(tx *gorm.DB, receipt *model.InboundMoveParticip
 	case inboundmove.ValidateDestination, inboundmove.VerifyDestination, inboundmove.ReleaseDestination:
 		if row.Enable {
 			return inboundmove.ErrInvalidPhase
+		}
+		if step == inboundmove.ValidateDestination {
+			return checkMoveStageDestination(tx, &row, nil)
 		}
 		return nil
 	default:
@@ -168,6 +202,7 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 		return inboundmove.ErrInvalidPhase
 	}
 	row := payload.Inbound
+	row.Id = 0
 	if err := checkMoveStageDestination(tx, &row, payload.Clients); err != nil {
 		return err
 	}
@@ -205,7 +240,7 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 }
 
 func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.Client) error {
-	conflict, err := checkPortConflictTx(tx, row, 0)
+	conflict, err := checkPortConflictTx(tx, row, row.Id)
 	if err != nil {
 		return err
 	}
@@ -223,7 +258,7 @@ func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.
 	return guardMoveClientIdentities(tx, clients)
 }
 
-func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantRequest, payload *MoveStagePayload) error {
+func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantRequest, payload *MoveStagePayload, sourceDigest string) error {
 	tag, ok := strings.CutPrefix(p.Resource, "tag:")
 	if !ok || tag == "" || !p.KeepDisabled {
 		return inboundmove.ErrInvalidPlan
@@ -234,18 +269,20 @@ func CheckInboundMoveParticipant(ctx context.Context, p inboundmove.ParticipantR
 		if payload != nil || p.ExpectedLocalID <= 0 {
 			return inboundmove.ErrInvalidPlan
 		}
-		var source model.Inbound
-		if err := db.Take(&source, p.ExpectedLocalID).Error; err != nil {
-			return err
-		}
-		if source.Tag != tag || source.NodeID != nil || !moveSupportsProtocol(source.Protocol) {
-			return inboundmove.ErrIdentityMismatch
-		}
 		process := currentXrayProcess()
 		if process == nil || !process.IsRunning() {
 			return ErrXrayNotRunning
 		}
-		return nil
+		return readNodeSnapshot(db, func(tx *gorm.DB) error {
+			var source model.Inbound
+			if err := tx.Take(&source, p.ExpectedLocalID).Error; err != nil {
+				return err
+			}
+			if source.Tag != tag || source.NodeID != nil || !moveSupportsProtocol(source.Protocol) {
+				return inboundmove.ErrIdentityMismatch
+			}
+			return verifyMoveSourceConfig(tx, &source, sourceDigest)
+		})
 	case inboundmove.Destination:
 		if payload == nil || payload.Inbound.Tag != tag || payload.Inbound.Enable || payload.Inbound.NodeID != nil ||
 			!moveSupportsProtocol(payload.Inbound.Protocol) {

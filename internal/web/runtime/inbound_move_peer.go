@@ -20,6 +20,7 @@ var (
 	ErrInboundMovePeerConflict    = errors.New("inbound move peer reply did not match the requested binding")
 	ErrInboundMovePeerTLS         = errors.New("inbound moves require a verified HTTPS node connection")
 	ErrInboundMovePeerUnsupported = errors.New("inbound move peer does not expose the required protocol")
+	ErrInboundMovePeerNoReceipt   = errors.New("inbound move participant receipt is missing")
 )
 
 type InboundMovePeerIdentity struct {
@@ -45,6 +46,7 @@ type InboundMovePeerRequest struct {
 	RequestDigest          string                  `json:"requestDigest,omitempty"`
 	Stage                  json.RawMessage         `json:"stage,omitempty"`
 	ExpectedLocalID        int                     `json:"expectedLocalId,omitempty"`
+	RecoverRuntime         bool                    `json:"recoverRuntime,omitempty"`
 }
 
 type InboundMovePeerStatus struct {
@@ -122,7 +124,12 @@ func (r *Remote) ReserveInboundMovePeer(ctx context.Context, req InboundMovePeer
 }
 
 func (r *Remote) LookupInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
-	return r.inboundMovePeerStatus(ctx, "/status", req)
+	status, err := r.inboundMovePeerStatus(ctx, "/status", req)
+	var statusErr *remoteHTTPError
+	if errors.As(err, &statusErr) && statusErr.code == http.StatusNotFound {
+		return status, ErrInboundMovePeerNoReceipt
+	}
+	return status, err
 }
 
 func (r *Remote) ApplyInboundMovePeer(ctx context.Context, req InboundMovePeerRequest) (InboundMovePeerStatus, error) {
@@ -171,6 +178,10 @@ func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req I
 	}
 	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+suffix, req, true)
 	if err != nil {
+		var statusErr *remoteHTTPError
+		if errors.As(err, &statusErr) && statusErr.code == http.StatusPreconditionFailed {
+			return status, inboundmove.ErrSourceStateChanged
+		}
 		return status, err
 	}
 	if err := json.Unmarshal(env.Obj, &status); err != nil ||

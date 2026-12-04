@@ -152,7 +152,8 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 	var req runtime.InboundMovePeerRequest
 	if err := bindMovePeerBody(c, &req); err != nil ||
 		(mode == "reserve" && (req.Step != "" || req.RequestDigest != "")) ||
-		(mode != "apply" && mode != "preflight" && len(req.Stage) > 0) {
+		(mode != "apply" && mode != "preflight" && len(req.Stage) > 0) ||
+		(mode != "apply" && req.RecoverRuntime) {
 		writeMovePeerError(c, inboundmove.ErrInvalidPlan)
 		return
 	}
@@ -203,7 +204,7 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 			writeMovePeerError(c, parseErr)
 			return
 		}
-		if err := service.CheckInboundMoveParticipant(ctx, p, payload); err != nil {
+		if err := service.CheckInboundMoveParticipant(ctx, p, payload, req.RequestDigest); err != nil {
 			writeMovePeerError(c, err)
 			return
 		}
@@ -225,7 +226,7 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 			writeMovePeerError(c, parseErr)
 			return
 		}
-		receipt, action, err = service.ApplyInboundMoveParticipant(ctx, intent, payload)
+		receipt, action, err = service.ApplyInboundMoveParticipant(ctx, intent, payload, req.RecoverRuntime)
 	case "status":
 		receipt, action, err = inboundmove.ReadPeerStepStatus(ctx, db, intent)
 	}
@@ -262,6 +263,8 @@ func parseMoveStepPayload(req runtime.InboundMovePeerRequest) (*service.MoveStag
 func writeMovePeerError(c *gin.Context, err error) {
 	code, message := http.StatusInternalServerError, "inbound move participant error"
 	switch {
+	case errors.Is(err, inboundmove.ErrSourceStateChanged):
+		code, message = http.StatusPreconditionFailed, "inbound move source no longer matches the preview"
 	case errors.Is(err, inboundmove.ErrInvalidPlan):
 		code, message = http.StatusBadRequest, "invalid inbound move request"
 	case errors.Is(err, inboundmove.ErrIdentityMismatch):

@@ -21,18 +21,22 @@ func DisableSourceForMove(ctx context.Context, db *gorm.DB, operationID string, 
 			job.PendingStep != string(QuiesceSource) || job.Phase != Executing || job.StepDispatchUntil == 0 {
 			return ErrInvalidPhase
 		}
-		var inbound model.Inbound
-		if err := locked(tx).Select("id", "node_id", "tag", "enable").Take(&inbound, job.InboundID).Error; err != nil {
-			return err
-		}
-		if inbound.Tag != job.InboundTag || inboundNodeID(inbound.NodeID) != job.SourceNodeID {
-			return ErrIdentityMismatch
-		}
-		if !inbound.Enable {
-			return nil
-		}
-		return tx.Model(&inbound).Update("enable", false).Error
+		return setMoveSourceDisabled(tx, &job)
 	})
+}
+
+func setMoveSourceDisabled(tx *gorm.DB, job *model.InboundMoveJob) error {
+	var inbound model.Inbound
+	if err := locked(tx).Select("id", "node_id", "tag", "enable").Take(&inbound, job.InboundID).Error; err != nil {
+		return err
+	}
+	if inbound.Tag != job.InboundTag || inboundNodeID(inbound.NodeID) != job.SourceNodeID {
+		return ErrIdentityMismatch
+	}
+	if !inbound.Enable {
+		return nil
+	}
+	return tx.Model(&inbound).Update("enable", false).Error
 }
 
 // finalizeOwnership keeps the central inbound and its references in place. The

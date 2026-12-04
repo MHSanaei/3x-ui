@@ -38,8 +38,8 @@ var checkpointOrder = [...]Step{
 }
 
 var disabledCheckpointOrder = [...]Step{
-	ReserveSource, ReserveDestination, CaptureSource, QuiesceSource, StageDestination,
-	ValidateDestination, VerifyDestination, FinalizeOwnership, CleanupSource, ReleaseSource, ReleaseDestination,
+	ReserveSource, ReserveDestination, CaptureSource, StageDestination, ValidateDestination,
+	QuiesceSource, VerifyDestination, FinalizeOwnership, CleanupSource, ReleaseSource, ReleaseDestination,
 }
 
 func moveCheckpointOrder(job *model.InboundMoveJob) []Step {
@@ -100,6 +100,11 @@ func acceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck, recov
 			}
 		} else if job.Phase != Executing && job.Phase != CleanupPending {
 			return ErrInvalidPhase
+		}
+		if ack.Step == QuiesceSource && job.KeepDisabled && job.SourceNodeID != 0 {
+			if err := setMoveSourceDisabled(tx, &job); err != nil {
+				return err
+			}
 		}
 		if ack.Step == FinalizeOwnership {
 			if err := finalizeOwnership(tx, &job, ack.EvidenceDigest); err != nil {

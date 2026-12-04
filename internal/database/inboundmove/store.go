@@ -28,12 +28,13 @@ const (
 )
 
 var (
-	ErrInvalidPlan      = errors.New("invalid inbound move plan")
-	ErrIdentityMismatch = errors.New("inbound move identity changed")
-	ErrReserved         = errors.New("inbound move resource is reserved")
-	ErrInvalidPhase     = errors.New("inbound move phase does not allow this transition")
-	ErrStaleEpoch       = errors.New("stale inbound move epoch")
-	ErrEpochSequence    = errors.New("invalid PostgreSQL inbound move epoch sequence")
+	ErrInvalidPlan        = errors.New("invalid inbound move plan")
+	ErrIdentityMismatch   = errors.New("inbound move identity changed")
+	ErrReserved           = errors.New("inbound move resource is reserved")
+	ErrInvalidPhase       = errors.New("inbound move phase does not allow this transition")
+	ErrStaleEpoch         = errors.New("stale inbound move epoch")
+	ErrEpochSequence      = errors.New("invalid PostgreSQL inbound move epoch sequence")
+	ErrSourceStateChanged = errors.New("inbound move source no longer matches the coordinator preview")
 )
 
 // Plan binds an idempotency key to a logical inbound and a preview digest. Node ID zero denotes the master.

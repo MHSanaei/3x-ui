@@ -126,7 +126,7 @@ func writeMoveRequestError(c *gin.Context, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, service.ErrMoveDependencies), errors.Is(err, service.ErrMoveDestinationConflict):
 		key = "pages.inbounds.move.conflict"
-	case errors.Is(err, inboundmove.ErrReserved), errors.Is(err, inboundmove.ErrIdentityMismatch):
+	case errors.Is(err, inboundmove.ErrReserved), errors.Is(err, inboundmove.ErrIdentityMismatch), errors.Is(err, inboundmove.ErrSourceStateChanged):
 		key = "pages.inbounds.move.changed"
 	}
 	c.JSON(code, gin.H{"success": false, "msg": I18nWeb(c, key)})

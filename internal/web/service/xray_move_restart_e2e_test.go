@@ -155,7 +155,10 @@ func TestXrayE2EDisabledMoveStopsNewSourceConnectionsWithoutRestart(t *testing.T
 	if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []inboundmove.Step{inboundmove.ReserveSource, inboundmove.ReserveDestination, inboundmove.CaptureSource} {
+	for _, step := range []inboundmove.Step{
+		inboundmove.ReserveSource, inboundmove.ReserveDestination, inboundmove.CaptureSource,
+		inboundmove.StageDestination, inboundmove.ValidateDestination,
+	} {
 		if _, err := inboundmove.AcceptCheckpoint(ctx, db, inboundmove.CheckpointAck{
 			OperationID: job.OperationID, Epoch: job.Epoch, Step: step, EvidenceDigest: strings.Repeat("b", 64),
 		}); err != nil {
@@ -199,7 +202,70 @@ func TestXrayE2EDisabledMoveStopsNewSourceConnectionsWithoutRestart(t *testing.T
 	}
 	driver := &inboundMoveDriverProbe{}
 	got, err := advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch)
-	if err != nil || got.PendingStep != string(inboundmove.StageDestination) || len(driver.queried) != 0 {
+	if err != nil || got.PendingStep != string(inboundmove.VerifyDestination) || len(driver.queried) != 0 {
 		t.Fatalf("lost acknowledgement could not be reconciled locally: %+v, %v", got, err)
+	}
+}
+
+func TestXrayE2ERecoverPendingRemoteMoveRuntimeIntent(t *testing.T) {
+	for _, alreadyDetached := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already_detached_%t", alreadyDetached), func(t *testing.T) {
+			db := prepareXrayMoveE2E(t)
+			row := model.Inbound{
+				Tag: "pending-source", Listen: "127.0.0.1", Port: freeLoopbackPort(t), Enable: true,
+				Protocol: model.VLESS, Settings: `{"decryption":"none","clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+			}
+			if err := db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := (&XrayService{}).RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+				t.Fatal(err)
+			}
+			process, ctx := currentXrayProcess(), t.Context()
+			if err := verifyPostMoveCore(ctx, process); err != nil {
+				t.Fatal(err)
+			}
+			p := inboundmove.ParticipantRequest{
+				OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), InboundID: 18, Epoch: 3,
+				Role: inboundmove.Source, Resource: "tag:" + row.Tag, KeepDisabled: true,
+				SnapshotDigest: strings.Repeat("a", 64), ExpectedLocalID: row.Id,
+				Authority: model.InboundMoveAuthority{
+					CoordinatorIncarnation: strings.Repeat("b", 64), ParticipantIncarnation: inboundmove.CurrentIncarnation(),
+					CredentialDigest: strings.Repeat("c", 64),
+				},
+			}
+			if err := inboundmove.EnrollPeer(ctx, db, p.CoordinatorGUID, p.Authority); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReserveInboundMoveParticipant(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			digest, err := moveSourceConfigDigest(row, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			capture := inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.CaptureSource, RequestDigest: digest}
+			if _, _, err := ApplyInboundMoveParticipant(ctx, capture, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			pending := inboundmove.ParticipantIntent{Participant: p, Step: inboundmove.QuiesceSource, RequestDigest: p.SnapshotDigest}
+			if _, _, _, err := inboundmove.ApplyParticipantStep(ctx, db, pending, "", func(tx *gorm.DB, receipt *model.InboundMoveParticipant) error {
+				return moveParticipantDatabaseStep(tx, receipt, pending, nil)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if alreadyDetached {
+				if err := checkMoveSourceListener(ctx, row.Tag, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, evidence, err := ApplyInboundMoveParticipant(ctx, pending, nil, true)
+			if err != nil || evidence.ResultDigest != pending.RequestDigest {
+				t.Fatalf("runtime intent was not reconciled: %v", err)
+			}
+			if err := checkMoveSourceListener(ctx, row.Tag, false); err != nil || currentXrayProcess() != process {
+				t.Fatalf("recovery did not leave one running core with the listener removed: %v", err)
+			}
+		})
 	}
 }

@@ -149,8 +149,8 @@ func TestInboundMoveLeavesDestinationDisabledForManualActivation(t *testing.T) {
 	}
 	driver := &inboundMoveDriverProbe{}
 	for _, want := range []inboundmove.Step{
-		inboundmove.ReserveDestination, inboundmove.CaptureSource, inboundmove.QuiesceSource,
-		inboundmove.StageDestination, inboundmove.ValidateDestination, inboundmove.VerifyDestination,
+		inboundmove.ReserveDestination, inboundmove.CaptureSource, inboundmove.StageDestination,
+		inboundmove.ValidateDestination, inboundmove.QuiesceSource, inboundmove.VerifyDestination,
 		inboundmove.FinalizeOwnership, inboundmove.CleanupSource, inboundmove.ReleaseSource,
 		inboundmove.ReleaseDestination, "",
 	} {
@@ -158,10 +158,11 @@ func TestInboundMoveLeavesDestinationDisabledForManualActivation(t *testing.T) {
 		if err != nil || job.PendingStep != string(want) {
 			t.Fatalf("advance to %q: %+v, %v", want, job, err)
 		}
-		if want == inboundmove.StageDestination {
+		if want == inboundmove.QuiesceSource || want == inboundmove.VerifyDestination {
 			var stored model.Inbound
-			if err := db.First(&stored, inbound.Id).Error; err != nil || stored.Enable || stored.NodeID == nil || *stored.NodeID != source.Id {
-				t.Fatalf("source was not disabled before staging: %+v, %v", stored, err)
+			if err := db.First(&stored, inbound.Id).Error; err != nil || stored.Enable != (want == inboundmove.QuiesceSource) ||
+				stored.NodeID == nil || *stored.NodeID != source.Id {
+				t.Fatalf("source had the wrong state at %s: enabled=%t, %v", want, stored.Enable, err)
 			}
 		}
 		if want == inboundmove.CleanupSource {

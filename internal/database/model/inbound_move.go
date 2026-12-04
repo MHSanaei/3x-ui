@@ -26,9 +26,10 @@ type InboundMoveJob struct {
 }
 
 type InboundMoveHostBinding struct {
-	Incarnation string `gorm:"size:64;not null;default:''"`
-	Resource    string `gorm:"size:255;not null;default:''"`
-	InboundID   int    `gorm:"not null;default:0"`
+	Incarnation  string `gorm:"size:64;not null;default:''"`
+	Resource     string `gorm:"size:255;not null;default:''"`
+	InboundID    int    `gorm:"not null;default:0"`
+	ConfigDigest string `gorm:"size:64;not null;default:''"`
 }
 
 // InboundMoveCheckpoint records an acknowledged stage without storing its sensitive payload.
