@@ -369,9 +369,10 @@ func matrixTrafficOracle(t *testing.T, master, node *panel, inboundPort, unaffec
 		}
 		var affectedStale, otherFresh bool
 		for _, n := range nodes {
-			if n.Name == "matrix-node" {
+			switch n.Name {
+			case "matrix-node":
 				affectedStale = n.Status == "online" && n.OnlineObservation.Status != "fresh"
-			} else if n.Name == "unaffected-node" {
+			case "unaffected-node":
 				otherFresh = n.Status == "online" && n.OnlineObservation.Status == "fresh"
 			}
 		}
