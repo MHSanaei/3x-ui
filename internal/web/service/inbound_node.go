@@ -799,15 +799,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 	lifecycleRevision := ""
-	if masterRevision != "" {
-		lifecycleRevision = snapshotLifecycleRevision(centralClientStats)
-	}
-	if skipStructure && cached.lifecycleRevision != lifecycleRevision {
-		skipStructure = false
-	}
-	if skipStructure {
-		maps.Copy(tagToCentral, cachedAliases)
-	}
 
 	type csKey struct {
 		inboundID int
@@ -915,6 +906,29 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				statByEmail[found[i].Email] = &found[i]
 			}
 		}
+	}
+
+	if masterRevision != "" {
+		// A shared accumulator may be homed outside this node. Its stats-only lifecycle
+		// changes must invalidate the cache even when the client record is unchanged.
+		var outside []xray.ClientTraffic
+		for email, row := range statByEmail {
+			if centralCSByEmail[email] == nil {
+				outside = append(outside, *row)
+			}
+		}
+		lifecycleRows := centralClientStats
+		if len(outside) > 0 {
+			lifecycleRows = append(slices.Clone(centralClientStats), outside...)
+			sort.Slice(lifecycleRows, func(i, j int) bool { return lifecycleRows[i].Id < lifecycleRows[j].Id })
+		}
+		lifecycleRevision = snapshotLifecycleRevision(lifecycleRows)
+		if skipStructure && cached.lifecycleRevision != lifecycleRevision {
+			skipStructure = false
+		}
+	}
+	if skipStructure {
+		maps.Copy(tagToCentral, cachedAliases)
 	}
 
 	// The host rows the node's inbounds already hold count against this merge's adoption.
@@ -1547,6 +1561,19 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 
 	syncFailedInbounds := map[int]struct{}{}
+	if skipStructure && structuralChange {
+		// A stats-only lifecycle transition can resume structural writes on a cache hit.
+		// Recheck ownership in this transaction before trusting the node's client fields.
+		claims, err = loadNodeClientClaims(tx, nodeID, readNodeClaimInputs(snap))
+		if err != nil {
+			return false, err
+		}
+		for _, ib := range snap.Inbounds {
+			if ib != nil {
+				ib.Settings = claims.apply(ib.Settings)
+			}
+		}
+	}
 	if !skipStructure || structuralChange {
 		detached := make(map[int]struct{})
 		for _, snapIb := range snap.Inbounds {
@@ -1678,9 +1705,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 
 	delete(s.snapshotMerges, nodeID)
-	// Filtered memberships omit refused usage-only clients, so these claims
-	// must be validated again on each tick even when the catalog is unchanged.
-	cacheableClaims := len(claims.refused) == 0 && len(claims.shared) == 0 && len(claims.storedSubID) == 0
+	// Refused usage-only claims need revalidation on every tick; shared ownership
+	// is already part of masterSnapshotRevision and is rechecked before structural writes.
+	cacheableClaims := len(claims.refused) == 0 && len(claims.storedSubID) == 0
 	if len(fences.inbounds) == 0 && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
 		var next *nodeMergeCache
 		validationErr := readNodeSnapshot(db, func(read *gorm.DB) error {

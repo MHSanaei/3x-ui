@@ -1,0 +1,334 @@
+package service
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
+	"runtime/metrics"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+// TestNodeSnapshotSharedHTTPScale is an opt-in A/B harness, not a CI latency gate.
+// Both peers serve the same synthetic slave dataset from an independent pool.
+// This measures real V1 snapshot construction, HTTP/gzip and Remote decoding,
+// not real Xray sampling, WAN latency or independent machine CPU utilization.
+// Use only a disposable database. The fixture resets its test tables.
+// SQLite: XUI_SCALE_TEST=1 XUI_SHARED_HTTP_BENCH=1 go test ./internal/web/service -run '^TestNodeSnapshotSharedHTTPScale$' -v -count=1 -timeout=30m
+// PostgreSQL: use XUI_DB_TYPE=postgres and a disposable XUI_DB_DSN instead of XUI_SCALE_TEST.
+// Copy this file unchanged to the baseline checkout for A/B; XUI_SCALE_SIZES=20 is a smoke run.
+func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
+	if os.Getenv("XUI_SHARED_HTTP_BENCH") != "1" {
+		t.Skip("set XUI_SHARED_HTTP_BENCH=1 and use a disposable scale database")
+	}
+	for _, n := range scaleSizes(t, 5400) {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			const inbounds, nodes = 10, 2
+			if n < inbounds || n%inbounds != 0 {
+				t.Fatal("fixture size must be a positive multiple of ten")
+			}
+			source, _ := snapshotSourceFixture(t, n, inbounds)
+			db := database.GetDB()
+			// Unlike the two-link scale fixture, every client has ten memberships.
+			var clients []model.ClientRecord
+			var catalog []model.Inbound
+			if err := source.Order("id").Find(&clients).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := source.Order("id").Find(&catalog).Error; err != nil {
+				t.Fatal(err)
+			}
+			configured := make([]model.Client, 0, n)
+			for _, c := range clients {
+				configured = append(configured, *c.ToClient())
+			}
+			if err := source.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Exec("DELETE FROM client_inbounds").Error; err != nil {
+					return err
+				}
+				for _, ib := range catalog {
+					links := make([]model.ClientInbound, 0, n)
+					for _, c := range clients {
+						links = append(links, model.ClientInbound{ClientId: c.Id, InboundId: ib.Id})
+					}
+					if err := tx.CreateInBatches(links, 500).Error; err != nil {
+						return err
+					}
+					if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", clientsSettings(t, configured)).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var memberships int64
+			if err := source.Model(&model.ClientInbound{}).Count(&memberships).Error; err != nil || memberships != int64(n*inbounds) {
+				t.Fatalf("fixture memberships=%d, err=%v", memberships, err)
+			}
+			seedSnapshotMaster(t, source, nodes)
+			startSerializedWriter(t)
+			initBenchForeground(t, db)
+			svc := &InboundService{}
+			var remotes []*noderuntime.Remote
+			var peerNodes []*model.Node
+			var measurements struct {
+				sync.Mutex
+				full, wireBytes, rawBytes int64
+				build, encode, compress   []time.Duration
+			}
+			for i := 1; i <= nodes; i++ {
+				guid := fmt.Sprintf("bench-guid-%d", i)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+					w.Header().Set("Content-Type", "application/json")
+					var obj any
+					var err error
+					full := false
+					start := time.Now()
+					switch req.URL.Path {
+					case "/panel/api/inbounds/trafficSnapshot":
+						var snap *noderuntime.NodeTrafficSnapshotV1
+						snap, err = nodeTrafficSnapshot(source.WithContext(req.Context()), 1, req.URL.Query().Get("revision"), guid)
+						if err == nil {
+							full = snap.Structure != nil
+							obj = snap
+						}
+					case "/panel/api/inbounds/list":
+						var rows []*model.Inbound
+						rows, err = svc.getInboundsFromDB(source.WithContext(req.Context()), 1)
+						for _, ib := range rows {
+							ib.OriginNodeGuid = guid
+						}
+						obj, full = rows, true
+					case "/panel/api/clients/lastOnline":
+						obj, err = clientsLastOnline(source.WithContext(req.Context()))
+					case "/panel/api/clients/onlines":
+						obj = []string{}
+					default:
+						obj = map[string][]string{}
+					}
+					built := time.Now()
+					if err != nil {
+						http.Error(w, "snapshot build failed", http.StatusInternalServerError)
+						return
+					}
+					raw, err := json.Marshal(struct {
+						Success bool `json:"success"`
+						Obj     any  `json:"obj"`
+					}{true, obj})
+					encoded := time.Now()
+					if err != nil {
+						http.Error(w, "snapshot encode failed", http.StatusInternalServerError)
+						return
+					}
+					// Compress in memory to separate codec cost from loopback transfer.
+					var body bytes.Buffer
+					zw := gzip.NewWriter(&body)
+					_, err = zw.Write(raw)
+					if closeErr := zw.Close(); err == nil {
+						err = closeErr
+					}
+					compressed := time.Now()
+					if err != nil {
+						http.Error(w, "snapshot compression failed", http.StatusInternalServerError)
+						return
+					}
+					w.Header().Set("Content-Encoding", "gzip")
+					measurements.Lock()
+					if full {
+						measurements.full++
+					}
+					measurements.wireBytes += int64(body.Len())
+					measurements.rawBytes += int64(len(raw))
+					measurements.build = append(measurements.build, built.Sub(start))
+					measurements.encode = append(measurements.encode, encoded.Sub(built))
+					measurements.compress = append(measurements.compress, compressed.Sub(encoded))
+					measurements.Unlock()
+					_, _ = w.Write(body.Bytes())
+				}))
+				t.Cleanup(server.Close)
+				host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, err := strconv.Atoi(port)
+				if err != nil {
+					t.Fatal(err)
+				}
+				peerNode := &model.Node{Id: i, Address: host, Port: p, AllowPrivateAddress: true, Scheme: "http", BasePath: "/", ApiToken: "token"}
+				peerNodes = append(peerNodes, peerNode)
+				remotes = append(remotes, noderuntime.NewRemote(peerNode, nil))
+			}
+
+			var fetchTimes, mergeTimes, cycleTimes []time.Duration
+			var serializationFailures int
+			cycle := func(allowConflict bool) {
+				t.Helper()
+				start := time.Now()
+				snaps := make([]*noderuntime.TrafficSnapshot, nodes)
+				errs := make([]error, nodes)
+				durations := make([]time.Duration, nodes)
+				var wg sync.WaitGroup
+				for i, remote := range remotes {
+					wg.Go(func() {
+						start := time.Now()
+						ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+						defer cancel()
+						snaps[i], errs[i] = remote.FetchTrafficSnapshot(ctx)
+						durations[i] = time.Since(start)
+					})
+				}
+				wg.Wait()
+				for i := range snaps {
+					if errs[i] != nil {
+						t.Fatal(errs[i])
+					}
+					fetchTimes = append(fetchTimes, durations[i])
+					started := time.Now()
+					_, err := svc.SetRemoteTraffic(i+1, snaps[i], false, false)
+					mergeTimes = append(mergeTimes, time.Since(started))
+					if err != nil {
+						var state interface{ SQLState() string }
+						if !allowConflict || !errors.As(err, &state) || state.SQLState() != "40001" {
+							t.Fatal(err)
+						}
+						serializationFailures++
+					}
+				}
+				cycleTimes = append(cycleTimes, time.Since(start))
+			}
+			cycle(false)
+			t.Logf("SHARED_HTTP_COLD phase=initial elapsed_ms=%s full_responses=%d gzip_bytes=%d", metricPercentiles(cycleTimes), measurements.full, measurements.wireBytes)
+			for range 4 {
+				cycle(false)
+			}
+			// Same SQL shape as RecordSubscriptionFetch; do not import the sub
+			// package or include subscription rendering in the serialized writer.
+			var target model.ClientRecord
+			if err := db.Where("sub_id <> ''").Order("id").First(&target).Error; err != nil {
+				t.Fatal(err)
+			}
+			samples := 24
+			if raw := os.Getenv("XUI_SHARED_HTTP_SAMPLES"); raw != "" {
+				var err error
+				samples, err = strconv.Atoi(raw)
+				if err != nil || samples < 1 || samples > 1000 {
+					t.Fatal("XUI_SHARED_HTTP_SAMPLES must be between 1 and 1000")
+				}
+			}
+			if err := source.Model(&xray.ClientTraffic{}).Where("email = ?", target.Email).Update("up", 0).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, scenario := range []string{"idle", "counters-and-subscription-churn"} {
+				fetchTimes, mergeTimes, cycleTimes = nil, nil, nil
+				measurements.Lock()
+				measurements.full, measurements.wireBytes, measurements.rawBytes = 0, 0, 0
+				measurements.build, measurements.encode, measurements.compress = nil, nil, nil
+				measurements.Unlock()
+				beforeFailures := serializationFailures
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				cpu := []metrics.Sample{{Name: "/cpu/classes/user:cpu-seconds"}, {Name: "/cpu/classes/gc/total:cpu-seconds"}}
+				metrics.Read(cpu)
+				cpuBefore := cpu[0].Value.Float64() + cpu[1].Value.Float64()
+				stopForeground := sync.OnceValues(sampleForegroundWrites(t.Context()))
+				t.Cleanup(func() { _, _ = stopForeground() })
+				touchCtx, stopTouch := context.WithCancel(t.Context())
+				done := make(chan struct{})
+				var touchErr error
+				var touches int
+				go func() {
+					defer close(done)
+					if scenario == "idle" || db.Name() != database.DialectPostgres {
+						return
+					}
+					ticker := time.NewTicker(100 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-touchCtx.Done():
+							return
+						case <-ticker.C:
+							touchErr = db.Exec("UPDATE client_traffics SET last_sub_fetch = ? WHERE email IN (SELECT email FROM clients WHERE sub_id = ?)", time.Now().UnixMilli(), target.SubID).Error
+							if touchErr != nil {
+								return
+							}
+							touches++
+						}
+					}
+				}()
+				// Cleanup also runs if a fatal assertion ends the subtest.
+				stop := sync.OnceFunc(func() {
+					stopTouch()
+					<-done
+				})
+				t.Cleanup(stop)
+				peakHeap := before.HeapAlloc
+				for sample := range samples {
+					if scenario != "idle" {
+						if err := source.Exec("UPDATE client_traffics SET up = up + 100, down = down + 200 WHERE email = ?", target.Email).Error; err != nil {
+							t.Fatal(err)
+						}
+						// A stats-only quota edit invalidates the slave revision.
+						if sample%6 == 0 {
+							if err := source.Model(&xray.ClientTraffic{}).Where("email = ?", target.Email).Update("total", int64(100+sample/6)<<30).Error; err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					cycle(scenario != "idle")
+					var mem runtime.MemStats
+					runtime.ReadMemStats(&mem)
+					peakHeap = max(peakHeap, mem.HeapAlloc)
+				}
+				stop()
+				foreground, err := stopForeground()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if touchErr != nil {
+					t.Fatal(touchErr)
+				}
+				runtime.ReadMemStats(&after)
+				metrics.Read(cpu)
+				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_touches=%d serialization_failures=%d writer_%s",
+					scenario, n, memberships, nodes, samples, measurements.full, measurements.rawBytes, measurements.wireBytes, metricPercentiles(measurements.build), metricPercentiles(measurements.encode), metricPercentiles(measurements.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, touches, serializationFailures-beforeFailures, foreground)
+			}
+			// Stop all competing writes before replaying final counters. The
+			// ordinary next poll must recover any aborted accounting transaction.
+			if err := svc.RetainNodeSnapshotCaches(nil); err != nil {
+				t.Fatal(err)
+			}
+			for i, node := range peerNodes {
+				remotes[i] = noderuntime.NewRemote(node, nil)
+			}
+			fullBefore, bytesBefore := measurements.full, measurements.wireBytes
+			recoveryStart := time.Now()
+			cycle(false)
+			t.Logf("SHARED_HTTP_COLD phase=recovery elapsed_ms=%.2f full_responses=%d gzip_bytes=%d", float64(time.Since(recoveryStart))/float64(time.Millisecond), measurements.full-fullBefore, measurements.wireBytes-bytesBefore)
+			cycle(false)
+			got := readTraffic(t, db, target.Email)
+			if got.Up != int64(nodes*samples)*100 || got.Down != int64(nodes*samples)*200 {
+				t.Fatalf("final replay changed accumulated usage: %d/%d", got.Up, got.Down)
+			}
+		})
+	}
+}

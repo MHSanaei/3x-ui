@@ -331,6 +331,38 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL shared-client snapshot cache regressions
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          tests=(
+            TestNodeSnapshotSharedCachePreservesTraffic
+            TestNodeSnapshotCacheInvalidatesOnOutsideMembershipChange
+            TestNodeSnapshotSharedCacheRevalidatesLifecycleWrites
+            TestNodeSnapshotSharedCacheLifecycle
+            TestNodeSnapshotSharedCacheTracksOutsideLifecycle
+            TestNodeSnapshotSharedCacheOwedResetAndFrozenPolls
+            TestNodeSnapshotSharedCacheFailedPollRollsBack
+            TestNodeSnapshotSharedCacheConcurrentSiblingEdit
+            TestNodeSnapshotSharedCacheReopenAndMembershipFallback
+            TestNodeSnapshotSharedCachePreservesMasterCredentialsAndHwid
+            TestNodeSnapshotSharedCacheRechecksRefusedClaims
+            TestNodeSnapshotSharedCacheRechecksStoredSubID
+            TestNodeSnapshotSharedCacheMoveAbortAndDeleteFence
+            TestNodeSnapshotRefusedClaimsKeepUsageAcrossUnchangedTicks
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-shared-snapshot-cache.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-shared-snapshot-cache.log || true)
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "expected ${#tests[@]} passing shared snapshot cache tests, got $passed" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-shared-snapshot-cache.log
+          done
+
       - name: PostgreSQL node client reconciliation
         run: |
           set -o pipefail
@@ -685,7 +717,8 @@ jobs:
         run: bash deploy/test/installer-panel-port.sh
 
   frontend:
-    runs-on: ubuntu-latest
+    # Keep browser dependencies stable across ubuntu-latest image migrations.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
