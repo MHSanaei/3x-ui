@@ -24,6 +24,12 @@ func (d *inboundMoveDriverProbe) ExecuteMoveStep(_ context.Context, job model.In
 	if step == inboundmove.CaptureSource && (snapshot == nil || snapshot.Inbound.Id != job.InboundID) {
 		return inboundmove.CheckpointAck{}, inboundmove.ErrIdentityMismatch
 	}
+	if job.KeepDisabled && step == inboundmove.StageDestination &&
+		(snapshot == nil || snapshot.Inbound.Id != job.InboundID || snapshot.Inbound.Enable ||
+			snapshot.Inbound.Up != 0 || snapshot.Inbound.Down != 0 ||
+			len(snapshot.Traffic) != 0 || len(snapshot.NodeBaselines) != 0) {
+		return inboundmove.CheckpointAck{}, inboundmove.ErrInvalidPhase
+	}
 	d.sent = append(d.sent, step)
 	d.ack = inboundmove.CheckpointAck{
 		OperationID: job.OperationID, Epoch: job.Epoch, Step: step, EvidenceDigest: strings.Repeat("b", 64),
@@ -114,5 +120,65 @@ func TestInboundMoveExecutorResolvesLostActivationWithoutRepeatingIt(t *testing.
 	}
 	if got, err := advance(); err != nil || got.Phase != inboundmove.Completed || got.ActiveInboundID != nil || len(driver.sent) != 12 {
 		t.Fatalf("completed operation replay = %+v, %v, sent=%v", got, err, driver.sent)
+	}
+}
+
+func TestInboundMoveLeavesDestinationDisabledForManualActivation(t *testing.T) {
+	db := initNodeSnapshotDB(t, t.TempDir()+"/move-disabled.db")
+	source := model.Node{Name: "source", Address: "192.0.2.2", Port: 2053, Enable: true, Guid: uuid.NewString()}
+	if err := db.Create(&source).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbound := model.Inbound{Tag: "moving-disabled", Port: 443, Protocol: model.VLESS, Enable: true, Up: 100, Down: 200, NodeID: &source.Id}
+	node := model.Node{Name: "dest", Address: "192.0.2.1", Port: 2053, Enable: true, Guid: uuid.NewString()}
+	for _, row := range []any{&inbound, &node} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	job, err := (&InboundService{}).ReserveInboundMove(ctx, inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, SourceNodeID: source.Id, DestinationNodeID: node.Id,
+		SnapshotDigest: strings.Repeat("a", 64), KeepDisabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	driver := &inboundMoveDriverProbe{}
+	for _, want := range []inboundmove.Step{
+		inboundmove.ReserveDestination, inboundmove.CaptureSource, inboundmove.QuiesceSource,
+		inboundmove.StageDestination, inboundmove.ValidateDestination, inboundmove.VerifyDestination,
+		inboundmove.FinalizeOwnership, inboundmove.CleanupSource, inboundmove.ReleaseSource,
+		inboundmove.ReleaseDestination, "",
+	} {
+		job, err = advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch)
+		if err != nil || job.PendingStep != string(want) {
+			t.Fatalf("advance to %q: %+v, %v", want, job, err)
+		}
+		if want == inboundmove.StageDestination {
+			var stored model.Inbound
+			if err := db.First(&stored, inbound.Id).Error; err != nil || stored.Enable || stored.NodeID == nil || *stored.NodeID != source.Id {
+				t.Fatalf("source was not disabled before staging: %+v, %v", stored, err)
+			}
+		}
+		if want == inboundmove.CleanupSource {
+			if _, err := (&InboundService{}).SetInboundEnable(inbound.Id, true); !errors.Is(err, inboundmove.ErrReserved) {
+				t.Fatalf("manual activation should wait for cleanup: %v", err)
+			}
+		}
+	}
+	var moved model.Inbound
+	if err := db.First(&moved, inbound.Id).Error; err != nil || moved.Enable || moved.NodeID == nil ||
+		*moved.NodeID != node.Id || moved.Up != 100 || moved.Down != 200 || job.Phase != inboundmove.Completed {
+		t.Fatalf("completed disabled move = %+v, phase=%q, %v", moved, job.Phase, err)
+	}
+	if _, err := inboundmove.BeginPostMoveRestart(ctx, db, job.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
+		t.Fatalf("disabled move unexpectedly authorized an automatic restart: %v", err)
+	}
+	if err := inboundmove.CheckInboundFence(ctx, db, inbound.Id); err != nil {
+		t.Fatalf("completed move still fences manual edits: %v", err)
 	}
 }

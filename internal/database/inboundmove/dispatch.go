@@ -39,7 +39,7 @@ func ClaimPendingStep(ctx context.Context, db *gorm.DB, operationID string, epoc
 			return ErrInvalidPhase
 		}
 		dispatch.Step = Step(job.PendingStep)
-		if !slices.Contains(checkpointOrder[:], dispatch.Step) {
+		if !slices.Contains(moveCheckpointOrder(job), dispatch.Step) {
 			return ErrInvalidPhase
 		}
 		dispatch.LookupOnly = job.Phase == RecoveryRequired

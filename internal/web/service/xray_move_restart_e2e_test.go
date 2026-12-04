@@ -3,12 +3,15 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -16,7 +19,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-func TestXrayE2ERestartAfterCompletedInboundMove(t *testing.T) {
+func prepareXrayMoveE2E(t *testing.T) *gorm.DB {
+	t.Helper()
 	bin := os.Getenv("XRAY_E2E_BINARY")
 	if bin == "" {
 		t.Skip("set XRAY_E2E_BINARY to run the post-move restart against a real core")
@@ -50,7 +54,11 @@ func TestXrayE2ERestartAfterCompletedInboundMove(t *testing.T) {
 	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", config); err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
 
+func TestXrayE2ERestartAfterCompletedInboundMove(t *testing.T) {
+	db := prepareXrayMoveE2E(t)
 	svc := new(XrayService)
 	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
 		t.Fatal(err)
@@ -107,5 +115,91 @@ func TestXrayE2ERestartAfterCompletedInboundMove(t *testing.T) {
 	}
 	if !lifecycle || !completed {
 		t.Fatalf("restart logs missing: lifecycle=%t completed=%t", lifecycle, completed)
+	}
+}
+
+func TestXrayE2EDisabledMoveStopsNewSourceConnectionsWithoutRestart(t *testing.T) {
+	db := prepareXrayMoveE2E(t)
+	inbound := model.Inbound{
+		Tag: "disabled-move-source", Listen: "127.0.0.1", Port: freeLoopbackPort(t), Enable: true,
+		Protocol: model.VLESS, Settings: `{"decryption":"none","clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	dest := model.Node{Name: "destination", Address: "192.0.2.1", Port: 2053, Enable: true, Guid: uuid.NewString()}
+	for _, row := range []any{&inbound, &dest} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := new(XrayService)
+	if err := svc.RestartXrayFrom(true, XrayOriginPanelStartup); err != nil {
+		t.Fatal(err)
+	}
+	first := currentXrayProcess()
+	ctx := t.Context()
+	if err := verifyPostMoveCore(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	address := fmt.Sprintf("127.0.0.1:%d", inbound.Port)
+	connection, err := net.DialTimeout("tcp4", address, time.Second)
+	if err != nil {
+		t.Fatalf("source was not listening before the move: %v", err)
+	}
+	_ = connection.Close()
+	job, err := inboundmove.Reserve(ctx, db, inboundmove.Plan{
+		OperationID: uuid.NewString(), InboundID: inbound.Id, DestinationNodeID: dest.Id,
+		SnapshotDigest: strings.Repeat("a", 64), KeepDisabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []inboundmove.Step{inboundmove.ReserveSource, inboundmove.ReserveDestination, inboundmove.CaptureSource} {
+		if _, err := inboundmove.AcceptCheckpoint(ctx, db, inboundmove.CheckpointAck{
+			OperationID: job.OperationID, Epoch: job.Epoch, Step: step, EvidenceDigest: strings.Repeat("b", 64),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := inboundmove.ClaimPendingStep(ctx, db, job.OperationID, job.Epoch, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.QuiesceLocalInboundMoveSource(ctx, job.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+		t.Fatalf("runtime quiesce accepted enabled source: %v", err)
+	}
+	if err := inboundmove.DisableSourceForMove(ctx, db, job.OperationID, job.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.verifyLocalInboundMoveSourceDisabled(ctx, job.OperationID, job.Epoch); !errors.Is(err, xray.ErrInboundStillListening) {
+		t.Fatalf("read-only verification accepted a registered listener: %v", err)
+	}
+	connection, err = net.DialTimeout("tcp4", address, time.Second)
+	if err != nil {
+		t.Fatalf("verification detached the listener: %v", err)
+	}
+	_ = connection.Close()
+	for range 2 {
+		if err := svc.QuiesceLocalInboundMoveSource(ctx, job.OperationID, job.Epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if connection, err := net.DialTimeout("tcp4", address, time.Second); err == nil {
+		_ = connection.Close()
+		t.Fatal("disabled source still accepted new connections")
+	}
+	if currentXrayProcess() != first || !first.IsRunning() {
+		t.Fatal("quiescing the source replaced the core")
+	}
+	if err := inboundmove.RequireRecovery(ctx, db, job.OperationID, job.Epoch, inboundmove.QuiesceSource); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.QuiesceLocalInboundMoveSource(ctx, job.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
+		t.Fatalf("uncertain phase allowed another dispatch: %v", err)
+	}
+	driver := &inboundMoveDriverProbe{}
+	got, err := advanceInboundMove(ctx, db, driver, job.OperationID, job.Epoch)
+	if err != nil || got.PendingStep != string(inboundmove.StageDestination) || len(driver.queried) != 0 {
+		t.Fatalf("lost acknowledgement could not be reconciled locally: %+v, %v", got, err)
 	}
 }

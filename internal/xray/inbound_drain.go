@@ -34,21 +34,33 @@ func (x *XrayAPI) CheckTCPInboundSocketsClosed(ctx context.Context, pid int, tag
 	}
 	defer proc.Close()
 
-	ctx, cancel := context.WithTimeout(ctx, handlerRPCTimeout)
-	defer cancel()
-	handlers, err := (*x.HandlerServiceClient).ListInbounds(ctx, &command.ListInboundsRequest{IsOnlyTags: true})
-	if err != nil {
-		return fmt.Errorf("read Xray inbounds for drain verification: %w", err)
-	}
-	for _, handler := range handlers.GetInbounds() {
-		if handler.GetTag() == tag {
-			return ErrInboundStillListening
-		}
+	if err := x.CheckInboundUnregistered(ctx, tag); err != nil {
+		return err
 	}
 
 	for _, table := range []string{"net/tcp", "net/tcp6"} {
 		if err := checkInboundTCPSockets(proc, table, port); err != nil {
 			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// CheckInboundUnregistered confirms that the core no longer accepts new
+// sessions through this handler. Already established sessions may still exist.
+func (x *XrayAPI) CheckInboundUnregistered(ctx context.Context, tag string) error {
+	if tag == "" || x.HandlerServiceClient == nil {
+		return errors.New("listener verification requires an inbound tag and a running Xray API")
+	}
+	ctx, cancel := context.WithTimeout(ctx, handlerRPCTimeout)
+	defer cancel()
+	handlers, err := (*x.HandlerServiceClient).ListInbounds(ctx, &command.ListInboundsRequest{IsOnlyTags: true})
+	if err != nil {
+		return fmt.Errorf("read Xray inbounds for listener verification: %w", err)
+	}
+	for _, handler := range handlers.GetInbounds() {
+		if handler.GetTag() == tag {
+			return ErrInboundStillListening
 		}
 	}
 	return ctx.Err()

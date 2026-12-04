@@ -141,7 +141,7 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, reserve bool) {
 	}
 	p := inboundmove.ParticipantRequest{
 		OperationID: req.OperationID, CoordinatorGUID: req.CoordinatorGUID, Epoch: req.Epoch,
-		InboundID: req.InboundID, Role: req.Role, Resource: req.Resource, SnapshotDigest: req.SnapshotDigest,
+		InboundID: req.InboundID, Role: req.Role, Resource: req.Resource, SnapshotDigest: req.SnapshotDigest, KeepDisabled: req.KeepDisabled,
 		Authority: model.InboundMoveAuthority{
 			CoordinatorIncarnation: req.CoordinatorIncarnation, ParticipantIncarnation: peer.Incarnation,
 			CredentialDigest: c.GetString(inboundMoveCredentialKey),
@@ -167,7 +167,7 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, reserve bool) {
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{
 		Peer: peer, OperationID: receipt.OperationID, Epoch: receipt.Epoch, InboundID: receipt.InboundID,
-		Role: receipt.Role, Resource: receipt.Resource, SnapshotDigest: receipt.SnapshotDigest,
+		Role: receipt.Role, Resource: receipt.Resource, SnapshotDigest: receipt.SnapshotDigest, KeepDisabled: receipt.KeepDisabled,
 		Step: action.Step, RequestDigest: action.RequestDigest, EvidenceDigest: action.ResultDigest, Active: receipt.ActiveResource != nil,
 	}})
 }

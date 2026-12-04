@@ -13,6 +13,7 @@ type InboundMoveJob struct {
 	DestinationNodeGUID    string `gorm:"size:64;not null;default:''"`
 	InboundTag             string `gorm:"not null;default:''"`
 	SnapshotDigest         string `gorm:"size:64;not null"`
+	KeepDisabled           bool   `gorm:"not null;default:false"`
 	Phase                  string `gorm:"size:24;not null"`
 	CoordinatorIncarnation string `gorm:"size:64;not null;default:''"`
 	PendingStep            string `gorm:"size:32;not null;default:''"`
@@ -42,6 +43,7 @@ type InboundMoveParticipant struct {
 	Resource        string               `gorm:"size:255;not null"`
 	ActiveResource  *string              `gorm:"size:255;uniqueIndex"`
 	SnapshotDigest  string               `gorm:"size:64;not null"`
+	KeepDisabled    bool                 `gorm:"not null;default:false"`
 	SourceBatchID   string               `gorm:"size:36;not null;default:''"`
 	Authority       InboundMoveAuthority `gorm:"embedded"`
 	CreatedAt       int64                `gorm:"autoCreateTime:milli"`

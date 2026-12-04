@@ -43,25 +43,35 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 		return job, err
 	}
 	if step == inboundmove.FinalizeOwnership {
-		return record(ctx, inboundmove.CheckpointAck{
+		job, err := record(ctx, inboundmove.CheckpointAck{
 			OperationID: operationID, Epoch: epoch, Step: step, EvidenceDigest: dispatch.VerifiedDigest,
 		})
+		if err == nil {
+			InvalidateSubData()
+		}
+		return job, err
 	}
 
 	stepCtx, cancel := context.WithTimeout(ctx, inboundMoveRPCTimeout)
 	defer cancel()
-	var ack inboundmove.CheckpointAck
-	if dispatch.LookupOnly {
-		ack, err = driver.LookupMoveStep(stepCtx, dispatch.Job, step)
-	} else {
-		var snapshot *inboundMoveSnapshot
-		if step == inboundmove.CaptureSource {
-			var captured inboundMoveSnapshot
-			captured, err = readInboundMoveSnapshot(stepCtx, db, operationID, epoch)
-			snapshot = &captured
-		}
+	quiescing := dispatch.Job.KeepDisabled && step == inboundmove.QuiesceSource
+	if quiescing && !dispatch.LookupOnly {
+		err = submitTrafficWrite(func() error {
+			return inboundmove.DisableSourceForMove(stepCtx, db, operationID, epoch)
+		})
 		if err == nil {
-			ack, err = driver.ExecuteMoveStep(stepCtx, dispatch.Job, step, snapshot)
+			InvalidateSubData()
+		}
+	}
+	var ack inboundmove.CheckpointAck
+	if err == nil {
+		switch {
+		case quiescing && dispatch.Job.SourceNodeID == 0:
+			ack, err = quiesceLocalMoveSource(stepCtx, dispatch)
+		case dispatch.LookupOnly:
+			ack, err = driver.LookupMoveStep(stepCtx, dispatch.Job, step)
+		default:
+			ack, err = executeMoveStep(stepCtx, db, driver, dispatch)
 		}
 	}
 	if err == nil && (ack.OperationID != operationID || ack.Epoch != epoch || ack.Step != step) {
@@ -80,4 +90,34 @@ func advanceInboundMove(ctx context.Context, db *gorm.DB, driver inboundMoveStep
 		err = errors.Join(err, inboundmove.RequireRecovery(recordCtx, db, operationID, epoch, step))
 	}
 	return model.InboundMoveJob{}, err
+}
+
+func executeMoveStep(ctx context.Context, db *gorm.DB, driver inboundMoveStepDriver, dispatch inboundmove.Dispatch) (inboundmove.CheckpointAck, error) {
+	job, step := dispatch.Job, dispatch.Step
+	var snapshot *inboundMoveSnapshot
+	if step == inboundmove.CaptureSource || (job.KeepDisabled && step == inboundmove.StageDestination) {
+		captured, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch, step)
+		if err != nil {
+			return inboundmove.CheckpointAck{}, err
+		}
+		snapshot = &captured
+	}
+	return driver.ExecuteMoveStep(ctx, job, step, snapshot)
+}
+
+func quiesceLocalMoveSource(ctx context.Context, dispatch inboundmove.Dispatch) (inboundmove.CheckpointAck, error) {
+	job := dispatch.Job
+	xraySvc := new(XrayService)
+	var err error
+	if dispatch.LookupOnly {
+		err = xraySvc.verifyLocalInboundMoveSourceDisabled(ctx, job.OperationID, job.Epoch)
+	} else {
+		err = xraySvc.QuiesceLocalInboundMoveSource(ctx, job.OperationID, job.Epoch)
+	}
+	if err != nil {
+		return inboundmove.CheckpointAck{}, err
+	}
+	return inboundmove.CheckpointAck{
+		OperationID: job.OperationID, Epoch: job.Epoch, Step: inboundmove.QuiesceSource, EvidenceDigest: job.SnapshotDigest,
+	}, nil
 }

@@ -30,7 +30,7 @@ func BeginPostMoveRestart(ctx context.Context, db *gorm.DB, operationID string, 
 		if err := lockMoveJob(tx, operationID, epoch, &job); err != nil {
 			return err
 		}
-		if job.Phase != Completed || job.ActiveInboundID != nil ||
+		if job.KeepDisabled || job.Phase != Completed || job.ActiveInboundID != nil ||
 			(job.SourceNodeID != 0 && job.DestinationNodeID != 0) {
 			return ErrInvalidPhase
 		}

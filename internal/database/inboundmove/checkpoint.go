@@ -37,6 +37,18 @@ var checkpointOrder = [...]Step{
 	CleanupSource, ReleaseSource, ReleaseDestination,
 }
 
+var disabledCheckpointOrder = [...]Step{
+	ReserveSource, ReserveDestination, CaptureSource, QuiesceSource, StageDestination,
+	ValidateDestination, VerifyDestination, FinalizeOwnership, CleanupSource, ReleaseSource, ReleaseDestination,
+}
+
+func moveCheckpointOrder(job *model.InboundMoveJob) []Step {
+	if job.KeepDisabled {
+		return disabledCheckpointOrder[:]
+	}
+	return checkpointOrder[:]
+}
+
 type CheckpointAck struct {
 	OperationID    string
 	Epoch          int64
@@ -55,14 +67,19 @@ func ResolveCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck) (mod
 }
 
 func acceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck, recovering bool) (job model.InboundMoveJob, err error) {
-	index := slices.Index(checkpointOrder[:], ack.Step)
-	if index < 0 || ack.Epoch <= 0 || !validBinding(ack.OperationID, ack.EvidenceDigest) {
+	if ack.Epoch <= 0 || !validBinding(ack.OperationID, ack.EvidenceDigest) {
 		return job, ErrInvalidPlan
 	}
 	err = write(ctx, db, func(tx *gorm.DB) error {
 		if err := lockMoveJob(tx, ack.OperationID, ack.Epoch, &job); err != nil {
 			return err
 		}
+		order := moveCheckpointOrder(&job)
+		index := slices.Index(order, ack.Step)
+		if index < 0 {
+			return ErrInvalidPhase
+		}
+		finalizeIndex := slices.Index(order, FinalizeOwnership)
 		var prior model.InboundMoveCheckpoint
 		err := tx.Where("operation_id = ? AND step = ?", ack.OperationID, ack.Step).Take(&prior).Error
 		switch {
@@ -88,7 +105,7 @@ func acceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck, recov
 			if err := finalizeOwnership(tx, &job, ack.EvidenceDigest); err != nil {
 				return err
 			}
-		} else if index > slices.Index(checkpointOrder[:], FinalizeOwnership) {
+		} else if index > finalizeIndex {
 			if err := checkDestinationOwnership(tx, &job); err != nil {
 				return err
 			}
@@ -104,10 +121,10 @@ func acceptCheckpoint(ctx context.Context, db *gorm.DB, ack CheckpointAck, recov
 			updates["phase"], updates["pending_step"], updates["active_inbound_id"] = Completed, "", nil
 		} else {
 			phase := Executing
-			if index >= slices.Index(checkpointOrder[:], FinalizeOwnership) {
+			if index >= finalizeIndex {
 				phase = CleanupPending
 			}
-			updates["phase"], updates["pending_step"] = phase, string(checkpointOrder[index+1])
+			updates["phase"], updates["pending_step"] = phase, string(order[index+1])
 		}
 		return tx.Model(&job).Updates(updates).Error
 	})
@@ -129,10 +146,10 @@ func lockMoveJob(tx *gorm.DB, operationID string, epoch int64, job *model.Inboun
 
 func checkDestinationOwnership(tx *gorm.DB, job *model.InboundMoveJob) error {
 	var inbound model.Inbound
-	if err := locked(tx).Select("id", "node_id", "tag", "origin_node_guid").Take(&inbound, job.InboundID).Error; err != nil {
+	if err := locked(tx).Select("id", "node_id", "tag", "origin_node_guid", "enable").Take(&inbound, job.InboundID).Error; err != nil {
 		return err
 	}
-	if inboundNodeID(inbound.NodeID) != job.DestinationNodeID {
+	if inboundNodeID(inbound.NodeID) != job.DestinationNodeID || (job.KeepDisabled && inbound.Enable) {
 		return ErrInvalidPhase
 	}
 	if job.InboundTag != "" && (inbound.Tag != job.InboundTag || inbound.OriginNodeGuid != job.DestinationNodeGUID) {

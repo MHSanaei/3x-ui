@@ -19,6 +19,7 @@ type PeerRecoveryEvidence struct {
 	Role                   string `json:"role,omitempty"`
 	Resource               string `json:"resource,omitempty"`
 	SnapshotDigest         string `json:"snapshotDigest,omitempty"`
+	KeepDisabled           bool   `json:"keepDisabled"`
 	Active                 bool   `json:"active"`
 	RecoveryRequired       bool   `json:"recoveryRequired"`
 }
@@ -60,6 +61,7 @@ func ReadPeerRecoveryEvidence(ctx context.Context, db *gorm.DB, coordinator, cre
 		}
 		evidence.HighWaterEpoch, evidence.OperationID = latest.Epoch, latest.OperationID
 		evidence.Role, evidence.Resource, evidence.SnapshotDigest = latest.Role, latest.Resource, latest.SnapshotDigest
+		evidence.KeepDisabled = latest.KeepDisabled
 		evidence.Active = latest.ActiveResource != nil
 		return nil
 	})

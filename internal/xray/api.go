@@ -222,11 +222,15 @@ func (x *XrayAPI) AddInbound(inbound []byte) error {
 
 // DelInbound removes an inbound configuration from the Xray core by tag.
 func (x *XrayAPI) DelInbound(tag string) error {
+	return x.DelInboundContext(context.Background(), tag)
+}
+
+func (x *XrayAPI) DelInboundContext(ctx context.Context, tag string) error {
 	if x.HandlerServiceClient == nil {
 		return common.NewError("xray HandlerServiceClient is not initialized")
 	}
 	client := *x.HandlerServiceClient
-	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
+	ctx, cancel := context.WithTimeout(ctx, handlerRPCTimeout)
 	defer cancel()
 	_, err := client.RemoveInbound(ctx, &command.RemoveInboundRequest{
 		Tag: tag,

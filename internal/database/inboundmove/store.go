@@ -43,6 +43,7 @@ type Plan struct {
 	SourceNodeID           int
 	DestinationNodeID      int
 	SnapshotDigest         string
+	KeepDisabled           bool
 	CoordinatorIncarnation string
 }
 
@@ -97,7 +98,7 @@ func Reserve(ctx context.Context, db *gorm.DB, p Plan) (job model.InboundMoveJob
 			Epoch:       epoch,
 			OperationID: p.OperationID, InboundID: p.InboundID, ActiveInboundID: &p.InboundID,
 			SourceNodeID: p.SourceNodeID, DestinationNodeID: p.DestinationNodeID,
-			SnapshotDigest: p.SnapshotDigest, Phase: Reserved, CoordinatorIncarnation: p.CoordinatorIncarnation,
+			SnapshotDigest: p.SnapshotDigest, KeepDisabled: p.KeepDisabled, Phase: Reserved, CoordinatorIncarnation: p.CoordinatorIncarnation,
 		}
 		if err := bindCurrentHosts(tx, &job); err != nil {
 			return err
@@ -143,7 +144,7 @@ func findJob(tx *gorm.DB, p Plan, job *model.InboundMoveJob) (bool, error) {
 		return false, err
 	}
 	if existing.InboundID != p.InboundID || existing.SourceNodeID != p.SourceNodeID ||
-		existing.DestinationNodeID != p.DestinationNodeID || existing.SnapshotDigest != p.SnapshotDigest ||
+		existing.DestinationNodeID != p.DestinationNodeID || existing.SnapshotDigest != p.SnapshotDigest || existing.KeepDisabled != p.KeepDisabled ||
 		existing.CoordinatorIncarnation != p.CoordinatorIncarnation {
 		return true, ErrIdentityMismatch
 	}
@@ -294,6 +295,7 @@ type ParticipantRequest struct {
 	Role            string
 	Resource        string
 	SnapshotDigest  string
+	KeepDisabled    bool
 	Authority       model.InboundMoveAuthority
 }
 
@@ -330,7 +332,7 @@ func ReserveParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) 
 		receipt = model.InboundMoveParticipant{
 			OperationID: p.OperationID, Role: p.Role, CoordinatorGUID: p.CoordinatorGUID,
 			InboundID: p.InboundID, Epoch: p.Epoch, Resource: p.Resource,
-			ActiveResource: &p.Resource, SnapshotDigest: p.SnapshotDigest, Authority: p.Authority,
+			ActiveResource: &p.Resource, SnapshotDigest: p.SnapshotDigest, KeepDisabled: p.KeepDisabled, Authority: p.Authority,
 		}
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&receipt)
 		if result.Error != nil || result.RowsAffected == 1 {
@@ -384,7 +386,7 @@ func ReadParticipant(ctx context.Context, db *gorm.DB, p ParticipantRequest) (mo
 // RecordSourceBatch records the final source sample in the transaction that accounts its bytes.
 // A replay of the same receipt returns false even after later ordinary samples have committed.
 func RecordSourceBatch(tx *gorm.DB, p ParticipantRequest, batchID string) (bool, error) {
-	if p.Role != Source || !validBinding(batchID, p.SnapshotDigest) {
+	if p.Role != Source || p.KeepDisabled || !validBinding(batchID, p.SnapshotDigest) {
 		return false, ErrInvalidPlan
 	}
 	if err := authorizePeerAction(tx, p); err != nil {
@@ -429,7 +431,7 @@ func findParticipant(tx *gorm.DB, p ParticipantRequest, receipt *model.InboundMo
 		return false, err
 	}
 	if existing.CoordinatorGUID != p.CoordinatorGUID || existing.InboundID != p.InboundID || existing.Epoch != p.Epoch ||
-		existing.Resource != p.Resource || existing.SnapshotDigest != p.SnapshotDigest || existing.Authority != p.Authority {
+		existing.Resource != p.Resource || existing.SnapshotDigest != p.SnapshotDigest || existing.KeepDisabled != p.KeepDisabled || existing.Authority != p.Authority {
 		return true, ErrIdentityMismatch
 	}
 	*receipt = existing

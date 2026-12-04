@@ -1977,28 +1977,46 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	db := database.GetDB()
-	// Enabling puts this row's ports into the running config, and the guards ran
-	// only if it was saved: a restored or hand-edited row reaches it unchecked.
-	if enable && inbound.NodeID == nil {
-		conflict, err := checkPortConflictTx(db, inbound, inbound.Id)
-		if err != nil {
-			return false, err
+	changed := false
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var stored model.Inbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&stored, id).Error; err != nil {
+			return err
 		}
-		if conflict != nil {
-			return false, common.NewError(conflict.String())
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
+			return err
 		}
-	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
+		if differentInboundHosts(inbound.NodeID, stored.NodeID) || inbound.Tag != stored.Tag {
+			return inboundmove.ErrIdentityMismatch
+		}
+		inbound = &stored
+		if inbound.Enable == enable {
+			return nil
+		}
+		// A restored or hand-edited row may reach activation with unchecked ports.
+		if enable && inbound.NodeID == nil {
+			conflict, err := checkPortConflictTx(tx, inbound, id)
+			if err != nil {
+				return err
+			}
+			if conflict != nil {
+				return common.NewError(conflict.String())
+			}
+		}
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("enable", enable).Error; err != nil {
 			return err
 		}
+		changed = true
 		if inbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
 	}); err != nil {
 		return false, err
+	}
+	if !changed {
+		return false, nil
 	}
 	inbound.Enable = enable
 

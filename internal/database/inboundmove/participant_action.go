@@ -13,8 +13,10 @@ import (
 var ErrActionUncertain = errors.New("inbound move participant already recorded the action and requires status verification")
 
 var (
-	sourceSteps      = [...]Step{CaptureSource, QuiesceSource, AccountSource, CleanupSource, ReleaseSource}
-	destinationSteps = [...]Step{StageDestination, ValidateDestination, ActivateDestination, VerifyDestination, ReleaseDestination}
+	sourceSteps              = [...]Step{CaptureSource, QuiesceSource, AccountSource, CleanupSource, ReleaseSource}
+	destinationSteps         = [...]Step{StageDestination, ValidateDestination, ActivateDestination, VerifyDestination, ReleaseDestination}
+	disabledSourceSteps      = [...]Step{CaptureSource, QuiesceSource, CleanupSource, ReleaseSource}
+	disabledDestinationSteps = [...]Step{StageDestination, ValidateDestination, VerifyDestination, ReleaseDestination}
 )
 
 type ParticipantIntent struct {
@@ -27,7 +29,7 @@ type ParticipantIntent struct {
 // The execute result is true only for the first claimant of that exact intent.
 func BeginParticipantAction(ctx context.Context, db *gorm.DB, intent ParticipantIntent) (action model.InboundMoveParticipantAction, execute bool, err error) {
 	p := intent.Participant
-	steps := participantSteps(p.Role)
+	steps := participantSteps(p)
 	index := slices.Index(steps, intent.Step)
 	if index < 0 || !validAuthority(p.Authority) || !validBinding(p.OperationID, intent.RequestDigest) {
 		return action, false, ErrInvalidPlan
@@ -77,7 +79,7 @@ func BeginParticipantAction(ctx context.Context, db *gorm.DB, intent Participant
 // ConfirmParticipantAction records evidence verified by the runtime driver for this exact intent.
 func ConfirmParticipantAction(ctx context.Context, db *gorm.DB, intent ParticipantIntent, resultDigest string) error {
 	p := intent.Participant
-	if !slices.Contains(participantSteps(p.Role), intent.Step) || !validAuthority(p.Authority) ||
+	if !slices.Contains(participantSteps(p), intent.Step) || !validAuthority(p.Authority) ||
 		!validBinding(p.OperationID, intent.RequestDigest) || !validDigest(resultDigest) {
 		return ErrInvalidPlan
 	}
@@ -131,7 +133,7 @@ func ReadPeerStepStatus(ctx context.Context, db *gorm.DB, intent ParticipantInte
 	p := intent.Participant
 	if !validAuthority(p.Authority) || !validBinding(p.OperationID, p.SnapshotDigest) ||
 		(intent.Step == "" && intent.RequestDigest != "") ||
-		(intent.Step != "" && (!slices.Contains(participantSteps(p.Role), intent.Step) || !validDigest(intent.RequestDigest))) {
+		(intent.Step != "" && (!slices.Contains(participantSteps(p), intent.Step) || !validDigest(intent.RequestDigest))) {
 		return receipt, action, ErrInvalidPlan
 	}
 	err = write(ctx, db, func(tx *gorm.DB) error {
@@ -179,11 +181,17 @@ func requireAcknowledgedParticipantStep(db *gorm.DB, p ParticipantRequest, step 
 	return err
 }
 
-func participantSteps(role string) []Step {
-	switch role {
+func participantSteps(p ParticipantRequest) []Step {
+	switch p.Role {
 	case Source:
+		if p.KeepDisabled {
+			return disabledSourceSteps[:]
+		}
 		return sourceSteps[:]
 	case Destination:
+		if p.KeepDisabled {
+			return disabledDestinationSteps[:]
+		}
 		return destinationSteps[:]
 	default:
 		return nil

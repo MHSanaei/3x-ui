@@ -1,12 +1,39 @@
 package inboundmove
 
 import (
+	"context"
 	"slices"
 
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+// DisableSourceForMove commits the disabled desired state before the runtime
+// detaches the source listener. A failed or interrupted detach leaves it disabled.
+func DisableSourceForMove(ctx context.Context, db *gorm.DB, operationID string, epoch int64) error {
+	return write(ctx, db, func(tx *gorm.DB) error {
+		var job model.InboundMoveJob
+		if err := lockMoveJob(tx, operationID, epoch, &job); err != nil {
+			return err
+		}
+		if !job.KeepDisabled || job.ActiveInboundID == nil || *job.ActiveInboundID != job.InboundID ||
+			job.PendingStep != string(QuiesceSource) || job.Phase != Executing || job.StepDispatchUntil == 0 {
+			return ErrInvalidPhase
+		}
+		var inbound model.Inbound
+		if err := locked(tx).Select("id", "node_id", "tag", "enable").Take(&inbound, job.InboundID).Error; err != nil {
+			return err
+		}
+		if inbound.Tag != job.InboundTag || inboundNodeID(inbound.NodeID) != job.SourceNodeID {
+			return ErrIdentityMismatch
+		}
+		if !inbound.Enable {
+			return nil
+		}
+		return tx.Model(&inbound).Update("enable", false).Error
+	})
+}
 
 // finalizeOwnership keeps the central inbound and its references in place. The
 // hosting change, selected-sync membership and checkpoint share one transaction.
@@ -19,12 +46,15 @@ func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) er
 		return ErrIdentityMismatch
 	}
 	var inbound model.Inbound
-	if err := locked(tx).Select("id", "node_id", "tag", "origin_node_guid").Take(&inbound, job.InboundID).Error; err != nil {
+	if err := locked(tx).Select("id", "node_id", "tag", "origin_node_guid", "enable").Take(&inbound, job.InboundID).Error; err != nil {
 		return err
 	}
 	if job.InboundTag == "" || inbound.Tag != job.InboundTag || inboundNodeID(inbound.NodeID) != job.SourceNodeID ||
 		(job.SourceNodeID != 0 && inbound.OriginNodeGuid != "" && inbound.OriginNodeGuid != job.SourceNodeGUID) {
 		return ErrIdentityMismatch
+	}
+	if job.KeepDisabled && inbound.Enable {
+		return ErrInvalidPhase
 	}
 	var destination model.Node
 	// Use the same row-lock order regardless of the direction of the move.

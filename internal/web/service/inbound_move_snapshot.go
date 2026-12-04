@@ -24,7 +24,7 @@ type inboundMoveSnapshot struct {
 	SharedOnSource map[int]bool
 }
 
-func readInboundMoveSnapshot(ctx context.Context, db *gorm.DB, operationID string, epoch int64) (inboundMoveSnapshot, error) {
+func readInboundMoveSnapshot(ctx context.Context, db *gorm.DB, operationID string, epoch int64, step inboundmove.Step) (inboundMoveSnapshot, error) {
 	var snap inboundMoveSnapshot
 	err := readNodeSnapshot(db.WithContext(ctx), func(tx *gorm.DB) error {
 		var job model.InboundMoveJob
@@ -37,12 +37,20 @@ func readInboundMoveSnapshot(ctx context.Context, db *gorm.DB, operationID strin
 		if job.CoordinatorIncarnation != "" && job.CoordinatorIncarnation != inboundmove.CurrentIncarnation() {
 			return inboundmove.ErrPeerRecovery
 		}
-		if job.ActiveInboundID == nil || *job.ActiveInboundID != job.InboundID ||
-			job.Phase != inboundmove.Executing || job.PendingStep != string(inboundmove.CaptureSource) {
+		stagingDisabled := job.KeepDisabled && step == inboundmove.StageDestination
+		if job.ActiveInboundID == nil || *job.ActiveInboundID != job.InboundID || job.Phase != inboundmove.Executing ||
+			job.PendingStep != string(step) || (step != inboundmove.CaptureSource && !stagingDisabled) {
 			return inboundmove.ErrInvalidPhase
 		}
 		if err := tx.Take(&snap.Inbound, job.InboundID).Error; err != nil {
 			return err
+		}
+		if stagingDisabled && snap.Inbound.Enable {
+			return inboundmove.ErrInvalidPhase
+		}
+		if job.KeepDisabled {
+			snap.Inbound.Up = 0
+			snap.Inbound.Down = 0
 		}
 		source := 0
 		if snap.Inbound.NodeID != nil {
@@ -81,13 +89,15 @@ func (snap *inboundMoveSnapshot) readAssociations(tx *gorm.DB, job *model.Inboun
 	if len(snap.Memberships) != len(snap.Clients) {
 		return inboundmove.ErrIdentityMismatch
 	}
-	emails := tx.Model(&model.ClientRecord{}).Select("email").Where("id IN (?)", members)
-	if err := tx.Where("email IN (?)", emails).Order("email").Find(&snap.Traffic).Error; err != nil {
-		return err
-	}
-	if err := tx.Where("node_id IN ? AND email IN (?)", []int{job.SourceNodeID, job.DestinationNodeID}, emails).
-		Order("node_id, email").Find(&snap.NodeBaselines).Error; err != nil {
-		return err
+	if !job.KeepDisabled {
+		emails := tx.Model(&model.ClientRecord{}).Select("email").Where("id IN (?)", members)
+		if err := tx.Where("email IN (?)", emails).Order("email").Find(&snap.Traffic).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id IN ? AND email IN (?)", []int{job.SourceNodeID, job.DestinationNodeID}, emails).
+			Order("node_id, email").Find(&snap.NodeBaselines).Error; err != nil {
+			return err
+		}
 	}
 	if err := tx.Where("inbound_id = ?", id).Order("id").Find(&snap.Hosts).Error; err != nil {
 		return err

@@ -48,7 +48,7 @@ func TestInboundMoveSnapshotPreservesSharedClientIdentityAndAccounting(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrInvalidPhase) {
+	if _, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch, inboundmove.CaptureSource); !errors.Is(err, inboundmove.ErrInvalidPhase) {
 		t.Fatalf("capture before starting was allowed: %v", err)
 	}
 	if err := inboundmove.BeginExecution(ctx, db, job.OperationID, job.Epoch); err != nil {
@@ -61,7 +61,7 @@ func TestInboundMoveSnapshotPreservesSharedClientIdentityAndAccounting(t *testin
 			t.Fatal(err)
 		}
 	}
-	snap, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch)
+	snap, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch, inboundmove.CaptureSource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,13 +80,13 @@ func TestInboundMoveSnapshotPreservesSharedClientIdentityAndAccounting(t *testin
 		len(snap.Fallbacks) != 1 || snap.Fallbacks[0].ChildId != other.Id {
 		t.Fatal("capture lost dependent references")
 	}
-	if _, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch+1); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+	if _, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch+1, inboundmove.CaptureSource); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
 		t.Fatalf("capture accepted a stale authority epoch: %v", err)
 	}
 	if err := db.Model(&source).Update("guid", uuid.NewString()).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
+	if _, err := readInboundMoveSnapshot(ctx, db, job.OperationID, job.Epoch, inboundmove.CaptureSource); !errors.Is(err, inboundmove.ErrIdentityMismatch) {
 		t.Fatalf("capture accepted a replacement source node: %v", err)
 	}
 }

@@ -39,6 +39,7 @@ type InboundMovePeerRequest struct {
 	Role                   string                  `json:"role"`
 	Resource               string                  `json:"resource"`
 	SnapshotDigest         string                  `json:"snapshotDigest"`
+	KeepDisabled           bool                    `json:"keepDisabled"`
 	Step                   string                  `json:"step,omitempty"`
 	RequestDigest          string                  `json:"requestDigest,omitempty"`
 }
@@ -51,6 +52,7 @@ type InboundMovePeerStatus struct {
 	Role           string                  `json:"role"`
 	Resource       string                  `json:"resource"`
 	SnapshotDigest string                  `json:"snapshotDigest"`
+	KeepDisabled   bool                    `json:"keepDisabled"`
 	Step           string                  `json:"step,omitempty"`
 	RequestDigest  string                  `json:"requestDigest,omitempty"`
 	EvidenceDigest string                  `json:"evidenceDigest,omitempty"`
@@ -134,6 +136,7 @@ func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req I
 	if err := json.Unmarshal(env.Obj, &status); err != nil ||
 		status.Peer != req.Peer || status.OperationID != req.OperationID || status.Epoch != req.Epoch || status.InboundID != req.InboundID ||
 		status.Role != req.Role || status.Resource != req.Resource || status.SnapshotDigest != req.SnapshotDigest ||
+		status.KeepDisabled != req.KeepDisabled ||
 		status.Step != req.Step || status.RequestDigest != req.RequestDigest {
 		return InboundMovePeerStatus{}, ErrInboundMovePeerConflict
 	}
