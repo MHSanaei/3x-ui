@@ -716,7 +716,8 @@ jobs:
         run: bash deploy/test/installer-panel-port.sh
 
   frontend:
-    runs-on: ubuntu-latest
+    # Keep browser dependencies stable across ubuntu-latest image migrations.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
