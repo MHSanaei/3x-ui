@@ -32,6 +32,13 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	db := database.GetDB().WithContext(ctx)
+	var sidecar int
+	// Configured sidecars can still own credentials before their managers are reattached.
+	if err := db.Model(&model.Inbound{}).Select("1").Where("node_id IS NULL AND protocol IN ?",
+		[]model.Protocol{model.MTProto, model.TUIC, model.AmneziaWG}).Limit(1).Scan(&sidecar).Error; err != nil || sidecar != 0 {
+		return false, err
+	}
 	process := currentXrayProcess()
 	absent, err := verifier.VerifyClientAbsent(ctx, email)
 	if err != nil {
@@ -42,14 +49,13 @@ func (s *XrayService) VerifyNodeClientDeletion(ctx context.Context, email string
 		s.SetToNeedReconcile()
 		return false, nil
 	}
-	db := database.GetDB().WithContext(ctx)
-	var obligations int64
-	if err := db.Model(&model.NodePendingClientDelete{}).Where("email = ?", email).Count(&obligations).Error; err != nil {
+	var obligation int
+	if err := db.Model(&model.NodePendingClientDelete{}).Select("1").Where("email = ?", email).Limit(1).Scan(&obligation).Error; err != nil {
 		return false, err
 	}
 	var desired int64
 	if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Count(&desired).Error; err != nil {
 		return false, err
 	}
-	return obligations == 0 && desired == 0 && process == currentXrayProcess(), ctx.Err()
+	return obligation == 0 && desired == 0 && process == currentXrayProcess(), ctx.Err()
 }

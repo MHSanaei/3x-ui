@@ -754,7 +754,7 @@ func (p *Process) RetainNodeOnlineClients(keep func(nodeID int) bool) {
 	}
 	now := time.Now()
 	for id, sample := range p.nodeOnlineSamples {
-		if now.Sub(sample.observedAt) >= nodeOnlineFreshFor {
+		if now.Sub(sample.liveAt) >= nodeOnlineFreshFor {
 			p.clearNodeOnlineClients(id)
 		}
 	}

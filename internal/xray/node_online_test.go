@@ -13,12 +13,20 @@ func TestNodeOnlineObservationSeparatesSamplesFromLiveAttribution(t *testing.T) 
 		t.Fatal("new process already has a sample")
 	}
 	poll := p.BeginNodeOnlinePoll(id)
-	poll.Publish(p, nil, nil, "own", 0, now)
+	poll.Publish(p, nil, nil, "own", 0, now, "")
 	if zero := p.GetNodeOnlineObservations(now)[id]; zero.Status != "fresh" || zero.Total != 0 {
 		t.Fatalf("zero sample: %+v", zero)
 	}
 	poll = p.BeginNodeOnlinePoll(id)
-	poll.Publish(p, map[string][]string{"own": {"e@x"}}, map[string][]string{"own": {"x"}}, "own", 3, now)
+	poll.Publish(p, map[string][]string{"own": {"e@x"}}, map[string][]string{"own": {"x"}}, "own", 3, now, "")
+	poll = p.BeginNodeOnlinePoll(id)
+	poll.Publish(p, map[string][]string{"own": {"other@x"}}, nil, "own", 1, now, "unavailable")
+	if sample := p.GetNodeOnlineObservations(now)[id]; sample.Status != "stale" || sample.Total != 3 {
+		t.Fatalf("partial report replaced the last complete observation: %+v", sample)
+	}
+	if got := p.GetMergedNodeTrees()["own"]; len(got) != 1 || got[0] != "other@x" {
+		t.Fatalf("partial report lost live attribution: %v", got)
+	}
 	poll = p.BeginNodeOnlinePoll(id)
 	poll.Fail(p, "merge")
 	stale := p.GetNodeOnlineObservations(now.Add(time.Second))[id]
@@ -40,9 +48,9 @@ func TestNodeOnlineObservationRejectsInvalidatedPolls(t *testing.T) {
 	old := p.BeginNodeOnlinePoll(id)
 	p.InvalidateNodeOnlinePolls(id)
 	newer := p.BeginNodeOnlinePoll(id)
-	old.Publish(p, nil, nil, "own", 99, now)
-	old.Publish(&Process{}, nil, nil, "own", 99, now)
-	newer.Publish(p, nil, nil, "own", 3, now)
+	old.Publish(p, nil, nil, "own", 99, now, "")
+	old.Publish(&Process{}, nil, nil, "own", 99, now, "")
+	newer.Publish(p, nil, nil, "own", 3, now, "")
 	old.Fail(p, "canceled")
 	if fresh := p.GetNodeOnlineObservations(now)[id]; fresh.Status != "fresh" || fresh.Total != 3 {
 		t.Fatalf("out-of-date poll replaced a newer sample: %+v", fresh)

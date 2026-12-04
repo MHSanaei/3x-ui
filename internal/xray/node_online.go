@@ -19,6 +19,7 @@ type NodeOnlineObservation struct {
 type nodeOnlineSample struct {
 	observation NodeOnlineObservation
 	observedAt  time.Time
+	liveAt      time.Time
 }
 
 // NodeOnlinePoll ties a response to the process and node generation at dispatch.
@@ -42,7 +43,7 @@ func (p *Process) BeginNodeOnlinePoll(nodeID int) NodeOnlinePoll {
 	return NodeOnlinePoll{p, nodeID, p.nodeOnlineSequence}
 }
 
-func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time) {
+func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, failure string) {
 	if p == nil || p != poll.process {
 		return
 	}
@@ -58,9 +59,18 @@ func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string,
 	if p.nodeOnlineSamples == nil {
 		p.nodeOnlineSamples = make(map[int]nodeOnlineSample)
 	}
+	if failure != "" {
+		// A fresh partial report can still attribute some live clients and inbounds.
+		sample := p.nodeOnlineSamples[id]
+		sample.observation.Failure = failure
+		sample.liveAt = observedAt
+		p.nodeOnlineSamples[id] = sample
+		return
+	}
 	p.nodeOnlineSamples[id] = nodeOnlineSample{
 		observation: NodeOnlineObservation{ObservedAt: observedAt.UnixMilli(), Synced: len(tree[ownKey]), Total: total},
 		observedAt:  observedAt,
+		liveAt:      observedAt,
 	}
 }
 
@@ -80,6 +90,7 @@ func (poll NodeOnlinePoll) Fail(p *Process, reason string) {
 	}
 	sample := p.nodeOnlineSamples[id]
 	sample.observation.Failure = reason
+	sample.liveAt = time.Time{}
 	p.nodeOnlineSamples[id] = sample
 }
 

@@ -1709,9 +1709,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 
 	ownOnlineTotal := reportedOwnOnlineTotal(snap, nodeRow.Guid)
 	_, ownOnlineReported := snap.OnlineTree[nodeRow.Guid]
-	onlineAvailable := ownOnlineReported || len(snap.OnlineTree) == 0 && snap.OnlineEmails != nil
-	onlineAvailable = onlineAvailable && !slices.Contains(snap.ActiveInboundTree[nodeRow.Guid], xray.PartialInboundActivityTag)
-	missingOnlineReason := "unavailable"
+	available := ownOnlineReported || len(snap.OnlineTree) == 0 && snap.OnlineEmails != nil
+	var missingOnlineReason string
+	if !available || slices.Contains(snap.ActiveInboundTree[nodeRow.Guid], xray.PartialInboundActivityTag) {
+		missingOnlineReason = "unavailable"
+	}
 
 	// The online report outlives this merge, so it is cut first to the node's own clients.
 	if len(snap.OnlineTree) > 0 || len(snap.OnlineEmails) > 0 {
@@ -1720,7 +1722,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			logger.Warningf("setRemoteTraffic: load the clients of node %d failed, dropping its online report: %v", nodeID, err)
 			snap.OnlineTree = nil
 			snap.OnlineEmails = nil
-			onlineAvailable = false
 			missingOnlineReason = "merge"
 		} else {
 			keepAttachedOnlineEmails(snap, attached)
@@ -1767,10 +1768,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			process.SetNodeActiveInboundTree(nodeID, activeTree)
 		case ctx.Err() != nil:
 			poll.Fail(process, "canceled")
-		case !onlineAvailable:
-			poll.Fail(process, missingOnlineReason)
 		default:
-			poll.Publish(process, tree, activeTree, selfKey, ownOnlineTotal, observedAt)
+			poll.Publish(process, tree, activeTree, selfKey, ownOnlineTotal, observedAt, missingOnlineReason)
 		}
 	}
 
