@@ -419,7 +419,7 @@ func (l *Local) DeleteClient(context.Context, string) (ClientApplyResult, error)
 }
 
 // RemoveBoundVLESSRemnants keeps the live identity check and removal in one core mutation turn.
-func (l *Local) RemoveBoundVLESSRemnants(ctx context.Context, email, id string, mayRemove func() (bool, error)) error {
+func (l *Local) RemoveBoundVLESSRemnants(ctx context.Context, email, id string, requireDetached func() error) error {
 	if !l.mu.TryLock() {
 		return DeleteInventoryUnavailable
 	}
@@ -427,7 +427,7 @@ func (l *Local) RemoveBoundVLESSRemnants(ctx context.Context, email, id string, 
 	l.credentialEpoch.Add(1)
 	defer l.credentialEpoch.Add(1)
 	return l.withLockedAPI(func(api *xray.XrayAPI) error {
-		return api.RemoveBoundVLESSUsers(ctx, email, id, mayRemove)
+		return api.RemoveBoundVLESSUsers(ctx, email, id, requireDetached)
 	})
 }
 

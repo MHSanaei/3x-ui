@@ -675,6 +675,43 @@ func TestBoundNodeDeleteRejectsRecreatedRecordWithSameCredentials(t *testing.T) 
 	}
 }
 
+func TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	db := database.GetDB()
+	for _, linked := range []bool{false, true} {
+		email := fmt.Sprintf("retry-%t@example.test", linked)
+		client := model.Client{Email: email, ID: uuid.NewString(), SubID: "bound-evidence", CreatedAt: 123, Enable: true}
+		record := client.ToRecord()
+		if err := db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+		if linked {
+			inbound := model.Inbound{Tag: "restart-needed", Protocol: model.VLESS, Port: 46034, Settings: clientsSettings(t, []model.Client{client})}
+			if err := db.Create(&inbound).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.ClientInbound{ClientId: record.Id, InboundId: inbound.Id}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		svc, inbounds := &ClientService{}, &InboundService{}
+		version := record.ClientDeleteVersion()
+		for attempt := range 2 {
+			restart, err := svc.DeleteBoundNodeClient(t.Context(), inbounds, email, version, record.Id)
+			if !errors.Is(err, runtime.DeleteInventoryUnavailable) || restart != (linked && attempt == 0) {
+				t.Fatalf("linked=%v attempt=%d: restart=%v err=%v", linked, attempt, restart, err)
+			}
+			if got := lookupClientRecord(t, email); got.Id != record.Id || got.ClientDeleteVersion() != version {
+				t.Fatal("pending replay lost the bound UUID evidence")
+			}
+		}
+		if _, err := svc.Delete(inbounds, record.Id, true); err != nil {
+			t.Fatalf("ordinary CRUD still owns its deletion policy: %v", err)
+		}
+	}
+}
+
 func TestNodeDeleteCooldownDoesNotMaskIndependentFailure(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	cooldown := &nodeClientDeleteCooldown{until: deadline}
@@ -697,6 +734,9 @@ func TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce(t *testing.T) {
 	var interrupted atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reply := map[string]any{"success": true}
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/panel/api/inbounds/") {
+			t.Error("pending delete allowed whole-inbound reconciliation to bypass its identity check")
+		}
 		switch r.URL.Path {
 		case "/panel/api/clients/del/" + deleted:
 			http.Error(w, "fixture delete unavailable", http.StatusServiceUnavailable)

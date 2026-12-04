@@ -23,6 +23,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -1187,7 +1188,12 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		withdrawClientTombstones(existing.Email)
 		return needRestart, errors.Join(delErrs...)
 	}
-	if identity != "" && !needRestart {
+	if identity != "" {
+		if needRestart {
+			// The caller can schedule the restart while the bound row still carries the UUID.
+			withdrawClientTombstones(existing.Email)
+			return true, runtime.DeleteInventoryUnavailable
+		}
 		if err := s.removeBoundVLESSRemnants(ctx, existing, target); err != nil {
 			withdrawClientTombstones(existing.Email)
 			return false, err

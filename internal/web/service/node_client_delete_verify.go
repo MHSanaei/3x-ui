@@ -23,13 +23,16 @@ func IsClientAlreadyAbsent(err error) bool {
 // Keep the bound row until matching runtime-only VLESS credentials have been removed.
 // A restart before this finishes leaves the receiver able to validate and retry the original binding.
 func (s *ClientService) removeBoundVLESSRemnants(ctx context.Context, record *model.ClientRecord, target clientDeleteTarget) error {
-	mgr := runtime.GetManager()
-	if mgr == nil || record.UUID == "" || record.CreatedAt <= 0 {
+	if record.UUID == "" || record.CreatedAt <= 0 {
 		return nil
+	}
+	mgr := runtime.GetManager()
+	if mgr == nil {
+		return runtime.DeleteInventoryUnavailable
 	}
 	local, ok := mgr.Local().(*runtime.Local)
 	if !ok || currentXrayProcess() == nil {
-		return nil
+		return runtime.DeleteInventoryUnavailable
 	}
 	if !lock.TryLock() {
 		return runtime.DeleteInventoryUnavailable
@@ -40,11 +43,10 @@ func (s *ClientService) removeBoundVLESSRemnants(ctx context.Context, record *mo
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return local.RemoveBoundVLESSRemnants(ctx, record.Email, record.UUID, func() (bool, error) {
+	err := local.RemoveBoundVLESSRemnants(ctx, record.Email, record.UUID, func() error {
 		// The local mutation lock prevents a newer runtime add between this proof and removal.
 		// Keep the traffic writer free while inventory and gRPC removal are in flight.
-		var allowed bool
-		err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+		return readNodeSnapshot(database.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
 			if err := target.check(tx, record.Email); err != nil {
 				return err
 			}
@@ -56,11 +58,20 @@ func (s *ClientService) removeBoundVLESSRemnants(ctx context.Context, record *mo
 				return runtime.DeleteDesiredRecordPresent
 			}
 			memberships, err := s.findInboundIdsByClientEmail(tx, record.Email)
-			allowed = err == nil && len(memberships) == 0
-			return err
+			if err != nil {
+				return err
+			}
+			if len(memberships) != 0 {
+				return runtime.DeleteLegacyMembership
+			}
+			return nil
 		})
-		return allowed, err
 	})
+	var reason runtime.DeletePendingReason
+	if err != nil && !errors.Is(err, errClientDeleteIncarnationChanged) && !errors.As(err, &reason) {
+		return errors.Join(runtime.DeleteInventoryUnavailable, err)
+	}
+	return err
 }
 
 // VerifyNodeClientDeletion checks the running core and outstanding child deletes.

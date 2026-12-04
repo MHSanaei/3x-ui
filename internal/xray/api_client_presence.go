@@ -27,26 +27,37 @@ func (x *XrayAPI) HasInboundUser(ctx context.Context, email string) (bool, error
 
 // RemoveBoundVLESSUsers removes only live VLESS users matching both parts of the bound credential.
 // The caller serializes Xray writes and supplies a fresh desired-state check before the first removal.
-func (x *XrayAPI) RemoveBoundVLESSUsers(ctx context.Context, email, id string, mayRemove func() (bool, error)) error {
+func (x *XrayAPI) RemoveBoundVLESSUsers(ctx context.Context, email, id string, requireDetached func() error) error {
 	bound, err := uuid.Parse(id)
 	if err != nil || bound == uuid.Nil {
 		return nil
 	}
+	credential := bound.String()
 	var tags []string
-	_, err = x.visitInboundUsers(ctx, email, func(tag string, users []*protocol.User) bool {
-		if len(users) == 1 && users[0].GetEmail() == email && users[0].GetAccount() != nil {
-			account, err := users[0].GetAccount().GetInstance()
-			if v, ok := account.(*vless.Account); err == nil && ok && strings.EqualFold(v.GetId(), bound.String()) {
-				tags = append(tags, tag)
-			}
+	unknown, err := x.visitInboundUsers(ctx, email, func(tag string, users []*protocol.User) bool {
+		if len(users) == 0 || users[0].GetEmail() != email {
+			return false
+		}
+		if len(users) != 1 || users[0].GetAccount() == nil {
+			return true
+		}
+		account, err := users[0].GetAccount().GetInstance()
+		if err != nil {
+			return true
+		}
+		if v, ok := account.(*vless.Account); ok && strings.EqualFold(v.GetId(), credential) {
+			tags = append(tags, tag)
 		}
 		return false
 	})
-	if err != nil || len(tags) == 0 {
+	if err != nil {
 		return err
 	}
-	allowed, err := mayRemove()
-	if err != nil || !allowed {
+	if unknown {
+		return errors.New("cannot verify the live credential type for bound removal")
+	}
+	// Check desired and legacy memberships even if the live inventory found no match.
+	if err := requireDetached(); err != nil {
 		return err
 	}
 	for _, tag := range tags {
@@ -69,8 +80,8 @@ func (x *XrayAPI) visitInboundUsers(ctx context.Context, email string, visit fun
 	for _, inbound := range list.GetInbounds() {
 		users, err := client.GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: inbound.GetTag(), Email: email})
 		if err != nil {
-			// The panel's Xray API handler does not serve clients.
-			if st := status.Convert(err); inbound.GetTag() == "api" && st.Code() == codes.Unknown && st.Message() == "app/proxyman/command: proxy is not a UserManager" {
+			// Xray reports this capability result only after it finds the live handler.
+			if st := status.Convert(err); st.Code() == codes.Unknown && st.Message() == "app/proxyman/command: proxy is not a UserManager" {
 				continue
 			}
 			return false, err

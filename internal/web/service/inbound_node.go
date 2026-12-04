@@ -115,7 +115,7 @@ func (s *InboundService) NodeIsPending(nodeID *int) bool {
 // ReconcileNode pushes every inbound and sweeps undesired remote tags even when
 // individual operations fail, returning the failures joined: one inbound the
 // node rejects (e.g. a legacy protocol failing validation, #5685) must not
-// stall the rest of the node's config — or, via syncOne, its traffic sync.
+// stall its traffic sync, which syncOne runs independently.
 func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, n *model.Node) error {
 	if rt == nil || n == nil || n.Id <= 0 {
 		return nil
@@ -126,10 +126,12 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if !turn.wait(ctx) {
 		return ctx.Err()
 	}
-	var errs []error
 	if err := deliverNodeClientDeletes(ctx, nodeID, rt); err != nil {
-		errs = append(errs, err)
+		// Whole-inbound replacement or sweeping could detach a newer same-email
+		// client on the receiver without checking the pending delete's binding.
+		return err
 	}
+	var errs []error
 	db := database.GetDB()
 	var inbounds []*model.Inbound
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {

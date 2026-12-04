@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -56,6 +54,7 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 			var catalogs, lists, compact, full, unchanged, clientAdds atomic.Int32
 			var dropDeleteReply, verifiedDelete, interruptSnapshot, interruptedSnapshot atomic.Bool
 			var holdSnapshots, holdDeleteReplay atomic.Bool
+			var receiverPending atomic.Bool
 			target, err := url.Parse(node.url())
 			if err != nil {
 				t.Fatal(err)
@@ -72,11 +71,15 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 					}
 					var result struct {
 						Obj struct {
-							DeleteOutcome string `json:"deleteOutcome"`
+							DeleteOutcome       string `json:"deleteOutcome"`
+							DeletePendingReason string `json:"deletePendingReason"`
 						} `json:"obj"`
 					}
 					if json.Unmarshal(body, &result) == nil {
 						outcome := result.Obj.DeleteOutcome
+						if outcome == "pending" && result.Obj.DeletePendingReason == string(runtime.DeleteLegacyMembership) {
+							receiverPending.Store(true)
+						}
 						if (outcome == "applied" || outcome == "verified_absent") && dropDeleteReply.Swap(false) {
 							interruptSnapshot.Store(true)
 							holdSnapshots.Store(payloadTarget != nil)
@@ -248,15 +251,28 @@ func TestNodeSnapshotVersionCompatibility(t *testing.T) {
 					}
 				}
 			}
-			var verifyTraffic func()
+			var verifyTraffic func(string)
+			var blocker inboundView
 			if payloadTarget != nil {
 				unaffectedPort := matrixUnaffectedNode(t, master, current, payloadTarget)
+				if err := json.Unmarshal(node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("pending-cleanup", freePort(t), nil)), &blocker); err != nil {
+					t.Fatal(err)
+				}
 				verifyTraffic = matrixTrafficOracle(t, master, node, inboundPort, unaffectedPort, payloadTarget, &interruptedSnapshot, &holdSnapshots, &holdDeleteReplay, &unchanged)
+				setFixtureInboundSettings(node, blocker.Id, `{"decryption":"none","clients":[{"email":"matrix-added","created_at":1,"enable":false}]}`)
 			}
 			dropDeleteReply.Store(version.compact)
 			master.call(http.MethodPost, "/panel/api/clients/del/matrix-added", nil)
 			if verifyTraffic != nil {
-				verifyTraffic()
+				eventually(t, 3*settleTimeout, "real receiver reports pending legacy cleanup", func() (bool, string) {
+					return receiverPending.Load(), "waiting for the typed legacy membership response"
+				})
+				pending := readMatrixState(t, master)
+				if pending.generation == "" || !pending.dirty {
+					t.Fatal("pending receiver cleanup did not retain the dirty generation")
+				}
+				setFixtureInboundSettings(node, blocker.Id, `{"decryption":"none","clients":[]}`)
+				verifyTraffic(pending.generation)
 			}
 			eventually(t, 2*settleTimeout, "delete reaches the node and a lost modern receipt is recovered", func() (bool, string) {
 				ib, ok := node.inboundOnPort(inboundPort)
@@ -283,15 +299,12 @@ type matrixState struct {
 
 func readMatrixState(t *testing.T, master *panel) matrixState {
 	t.Helper()
-	db, err := sql.Open("sqlite3", "file:"+filepath.ToSlash(filepath.Join(master.dir, "db", "x-ui.db"))+"?mode=ro&_busy_timeout=1500")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, closeDB := master.openDB(true)
+	defer closeDB()
 	var state matrixState
-	err = db.QueryRow(`SELECT COALESCE((SELECT generation FROM node_pending_client_deletes WHERE node_id = nodes.id AND email = 'matrix-added'), ''),
+	err := db.Raw(`SELECT COALESCE((SELECT generation FROM node_pending_client_deletes WHERE node_id = nodes.id AND email = 'matrix-added'), ''),
 		config_dirty, COALESCE((SELECT down FROM node_client_traffics WHERE node_id = nodes.id AND email = 'matrix-first'), 0)
-		FROM nodes WHERE name = 'matrix-node'`).Scan(&state.generation, &state.dirty, &state.baseline)
+		FROM nodes WHERE name = 'matrix-node'`).Row().Scan(&state.generation, &state.dirty, &state.baseline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +332,7 @@ func matrixUnaffectedNode(t *testing.T, master *panel, binary string, target *ht
 	return port
 }
 
-func matrixTrafficOracle(t *testing.T, master, node *panel, inboundPort, unaffectedPort int, target *httptest.Server, interrupted, holdSnapshots, holdReplay *atomic.Bool, unchanged *atomic.Int32) func() {
+func matrixTrafficOracle(t *testing.T, master, node *panel, inboundPort, unaffectedPort int, target *httptest.Server, interrupted, holdSnapshots, holdReplay *atomic.Bool, unchanged *atomic.Int32) func(string) {
 	t.Helper()
 	const email = "matrix-first"
 	counter := func(p *panel, email string) int64 {
@@ -332,14 +345,14 @@ func matrixTrafficOracle(t *testing.T, master, node *panel, inboundPort, unaffec
 	masterBefore, nodeBefore := counter(master, email), counter(node, email)
 	unaffectedBefore := counter(master, unaffectedMatrixClient)
 	baselineBefore := readMatrixState(t, master).baseline
-	return func() {
+	return func(generation string) {
 		defer holdSnapshots.Store(false)
 		defer holdReplay.Store(false)
 		eventually(t, 3*settleTimeout, "the snapshot fault is independent of the lost delete acknowledgement", func() (bool, string) {
 			return interrupted.Load(), "waiting for the truncated response"
 		})
 		pending := readMatrixState(t, master)
-		if pending.generation == "" || !pending.dirty {
+		if pending.generation != generation || !pending.dirty {
 			t.Fatal("lost acknowledgement did not retain the dirty delete generation")
 		}
 		probeVLESSPayload(t, inboundPort, newUUID(email), target)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -397,7 +398,13 @@ func TestXrayAPI_E2E_BoundVLESSRemnant(t *testing.T) {
 			}},
 		}
 	}
-	c := startE2ECore(t, []any{inbound("obsolete", original), inbound("replacement", replacement)})
+	c := startE2ECore(t, []any{
+		map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "tunnel", "tag": "unrelated-tunnel",
+			"settings": map[string]any{"rewriteAddress": "127.0.0.1"},
+		},
+		inbound("obsolete", original), inbound("replacement", replacement),
+	})
 	hasUser := func(tag string) bool {
 		t.Helper()
 		resp, err := (*c.api.HandlerServiceClient).GetInboundUsers(t.Context(), &command.GetInboundUserRequest{Tag: tag, Email: email})
@@ -411,19 +418,23 @@ func TestXrayAPI_E2E_BoundVLESSRemnant(t *testing.T) {
 		}
 		return false
 	}
-	if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() (bool, error) { return false, nil }); err != nil {
-		t.Fatal(err)
+	if absent, err := c.api.HasInboundUser(t.Context(), "absent@example.test"); err != nil || absent {
+		t.Fatalf("non-UserManager handler interfered with verification: present=%v err=%v", absent, err)
+	}
+	blocked := errors.New("desired state still contains the original membership")
+	if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() error { return blocked }); !errors.Is(err, blocked) {
+		t.Fatalf("expected the blocking proof result: %v", err)
 	}
 	if !hasUser("obsolete") || !hasUser("replacement") {
 		t.Fatal("failed desired-state proof removed a live user")
 	}
 	checks := 0
 	for range 2 {
-		if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() (bool, error) { checks++; return true, nil }); err != nil {
+		if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() error { checks++; return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if obsolete, current, alive := hasUser("obsolete"), hasUser("replacement"), c.alive(); checks != 1 || obsolete || !current || !alive {
+	if obsolete, current, alive := hasUser("obsolete"), hasUser("replacement"), c.alive(); checks != 2 || obsolete || !current || !alive {
 		t.Fatalf("bound cleanup: checks=%d obsolete=%v replacement=%v core=%v", checks, obsolete, current, alive)
 	}
 }

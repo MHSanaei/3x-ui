@@ -39,6 +39,10 @@ func TestNodeBoundDeleteRecoversLiveRemnantAcrossUpgrade(t *testing.T) {
 	if err := json.Unmarshal(node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("runtime-remnant", port, nil)), &inbound); err != nil {
 		t.Fatal(err)
 	}
+	var legacyInbound inboundView
+	if err := json.Unmarshal(node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("legacy-residue", freePort(t), nil)), &legacyInbound); err != nil {
+		t.Fatal(err)
+	}
 	node.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": vlessClient(email), "inboundIds": []int{inbound.Id}})
 	node.call(http.MethodPost, "/panel/api/clients/"+email+"/detach", map[string]any{"inboundIds": []int{inbound.Id}})
 	var payload struct{ Client model.ClientRecord }
@@ -63,6 +67,16 @@ func TestNodeBoundDeleteRecoversLiveRemnantAcrossUpgrade(t *testing.T) {
 	if err := api.AddUser("vless", inbound.Tag, map[string]any{"email": email, "id": payload.Client.UUID}); err != nil {
 		t.Fatal(err)
 	}
+	tunnel, err := json.Marshal(map[string]any{
+		"tag": "unrelated-live-tunnel", "listen": "127.0.0.1", "port": freePort(t), "protocol": "tunnel",
+		"settings": map[string]any{"rewriteAddress": "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddInbound(tunnel); err != nil {
+		t.Fatal(err)
+	}
 	probeVLESSPayload(t, port, payload.Client.UUID, target)
 	peer := runtime.NewRemote(&model.Node{
 		Name: "upgrade-replay", Scheme: "http", Address: "127.0.0.1", Port: node.port,
@@ -72,11 +86,38 @@ func TestNodeBoundDeleteRecoversLiveRemnantAcrossUpgrade(t *testing.T) {
 	if err != nil || id != payload.Client.Id || version == "" {
 		t.Fatalf("bind the persisted receiver row: record=%d err=%v", id, err)
 	}
+	// A settings-only entry with a different creation identity blocks cleanup while the original live user persists.
+	setFixtureInboundSettings(node, legacyInbound.Id, `{"decryption":"none","clients":[{"email":"runtime-only-e2e","created_at":1}]}`)
+	outcome, err := peer.DeleteBoundClient(t.Context(), email, version, id)
+	if err != nil || !outcome.DownstreamPending || outcome.DeletePendingReason != runtime.DeleteLegacyMembership {
+		t.Fatalf("legacy membership should retain a typed pending result: %+v %v", outcome, err)
+	}
+	if gotID, gotVersion, err := peer.BindClientDelete(t.Context(), email, payload.Client.ClientDeleteIdentity()); err != nil || gotID != id || gotVersion != version {
+		t.Fatalf("blocked cleanup lost the binding: record=%d err=%v", gotID, err)
+	}
+	if present, err := api.HasInboundUser(t.Context(), email); err != nil || !present {
+		t.Fatalf("blocked cleanup touched the orphan: present=%v err=%v", present, err)
+	}
+	setFixtureInboundSettings(node, legacyInbound.Id, `{"decryption":"none","clients":[]}`)
 	eventually(t, settleTimeout, "bound delete removes the runtime-only user", func() (bool, string) {
 		outcome, err := peer.DeleteBoundClient(t.Context(), email, version, id)
 		present, verifyErr := api.HasInboundUser(t.Context(), email)
 		return err == nil && !outcome.DownstreamPending && verifyErr == nil && !present,
 			fmt.Sprintf("pending=%v present=%v delete=%v verify=%v", outcome.DownstreamPending, present, err, verifyErr)
+	})
+	const ordinaryEmail = "ordinary-bound-e2e"
+	node.call(http.MethodPost, "/panel/api/clients/add", map[string]any{"client": vlessClient(ordinaryEmail), "inboundIds": []int{inbound.Id}})
+	var ordinary struct{ Client model.ClientRecord }
+	if err := json.Unmarshal(node.call(http.MethodGet, "/panel/api/clients/get/"+ordinaryEmail, nil), &ordinary); err != nil {
+		t.Fatal(err)
+	}
+	ordinaryID, ordinaryVersion, err := peer.BindClientDelete(t.Context(), ordinaryEmail, ordinary.Client.ClientDeleteIdentity())
+	if err != nil || ordinaryID == 0 || ordinaryVersion == "" {
+		t.Fatalf("normal deletion did not bind: %d %v", ordinaryID, err)
+	}
+	eventually(t, 2*settleTimeout, "an unrelated live tunnel does not block a normal bound delete", func() (bool, string) {
+		outcome, err := peer.DeleteBoundClient(t.Context(), ordinaryEmail, ordinaryVersion, ordinaryID)
+		return err == nil && !outcome.DownstreamPending, fmt.Sprintf("%+v %v", outcome, err)
 	})
 	node.stop()
 	node.start()
