@@ -15,13 +15,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const settleTimeout = 30 * time.Second
@@ -40,14 +40,16 @@ func panelBinary(t *testing.T) string {
 }
 
 type panel struct {
-	t      *testing.T
-	name   string
-	bin    string
-	dir    string
-	port   int
-	token  string
-	cmd    *exec.Cmd
-	logOut *os.File
+	t        *testing.T
+	name     string
+	bin      string
+	dir      string
+	port     int
+	corePort int
+	token    string
+	pgDSN    string
+	cmd      *exec.Cmd
+	logOut   *os.File
 }
 
 // The fixture processes bind after their databases have been prepared. Keep
@@ -78,13 +80,17 @@ func freePort(t *testing.T) int {
 }
 
 func (p *panel) env() []string {
-	return append(os.Environ(),
+	env := append(os.Environ(),
 		"XUI_DB_FOLDER="+filepath.Join(p.dir, "db"),
 		"XUI_LOG_FOLDER="+filepath.Join(p.dir, "log"),
 		"XUI_BIN_FOLDER="+filepath.Join(p.dir, "bin"),
 		"XUI_ENABLE_FAIL2BAN=false",
 		"MSYS_NO_PATHCONV=1",
 	)
+	if p.pgDSN != "" {
+		return append(env, "XUI_DB_TYPE=postgres", "XUI_DB_DSN="+p.pgDSN)
+	}
+	return append(env, "XUI_DB_TYPE=sqlite")
 }
 
 func (p *panel) cli(args ...string) string {
@@ -119,10 +125,6 @@ func newPanel(t *testing.T, bin, name string) *panel {
 	return p
 }
 
-// sharedDBMu guards the process-global database handle the harness borrows
-// while the scopes run in parallel.
-var sharedDBMu sync.Mutex
-
 func preparePanel(t *testing.T, bin, name string) *panel {
 	t.Helper()
 	p := &panel{t: t, name: name, bin: bin, dir: t.TempDir(), port: freePort(t)}
@@ -131,22 +133,70 @@ func preparePanel(t *testing.T, bin, name string) *panel {
 			t.Fatal(err)
 		}
 	}
-	p.cli("setting", "-username", "e2e", "-password", "e2e-pass", "-port", strconv.Itoa(p.port), "-webBasePath", "/")
-	sharedDBMu.Lock()
-	defer sharedDBMu.Unlock()
-	if err := database.InitDB(filepath.Join(p.dir, "db", "x-ui.db")); err != nil {
-		t.Fatalf("%s: open db: %v", name, err)
+	if dsn := os.Getenv("XUI_NODE_E2E_POSTGRES_DSN"); dsn != "" {
+		p.pgDSN = newFixturePostgres(t, dsn)
 	}
-	db := database.GetDB()
+	p.cli("setting", "-username", "e2e", "-password", "e2e-pass", "-port", strconv.Itoa(p.port), "-webBasePath", "/")
+	db, closeDB := p.openDB(false)
+	defer closeDB()
+	if core := os.Getenv("XUI_NODE_E2E_XRAY_BINARY"); core != "" {
+		installFixtureCore(t, p, core)
+		p.corePort = freePort(t)
+		if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: fixtureXrayTemplate(p.corePort, 0)}).Error; err != nil {
+			t.Fatalf("%s: set Xray template: %v", name, err)
+		}
+	}
 	db.Exec("DELETE FROM settings WHERE key = ?", "subPort")
 	if err := db.Exec("INSERT INTO settings(key, value) VALUES (?, ?)", "subPort", strconv.Itoa(freePort(t))).Error; err != nil {
 		t.Fatalf("%s: set subPort: %v", name, err)
 	}
-	if err := database.CloseDB(); err != nil {
-		t.Fatalf("%s: close db: %v", name, err)
-	}
 	t.Cleanup(p.stop)
 	return p
+}
+
+func installFixtureCore(t *testing.T, p *panel, source string) {
+	t.Helper()
+	target := filepath.Join(p.dir, "bin", xray.GetBinaryName())
+	if err := os.Link(source, target); err == nil {
+		return
+	}
+	data, err := os.ReadFile(source)
+	if err == nil {
+		err = os.WriteFile(target, data, 0o755)
+	}
+	if err != nil {
+		t.Fatalf("install fixture Xray: %v", err)
+	}
+}
+
+// fixtureXrayTemplate enables the local API without external geo assets or fixed ports.
+func fixtureXrayTemplate(port, payloadPort int) string {
+	directSettings := "{}"
+	if payloadPort != 0 {
+		// Only the disposable HTTP origin can receive the test's proxy traffic.
+		directSettings = fmt.Sprintf(`{"finalRules":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":"%d"}]}`, payloadPort)
+	}
+	return fmt.Sprintf(`{
+		"log":{"loglevel":"warning"},
+		"api":{"tag":"api","services":["HandlerService","StatsService"]},
+		"inbounds":[{"listen":"127.0.0.1","port":%d,"tag":"api","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],
+		"outbounds":[{"protocol":"freedom","tag":"direct","settings":%s}],
+		"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},
+		"policy":{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true}}},
+		"stats":{}
+	}`, port, directSettings)
+}
+
+func (p *panel) allowFixturePayload(port int) {
+	p.t.Helper()
+	if p.cmd != nil || p.corePort == 0 {
+		p.t.Fatal("payload configuration requires a stopped fixture with Xray")
+	}
+	db, closeDB := p.openDB(false)
+	defer closeDB()
+	if err := db.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Update("value", fixtureXrayTemplate(p.corePort, port)).Error; err != nil {
+		p.t.Fatalf("configure proxy payload fixture: %v", err)
+	}
 }
 
 func (p *panel) start() {
@@ -176,8 +226,23 @@ func (p *panel) stop() {
 	if p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
-	_ = p.cmd.Process.Kill()
-	_, _ = p.cmd.Process.Wait()
+	// Let the panel stop its own Xray. A forced panel exit can leave the old
+	// core sharing the restarted panel's listener through SO_REUSEPORT.
+	cmd := p.cmd
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = cmd.Process.Kill()
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
 	p.cmd = nil
 	if p.logOut != nil {
 		_ = p.logOut.Close()
@@ -201,13 +266,8 @@ func (p *panel) deleteInboundRow(id int) {
 	if p.cmd != nil {
 		p.t.Fatalf("%s: deleteInboundRow on a running panel", p.name)
 	}
-	sharedDBMu.Lock()
-	defer sharedDBMu.Unlock()
-	if err := database.InitDB(filepath.Join(p.dir, "db", "x-ui.db")); err != nil {
-		p.t.Fatalf("%s: open db: %v", p.name, err)
-	}
-	defer func() { _ = database.CloseDB() }()
-	db := database.GetDB()
+	db, closeDB := p.openDB(false)
+	defer closeDB()
 	for _, q := range []string{"DELETE FROM client_inbounds WHERE inbound_id = ?", "DELETE FROM client_traffics WHERE inbound_id = ?", "DELETE FROM inbounds WHERE id = ?"} {
 		if err := db.Exec(q, id).Error; err != nil {
 			p.t.Fatalf("%s: %s: %v", p.name, q, err)
@@ -220,13 +280,9 @@ func (p *panel) setClientTrafficHome(email string, inboundID int) {
 	if p.cmd != nil {
 		p.t.Fatalf("%s: setClientTrafficHome on a running panel", p.name)
 	}
-	sharedDBMu.Lock()
-	defer sharedDBMu.Unlock()
-	if err := database.InitDB(filepath.Join(p.dir, "db", "x-ui.db")); err != nil {
-		p.t.Fatalf("%s: open db: %v", p.name, err)
-	}
-	defer func() { _ = database.CloseDB() }()
-	result := database.GetDB().Table("client_traffics").Where("email = ?", email).Update("inbound_id", inboundID)
+	db, closeDB := p.openDB(false)
+	defer closeDB()
+	result := db.Table("client_traffics").Where("email = ?", email).Update("inbound_id", inboundID)
 	if result.Error != nil || result.RowsAffected != 1 {
 		p.t.Fatalf("%s: set traffic home: rows=%d error=%v", p.name, result.RowsAffected, result.Error)
 	}
@@ -237,13 +293,8 @@ func (p *panel) seedClientIpAttribution(email, ips string) string {
 	if p.cmd != nil {
 		p.t.Fatalf("%s: seedClientIpAttribution on a running panel", p.name)
 	}
-	sharedDBMu.Lock()
-	defer sharedDBMu.Unlock()
-	if err := database.InitDB(filepath.Join(p.dir, "db", "x-ui.db")); err != nil {
-		p.t.Fatalf("%s: open db: %v", p.name, err)
-	}
-	defer func() { _ = database.CloseDB() }()
-	db := database.GetDB()
+	db, closeDB := p.openDB(false)
+	defer closeDB()
 	var setting model.Setting
 	if err := db.Where("key = ?", "panelGuid").First(&setting).Error; err != nil {
 		p.t.Fatalf("%s: read panelGuid: %v", p.name, err)

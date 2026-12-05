@@ -20,6 +20,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/crypto/nodetoken"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
@@ -418,6 +419,9 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 		updates["inbounds_adopted_at"] = 0
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -428,6 +432,7 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
+	invalidateNodeOnlinePolls(id)
 	return nil
 }
 
@@ -481,6 +486,9 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		updates["inbounds_adopted_at"] = 0
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -707,6 +715,9 @@ func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 func (s *NodeService) Delete(id int) error {
 	// Order the attachment check with snapshot adoption on the shared writer.
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		var attached int64
 		if err := tx.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
 			return err
@@ -746,6 +757,7 @@ func (s *NodeService) Delete(id int) error {
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
+	invalidateNodeOnlinePolls(id)
 	for _, metric := range NodeMetricKeys {
 		nodeMetrics.drop(nodeMetricKey(id, metric))
 	}
@@ -754,6 +766,9 @@ func (s *NodeService) Delete(id int) error {
 
 func (s *NodeService) SetEnable(id int, enable bool) error {
 	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
+			return err
+		}
 		return tx.Model(model.Node{}).Where("id = ?", id).Update("enable", enable).Error
 	}); err != nil {
 		return err
@@ -761,7 +776,14 @@ func (s *NodeService) SetEnable(id int, enable bool) error {
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
+	invalidateNodeOnlinePolls(id)
 	return nil
+}
+
+func invalidateNodeOnlinePolls(id int) {
+	if process := currentXrayProcess(); process != nil {
+		process.InvalidateNodeOnlinePolls(id)
+	}
 }
 
 // GetWebCertFiles asks a node for its own web TLS certificate/key file paths,
@@ -844,6 +866,12 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	db := database.GetDB()
+	var old model.Node
+	if p.Guid != "" {
+		if err := db.Select("guid", "uptime_secs").First(&old, id).Error; err != nil {
+			return err
+		}
+	}
 	// Map updates bypass GORM field serializers. Encode the availability list
 	// explicitly so it survives list requests and panel restarts.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
@@ -879,6 +907,13 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	}
 	if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		return err
+	}
+	peerChanged := p.Guid != "" && (old.Guid != p.Guid || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
+	if p.Status != "online" || peerChanged {
+		invalidateNodeOnlinePolls(id)
+	}
+	if mgr := runtime.GetManager(); mgr != nil && peerChanged {
+		mgr.InvalidateNodeSnapshot(id)
 	}
 	if p.Status == "online" {
 		now := time.Unix(p.LastHeartbeat, 0)
@@ -965,11 +1000,15 @@ func (s *NodeService) MarkNodeInboundsAdopted(id int) error {
 }
 
 func (s *NodeService) NodeSyncState(id int) (enabled bool, status string, dirty bool, dirtyAt int64, err error) {
+	return s.NodeSyncStateContext(context.Background(), id)
+}
+
+func (s *NodeService) NodeSyncStateContext(ctx context.Context, id int) (enabled bool, status string, dirty bool, dirtyAt int64, err error) {
 	if id <= 0 {
 		return false, "", false, 0, errors.New("invalid node id")
 	}
 	var row model.Node
-	err = database.GetDB().Model(model.Node{}).
+	err = database.GetDB().WithContext(ctx).Model(model.Node{}).
 		Select("enable", "status", "config_dirty", "config_dirty_at").
 		Where("id = ?", id).
 		First(&row).Error

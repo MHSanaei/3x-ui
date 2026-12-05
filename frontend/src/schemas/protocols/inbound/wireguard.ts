@@ -56,6 +56,9 @@ export const WireguardInboundSettingsSchema = z.object({
   mtu: optionalClearedInt(z.number().int().min(1)),
   secretKey: z.string().min(1),
   dns: z.string().optional(),
+  // Export-only [Peer] AllowedIPs of generated client configs (#7343); blank
+  // keeps 0.0.0.0/0, ::/0. Unrelated to a client's own allowedIPs address.
+  clientAllowedIPs: z.string().optional(),
   peers: z.array(WireguardInboundPeerSchema).default([]),
   clients: z.array(WireguardClientSchema).default([]),
   noKernelTun: z.boolean().default(false),

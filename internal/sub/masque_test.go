@@ -17,8 +17,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-// MASQUE has no share-link format, so the JSON subscription is the only way a client
-// gets one: a masque outbound authenticating with the client's email and password.
+// The JSON subscription hands a MASQUE client a masque outbound that authenticates
+// with the client's email and password.
 func TestSubJsonServiceMasqueClientConfig(t *testing.T) {
 	inbound := &model.Inbound{
 		Listen: "203.0.113.9", Port: 8443, Protocol: model.MASQUE, Remark: "masque",

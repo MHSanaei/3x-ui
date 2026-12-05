@@ -52,3 +52,22 @@ describe('SizeFormatter.speedFormat', () => {
     expect(SizeFormatter.speedFormat(1024 * 1024 * 1024)).toBe('1.00 GB/s');
   });
 });
+
+describe('SizeFormatter.bitSpeedFormat', () => {
+  it('formats zero, negative and non-finite values', () => {
+    for (const value of [0, -1, null, undefined, NaN, Infinity]) {
+      expect(SizeFormatter.bitSpeedFormat(value)).toBe('0 bit/s');
+    }
+  });
+
+  it('converts bytes per second to bits per second', () => {
+    expect(SizeFormatter.bitSpeedFormat(1)).toBe('8 bit/s');
+    expect(SizeFormatter.bitSpeedFormat(125)).toBe('1.00 Kbit/s');
+  });
+
+  it('uses 1000-based prefixes', () => {
+    expect(SizeFormatter.bitSpeedFormat(125_000)).toBe('1.00 Mbit/s');
+    expect(SizeFormatter.bitSpeedFormat(24.18 * 1_000_000)).toBe('193.44 Mbit/s');
+    expect(SizeFormatter.bitSpeedFormat(125_000_000)).toBe('1.00 Gbit/s');
+  });
+});

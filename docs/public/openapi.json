@@ -85,6 +85,10 @@
           "happLinkEnable": {
             "type": "boolean"
           },
+          "inboundListOrder": {
+            "example": "id",
+            "type": "string"
+          },
           "ipLimitAllowlist": {
             "type": "string"
           },
@@ -715,6 +719,7 @@
           "externalTrafficInformInterval",
           "externalTrafficInformURI",
           "happLinkEnable",
+          "inboundListOrder",
           "ipLimitAllowlist",
           "ldapAutoCreate",
           "ldapAutoDelete",
@@ -991,6 +996,10 @@
           },
           "hasWechatWebhookURL": {
             "type": "boolean"
+          },
+          "inboundListOrder": {
+            "example": "id",
+            "type": "string"
           },
           "ipLimitAllowlist": {
             "type": "string"
@@ -1632,6 +1641,7 @@
           "hasWarpSecret",
           "hasWechatToken",
           "hasWechatWebhookURL",
+          "inboundListOrder",
           "ipLimitAllowlist",
           "ldapAutoCreate",
           "ldapAutoDelete",
@@ -2106,6 +2116,12 @@
             "example": 2,
             "type": "integer"
           },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "externalLinks": {
             "allOf": [
               {
@@ -2149,6 +2165,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
           },
           "errors": {
             "items": {
@@ -2201,6 +2223,12 @@
           "created": {
             "type": "integer"
           },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "nodePending": {
             "example": true,
             "type": "boolean"
@@ -2241,6 +2269,12 @@
       "BulkDeleteResult": {
         "description": "BulkDeleteResult mirrors BulkAdjustResult: total deleted plus per-email\nskip reasons when an email could not be processed.",
         "properties": {
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "deleted": {
             "type": "integer"
           },
@@ -2273,6 +2307,12 @@
       "BulkDetachResult": {
         "description": "BulkDetachResult reports the outcome of a bulk detach across target inbounds.",
         "properties": {
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "detached": {
             "items": {
               "type": "string"
@@ -2350,6 +2390,12 @@
         "properties": {
           "changed": {
             "type": "integer"
+          },
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
           },
           "nodePending": {
             "example": true,
@@ -2684,6 +2730,12 @@
       },
       "ClientNodeApplyResponse": {
         "properties": {
+          "deleteOutcome": {
+            "type": "string"
+          },
+          "deletePendingReason": {
+            "type": "string"
+          },
           "nodePending": {
             "example": true,
             "type": "boolean"
@@ -4565,6 +4617,98 @@
         ],
         "type": "object"
       },
+      "InboundMovePreview": {
+        "properties": {
+          "clientCount": {
+            "example": 80,
+            "type": "integer"
+          },
+          "inboundId": {
+            "example": 42,
+            "type": "integer"
+          },
+          "port": {
+            "example": 443,
+            "type": "integer"
+          },
+          "snapshotDigest": {
+            "type": "string"
+          },
+          "sourceAddress": {
+            "example": "192.0.2.1",
+            "type": "string"
+          },
+          "sourceName": {
+            "example": "Master",
+            "type": "string"
+          },
+          "sourceNodeId": {
+            "example": 0,
+            "type": "integer"
+          },
+          "targetAddress": {
+            "example": "192.0.2.2",
+            "type": "string"
+          },
+          "targetName": {
+            "example": "Edge",
+            "type": "string"
+          },
+          "targetNodeId": {
+            "example": 2,
+            "type": "integer"
+          },
+          "wasEnabled": {
+            "example": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "clientCount",
+          "inboundId",
+          "port",
+          "snapshotDigest",
+          "sourceAddress",
+          "sourceName",
+          "sourceNodeId",
+          "targetAddress",
+          "targetName",
+          "targetNodeId",
+          "wasEnabled"
+        ],
+        "type": "object"
+      },
+      "InboundMoveStatus": {
+        "properties": {
+          "inboundId": {
+            "type": "integer"
+          },
+          "operationId": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "sourceNodeId": {
+            "type": "integer"
+          },
+          "step": {
+            "type": "string"
+          },
+          "targetNodeId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inboundId",
+          "operationId",
+          "phase",
+          "sourceNodeId",
+          "step",
+          "targetNodeId"
+        ],
+        "type": "object"
+      },
       "InboundOption": {
         "properties": {
           "awgServer": {
@@ -4641,6 +4785,10 @@
               }
             ],
             "nullable": true
+          },
+          "wgClientAllowedIPs": {
+            "description": "WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).",
+            "type": "string"
           },
           "wgDns": {
             "type": "string"
@@ -5213,6 +5361,10 @@
             "example": 8,
             "type": "integer"
           },
+          "onlineComplete": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "onlineCount": {
             "example": 20,
             "type": "integer"
@@ -5371,6 +5523,38 @@
           "remark",
           "scheme",
           "tlsVerifyMode"
+        ],
+        "type": "object"
+      },
+      "NodeOnlineObservation": {
+        "description": "NodeOnlineObservation is for display only. It carries no live identities.",
+        "properties": {
+          "failure": {
+            "example": "fetch",
+            "type": "string"
+          },
+          "observedAt": {
+            "example": 1735689600000,
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "example": "fresh",
+            "type": "string"
+          },
+          "synced": {
+            "example": 5,
+            "type": "integer"
+          },
+          "total": {
+            "example": 9,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "synced",
+          "total"
         ],
         "type": "object"
       },
@@ -5740,6 +5924,14 @@
           "onlineCount": {
             "example": 5,
             "type": "integer"
+          },
+          "onlineObservation": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NodeOnlineObservation"
+              }
+            ],
+            "nullable": true
           },
           "onlineTotalCount": {
             "example": 9,
@@ -6388,6 +6580,10 @@
       "ServerSettings": {
         "description": "ServerSettings is the \"server\" block of an AmneziaWG inbound's Settings\nJSON: the interface-level configuration shared by every client/peer. The\nlisten port is deliberately not duplicated here — it lives on the inbound\nrow itself (Inbound.Port), like every other protocol.",
         "properties": {
+          "clientAllowedIPs": {
+            "description": "ClientAllowedIPs is the export-only [Peer] AllowedIPs of client configs\n(#7072); blank keeps the full tunnel. Never touches server-side peers.",
+            "type": "string"
+          },
           "contentPaddingAddition": {
             "type": "string"
           },
@@ -7546,6 +7742,589 @@
         }
       }
     },
+    "/panel/api/inbounds/move/{id}/preview": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Check a disabled inbound move and return the endpoints, client count and confirmation digest.",
+        "operationId": "post_panel_api_inbounds_move_id_preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "destinationId"
+                ],
+                "properties": {
+                  "destinationId": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundMovePreview"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "clientCount": 80,
+                    "inboundId": 42,
+                    "port": 443,
+                    "snapshotDigest": "",
+                    "sourceAddress": "192.0.2.1",
+                    "sourceName": "Master",
+                    "sourceNodeId": 0,
+                    "targetAddress": "192.0.2.2",
+                    "targetName": "Edge",
+                    "targetNodeId": 2,
+                    "wasEnabled": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/{id}/reserve": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Reserve an inbound using the confirmed preview digest. Destination ID zero selects the master.",
+        "operationId": "post_panel_api_inbounds_move_id_reserve",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "destinationId",
+                  "snapshotDigest"
+                ],
+                "properties": {
+                  "destinationId": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "snapshotDigest": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundMoveStatus"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "inboundId": 0,
+                    "operationId": "",
+                    "phase": "",
+                    "sourceNodeId": 0,
+                    "step": "",
+                    "targetNodeId": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/{id}/status": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Read the latest move of an inbound owned by the signed-in user.",
+        "operationId": "get_panel_api_inbounds_move_id_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundMoveStatus"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "inboundId": 0,
+                    "operationId": "",
+                    "phase": "",
+                    "sourceNodeId": 0,
+                    "step": "",
+                    "targetNodeId": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/start": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Queue a reserved move. The resulting inbound remains disabled.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_start",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/cancel": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Cancel a reservation or safely abort before source quiescence.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_cancel",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/operation/{operation}/recover": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Check the bound participant evidence and resume a move when the uncertain step is verified.",
+        "operationId": "post_panel_api_inbounds_move_operation_operation_recover",
+        "parameters": [
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/move/enroll/{id}": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Use the configured node-admin credential to enroll this panel as a move coordinator on the selected node.",
+        "operationId": "post_panel_api_inbounds_move_enroll_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/identity": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Read the participant ID, incarnation, and protocol version.",
+        "operationId": "get_panel_api_inboundMovePeer_identity",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/enroll": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Enroll a coordinator using a node-admin credential.",
+        "operationId": "post_panel_api_inboundMovePeer_enroll",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/preflight": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Check that the authenticated participant can stage or release the inbound.",
+        "operationId": "post_panel_api_inboundMovePeer_preflight",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/reserve": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Bind a move to an exact local resource.",
+        "operationId": "post_panel_api_inboundMovePeer_reserve",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/apply": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Apply one bound disabled move step and return evidence.",
+        "operationId": "post_panel_api_inboundMovePeer_apply",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/status": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Read the receipt of an authenticated operation.",
+        "operationId": "post_panel_api_inboundMovePeer_status",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inboundMovePeer/recoveryStatus": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Internal node protocol. Read authenticated epoch and recovery evidence.",
+        "operationId": "post_panel_api_inboundMovePeer_recoveryStatus",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/inbounds/trafficSnapshot": {
       "get": {
         "tags": [
@@ -7777,6 +8556,7 @@
                       "tag": "in-443-tcp",
                       "tlsFlowCapable": true,
                       "tuicServer": null,
+                      "wgClientAllowedIPs": "",
                       "wgDns": "",
                       "wgMtu": 0,
                       "wgPublicKey": ""
@@ -8322,6 +9102,97 @@
               },
               "example": {
                 "enable": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/guardedRemark": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Reconcile the remark of an independent inbound during a pending node delete.",
+        "operationId": "post_panel_api_inbounds_id_guardedRemark",
+        "description": "Internal master-to-node operation. The receiver checks the expected tag, local ownership and stored client memberships before saving the remark. An ambiguous scope or matching pending client returns HTTP 200 with success:false and obj.deleteFenceBlocked:true. The operation leaves client attachments and the running core intact.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID on the receiver.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-3x-Master-Push",
+            "in": "header",
+            "required": true,
+            "description": "Required on a master push.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "description": "Expected receiver inbound tag."
+                  },
+                  "remark": {
+                    "type": "string",
+                    "description": "Desired remark. Omit or pass an empty string to clear it."
+                  },
+                  "deleteFenceEmail": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Pending client emails on this receiver. Send one to 64 repeated form values."
+                  }
+                },
+                "required": [
+                  "tag",
+                  "deleteFenceEmail"
+                ]
+              },
+              "encoding": {
+                "deleteFenceEmail": {
+                  "style": "form",
+                  "explode": true
+                }
               }
             }
           }
@@ -11380,6 +12251,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "deleteBinding",
+            "in": "query",
+            "required": false,
+            "description": "Internal node push. Resolve the record ID for the expected client identity.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11604,6 +12484,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11781,6 +12663,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11867,6 +12751,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11890,7 +12776,7 @@
         ],
         "summary": "Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.",
         "operationId": "post_panel_api_clients_del_email",
-        "description": "The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available. Node sync requests with deleteOutcome=1 and the X-3x-Master-Push header receive an explicit deleteOutcome. Applied and verified_absent acknowledge convergence. Pending keeps the operation queued while runtime or downstream cleanup remains unverified.",
         "parameters": [
           {
             "name": "email",
@@ -11899,6 +12785,15 @@
             "description": "Client email (unique identifier).",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "deleteOutcome",
+            "in": "query",
+            "required": false,
+            "description": "Internal node sync. Pass 1 to request runtime convergence status.",
+            "schema": {
+              "type": "integer"
             }
           },
           {
@@ -11944,6 +12839,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -11967,7 +12864,7 @@
         ],
         "summary": "Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.",
         "operationId": "post_panel_api_clients_del",
-        "description": "Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.",
+        "description": "Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available. The node sync deleteOutcome option works the same as on the path endpoint.",
         "parameters": [
           {
             "name": "email",
@@ -11976,6 +12873,15 @@
             "description": "Client email (unique identifier).",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "deleteOutcome",
+            "in": "query",
+            "required": false,
+            "description": "Internal node sync. Pass 1 to request runtime convergence status.",
+            "schema": {
+              "type": "integer"
             }
           },
           {
@@ -12021,6 +12927,94 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
+                    "nodePending": true,
+                    "nodeResults": [
+                      {
+                        "nodeId": 7,
+                        "reason": "timeout",
+                        "status": "pending"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Apply a client delete against the receiver record previously identified by a node push.",
+        "operationId": "delete_panel_api_clients_del",
+        "description": "Requires the authenticated node push header and the binding returned by GET /clients/get. Replays retain the original record ID. Record ID zero requests absence verification only.",
+        "parameters": [
+          {
+            "name": "email",
+            "in": "query",
+            "required": true,
+            "description": "Client email.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "query",
+            "required": true,
+            "description": "Expected client identity digest.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recordId",
+            "in": "query",
+            "required": true,
+            "description": "The previously bound node record ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/ClientNodeApplyResponse"
+                        },
+                        {
+                          "type": "object",
+                          "nullable": true,
+                          "enum": [
+                            null
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12117,6 +13111,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -12212,6 +13208,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13101,6 +14099,8 @@
                   "success": true,
                   "obj": {
                     "adjusted": 2,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "externalLinks": null,
                     "nodePending": true,
                     "nodeResults": [
@@ -13167,6 +14167,8 @@
                   "success": true,
                   "obj": {
                     "changed": 0,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13236,6 +14238,8 @@
                   "success": true,
                   "obj": {
                     "changed": 0,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13335,6 +14339,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "deleted": 0,
                     "nodePending": true,
                     "nodeResults": [
@@ -13470,6 +14476,8 @@
                   "success": true,
                   "obj": {
                     "created": 0,
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "nodePending": true,
                     "nodeResults": [
                       {
@@ -13739,6 +14747,8 @@
                     "attached": [
                       ""
                     ],
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "errors": [
                       ""
                     ],
@@ -14028,6 +15038,8 @@
                 "example": {
                   "success": true,
                   "obj": {
+                    "deleteOutcome": "",
+                    "deletePendingReason": "",
                     "detached": [
                       ""
                     ],
@@ -15632,6 +16644,7 @@
                       "netDown": 1048576,
                       "netUp": 2097152,
                       "onlineCount": 5,
+                      "onlineObservation": null,
                       "onlineTotalCount": 9,
                       "outboundTag": "direct",
                       "panelVersion": "v3.x.x",
@@ -15696,6 +16709,7 @@
                       "depletedCount": 2,
                       "disabledCount": 8,
                       "inboundCount": 8,
+                      "onlineComplete": null,
                       "onlineCount": 20
                     },
                     "master": {
@@ -15705,6 +16719,7 @@
                         "depletedCount": 2,
                         "disabledCount": 8,
                         "inboundCount": 8,
+                        "onlineComplete": null,
                         "onlineCount": 20
                       },
                       "panelVersion": "v3.12.0",
@@ -15902,6 +16917,7 @@
                     "netDown": 1048576,
                     "netUp": 2097152,
                     "onlineCount": 5,
+                    "onlineObservation": null,
                     "onlineTotalCount": 9,
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
@@ -16058,6 +17074,7 @@
                     "netDown": 1048576,
                     "netUp": 2097152,
                     "onlineCount": 5,
+                    "onlineObservation": null,
                     "onlineTotalCount": 9,
                     "outboundTag": "direct",
                     "panelVersion": "v3.x.x",
@@ -21862,6 +22879,7 @@
                   "netDown": 1048576,
                   "netUp": 2097152,
                   "onlineCount": 5,
+                  "onlineObservation": null,
                   "onlineTotalCount": 9,
                   "outboundTag": "direct",
                   "panelVersion": "v3.x.x",

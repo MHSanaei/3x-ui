@@ -25,7 +25,6 @@ export function useNodeOverviewQuery() {
   });
   return {
     nodes: query.data?.nodes ?? emptyNodes,
-    master: query.data?.master,
     fleet: query.data?.fleet,
     nodesUpdatedAt: query.dataUpdatedAt,
     loading: query.isFetching,
@@ -47,6 +46,43 @@ export interface NodeTotals {
   depleted: number;
 }
 
+export function summarizeNodes(nodes: NodeRecord[]): NodeTotals {
+  let online = 0;
+  let offline = 0;
+  let latencySum = 0;
+  let latencyCount = 0;
+  let inbounds = 0;
+  let clients = 0;
+  let onlineClients = 0;
+  let depleted = 0;
+  for (const n of nodes) {
+    inbounds += n.inboundCount || 0;
+    clients += n.clientCount || 0;
+    onlineClients += n.onlineCount || 0;
+    depleted += n.depletedCount || 0;
+    if (!n.enable) continue;
+    if (n.status === 'online') {
+      online += 1;
+      if (n.latencyMs && n.latencyMs > 0) {
+        latencySum += n.latencyMs;
+        latencyCount += 1;
+      }
+    } else if (n.status === 'offline') {
+      offline += 1;
+    }
+  }
+  return {
+    total: nodes.length,
+    online,
+    offline,
+    avgLatency: latencyCount > 0 ? Math.round(latencySum / latencyCount) : 0,
+    inbounds,
+    clients,
+    onlineClients,
+    depleted,
+  };
+}
+
 async function fetchNodes(): Promise<NodeRecord[]> {
   const msg = await HttpUtil.get('/panel/api/nodes/list', undefined, { silent: true });
   if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch nodes');
@@ -62,42 +98,7 @@ export function useNodesQuery() {
 
   const nodes = useMemo(() => query.data ?? [], [query.data]);
 
-  const totals = useMemo<NodeTotals>(() => {
-    let online = 0;
-    let offline = 0;
-    let latencySum = 0;
-    let latencyCount = 0;
-    let inbounds = 0;
-    let clients = 0;
-    let onlineClients = 0;
-    let depleted = 0;
-    for (const n of nodes) {
-      inbounds += n.inboundCount || 0;
-      clients += n.clientCount || 0;
-      onlineClients += n.onlineCount || 0;
-      depleted += n.depletedCount || 0;
-      if (!n.enable) continue;
-      if (n.status === 'online') {
-        online += 1;
-        if (n.latencyMs && n.latencyMs > 0) {
-          latencySum += n.latencyMs;
-          latencyCount += 1;
-        }
-      } else if (n.status === 'offline') {
-        offline += 1;
-      }
-    }
-    return {
-      total: nodes.length,
-      online,
-      offline,
-      avgLatency: latencyCount > 0 ? Math.round(latencySum / latencyCount) : 0,
-      inbounds,
-      clients,
-      onlineClients,
-      depleted,
-    };
-  }, [nodes]);
+  const totals = useMemo(() => summarizeNodes(nodes), [nodes]);
 
   return {
     nodes,

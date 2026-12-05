@@ -4,7 +4,7 @@ import { Tooltip, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
-import { SizeFormatter } from '@/utils';
+import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 
 const HEARTBEAT_FRESHNESS_MS = 30_000;
 
@@ -57,6 +57,7 @@ export function NetworkSpeedValues({
 }) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
+  const formatSpeed = useSpeedFormatter();
   const directions = [
     {
       rate: down,
@@ -79,7 +80,7 @@ export function NetworkSpeedValues({
         ({ rate, label, Icon, color, isUpload }) => {
           const value =
             typeof rate === 'number' && Number.isFinite(rate) && rate >= 0
-              ? SizeFormatter.speedFormat(rate)
+              ? formatSpeed(rate)
               : '—';
           return (
             <Tooltip key={label} title={label}>
