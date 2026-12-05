@@ -15,13 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
-
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
 
 func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
@@ -532,23 +532,68 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 			t.Skip("current PostgreSQL test role cannot CREATE ROLE")
 		}
 
-		// Delete highest client (id=21), leaving MAX(id)=20 while sequence last_val=21.
-		if err := pg.Delete(&model.ClientRecord{}, afterImport.Id).Error; err != nil {
-			t.Fatalf("delete client 21: %v", err)
-		}
-
 		grants := []struct {
-			name      string
-			seqGrants string
+			name            string
+			seqGrants       string
+			wantAfterHigher int64
 		}{
-			{name: "update_only_no_select_or_usage", seqGrants: "UPDATE"},
-			{name: "update_and_usage_no_select", seqGrants: "UPDATE, USAGE"},
-			{name: "select_only_no_update", seqGrants: "SELECT"},
+			{name: "update_only_no_select_or_usage", seqGrants: "UPDATE", wantAfterHigher: 21},
+			{name: "update_and_usage_no_select", seqGrants: "UPDATE, USAGE", wantAfterHigher: 35},
+			{name: "select_only_no_update", seqGrants: "SELECT", wantAfterHigher: 21},
 		}
 		for i, tc := range grants {
 			t.Run(tc.name, func(t *testing.T) {
+				// Isolate each grant case in its own schema/table/sequence because
+				// PostgreSQL setval() mutations are non-transactional and survive ROLLBACK.
+				subSchema := fmt.Sprintf("%s_g%d", schema, i)
+				if err := admin.Exec("CREATE SCHEMA " + subSchema).Error; err != nil {
+					t.Fatalf("create subtest schema %s: %v", subSchema, err)
+				}
+				t.Cleanup(func() {
+					_ = admin.Exec("DROP SCHEMA " + subSchema + " CASCADE").Error
+				})
+
+				subPG, subSQL, err := openPostgresWithSearchPath(dsn, subSchema)
+				if err != nil {
+					t.Fatalf("open subtest schema %s: %v", subSchema, err)
+				}
+				t.Cleanup(func() { _ = subSQL.Close() })
+
+				if err := subPG.AutoMigrate(&model.ClientRecord{}); err != nil {
+					t.Fatalf("AutoMigrate subtest clients: %v", err)
+				}
+
+				var subExecErrs []error
+				subHook := fmt.Sprintf("test:capture-sequence-resync-error-g%d", i)
+				if err := subPG.Callback().Raw().After("gorm:raw").Register(subHook, func(tx *gorm.DB) {
+					if tx.Error != nil {
+						subExecErrs = append(subExecErrs, tx.Error)
+					}
+				}); err != nil {
+					t.Fatalf("register subtest raw callback: %v", err)
+				}
+				t.Cleanup(func() { _ = subPG.Callback().Raw().Remove(subHook) })
+
+				// Establish known baseline: MAX(id)=20 while sequence last_val=21.
+				if err := subPG.Create(&model.ClientRecord{Id: 20, Email: "seq-20@example.test"}).Error; err != nil {
+					t.Fatalf("seed explicit id=20: %v", err)
+				}
+				if err := resyncPostgresSequences(subPG, []any{&model.ClientRecord{}}); err != nil {
+					t.Fatalf("baseline resync: %v", err)
+				}
+				baselineNext := model.ClientRecord{Email: "seq-21@example.test"}
+				if err := subPG.Create(&baselineNext).Error; err != nil {
+					t.Fatalf("seed auto id=21: %v", err)
+				}
+				if baselineNext.Id != 21 {
+					t.Fatalf("baseline auto id = %d, want 21", baselineNext.Id)
+				}
+				if err := subPG.Delete(&model.ClientRecord{}, baselineNext.Id).Error; err != nil {
+					t.Fatalf("delete baseline id=21: %v", err)
+				}
+
 				role := fmt.Sprintf("%s_r%d", schema, i)
-				tx := pg.Begin()
+				tx := subPG.Begin()
 				if tx.Error != nil {
 					t.Fatalf("begin tx: %v", tx.Error)
 				}
@@ -556,9 +601,9 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 
 				for _, stmt := range []string{
 					"CREATE ROLE " + role + " NOLOGIN",
-					"GRANT USAGE ON SCHEMA " + schema + " TO " + role,
-					"GRANT SELECT ON ALL TABLES IN SCHEMA " + schema + " TO " + role,
-					"GRANT " + tc.seqGrants + " ON SEQUENCE " + schema + ".clients_id_seq TO " + role,
+					"GRANT USAGE ON SCHEMA " + subSchema + " TO " + role,
+					"GRANT SELECT ON ALL TABLES IN SCHEMA " + subSchema + " TO " + role,
+					"GRANT " + tc.seqGrants + " ON SEQUENCE " + subSchema + ".clients_id_seq TO " + role,
 					"SET LOCAL ROLE " + role,
 				} {
 					if err := tx.Exec(stmt).Error; err != nil {
@@ -566,12 +611,12 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 					}
 				}
 
-				execErrs = nil
+				subExecErrs = nil
 				if err := resyncPostgresSequences(tx, []any{&model.ClientRecord{}}); err != nil {
 					t.Fatalf("resyncPostgresSequences as %s: %v", tc.name, err)
 				}
-				if len(execErrs) > 0 {
-					t.Fatalf("resyncPostgresSequences as %s logged SQL errors: %v", tc.name, execErrs)
+				if len(subExecErrs) > 0 {
+					t.Fatalf("resyncPostgresSequences as %s logged SQL errors: %v", tc.name, subExecErrs)
 				}
 
 				if err := tx.Exec("RESET ROLE").Error; err != nil {
@@ -585,31 +630,31 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 					t.Fatalf("sequence last_val after %s resync = %d, want 21 (rewound!)", tc.name, lastVal)
 				}
 
-				// UPDATE + USAGE (without SELECT) must still advance past an explicit higher ID.
-				if tc.seqGrants == "UPDATE, USAGE" {
-					if err := tx.Create(&model.ClientRecord{Id: 35, Email: "seq-35@example.test"}).Error; err != nil {
-						t.Fatalf("insert explicit id=35: %v", err)
-					}
-					if err := tx.Exec("SET LOCAL ROLE " + role).Error; err != nil {
-						t.Fatalf("SET LOCAL ROLE: %v", err)
-					}
-					execErrs = nil
-					if err := resyncPostgresSequences(tx, []any{&model.ClientRecord{}}); err != nil {
-						t.Fatalf("advance resyncPostgresSequences as %s: %v", tc.name, err)
-					}
-					if len(execErrs) > 0 {
-						t.Fatalf("advance resyncPostgresSequences as %s logged SQL errors: %v", tc.name, execErrs)
-					}
-					if err := tx.Exec("RESET ROLE").Error; err != nil {
-						t.Fatalf("RESET ROLE: %v", err)
-					}
-					var advanced int64
-					if err := tx.Raw("SELECT pg_sequence_last_value(pg_get_serial_sequence('clients', 'id')::regclass)").Scan(&advanced).Error; err != nil {
-						t.Fatalf("read advanced last_val: %v", err)
-					}
-					if advanced != 35 {
-						t.Fatalf("sequence last_val after UPDATE+USAGE explicit-id resync = %d, want 35", advanced)
-					}
+				// Insert an explicit higher ID (35 > 21): UPDATE+USAGE must advance to 35,
+				// while UPDATE-only (unreadable) and SELECT-only (no UPDATE) must leave
+				// last_val at 21 without logging permission errors.
+				if err := tx.Create(&model.ClientRecord{Id: 35, Email: "seq-35@example.test"}).Error; err != nil {
+					t.Fatalf("insert explicit id=35: %v", err)
+				}
+				if err := tx.Exec("SET LOCAL ROLE " + role).Error; err != nil {
+					t.Fatalf("SET LOCAL ROLE: %v", err)
+				}
+				subExecErrs = nil
+				if err := resyncPostgresSequences(tx, []any{&model.ClientRecord{}}); err != nil {
+					t.Fatalf("higher-id resyncPostgresSequences as %s: %v", tc.name, err)
+				}
+				if len(subExecErrs) > 0 {
+					t.Fatalf("higher-id resyncPostgresSequences as %s logged SQL errors: %v", tc.name, subExecErrs)
+				}
+				if err := tx.Exec("RESET ROLE").Error; err != nil {
+					t.Fatalf("RESET ROLE: %v", err)
+				}
+				var afterHigher int64
+				if err := tx.Raw("SELECT pg_sequence_last_value(pg_get_serial_sequence('clients', 'id')::regclass)").Scan(&afterHigher).Error; err != nil {
+					t.Fatalf("read higher-id last_val: %v", err)
+				}
+				if afterHigher != tc.wantAfterHigher {
+					t.Fatalf("sequence last_val after %s explicit-id resync = %d, want %d", tc.name, afterHigher, tc.wantAfterHigher)
 				}
 			})
 		}

@@ -184,6 +184,8 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 		_ = proc.Stop()
 		restore()
 	})
+	// LIFO cleanup: release any stalled RPC first so lifecycle teardown cannot wait on it.
+	t.Cleanup(releaseAll)
 
 	svc := &XrayService{}
 	statusDone := make(chan error, 1)
@@ -218,17 +220,15 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 		t.Fatal("OverrideBalancer was blocked behind stalled GetBalancersStatus RPC")
 	}
 
-	// Verify the global lifecycle lock is immediately acquirable too.
-	lockDone := make(chan struct{})
-	go func() {
-		lock.Lock()
-		lock.Unlock()
-		close(lockDone)
-	}()
-	select {
-	case <-lockDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("global Xray lifecycle lock remained blocked behind stalled GetBalancersStatus")
+	// Verify the global lifecycle lock is immediately acquirable while the
+	// status RPC is still blocked, and confirm the override was recorded under it.
+	if !lock.TryLock() {
+		t.Fatal("global Xray lifecycle lock remained held while GetBalancersStatus was stalled")
+	}
+	gotOverride := balancerOverrides.targets["b1"]
+	lock.Unlock()
+	if gotOverride != "direct" {
+		t.Fatalf("recorded balancer override for b1 = %q, want %q", gotOverride, "direct")
 	}
 
 	releaseAll()
