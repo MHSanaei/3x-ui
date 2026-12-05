@@ -404,10 +404,10 @@ jobs:
       - name: PostgreSQL node merge contention
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestNodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
+          go test ./internal/web/service -run '^Test(NodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)|NodeAccounting(SubscriptionConflictRecovery|MergeRetryPostgres|RetryRevalidatesScopePostgres|AmbiguousCommitPostgres)|SubscriptionFetch(SharesAccountingWriterPostgres|DelayedIdentityAndDrain))$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-merge-contention.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected both PostgreSQL node merge contention tests to pass, got $passed" >&2
+          if [ "$passed" -ne 8 ]; then
+            echo "expected all eight PostgreSQL node merge contention tests to pass, got $passed" >&2
             exit 1
           fi
 
@@ -451,10 +451,10 @@ jobs:
       - name: PostgreSQL subscription Host tests
         run: |
           set -o pipefail
-          go test ./internal/sub -run '^TestSubHosts_Postgres$' -count=1 -v | tee /tmp/postgres-hosts.log
+          go test ./internal/sub -run '^(TestSubHosts_Postgres|TestRecordSubscriptionFetch)$' -count=1 -v | tee /tmp/postgres-hosts.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-hosts.log || true)
-          if [ "$passed" -ne 1 ]; then
-            echo "expected passing PostgreSQL Host coverage, got $passed" >&2
+          if [ "$passed" -ne 2 ]; then
+            echo "expected passing PostgreSQL Host and timestamp coverage, got $passed" >&2
             exit 1
           fi
 

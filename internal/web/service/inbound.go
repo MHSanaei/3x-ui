@@ -60,6 +60,37 @@ func normalizeInboundShareAddrStrategy(strategy string) string {
 	}
 }
 
+// listOrder returns the configured inbound list order, falling back to id
+// order when the setting is unreadable so listing can never fail on it.
+func (s *InboundService) listOrder() string {
+	mode, err := (&SettingService{}).GetInboundListOrder()
+	if err != nil {
+		return "id"
+	}
+	return mode
+}
+
+// inboundListOrderSQL maps an order mode to a whitelisted ORDER BY clause;
+// table prefixes columns for the joined options query.
+func inboundListOrderSQL(mode, table string) string {
+	prefix := ""
+	if table != "" {
+		prefix = table + "."
+	}
+	switch mode {
+	case "remark":
+		return prefix + "remark ASC, " + prefix + "id ASC"
+	case "port":
+		return prefix + "port ASC, " + prefix + "id ASC"
+	case "protocol":
+		return prefix + "protocol ASC, " + prefix + "id ASC"
+	case "subSortIndex":
+		return "COALESCE(" + prefix + "sub_sort_index, 1) ASC, " + prefix + "id ASC"
+	default:
+		return prefix + "id ASC"
+	}
+}
+
 func normalizeInboundShareAddress(inbound *model.Inbound) {
 	if inbound == nil {
 		return
@@ -228,7 +259,8 @@ func (s *InboundService) InboundClientStatsOverLimit(userID, limit int) (bool, e
 
 func (s *InboundService) getInboundsFromDB(db *gorm.DB, userId int) ([]*model.Inbound, error) {
 	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
+	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).
+		Order(inboundListOrderSQL(s.listOrder(), "")).Find(&inbounds).Error
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -272,7 +304,7 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 // for the edit/info/qr/export/clone flows that need it.
 func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	db := database.GetDB()
-	inbounds, err := loadSlimInboundRows(db, userId)
+	inbounds, err := loadSlimInboundRows(db, userId, inboundListOrderSQL(s.listOrder(), ""))
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -436,7 +468,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		Select("inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.stream_settings, inbounds.settings, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow").
 		Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id").
 		Where("inbounds.user_id = ?", userId).
-		Order("inbounds.id ASC").
+		Order(inboundListOrderSQL(s.listOrder(), "inbounds")).
 		Scan(&rows).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -639,8 +671,8 @@ func (s *InboundService) GetClients(inbound *model.Inbound) ([]model.Client, err
 // GetClientsBySubId returns the inbound's clients with the given subscription
 // id, resolved from the normalized clients tables (the same source the running
 // Xray users are built from) instead of parsing the settings JSON blob.
-func (s *InboundService) GetClientsBySubId(inboundId int, subId string) ([]model.Client, error) {
-	return s.clientService.ListForInboundBySubId(nil, inboundId, subId)
+func (s *InboundService) GetClientsBySubId(inboundId int, subId string, observe func(model.Client, SubscriptionFetchIdentity)) ([]model.Client, error) {
+	return s.clientService.ListForInboundBySubId(nil, inboundId, subId, observe)
 }
 
 // ListClientsForInbound returns every client attached to the inbound from the

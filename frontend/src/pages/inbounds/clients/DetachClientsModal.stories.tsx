@@ -96,7 +96,8 @@ function largeInbound(population: number): Story {
       await expect(first).toBeChecked();
       const toggleMs = performance.now() - toggleStart;
       await userEvent.click(screen.getByRole('button', { name: 'Select this page' }));
-      await expect(screen.getByText('100 selected')).toBeVisible();
+      // The modal's zoom-in starts at opacity 0, so an instant check races its first frame.
+      await waitFor(() => expect(screen.getByText('100 selected')).toBeVisible());
 
       await userEvent.click(screen.getByText('2', { exact: true }));
       await screen.findByRole('checkbox', { name: 'client-101@test' });

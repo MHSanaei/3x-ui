@@ -376,15 +376,21 @@ func TestNodeSnapshotSharedCacheConcurrentSiblingEdit(t *testing.T) {
 	snap.Inbounds[0].ClientStats[0].Up, snap.Inbounds[0].ClientStats[0].Enable = 1200, false
 	_, err := svc.SetRemoteTraffic(1, snap, false, false)
 	db.Logger = oldLog
-	if !injected || editErr != nil || err != nil {
-		t.Fatalf("sibling edit and traffic merge must commit: injected=%v edit=%v merge=%v", injected, editErr, err)
+	if !injected || editErr != nil || !errors.Is(err, ErrStaleNodeAccountingSnapshot) {
+		t.Fatalf("expected independent sibling edit to commit and stale retry to roll back: injected=%v edit=%v merge=%v", injected, editErr, err)
 	}
 	if svc.snapshotMerges[1] != nil {
-		t.Fatal("post-commit validation cached a stale sibling identity")
+		t.Fatal("stale retry retained a stale sibling identity")
 	}
-	assertUpDown(t, readTraffic(t, db, "alias-client"), 1200, 0, "usage survives rejected client sync savepoint")
+	assertUpDown(t, readTraffic(t, db, "alias-client"), 0, 0, "stale retry rolled back usage")
+	var baseline model.NodeClientTraffic
+	if err := db.Where("node_id = ? AND email = ?", 1, "alias-client").First(&baseline).Error; err != nil || baseline.Up != 0 || baseline.Down != 0 {
+		t.Fatalf("stale retry advanced the baseline: %+v, %v", baseline, err)
+	}
+	fresh := cloneNodeAccountingInput(snap)
+	fresh.StructuralRevision = "after-sibling-edit"
 	for range 2 {
-		if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
+		if _, err := svc.SetRemoteTraffic(1, fresh, false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
