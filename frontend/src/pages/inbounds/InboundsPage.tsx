@@ -1,6 +1,7 @@
 import { lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Alert,
   Button,
   Card,
   Col,
@@ -9,6 +10,7 @@ import {
   Modal,
   Result,
   Row,
+  Skeleton,
   Spin,
   Statistic,
   message,
@@ -50,6 +52,7 @@ import { InboundList } from './list';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
 const CloneInboundModal = lazy(() => import('./CloneInboundModal'));
+const MoveInboundModal = lazy(() => import('./MoveInboundModal'));
 const InboundInfoModal = lazy(() => import('./info/PagedInboundInfoModal'));
 const AttachClientsModal = lazy(() => import('./clients/AttachClientsModal'));
 const AttachExistingClientsModal = lazy(() => import('./clients/AttachExistingClientsModal'));
@@ -57,6 +60,7 @@ const DetachClientsModal = lazy(() => import('./clients/DetachClientsModal'));
 const AddClientsToGroupModal = lazy(() => import('./clients/AddClientsToGroupModal'));
 
 type RowAction =
+  | 'move'
   | 'edit'
   | 'showInfo'
   | 'export'
@@ -84,6 +88,9 @@ export default function InboundsPage() {
     dbInbounds,
     clientCount,
     clientCountsPending,
+    onlineAttributionError,
+    retryingOnlineAttribution,
+    retryOnlineAttribution,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,
@@ -107,6 +114,7 @@ export default function InboundsPage() {
   }, [messageApi]);
 
   const { nodes: nodesList, fetched: nodesFetched } = useNodesQuery();
+  const [moveTarget, setMoveTarget] = useState<DBInbound | null>(null);
   // MTProto share links are generated from this list, so an empty one must mean
   // "no hosts" and not "not loaded yet" — the gate below waits for it.
   const {
@@ -679,6 +687,9 @@ export default function InboundsPage() {
         case 'clone':
           confirmClone(target);
           break;
+        case 'move':
+          setMoveTarget(target);
+          break;
         default:
           messageApi.info(`Action "${key}" — coming in a later 5f subphase`);
       }
@@ -707,15 +718,12 @@ export default function InboundsPage() {
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
-            <Spin
-              aria-live="off"
-              spinning={!fetched || !hostsFetched}
-              delay={200}
-              description={t('loading')}
-              size="large"
-            >
+            <div>
               {!fetched || !hostsFetched ? (
-                <div className="loading-spacer" />
+                <div role="status" className="loading-spacer">
+                  {t('loading')}
+                  <Skeleton active />
+                </div>
               ) : fetchError || hostsError ? (
                 <Result
                   status="error"
@@ -771,7 +779,34 @@ export default function InboundsPage() {
                     </Card>
                   </Col>
 
-                  <Col span={24}>
+                  {(onlineAttributionError || retryingOnlineAttribution) && (
+                    <Col span={24}>
+                      <Alert
+                        type="warning"
+                        title={`${t('online')} · ${t('somethingWentWrong')}`}
+                        action={
+                          <Button
+                            size="small"
+                            loading={retryingOnlineAttribution}
+                            onClick={() => void retryOnlineAttribution()}
+                          >
+                            {t('refresh')}
+                          </Button>
+                        }
+                        showIcon
+                      />
+                    </Col>
+                  )}
+
+                  {clientCountsPending && (
+                    <Col span={24}>
+                      <div role="status">
+                        <Spin size="small" /> {t('clients')} · {t('loading')}
+                      </div>
+                    </Col>
+                  )}
+
+                  <Col span={24} aria-busy={clientCountsPending}>
                     <InboundList
                       dbInbounds={dbInbounds}
                       clientCount={clientCount}
@@ -797,7 +832,7 @@ export default function InboundsPage() {
                   </Col>
                 </Row>
               )}
-            </Spin>
+            </div>
           </Layout.Content>
         </Layout>
 
@@ -879,6 +914,16 @@ export default function InboundsPage() {
           />
         </LazyMount>
 
+        {moveTarget && (
+          <LazyMount when>
+            <MoveInboundModal
+              record={moveTarget}
+              nodes={nodesList}
+              onMoved={refresh}
+              onClose={() => setMoveTarget(null)}
+            />
+          </LazyMount>
+        )}
         <LazyMount when={textOpen}>
           <TextModal
             open={textOpen}

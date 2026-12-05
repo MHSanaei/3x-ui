@@ -32,15 +32,16 @@ func NewSubClashService(enableRouting bool, clashRules string, clashRemoteDNS bo
 }
 
 func (s *SubClashService) GetClash(subId string, host string) (string, string, error) {
-	return s.getClash(subId, host, false)
+	return s.getClash(subId, host, false, nil)
 }
 
 func (s *SubClashService) GetClashLegacy(subId string, host string) (string, string, error) {
-	return s.getClash(subId, host, true)
+	return s.getClash(subId, host, true, nil)
 }
 
-func (s *SubClashService) getClash(subId string, host string, legacy bool) (string, string, error) {
+func (s *SubClashService) getClash(subId string, host string, legacy bool, observation *subscriptionFetchObservation) (string, string, error) {
 	subReq := s.SubService.ForRequest(host)
+	subReq.fetchObservation = observation
 	subReq.subscriptionBody = true
 	inbounds, err := subReq.getInboundsBySubId(subId)
 	if err != nil {
@@ -247,6 +248,10 @@ func legacyClashProxy(proxy map[string]any) map[string]any {
 	proxyType, _ := proxy["type"].(string)
 	network, _ := proxy["network"].(string)
 	if _, reality := proxy["reality-opts"]; reality {
+		return nil
+	}
+	// Legacy Clash would treat Mihomo's HTTPUpgrade options as ordinary WebSocket.
+	if opts, ok := proxy["ws-opts"].(map[string]any); ok && opts["v2ray-http-upgrade"] == true {
 		return nil
 	}
 
@@ -1185,10 +1190,13 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 			}
 		}
 		return true
-	case "ws":
+	case "ws", "httpupgrade":
 		proxy["network"] = "ws"
-		ws, _ := stream["wsSettings"].(map[string]any)
+		ws, _ := stream[network+"Settings"].(map[string]any)
 		wsOpts := map[string]any{}
+		if network == "httpupgrade" {
+			wsOpts["v2ray-http-upgrade"] = true
+		}
 		if ws != nil {
 			if path, ok := ws["path"].(string); ok && path != "" {
 				wsOpts["path"] = path
@@ -1218,28 +1226,6 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 		}
 		if len(grpcOpts) > 0 {
 			proxy["grpc-opts"] = grpcOpts
-		}
-		return true
-	case "httpupgrade":
-		proxy["network"] = "httpupgrade"
-		hu, _ := stream["httpupgradeSettings"].(map[string]any)
-		opts := map[string]any{}
-		if hu != nil {
-			if path, ok := hu["path"].(string); ok && path != "" {
-				opts["path"] = path
-			}
-			host := ""
-			if v, ok := hu["host"].(string); ok && v != "" {
-				host = v
-			} else if headers, ok := hu["headers"].(map[string]any); ok {
-				host = searchHost(headers)
-			}
-			if host != "" {
-				opts["headers"] = map[string]any{"Host": host}
-			}
-		}
-		if len(opts) > 0 {
-			proxy["http-upgrade-opts"] = opts
 		}
 		return true
 	case "xhttp":

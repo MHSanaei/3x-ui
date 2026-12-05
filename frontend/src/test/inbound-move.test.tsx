@@ -1,0 +1,267 @@
+import { afterEach, beforeEach, it, expect, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ConfigProvider } from 'antd';
+import { MemoryRouter } from 'react-router';
+import InboundList from '@/pages/inbounds/list/InboundList';
+
+import MoveInboundModal from '@/pages/inbounds/MoveInboundModal';
+import type { NodeRecord } from '@/api/queries/useNodesQuery';
+import { DBInbound } from '@/models/dbinbound';
+import { HttpUtil, Msg } from '@/utils';
+import { renderWithProviders } from './test-utils';
+
+beforeEach(() => {
+  vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', {}));
+  vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', null));
+});
+afterEach(() => vi.restoreAllMocks());
+
+it('previews a move before reserving it and refreshes the inbound after completion', async () => {
+  const endpoint = '/panel/api/inbounds/move/11';
+  const operation = '/panel/api/inbounds/move/operation/test-operation';
+  const outcome = {
+    operationId: 'test-operation',
+    inboundId: 11,
+    phase: 'reserved',
+    sourceNodeId: 0,
+    targetNodeId: 2,
+    step: '',
+  };
+  let started = false;
+  let reserved = false;
+  const onMoved = vi.fn(async () => {});
+  const get = vi
+    .spyOn(HttpUtil, 'get')
+    .mockImplementation(
+      async () =>
+        new Msg(true, '', started ? { ...outcome, phase: 'completed' } : reserved ? outcome : null),
+    );
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+    if (url === `${endpoint}/preview`) {
+      return new Msg(true, '', {
+        ...outcome,
+        clientCount: 4,
+        port: 443,
+        wasEnabled: true,
+        sourceName: 'Master',
+        targetName: 'Edge',
+        snapshotDigest: 'confirmed-preview',
+        sourceAddress: '',
+        targetAddress: 'edge.example.test',
+      });
+    }
+    if (url === `${endpoint}/reserve`) {
+      reserved = true;
+      return new Msg(true, '', outcome);
+    }
+    if (url === `${operation}/start`) {
+      started = true;
+      return new Msg(true);
+    }
+    return new Msg(false, 'Unexpected move request');
+  });
+  try {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MoveInboundModal
+          record={
+            new DBInbound({
+              id: 11,
+              protocol: 'vless',
+              port: 443,
+              enable: true,
+            })
+          }
+          nodes={[{ id: 2, name: 'Edge', enable: true } as NodeRecord]}
+          onClose={() => {}}
+          onMoved={onMoved}
+        />
+      </ConfigProvider>,
+    );
+    expect(await screen.findByRole('button', { name: 'Preview move' })).toBeDisabled();
+    await user.selectOptions(
+      await screen.findByRole('combobox', { name: 'Destination' }),
+      screen.getByRole('option', { name: 'Edge' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Preview move' }));
+    await waitFor(() => expect(screen.getByText(/edge\.example\.test:443/)).toBeVisible());
+    expect(post).not.toHaveBeenCalledWith(
+      `${endpoint}/reserve`,
+      expect.anything(),
+      expect.anything(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Reserve move' }));
+    expect(post).toHaveBeenCalledWith(
+      `${endpoint}/reserve`,
+      { destinationId: 2, snapshotDigest: 'confirmed-preview' },
+      expect.anything(),
+    );
+    await user.click(await screen.findByRole('button', { name: 'Start move' }));
+    await waitFor(() => expect(screen.getByText(/Moved to Edge\./)).toBeVisible(), {
+      timeout: 4000,
+    });
+    await waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole('button', { name: 'New move' }));
+    const destination = await screen.findByRole('combobox', {
+      name: 'Destination',
+    });
+    expect(screen.queryByRole('option', { name: 'Edge' })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Master' })).toBeInTheDocument();
+    expect(destination).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Preview move' })).toBeDisabled();
+  } finally {
+    get.mockRestore();
+    post.mockRestore();
+  }
+}, 12000);
+
+it.each([false, true])(
+  'offers Move from the real Inbounds row menu (mobile=%s)',
+  async (isMobile) => {
+    const record = new DBInbound({
+      id: 11,
+      remark: 'Master inbound',
+      protocol: 'vless',
+      port: 443,
+    });
+    const onRowAction = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter>
+          <InboundList
+            dbInbounds={[record]}
+            clientCount={{}}
+            clientCountsPending={false}
+            onlineClients={[]}
+            lastOnlineMap={{}}
+            inboundSpeed={{}}
+            expireDiff={0}
+            trafficDiff={0}
+            pageSize={10}
+            isMobile={isMobile}
+            subEnable={false}
+            nodesById={new Map([[2, { id: 2, name: 'Edge', enable: true } as NodeRecord]])}
+            hasActiveNode
+            hosts={[]}
+            onAddInbound={() => {}}
+            onGeneralAction={() => {}}
+            onRowAction={onRowAction}
+            onBulkDelete={async () => true}
+          />
+        </MemoryRouter>
+      </ConfigProvider>,
+    );
+    // The page also contains a general actions menu; use the row menu.
+    const more = screen.getByRole('button', { name: /^more$/i });
+    await user.click(more);
+    await user.click(await screen.findByRole('menuitem', { name: 'Move to another node' }));
+    expect(onRowAction).toHaveBeenCalledWith({
+      key: 'move',
+      dbInbound: record,
+    });
+  },
+);
+
+it.each([
+  { source: 0, destination: 'Edge A', excluded: 'Master', target: 2 },
+  { source: 2, destination: 'Edge B', excluded: 'Edge A', target: 3 },
+  { source: 3, destination: 'Master', excluded: 'Edge B', target: 0 },
+])(
+  'previews destination $destination from source $source',
+  async ({ source, destination, excluded, target }) => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', null));
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(false, 'preview fixture'));
+    try {
+      const user = userEvent.setup();
+      renderWithProviders(
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <MoveInboundModal
+            record={
+              new DBInbound({
+                id: 11,
+                nodeId: source || null,
+                protocol: 'vless',
+                port: 443,
+              })
+            }
+            nodes={[
+              { id: 2, name: 'Edge A', enable: true } as NodeRecord,
+              { id: 3, name: 'Edge B', enable: true } as NodeRecord,
+              { id: 4, name: 'Disabled edge', enable: false } as NodeRecord,
+            ]}
+            onClose={() => {}}
+            onMoved={async () => {}}
+          />
+        </ConfigProvider>,
+      );
+      const selector = await screen.findByRole('combobox', {
+        name: 'Destination',
+      });
+      expect(screen.queryByRole('option', { name: excluded })).not.toBeInTheDocument();
+      expect(screen.queryByRole('option', { name: 'Disabled edge' })).not.toBeInTheDocument();
+      await user.selectOptions(selector, screen.getByRole('option', { name: destination }));
+      await user.click(screen.getByRole('button', { name: 'Preview move' }));
+      expect(post).toHaveBeenCalledWith(
+        '/panel/api/inbounds/move/11/preview',
+        { destinationId: target, snapshotDigest: undefined },
+        expect.anything(),
+      );
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally {
+      get.mockRestore();
+      post.mockRestore();
+    }
+  },
+);
+
+it.each([
+  { phase: 'recovery_required', step: 'capture_source', allowed: true },
+  { phase: 'recovery_required', step: 'stage_destination', allowed: true },
+  { phase: 'recovery_required', step: 'validate_destination', allowed: true },
+  { phase: 'recovery_required', step: 'quiesce_source', allowed: false },
+  { phase: 'recovery_required', step: 'reserve_destination', allowed: true },
+  { phase: 'aborting', step: 'abort_source', allowed: true },
+])('offers safe cancellation only at $phase / $step', async ({ phase, step, allowed }) => {
+  const status = {
+    operationId: 'abort-operation',
+    inboundId: 11,
+    sourceNodeId: 0,
+    targetNodeId: 2,
+    phase,
+    step,
+  };
+  let cancelled = false;
+  vi.spyOn(HttpUtil, 'get').mockImplementation(
+    async () => new Msg(true, '', cancelled ? { ...status, phase: 'cancelled', step: '' } : status),
+  );
+  const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async () => {
+    cancelled = true;
+    return new Msg(true);
+  });
+  renderWithProviders(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <MoveInboundModal
+        record={new DBInbound({ id: 11, protocol: 'vless', port: 443 })}
+        nodes={[{ id: 2, name: 'Edge', enable: true } as NodeRecord]}
+        onClose={() => {}}
+        onMoved={async () => {}}
+      />
+    </ConfigProvider>,
+  );
+  if (!allowed) {
+    await screen.findByRole('button', { name: 'Check recovery' });
+    expect(screen.queryByRole('button', { name: 'Safely cancel move' })).not.toBeInTheDocument();
+    return;
+  }
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Safely cancel move' }));
+  expect(post).toHaveBeenCalledWith(
+    '/panel/api/inbounds/move/operation/abort-operation/cancel',
+    undefined,
+    expect.anything(),
+  );
+  await waitFor(() => expect(screen.getByRole('button', { name: 'New move' })).toBeVisible());
+});

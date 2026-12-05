@@ -77,6 +77,13 @@ export default function AmneziawgFields({
         <Input placeholder="8.8.4.4" />
       </FormField>
       <FormField
+        name={['settings', 'server', 'clientAllowedIPs']}
+        label={t('pages.inbounds.info.clientAllowedIPs')}
+        extra={t('pages.inbounds.info.clientAllowedIPsHint')}
+      >
+        <Input placeholder="0.0.0.0/0, ::/0" />
+      </FormField>
+      <FormField
         name={['settings', 'server', 'externalInterface']}
         label={t('pages.xray.amneziawg.externalInterface')}
         extra={t('pages.xray.amneziawg.externalInterfaceHint')}

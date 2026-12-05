@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -131,6 +132,7 @@ func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
 		if sameRemoteIdentity(rt.node, node) {
 			return rt, nil
 		}
+		rt.invalidateSnapshotIdentity()
 	} else {
 		rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
 		m.remotes[node.Id] = rt
@@ -157,6 +159,7 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 		return a == b
 	}
 	return a.Id == b.Id &&
+		a.Guid == b.Guid &&
 		a.Scheme == b.Scheme &&
 		a.Address == b.Address &&
 		a.Port == b.Port &&
@@ -168,11 +171,31 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 		a.OutboundTag == b.OutboundTag
 }
 
+// SameNodeSnapshotScope checks the peer identity and inbound selection sampled by a poll.
+func SameNodeSnapshotScope(a, b *model.Node) bool {
+	return a != nil && b != nil && sameRemoteIdentity(a, b) && a.Guid == b.Guid &&
+		(b.UptimeSecs == 0 || b.UptimeSecs >= a.UptimeSecs) &&
+		a.InboundSyncMode == b.InboundSyncMode && slices.Equal(a.InboundTags, b.InboundTags)
+}
+
+// InvalidateNodeSnapshot fences in-flight snapshots after a detected peer restart or GUID change.
+func (m *Manager) InvalidateNodeSnapshot(id int) {
+	m.mu.RLock()
+	rt := m.remotes[id]
+	m.mu.RUnlock()
+	if rt != nil {
+		rt.invalidateSnapshotIdentity()
+	}
+}
+
 // InvalidateNode forgets everything cached for a node, its pooled HTTP client too:
 // only a later call for that node would prune it, and a deleted node never makes one.
 func (m *Manager) InvalidateNode(nodeID int) {
 	m.mu.Lock()
-	delete(m.remotes, nodeID)
+	if rt := m.remotes[nodeID]; rt != nil {
+		rt.invalidateSnapshotIdentity()
+		delete(m.remotes, nodeID)
+	}
 	m.mu.Unlock()
 	nodeClientsMu.Lock()
 	dropNodeClients(nodeID, "")
@@ -203,4 +226,11 @@ func GetManager() *Manager {
 	managerMu.RLock()
 	defer managerMu.RUnlock()
 	return manager
+}
+
+func (r *Remote) invalidateSnapshotIdentity() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.snapshotEpochs.identity++
+	r.snapshotBudgetSteps.Store(0)
 }

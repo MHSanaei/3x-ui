@@ -19,8 +19,11 @@ HTTPS 流量无异的完整三层隧道。xray-core 原生支持它；3x-ui 将�
 | **安全**     | 始终为 TLS。ALPN 决定监听方式：`h3` 在 UDP 上提供 HTTP/3，`h2` 在 TCP 上提供 HTTP/2，两者同时设置则都提供。 |
 
 <Callout type="info">
-  MASQUE 没有分享链接格式，因此 MASQUE 入站不生成链接、二维码或 Clash 条目。客户端通过 **JSON 订阅**获取可直接导入的配置：
-  一个使用该客户端邮箱和密码认证的 `masque` 出站。
+  每个客户端都会得到一个 `masque://` 分享链接和二维码，格式与 v2rayNG 导入的一致：
+  `masque://<host>:<port>?type=masque&security=tls&alpn=h3&sni=…&path=…&headers=…#<remark>`。
+  该格式的 userinfo 留给 WARP 私钥，因此保持为空，客户端的邮箱和密码通过 `headers` 中的 Basic `Authorization` 请求头传递。
+  链接只写客户端实际使用的那一个 ALPN：入站仅提供 HTTP/2 时为 `h2`，否则为 `h3`。
+  **JSON 订阅**会把同一客户端下发为 `masque` 出站；没有 Clash 条目。
 </Callout>
 
 ## 出站
@@ -35,6 +38,10 @@ HTTPS 流量无异的完整三层隧道。xray-core 原生支持它；3x-ui 将�
 | **用户名 / 密码**   | HTTP Basic 凭据——在 3x-ui 服务端上即客户端的邮箱和密码。 |
 | **Headers**         | 额外的请求头。 |
 | **TLS**             | 必需。ALPN 仅为 `h2` 时改用 TCP 上的 HTTP/2；否则使用 HTTP/3。 |
+
+`masque://` 链接可以自动填好这些字段：把它粘贴到出站表单 **JSON** 选项卡的导入框中即可。
+v2rayNG 格式的两种形态都能读取——WARP 链接（私钥在 userinfo 中，另有 `publickey`、`address` 和 `dns`）
+以及 3x-ui 客户端链接，后者的登录信息会作为 `Authorization` 请求头出现在 **Headers** 中。
 
 ## 通过 MASQUE 使用 WARP
 

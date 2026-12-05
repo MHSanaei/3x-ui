@@ -281,6 +281,20 @@ export function useInbounds() {
     () => new Map(),
   );
   const onlinePending = onlinesByGuidQuery.isPending || activeInboundsQuery.isPending;
+  const onlineAttributionError = onlinesByGuidQuery.isError || activeInboundsQuery.isError;
+  const [retryingOnlineAttribution, setRetryingOnlineAttribution] = useState(false);
+
+  async function retryOnlineAttribution() {
+    setRetryingOnlineAttribution(true);
+    try {
+      await Promise.all([
+        onlinesByGuidQuery.isError && onlinesByGuidQuery.refetch({ cancelRefetch: false }),
+        activeInboundsQuery.isError && activeInboundsQuery.refetch({ cancelRefetch: false }),
+      ]);
+    } finally {
+      setRetryingOnlineAttribution(false);
+    }
+  }
 
   const [lastOnlineMap, setLastOnlineMap] = useState<Record<string, number>>({});
 
@@ -445,12 +459,34 @@ export function useInbounds() {
       256 * 1024,
     [dbInbounds],
   );
-  const [scheduled, setScheduled] = useState<{
+  type RollupWork = {
     generation: number;
+    rows: DBInboundInstance[];
+    collect: typeof rollupForInbound;
+  };
+  const [scheduled, setScheduled] = useState<RollupWork>();
+  const [computed, setComputed] = useState<{
+    work: RollupWork;
     counts: Record<number, ClientRollup>;
   }>();
+
+  // Finish live snapshots before coalescing queued pushes. Structural changes
+  // supersede in-flight work immediately and invalidate its published counts.
+  if (!largeList) {
+    if (scheduled) setScheduled(undefined);
+    if (computed) setComputed(undefined);
+  } else if (
+    !scheduled ||
+    scheduled.generation !== inboundGeneration ||
+    (computed?.work === scheduled &&
+      (scheduled.rows !== dbInbounds || scheduled.collect !== rollupForInbound))
+  ) {
+    setScheduled({ generation: inboundGeneration, rows: dbInbounds, collect: rollupForInbound });
+  }
+
   useEffect(() => {
-    if (!largeList) return;
+    if (!scheduled) return;
+    const work = scheduled;
     const counts: Record<number, ClientRollup> = {};
     const now = Date.now();
     let index = 0;
@@ -458,19 +494,19 @@ export function useInbounds() {
     function computeSlice() {
       const end = performance.now() + 8;
       do {
-        const row = dbInbounds[index++];
-        const rollup = rollupForInbound(row, now);
+        const row = work.rows[index++];
+        const rollup = work.collect(row, now);
         if (rollup) counts[row.id] = rollup;
-      } while (index < dbInbounds.length && performance.now() < end);
-      if (index < dbInbounds.length) {
+      } while (index < work.rows.length && performance.now() < end);
+      if (index < work.rows.length) {
         timer = setTimeout(computeSlice, 0);
       } else {
-        setScheduled({ generation: inboundGeneration, counts });
+        setComputed({ work, counts });
       }
     }
     timer = setTimeout(computeSlice, 0);
     return () => clearTimeout(timer);
-  }, [largeList, dbInbounds, inboundGeneration, rollupForInbound]);
+  }, [scheduled]);
 
   const syncCounts = useMemo(() => {
     if (largeList) return EMPTY_ROLLUPS;
@@ -483,9 +519,9 @@ export function useInbounds() {
   }, [largeList, dbInbounds, rollupForInbound]);
   // Online and counter updates can reuse the last rollup while the next slice
   // runs, but a refetch or hydration may have changed the client membership.
-  const rollupsReady = !largeList || scheduled?.generation === inboundGeneration;
+  const rollupsReady = !largeList || computed?.work.generation === inboundGeneration;
   const clientCount = largeList
-    ? ((rollupsReady ? scheduled?.counts : undefined) ?? EMPTY_ROLLUPS)
+    ? ((rollupsReady ? computed?.counts : undefined) ?? EMPTY_ROLLUPS)
     : syncCounts;
 
   // Adopting fetched data during render (rather than in an effect) keeps the
@@ -750,6 +786,9 @@ export function useInbounds() {
     dbInbounds,
     clientCount,
     clientCountsPending: !rollupsReady,
+    onlineAttributionError,
+    retryingOnlineAttribution,
+    retryOnlineAttribution,
     onlineClients,
     lastOnlineMap,
     inboundSpeed,

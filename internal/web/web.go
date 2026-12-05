@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
@@ -137,6 +138,7 @@ type Server struct {
 
 	bus                  *eventbus.Bus
 	cron                 *cron.Cron
+	cronGuard            *cronClockGuard
 	nodeTrafficJob       *job.NodeTrafficSyncJob
 	discordNotifyEntryID cron.EntryID
 	wechatNotifyEntryID  cron.EntryID
@@ -381,6 +383,16 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 
 	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
 	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
+	var moveRunning atomic.Bool
+	_, _ = s.cron.AddFunc("@every 2s", func() {
+		if !moveRunning.CompareAndSwap(false, true) {
+			return
+		}
+		defer moveRunning.Store(false)
+		if err := service.RunOneDisabledInboundMove(s.ctx); err != nil && s.ctx.Err() == nil {
+			logger.Warning("Inbound move paused:", err)
+		}
+	})
 
 	// Outbound subscription auto-refresh (respects per-sub updateInterval)
 	_, _ = s.cron.AddJob(cadenceOutboundSub, job.NewOutboundSubscriptionJob())
@@ -577,6 +589,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		),
 	)
 	s.cron.Start()
+	s.cronGuard = startCronClockGuard(s.ctx, s.cron)
 
 	// Wire the inbound-runtime manager once so InboundService can route
 	// add/update/delete to either the local xray or a remote node panel.
@@ -827,7 +840,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 			return fmt.Errorf("drain old panel HTTP requests: %w", err1)
 		}
 	}
-	if s.cron != nil {
+	if s.cronGuard != nil {
+		_ = runPanelStopPhase("cron drain", func() error {
+			s.cronGuard.stop()
+			return nil
+		})
+	} else if s.cron != nil {
 		_ = runPanelStopPhase("cron drain", func() error {
 			<-s.cron.Stop().Done()
 			return nil

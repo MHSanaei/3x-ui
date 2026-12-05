@@ -644,7 +644,7 @@ func (s *ClientService) ListForInbound(tx *gorm.DB, inboundId int) ([]model.Clie
 // ListForInboundBySubId is ListForInbound narrowed to one subscription id —
 // both filter columns are indexed, so the subscription server resolves a
 // subscriber's clients without touching the inbound's settings JSON.
-func (s *ClientService) ListForInboundBySubId(tx *gorm.DB, inboundId int, subId string) ([]model.Client, error) {
+func (s *ClientService) ListForInboundBySubId(tx *gorm.DB, inboundId int, subId string, observe func(model.Client, SubscriptionFetchIdentity)) ([]model.Client, error) {
 	if tx == nil {
 		tx = database.GetDB()
 	}
@@ -667,6 +667,13 @@ func (s *ClientService) ListForInboundBySubId(tx *gorm.DB, inboundId int, subId 
 	for i := range rows {
 		c := rows[i].ToClient()
 		c.Flow = rows[i].FlowOverride
+		if observe != nil {
+			record := rows[i].ClientRecord
+			observe(*c, SubscriptionFetchIdentity{
+				ClientID: record.Id, InboundID: inboundId, Email: record.Email,
+				SubID: record.SubID, Revision: record.SnapshotRevision,
+			})
+		}
 		out = append(out, *c)
 	}
 	return out, nil
