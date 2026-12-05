@@ -256,12 +256,13 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	}
 	client.UpdatedAt = now
 
-	if needRestart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, payload.InboundIds, payload.LimitHwid, now); handled {
-		return needRestart, err
+	batchedIDs, fallbackIDs, err := partitionLocalNonTunnelInbounds(payload.InboundIds)
+	if err != nil {
+		return false, err
 	}
 
 	existing := &model.ClientRecord{}
-	err := database.GetDB().Where("LOWER(email) = LOWER(?)", client.Email).First(existing).Error
+	err = database.GetDB().Where("LOWER(email) = LOWER(?)", client.Email).First(existing).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
@@ -299,48 +300,74 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 		}
 	}
 
-	// Prepared before any inbound is written: fillProtocolDefaults mints the
-	// shared credentials on the first inbound and every later one reuses them.
-	adds := make([]*model.Inbound, 0, len(payload.InboundIds))
-	for _, ibId := range payload.InboundIds {
-		inbound, getErr := getInboundForClientPreparation(ibId, client.Secret == "")
-		if getErr != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, getErr)
+	adds := make([]*model.Inbound, 0, len(fallbackIDs))
+	prepare := func(ids []int) error {
+		for _, ibId := range ids {
+			inbound, getErr := getInboundForClientPreparation(ibId, client.Secret == "")
+			if getErr != nil {
+				return fmt.Errorf("inbound %d: %w", ibId, getErr)
+			}
+			clientForInbound := client
+			if err := s.fillProtocolDefaults(&clientForInbound, inbound); err != nil {
+				return fmt.Errorf("inbound %d: %w", ibId, err)
+			}
+			propagateMintedCredentials(&client, clientForInbound)
+			if ips, ok := client.AllowedIPsByInbound[ibId]; ok {
+				clientForInbound.AllowedIPs = ips
+			} else if !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
+				// Clear foreign-subnet AllowedIPs so defaultAmneziaWGClients allocates
+				// a fresh routable peer address for this inbound.
+				clientForInbound.AllowedIPs = nil
+			}
+			if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
+				return fmt.Errorf("inbound %d: %w", ibId, err)
+			}
+			settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInbound}})
+			if mErr != nil {
+				return fmt.Errorf("inbound %d: %w", ibId, mErr)
+			}
+			adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
 		}
-		clientForInbound := client
-		if err := s.fillProtocolDefaults(&clientForInbound, inbound); err != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, err)
-		}
-		propagateMintedCredentials(&client, clientForInbound)
-		if ips, ok := client.AllowedIPsByInbound[ibId]; ok {
-			clientForInbound.AllowedIPs = ips
-		} else if !addressesFitAmneziaWGInbound(clientForInbound.AllowedIPs, inbound) {
-			// Clear foreign-subnet AllowedIPs so defaultAmneziaWGClients allocates
-			// a fresh routable peer address for this inbound.
-			clientForInbound.AllowedIPs = nil
-		}
-		if err := validateAmneziaWGClientWrite(inbound, []model.Client{clientForInbound}, ""); err != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, err)
-		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInbound}})
-		if mErr != nil {
-			return false, fmt.Errorf("inbound %d: %w", ibId, mErr)
-		}
-		adds = append(adds, &model.Inbound{Id: ibId, Settings: string(settingsPayload), NodeID: inbound.NodeID})
+		return nil
 	}
-	pushes := make([]queuedClientCreate, len(adds))
-	needRestart, saveErr := s.fanoutInboundClientAdds(inboundSvc, adds, pushes)
-	// Finish create metadata before remote delivery can overlap a later rename.
-	if saveErr == nil && client.ClientHostRuleIds != nil {
-		saveErr = database.GetDB().Model(&model.ClientRecord{}).
-			Where("email = ?", client.Email).
-			Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error
+	// Slow-path targets first: their preparation mints the shared credentials
+	// the batched writer then reuses for the local inbounds.
+	if err := prepare(fallbackIDs); err != nil {
+		return false, err
 	}
-	if saveErr == nil && (payload.LimitHwid > 0 || (emailTaken && existing.LimitHwid != payload.LimitHwid)) {
-		saveErr = s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+
+	var needRestart bool
+	var fastErr error
+	if len(batchedIDs) > 0 {
+		var handled bool
+		needRestart, handled, fastErr = s.createBatchedNonTunnel(inboundSvc, client, batchedIDs, payload.LimitHwid, now)
+		if !handled {
+			fastErr = nil
+			if err := prepare(batchedIDs); err != nil {
+				return false, err
+			}
+		}
 	}
-	remoteRestart, pushErr := s.pushClientCreates(ctx, pushes)
-	return needRestart || remoteRestart, errors.Join(saveErr, pushErr)
+
+	var saveErr, pushErr error
+	var remoteRestart bool
+	if len(adds) > 0 {
+		pushes := make([]queuedClientCreate, len(adds))
+		fanoutRestart, fanoutErr := s.fanoutInboundClientAdds(inboundSvc, adds, pushes)
+		needRestart = needRestart || fanoutRestart
+		saveErr = fanoutErr
+		// Finish create metadata before remote delivery can overlap a later rename.
+		if saveErr == nil && client.ClientHostRuleIds != nil {
+			saveErr = database.GetDB().Model(&model.ClientRecord{}).
+				Where("email = ?", client.Email).
+				Update("client_host_rule_ids", model.EncodeClientHostRuleIds(client.ClientHostRuleIds)).Error
+		}
+		if saveErr == nil && (payload.LimitHwid > 0 || (emailTaken && existing.LimitHwid != payload.LimitHwid)) {
+			saveErr = s.setClientLimitHwidByEmail(client.Email, payload.LimitHwid)
+		}
+		remoteRestart, pushErr = s.pushClientCreates(ctx, pushes)
+	}
+	return needRestart || remoteRestart, errors.Join(fastErr, saveErr, pushErr)
 }
 
 type createWritePlan struct {
@@ -378,6 +405,43 @@ func allLocalNonTunnelInbounds(ids []int) bool {
 		}
 	}
 	return found == len(ids)
+}
+
+// partitionLocalNonTunnelInbounds splits ids into the batched local writer and
+// the slow path; unknown ids go slow so it reports them by id.
+func partitionLocalNonTunnelInbounds(ids []int) (batched, fallback []int, err error) {
+	meta := make(map[int]struct {
+		protocol model.Protocol
+		nodeID   *int
+	}, len(ids))
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		var rows []struct {
+			Id       int
+			Protocol model.Protocol
+			NodeID   *int
+		}
+		if err := database.GetDB().Model(&model.Inbound{}).
+			Select("id, protocol, node_id").
+			Where("id IN ?", batch).
+			Find(&rows).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			meta[r.Id] = struct {
+				protocol model.Protocol
+				nodeID   *int
+			}{r.Protocol, r.NodeID}
+		}
+	}
+	for _, id := range ids {
+		r, ok := meta[id]
+		if ok && r.nodeID == nil && r.protocol != model.WireGuard && r.protocol != model.AmneziaWG {
+			batched = append(batched, id)
+			continue
+		}
+		fallback = append(fallback, id)
+	}
+	return batched, fallback, nil
 }
 
 func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, client model.Client, uniqueIDs []int, limitHwid int, now int64) (bool, bool, error) {
