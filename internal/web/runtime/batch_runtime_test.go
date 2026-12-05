@@ -203,3 +203,31 @@ func TestLocalUserBatchUnavailableDoesNotReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalCredentialEpochStaysOddAcrossConcurrentUserOps(t *testing.T) {
+	local := NewLocal(LocalDeps{})
+	initial := local.ClientCredentialEpoch()[0]
+	if initial%2 != 0 {
+		t.Fatalf("initial epoch = %d, want even", initial)
+	}
+	local.beginCredentialMutation()
+	e1 := local.ClientCredentialEpoch()[0]
+	if e1%2 != 1 || e1 <= initial {
+		t.Fatalf("after 1st begin epoch = %d, want odd > %d", e1, initial)
+	}
+	local.beginCredentialMutation()
+	e2 := local.ClientCredentialEpoch()[0]
+	if e2%2 != 1 || e2 <= e1 {
+		t.Fatalf("after concurrent 2nd begin epoch = %d, want odd > %d", e2, e1)
+	}
+	local.endCredentialMutation()
+	e3 := local.ClientCredentialEpoch()[0]
+	if e3%2 != 1 || e3 <= e2 {
+		t.Fatalf("after 1st end (2nd still active) epoch = %d, want odd > %d", e3, e2)
+	}
+	local.endCredentialMutation()
+	e4 := local.ClientCredentialEpoch()[0]
+	if e4%2 != 0 || e4 <= e3 {
+		t.Fatalf("after 2nd end (quiescent) epoch = %d, want even > %d", e4, e3)
+	}
+}

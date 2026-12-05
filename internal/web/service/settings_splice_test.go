@@ -776,3 +776,207 @@ func TestBatchedCreateRejectsMalformedSettingsWithoutCommittingCorruptBlob(t *te
 		t.Fatalf("corrupt inbound settings were modified and committed:\ngot:  %s\nwant: %s", after.Settings, corruptSettings)
 	}
 }
+
+func TestFastSettingsScannerRejectsDuplicateIndexedKeys(t *testing.T) {
+	dupCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "duplicate_clients_nonempty_then_empty",
+			raw:  `{"clients":[{"email":"old@example.com"}],"clients":[]}`,
+		},
+		{
+			name: "duplicate_clients_escaped_second_key",
+			raw:  `{"clients":[{"email":"old@example.com"}],"clie\u006ets":[]}`,
+		},
+		{
+			name: "duplicate_clients_nonempty_then_nonempty",
+			raw:  `{"clients":[{"email":"ignored@example.com"}],"clients":[{"email":"effective@example.com"}]}`,
+		},
+		{
+			name: "duplicate_clients_null_then_array",
+			raw:  `{"clients":null,"clients":[{"email":"effective@example.com"}]}`,
+		},
+		{
+			name: "duplicate_top_method",
+			raw:  `{"method":"aes-128-gcm","method":"chacha20-ietf-poly1305","clients":[]}`,
+		},
+		{
+			name: "duplicate_top_decryption_escaped",
+			raw:  `{"decryption":"none","decr\u0079ption":"mlkem768","clients":[]}`,
+		},
+		{
+			name: "duplicate_top_encryption",
+			raw:  `{"encryption":"none","encryption":"mlkem768","clients":[]}`,
+		},
+		{
+			name: "duplicate_top_testseed",
+			raw:  `{"testseed":[1,2,3,4],"testseed":[5,6,7,8],"clients":[]}`,
+		},
+		{
+			name: "duplicate_client_email",
+			raw:  `{"clients":[{"email":"first@example.com","em\u0061il":"second@example.com","enable":true}]}`,
+		},
+		{
+			name: "duplicate_client_enable",
+			raw:  `{"clients":[{"email":"a@example.com","enable":true,"enable":false}]}`,
+		},
+		{
+			name: "duplicate_client_flow",
+			raw:  `{"clients":[{"email":"a@example.com","flow":"","flow":"xtls-rprx-vision"}]}`,
+		},
+	}
+
+	for _, tc := range dupCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if idx, ok := parseFastSettingsIndex(tc.raw); ok || idx != nil {
+				t.Fatalf("parseFastSettingsIndex accepted duplicate-key JSON %q (canSplice=%v)", tc.raw, idx.canSplice())
+			}
+		})
+	}
+
+	// scanTopLevelStringFields must also reject duplicate requested keys (including escaped spellings).
+	if _, _, ok := scanTopLevelStringFields(`{"decryption":"none","decr\u0079ption":"custom","clients":[]}`, "encryption", "decryption"); ok {
+		t.Fatal("scanTopLevelStringFields accepted duplicate decryption key")
+	}
+	if _, _, ok := scanTopLevelStringFields(`{"method":"aes-128-gcm","method":"2022-blake3-aes-128-gcm","clients":[]}`, "method", ""); ok {
+		t.Fatal("scanTopLevelStringFields accepted duplicate method key")
+	}
+}
+
+func TestDuplicateClientsKeyFallsBackToLastKeyWinsAcrossAppendRemoveAndServiceCache(t *testing.T) {
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+
+	cases := []struct {
+		name              string
+		port              int
+		rawSettings       string
+		ignoredEmail      string
+		seedEffective     string // optional client record to seed so orphan cleanup preserves it
+		wantInitialEmails []string
+		addEmail          string
+		wantAfterAdd      []string
+		removeEmail       string
+		wantAfterRemove   []string
+	}{
+		{
+			name:              "nonempty_then_empty_plain",
+			port:              33431,
+			rawSettings:       `{"decryption":"none","clients":[{"email":"ignored@example.com","id":"11111111-1111-4111-8111-111111111111","enable":true}],"clients":[]}`,
+			ignoredEmail:      "ignored@example.com",
+			wantInitialEmails: nil,
+			addEmail:          "fresh1@example.com",
+			wantAfterAdd:      []string{"fresh1@example.com"},
+			removeEmail:       "fresh1@example.com",
+			wantAfterRemove:   nil,
+		},
+		{
+			name:              "nonempty_then_empty_escaped",
+			port:              33432,
+			rawSettings:       `{"decryption":"none","clients":[{"email":"ignored2@example.com","id":"22222222-2222-4222-8222-222222222222","enable":true}],"clie\u006ets":[]}`,
+			ignoredEmail:      "ignored2@example.com",
+			wantInitialEmails: nil,
+			addEmail:          "fresh2@example.com",
+			wantAfterAdd:      []string{"fresh2@example.com"},
+			removeEmail:       "fresh2@example.com",
+			wantAfterRemove:   nil,
+		},
+		{
+			name:              "nonempty_then_nonempty",
+			port:              33433,
+			rawSettings:       `{"decryption":"none","clients":[{"email":"ignored3@example.com","id":"33333333-3333-4333-8333-333333333333","enable":true}],"clients":[{"email":"keep3@example.com","id":"44444444-4444-4444-8444-444444444444","enable":true}]}`,
+			ignoredEmail:      "ignored3@example.com",
+			seedEffective:     "keep3@example.com",
+			wantInitialEmails: []string{"keep3@example.com"},
+			addEmail:          "fresh3@example.com",
+			wantAfterAdd:      []string{"keep3@example.com", "fresh3@example.com"},
+			removeEmail:       "keep3@example.com",
+			wantAfterRemove:   []string{"fresh3@example.com"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setupBulkDB(t)
+			startSerializedWriter(t)
+			InvalidateAllInboundSettingsCache()
+			ib := mkInbound(t, tc.port, model.VLESS, tc.rawSettings)
+			if tc.seedEffective != "" {
+				rec := &model.ClientRecord{
+					Email:     tc.seedEffective,
+					UUID:      "44444444-4444-4444-8444-444444444444",
+					Enable:    true,
+					CreatedAt: time.Now().UnixMilli(),
+				}
+				if err := database.GetDB().Create(rec).Error; err != nil {
+					t.Fatalf("seed ClientRecord: %v", err)
+				}
+				if err := database.GetDB().Create(&model.ClientInbound{ClientId: rec.Id, InboundId: ib.Id}).Error; err != nil {
+					t.Fatalf("seed ClientInbound: %v", err)
+				}
+			}
+
+			// Direct fast-path helpers must refuse duplicate-key blobs.
+			if _, _, ok := removeClientsFast(database.GetDB(), ib.Id, tc.rawSettings, map[string]struct{}{"ignored@example.com": {}}); ok {
+				t.Fatal("removeClientsFast unexpectedly accepted duplicate clients key")
+			}
+
+			// Authoritative decoder baseline check.
+			if got := settingsClientEmails(t, ib.Id); !slices.Equal(got, tc.wantInitialEmails) {
+				t.Fatalf("initial decoded clients = %v, want %v", got, tc.wantInitialEmails)
+			}
+
+			// Service-level Create must fall back to last-key-wins map decoder, persist canonical JSON,
+			// and never resurrect entries from the ignored earlier array.
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{
+				Client:     model.Client{Email: tc.addEmail, Enable: true},
+				InboundIds: []int{ib.Id},
+			}); err != nil {
+				t.Fatalf("Create(%s): %v", tc.addEmail, err)
+			}
+			if got := settingsClientEmails(t, ib.Id); !slices.Equal(got, tc.wantAfterAdd) {
+				t.Fatalf("after Create decoded clients = %v, want %v", got, tc.wantAfterAdd)
+			}
+			// Cache must either be absent or match the authoritative post-Create client list.
+			if cached := inboundSettingsIdxCache.getOne(database.GetDB(), ib.Id); cached != nil {
+				if len(cached.spans) != len(tc.wantAfterAdd) {
+					t.Fatalf("cached spans after Create = %d, want %d", len(cached.spans), len(tc.wantAfterAdd))
+				}
+			}
+
+			if tc.removeEmail == tc.addEmail {
+				var created model.ClientRecord
+				if err := database.GetDB().Where("email = ?", tc.addEmail).First(&created).Error; err != nil {
+					t.Fatalf("lookup created %s: %v", tc.addEmail, err)
+				}
+				if _, err := svc.Delete(inboundSvc, created.Id, true); err != nil {
+					t.Fatalf("Delete(%s): %v", tc.removeEmail, err)
+				}
+			} else {
+				if _, err := svc.DelInboundClientByEmail(inboundSvc, ib.Id, tc.removeEmail, true, false); err != nil {
+					t.Fatalf("DelInboundClientByEmail(%s): %v", tc.removeEmail, err)
+				}
+			}
+			if got := settingsClientEmails(t, ib.Id); !slices.Equal(got, tc.wantAfterRemove) {
+				t.Fatalf("after remove decoded clients = %v, want %v", got, tc.wantAfterRemove)
+			}
+
+			// Also verify DelInboundClientByEmail directly on an unnormalized duplicate-key blob
+			// (before any Create canonicalized it) never resurrects the ignored first array.
+			ib2 := mkInbound(t, tc.port+100, model.VLESS, tc.rawSettings)
+			if tc.seedEffective != "" {
+				if _, err := svc.DelInboundClientByEmail(inboundSvc, ib2.Id, tc.seedEffective, true, false); err != nil {
+					t.Fatalf("DelInboundClientByEmail on raw dup blob: %v", err)
+				}
+				if got := settingsClientEmails(t, ib2.Id); len(got) != 0 {
+					t.Fatalf("after remove on raw dup blob clients = %v, want empty (must not resurrect ignored array)", got)
+				}
+			} else {
+				if _, err := svc.DelInboundClientByEmail(inboundSvc, ib2.Id, tc.ignoredEmail, true, false); !errors.Is(err, ErrClientNotInInbound) {
+					t.Fatalf("DelInboundClientByEmail(%s) on nonempty-then-empty dup blob = %v, want ErrClientNotInInbound", tc.ignoredEmail, err)
+				}
+			}
+		})
+	}
+}

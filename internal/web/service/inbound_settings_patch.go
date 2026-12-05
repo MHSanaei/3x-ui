@@ -423,6 +423,12 @@ func scanClientObject(b []byte, start int) (clientSpan, int, bool) {
 		sp.end = i + 1
 		return sp, i + 1, true
 	}
+	const (
+		clientKeyEmail uint8 = 1 << iota
+		clientKeyEnable
+		clientKeyFlow
+	)
+	var seenFields uint8
 	for {
 		i = skipJSONSpaces(b, i)
 		if i >= n || b[i] != '"' {
@@ -458,6 +464,10 @@ func scanClientObject(b []byte, start int) (clientSpan, int, bool) {
 
 		switch keyName {
 		case "email":
+			if seenFields&clientKeyEmail != 0 {
+				return sp, 0, false
+			}
+			seenFields |= clientKeyEmail
 			if b[i] == '"' {
 				val, nextI, ok := scanJSONString(b, i)
 				if !ok {
@@ -474,6 +484,10 @@ func scanClientObject(b []byte, start int) (clientSpan, int, bool) {
 				i = nextI
 			}
 		case "enable":
+			if seenFields&clientKeyEnable != 0 {
+				return sp, 0, false
+			}
+			seenFields |= clientKeyEnable
 			if bytes.HasPrefix(b[i:], []byte("true")) && (i+4 == n || isJSONSpace(b[i+4]) || b[i+4] == ',' || b[i+4] == '}') {
 				sp.enable = true
 				i += 4
@@ -489,6 +503,10 @@ func scanClientObject(b []byte, start int) (clientSpan, int, bool) {
 				i = nextI
 			}
 		case "flow":
+			if seenFields&clientKeyFlow != 0 {
+				return sp, 0, false
+			}
+			seenFields |= clientKeyFlow
 			if b[i] == '"' {
 				val, nextI, ok := scanJSONString(b, i)
 				if !ok {
@@ -551,6 +569,15 @@ func parseFastSettingsIndex(raw string) (*fastSettingsIndex, bool) {
 		return idx, true
 	}
 
+	const (
+		topKeyClients uint8 = 1 << iota
+		topKeyMethod
+		topKeyEncryption
+		topKeyDecryption
+		topKeyTestseed
+	)
+	var seenTop uint8
+
 	for {
 		i = skipJSONSpaces(b, i)
 		if i >= n || b[i] != '"' {
@@ -571,6 +598,10 @@ func parseFastSettingsIndex(raw string) (*fastSettingsIndex, bool) {
 
 		switch key {
 		case "clients":
+			if seenTop&topKeyClients != 0 {
+				return nil, false
+			}
+			seenTop |= topKeyClients
 			idx.clientsFound = true
 			if bytes.HasPrefix(b[i:], []byte("null")) && (i+4 == n || isJSONSpace(b[i+4]) || b[i+4] == ',' || b[i+4] == '}') {
 				idx.clientsIsNull = true
@@ -619,6 +650,10 @@ func parseFastSettingsIndex(raw string) (*fastSettingsIndex, bool) {
 				return nil, false
 			}
 		case "method":
+			if seenTop&topKeyMethod != 0 {
+				return nil, false
+			}
+			seenTop |= topKeyMethod
 			if b[i] == '"' {
 				val, nextI, ok := scanJSONString(b, i)
 				if !ok {
@@ -634,6 +669,14 @@ func parseFastSettingsIndex(raw string) (*fastSettingsIndex, bool) {
 				i = nextI
 			}
 		case "encryption", "decryption":
+			bit := topKeyEncryption
+			if key == "decryption" {
+				bit = topKeyDecryption
+			}
+			if seenTop&bit != 0 {
+				return nil, false
+			}
+			seenTop |= bit
 			if b[i] == '"' {
 				val, nextI, ok := scanJSONString(b, i)
 				if !ok {
@@ -651,6 +694,10 @@ func parseFastSettingsIndex(raw string) (*fastSettingsIndex, bool) {
 				i = nextI
 			}
 		case "testseed":
+			if seenTop&topKeyTestseed != 0 {
+				return nil, false
+			}
+			seenTop |= topKeyTestseed
 			idx.hasTestseed = true
 			nextI, ok := skipJSONValue(b, i)
 			if !ok {
@@ -695,6 +742,7 @@ func scanTopLevelStringFields(raw string, want1, want2 string) (val1, val2 strin
 	if i < n && b[i] == '}' {
 		return "", "", skipJSONSpaces(b, i+1) == n
 	}
+	var seen1, seen2 bool
 	for {
 		i = skipJSONSpaces(b, i)
 		if i >= n || b[i] != '"' {
@@ -713,6 +761,17 @@ func scanTopLevelStringFields(raw string, want1, want2 string) (val1, val2 strin
 			return "", "", false
 		}
 		if key == want1 || (want2 != "" && key == want2) {
+			if key == want1 {
+				if seen1 {
+					return "", "", false
+				}
+				seen1 = true
+			} else {
+				if seen2 {
+					return "", "", false
+				}
+				seen2 = true
+			}
 			if b[i] != '"' {
 				return "", "", false
 			}
