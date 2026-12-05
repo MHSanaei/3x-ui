@@ -526,6 +526,9 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 	t.Run("restricted_grants", func(t *testing.T) {
 		var canCreateRole bool
 		if err := pg.Raw("SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user").Scan(&canCreateRole).Error; err != nil || !canCreateRole {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("CI PostgreSQL test role must be able to CREATE ROLE (canCreateRole=%v, err=%v)", canCreateRole, err)
+			}
 			t.Skip("current PostgreSQL test role cannot CREATE ROLE")
 		}
 
