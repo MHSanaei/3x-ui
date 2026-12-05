@@ -44,6 +44,10 @@ func (p *Process) BeginNodeOnlinePoll(nodeID int) NodeOnlinePoll {
 	}
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	return p.beginNodeOnlinePollLocked(nodeID)
+}
+
+func (p *Process) beginNodeOnlinePollLocked(nodeID int) NodeOnlinePoll {
 	if p.nodeOnlineGenerations == nil {
 		p.nodeOnlineGenerations = make(map[int]uint64)
 	}

@@ -101,7 +101,10 @@ func (j *NodeHeartbeatJob) Run() {
 }
 
 func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
-	ctx, cancel := context.WithTimeout(context.Background(), nodeHeartbeatRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), nodeHeartbeatPresenceTimeout)
+	source, presenceErr := j.inboundService.CaptureNodePresenceSource(ctx, n.Id)
+	cancel()
+	ctx, cancel = context.WithTimeout(context.Background(), nodeHeartbeatRequestTimeout)
 	patch, err := j.nodeService.Probe(ctx, n)
 	cancel()
 	if err != nil {
@@ -111,8 +114,15 @@ func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 	}
 	if updErr := j.nodeService.UpdateHeartbeat(n.Id, patch); updErr != nil {
 		logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
-	} else if err == nil && patch.SupportsOnline {
-		if err := j.pollPresence(n); err != nil {
+	} else if err == nil {
+		if patch.SupportsOnline {
+			presenceErr = j.pollPresence(n)
+		} else if presenceErr == nil {
+			ctx, cancel = context.WithTimeout(context.Background(), nodeHeartbeatPresenceTimeout)
+			presenceErr = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
+			cancel()
+		}
+		if presenceErr != nil {
 			logger.Debugf("node heartbeat: online observation omitted for node %d", n.Id)
 		}
 	}

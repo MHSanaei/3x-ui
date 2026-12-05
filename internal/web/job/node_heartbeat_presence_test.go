@@ -212,3 +212,113 @@ func TestNodeHeartbeatSlowPresenceKeepsLivenessAndLastSample(t *testing.T) {
 		t.Fatalf("optional timeout changed last valid sample: before=%+v after=%+v", before, after)
 	}
 }
+
+func TestNodeHeartbeatRenegotiatesPresenceWithoutRestart(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "presence-transition.db"))
+	db := database.GetDB()
+	p := xray.NewTestProcess(nil, "")
+	t.Cleanup(service.SetXrayProcessForTest(p))
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+	var phase atomic.Uint64
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/server/status") {
+			_, _ = w.Write([]byte(`{"success":true,"obj":[]}`))
+			return
+		}
+		current := phase.Load()
+		body := map[string]any{"success": true, "obj": map[string]any{"panelGuid": "peer", "uptime": 100 + current}}
+		if current != 2 {
+			w.Header().Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+			if r.Header.Get(xray.NodeOnlineHeader) == xray.NodeOnlineVersion {
+				emails := []string{"present", "outside"}
+				if current == 3 {
+					emails = []string{}
+				}
+				body["nodeOnline"] = xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+					"peer": {Emails: emails, Active: []string{}},
+				}}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(peer.Close)
+	u, err := url.Parse(peer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := model.Node{Enable: true, Status: "online", Guid: "peer", Scheme: u.Scheme, Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbound := model.Inbound{UserId: 1, NodeID: &node.Id, Tag: "test", Enable: true}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&service.ClientService{}).SyncInbound(db, inbound.Id, []model.Client{{Email: "present", Enable: true}}); err != nil {
+		t.Fatal(err)
+	}
+	j := NewNodeHeartbeatJob()
+	beat := func(step uint64, capable bool) {
+		t.Helper()
+		phase.Store(step)
+		patch := j.probeOne(&node)
+		if patch.Status != "online" || patch.Guid != "peer" || patch.UptimeSecs != 100+step || patch.SupportsOnline != capable {
+			t.Fatalf("heartbeat %d changed the enrollment or liveness: %+v", step, patch)
+		}
+	}
+	sample := func() xray.NodeOnlineObservation { return p.GetNodeOnlineObservations(time.Now())[node.Id] }
+	beat(1, true)
+	initial := sample()
+	if initial.Status != "fresh" || initial.Synced != 1 || initial.Total != 2 {
+		t.Fatalf("initial presence: %+v", initial)
+	}
+	oldSnapshot := p.BeginNodeOnlinePoll(node.Id)
+	late, err := j.inboundService.BeginNodePresencePoll(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := time.Now()
+	beat(2, false)
+	oldSnapshot.Fail(p, "fetch")
+	if got := sample(); got != initial {
+		t.Fatalf("capability transition changed the last observation: %+v", got)
+	}
+	oldReport := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{"peer": {Emails: []string{}, Active: []string{}}}}
+	if err := j.inboundService.PublishNodePresence(t.Context(), &node, late, node.Guid, oldReport, sent); err != nil {
+		t.Fatal(err)
+	}
+	if got := sample(); got != initial {
+		t.Fatalf("obsolete presence republished after capability loss: %+v", got)
+	}
+	stamp, err := service.ReadNodeMovePollStamp(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := &runtime.TrafficSnapshot{
+		Inbounds:     []*model.Inbound{{Id: inbound.Id, Tag: inbound.Tag, Enable: true, Settings: `{"clients":[{"email":"present","enable":true}]}`}},
+		OnlineEmails: []string{"present"},
+	}
+	observed := time.Now()
+	if _, err := j.inboundService.MergeOnlineNodeTraffic(t.Context(), &node, legacy, false, false, p.BeginNodeOnlinePoll(node.Id), observed, stamp); err != nil {
+		t.Fatal(err)
+	}
+	fallback := sample()
+	if fallback.Status != "fresh" || fallback.Synced != 1 || fallback.Total != 1 || fallback.ObservedAt != observed.UnixMilli() {
+		t.Fatalf("legacy snapshot could not publish after capability loss: %+v", fallback)
+	}
+	snapshot := p.BeginNodeOnlinePoll(node.Id)
+	beat(3, true)
+	restored := sample()
+	if restored.Status != "fresh" || restored.Synced != 0 || restored.Total != 0 {
+		t.Fatalf("restored presence did not publish measured zero: %+v", restored)
+	}
+	snapshot.Fail(p, "fetch")
+	if got := sample(); got != restored {
+		t.Fatalf("legacy snapshot overrode the restored presence source: %+v", got)
+	}
+}

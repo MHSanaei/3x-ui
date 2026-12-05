@@ -33,6 +33,47 @@ type NodePresencePoll struct {
 	online xray.NodeOnlinePoll
 }
 
+// NodePresenceSource fences the online source observed before a lightweight heartbeat.
+type NodePresenceSource struct {
+	move   NodeMovePollStamp
+	online xray.NodeOnlinePoll
+}
+
+func (*InboundService) CaptureNodePresenceSource(ctx context.Context, nodeID int) (NodePresenceSource, error) {
+	online, exists := currentXrayProcess().CurrentNodeOnlinePresencePoll(nodeID)
+	if !exists {
+		return NodePresenceSource{}, nil
+	}
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return NodePresenceSource{}, ErrDatabaseRestoring
+	}
+	defer end()
+	move, err := ReadNodeMovePollStamp(ctx, nodeID)
+	return NodePresenceSource{move: move, online: online}, err
+}
+
+// AllowLegacyNodePresence accepts capability loss only for the binding that was probed.
+func (*InboundService) AllowLegacyNodePresence(ctx context.Context, node *model.Node, source NodePresenceSource, guid string) error {
+	if source.move.nodeID == 0 {
+		return nil
+	}
+	return submitTrafficWriteContext(ctx, func() error {
+		err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
+			_, err := validatePresenceSource(db, node, source.move, guid)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		source.online.AllowLegacy(currentXrayProcess())
+		return nil
+	}, true)
+}
+
 func (*InboundService) HeartbeatOnlineReport(guid string, now time.Time) xray.NodeOnlineReport {
 	return currentXrayProcess().NodeOnlineReport(guid, now, onlineGracePeriodMs)
 }
@@ -161,16 +202,9 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 }
 
 func validatePresenceScope(db *gorm.DB, sampled *model.Node, poll NodePresencePoll, guid string) (model.Node, error) {
-	node, err := loadNodeMergeScope(db, sampled.Id, sampled)
+	node, err := validatePresenceSource(db, sampled, poll.move, guid)
 	if err != nil {
 		return node, err
-	}
-	current, err := readNodeMovePollStamp(db, node.Id)
-	if err != nil {
-		return node, err
-	}
-	if current.nodeID != poll.move.nodeID || current.generation != poll.move.generation || !slices.Equal(current.jobs, poll.move.jobs) || guid != node.Guid {
-		return node, errStaleNodePresence
 	}
 	scope, err := readPresenceInbounds(db, node.Id)
 	if err != nil {
@@ -183,6 +217,21 @@ func validatePresenceScope(db *gorm.DB, sampled *model.Node, poll NodePresencePo
 		if !trustedPresenceRevision(ib.SnapshotRevision) || !trustedPresenceRevision(ib.MembershipRevision) {
 			return node, errStaleNodePresence
 		}
+	}
+	return node, nil
+}
+
+func validatePresenceSource(db *gorm.DB, sampled *model.Node, stamp NodeMovePollStamp, guid string) (model.Node, error) {
+	node, err := loadNodeMergeScope(db, sampled.Id, sampled)
+	if err != nil {
+		return node, err
+	}
+	current, err := readNodeMovePollStamp(db, node.Id)
+	if err != nil {
+		return node, err
+	}
+	if current.nodeID != stamp.nodeID || current.generation != stamp.generation || !slices.Equal(current.jobs, stamp.jobs) || guid != node.Guid {
+		return node, errStaleNodePresence
 	}
 	return node, nil
 }

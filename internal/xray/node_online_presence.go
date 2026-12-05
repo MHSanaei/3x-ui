@@ -38,6 +38,17 @@ func (p *Process) BeginNodeOnlinePresencePoll(nodeID int) NodeOnlinePoll {
 	return NodeOnlinePoll{process: p, nodeID: nodeID, generation: p.nodeOnlineSequence, presence: true}
 }
 
+// CurrentNodeOnlinePresencePoll captures a presence fence without starting a new poll.
+func (p *Process) CurrentNodeOnlinePresencePoll(nodeID int) (NodeOnlinePoll, bool) {
+	if p == nil {
+		return NodeOnlinePoll{}, false
+	}
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+	generation, exists := p.nodePresenceGenerations[nodeID]
+	return NodeOnlinePoll{process: p, nodeID: nodeID, generation: generation, presence: true}, exists
+}
+
 func (poll NodeOnlinePoll) current(p *Process) bool {
 	if poll.presence {
 		return p.nodePresenceGenerations[poll.nodeID] == poll.generation
@@ -52,7 +63,10 @@ func (poll NodeOnlinePoll) AllowLegacy(p *Process) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	if poll.current(p) {
+		// Keep the last observation, but require a new poll from either source.
+		delete(p.nodePresenceGenerations, poll.nodeID)
 		delete(p.nodePresenceCapable, poll.nodeID)
+		p.beginNodeOnlinePollLocked(poll.nodeID)
 	}
 }
 
