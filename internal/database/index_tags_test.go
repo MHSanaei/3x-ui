@@ -25,7 +25,6 @@ func TestAutoMigrateCreatesHotPathIndexes(t *testing.T) {
 	}
 	if err := db.AutoMigrate(
 		&model.ClientRecord{},
-		&model.ClientInbound{},
 		&model.Inbound{},
 		&xray.ClientTraffic{},
 		&model.ClientGlobalTraffic{},
@@ -39,7 +38,6 @@ func TestAutoMigrateCreatesHotPathIndexes(t *testing.T) {
 		index string
 	}{
 		{&model.ClientRecord{}, "idx_client_record_group"},
-		{&model.ClientInbound{}, "idx_client_inbounds_inbound_client"},
 		{&model.Inbound{}, "idx_inbounds_user_id"},
 		{&xray.ClientTraffic{}, "idx_client_traffics_inbound"},
 		{&xray.ClientTraffic{}, "idx_client_traffics_renew"},
@@ -67,7 +65,6 @@ func TestHotPathIndexesAppearOnUpgradeAndServeTheirQueries(t *testing.T) {
 		model any
 		name  string
 	}{
-		{&model.ClientInbound{}, "idx_client_inbounds_inbound_client"},
 		{&model.ClientGlobalTraffic{}, "idx_client_global_updated_at"},
 		{&model.Inbound{}, "idx_inbounds_user_id"},
 	}
@@ -99,10 +96,6 @@ func TestHotPathIndexesAppearOnUpgradeAndServeTheirQueries(t *testing.T) {
 		query string
 		index string
 	}{
-		{
-			query: "EXPLAIN QUERY PLAN SELECT client_id FROM client_inbounds WHERE inbound_id = 1",
-			index: "idx_client_inbounds_inbound_client",
-		},
 		{
 			query: "EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM client_global_traffics WHERE updated_at >= 1)",
 			index: "idx_client_global_updated_at",

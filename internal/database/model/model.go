@@ -1189,8 +1189,8 @@ func (r *ClientRecord) UnmarshalJSON(data []byte) error {
 }
 
 type ClientInbound struct {
-	ClientId     int    `json:"clientId" gorm:"primaryKey;column:client_id;index;index:idx_client_inbounds_inbound_client,priority:2"`
-	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index;index:idx_client_inbounds_inbound_client,priority:1"`
+	ClientId     int    `json:"clientId" gorm:"primaryKey;column:client_id;index"`
+	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
 	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
 	// Incarnation changes only when the membership is inserted.
