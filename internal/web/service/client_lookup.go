@@ -168,7 +168,7 @@ func (s *ClientService) loadTunnelAllowedIPsByInbound(inboundSvc *InboundService
 	if len(tunnelIDs) == 0 {
 		return out, nil
 	}
-	tunnels, err := inboundSvc.GetInboundsByIDs(nil, tunnelIDs)
+	tunnels, err := inboundSvc.GetInboundsByIDs(tunnelIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -95,7 +95,7 @@ func (s *InboundService) GetAllClientLinks(host string, email string) ([]string,
 
 	batchProvider, canBatch := provider.(ClientBatchLinkProvider)
 	if !canBatch {
-		fullByID, getErr := s.GetInboundsByIDs(nil, inboundIds)
+		fullByID, getErr := s.GetInboundsByIDs(inboundIds)
 		if getErr != nil {
 			return nil, getErr
 		}
@@ -128,7 +128,7 @@ func (s *InboundService) GetAllClientLinks(host string, email string) ([]string,
 	var fullInbounds map[int]*model.Inbound
 	if len(fullSettingsIDs) > 0 {
 		var fErr error
-		fullInbounds, fErr = s.GetInboundsByIDs(nil, fullSettingsIDs)
+		fullInbounds, fErr = s.GetInboundsByIDs(fullSettingsIDs)
 		if fErr != nil {
 			return nil, fErr
 		}
