@@ -40,10 +40,15 @@ func TestNodeHeartbeatPresenceSurvivesSnapshotTimeout(t *testing.T) {
 		w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/server/status"):
-			if r.Header.Get(xray.NodeOnlineHeader) != xray.NodeOnlineVersion {
-				t.Errorf("heartbeat did not negotiate presence")
+			w.Header().Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+			if r.Header.Get(xray.NodeOnlineHeader) == "" {
+				beats.Add(1)
+				_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"peer"}}`))
+				return
 			}
-			beats.Add(1)
+			if r.Header.Get(xray.NodeOnlineHeader) != xray.NodeOnlineVersion {
+				t.Errorf("presence request did not negotiate the version")
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true, "obj": map[string]string{"panelGuid": "peer"},
 				"nodeOnline": xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
@@ -131,5 +136,79 @@ func TestNodeHeartbeatPresenceSurvivesSnapshotTimeout(t *testing.T) {
 	}
 	if beats.Load() != 2 {
 		t.Fatal("heartbeat did not continue during persistent snapshot failure")
+	}
+}
+
+func TestNodeHeartbeatSlowPresenceKeepsLivenessAndLastSample(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "slow-presence.db"))
+	db := database.GetDB()
+	p := xray.NewTestProcess(nil, "")
+	t.Cleanup(service.SetXrayProcessForTest(p))
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+	var slow atomic.Bool
+	entered := make(chan struct{})
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/server/status") {
+			_, _ = w.Write([]byte(`{"success":true,"obj":[]}`))
+			return
+		}
+		w.Header().Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+		if r.Header.Get(xray.NodeOnlineHeader) == "" {
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"peer"}}`))
+			return
+		}
+		if slow.Load() {
+			_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"peer"},"nodeOnline":{"hosts":{"peer":{"emails":["`))
+			_, _ = w.Write([]byte(strings.Repeat("x", xray.NodeOnlineMaxReportBytes-512)))
+			w.(http.Flusher).Flush()
+			close(entered)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"peer"},"nodeOnline":{"hosts":{"peer":{"emails":[],"active":[]}}}}`))
+	}))
+	t.Cleanup(peer.Close)
+	u, err := url.Parse(peer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := model.Node{Enable: true, Status: "online", Guid: "peer", Scheme: u.Scheme, Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true}
+	if err := db.Create(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	j := NewNodeHeartbeatJob()
+	if patch := j.probeOne(&n); patch.Status != "online" {
+		t.Fatalf("initial heartbeat offline: %+v", patch)
+	}
+	before := p.GetNodeOnlineObservations(time.Now())[n.Id]
+	if before.Status != "fresh" {
+		t.Fatalf("initial sample: %+v", before)
+	}
+	slow.Store(true)
+	done := make(chan service.HeartbeatPatch, 1)
+	go func() { done <- j.probeOne(&n) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("presence response did not start")
+	}
+	if _, status, _, _, err := j.nodeService.NodeSyncState(n.Id); err != nil || status != "online" {
+		t.Fatalf("optional report blocked the liveness update: status=%q err=%v", status, err)
+	}
+	select {
+	case patch := <-done:
+		if patch.Status != "online" {
+			t.Fatalf("optional report changed liveness: %+v", patch)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("presence request did not honor its budget")
+	}
+	if after := p.GetNodeOnlineObservations(time.Now())[n.Id]; after != before {
+		t.Fatalf("optional timeout changed last valid sample: before=%+v after=%+v", before, after)
 	}
 }

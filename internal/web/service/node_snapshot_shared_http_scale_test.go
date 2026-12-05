@@ -411,6 +411,9 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				}
 			}
 			t.Logf("SHARED_HTTP_EXACT targets=%d up=%d down=%d latest_timestamps=%v", len(targets), nodes*samples*100, nodes*samples*200, lastSubscriptionFetch)
+			if os.Getenv("XUI_SHARED_HTTP_PRESENCE_BENCH") == "1" {
+				measureSharedHTTPPresence(t, db, svc, foregroundServer, n, nodes, samples)
+			}
 		})
 	}
 }

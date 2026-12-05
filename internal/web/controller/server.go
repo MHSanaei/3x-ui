@@ -117,15 +117,19 @@ func (a *ServerController) status(c *gin.Context) {
 	status := service.StatusWithSampleAge(a.serverService.CurrentStatus())
 	c.Writer.Header().Add("Vary", xray.NodeOnlineHeader)
 	scope := c.GetString("api_token_scope")
-	if status == nil || c.GetHeader(xray.NodeOnlineHeader) != xray.NodeOnlineVersion ||
-		(scope != model.ApiScopeAdmin && scope != model.ApiScopeNodeSync && scope != model.ApiScopeNodeAdmin) {
+	if scope != model.ApiScopeAdmin && scope != model.ApiScopeNodeSync && scope != model.ApiScopeNodeAdmin {
+		jsonObj(c, status, nil)
+		return
+	}
+	c.Header(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+	if status == nil || c.GetHeader(xray.NodeOnlineHeader) != xray.NodeOnlineVersion {
 		jsonObj(c, status, nil)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
 	report, err := json.Marshal((&service.InboundService{}).HeartbeatOnlineReport(status.PanelGuid, time.Now()))
 	if err != nil || len(report) > xray.NodeOnlineMaxReportBytes {
-		report = []byte("{}")
+		report = []byte("null")
 	}
 	c.JSON(http.StatusOK, struct {
 		entity.Msg

@@ -16,14 +16,15 @@ func TestNodeHeartbeatPresenceOptInAndScope(t *testing.T) {
 	router, api := newAPIAuthTestEngine(t)
 	router.GET("/base/panel/api/server/status", api.checkAPIAuth, api.enforceTokenScope, (&ServerController{}).status)
 	for _, tc := range []struct {
-		scope string
-		optIn bool
-		want  bool
+		scope     string
+		optIn     bool
+		advertise bool
+		want      bool
 	}{
-		{model.ApiScopeAdmin, false, false},
-		{model.ApiScopeMonitor, true, false},
-		{model.ApiScopeNodeAdmin, true, true},
-		{model.ApiScopeNodeSync, true, true},
+		{model.ApiScopeAdmin, false, true, false},
+		{model.ApiScopeMonitor, true, false, false},
+		{model.ApiScopeNodeAdmin, true, true, true},
+		{model.ApiScopeNodeSync, true, true, true},
 	} {
 		if err := database.GetDB().Create(&model.ApiToken{Name: tc.scope, Token: crypto.HashTokenSHA256(tc.scope), Enabled: true, Scope: tc.scope}).Error; err != nil {
 			t.Fatal(err)
@@ -35,6 +36,9 @@ func TestNodeHeartbeatPresenceOptInAndScope(t *testing.T) {
 		}
 		out := httptest.NewRecorder()
 		router.ServeHTTP(out, req)
+		if advertised := out.Header().Get(xray.NodeOnlineHeader) == xray.NodeOnlineVersion; advertised != tc.advertise {
+			t.Fatalf("scope %s opt-in=%t advertised presence=%t", tc.scope, tc.optIn, advertised)
+		}
 		var response struct {
 			Success  bool                   `json:"success"`
 			Presence *xray.NodeOnlineReport `json:"nodeOnline"`

@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	nodeHeartbeatConcurrency    = 32
-	nodeHeartbeatRequestTimeout = 4 * time.Second
+	nodeHeartbeatConcurrency     = 32
+	nodeHeartbeatRequestTimeout  = 4 * time.Second
+	nodeHeartbeatPresenceTimeout = 1500 * time.Millisecond
 	// Past this many same-direction transitions in one tick, one summary event goes out:
 	// per-node events overflow the notifier queues and every chat's rate limit.
 	nodeTransitionBurst      = 5
@@ -101,10 +102,8 @@ func (j *NodeHeartbeatJob) Run() {
 
 func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 	ctx, cancel := context.WithTimeout(context.Background(), nodeHeartbeatRequestTimeout)
-	defer cancel()
-	presence, presenceErr := j.inboundService.BeginNodePresencePoll(ctx, n.Id)
-	sent := time.Now()
-	patch, err := j.nodeService.ProbeHeartbeat(ctx, n)
+	patch, err := j.nodeService.Probe(ctx, n)
+	cancel()
 	if err != nil {
 		patch.Status = "offline"
 	} else {
@@ -112,8 +111,8 @@ func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 	}
 	if updErr := j.nodeService.UpdateHeartbeat(n.Id, patch); updErr != nil {
 		logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
-	} else if err == nil && presenceErr == nil {
-		if err := j.inboundService.PublishNodePresence(ctx, n, presence, patch.Guid, patch.Online, sent); err != nil {
+	} else if err == nil && patch.SupportsOnline {
+		if err := j.pollPresence(n); err != nil {
 			logger.Debugf("node heartbeat: online observation omitted for node %d", n.Id)
 		}
 	}
@@ -127,6 +126,21 @@ func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 		j.nodeService.MarkDescendantsUnreachable(n.Id)
 	}
 	return patch
+}
+
+func (j *NodeHeartbeatJob) pollPresence(node *model.Node) error {
+	ctx, cancel := context.WithTimeout(context.Background(), nodeHeartbeatPresenceTimeout)
+	defer cancel()
+	poll, err := j.inboundService.BeginNodePresencePoll(ctx, node.Id)
+	if err != nil {
+		return err
+	}
+	sent := time.Now()
+	patch, err := j.nodeService.ProbePresence(ctx, node)
+	if err != nil {
+		return err
+	}
+	return j.inboundService.PublishNodePresence(ctx, node, poll, patch.Guid, patch.Online, sent)
 }
 
 func (j *NodeHeartbeatJob) healthTransitions(probes []nodeProbe) []eventbus.Event {

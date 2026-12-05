@@ -1,10 +1,12 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 )
 
 func TestNodePresenceFencesAndCoverage(t *testing.T) {
-	for _, scenario := range []string{"fresh", "zero", "expired", "partial", "identity", "detach", "move", "restart", "restore", "superseded"} {
+	for _, scenario := range []string{"fresh", "zero", "expired", "partial", "identity", "missing_guid", "detach", "move", "restart", "restore", "superseded"} {
 		t.Run(scenario, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "presence.db")
 			db := initNodeSnapshotDB(t, path)
@@ -51,6 +53,10 @@ func TestNodePresenceFencesAndCoverage(t *testing.T) {
 				wantStatus = "unknown"
 			case "identity":
 				err = db.Model(&model.Node{}).Where("id = ?", node.Id).Update("port", 2219).Error
+				expectRejected = true
+			case "missing_guid":
+				node.Guid = ""
+				err = db.Model(&model.Node{}).Where("id = ?", node.Id).Update("guid", "").Error
 				expectRejected = true
 			case "detach":
 				err = db.Where("1 = 1").Delete(&model.ClientInbound{}).Error
@@ -165,4 +171,74 @@ FOR EACH ROW EXECUTE FUNCTION test_presence_conflict()`).Error; err != nil {
 		last = got.ObservedAt
 	}
 	assertUpDown(t, readTraffic(t, db, "alias-client"), 0, 0, "conflicted accounting rolled back")
+}
+
+func TestNodePresenceWriterFence(t *testing.T) {
+	for _, editClient := range []bool{false, true} {
+		t.Run(map[bool]string{false: "canceled", true: "client_changed"}[editClient], func(t *testing.T) {
+			db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "writer-presence.db"))
+			p := useOnlineTestProcess(t)
+			startSerializedWriter(t)
+			svc := &InboundService{}
+			node := model.Node{Id: 1, Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online", Guid: "peer"}
+			seedNodeRow(t, db, &node)
+			createNodeInboundWithClient(t, db, node.Id, "own", 42501, "present")
+			report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+				"peer": {Emails: []string{"present"}, Active: []string{"own"}},
+			}}
+			poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			before := p.GetNodeOnlineObservations(time.Now())[node.Id]
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			writer := make(chan error, 1)
+			go func() {
+				writer <- submitTrafficWriteBackground(func() error {
+					close(entered)
+					<-release
+					return nil
+				})
+			}()
+			waitTrafficWriterSignal(t, entered, "writer was not held")
+			poll, err = svc.BeginNodePresencePoll(t.Context(), node.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- svc.PublishNodePresence(ctx, &node, poll, node.Guid, report, time.Now()) }()
+			waitTrafficWriterQueued(t)
+			if editClient {
+				if err := db.Model(&model.ClientRecord{}).Where("email = ?", "present").Update("email", "renamed").Error; err != nil {
+					t.Fatal(err)
+				}
+				unblock()
+				if err := waitTrafficWriterErr(t, result); !errors.Is(err, errStaleNodePresence) {
+					t.Fatalf("changed client revision accepted: %v", err)
+				}
+				if online := p.GetOnlineClients(); len(online) != 0 {
+					t.Fatalf("stale identity remained live: %+v", online)
+				}
+			} else {
+				cancel()
+				if err := waitTrafficWriterErr(t, result); !errors.Is(err, context.Canceled) {
+					t.Fatalf("queued publication returned %v", err)
+				}
+				if after := p.GetNodeOnlineObservations(time.Now())[node.Id]; after != before || after.Synced != 1 {
+					t.Fatalf("blocked writer discarded or refreshed the committed observation: before=%+v after=%+v", before, after)
+				}
+			}
+			unblock()
+			if err := waitTrafficWriterErr(t, writer); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
