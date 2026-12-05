@@ -414,7 +414,6 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 		"port":                  in.Port,
 		"base_path":             in.BasePath,
 		"api_token":             apiToken,
-		"enable":                in.Enable,
 		"allow_private_address": in.AllowPrivateAddress,
 		"tls_verify_mode":       in.TlsVerifyMode,
 		"pinned_cert_sha256":    in.PinnedCertSha256,
@@ -425,15 +424,7 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
-			return err
-		}
-		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return err
-		}
-		return s.MarkNodeDirtyTx(tx, id)
-	}); err != nil {
+	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
 		return err
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
@@ -481,7 +472,6 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"port":                  in.Port,
 		"base_path":             in.BasePath,
 		"api_token":             apiToken,
-		"enable":                in.Enable,
 		"allow_private_address": in.AllowPrivateAddress,
 		"tls_verify_mode":       in.TlsVerifyMode,
 		"pinned_cert_sha256":    in.PinnedCertSha256,
@@ -492,6 +482,17 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	if nodeSelectionGrew(existing, in) {
 		updates["inbounds_adopted_at"] = 0
 	}
+	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
+		return err
+	}
+	if mgr := runtime.GetManager(); mgr != nil {
+		mgr.InvalidateNode(id)
+	}
+	return nil
+}
+
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, updates map[string]any, enable bool) error {
+	var enabledChanged bool
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
@@ -499,12 +500,17 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
+		changed, err := updateNodeEnable(tx, id, enable)
+		if err != nil {
+			return err
+		}
+		enabledChanged = changed
 		return s.MarkNodeDirtyTx(tx, id)
 	}); err != nil {
 		return err
 	}
-	if mgr := runtime.GetManager(); mgr != nil {
-		mgr.InvalidateNode(id)
+	if enabledChanged {
+		invalidateNodeHealthEnrollment(id)
 	}
 	return nil
 }
@@ -761,6 +767,7 @@ func (s *NodeService) Delete(id int) error {
 	}); err != nil {
 		return err
 	}
+	invalidateNodeHealthEnrollment(id)
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
@@ -772,19 +779,32 @@ func (s *NodeService) Delete(id int) error {
 }
 
 func (s *NodeService) SetEnable(id int, enable bool) error {
+	var changed bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
-		return tx.Model(model.Node{}).Where("id = ?", id).Update("enable", enable).Error
+		var err error
+		changed, err = updateNodeEnable(tx, id, enable)
+		return err
 	}); err != nil {
 		return err
+	}
+	if changed {
+		invalidateNodeHealthEnrollment(id)
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
 	invalidateNodeOnlinePolls(id)
 	return nil
+}
+
+func updateNodeEnable(tx *gorm.DB, id int, enable bool) (bool, error) {
+	result := tx.Model(model.Node{}).
+		Where("id = ? AND (enable <> ? OR enable IS NULL)", id, enable).
+		Update("enable", enable)
+	return result.RowsAffected != 0, result.Error
 }
 
 func invalidateNodeOnlinePolls(id int) {

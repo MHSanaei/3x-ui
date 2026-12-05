@@ -114,7 +114,7 @@ type nodeHealthTransition struct {
 
 func (j *NodeHeartbeatJob) reconcileHealth(restored bool) {
 	for id, h := range j.health {
-		if restored || !runtime.SameNodeEnrollment(h.enrollment, j.nodes[id]) {
+		if restored || h.ctx.Err() != nil || !runtime.SameNodeEnrollment(h.enrollment, j.nodes[id]) {
 			h.cancel()
 			delete(j.health, id)
 		}
@@ -124,7 +124,7 @@ func (j *NodeHeartbeatJob) reconcileHealth(restored bool) {
 	})
 	for id, n := range j.nodes {
 		if j.health[id] == nil {
-			ctx, cancel := context.WithCancel(j.ctx)
+			ctx, cancel := service.WatchNodeHealthEnrollment(j.ctx, id)
 			j.health[id] = &nodeHealth{enrollment: n, ctx: ctx, cancel: cancel, notified: n.DownNotified}
 		}
 	}
@@ -144,6 +144,9 @@ func (j *NodeHeartbeatJob) Close() {
 	j.dispatch.Lock()
 	j.closed = true
 	j.cancel()
+	for _, h := range j.health {
+		h.cancel()
+	}
 	j.dispatch.Unlock()
 	j.workers.Wait()
 }
@@ -200,7 +203,11 @@ func (j *NodeHeartbeatJob) startLane(lane *heartbeatLane, run func(context.Conte
 		lane.queue = lane.queue[1:]
 		node := lane.pending[id]
 		delete(lane.pending, id)
-		ctx, cancel := context.WithCancel(j.ctx)
+		parent := j.ctx
+		if lane == &j.probes {
+			parent = j.health[id].ctx
+		}
+		ctx, cancel := context.WithCancel(parent)
 		lane.active[id] = heartbeatFlight{node, cancel}
 		generation := j.generation
 		j.workers.Add(1)

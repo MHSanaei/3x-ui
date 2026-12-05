@@ -76,6 +76,32 @@ func TestHeartbeatPreservesHealthWhilePublisherIsBlocked(t *testing.T) {
 }
 
 func TestHeartbeatPrunesDisabledHealthWithoutWebSockets(t *testing.T) {
+	svc := &service.NodeService{}
+	setEnable := func(n model.Node, enable bool) error { return svc.SetEnable(n.Id, enable) }
+	for _, tc := range []struct {
+		name         string
+		disabledTick bool
+		mutate       func(model.Node, bool) error
+	}{
+		{"disabled roster", true, setEnable},
+		{"toggle between ticks", false, setEnable},
+		{"update endpoint between ticks", false, func(n model.Node, enable bool) error {
+			return svc.UpdateFromRequest(n.Id, &service.NodeMutationRequest{
+				Name: n.Name, Scheme: n.Scheme, Address: n.Address, Port: n.Port, BasePath: n.BasePath,
+				Enable: enable, AllowPrivateAddress: n.AllowPrivateAddress, TlsVerifyMode: n.TlsVerifyMode,
+			})
+		}},
+		{"service update between ticks", false, func(n model.Node, enable bool) error {
+			n.Enable, n.ApiToken = enable, ""
+			return svc.Update(n.Id, &n)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testHeartbeatHealthAfterToggle(t, tc.disabledTick, tc.mutate) })
+	}
+}
+
+func testHeartbeatHealthAfterToggle(t *testing.T, disabledTick bool, mutate func(model.Node, bool) error) {
+	t.Helper()
 	up := switchableNode(t)
 	up.Store(false)
 	if websocket.HasClients() {
@@ -97,12 +123,19 @@ func TestHeartbeatPrunesDisabledHealthWithoutWebSockets(t *testing.T) {
 	if err := database.GetDB().First(&n).Error; err != nil {
 		t.Fatal(err)
 	}
-	svc := &service.NodeService{}
-	if err := svc.SetEnable(n.Id, false); err != nil {
+	if err := mutate(n, true); err != nil {
 		t.Fatal(err)
 	}
-	run()
-	if err := svc.SetEnable(n.Id, true); err != nil {
+	if err := j.health[n.Id].ctx.Err(); err != nil {
+		t.Fatalf("saving the same enabled state canceled the enrollment: %v", err)
+	}
+	if err := mutate(n, false); err != nil {
+		t.Fatal(err)
+	}
+	if disabledTick {
+		run()
+	}
+	if err := mutate(n, true); err != nil {
 		t.Fatal(err)
 	}
 	run()
@@ -137,7 +170,6 @@ func TestHeartbeatDiscardsDetachedTransitionAfterDisable(t *testing.T) {
 	if err := svc.SetEnable(n.Id, false); err != nil {
 		t.Fatal(err)
 	}
-	j.Run()
 	if err := svc.SetEnable(n.Id, true); err != nil {
 		t.Fatal(err)
 	}
