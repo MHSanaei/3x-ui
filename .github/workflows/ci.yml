@@ -522,6 +522,15 @@ jobs:
           set -o pipefail
           go test ./internal/database -run '^TestMigrateData_InboundMoveReservationsRoundTrip$' -count=1 -v | tee /tmp/postgres-inbound-move-migration.log
           grep -q '^--- PASS: TestMigrateData_InboundMoveReservationsRoundTrip ' /tmp/postgres-inbound-move-migration.log
+      - name: PostgreSQL sequence resync regressions
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart$' -count=1 -v | tee /tmp/postgres-sequence-resync.log
+          grep -q -- '^--- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^    --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/update_only_no_select_or_usage ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/update_and_usage_no_select ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/select_only_no_update ' /tmp/postgres-sequence-resync.log
       - name: SQLite import host settings
         run: |
           set -o pipefail
