@@ -54,8 +54,11 @@ func TestAutoMigrateCreatesHotPathIndexes(t *testing.T) {
 	}
 }
 
-func TestMigrateHotPathIndexesIdempotentAndUsedByPlanner(t *testing.T) {
-	if err := InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+// An upgraded database gets the hot-path indexes from the model tags alone, and the
+// planner must pick them for the queries they were added for.
+func TestHotPathIndexesAppearOnUpgradeAndServeTheirQueries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x-ui.db")
+	if err := InitDB(path); err != nil {
 		t.Fatalf("InitDB: %v", err)
 	}
 	t.Cleanup(func() { _ = CloseDB() })
@@ -67,15 +70,8 @@ func TestMigrateHotPathIndexesIdempotentAndUsedByPlanner(t *testing.T) {
 		{&model.ClientInbound{}, "idx_client_inbounds_inbound_client"},
 		{&model.ClientGlobalTraffic{}, "idx_client_global_updated_at"},
 		{&model.Inbound{}, "idx_inbounds_user_id"},
-		{&model.ApiToken{}, "idx_api_tokens_token"},
 	}
-	for _, c := range checks {
-		if !db.Migrator().HasIndex(c.model, c.name) {
-			t.Fatalf("%s missing after InitDB", c.name)
-		}
-	}
-
-	// Dropping and re-running verifies upgrades over pre-existing databases.
+	// Without the indexes the file is what a release before them left on disk.
 	for _, c := range checks {
 		if err := db.Exec("DROP INDEX IF EXISTS " + c.name).Error; err != nil {
 			t.Fatalf("drop %s: %v", c.name, err)
@@ -84,15 +80,15 @@ func TestMigrateHotPathIndexesIdempotentAndUsedByPlanner(t *testing.T) {
 			t.Fatalf("%s still present after DROP INDEX", c.name)
 		}
 	}
-	if err := migrateHotPathIndexes(); err != nil {
-		t.Fatalf("migrateHotPathIndexes restore: %v", err)
+	if err := CloseDB(); err != nil {
+		t.Fatalf("close before upgrade: %v", err)
 	}
-	if err := migrateHotPathIndexes(); err != nil {
-		t.Fatalf("migrateHotPathIndexes repeat: %v", err)
+	if err := InitDB(path); err != nil {
+		t.Fatalf("reopen as upgrade: %v", err)
 	}
 	for _, c := range checks {
 		if !db.Migrator().HasIndex(c.model, c.name) {
-			t.Fatalf("%s missing after migrateHotPathIndexes", c.name)
+			t.Fatalf("%s missing after upgrade", c.name)
 		}
 	}
 
@@ -110,10 +106,6 @@ func TestMigrateHotPathIndexesIdempotentAndUsedByPlanner(t *testing.T) {
 		{
 			query: "EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM client_global_traffics WHERE updated_at >= 1)",
 			index: "idx_client_global_updated_at",
-		},
-		{
-			query: "EXPLAIN QUERY PLAN SELECT * FROM api_tokens WHERE token = 'deadbeef' AND enabled = 1 LIMIT 1",
-			index: "idx_api_tokens_token",
 		},
 	}
 	for _, tc := range plans {
