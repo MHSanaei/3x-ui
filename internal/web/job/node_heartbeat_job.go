@@ -3,16 +3,19 @@ package job
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 )
@@ -31,8 +34,63 @@ type NodeHeartbeatJob struct {
 	nodeService    service.NodeService
 	inboundService service.InboundService
 	settingService service.SettingService
-	running        sync.Mutex
-	health         map[int]nodeHealth
+
+	ctx         context.Context
+	cancel      context.CancelFunc
+	dispatch    sync.Mutex
+	workers     sync.WaitGroup
+	closed      bool
+	generation  uint64
+	limit       int
+	nodes       map[int]*model.Node
+	probes      heartbeatLane
+	descendants heartbeatLane
+	results     map[int]nodeProbe
+	publishing  bool
+	broadcast   bool
+	health      map[int]nodeHealth
+}
+
+type heartbeatFlight struct {
+	node   *model.Node
+	cancel context.CancelFunc
+}
+
+// Each lane has a fleet-sized FIFO with at most one entry per node and a fixed
+// number of workers. Only the dispatcher accesses these fields.
+type heartbeatLane struct {
+	queue   []int
+	pending map[int]*model.Node
+	active  map[int]heartbeatFlight
+}
+
+func (l *heartbeatLane) enqueue(node *model.Node) {
+	if _, active := l.active[node.Id]; active {
+		return
+	}
+	if l.pending[node.Id] == nil {
+		l.queue = append(l.queue, node.Id)
+	}
+	l.pending[node.Id] = node
+}
+
+func (l *heartbeatLane) reconcile(nodes map[int]*model.Node, restored bool) {
+	for id, flight := range l.active {
+		if n := nodes[id]; restored || n == nil || !runtime.SameNodeSnapshotScope(flight.node, n) {
+			flight.cancel()
+		}
+	}
+	l.queue = slices.DeleteFunc(l.queue, func(id int) bool {
+		if n := nodes[id]; !restored && n != nil && runtime.SameNodeSnapshotScope(l.pending[id], n) {
+			return false
+		}
+		delete(l.pending, id)
+		return true
+	})
+}
+
+func newHeartbeatLane() heartbeatLane {
+	return heartbeatLane{pending: make(map[int]*model.Node), active: make(map[int]heartbeatFlight)}
 }
 
 type nodeHealth struct {
@@ -46,50 +104,168 @@ type nodeProbe struct {
 }
 
 func NewNodeHeartbeatJob() *NodeHeartbeatJob {
-	return &NodeHeartbeatJob{}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &NodeHeartbeatJob{
+		ctx: ctx, cancel: cancel, limit: nodeHeartbeatConcurrency,
+		probes: newHeartbeatLane(), descendants: newHeartbeatLane(),
+		results: make(map[int]nodeProbe), health: make(map[int]nodeHealth),
+	}
+}
+
+// Close cancels polling before the panel shuts down its database writers.
+func (j *NodeHeartbeatJob) Close() {
+	j.dispatch.Lock()
+	j.closed = true
+	j.cancel()
+	j.dispatch.Unlock()
+	j.workers.Wait()
 }
 
 func (j *NodeHeartbeatJob) Run() {
-	if !j.running.TryLock() {
+	j.dispatch.Lock()
+	defer j.dispatch.Unlock()
+	if j.closed {
 		return
 	}
-	defer j.running.Unlock()
+	end, ok := service.BeginDatabaseWork()
+	if !ok {
+		return
+	}
+	defer end()
 
 	nodes, err := j.nodeService.ListOperational()
 	if err != nil {
 		logger.Warning("node heartbeat: load nodes failed:", err)
 		return
 	}
-	j.nodeService.PruneNodeDescendants(nodes)
-
-	sem := make(chan struct{}, nodeHeartbeatConcurrency)
-	var wg sync.WaitGroup
-	var probesMu sync.Mutex
-	var probes []nodeProbe
+	generation := database.ConnectionGeneration()
+	restored := j.generation != generation
+	j.generation = generation
+	j.nodes = make(map[int]*model.Node, len(nodes))
 	for _, n := range nodes {
-		if !n.Enable {
-			continue
+		if n.Enable {
+			j.nodes[n.Id] = n
 		}
-		wg.Add(1)
-		sem <- struct{}{}
-		n := n
-		common.GoRecover("node-heartbeat:"+n.Name, func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			patch := j.probeOne(n)
-			probesMu.Lock()
-			probes = append(probes, nodeProbe{node: n, patch: patch})
-			probesMu.Unlock()
+	}
+	j.probes.reconcile(j.nodes, restored)
+	j.descendants.reconcile(j.nodes, restored)
+	j.nodeService.PruneNodeDescendants(nodes)
+	if restored {
+		clear(j.results)
+	}
+	j.broadcast = true
+	j.startPublisher()
+	for _, n := range nodes {
+		if n.Enable {
+			j.probes.enqueue(n)
+		}
+	}
+	j.startLane(&j.probes, j.runProbe)
+}
+
+// Refill on completion so a multi-wave fleet need not wait for another tick.
+func (j *NodeHeartbeatJob) startLane(lane *heartbeatLane, run func(context.Context, *model.Node, uint64)) {
+	for !j.closed && j.generation == database.ConnectionGeneration() && len(lane.active) < j.limit && len(lane.queue) != 0 {
+		id := lane.queue[0]
+		lane.queue = lane.queue[1:]
+		node := lane.pending[id]
+		delete(lane.pending, id)
+		ctx, cancel := context.WithCancel(j.ctx)
+		lane.active[id] = heartbeatFlight{node, cancel}
+		generation := j.generation
+		j.workers.Add(1)
+		common.GoRecover("node-heartbeat:"+node.Name, func() {
+			defer j.workers.Done()
+			defer func() {
+				cancel()
+				j.dispatch.Lock()
+				defer j.dispatch.Unlock()
+				delete(lane.active, id)
+				j.startLane(lane, run)
+				if len(j.probes.active) == 0 {
+					j.startPublisher()
+				}
+			}()
+			run(ctx, node, generation)
 		})
 	}
-	wg.Wait()
-	publishNodeTransitions(j.healthTransitions(probes))
+}
 
-	if !websocket.HasClients() {
+func (j *NodeHeartbeatJob) runProbe(ctx context.Context, node *model.Node, generation uint64) {
+	j.probe(ctx, node, generation, func(patch service.HeartbeatPatch) {
+		j.dispatch.Lock()
+		defer j.dispatch.Unlock()
+		if ctx.Err() != nil || generation != j.generation {
+			return
+		}
+		j.results[node.Id] = nodeProbe{node, patch}
+		j.broadcast = true
+		if patch.Status == "online" {
+			updated := *node
+			if patch.Guid != "" {
+				updated.Guid = patch.Guid
+			}
+			updated.UptimeSecs = patch.UptimeSecs
+			j.descendants.enqueue(&updated)
+			j.startLane(&j.descendants, j.refreshDescendants)
+		} else {
+			if f, exists := j.descendants.active[node.Id]; exists {
+				f.cancel()
+			}
+			j.descendants.queue = slices.DeleteFunc(j.descendants.queue, func(id int) bool { return id == node.Id })
+			delete(j.descendants.pending, node.Id)
+			j.nodeService.MarkDescendantsUnreachable(node.Id)
+		}
+	})
+}
+
+func (j *NodeHeartbeatJob) refreshDescendants(ctx context.Context, node *model.Node, generation uint64) {
+	if generation != database.ConnectionGeneration() {
 		return
 	}
-	if len(nodes) == 0 {
-		websocket.BroadcastNodes([]*service.NodeView{})
+	ctx, cancel := context.WithTimeout(ctx, nodeHeartbeatRequestTimeout)
+	defer cancel()
+	j.nodeService.RefreshDescendants(ctx, node)
+	j.dispatch.Lock()
+	j.broadcast = true
+	j.dispatch.Unlock()
+}
+
+// Broadcast and fold health transitions independently from dispatch.
+func (j *NodeHeartbeatJob) startPublisher() {
+	if j.closed || j.publishing || (len(j.results) == 0 && (!j.broadcast || !websocket.HasClients())) {
+		return
+	}
+	j.publishing = true
+	j.broadcast = false
+	results, nodes, generation := j.results, j.nodes, j.generation
+	j.results = make(map[int]nodeProbe)
+	j.workers.Add(1)
+	common.GoRecover("node-heartbeat-publish", func() {
+		defer j.workers.Done()
+		defer func() {
+			j.dispatch.Lock()
+			defer j.dispatch.Unlock()
+			j.publishing = false
+			if len(j.probes.active) == 0 {
+				j.startPublisher()
+			}
+		}()
+		end, ok := service.BeginDatabaseWork()
+		if !ok {
+			return
+		}
+		defer end()
+		if j.ctx.Err() != nil || generation != database.ConnectionGeneration() {
+			return
+		}
+		publishNodeTransitions(j.healthTransitions(results, nodes))
+		j.broadcastNodes()
+	})
+}
+
+func (j *NodeHeartbeatJob) broadcastNodes() {
+	if !websocket.HasClients() {
 		return
 	}
 	updated, err := j.nodeService.GetNodeTreeView()
@@ -100,11 +276,17 @@ func (j *NodeHeartbeatJob) Run() {
 	websocket.BroadcastNodes(updated)
 }
 
-func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
-	ctx, cancel := context.WithTimeout(context.Background(), nodeHeartbeatPresenceTimeout)
+func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generation uint64, status func(service.HeartbeatPatch)) service.HeartbeatPatch {
+	if parent.Err() != nil || generation != database.ConnectionGeneration() {
+		return service.HeartbeatPatch{}
+	}
+	ctx, cancel := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
 	source, presenceErr := j.inboundService.CaptureNodePresenceSource(ctx, n.Id)
 	cancel()
-	ctx, cancel = context.WithTimeout(context.Background(), nodeHeartbeatRequestTimeout)
+	if parent.Err() != nil || generation != database.ConnectionGeneration() {
+		return service.HeartbeatPatch{}
+	}
+	ctx, cancel = context.WithTimeout(parent, nodeHeartbeatRequestTimeout)
 	patch, err := j.nodeService.Probe(ctx, n)
 	cancel()
 	if err != nil {
@@ -112,13 +294,28 @@ func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 	} else {
 		patch.Status = "online"
 	}
-	if updErr := j.nodeService.UpdateHeartbeat(n.Id, patch); updErr != nil {
+	end, ok := service.BeginDatabaseWork()
+	if !ok {
+		return patch
+	}
+	if parent.Err() != nil || generation != database.ConnectionGeneration() {
+		end()
+		return patch
+	}
+	updErr := j.nodeService.UpdateHeartbeat(n.Id, patch)
+	end()
+	if updErr != nil {
 		logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
-	} else if err == nil {
+		return patch
+	}
+	if status != nil {
+		status(patch)
+	}
+	if err == nil {
 		if patch.SupportsOnline {
-			presenceErr = j.pollPresence(n)
+			presenceErr = j.pollPresence(parent, n, generation)
 		} else if presenceErr == nil {
-			ctx, cancel = context.WithTimeout(context.Background(), nodeHeartbeatPresenceTimeout)
+			ctx, cancel = context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
 			presenceErr = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
 			cancel()
 		}
@@ -126,24 +323,18 @@ func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 			logger.Debugf("node heartbeat: online observation omitted for node %d", n.Id)
 		}
 	}
-	// Learn the nodes this node manages so the panel can surface them as
-	// transitive sub-nodes (#4983). Use a fresh context after the status probe.
-	if patch.Status == "online" {
-		dctx, dcancel := context.WithTimeout(context.Background(), nodeHeartbeatRequestTimeout)
-		j.nodeService.RefreshDescendants(dctx, n)
-		dcancel()
-	} else {
-		j.nodeService.MarkDescendantsUnreachable(n.Id)
-	}
 	return patch
 }
 
-func (j *NodeHeartbeatJob) pollPresence(node *model.Node) error {
-	ctx, cancel := context.WithTimeout(context.Background(), nodeHeartbeatPresenceTimeout)
+func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node, generation uint64) error {
+	ctx, cancel := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
 	defer cancel()
 	poll, err := j.inboundService.BeginNodePresencePoll(ctx, node.Id)
 	if err != nil {
 		return err
+	}
+	if generation != database.ConnectionGeneration() {
+		return service.ErrDatabaseRestoring
 	}
 	sent := time.Now()
 	patch, err := j.nodeService.ProbePresence(ctx, node)
@@ -153,16 +344,22 @@ func (j *NodeHeartbeatJob) pollPresence(node *model.Node) error {
 	return j.inboundService.PublishNodePresence(ctx, node, poll, patch.Guid, patch.Online, sent)
 }
 
-func (j *NodeHeartbeatJob) healthTransitions(probes []nodeProbe) []eventbus.Event {
+func (j *NodeHeartbeatJob) healthTransitions(probes map[int]nodeProbe, nodes map[int]*model.Node) []eventbus.Event {
 	threshold := 1
 	if v, err := j.settingService.GetNodeDownThreshold(); err == nil && v > 0 {
 		threshold = v
 	}
-	prev := j.health
-	j.health = make(map[int]nodeHealth, len(probes))
+	for id := range j.health {
+		if nodes[id] == nil {
+			delete(j.health, id)
+		}
+	}
 	var events []eventbus.Event
 	for _, p := range probes {
-		h, seen := prev[p.node.Id]
+		if nodes[p.node.Id] == nil {
+			continue
+		}
+		h, seen := j.health[p.node.Id]
 		if !seen {
 			h.notified = p.node.DownNotified
 		}

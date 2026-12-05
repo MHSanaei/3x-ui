@@ -114,7 +114,7 @@ func TestNodeHeartbeatPresenceSurvivesSnapshotTimeout(t *testing.T) {
 	state := &nodePollState{}
 	for range 2 {
 		started := time.Now()
-		heartbeat.probeOne(node)
+		heartbeat.probe(t.Context(), node, database.ConnectionGeneration(), nil)
 		publication := time.Since(started)
 		before := process.GetNodeOnlineObservations(time.Now())[node.Id]
 		if before.Status != "fresh" || before.Synced != 1 || before.Total != 2 {
@@ -182,7 +182,7 @@ func TestNodeHeartbeatSlowPresenceKeepsLivenessAndLastSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := NewNodeHeartbeatJob()
-	if patch := j.probeOne(&n); patch.Status != "online" {
+	if patch := j.probe(t.Context(), &n, database.ConnectionGeneration(), nil); patch.Status != "online" {
 		t.Fatalf("initial heartbeat offline: %+v", patch)
 	}
 	before := p.GetNodeOnlineObservations(time.Now())[n.Id]
@@ -191,7 +191,7 @@ func TestNodeHeartbeatSlowPresenceKeepsLivenessAndLastSample(t *testing.T) {
 	}
 	slow.Store(true)
 	done := make(chan service.HeartbeatPatch, 1)
-	go func() { done <- j.probeOne(&n) }()
+	go func() { done <- j.probe(t.Context(), &n, database.ConnectionGeneration(), nil) }()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -266,7 +266,7 @@ func TestNodeHeartbeatRenegotiatesPresenceWithoutRestart(t *testing.T) {
 	beat := func(step uint64, capable bool) {
 		t.Helper()
 		phase.Store(step)
-		patch := j.probeOne(&node)
+		patch := j.probe(t.Context(), &node, database.ConnectionGeneration(), nil)
 		if patch.Status != "online" || patch.Guid != "peer" || patch.UptimeSecs != 100+step || patch.SupportsOnline != capable {
 			t.Fatalf("heartbeat %d changed the enrollment or liveness: %+v", step, patch)
 		}

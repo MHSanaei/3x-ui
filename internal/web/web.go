@@ -140,6 +140,7 @@ type Server struct {
 	cron                 *cron.Cron
 	cronGuard            *cronClockGuard
 	nodeTrafficJob       *job.NodeTrafficSyncJob
+	nodeHeartbeatJob     *job.NodeHeartbeatJob
 	discordNotifyEntryID cron.EntryID
 	wechatNotifyEntryID  cron.EntryID
 	cpuAlarmEntryID      cron.EntryID
@@ -378,8 +379,8 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	// check client ips from log file every 10 sec
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
 
-	nodeHeartbeat := job.NewNodeHeartbeatJob()
-	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, nodeHeartbeat)
+	s.nodeHeartbeatJob = job.NewNodeHeartbeatJob()
+	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, s.nodeHeartbeatJob)
 
 	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
 	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
@@ -848,6 +849,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 	} else if s.cron != nil {
 		_ = runPanelStopPhase("cron drain", func() error {
 			<-s.cron.Stop().Done()
+			return nil
+		})
+	}
+	if s.nodeHeartbeatJob != nil {
+		_ = runPanelStopPhase("node heartbeat drain", func() error {
+			s.nodeHeartbeatJob.Close()
 			return nil
 		})
 	}

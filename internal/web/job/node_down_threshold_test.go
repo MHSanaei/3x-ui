@@ -97,14 +97,18 @@ func TestHeartbeatHoldsNodeDownUntilThreshold(t *testing.T) {
 			}
 			events := collectNodeEvents(t)
 			job := NewNodeHeartbeatJob()
+			t.Cleanup(job.Close)
 
 			var got []string
 			for i, probeOK := range tc.probes {
 				if i+1 == tc.restartBefore {
+					job.Close()
 					job = NewNodeHeartbeatJob()
+					t.Cleanup(job.Close)
 				}
 				up.Store(probeOK)
 				job.Run()
+				job.workers.Wait()
 				for _, e := range events()[len(got):] {
 					got = append(got, fmt.Sprintf("probe %d: %s", i+1, e.Type))
 				}
