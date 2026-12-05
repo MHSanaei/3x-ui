@@ -33,7 +33,7 @@ func TestRecordSubscriptionFetch(t *testing.T) {
 			}
 			service.StartTrafficWriter()
 			t.Cleanup(service.StopTrafficWriter)
-			observation := newSubscriptionFetchObservation()
+			observation := controller.fetchCursors.observe("sub-alpha")
 			switch format {
 			case "links":
 				request := base.ForRequest("panel.example")

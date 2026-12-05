@@ -49,45 +49,54 @@ type subscriptionFetchQueue struct {
 }
 
 // QueueSubscriptionFetch records served observations on a best-effort basis.
-// Accepted observations outlive the HTTP request and can be lost on process crash.
-func QueueSubscriptionFetch(ctx context.Context, generation uint64, identities []SubscriptionFetchIdentity, observedAt int64, omitted int) {
+// It returns the last client admitted before any capacity rejection.
+func QueueSubscriptionFetch(ctx context.Context, generation uint64, identities []SubscriptionFetchIdentity, observedAt int64, omitted int) int {
 	if len(identities) == 0 && omitted == 0 {
-		return
+		return 0
 	}
 	twMu.Lock()
 	defer twMu.Unlock()
 	if twAdmission == nil {
-		return
+		return 0
 	}
 	q := twAdmission.fetches
 	q.stats.dropped += uint64(omitted)
 	select {
 	case <-twAdmission.closing:
 		q.stats.dropped += uint64(len(identities))
-		return
+		return 0
 	default:
 	}
 	if ctx.Err() != nil {
 		q.stats.dropped += uint64(len(identities))
-		return
+		return 0
 	}
 	end, allowed := beginDatabaseWork(true)
 	if !allowed {
 		q.stats.dropped += uint64(len(identities))
-		return
+		return 0
 	}
 	if generation != database.ConnectionGeneration() {
 		end()
 		q.stats.dropped += uint64(len(identities))
-		return
+		return 0
 	}
 	now := time.Now()
+	var last int
+	full := false
 	for _, identity := range identities {
 		old, exists := q.pending[identity]
-		if identity.ClientID <= 0 || identity.Revision == "" || identity.SubID == "" ||
-			(!exists && len(q.pending) >= SubscriptionFetchLimit) {
+		if identity.ClientID <= 0 || identity.Revision == "" || identity.SubID == "" {
 			q.stats.dropped++
 			continue
+		}
+		if !exists && len(q.pending) >= SubscriptionFetchLimit {
+			q.stats.dropped++
+			full = true
+			continue
+		}
+		if !full {
+			last = identity.ClientID
 		}
 		q.stats.admitted++
 		if exists {
@@ -104,7 +113,7 @@ func QueueSubscriptionFetch(ctx context.Context, generation uint64, identities [
 	q.stats.maxBacklog = max(q.stats.maxBacklog, len(q.pending))
 	if q.end != nil || len(q.pending) == 0 {
 		end()
-		return
+		return last
 	}
 	q.end = end
 	q.scheduleExpiry(subscriptionFetchMaxAge)
@@ -112,6 +121,7 @@ func QueueSubscriptionFetch(ctx context.Context, generation uint64, identities [
 	case q.wake <- struct{}{}:
 	default:
 	}
+	return last
 }
 
 func (q *subscriptionFetchQueue) scheduleExpiry(delay time.Duration) {

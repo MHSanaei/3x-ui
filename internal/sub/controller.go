@@ -57,6 +57,7 @@ type cachedSubTemplate struct {
 
 // SUBController handles HTTP requests for subscription links and JSON configurations.
 type SUBController struct {
+	fetchCursors        subscriptionFetchCursors
 	subTitle            string
 	subSupportUrl       string
 	subProfileMode      string
@@ -543,7 +544,7 @@ func (a *SUBController) subs(c *gin.Context) {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
 	subReq := a.subService.ForRequest(host)
-	subReq.fetchObservation = newSubscriptionFetchObservation()
+	subReq.fetchObservation = a.fetchCursors.observe(subId)
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = true
 	subReq.omitServerDescription = !IsHappClient(userAgent) && !IsIncyClient(userAgent)
@@ -592,7 +593,10 @@ func (a *SUBController) recordSubscriptionFetch(c *gin.Context, observation *sub
 	if c.Request == nil || observation == nil || c.Request.Method != http.MethodGet || c.Writer.Status() != http.StatusOK {
 		return
 	}
-	service.QueueSubscriptionFetch(c.Request.Context(), observation.generation, observation.identities, time.Now().UnixMilli(), observation.omitted)
+	last := service.QueueSubscriptionFetch(c.Request.Context(), observation.generation, observation.identities, time.Now().UnixMilli(), observation.omitted)
+	if observation.omitted > 0 && last > 0 {
+		a.fetchCursors.advance(observation, last)
+	}
 }
 
 func shouldAutoServeClash(autoDetect, clashEnabled, wantsHTML bool, userAgent string, userAgentRegex *regexp.Regexp) bool {
@@ -893,7 +897,7 @@ func (a *SUBController) serveJson(c *gin.Context, alwaysReturnArray bool, conten
 func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, contentType string, rawDownload bool) bool {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
-	observation := newSubscriptionFetchObservation()
+	observation := a.fetchCursors.observe(subId)
 	jsonSub, header, err := a.subJsonService.getJSON(subId, host, alwaysReturnArray, observation, c.Query("wgDevice"))
 	if err != nil {
 		writeSubError(c, err)
@@ -951,7 +955,7 @@ func (a *SUBController) subClash(c *gin.Context, legacy bool) {
 func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy bool) bool {
 	subId := c.Param("subid")
 	scheme, host, hostWithPort, _ := a.subService.ResolveRequest(c)
-	observation := newSubscriptionFetchObservation()
+	observation := a.fetchCursors.observe(subId)
 	clashService := *a.subClashService
 	clashService.SubService = a.subClashService.SubService.ForWireguardDevice(c.Query("wgDevice"))
 	clashSub, header, err := clashService.getClash(subId, host, legacy, observation)

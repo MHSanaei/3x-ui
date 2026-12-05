@@ -502,35 +502,6 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 	return out, nil
 }
 
-type subscriptionFetchObservation struct {
-	generation uint64
-	seen       map[int]struct{}
-	identities []service.SubscriptionFetchIdentity
-	omitted    int
-}
-
-func newSubscriptionFetchObservation() *subscriptionFetchObservation {
-	return &subscriptionFetchObservation{generation: database.ConnectionGeneration()}
-}
-
-func (o *subscriptionFetchObservation) add(identity service.SubscriptionFetchIdentity) {
-	if o == nil {
-		return
-	}
-	if _, exists := o.seen[identity.ClientID]; exists {
-		return
-	}
-	if len(o.identities) >= service.SubscriptionFetchLimit {
-		o.omitted++
-		return
-	}
-	if o.seen == nil {
-		o.seen = make(map[int]struct{})
-	}
-	o.seen[identity.ClientID] = struct{}{}
-	o.identities = append(o.identities, identity)
-}
-
 // GetSubs retrieves subscription links for a given subscription ID and host.
 func (s *SubService) GetSubs(subId string, host string) ([]string, []string, int64, xray.ClientTraffic, error) {
 	return s.ForRequest(host).getSubs(subId)
