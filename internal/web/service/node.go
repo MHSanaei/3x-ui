@@ -991,10 +991,31 @@ func (s *NodeService) ClearNodeDirty(id int, dirtyAt int64) error {
 		Update("config_dirty", false).Error
 }
 
-func (s *NodeService) SetDownNotified(id int, notified bool) error {
-	return database.GetDB().Model(model.Node{}).
-		Where("id = ?", id).
-		Update("down_notified", notified).Error
+// SetDownNotified changes the persisted notification flag for the sampled enrollment.
+func (s *NodeService) SetDownNotified(ctx context.Context, sampled *model.Node, notified bool) (bool, error) {
+	db := database.GetDB().WithContext(ctx)
+	var current model.Node
+	if err := db.Take(&current, sampled.Id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	storedToken := current.ApiToken
+	decryptToken(&current)
+	if !runtime.SameNodeEnrollment(sampled, &current) {
+		return false, nil
+	}
+	// Compare the stored binding at write time. Heartbeat telemetry can change concurrently.
+	result := db.Model(&model.Node{}).
+		Where("id = ? AND created_at = ? AND enable = ?", current.Id, current.CreatedAt, true).
+		Where("COALESCE(scheme, '') = ? AND COALESCE(address, '') = ? AND port = ? AND COALESCE(base_path, '') = ?",
+			current.Scheme, current.Address, current.Port, current.BasePath).
+		Where("COALESCE(api_token, '') = ? AND COALESCE(allow_private_address, false) = ?", storedToken, current.AllowPrivateAddress).
+		Where("COALESCE(tls_verify_mode, '') = ? AND COALESCE(pinned_cert_sha256, '') = ? AND COALESCE(outbound_tag, '') = ?",
+			current.TlsVerifyMode, current.PinnedCertSha256, current.OutboundTag).
+		Update("down_notified", notified)
+	return result.RowsAffected != 0, result.Error
 }
 
 func (s *NodeService) MarkNodeInboundsAdopted(id int) error {

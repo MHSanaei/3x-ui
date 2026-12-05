@@ -28,6 +28,8 @@ const (
 	// per-node events overflow the notifier queues and every chat's rate limit.
 	nodeTransitionBurst      = 5
 	nodeTransitionBurstNames = 10
+	// Defer new probes for a saturated node until its pending transitions can drain.
+	nodeHealthPendingLimit = 8
 )
 
 type NodeHeartbeatJob struct {
@@ -45,10 +47,12 @@ type NodeHeartbeatJob struct {
 	nodes       map[int]*model.Node
 	probes      heartbeatLane
 	descendants heartbeatLane
-	results     map[int]nodeProbe
+	transitions []nodeHealthTransition
+	tick        uint64
+	threshold   int
 	publishing  bool
 	broadcast   bool
-	health      map[int]nodeHealth
+	health      map[int]*nodeHealth
 }
 
 type heartbeatFlight struct {
@@ -94,13 +98,36 @@ func newHeartbeatLane() heartbeatLane {
 }
 
 type nodeHealth struct {
+	enrollment *model.Node
+	ctx        context.Context
+	cancel     context.CancelFunc
 	failStreak int
 	notified   bool
+	pending    int
 }
 
-type nodeProbe struct {
-	node  *model.Node
-	patch service.HeartbeatPatch
+type nodeHealthTransition struct {
+	health *nodeHealth
+	event  eventbus.Event
+	tick   uint64
+}
+
+func (j *NodeHeartbeatJob) reconcileHealth(restored bool) {
+	for id, h := range j.health {
+		if restored || !runtime.SameNodeEnrollment(h.enrollment, j.nodes[id]) {
+			h.cancel()
+			delete(j.health, id)
+		}
+	}
+	j.transitions = slices.DeleteFunc(j.transitions, func(t nodeHealthTransition) bool {
+		return j.health[t.health.enrollment.Id] != t.health
+	})
+	for id, n := range j.nodes {
+		if j.health[id] == nil {
+			ctx, cancel := context.WithCancel(j.ctx)
+			j.health[id] = &nodeHealth{enrollment: n, ctx: ctx, cancel: cancel, notified: n.DownNotified}
+		}
+	}
 }
 
 func NewNodeHeartbeatJob() *NodeHeartbeatJob {
@@ -108,7 +135,7 @@ func NewNodeHeartbeatJob() *NodeHeartbeatJob {
 	return &NodeHeartbeatJob{
 		ctx: ctx, cancel: cancel, limit: nodeHeartbeatConcurrency,
 		probes: newHeartbeatLane(), descendants: newHeartbeatLane(),
-		results: make(map[int]nodeProbe), health: make(map[int]nodeHealth),
+		health: make(map[int]*nodeHealth),
 	}
 }
 
@@ -150,13 +177,16 @@ func (j *NodeHeartbeatJob) Run() {
 	j.probes.reconcile(j.nodes, restored)
 	j.descendants.reconcile(j.nodes, restored)
 	j.nodeService.PruneNodeDescendants(nodes)
-	if restored {
-		clear(j.results)
+	j.reconcileHealth(restored)
+	j.tick++
+	j.threshold = 1
+	if v, err := j.settingService.GetNodeDownThreshold(); err == nil && v > 0 {
+		j.threshold = v
 	}
 	j.broadcast = true
 	j.startPublisher()
 	for _, n := range nodes {
-		if n.Enable {
+		if h := j.health[n.Id]; h != nil && h.pending < nodeHealthPendingLimit {
 			j.probes.enqueue(n)
 		}
 	}
@@ -195,10 +225,10 @@ func (j *NodeHeartbeatJob) runProbe(ctx context.Context, node *model.Node, gener
 	j.probe(ctx, node, generation, func(patch service.HeartbeatPatch) {
 		j.dispatch.Lock()
 		defer j.dispatch.Unlock()
-		if ctx.Err() != nil || generation != j.generation {
+		if ctx.Err() != nil || generation != j.generation || generation != database.ConnectionGeneration() || !runtime.SameNodeEnrollment(node, j.nodes[node.Id]) {
 			return
 		}
-		j.results[node.Id] = nodeProbe{node, patch}
+		j.recordHealth(node, patch)
 		j.broadcast = true
 		if patch.Status == "online" {
 			updated := *node
@@ -233,13 +263,20 @@ func (j *NodeHeartbeatJob) refreshDescendants(ctx context.Context, node *model.N
 
 // Broadcast and fold health transitions independently from dispatch.
 func (j *NodeHeartbeatJob) startPublisher() {
-	if j.closed || j.publishing || (len(j.results) == 0 && (!j.broadcast || !websocket.HasClients())) {
+	if j.closed || j.publishing || (len(j.transitions) == 0 && (!j.broadcast || !websocket.HasClients())) {
+		return
+	}
+	end, ok := service.BeginDatabaseWork()
+	if !ok {
 		return
 	}
 	j.publishing = true
 	j.broadcast = false
-	results, nodes, generation := j.results, j.nodes, j.generation
-	j.results = make(map[int]nodeProbe)
+	transitions, generation := j.transitions, j.generation
+	j.transitions = nil
+	for _, t := range transitions {
+		t.health.pending--
+	}
 	j.workers.Add(1)
 	common.GoRecover("node-heartbeat-publish", func() {
 		defer j.workers.Done()
@@ -251,15 +288,11 @@ func (j *NodeHeartbeatJob) startPublisher() {
 				j.startPublisher()
 			}
 		}()
-		end, ok := service.BeginDatabaseWork()
-		if !ok {
-			return
-		}
 		defer end()
 		if j.ctx.Err() != nil || generation != database.ConnectionGeneration() {
 			return
 		}
-		publishNodeTransitions(j.healthTransitions(results, nodes))
+		j.publishHealth(transitions, generation)
 		j.broadcastNodes()
 	})
 }
@@ -344,48 +377,56 @@ func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node
 	return j.inboundService.PublishNodePresence(ctx, node, poll, patch.Guid, patch.Online, sent)
 }
 
-func (j *NodeHeartbeatJob) healthTransitions(probes map[int]nodeProbe, nodes map[int]*model.Node) []eventbus.Event {
-	threshold := 1
-	if v, err := j.settingService.GetNodeDownThreshold(); err == nil && v > 0 {
-		threshold = v
-	}
-	for id := range j.health {
-		if nodes[id] == nil {
-			delete(j.health, id)
+// recordHealth runs at probe completion under dispatch, even if delivery is blocked.
+func (j *NodeHeartbeatJob) recordHealth(node *model.Node, patch service.HeartbeatPatch) {
+	h := j.health[node.Id]
+	var eventType eventbus.EventType
+	if patch.Status == "online" {
+		h.failStreak = 0
+		if h.notified {
+			eventType = eventbus.EventNodeUp
+			h.notified = false
+		}
+	} else if !h.notified {
+		h.failStreak++
+		if h.failStreak >= j.threshold {
+			eventType = eventbus.EventNodeDown
+			h.notified = true
 		}
 	}
-	var events []eventbus.Event
-	for _, p := range probes {
-		if nodes[p.node.Id] == nil {
-			continue
-		}
-		h, seen := j.health[p.node.Id]
-		if !seen {
-			h.notified = p.node.DownNotified
-		}
-		if p.patch.Status == "online" {
-			if h.notified {
-				events = append(events, nodeHealthEvent(eventbus.EventNodeUp, p.node, p.patch))
-				j.saveDownNotified(p.node.Id, false)
-			}
-			h = nodeHealth{}
-		} else {
-			h.failStreak++
-			if h.failStreak >= threshold && !h.notified {
-				events = append(events, nodeHealthEvent(eventbus.EventNodeDown, p.node, p.patch))
-				h.notified = true
-				j.saveDownNotified(p.node.Id, true)
-			}
-		}
-		j.health[p.node.Id] = h
+	if eventType != "" {
+		h.pending++
+		j.transitions = append(j.transitions, nodeHealthTransition{h, nodeHealthEvent(eventType, node, patch), j.tick})
 	}
-	return events
 }
 
-func (j *NodeHeartbeatJob) saveDownNotified(id int, notified bool) {
-	if err := j.nodeService.SetDownNotified(id, notified); err != nil {
-		logger.Warning("node heartbeat: save down-notified flag for node", id, "failed:", err)
+func (j *NodeHeartbeatJob) publishHealth(transitions []nodeHealthTransition, generation uint64) {
+	var events []eventbus.Event
+	var tick uint64
+	for _, t := range transitions {
+		if t.tick != tick {
+			publishNodeTransitions(events)
+			events, tick = events[:0], t.tick
+		}
+		n := t.health.enrollment
+		j.dispatch.Lock()
+		current := j.health[n.Id] == t.health && j.generation == generation
+		j.dispatch.Unlock()
+		if !current || j.ctx.Err() != nil || generation != database.ConnectionGeneration() {
+			continue
+		}
+		saved, err := j.nodeService.SetDownNotified(t.health.ctx, n, t.event.Type == eventbus.EventNodeDown)
+		if t.health.ctx.Err() != nil {
+			continue
+		}
+		if err != nil {
+			logger.Warning("node heartbeat: save down-notified flag for node", n.Id, "failed:", err)
+		}
+		if saved || err != nil {
+			events = append(events, t.event)
+		}
 	}
+	publishNodeTransitions(events)
 }
 
 func nodeHealthEvent(eventType eventbus.EventType, n *model.Node, patch service.HeartbeatPatch) eventbus.Event {
