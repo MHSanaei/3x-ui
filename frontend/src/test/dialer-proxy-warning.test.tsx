@@ -58,15 +58,14 @@ describe('Dialer Proxy warning', () => {
 });
 
 // A host's Dialer Proxy resolves inside the subscriber's client config, not the
-// server's outbounds, so the server-side list must never produce a verdict there.
+// server's outbounds, so a host's value must never get a missing-outbound verdict.
 describe('Dialer Proxy warning in the host form', () => {
-  it('does not warn against the server outbound list', async () => {
-    const payload = { xraySetting: { outbounds: [{ tag: 'direct', protocol: 'freedom' }] } };
-    vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', JSON.stringify(payload)));
+  it('does not warn about a value that names no host', async () => {
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
 
     renderWithProviders(<HostSockoptForm value='{"dialerProxy":"gone"}' />);
 
-    await screen.findByText('direct', {}, { timeout: 500 }).catch(() => undefined);
+    expect(await screen.findByText('gone')).toBeTruthy();
     expect(screen.queryByText(WARNING)).toBeNull();
   });
 

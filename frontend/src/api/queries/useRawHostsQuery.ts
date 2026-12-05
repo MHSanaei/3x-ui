@@ -11,6 +11,7 @@ import { keys } from '@/api/queryKeys';
 export const RawHostSchema = z
   .object({
     id: z.number(),
+    groupId: z.string().optional(),
     inboundId: z.number().optional(),
     remark: z.string().optional(),
     address: z.string().optional(),

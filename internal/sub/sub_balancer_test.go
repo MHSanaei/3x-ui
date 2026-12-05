@@ -523,6 +523,10 @@ func TestSubJson_BalancerManySameProtocolMembers(t *testing.T) {
 	// A protocol whose base collides with a suffixed tag must still be skipped.
 	members[0]["protocol"] = "vless-3"
 	members[4]["protocol"] = "trojan"
+	proxies := make([]balancerProxy, len(members))
+	for i, member := range members {
+		proxies[i] = balancerProxy{outbound: member}
+	}
 
 	js := NewSubJsonService("", "", "", "", NewSubService(""))
 	done := make(chan json_util.RawMessage, 1)
@@ -530,7 +534,7 @@ func TestSubJson_BalancerManySameProtocolMembers(t *testing.T) {
 		done <- js.buildBalancerConfig(
 			&model.SubBalancer{Id: 1, Remark: "many", Strategy: "random", InboundIds: []int{7}},
 			[]subConfigEntry{{id: 7}},
-			[][]map[string]any{members},
+			[][]balancerProxy{proxies},
 		)
 	}()
 	var raw json_util.RawMessage

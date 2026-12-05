@@ -1371,7 +1371,9 @@
         "badTag": "Neplatná značka",
         "badVlessRoute": "Zadajte jedno číslo od 0 do 65535"
       },
-      "dragToReorder": "Presunutím zmeníte poradie {name}"
+      "dragToReorder": "Presunutím zmeníte poradie {name}",
+      "dialerProxyPlaceholder": "Vyberte hostiteľa na reťazenie",
+      "dialerProxyHint": "Pripojte tohto hostiteľa cez iného hostiteľa tohto panela a vytvorte reťaz proxy. V odberoch JSON odberateľ bez účtu na inbounde toho hostiteľa tohto hostiteľa nedostane; surové odkazy a Clash reťaz ignorujú a pripájajú sa priamo. Nechajte prázdne pre priame pripojenie."
     },
     "nodes": {
       "restartXray": "Reštartovať Xray",

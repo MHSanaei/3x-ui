@@ -2751,7 +2751,9 @@
         "badTag": "Tag inválida",
         "badVlessRoute": "Insira um único número entre 0 e 65535"
       },
-      "dragToReorder": "Arraste para reordenar {name}"
+      "dragToReorder": "Arraste para reordenar {name}",
+      "dialerProxyPlaceholder": "Selecione um host para encadear",
+      "dialerProxyHint": "Conecte este host através de outro host deste painel para criar uma cadeia de proxy. Em assinaturas JSON, um assinante sem conta no inbound desse host não recebe este host; links brutos e Clash ignoram a cadeia e conectam diretamente. Deixe vazio para conectar diretamente."
     },
     "sponsors": {
       "title": "Patrocinadores",

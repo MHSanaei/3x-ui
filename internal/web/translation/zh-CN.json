@@ -2751,7 +2751,9 @@
         "badTag": "无效的标签",
         "badVlessRoute": "请输入 0 到 65535 之间的单个数字"
       },
-      "dragToReorder": "拖动以重新排列 {name}"
+      "dragToReorder": "拖动以重新排列 {name}",
+      "dialerProxyPlaceholder": "选择要串联的主机",
+      "dialerProxyHint": "通过本面板的另一个主机连接此主机，以构建代理链。在 JSON 订阅中，在该主机的入站上没有账户的订阅用户不会获得此主机；原始链接和 Clash 会忽略代理链并直接连接。留空则直接连接。"
     },
     "sponsors": {
       "title": "赞助商",

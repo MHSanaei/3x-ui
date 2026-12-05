@@ -2751,7 +2751,9 @@
         "badTag": "無效的標籤",
         "badVlessRoute": "請輸入 0 到 65535 之間的單一數字"
       },
-      "dragToReorder": "拖曳以重新排列 {name}"
+      "dragToReorder": "拖曳以重新排列 {name}",
+      "dialerProxyPlaceholder": "選擇要串接的主機",
+      "dialerProxyHint": "透過本面板的另一個主機連線至此主機，以建立代理鏈。在 JSON 訂閱中，於該主機的入站上沒有帳號的訂閱使用者不會取得此主機；原始連結與 Clash 會忽略代理鏈並直接連線。留空則直接連線。"
     },
     "sponsors": {
       "title": "贊助商",
