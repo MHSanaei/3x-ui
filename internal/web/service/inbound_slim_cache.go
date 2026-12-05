@@ -70,10 +70,10 @@ func rememberSlimSettings(key slimSettingsKey, settings string) {
 
 // Structural revision triggers invalidate settings projections even for direct SQL edits.
 // Counters and other row metadata are still read fresh on every request.
-func loadSlimInboundRows(db *gorm.DB, userID int) ([]*model.Inbound, error) {
+func loadSlimInboundRows(db *gorm.DB, userID int, order string) ([]*model.Inbound, error) {
 	var rows []*model.Inbound
 	userRows := db.Model(&model.Inbound{}).Where("user_id = ?", userID)
-	if err := userRows.Session(&gorm.Session{}).Omit("Settings").Order("id ASC").Find(&rows).Error; err != nil {
+	if err := userRows.Session(&gorm.Session{}).Omit("Settings").Order(order).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 

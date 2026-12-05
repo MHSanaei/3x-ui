@@ -1345,6 +1345,10 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 }
 
 func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inboundId int, email string, keepTraffic bool, fullDelete bool) (restartNeeded bool, saveErr error) {
+	return s.delInboundClientByEmail(context.Background(), inboundSvc, inboundId, email, keepTraffic, fullDelete, nil)
+}
+
+func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc *InboundService, inboundId int, email string, keepTraffic, fullDelete bool, target *clientDeleteTarget) (restartNeeded bool, saveErr error) {
 	defer InvalidateSubData()
 	mutation := beginInboundClientMutation(inboundId)
 	defer mutation.close()
@@ -1355,21 +1359,30 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		return false, err
 	}
 	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)
+	boundLegacy := target != nil && target.id == 0 && target.identity != ""
+	if boundLegacy && oldInbound.NodeID != nil {
+		return false, runtime.DeleteLegacyMembership
+	}
 
 	db := database.GetDB()
 	needApiDel := false
 	var newSettingsStr string
-	if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, map[string]struct{}{email: {}}); ok {
-		if len(fastRemoved) == 0 && (!fullDelete || oldInbound.NodeID == nil) {
-			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
-		}
-		for _, r := range fastRemoved {
-			if r.enable {
-				needApiDel = true
+	usedFast := false
+	if !boundLegacy {
+		if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, map[string]struct{}{email: {}}); ok {
+			if len(fastRemoved) == 0 && (!fullDelete || oldInbound.NodeID == nil) {
+				return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 			}
+			for _, r := range fastRemoved {
+				if r.enable {
+					needApiDel = true
+				}
+			}
+			newSettingsStr = fastRaw
+			usedFast = true
 		}
-		newSettingsStr = fastRaw
-	} else {
+	}
+	if !usedFast {
 		var settings map[string]any
 		if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
 			return false, err
@@ -1383,9 +1396,20 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		for _, client := range interfaceClients {
 			c, ok := client.(map[string]any)
 			if !ok {
+				if boundLegacy {
+					newClients = append(newClients, client)
+				}
 				continue
 			}
 			if cEmail, ok := c["email"].(string); ok && cEmail == email {
+				if boundLegacy {
+					// The inbound lock protects the raw credentials until the settings commit.
+					data, err := json.Marshal(c)
+					var legacy model.Client
+					if err != nil || json.Unmarshal(data, &legacy) != nil || legacy.CreatedAt <= 0 || legacy.ToRecord().ClientDeleteVersion() != target.identity {
+						return false, runtime.DeleteLegacyMembership
+					}
+				}
 				found = true
 				needApiDel, _ = c["enable"].(bool)
 			} else {
@@ -1395,7 +1419,9 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		if !found && (!fullDelete || oldInbound.NodeID == nil) {
 			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 		}
-		newClients = compactOrphans(db, newClients)
+		if !boundLegacy {
+			newClients = compactOrphans(db, newClients)
+		}
 		if newClients == nil {
 			newClients = []any{}
 		}
@@ -1450,6 +1476,14 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 		work = nodeFullClientDelete
 	}
 	if txErr := mutation.commit(oldInbound, work, func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if target != nil {
+			if err := target.check(tx, email); err != nil {
+				return err
+			}
+		}
 		if !emailShared && !keepTraffic {
 			if e := inboundSvc.DelClientIPs(tx, email); e != nil {
 				logger.Error("Error in delete client IPs")

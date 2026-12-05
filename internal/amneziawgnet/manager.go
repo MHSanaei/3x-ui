@@ -114,8 +114,9 @@ func (m *managed) close() {
 // caller only needs to keep calling Ensure/Reconcile with fresh Instance
 // data; it doesn't need to know relay.go exists at all.
 type Manager struct {
-	mu     sync.Mutex
-	ifaces map[int]*managed
+	credentialEpoch atomic.Uint64
+	mu              sync.Mutex
+	ifaces          map[int]*managed
 	// v6Owned: IPv6 aliases this Manager put on the host, the only ones it
 	// may delete again (see applyV6Aliases).
 	v6Owned map[v6Alias]struct{}
@@ -140,6 +141,8 @@ func GetManager() *Manager {
 func (m *Manager) Ensure(d Desired) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	return m.ensureLocked(d)
 }
 
@@ -296,6 +299,8 @@ func addressFingerprint(inst amneziawg.Instance) string {
 func (m *Manager) Reconcile(desired []Desired) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 
 	want := make(map[int]struct{}, len(desired))
 	for _, d := range desired {
@@ -324,6 +329,8 @@ func (m *Manager) Reconcile(desired []Desired) {
 func (m *Manager) Remove(id int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	cur, exists := m.ifaces[id]
 	if !exists {
 		return
@@ -338,6 +345,8 @@ func (m *Manager) Remove(id int) {
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	for id, cur := range m.ifaces {
 		m.applyV6Aliases(diffV6Aliases(cur.inst, amneziawg.Instance{}))
 		cur.close()
@@ -345,11 +354,28 @@ func (m *Manager) StopAll() {
 	}
 }
 
+// CredentialEpoch changes around each credential inventory mutation.
+func (m *Manager) CredentialEpoch() uint64 { return m.credentialEpoch.Load() }
+
 // HasRunning reports whether any embedded interface is currently managed.
 func (m *Manager) HasRunning() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.ifaces) > 0
+}
+
+// HasClient checks the peer configuration last successfully applied to each device.
+func (m *Manager) HasClient(email string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, iface := range m.ifaces {
+		for _, peer := range iface.inst.Peers {
+			if peer.Email == email {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Lookup returns the running device and current peer snapshot for diagnostics,

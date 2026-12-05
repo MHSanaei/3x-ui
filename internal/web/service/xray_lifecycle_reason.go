@@ -10,20 +10,21 @@ import (
 type XrayOrigin string
 
 const (
-	XrayOriginManual            XrayOrigin = "manual"
-	XrayOriginConfigChange      XrayOrigin = "config_change"
-	XrayOriginPendingRestart    XrayOrigin = "pending_restart"
-	XrayOriginPanelStartup      XrayOrigin = "panel_startup"
-	XrayOriginPanelShutdown     XrayOrigin = "panel_shutdown"
-	XrayOriginWatchdog          XrayOrigin = "watchdog"
-	XrayOriginClientDepletion   XrayOrigin = "client_depletion"
-	XrayOriginTrafficAccounting XrayOrigin = "traffic_accounting"
-	XrayOriginNodeTrafficSync   XrayOrigin = "node_traffic_sync"
-	XrayOriginTunnelHealth      XrayOrigin = "tunnel_health"
-	XrayOriginSignal            XrayOrigin = "signal"
-	XrayOriginBinaryUpdate      XrayOrigin = "binary_update"
-	XrayOriginDatabaseRestore   XrayOrigin = "database_restore"
-	XrayOriginGeodataUpdate     XrayOrigin = "geodata_update"
+	XrayOriginManual               XrayOrigin = "manual"
+	XrayOriginConfigChange         XrayOrigin = "config_change"
+	XrayOriginPendingRestart       XrayOrigin = "pending_restart"
+	XrayOriginPanelStartup         XrayOrigin = "panel_startup"
+	XrayOriginPanelShutdown        XrayOrigin = "panel_shutdown"
+	XrayOriginWatchdog             XrayOrigin = "watchdog"
+	XrayOriginClientDepletion      XrayOrigin = "client_depletion"
+	XrayOriginTrafficAccounting    XrayOrigin = "traffic_accounting"
+	XrayOriginNodeTrafficSync      XrayOrigin = "node_traffic_sync"
+	XrayOriginTunnelHealth         XrayOrigin = "tunnel_health"
+	XrayOriginSignal               XrayOrigin = "signal"
+	XrayOriginBinaryUpdate         XrayOrigin = "binary_update"
+	XrayOriginDatabaseRestore      XrayOrigin = "database_restore"
+	XrayOriginInboundMoveCompleted XrayOrigin = "inbound_move_completed"
+	XrayOriginGeodataUpdate        XrayOrigin = "geodata_update"
 )
 
 type hotApplyOutcome string

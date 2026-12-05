@@ -25,11 +25,6 @@
 .nodes-card .nodes-status-filter {
   width: 150px;
 }
-.node-registered {
-  margin-inline-start: auto;
-  color: var(--ant-color-text-secondary);
-  font-weight: 400;
-}
 
 .nodes-table-scroll {
   container-type: inline-size;
@@ -47,13 +42,9 @@
   background: transparent;
   font-weight: inherit;
 }
-.nodes-table .ant-table-tbody > tr.node-row-fleet > .ant-table-cell {
-  background: var(--ant-color-fill-quaternary);
-}
 .nodes-table .node-enabled {
   text-align: center;
 }
-.node-actions-heading,
 .node-readonly-action,
 .node-status-button {
   border: 0;
@@ -72,13 +63,18 @@
   margin-inline: 4px;
 }
 .node-readonly-action .ant-tag,
-.node-system-tag,
 .node-client-counts .ant-tag {
   margin: 0;
 }
-.node-sigma {
-  margin-inline-end: 4px;
-  font-weight: 600;
+.node-status-healthy {
+  color: var(--ant-color-success-text);
+}
+/* No single primary token is readable on both card backgrounds (2.1:1 dark). */
+.node-summary-online {
+  color: var(--ant-color-primary-text-active);
+}
+.dark .node-summary-online {
+  color: var(--ant-color-primary-text-hover);
 }
 .node-name,
 .node-cell-stack {
@@ -87,7 +83,7 @@
   min-width: 0;
 }
 .node-name {
-  max-width: 160px;
+  max-width: 150px;
 }
 .node-name > span,
 .node-name > small {
@@ -98,9 +94,7 @@
 .node-name > span {
   font-weight: 500;
 }
-.nodes-table small,
-.node-memory-detail,
-.node-connection-load {
+.nodes-table small {
   color: var(--ant-color-text-secondary);
   font-size: var(--ant-font-size-sm, 12px);
 }
@@ -108,14 +102,20 @@
   height: auto;
   padding: 0;
 }
-.node-status-button {
+.node-status-button,
+.node-status-text {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   white-space: nowrap;
 }
+.node-history-summary {
+  margin-block-end: 8px;
+}
 .node-status-button .online-dot,
-.node-status-button .xray-error-dot {
+.node-status-button .xray-error-dot,
+.node-status-text .online-dot,
+.node-status-text .xray-error-dot {
   margin-inline-end: 0;
 }
 .node-status-info {
@@ -139,7 +139,7 @@
   margin: 0;
   font-weight: 600;
 }
-.node-hardware,
+.node-metric,
 .node-network-speed {
   font-variant-numeric: tabular-nums;
 }
@@ -148,8 +148,9 @@
   row-gap: 2px;
 }
 .node-network-direction,
-.node-runtime .node-panel-line {
-  display: flex;
+.node-panel-line,
+.node-address-heading {
+  display: inline-flex;
   align-items: center;
   gap: 4px;
 }
@@ -158,21 +159,6 @@
   flex-wrap: wrap;
   gap: 4px;
   max-width: 190px;
-}
-.nodes-footnote {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-block-start: 8px;
-  color: var(--ant-color-text-secondary);
-  font-size: var(--ant-font-size-sm, 12px);
-}
-
-@media (max-width: 650px) {
-  .node-registered {
-    margin-inline-start: 0;
-  }
 }
 @container (width < 720px) {
   .nodes-table .ant-table-content > table {
@@ -209,9 +195,6 @@
     padding: 10px;
     border: 1px solid var(--ant-color-border-secondary);
     border-radius: 8px;
-  }
-  .nodes-table .ant-table-tbody > tr.node-row-fleet {
-    background: var(--ant-color-fill-quaternary);
   }
   .nodes-table .ant-table-tbody > tr.ant-table-row > .ant-table-cell {
     min-width: 0;

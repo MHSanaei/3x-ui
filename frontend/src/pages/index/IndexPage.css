@@ -322,7 +322,7 @@
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 16px;
-  padding: var(--ov-pad) calc(var(--ov-pad) + 82px + 12px) 0 var(--ov-pad);
+  padding: var(--ov-pad) var(--ov-pad) 0;
 }
 
 .ov-wide-head-stack {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -48,7 +49,7 @@ func (c *e2eCore) alive() bool {
 // startE2ECore boots xray-core with the given inbounds plus the api inbound the
 // panel talks through, and returns a connected client. Skips unless
 // XRAY_E2E_BINARY points at an xray built from the version go.mod pins.
-func startE2ECore(t *testing.T, inbounds []any) *e2eCore {
+func startE2ECore(t *testing.T, inbounds []any, customize ...func(map[string]any)) *e2eCore {
 	t.Helper()
 	bin := os.Getenv("XRAY_E2E_BINARY")
 	if bin == "" {
@@ -91,6 +92,9 @@ func startE2ECore(t *testing.T, inbounds []any) *e2eCore {
 			"system": map[string]any{"statsInboundUplink": true, "statsInboundDownlink": true},
 		},
 		"stats": map[string]any{},
+	}
+	for _, apply := range customize {
+		apply(cfg)
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -246,8 +250,14 @@ func TestXrayAPI_E2E_Users(t *testing.T) {
 				}
 			}
 
+			if present, err := c.api.HasInboundUser(t.Context(), email); err != nil || !present {
+				t.Fatalf("runtime presence before removal: %v, %v", present, err)
+			}
 			if err := c.api.RemoveUser(tt.tag, email); err != nil {
 				t.Fatalf("RemoveUser: %v", err)
+			}
+			if present, err := c.api.HasInboundUser(t.Context(), email); err != nil || present {
+				t.Fatalf("runtime presence after removal: %v, %v", present, err)
 			}
 			err := c.api.RemoveUser(tt.tag, email)
 			if err == nil {
@@ -376,6 +386,59 @@ func TestXrayAPI_E2E_ShadowsocksAddIsIdempotent(t *testing.T) {
 	}
 	if !IsMissingHandlerErr(err) {
 		t.Fatalf("missing-user error not matched by IsMissingHandlerErr: %q", err)
+	}
+}
+
+func TestXrayAPI_E2E_BoundVLESSRemnant(t *testing.T) {
+	const email = "bound-runtime@example.test"
+	const original = "b831381d-6324-4d53-ad4f-8cda48b30812"
+	const replacement = "b831381d-6324-4d53-ad4f-8cda48b30822"
+	inbound := func(tag, id string) map[string]any {
+		return map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "vless", "tag": tag,
+			"settings": map[string]any{"decryption": "none", "clients": []any{
+				map[string]any{"email": email, "id": id},
+			}},
+		}
+	}
+	c := startE2ECore(t, []any{
+		map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "tunnel", "tag": "unrelated-tunnel",
+			"settings": map[string]any{"rewriteAddress": "127.0.0.1"},
+		},
+		inbound("obsolete", original), inbound("replacement", replacement),
+	})
+	hasUser := func(tag string) bool {
+		t.Helper()
+		resp, err := (*c.api.HandlerServiceClient).GetInboundUsers(t.Context(), &command.GetInboundUserRequest{Tag: tag, Email: email})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range resp.GetUsers() {
+			if user.GetEmail() == email {
+				return true
+			}
+		}
+		return false
+	}
+	if absent, err := c.api.HasInboundUser(t.Context(), "absent@example.test"); err != nil || absent {
+		t.Fatalf("non-UserManager handler interfered with verification: present=%v err=%v", absent, err)
+	}
+	blocked := errors.New("desired state still contains the original membership")
+	if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() error { return blocked }); !errors.Is(err, blocked) {
+		t.Fatalf("expected the blocking proof result: %v", err)
+	}
+	if !hasUser("obsolete") || !hasUser("replacement") {
+		t.Fatal("failed desired-state proof removed a live user")
+	}
+	checks := 0
+	for range 2 {
+		if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() error { checks++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if obsolete, current, alive := hasUser("obsolete"), hasUser("replacement"), c.alive(); checks != 2 || obsolete || !current || !alive {
+		t.Fatalf("bound cleanup: checks=%d obsolete=%v replacement=%v core=%v", checks, obsolete, current, alive)
 	}
 }
 

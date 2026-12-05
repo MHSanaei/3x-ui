@@ -10,6 +10,7 @@ import { HappLinkResultSchema } from '@/generated/zod';
 import { isPostQuantumLink } from '@/lib/xray/inbound-link';
 import { LinkTags, linkMetaText, parseLinkParts } from '@/lib/xray/link-label';
 import { QrPanel } from '@/pages/inbounds/qr';
+import { fitsInQrCode } from '@/pages/inbounds/qr/capacity';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
 import { formatTunnelConfigMeta } from '@/lib/inbounds/label';
 import {
@@ -57,9 +58,6 @@ type HappError = 'too_long' | 'unavailable' | null;
 
 const HAPP_CRYPT5_PREFIX = 'happ://crypt5/';
 const HAPP_SETTINGS_PATH = '/settings?subscriptionTab=happ#subscription';
-// QrPanel encodes at error level L; QR version 40 holds 2953 UTF-8 bytes at that level.
-const HAPP_QR_MAX_BYTES = 2953;
-const UTF8_ENCODER = new TextEncoder();
 
 function hasHappForbiddenCharacter(link: string) {
   return Array.from(link).some((character) => {
@@ -74,10 +72,6 @@ function isValidHappCrypt5Link(link: string) {
     link.length > HAPP_CRYPT5_PREFIX.length &&
     !hasHappForbiddenCharacter(link)
   );
-}
-
-function canRenderHappQr(link: string) {
-  return UTF8_ENCODER.encode(link).byteLength <= HAPP_QR_MAX_BYTES;
 }
 
 interface SubscriptionQrPresentationProps {
@@ -106,7 +100,7 @@ function SubscriptionQrPresentation({
   onOpenHappSettings,
 }: SubscriptionQrPresentationProps) {
   const { t } = useTranslation();
-  const showHappQr = canRenderHappQr(happLink);
+  const showHappQr = fitsInQrCode(happLink);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

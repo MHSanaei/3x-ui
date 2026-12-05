@@ -57,6 +57,8 @@ export const AmneziawgServerSchema = z.object({
   mtu: optionalClearedInt(z.number().int().min(1).max(65535)),
   primaryDns: z.string().default('8.8.8.8'),
   secondaryDns: z.string().default('8.8.4.4'),
+  // Export-only [Peer] AllowedIPs of client configs (#7072); blank = full tunnel.
+  clientAllowedIPs: z.string().optional(),
   externalInterface: z.string().default(''),
   ipv6Enabled: z.boolean().default(false),
   ipv6Subnet: z.string().default(''),

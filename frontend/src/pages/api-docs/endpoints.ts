@@ -280,6 +280,98 @@ export const sections: readonly Section[] = [
         responseSchemaArray: true,
       },
       {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/:id/preview',
+        summary:
+          'Check a disabled inbound move and return the endpoints, client count and confirmation digest.',
+        requestSchema: {
+          type: 'object',
+          required: ['destinationId'],
+          properties: { destinationId: { type: 'integer', minimum: 0 } },
+        },
+        responseSchema: 'InboundMovePreview',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/:id/reserve',
+        summary:
+          'Reserve an inbound using the confirmed preview digest. Destination ID zero selects the master.',
+        requestSchema: {
+          type: 'object',
+          required: ['destinationId', 'snapshotDigest'],
+          properties: {
+            destinationId: { type: 'integer', minimum: 0 },
+            snapshotDigest: { type: 'string' },
+          },
+        },
+        responseSchema: 'InboundMoveStatus',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/move/:id/status',
+        summary: 'Read the latest move of an inbound owned by the signed-in user.',
+        responseSchema: 'InboundMoveStatus',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/start',
+        summary: 'Queue a reserved move. The resulting inbound remains disabled.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/cancel',
+        summary: 'Cancel a reservation or safely abort before source quiescence.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/recover',
+        summary:
+          'Check the bound participant evidence and resume a move when the uncertain step is verified.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/enroll/:id',
+        summary:
+          'Use the configured node-admin credential to enroll this panel as a move coordinator on the selected node.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inboundMovePeer/identity',
+        summary:
+          'Internal node protocol. Read the participant ID, incarnation, and protocol version.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/enroll',
+        summary: 'Internal node protocol. Enroll a coordinator using a node-admin credential.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/preflight',
+        summary:
+          'Internal node protocol. Check that the authenticated participant can stage or release the inbound.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/reserve',
+        summary: 'Internal node protocol. Bind a move to an exact local resource.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/apply',
+        summary: 'Internal node protocol. Apply one bound disabled move step and return evidence.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/status',
+        summary: 'Internal node protocol. Read the receipt of an authenticated operation.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/recoveryStatus',
+        summary: 'Internal node protocol. Read authenticated epoch and recovery evidence.',
+      },
+      {
         method: 'GET',
         path: '/panel/api/inbounds/trafficSnapshot',
         summary:
@@ -409,6 +501,42 @@ export const sections: readonly Section[] = [
           'Toggle only the enable flag without serialising the whole settings JSON. Recommended for UI switches on large inbounds.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
         body: '{\n  "enable": false\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/:id/guardedRemark',
+        summary: 'Reconcile the remark of an independent inbound during a pending node delete.',
+        description:
+          'Internal master-to-node operation. The receiver checks the expected tag, local ownership and stored client memberships before saving the remark. An ambiguous scope or matching pending client returns HTTP 200 with success:false and obj.deleteFenceBlocked:true. The operation leaves client attachments and the running core intact.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID on the receiver.' },
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+          {
+            name: 'tag',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Expected receiver inbound tag.',
+          },
+          {
+            name: 'remark',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Desired remark. Omit or pass an empty string to clear it.',
+            optional: true,
+          },
+          {
+            name: 'deleteFenceEmail',
+            in: 'body (form)',
+            type: 'string[]',
+            desc: 'Pending client emails on this receiver. Send one to 64 repeated form values.',
+          },
+        ],
       },
       {
         method: 'POST',
@@ -1324,6 +1452,13 @@ export const sections: readonly Section[] = [
           'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteBinding',
+            in: 'query',
+            type: 'string',
+            desc: 'Internal node push. Resolve the record ID for the expected client identity.',
+            optional: true,
+          },
         ],
         response:
           '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ]\n  }\n}',
@@ -1484,9 +1619,17 @@ export const sections: readonly Section[] = [
           'Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.',
         description:
           'The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.' +
-          clientNodeApplyDescription,
+          clientNodeApplyDescription +
+          ' Node sync requests with deleteOutcome=1 and the X-3x-Master-Push header receive an explicit deleteOutcome. Applied and verified_absent acknowledge convergence. Pending keeps the operation queued while runtime or downstream cleanup remains unverified.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteOutcome',
+            in: 'query',
+            type: 'integer',
+            desc: 'Internal node sync. Pass 1 to request runtime convergence status.',
+            optional: true,
+          },
           {
             name: 'keepTraffic',
             in: 'query',
@@ -1504,15 +1647,47 @@ export const sections: readonly Section[] = [
           'Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.',
         description:
           'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.' +
-          clientNodeApplyDescription,
+          clientNodeApplyDescription +
+          ' The node sync deleteOutcome option works the same as on the path endpoint.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteOutcome',
+            in: 'query',
+            type: 'integer',
+            desc: 'Internal node sync. Pass 1 to request runtime convergence status.',
+            optional: true,
+          },
           {
             name: 'keepTraffic',
             in: 'query',
             type: 'integer',
             desc: 'Pass 1 to retain the xray_client_traffic row after deletion.',
             optional: true,
+          },
+        ],
+        ...clientNodeApplyResponse,
+      },
+      {
+        method: 'DELETE',
+        path: '/panel/api/clients/del',
+        summary:
+          'Apply a client delete against the receiver record previously identified by a node push.',
+        description:
+          'Requires the authenticated node push header and the binding returned by GET /clients/get. Replays retain the original record ID. Record ID zero requests absence verification only.',
+        params: [
+          { name: 'email', in: 'query', type: 'string', desc: 'Client email.' },
+          {
+            name: 'identity',
+            in: 'query',
+            type: 'string',
+            desc: 'Expected client identity digest.',
+          },
+          {
+            name: 'recordId',
+            in: 'query',
+            type: 'integer',
+            desc: 'The previously bound node record ID.',
           },
         ],
         ...clientNodeApplyResponse,

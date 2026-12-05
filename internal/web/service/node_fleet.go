@@ -7,15 +7,17 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 type NodeFleetCounts struct {
-	InboundCount  int `json:"inboundCount" example:"8"`
-	ClientCount   int `json:"clientCount" example:"100"`
-	ActiveCount   int `json:"activeCount" example:"90"`
-	DisabledCount int `json:"disabledCount" example:"8"`
-	DepletedCount int `json:"depletedCount" example:"2"`
-	OnlineCount   int `json:"onlineCount" example:"20"`
+	InboundCount   int   `json:"inboundCount" example:"8"`
+	ClientCount    int   `json:"clientCount" example:"100"`
+	ActiveCount    int   `json:"activeCount" example:"90"`
+	DisabledCount  int   `json:"disabledCount" example:"8"`
+	DepletedCount  int   `json:"depletedCount" example:"2"`
+	OnlineCount    int   `json:"onlineCount" example:"20"`
+	OnlineComplete *bool `json:"onlineComplete,omitempty"`
 }
 
 type NodeMasterView struct {
@@ -98,7 +100,12 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 		), classified AS (
 			SELECT s.fleet, s.host, CASE
 				WHEN (ct.expiry_time > 0 AND ct.expiry_time <= ?)
-					OR (ct.total > 0 AND ct.up + ct.down >= ct.total) THEN 'depleted'
+					OR CASE
+						-- Subtract a nonnegative counter from a positive quota to stay in BIGINT range.
+						WHEN ct.total > 0 AND ct.down >= 0 THEN ct.up >= ct.total - ct.down
+						WHEN ct.total > 0 AND ct.up >= 0 THEN ct.down >= ct.total - ct.up
+						ELSE FALSE
+					END THEN 'depleted'
 				WHEN COALESCE(c.enable, FALSE) = FALSE THEN 'disabled'
 				ELSE 'active' END AS state
 			FROM scoped s JOIN clients c ON c.id = s.client_id
@@ -132,6 +139,12 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 	master := byHost[""]
 	online := s.onlineEmailsByGuid()
 	uniqueOnline := make(map[string]struct{})
+	process := currentXrayProcess()
+	complete := process != nil && (&InboundService{}).HasFreshXrayOnlineSample()
+	var observations map[int]xray.NodeOnlineObservation
+	if process != nil {
+		observations = process.GetNodeOnlineObservations(time.Now())
+	}
 	if overview {
 		if process := currentXrayProcess(); process != nil {
 			for _, email := range process.GetLocalOnlineClients() {
@@ -151,6 +164,19 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 		node.DepletedCount = stats.DepletedCount
 		node.OnlineCount = len(online[guid])
 		node.OnlineTotalCount = totalOnline[node.Id]
+		if node.Id > 0 {
+			observation := xray.NodeOnlineObservation{Status: "unknown"}
+			if sample, ok := observations[node.Id]; ok && node.Enable && node.Status == "online" {
+				observation = sample
+			}
+			node.OnlineObservation = &observation
+			if node.Enable && observation.Status != "fresh" {
+				complete = false
+			}
+		} else {
+			// The forwarded tree does not report sample coverage for descendants.
+			complete = false
+		}
 		if overview {
 			for email := range online[guid] {
 				uniqueOnline[email] = struct{}{}
@@ -158,5 +184,6 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 		}
 	}
 	fleet.OnlineCount = len(uniqueOnline)
+	fleet.OnlineComplete = &complete
 	return master, fleet, nil
 }

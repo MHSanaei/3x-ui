@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -33,8 +34,11 @@ type LocalDeps struct {
 }
 
 type Local struct {
-	deps LocalDeps
-	rwMu sync.RWMutex
+	deps            LocalDeps
+	rwMu            sync.RWMutex
+	epochMu         sync.Mutex
+	activeMutations int
+	credentialEpoch atomic.Uint64
 }
 
 func NewLocal(deps LocalDeps) *Local {
@@ -43,10 +47,37 @@ func NewLocal(deps LocalDeps) *Local {
 
 func (l *Local) Name() string { return "local" }
 
+func (l *Local) beginCredentialMutation() {
+	l.epochMu.Lock()
+	l.activeMutations++
+	if l.activeMutations == 1 {
+		l.credentialEpoch.Add(1)
+	} else {
+		l.credentialEpoch.Add(2)
+	}
+	l.epochMu.Unlock()
+}
+
+func (l *Local) endCredentialMutation() {
+	l.epochMu.Lock()
+	l.activeMutations--
+	if l.activeMutations == 0 {
+		l.credentialEpoch.Add(1)
+	} else {
+		l.credentialEpoch.Add(2)
+	}
+	l.epochMu.Unlock()
+}
+
 func (l *Local) withAPI(fn func(api *xray.XrayAPI) error) error {
 	l.rwMu.Lock()
 	defer l.rwMu.Unlock()
+	l.beginCredentialMutation()
+	defer l.endCredentialMutation()
+	return l.withLockedAPI(fn)
+}
 
+func (l *Local) withLockedAPI(fn func(api *xray.XrayAPI) error) error {
 	port := l.deps.APIPort()
 	if port <= 0 {
 		return errors.New("local xray is not running")
@@ -77,12 +108,15 @@ func (l *Local) withUserAPI(fn func(api *xray.XrayAPI) error) error {
 		return errors.New("local xray is not running")
 	}
 	l.rwMu.RLock()
+	l.beginCredentialMutation()
 	api, err := localAPIForPort(port)
 	if err != nil {
+		l.endCredentialMutation()
 		l.rwMu.RUnlock()
 		return err
 	}
 	err = fn(api)
+	l.endCredentialMutation()
 	l.rwMu.RUnlock()
 	if status.Code(err) != codes.Unavailable {
 		return err
@@ -93,6 +127,17 @@ func (l *Local) withUserAPI(fn func(api *xray.XrayAPI) error) error {
 	l.rwMu.Unlock()
 
 	return err
+}
+
+// ClientCredentialEpoch snapshots the core and sidecar mutation counters.
+func (l *Local) ClientCredentialEpoch() [5]uint64 {
+	return [5]uint64{
+		l.credentialEpoch.Load(),
+		tuic.GetManager().CredentialEpoch(),
+		mtproto.GetManager().CredentialEpoch(),
+		amneziawgnet.GetManager().CredentialEpoch(),
+		amneziawgkern.GetManager().CredentialEpoch(),
+	}
 }
 
 func (l *Local) AddInbound(_ context.Context, ib *model.Inbound) error {
@@ -505,6 +550,43 @@ func (l *Local) DeleteUser(ctx context.Context, ib *model.Inbound, email string)
 
 func (l *Local) DeleteClient(context.Context, string) (ClientApplyResult, error) {
 	return ClientApplyResult{}, nil
+}
+
+// RemoveBoundVLESSRemnants keeps the live identity check and removal in one core mutation turn.
+func (l *Local) RemoveBoundVLESSRemnants(ctx context.Context, email, id string, requireDetached func() error) error {
+	if !l.rwMu.TryLock() {
+		return DeleteInventoryUnavailable
+	}
+	defer l.rwMu.Unlock()
+	l.beginCredentialMutation()
+	defer l.endCredentialMutation()
+	return l.withLockedAPI(func(api *xray.XrayAPI) error {
+		return api.RemoveBoundVLESSUsers(ctx, email, id, requireDetached)
+	})
+}
+
+// VerifyClientAbsent checks the target against runtime credential inventories.
+func (l *Local) VerifyClientAbsent(ctx context.Context, email string) (bool, error) {
+	if tuic.GetManager().HasClient(email) || amneziawgnet.GetManager().HasClient(email) {
+		return false, nil
+	}
+	if present, known := mtproto.GetManager().ClientPresence(email); !known {
+		return false, errors.New("MTProto runtime inventory is still initializing")
+	} else if present {
+		return false, nil
+	}
+	if present, err := amneziawgkern.GetManager().HasClient(ctx, email); err != nil || present {
+		return false, err
+	}
+	var present bool
+	l.rwMu.Lock()
+	defer l.rwMu.Unlock()
+	err := l.withLockedAPI(func(api *xray.XrayAPI) error {
+		var err error
+		present, err = api.HasInboundUser(ctx, email)
+		return err
+	})
+	return !present && err == nil, err
 }
 
 func (l *Local) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, payload model.Client) (ClientApplyResult, error) {

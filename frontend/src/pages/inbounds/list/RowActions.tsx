@@ -23,6 +23,7 @@ interface RowActionsMenuProps {
   hasClients: boolean;
   onClick: (key: RowAction) => void;
   isMobile?: boolean;
+  canMove?: boolean;
 }
 
 export function buildRowActionsMenu({
@@ -31,12 +32,14 @@ export function buildRowActionsMenu({
   t,
   isMobile,
   hasClients,
+  canMove,
 }: {
   record: DBInboundRecord;
   subEnable: boolean;
   t: (k: string) => string;
   isMobile?: boolean;
   hasClients?: boolean;
+  canMove?: boolean;
 }): MenuProps['items'] {
   const items: MenuProps['items'] = [];
   if (isMobile) {
@@ -77,6 +80,13 @@ export function buildRowActionsMenu({
     icon: <BlockOutlined aria-hidden />,
     label: t('pages.inbounds.clone'),
   });
+  if (canMove) {
+    items.push({
+      key: 'move',
+      icon: <RetweetOutlined aria-hidden />,
+      label: t('pages.inbounds.move.title'),
+    });
+  }
   if (isInboundMultiUser(record)) {
     items.push({
       key: 'attachExisting',
@@ -119,7 +129,13 @@ export function buildRowActionsMenu({
   return items;
 }
 
-export function RowActionsCell({ record, subEnable, hasClients, onClick }: RowActionsMenuProps) {
+export function RowActionsCell({
+  record,
+  subEnable,
+  hasClients,
+  onClick,
+  canMove,
+}: RowActionsMenuProps) {
   const { t } = useTranslation();
   return (
     <div className="action-buttons">
@@ -134,7 +150,7 @@ export function RowActionsCell({ record, subEnable, hasClients, onClick }: RowAc
       <Dropdown
         trigger={['click']}
         menu={{
-          items: buildRowActionsMenu({ record, subEnable, t, hasClients }),
+          items: buildRowActionsMenu({ record, subEnable, t, hasClients, canMove }),
           onClick: ({ key }) => onClick(key as RowAction),
         }}
       >

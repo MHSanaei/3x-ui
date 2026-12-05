@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 
@@ -73,6 +76,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/update", a.update)
 	g.POST("/update/:email", a.update)
 	g.POST("/del", a.delete)
+	g.DELETE("/del", a.delete)
 	g.POST("/del/:email", a.delete)
 	g.POST("/:email/attach", a.attach)
 	g.POST("/:email/detach", a.detach)
@@ -213,6 +217,17 @@ func (a *ClientController) get(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.Request.URL.Query().Has("deleteBinding") && c.GetHeader(wirecodec.MasterPushHeader) == "1" {
+		id, version, err := a.clientService.BindNodeClientDelete(c.Request.Context(), email, c.Query("deleteBinding"))
+		result := gin.H{"deleteRecordId": id, "deleteVersion": version}
+		if errors.Is(err, service.ErrNodeDeleteOriginalUnknown) {
+			result["deleteBindingState"] = "original_identity_unavailable"
+		} else if errors.Is(err, service.ErrNodeDeleteBindingMismatch) {
+			result["deleteBindingState"] = "receiver_identity_mismatch"
+		}
+		jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), result, err)
+		return
+	}
 	rec, err := a.clientService.GetRecordByEmail(nil, email)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
@@ -333,7 +348,33 @@ func (a *ClientController) delete(c *gin.Context) {
 	}
 	keepTraffic := c.Query("keepTraffic") == "1"
 	clientSvc := a.clientService.TrackNodeApplies()
-	needRestart, err := clientSvc.DeleteByEmail(&a.inboundService, email, keepTraffic)
+	masterPush := c.GetHeader(wirecodec.MasterPushHeader) == "1"
+	bound := c.Request.Method == http.MethodDelete
+	if !bound && masterPush && c.Query("legacyOnly") == "1" {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("receiver now requires a bound deletion"))
+		return
+	}
+	nodeOutcome := masterPush && (bound || c.Query("deleteOutcome") == "1")
+	if bound && !masterPush {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("bound deletion requires a node push"))
+		return
+	}
+	deleteCtx := context.Background()
+	if nodeOutcome {
+		deleteCtx = c.Request.Context()
+	}
+	var needRestart bool
+	var err error
+	if bound {
+		id, parseErr := strconv.Atoi(c.Query("recordId"))
+		if parseErr != nil || id < 0 {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), errors.New("invalid bound record"))
+			return
+		}
+		needRestart, err = clientSvc.DeleteBoundNodeClient(deleteCtx, &a.inboundService, email, c.Query("identity"), id)
+	} else {
+		needRestart, err = clientSvc.DeleteByEmailContext(deleteCtx, &a.inboundService, email, keepTraffic)
+	}
 	// Flagged before the error check: a partly-applied delete already removed
 	// the client from the inbounds that succeeded, and those need the restart.
 	if needRestart {
@@ -344,11 +385,38 @@ func (a *ClientController) delete(c *gin.Context) {
 	if needRestart || err == nil {
 		notifyClientsChanged()
 	}
+	response := clientSvc.NodeApplyResponse()
+	var pendingReason runtime.DeletePendingReason
+	if nodeOutcome && (err == nil || service.IsClientAlreadyAbsent(err) || errors.As(err, &pendingReason)) {
+		if response == nil {
+			response = &service.ClientNodeApplyResponse{}
+		}
+		response.DeleteOutcome = "pending"
+		if pendingReason != "" {
+			response.DeletePendingReason = string(pendingReason)
+		} else if response.NodePending {
+			response.DeletePendingReason = string(runtime.DeleteChildPending)
+		} else if !needRestart {
+			verified, verifyErr := a.xrayService.VerifyNodeClientDeletion(c.Request.Context(), email)
+			if verifyErr == nil && verified {
+				response.DeleteOutcome = "applied"
+				if service.IsClientAlreadyAbsent(err) {
+					response.DeleteOutcome = "verified_absent"
+				}
+			} else {
+				reason := runtime.DeleteInventoryUnavailable
+				_ = errors.As(verifyErr, &reason)
+				response.DeletePendingReason = string(reason)
+			}
+		}
+		response.NodePending = response.DeleteOutcome == "pending"
+		err = nil
+	}
 	if err != nil {
-		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), clientSvc.NodeApplyResponse(), err)
+		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), response, err)
 		return
 	}
-	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), clientSvc.NodeApplyResponse(), nil)
+	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), response, nil)
 }
 
 type attachDetachBody struct {

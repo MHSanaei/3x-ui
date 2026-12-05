@@ -45,3 +45,43 @@ it('keeps node actions and the current filter after an overview refresh fails', 
     get.mockRestore();
   }
 });
+
+it('summarises the fleet in a card: disabled nodes count as neither online nor offline, and no online clients shows no online figure', async () => {
+  const counts = {
+    inboundCount: 0,
+    clientCount: 0,
+    activeCount: 0,
+    disabledCount: 0,
+    depletedCount: 0,
+    onlineCount: 0,
+  };
+  const get = vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) => {
+    if (path !== '/panel/api/nodes/overview') return new Msg(true, '', {});
+    return new Msg(true, '', {
+      nodes: [
+        { id: 1, name: 'edge-a', enable: true, status: 'online', latencyMs: 40 },
+        { id: 2, name: 'edge-b', enable: true, status: 'online', latencyMs: 60 },
+        { id: 3, name: 'edge-c', enable: true, status: 'offline', latencyMs: 900 },
+        { id: 4, name: 'edge-d', enable: false, status: 'online', latencyMs: 500 },
+      ],
+      master: { counts },
+      fleet: counts,
+    });
+  });
+  try {
+    renderWithProviders(<NodesPage />, { queryClient: makeTestQueryClient() });
+    await screen.findByRole('row', { name: /edge-a/ });
+    const card = within(document.querySelector('.summary-card') as HTMLElement);
+    const tile = (title: string) =>
+      (card.getByText(title).closest('.ant-statistic') as HTMLElement).querySelector(
+        '.ant-statistic-content',
+      )?.textContent;
+    expect(tile('Total Nodes')).toBe('4');
+    expect(tile('Online')).toBe('2');
+    expect(tile('Offline')).toBe('1');
+    expect(tile('Avg Latency')).toBe('50 ms');
+    expect(tile('Clients')).toBe('0');
+  } finally {
+    get.mockRestore();
+  }
+});

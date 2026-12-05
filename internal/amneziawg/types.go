@@ -138,6 +138,9 @@ type ServerSettings struct {
 	// meaningful, so no omitempty: a dropped key resurrects frontend defaults.
 	PrimaryDNS   string `json:"primaryDns"`
 	SecondaryDNS string `json:"secondaryDns"`
+	// ClientAllowedIPs is the export-only [Peer] AllowedIPs of client configs
+	// (#7072); blank keeps the full tunnel. Never touches server-side peers.
+	ClientAllowedIPs string `json:"clientAllowedIPs,omitempty"`
 
 	// ExternalInterface, IPv6Enabled, and IPv6ExternalInterface are live
 	// again as of Phase 3.5 -- see the matching fields on Instance for what
