@@ -1858,10 +1858,8 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 			if _, ok := existsByID[ibId]; !ok {
 				continue
 			}
-			// Always delete by email — the client's stable identity. This removes
-			// every matching entry from the inbound's settings even when the stored
-			// credential (UUID/password/auth) drifted from the inbound JSON, or a
-			// duplicate entry with the same email exists.
+			// Delete by email, the stable identity: it removes every matching entry even when
+			// the stored credential drifted from the inbound JSON or the email is duplicated.
 			applies = append(applies, inboundApply{id: ibId, nodeID: nodeByID[ibId], run: func() (bool, error) {
 				nr, delErr := s.delInboundClientByEmail(ctx, inboundSvc, ibId, existing.Email, keepTraffic, true, &target)
 				// The client is already absent from this inbound (data drift or a

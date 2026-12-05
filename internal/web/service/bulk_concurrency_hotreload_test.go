@@ -809,10 +809,8 @@ func startStatefulLegacySSCore(t *testing.T, handler *statefulLegacySSHandler) i
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// Verifies that pruning an orphaned legacy Shadowsocks settings entry during
-// Create, Attach, BulkAttach, BulkCreate, or AddInboundClient (or in an earlier
-// cleanup pass) still pre-removes the stale live Xray registration so the old
-// credential cannot coexist or survive a later delete.
+// Pruning an orphaned legacy Shadowsocks entry on any add path must still pre-remove its
+// live Xray registration, or the old credential coexists and survives a later delete.
 func TestLegacyShadowsocksOrphanCleanupPreservesPreRemove(t *testing.T) {
 	const (
 		orphanEmail = "ss-orphan@example.com"
