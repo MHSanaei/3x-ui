@@ -692,6 +692,11 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	service.FilterNodeSnapshot(n, snap)
 	enabled, status, dirty, _, err := j.nodeService.NodeSyncStateContext(pollCtx, n.Id)
 	if err != nil {
+		if errors.Is(err, service.ErrStaleNodeAccountingSnapshot) {
+			outcome = "stale_accounting"
+			fail("skipped")
+			return
+		}
 		outcome, sqlState = snapshotDatabaseOutcome(pollCtx, err)
 		fail("merge")
 		return

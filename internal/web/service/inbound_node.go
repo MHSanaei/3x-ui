@@ -486,6 +486,8 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 	diagnostic := snapshotdiag.From(ctx)
 	var err error
 	var writerWait, mergeTime time.Duration
+	var replay nodeAccountingReplay
+	var previousConflict error
 	for attempt := range nodeAccountingAttempts {
 		queuedAt := time.Now()
 		started := false
@@ -514,7 +516,7 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 			}
 			var mergeErr error
 			attemptSnapshot := cloneNodeAccountingInput(snap)
-			structuralChange, mergeErr = s.setRemoteTrafficObserved(ctx, nodeID, attemptSnapshot, dirty, justPushed, sampledNode, poll, observedAt)
+			structuralChange, mergeErr = s.setRemoteTrafficObserved(ctx, nodeID, attemptSnapshot, dirty, justPushed, sampledNode, poll, observedAt, &replay)
 			if mergeErr == nil && snap != nil {
 				publishNodeAccountingInput(snap, attemptSnapshot)
 			}
@@ -525,11 +527,15 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 		}
 		var conflict *nodeAccountingConflict
 		if !errors.As(err, &conflict) {
+			if errors.Is(err, ErrStaleNodeAccountingSnapshot) {
+				err = errors.Join(err, previousConflict)
+			}
 			break
 		}
 		if diagnostic != nil {
 			diagnostic.AccountingConflicts++
 		}
+		previousConflict = conflict.cause
 		if attempt == nodeAccountingAttempts-1 {
 			logger.Warningf("node accounting conflicts exhausted: node_id=%d attempts=%d writer_wait_ms=%d merge_ms=%d", nodeID, attempt+1, writerWait.Milliseconds(), mergeTime.Milliseconds())
 			break
@@ -680,7 +686,7 @@ func snapshotAttachedEmails(settings string) (map[string]struct{}, bool) {
 }
 
 func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
-	return s.setRemoteTrafficObserved(context.Background(), nodeID, snap, dirty, justPushed, nil, nil, time.Now())
+	return s.setRemoteTrafficObserved(context.Background(), nodeID, snap, dirty, justPushed, nil, nil, time.Now(), nil)
 }
 
 // Keep cancellation matching for existing consumers of the merge result.
@@ -693,13 +699,13 @@ func loadNodeMergeScope(db *gorm.DB, nodeID int, sampledNode *model.Node) (model
 	var row model.Node
 	if sampledNode == nil {
 		// Direct/internal callers retain their existing narrow merge lookup.
-		db.Select("guid", "config_dirty", "inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&row)
+		db.Select("guid", "config_dirty", "config_dirty_at", "inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&row)
 		row.Id = nodeID
 		return row, nil
 	}
 	err := db.Select("id", "enable", "status", "guid", "uptime_secs", "scheme",
 		"address", "port", "base_path", "api_token", "allow_private_address",
-		"tls_verify_mode", "pinned_cert_sha256", "outbound_tag", "config_dirty",
+		"tls_verify_mode", "pinned_cert_sha256", "outbound_tag", "config_dirty", "config_dirty_at",
 		"inbound_sync_mode", "inbound_tags").Where("id = ?", nodeID).First(&row).Error
 	if err != nil {
 		return row, err
@@ -711,7 +717,7 @@ func loadNodeMergeScope(db *gorm.DB, nodeID int, sampledNode *model.Node) (model
 	return row, nil
 }
 
-func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time) (_ bool, retErr error) {
+func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time, replay *nodeAccountingReplay) (_ bool, retErr error) {
 	nodeSnapshotMergeMu.Lock()
 	defer nodeSnapshotMergeMu.Unlock()
 	if snap == nil || nodeID <= 0 {
@@ -791,6 +797,11 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	masterRevision, versions, trustedMembership, err := masterSnapshotRevision(readDB, nodeID, snap, &nodeRow, selfKey)
 	if err != nil {
 		return false, err
+	}
+	if replay != nil && replay.checked && (masterRevision == "" || replay.master != masterRevision ||
+		replay.dirty != dirty || replay.dirtyAt != nodeRow.ConfigDirtyAt) {
+		delete(s.snapshotMerges, nodeID)
+		return false, ErrStaleNodeAccountingSnapshot
 	}
 	cached := s.snapshotMerges[nodeID]
 	skipStructure := len(fences.inbounds) == 0 && trustedMembership && !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
@@ -978,6 +989,16 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		lifecycleRevision = snapshotLifecycleRevision(lifecycleRows)
 		if skipStructure && cached.lifecycleRevision != lifecycleRevision {
 			skipStructure = false
+		}
+	}
+	if replay != nil {
+		if replay.checked && (replay.lifecycle != lifecycleRevision || !maps.Equal(replay.owedResets, owedResets)) {
+			delete(s.snapshotMerges, nodeID)
+			return false, ErrStaleNodeAccountingSnapshot
+		}
+		*replay = nodeAccountingReplay{
+			checked: true, master: masterRevision, lifecycle: lifecycleRevision,
+			dirty: dirty, dirtyAt: nodeRow.ConfigDirtyAt, owedResets: owedResets,
 		}
 	}
 	if skipStructure {

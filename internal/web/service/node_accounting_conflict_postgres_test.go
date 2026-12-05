@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
-	"gorm.io/gorm"
 )
 
 // Force a real PostgreSQL row-version conflict after the repeatable-read
@@ -250,7 +251,7 @@ func TestNodeAccountingRetryRevalidatesScopePostgres(t *testing.T) {
 			if writeErr := waitTrafficWriterErr(t, foreground); writeErr != nil {
 				t.Fatal(writeErr)
 			}
-			wantErr := map[string]error{"identity": ErrIneligibleNodeSnapshot, "move": ErrStaleInboundMovePoll}[name]
+			wantErr := map[string]error{"identity": ErrIneligibleNodeSnapshot, "move": ErrStaleInboundMovePoll, "renew": ErrStaleNodeAccountingSnapshot, "delete": ErrStaleNodeAccountingSnapshot}[name]
 			if !errors.Is(err, wantErr) || diagnostic.AccountingConflicts != 1 || diagnostic.AccountingRetries != 1 {
 				t.Fatalf("retry did not revalidate %s: %+v err=%v", name, diagnostic, err)
 			}
@@ -294,7 +295,8 @@ func TestSubscriptionFetchSharesAccountingWriterPostgres(t *testing.T) {
 	report := &snap.Inbounds[0].ClientStats[0]
 	report.Up, report.Down = 100, 200
 	timestamp := time.Now().UnixMilli()
-	touch := make(chan error, 1)
+	identities := fetchTestIdentities(t, db, "master-sub")
+	generation := database.ConnectionGeneration()
 	const hook = "test:coordinate_subscription_fetch"
 	injected := false
 	if err := db.Callback().Create().Before("gorm:create").Register(hook, func(tx *gorm.DB) {
@@ -304,12 +306,7 @@ func TestSubscriptionFetchSharesAccountingWriterPostgres(t *testing.T) {
 		injected = true
 		requestCtx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		done, err := QueueSubscriptionFetch(requestCtx, "master-sub", timestamp)
-		if err != nil {
-			tx.AddError(err)
-			return
-		}
-		go func() { touch <- <-done }()
+		QueueSubscriptionFetch(requestCtx, generation, identities, timestamp, 0)
 		row := readTraffic(t, db, report.Email)
 		if row.LastSubFetch != 0 {
 			t.Errorf("subscription update bypassed writer: %+v", row)
@@ -324,16 +321,8 @@ func TestSubscriptionFetchSharesAccountingWriterPostgres(t *testing.T) {
 	if !injected {
 		t.Fatal("accounting did not reach the write barrier")
 	}
-	if err := waitTrafficWriterErr(t, touch); err != nil {
-		t.Fatal(err)
-	}
-	older, err := QueueSubscriptionFetch(t.Context(), "master-sub", timestamp-1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := <-older; err != nil {
-		t.Fatal(err)
-	}
+	QueueSubscriptionFetch(t.Context(), generation, identities, timestamp-1, 0)
+	StopTrafficWriter()
 	for _, email := range []string{report.Email, sibling} {
 		if got := readTraffic(t, db, email); got.LastSubFetch != timestamp {
 			t.Fatalf("shared subscription timestamp regressed: %+v", got)

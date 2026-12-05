@@ -671,8 +671,8 @@ func (s *InboundService) GetClients(inbound *model.Inbound) ([]model.Client, err
 // GetClientsBySubId returns the inbound's clients with the given subscription
 // id, resolved from the normalized clients tables (the same source the running
 // Xray users are built from) instead of parsing the settings JSON blob.
-func (s *InboundService) GetClientsBySubId(inboundId int, subId string) ([]model.Client, error) {
-	return s.clientService.ListForInboundBySubId(nil, inboundId, subId)
+func (s *InboundService) GetClientsBySubId(inboundId int, subId string, observe func(model.Client, SubscriptionFetchIdentity)) ([]model.Client, error) {
+	return s.clientService.ListForInboundBySubId(nil, inboundId, subId, observe)
 }
 
 // ListClientsForInbound returns every client attached to the inbound from the

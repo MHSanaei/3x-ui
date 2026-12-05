@@ -1,7 +1,6 @@
 package sub
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -113,7 +112,8 @@ type SubService struct {
 	amneziaWGServerByInbound map[int]*amneziawg.ServerSettings
 	// linkRemarks maps a remark-less link (mtproto) to its remark; only the sub page
 	// sets it, so the Configs tab can name the row.
-	linkRemarks map[string]string
+	linkRemarks      map[string]string
+	fetchObservation *subscriptionFetchObservation
 }
 
 // tuicLinkInstance indexes a decoded TUIC inbound's clients by email
@@ -411,7 +411,18 @@ func listenIsInternalOnly(listen string) bool {
 // matchingClients selects normalized subId members (email-deduped, #5134).
 // WG/AWG copy this inbound's settings tunnel identity first so shared wg_* columns cannot leak (#6641).
 func (s *SubService) matchingClients(inbound *model.Inbound, subId string) []model.Client {
-	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId)
+	var observe func(model.Client, service.SubscriptionFetchIdentity)
+	if s.fetchObservation != nil {
+		observe = func(client model.Client, identity service.SubscriptionFetchIdentity) {
+			if inbound.Protocol == model.WireGuard && s.wireguardDevice != "" && s.wireguardDevice != "primary" {
+				if _, err := selectWireguardDevice(client, s.wireguardDevice); err != nil {
+					return
+				}
+			}
+			s.fetchObservation.add(identity)
+		}
+	}
+	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId, observe)
 	if err != nil {
 		logger.Error("SubService - GetClientsBySubId: Unable to get clients from inbound")
 		return nil
@@ -491,10 +502,33 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 	return out, nil
 }
 
-// RecordSubscriptionFetch records a successful subscription response for all clients sharing subId.
-func (s *SubService) RecordSubscriptionFetch(ctx context.Context, subId string) error {
-	_, err := service.QueueSubscriptionFetch(ctx, subId, time.Now().UnixMilli())
-	return err
+type subscriptionFetchObservation struct {
+	generation uint64
+	seen       map[int]struct{}
+	identities []service.SubscriptionFetchIdentity
+	omitted    int
+}
+
+func newSubscriptionFetchObservation() *subscriptionFetchObservation {
+	return &subscriptionFetchObservation{generation: database.ConnectionGeneration()}
+}
+
+func (o *subscriptionFetchObservation) add(identity service.SubscriptionFetchIdentity) {
+	if o == nil {
+		return
+	}
+	if _, exists := o.seen[identity.ClientID]; exists {
+		return
+	}
+	if len(o.identities) >= service.SubscriptionFetchLimit {
+		o.omitted++
+		return
+	}
+	if o.seen == nil {
+		o.seen = make(map[int]struct{})
+	}
+	o.seen[identity.ClientID] = struct{}{}
+	o.identities = append(o.identities, identity)
 }
 
 // GetSubs retrieves subscription links for a given subscription ID and host.

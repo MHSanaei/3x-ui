@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -55,6 +56,10 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := source.Order("id").Find(&catalog).Error; err != nil {
+				t.Fatal(err)
+			}
+			clients[1].SubID = clients[0].SubID
+			if err := source.Model(&clients[1]).Update("sub_id", clients[1].SubID).Error; err != nil {
 				t.Fatal(err)
 			}
 			configured := make([]model.Client, 0, n)
@@ -227,7 +232,7 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				cycle(false)
 			}
 			var targets []model.ClientRecord
-			if err := db.Where("sub_id <> ''").Order("id").Limit(8).Find(&targets).Error; err != nil || len(targets) != 8 {
+			if err := db.Where("sub_id <> ''").Order("email").Limit(8).Find(&targets).Error; err != nil || len(targets) != 8 {
 				t.Fatalf("subscription targets=%d err=%v", len(targets), err)
 			}
 			emails := make([]string, 0, len(targets))
@@ -260,6 +265,7 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			if err := source.Model(&xray.ClientTraffic{}).Where("email IN ?", emails).Updates(map[string]any{"up": 0, "down": 0}).Error; err != nil {
 				t.Fatal(err)
 			}
+			var lastSubscriptionFetch map[string]int64
 			for _, scenario := range []string{"idle", "counters-and-subscription-churn"} {
 				fetchTimes, mergeTimes, cycleTimes, writerWait = nil, nil, nil, nil
 				measurements.Lock()
@@ -274,49 +280,11 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				cpuBefore := cpu[0].Value.Float64() + cpu[1].Value.Float64()
 				stopForeground := sync.OnceValues(sampleSharedHTTPForeground(t.Context(), foregroundServer))
 				t.Cleanup(func() { _, _ = stopForeground() })
-				touchCtx, stopTouch := context.WithCancel(t.Context())
-				done := make(chan struct{})
-				var touchErr error
-				var touches, touchErrors int
-				var touchLatencies, admissionLatencies []time.Duration
-				lastTouch := make(map[string]int64)
-				go func() {
-					defer close(done)
-					if scenario == "idle" || db.Name() != database.DialectPostgres {
-						return
-					}
-					ticker := time.NewTicker(100 * time.Millisecond)
-					defer ticker.Stop()
-					for {
-						select {
-						case <-touchCtx.Done():
-							return
-						case <-ticker.C:
-							target := targets[(touches+touchErrors)%len(targets)]
-							start := time.Now()
-							// Let an admitted write complete at the sampling boundary.
-							done, err := QueueSubscriptionFetch(t.Context(), target.SubID, start.UnixMilli())
-							admissionLatencies = append(admissionLatencies, time.Since(start))
-							if err == nil {
-								err = <-done
-							}
-							touchErr = err
-							touchLatencies = append(touchLatencies, time.Since(start))
-							if touchErr != nil {
-								touchErrors++
-							} else {
-								touches++
-								lastTouch[target.Email] = start.UnixMilli()
-							}
-						}
-					}
-				}()
-				// Cleanup also runs if a fatal assertion ends the subtest.
-				stop := sync.OnceFunc(func() {
-					stopTouch()
-					<-done
-				})
-				t.Cleanup(stop)
+				stopTouches := func() subscriptionProbeResult { return subscriptionProbeResult{} }
+				if scenario != "idle" && db.Name() == database.DialectPostgres {
+					stopTouches = sync.OnceValue(sampleOpenLoopSubscriptionFetches(t, db, targets))
+					t.Cleanup(func() { _ = stopTouches() })
+				}
 				peakHeap := before.HeapAlloc
 				for sample := range samples {
 					if scenario != "idle" {
@@ -335,19 +303,30 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					runtime.ReadMemStats(&mem)
 					peakHeap = max(peakHeap, mem.HeapAlloc)
 				}
-				stop()
 				foreground, err := stopForeground()
 				if err != nil {
 					t.Fatal(err)
 				}
-				if scenario != "idle" && db.Name() == database.DialectPostgres && touches == 0 {
-					t.Fatalf("no active subscription touches; last error: %v", touchErr)
+				probe := stopTouches()
+				lastSubscriptionFetch = probe.last
+				if scenario != "idle" && db.Name() == database.DialectPostgres {
+					if probe.persisted == 0 {
+						t.Fatal("no persisted subscription observations")
+					}
+					if probe.offered != probe.persisted+probe.coalesced+probe.dropped+probe.producerDropped {
+						t.Fatalf("subscription observations: offered=%d persisted=%d coalesced=%d dropped=%d producer_dropped=%d", probe.offered, probe.persisted, probe.coalesced, probe.dropped, probe.producerDropped)
+					}
+				}
+				for email := range probe.last {
+					if !slices.Contains(emails, email) {
+						t.Fatalf("unexpected subscription attribution: %s", email)
+					}
 				}
 				var inexact int
 				for _, email := range emails {
 					got := readTraffic(t, db, email)
-					if got.LastSubFetch != lastTouch[email] {
-						t.Fatalf("last subscription fetch mismatch: got %d, want %d", got.LastSubFetch, lastTouch[email])
+					if got.LastSubFetch != probe.last[email] {
+						t.Fatalf("last subscription fetch mismatch: got %d, want %d", got.LastSubFetch, probe.last[email])
 					}
 					if scenario != "idle" && (got.Up != int64(nodes*samples)*100 || got.Down != int64(nodes*samples)*200) {
 						inexact++
@@ -355,8 +334,8 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				}
 				runtime.ReadMemStats(&after)
 				metrics.Read(cpu)
-				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_touches=%d subscription_errors=%d subscription_admit_p50/p95/p99_ms=%s subscription_persist_p50/p95/p99_ms=%s serialization_failures=%d conflicts=%d retries=%d inexact_before_replay=%d writer_wait_p50/p95/p99_ms=%s foreground_http_samples=%d foreground_http_p50/p95/p99_ms=%s",
-					scenario, n, memberships, nodes, samples, measurements.full, measurements.rawBytes, measurements.wireBytes, metricPercentiles(measurements.build), metricPercentiles(measurements.encode), metricPercentiles(measurements.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, touches, touchErrors, metricPercentiles(admissionLatencies), metricPercentiles(touchLatencies), serializationFailures-beforeFailures, conflicts-beforeConflicts, retries-beforeRetries, inexact, metricPercentiles(writerWait), len(foreground), metricPercentiles(foreground))
+				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_offered=%d admitted=%d persisted=%d coalesced=%d dropped=%d producer_dropped=%d errors=%d max_backlog=%d max_age_ms=%.2f subscription_admit_p50/p95/p99_ms=%s subscription_persist_p50/p95/p99_ms=%s serialization_failures=%d conflicts=%d retries=%d inexact_before_replay=%d writer_wait_p50/p95/p99_ms=%s foreground_http_samples=%d foreground_http_p50/p95/p99_ms=%s",
+					scenario, n, memberships, nodes, samples, measurements.full, measurements.rawBytes, measurements.wireBytes, metricPercentiles(measurements.build), metricPercentiles(measurements.encode), metricPercentiles(measurements.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, probe.offered, probe.admitted, probe.persisted, probe.coalesced, probe.dropped, probe.producerDropped, probe.errors, probe.maxBacklog, float64(probe.maxAge)/float64(time.Millisecond), metricPercentiles(probe.admission), metricPercentiles(probe.persistence), serializationFailures-beforeFailures, conflicts-beforeConflicts, retries-beforeRetries, inexact, metricPercentiles(writerWait), len(foreground), metricPercentiles(foreground))
 			}
 			// Stop all competing writes before replaying final counters. The
 			// ordinary next poll must recover any aborted accounting transaction.
@@ -373,11 +352,14 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			cycle(false)
 			for _, email := range emails {
 				got := readTraffic(t, db, email)
+				if got.LastSubFetch != lastSubscriptionFetch[email] {
+					t.Fatalf("cold replay changed subscription timestamp: got %d, want %d", got.LastSubFetch, lastSubscriptionFetch[email])
+				}
 				if got.Up != int64(nodes*samples)*100 || got.Down != int64(nodes*samples)*200 {
 					t.Fatalf("final replay changed accumulated usage: %d/%d", got.Up, got.Down)
 				}
 			}
-			t.Logf("SHARED_HTTP_EXACT targets=%d up=%d down=%d", len(targets), nodes*samples*100, nodes*samples*200)
+			t.Logf("SHARED_HTTP_EXACT targets=%d up=%d down=%d latest_timestamps=%v", len(targets), nodes*samples*100, nodes*samples*200, lastSubscriptionFetch)
 		})
 	}
 }

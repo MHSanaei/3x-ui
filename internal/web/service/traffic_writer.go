@@ -27,6 +27,7 @@ type trafficWriteRequest struct {
 type trafficWriterAdmission struct {
 	closing chan struct{}
 	pending sync.WaitGroup
+	fetches *subscriptionFetchQueue
 }
 
 type serializedTxContextKey struct{}
@@ -72,9 +73,10 @@ func StartTrafficWriter() {
 	twCtx = ctx
 	twCancel = cancel
 	twDone = done
-	twAdmission = &trafficWriterAdmission{closing: make(chan struct{})}
+	fetches := &subscriptionFetchQueue{wake: make(chan struct{}, 1)}
+	twAdmission = &trafficWriterAdmission{closing: make(chan struct{}), fetches: fetches}
 
-	go runTrafficWriter(ctx, adminQueue, bgQueue, done)
+	go runTrafficWriter(ctx, adminQueue, bgQueue, fetches, done)
 }
 
 // StopTrafficWriter cancels the writer context and waits for the goroutine to
@@ -125,25 +127,49 @@ func trafficWriterQueueLen() int {
 
 // One goroutine serves both lanes (no two writes side by side — the Postgres
 // deadlock guard c5d31de4e; the admin lane is preferred over the 5s poll and node merges, #6035).
-func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWriteRequest, done chan struct{}) {
+func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWriteRequest, fetches *subscriptionFetchQueue, done chan struct{}) {
 	defer close(done)
+	defer func() {
+		drainTrafficWriter(adminQueue, bgQueue)
+		_ = safeApply(fetches.flush)
+	}()
+	preferAccounting := false
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case req := <-adminQueue:
 			req.done <- safeApply(req.apply)
-		case <-ctx.Done():
-			drainTrafficWriter(adminQueue, bgQueue)
-			return
+			continue
 		default:
+		}
+		if preferAccounting {
 			select {
-			case req := <-adminQueue:
-				req.done <- safeApply(req.apply)
 			case req := <-bgQueue:
 				req.done <- safeApply(req.apply)
-			case <-ctx.Done():
-				drainTrafficWriter(adminQueue, bgQueue)
-				return
+				preferAccounting = false
+				continue
+			default:
 			}
+		}
+		select {
+		case <-fetches.wake:
+			_ = safeApply(fetches.flush)
+			preferAccounting = true
+			continue
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case req := <-adminQueue:
+			req.done <- safeApply(req.apply)
+		case req := <-bgQueue:
+			req.done <- safeApply(req.apply)
+			preferAccounting = false
+		case <-fetches.wake:
+			_ = safeApply(fetches.flush)
+			preferAccounting = true
 		}
 	}
 }

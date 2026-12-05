@@ -4,12 +4,23 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 const nodeAccountingAttempts = 3
+
+var ErrStaleNodeAccountingSnapshot = errors.New("node accounting authority changed during retry")
+
+type nodeAccountingReplay struct {
+	checked           bool
+	master, lifecycle string
+	dirty             bool
+	dirtyAt           int64
+	owedResets        map[string]struct{}
+}
 
 type nodeAccountingConflict struct{ cause error }
 
@@ -23,6 +34,7 @@ func isNodeSerializationFailure(err error) bool {
 
 func nodeAccountingCommitError(dialect string, err error) error {
 	// Retry only an explicit server rejection; a transport error can hide a commit.
+	//nolint:errorlint // A wrapped error does not establish the COMMIT outcome.
 	if pgErr, ok := err.(*pgconn.PgError); ok && dialect == database.DialectPostgres && pgErr.Code == "40001" {
 		return &nodeAccountingConflict{cause: err}
 	}
