@@ -282,7 +282,7 @@ func (r *Remote) invalidateSnapshotCache() {
 }
 
 func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, error) {
-	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision)
+	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision) + "&omitLastOnline=1"
 	env, err := r.doWithTimeout(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout)
 	if err != nil {
 		return nil, err

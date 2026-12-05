@@ -75,7 +75,10 @@ func TestBackgroundNodeJobs_SkipNodeDashboardStatQueries(t *testing.T) {
 	job.Run()
 	job.workers.Wait()
 	job.Close()
-	NewNodeHeartbeatJob().Run()
+	heartbeat := NewNodeHeartbeatJob()
+	t.Cleanup(heartbeat.Close)
+	heartbeat.Run()
+	heartbeat.workers.Wait()
 
 	for _, q := range queries {
 		lower := strings.ToLower(q)

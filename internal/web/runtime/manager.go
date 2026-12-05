@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 
@@ -171,6 +172,16 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 		a.OutboundTag == b.OutboundTag
 }
 
+// SameNodeEnrollment compares the configured peer binding across heartbeat observations.
+func SameNodeEnrollment(a, b *model.Node) bool {
+	if a == nil || b == nil || !b.Enable || a.CreatedAt != b.CreatedAt {
+		return false
+	}
+	sampled := *a
+	sampled.Guid = b.Guid // A heartbeat can learn the GUID without changing the enrollment.
+	return sameRemoteIdentity(&sampled, b)
+}
+
 // SameNodeSnapshotScope checks the peer identity and inbound selection sampled by a poll.
 func SameNodeSnapshotScope(a, b *model.Node) bool {
 	return a != nil && b != nil && sameRemoteIdentity(a, b) && a.Guid == b.Guid &&
@@ -233,4 +244,20 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	defer r.mu.Unlock()
 	r.snapshotEpochs.identity++
 	r.snapshotBudgetSteps.Store(0)
+}
+
+// NodeOnlineTagAliases returns the deployed tag bindings learned for this peer.
+func (m *Manager) NodeOnlineTagAliases(node *model.Node) map[string]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	remote := m.remotes[node.Id]
+	if remote == nil {
+		return nil
+	}
+	remote.mu.RLock()
+	defer remote.mu.RUnlock()
+	if !sameRemoteIdentity(remote.node, node) {
+		return nil
+	}
+	return maps.Clone(remote.adoptedAliases)
 }

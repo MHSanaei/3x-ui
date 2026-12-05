@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -99,6 +100,8 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				sync.Mutex
 				full, wireBytes, rawBytes int64
 				build, encode, compress   []time.Duration
+				rows                      [2][]int64
+				hash, query               [2][]time.Duration
 			}
 			for i := 1; i <= nodes; i++ {
 				guid := fmt.Sprintf("bench-guid-%d", i)
@@ -109,14 +112,21 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					var err error
 					full := false
 					start := time.Now()
+					ctx, serverDiag := snapshotdiag.BeginServer(req.Context(), req.Header.Get(snapshotdiag.Header))
+					if serverDiag != nil {
+						w.Header().Set(snapshotdiag.Header, req.Header.Get(snapshotdiag.Header))
+					}
+					rows := &snapshotBenchmarkRows{Interface: gormlogger.Discard}
 					switch req.URL.Path {
 					case "/panel/api/inbounds/trafficSnapshot":
 						var snap *noderuntime.NodeTrafficSnapshotV1
-						snap, err = nodeTrafficSnapshot(source.WithContext(req.Context()), 1, req.URL.Query().Get("revision"), guid)
+						snap, err = nodeTrafficSnapshot(source.WithContext(ctx).Session(&gorm.Session{Logger: rows}), 1, req.URL.Query().Get("revision"), guid, req.URL.Query().Get("omitLastOnline") == "1")
 						if err == nil {
 							full = snap.Structure != nil
 							obj = snap
 						}
+					case "/panel/api/inbounds/catalog":
+						obj = catalog
 					case "/panel/api/inbounds/list":
 						var rows []*model.Inbound
 						rows, err = svc.getInboundsFromDB(source.WithContext(req.Context()), 1)
@@ -159,6 +169,15 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					}
 					w.Header().Set("Content-Encoding", "gzip")
 					measurements.Lock()
+					bucket := 0
+					if full {
+						bucket = 1
+					}
+					measurements.rows[bucket] = append(measurements.rows[bucket], rows.count)
+					if serverDiag != nil {
+						measurements.hash[bucket] = append(measurements.hash[bucket], serverDiag.Hash.Elapsed())
+						measurements.query[bucket] = append(measurements.query[bucket], serverDiag.Query.Elapsed())
+					}
 					if full {
 						measurements.full++
 					}
@@ -181,11 +200,15 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				}
 				peerNode := &model.Node{Id: i, Address: host, Port: p, AllowPrivateAddress: true, Scheme: "http", BasePath: "/", ApiToken: "token"}
 				peerNodes = append(peerNodes, peerNode)
-				remotes = append(remotes, noderuntime.NewRemote(peerNode, nil))
+				remote := noderuntime.NewRemote(peerNode, nil)
+				if _, err := remote.ListInboundOptions(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				remotes = append(remotes, remote)
 			}
 
 			var fetchTimes, mergeTimes, cycleTimes []time.Duration
-			var writerWait []time.Duration
+			var writerWait, body, decode, expand []time.Duration
 			var serializationFailures, conflicts, retries int
 			cycle := func(allowConflict bool) {
 				t.Helper()
@@ -193,12 +216,15 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				snaps := make([]*noderuntime.TrafficSnapshot, nodes)
 				errs := make([]error, nodes)
 				durations := make([]time.Duration, nodes)
+				var traces [nodes]*snapshotdiag.Attempt
 				var wg sync.WaitGroup
 				for i, remote := range remotes {
 					wg.Go(func() {
 						start := time.Now()
 						ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 						defer cancel()
+						ctx, traces[i] = snapshotdiag.New(ctx)
+						traces[i].Selected = true
 						snaps[i], errs[i] = remote.FetchTrafficSnapshot(ctx)
 						durations[i] = time.Since(start)
 					})
@@ -208,6 +234,13 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					if errs[i] != nil {
 						t.Fatal(errs[i])
 					}
+					diag := traces[i]
+					if diag.Mode != "warm" && diag.Mode != "cold" {
+						t.Fatalf("expected real compact snapshot path, got %q", diag.Mode)
+					}
+					body = append(body, diag.Body.Elapsed())
+					decode = append(decode, diag.Decode.Elapsed())
+					expand = append(expand, diag.Expand.Elapsed())
 					fetchTimes = append(fetchTimes, durations[i])
 					started := time.Now()
 					ctx, diag := snapshotdiag.New(t.Context())
@@ -227,9 +260,15 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				cycleTimes = append(cycleTimes, time.Since(start))
 			}
 			cycle(false)
+			t.Logf("SHARED_HTTP_SERVER phase=initial rows=%v hash_p50/p95/p99_ms=%s query_p50/p95/p99_ms=%s", measurements.rows[1], metricPercentiles(measurements.hash[1]), metricPercentiles(measurements.query[1]))
 			t.Logf("SHARED_HTTP_COLD phase=initial elapsed_ms=%s full_responses=%d gzip_bytes=%d", metricPercentiles(cycleTimes), measurements.full, measurements.wireBytes)
 			for range 4 {
 				cycle(false)
+			}
+			for i := range nodes {
+				if svc.snapshotMerges[i+1] == nil {
+					t.Fatalf("peer %d did not warm the master merge cache", i+1)
+				}
 			}
 			var targets []model.ClientRecord
 			if err := db.Where("sub_id <> ''").Order("email").Limit(8).Find(&targets).Error; err != nil || len(targets) != 8 {
@@ -271,6 +310,8 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				measurements.Lock()
 				measurements.full, measurements.wireBytes, measurements.rawBytes = 0, 0, 0
 				measurements.build, measurements.encode, measurements.compress = nil, nil, nil
+				measurements.rows, measurements.hash, measurements.query = [2][]int64{}, [2][]time.Duration{}, [2][]time.Duration{}
+				body, decode, expand = nil, nil, nil
 				measurements.Unlock()
 				beforeFailures, beforeConflicts, beforeRetries := serializationFailures, conflicts, retries
 				var before, after runtime.MemStats
@@ -332,6 +373,13 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 						inexact++
 					}
 				}
+				if scenario == "idle" && measurements.full != 0 {
+					t.Fatalf("unchanged warm peers returned %d full responses", measurements.full)
+				}
+				for bucket, name := range []string{"warm", "cold"} {
+					t.Logf("SHARED_HTTP_SERVER scenario=%s path=%s rows=%v hash_p50/p95/p99_ms=%s query_p50/p95/p99_ms=%s", scenario, name, measurements.rows[bucket], metricPercentiles(measurements.hash[bucket]), metricPercentiles(measurements.query[bucket]))
+				}
+				t.Logf("SHARED_HTTP_CLIENT scenario=%s body_p50/p95/p99_ms=%s decode_p50/p95/p99_ms=%s expand_p50/p95/p99_ms=%s", scenario, metricPercentiles(body), metricPercentiles(decode), metricPercentiles(expand))
 				runtime.ReadMemStats(&after)
 				metrics.Read(cpu)
 				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_offered=%d admitted=%d persisted=%d coalesced=%d dropped=%d producer_dropped=%d errors=%d max_backlog=%d max_age_ms=%.2f subscription_admit_p50/p95/p99_ms=%s subscription_persist_p50/p95/p99_ms=%s serialization_failures=%d conflicts=%d retries=%d inexact_before_replay=%d writer_wait_p50/p95/p99_ms=%s foreground_http_samples=%d foreground_http_p50/p95/p99_ms=%s",
@@ -344,6 +392,9 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			}
 			for i, node := range peerNodes {
 				remotes[i] = noderuntime.NewRemote(node, nil)
+				if _, err := remotes[i].ListInboundOptions(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			fullBefore, bytesBefore := measurements.full, measurements.wireBytes
 			recoveryStart := time.Now()
@@ -360,6 +411,9 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				}
 			}
 			t.Logf("SHARED_HTTP_EXACT targets=%d up=%d down=%d latest_timestamps=%v", len(targets), nodes*samples*100, nodes*samples*200, lastSubscriptionFetch)
+			if os.Getenv("XUI_SHARED_HTTP_PRESENCE_BENCH") == "1" {
+				measureSharedHTTPPresence(t, db, svc, foregroundServer, n, nodes, samples)
+			}
 		})
 	}
 }
@@ -399,4 +453,14 @@ func sampleSharedHTTPForeground(ctx context.Context, server *httptest.Server) fu
 		<-done
 		return latencies, err
 	}
+}
+
+type snapshotBenchmarkRows struct {
+	gormlogger.Interface
+	count int64
+}
+
+func (l *snapshotBenchmarkRows) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
+	_, rows := sql()
+	l.count += max(rows, 0)
 }

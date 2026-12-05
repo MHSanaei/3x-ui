@@ -192,11 +192,13 @@ type process struct {
 	nodeActiveInboundTrees map[int]map[string][]string
 	// nodeOnlineTotals is, per direct node id, how many clients that node reported online
 	// on its own core: a number only, since most are not this panel's clients.
-	nodeOnlineTotals      map[int]int
-	nodeOnlineSamples     map[int]nodeOnlineSample
-	nodeOnlineGenerations map[int]uint64
-	nodeOnlineSequence    uint64
-	onlineMu              sync.RWMutex
+	nodeOnlineTotals        map[int]int
+	nodeOnlineSamples       map[int]nodeOnlineSample
+	nodeOnlineGenerations   map[int]uint64
+	nodePresenceGenerations map[int]uint64
+	nodePresenceCapable     map[int]bool
+	nodeOnlineSequence      uint64
+	onlineMu                sync.RWMutex
 
 	// onlineAPISupport caches whether the running core implements the
 	// online-stats RPCs (GetUsersStats). A new process is created on every
@@ -460,8 +462,10 @@ func (p *Process) GetOnlineClients() []string {
 		if !p.nodeLiveAt(id, now) {
 			continue
 		}
-		for _, emails := range tree {
-			add(emails)
+		for guid, emails := range tree {
+			if p.nodeHostLiveAt(id, guid, now) {
+				add(emails)
+			}
 		}
 	}
 	return out
@@ -498,7 +502,7 @@ func (p *Process) mergeNodeOnlineTrees(trees map[int]map[string][]string, inboun
 			continue
 		}
 		for guid, values := range tree {
-			if guid == "" {
+			if guid == "" || !p.nodeHostLiveAt(id, guid, now) {
 				continue
 			}
 			if values == nil {
@@ -734,6 +738,8 @@ func (p *Process) InvalidateNodeOnlinePolls(nodeID int) {
 	p.clearNodeOnlineClients(nodeID)
 	delete(p.nodeOnlineSamples, nodeID)
 	delete(p.nodeOnlineGenerations, nodeID)
+	delete(p.nodePresenceGenerations, nodeID)
+	delete(p.nodePresenceCapable, nodeID)
 }
 
 // RetainNodeOnlineClients drops the subtree of every direct node keep rejects: nodes
@@ -759,6 +765,13 @@ func (p *Process) RetainNodeOnlineClients(keep func(nodeID int) bool) {
 	for id := range p.nodeOnlineGenerations {
 		if !keep(id) {
 			delete(p.nodeOnlineGenerations, id)
+			delete(p.nodeOnlineSamples, id)
+		}
+	}
+	for id := range p.nodePresenceGenerations {
+		if !keep(id) {
+			delete(p.nodePresenceGenerations, id)
+			delete(p.nodePresenceCapable, id)
 			delete(p.nodeOnlineSamples, id)
 		}
 	}

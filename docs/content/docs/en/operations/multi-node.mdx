@@ -204,6 +204,14 @@ binding. A verify-only replay leaves them intact. For `legacy_membership` or
 for the affected inbound. Confirm the original incarnation before any repair
 and leave the generation pending if the evidence is incomplete.
 
+## Online presence and accounting
+
+New peers request scoped presence on the existing authenticated heartbeat with `X-3x-Node-Online: 1` after a lightweight status probe advertises support. Presence has its own deadline. A busy writer or transient read failure leaves the last validated observation intact until it ages out. A valid heartbeat can refresh online presence while a snapshot fetch or accounting merge is failing. Accounting failures continue to appear in the node sync diagnostics. Older peers continue to publish presence through the snapshot path.
+
+The heartbeat carries the age of each reporting host's sample, including when it is relayed through another node. The master checks the enrolled peer, move state and current memberships before attributing any online identities. An empty measured sample can report zero. Missing, expired or incomplete coverage remains distinguishable. An oversized report leaves the prior sample to age normally. Membership validation runs outside the writer. The final revision check and publication share the writer's ordering with membership edits.
+
+New snapshot consumers request `omitLastOnline=1` on compact fetches because they do not consume the duplicate last-online map. The response still carries every client counter and its last-online timestamp. Older consumers receive the original map.
+
 ## Related
 
 <Cards>
