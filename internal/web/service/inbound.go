@@ -1934,6 +1934,25 @@ func (s *InboundService) GetInbound(id int) (*model.Inbound, error) {
 	return inbound, nil
 }
 
+// GetInboundsByIDs loads the requested inbound rows in chunked IN queries.
+func (s *InboundService) GetInboundsByIDs(ids []int) (map[int]*model.Inbound, error) {
+	out := make(map[int]*model.Inbound, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	db := database.GetDB()
+	for _, batch := range chunkInts(uniqueInts(ids), sqlInChunk) {
+		var rows []*model.Inbound
+		if err := db.Model(&model.Inbound{}).Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.Id] = r
+		}
+	}
+	return out, nil
+}
+
 // GetInboundRemarks returns the remarks of the given inbounds keyed by id
 // without loading their settings; ids that do not exist are absent.
 func (s *InboundService) GetInboundRemarks(ids []int) (map[int]string, error) {

@@ -2,11 +2,15 @@ package sub
 
 import (
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func TestGenTuicLinkBasic(t *testing.T) {
@@ -192,5 +196,112 @@ func TestBuildTuicProxy_ExternalProxyOverrides(t *testing.T) {
 	}
 	if proxy["skip-cert-verify"] != true {
 		t.Fatalf("skip-cert-verify = %v, want true", proxy["skip-cert-verify"])
+	}
+}
+
+// Disabled TUIC clients must never receive a tuic:// link, and enabled clients
+// must use the inbound-settings credentials the TUIC sidecar authenticates against.
+func TestGenTuicLinkDisabledClientOmitted(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "tuic_disabled.db"))
+	service.InvalidateAllInboundMeta()
+	service.InvalidateSettingsCache()
+	db := database.GetDB()
+	provider := NewLinkProvider()
+	service.RegisterSubLinkProvider(provider)
+
+	enabledRec := model.ClientRecord{
+		Email:    "enabled-tuic@x",
+		UUID:     "11111111-1111-4111-8111-111111111111",
+		Password: "table-password",
+		SubID:    "tuic-enabled-sub",
+		Enable:   true,
+	}
+	disabledRec := model.ClientRecord{
+		Email:    "disabled-tuic@x",
+		UUID:     "22222222-2222-4222-8222-222222222222",
+		Password: "disabled-password",
+		SubID:    "tuic-disabled-sub",
+		Enable:   false,
+	}
+	if err := db.Create(&enabledRec).Error; err != nil {
+		t.Fatalf("create enabled client: %v", err)
+	}
+	if err := db.Create(&disabledRec).Error; err != nil {
+		t.Fatalf("create disabled client: %v", err)
+	}
+
+	inbound := model.Inbound{
+		UserId:   1,
+		Remark:   "tuic-elig",
+		Enable:   true,
+		Listen:   "198.51.100.1",
+		Port:     8443,
+		Protocol: model.TUIC,
+		Tag:      "in-tuic-elig",
+		Settings: `{"server":{"certificate":"/path/cert","private_key":"/path/key","congestion_control":"bbr","udp_relay_mode":"native","sni":"tuic.example.com","alpn":["h3"]},"clients":[{"uuid":"11111111-1111-4111-8111-111111111111","password":"sidecar-password","email":"enabled-tuic@x","enable":true},{"uuid":"22222222-2222-4222-8222-222222222222","password":"disabled-password","email":"disabled-tuic@x","enable":false}]}`,
+	}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatalf("create tuic inbound: %v", err)
+	}
+	for _, cid := range []int{enabledRec.Id, disabledRec.Id} {
+		if err := db.Create(&model.ClientInbound{ClientId: cid, InboundId: inbound.Id}).Error; err != nil {
+			t.Fatalf("create link for client %d: %v", cid, err)
+		}
+	}
+
+	// Raw subscription path must omit disabled TUIC clients and keep sidecar credentials.
+	baseSub := NewSubService("")
+	t.Cleanup(baseSub.enableSettingsCache())
+
+	reqDisabled := baseSub.ForRequest("example.com")
+	reqDisabled.subscriptionBody = true
+	disabledSubLinks, _, _, _, err := reqDisabled.getSubs(disabledRec.SubID)
+	if err != nil {
+		t.Fatalf("getSubs(disabled): %v", err)
+	}
+	for _, raw := range disabledSubLinks {
+		if strings.TrimSpace(raw) != "" {
+			t.Fatalf("disabled TUIC client received raw sub link: %q", raw)
+		}
+	}
+	if subLinks, err := provider.SubLinksForSubId("example.com", disabledRec.SubID); err != nil || len(subLinks) != 0 {
+		t.Fatalf("SubLinksForSubId(disabled) = (%q, %v), want empty", subLinks, err)
+	}
+
+	reqEnabled := baseSub.ForRequest("example.com")
+	reqEnabled.subscriptionBody = true
+	enabledSubLinks, _, _, _, err := reqEnabled.getSubs(enabledRec.SubID)
+	if err != nil {
+		t.Fatalf("getSubs(enabled): %v", err)
+	}
+	if len(enabledSubLinks) != 1 {
+		t.Fatalf("enabled TUIC raw sub links = %v, want 1 link", enabledSubLinks)
+	}
+	u, err := url.Parse(enabledSubLinks[0])
+	if err != nil {
+		t.Fatalf("parse enabled sub link %q: %v", enabledSubLinks[0], err)
+	}
+	if pw, ok := u.User.Password(); !ok || pw != "sidecar-password" {
+		t.Fatalf("raw sub TUIC password = (%q, %v), want sidecar-password", pw, ok)
+	}
+
+	// Panel/Telegram link paths (LinksForClientInbounds and GetAllClientLinks) must match.
+	if got := provider.LinksForClientInbounds("example.com", []*model.Inbound{&inbound}, &disabledRec, nil); len(got) != 0 {
+		t.Fatalf("LinksForClientInbounds(disabled) = %v, want empty", got)
+	}
+	inboundSvc := &service.InboundService{}
+	if got, err := inboundSvc.GetAllClientLinks("example.com", disabledRec.Email); err != nil || len(got) != 0 {
+		t.Fatalf("GetAllClientLinks(disabled) = (%v, %v), want empty", got, err)
+	}
+	gotEnabled, err := inboundSvc.GetAllClientLinks("example.com", enabledRec.Email)
+	if err != nil || len(gotEnabled) != 1 {
+		t.Fatalf("GetAllClientLinks(enabled) = (%v, %v), want 1 link", gotEnabled, err)
+	}
+	u2, err := url.Parse(gotEnabled[0])
+	if err != nil {
+		t.Fatalf("parse GetAllClientLinks URL %q: %v", gotEnabled[0], err)
+	}
+	if pw, ok := u2.User.Password(); !ok || pw != "sidecar-password" {
+		t.Fatalf("GetAllClientLinks TUIC password = (%q, %v), want sidecar-password", pw, ok)
 	}
 }

@@ -3655,6 +3655,9 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 		connectionGeneration.Add(1)
 		return nil
 	}
+	if err := runInitHooks(db); err != nil {
+		return err
+	}
 	var finishErr error
 	initializeOn := func(conn *gorm.DB) error {
 		// The schema and seeder helpers use the private handle, never the published pool.
