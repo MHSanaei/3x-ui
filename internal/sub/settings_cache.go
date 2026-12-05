@@ -5,8 +5,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/goccy/go-json"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 // Subscription apps poll on multi-minute intervals, so inbound settings at most this old read the
@@ -51,7 +52,7 @@ func (c *inboundSettingsCache) settingsFor(inboundId int, load func() (string, e
 		if err != nil {
 			return "", err
 		}
-		settings := withoutClients(raw)
+		settings := service.StripClientsFromSettings(raw)
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		// A purge during the load means the row may have changed under it; serve it, never keep it.
@@ -82,22 +83,4 @@ func (c *inboundSettingsCache) purgeAll() {
 	defer c.mu.Unlock()
 	c.generation++
 	clear(c.entries)
-}
-
-// withoutClients drops the clients array, nearly all of a large inbound's settings, which
-// subscription bodies resolve from the clients table instead; malformed settings stay as they are.
-func withoutClients(settings string) string {
-	var shallow map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(settings), &shallow); err != nil {
-		return settings
-	}
-	if _, ok := shallow["clients"]; !ok {
-		return settings
-	}
-	delete(shallow, "clients")
-	out, err := json.Marshal(shallow)
-	if err != nil {
-		return settings
-	}
-	return string(out)
 }

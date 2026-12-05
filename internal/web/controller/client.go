@@ -168,37 +168,6 @@ func (a *ClientController) userSuggestions(c *gin.Context) {
 	jsonObj(c, result, err)
 }
 
-func (a *ClientController) buildClientPayload(rec *model.ClientRecord) (gin.H, error) {
-	inboundIds, err := a.clientService.GetInboundIdsForRecord(rec.Id)
-	if err != nil {
-		return nil, err
-	}
-	externalLinks, err := a.clientService.GetExternalLinksForRecord(rec.Id)
-	if err != nil {
-		return nil, err
-	}
-	flow, err := a.clientService.EffectiveFlow(nil, rec.Id)
-	if err != nil {
-		return nil, err
-	}
-	rec.Flow = flow
-	var usedTraffic int64
-	if t, tErr := a.inboundService.GetClientTrafficByEmail(rec.Email); tErr == nil && t != nil {
-		usedTraffic = t.Up + t.Down
-	}
-	tunnelAllowedIPs, err := a.clientService.TunnelAllowedIPsByInbound(&a.inboundService, rec.Email, inboundIds)
-	if err != nil {
-		return nil, err
-	}
-	return gin.H{
-		"client":           rec,
-		"inboundIds":       inboundIds,
-		"externalLinks":    externalLinks,
-		"usedTraffic":      usedTraffic,
-		"tunnelAllowedIPs": tunnelAllowedIPs,
-	}, nil
-}
-
 // Query aliases keep legacy dot-segment names addressable without changing path clients.
 func clientEmailParam(c *gin.Context) (string, bool) {
 	email := c.Param("email")
@@ -233,12 +202,12 @@ func (a *ClientController) get(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
-	payload, err := a.buildClientPayload(rec)
+	payloads, err := a.clientService.BuildClientPayloads(&a.inboundService, []*model.ClientRecord{rec})
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
-	jsonObj(c, payload, nil)
+	jsonObj(c, payloads[0], nil)
 }
 
 func (a *ClientController) getBySubId(c *gin.Context) {
@@ -250,14 +219,10 @@ func (a *ClientController) getBySubId(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
-	results := make([]gin.H, 0, len(records))
-	for _, rec := range records {
-		payload, err := a.buildClientPayload(rec)
-		if err != nil {
-			jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
-			return
-		}
-		results = append(results, payload)
+	results, err := a.clientService.BuildClientPayloads(&a.inboundService, records)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
 	}
 	jsonObj(c, results, nil)
 }
@@ -274,14 +239,10 @@ func (a *ClientController) getByTgId(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
 	}
-	results := make([]gin.H, 0, len(records))
-	for _, rec := range records {
-		payload, err := a.buildClientPayload(rec)
-		if err != nil {
-			jsonMsg(c, I18nWeb(c, "get"), err)
-			return
-		}
-		results = append(results, payload)
+	results, err := a.clientService.BuildClientPayloads(&a.inboundService, records)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
 	}
 	jsonObj(c, results, nil)
 }
