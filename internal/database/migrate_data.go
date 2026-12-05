@@ -368,8 +368,9 @@ func resetPostgresSequences(dst *gorm.DB) error {
 	return resyncPostgresSequences(dst, migrationModels())
 }
 
-// resyncPostgresSequences sets each model's id sequence to MAX(id); idempotent. Id-less
-// composite-PK tables are skipped — Postgres rejects MAX(id) at parse time and logs it (#5665).
+// resyncPostgresSequences advances each model's id sequence up to MAX(id) without
+// rewinding past deleted rows, bumping unused sequences on empty tables (#5665),
+// or mistaking privilege-denied / recovery NULLs for uninitialized sequences.
 func resyncPostgresSequences(db *gorm.DB, models []any) error {
 	for _, m := range models {
 		// The ownership sequence is repaired transactionally by migration.
@@ -383,23 +384,51 @@ func resyncPostgresSequences(db *gorm.DB, models []any) error {
 		}
 		// t comes from the trusted model set parsed by GORM, not user input, so
 		// interpolating it as an identifier is safe. We ignore errors per-table.
+		// Match pg_catalog.pg_sequences' privilege gate (SELECT or USAGE) inside
+		// CASE so pg_sequence_last_value is never invoked without read privilege
+		// and an unreadable sequence is skipped instead of treated as unused.
 		_ = db.Exec(
-			`SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE((SELECT MAX(id) FROM "`+t+`"), 1), true)
-			 WHERE pg_get_serial_sequence(?, 'id') IS NOT NULL`,
-			t, t,
+			`WITH seq AS (
+				SELECT pg_get_serial_sequence(?, 'id')::regclass AS name
+			),
+			state AS (
+				SELECT seq.name,
+				       (SELECT MAX(id)::bigint FROM "`+t+`") AS max_id,
+				       has_sequence_privilege(seq.name, 'SELECT, USAGE') AS can_read,
+				       CASE
+				           WHEN has_sequence_privilege(seq.name, 'SELECT, USAGE')
+				           THEN pg_sequence_last_value(seq.name)
+				           ELSE NULL::bigint
+				       END AS last_val
+				FROM seq
+				WHERE seq.name IS NOT NULL
+				  AND NOT pg_is_in_recovery()
+				  AND has_sequence_privilege(seq.name, 'UPDATE')
+			)
+			SELECT setval(name, max_id, true)
+			FROM state
+			WHERE can_read
+			  AND max_id IS NOT NULL
+			  AND max_id >= 1
+			  AND (last_val IS NULL OR max_id > last_val)`,
+			t,
 		).Error
 	}
 	return nil
 }
 
-// tableWithIdColumn resolves a model's table name and reports whether its GORM
-// schema maps an "id" database column.
+// tableWithIdColumn resolves a model's table name when its GORM schema maps an
+// auto-increment "id" column, skipping composite, text, and fixed primary keys.
 func tableWithIdColumn(db *gorm.DB, m any) (string, bool) {
 	stmt := &gorm.Statement{DB: db}
 	if err := stmt.Parse(m); err != nil {
 		return "", false
 	}
-	if stmt.Schema == nil || stmt.Schema.LookUpField("id") == nil {
+	if stmt.Schema == nil {
+		return "", false
+	}
+	field := stmt.Schema.LookUpField("id")
+	if field == nil || !field.AutoIncrement {
 		return "", false
 	}
 	return stmt.Table, true
