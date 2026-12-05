@@ -41,6 +41,14 @@ func TestInitHooksRunBeforePublishAndPropagateErrors(t *testing.T) {
 		t.Fatal("published DB after InitDB does not match hook DB")
 	}
 
+	hookDB = nil
+	if err := OpenInitializedDB(dbPath); err != nil {
+		t.Fatalf("OpenInitializedDB: %v", err)
+	}
+	if hookDB == nil || publishedDuringHook == hookDB || GetDB() != hookDB {
+		t.Fatal("OpenInitializedDB must run init hooks before publishing the replacement")
+	}
+
 	wantErr := errors.New("hook install failed")
 	prevPublished := GetDB()
 	RegisterInitHook(func(*gorm.DB) error { return wantErr })

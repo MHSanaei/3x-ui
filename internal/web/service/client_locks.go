@@ -46,6 +46,134 @@ func lockInbound(inboundId int) *inboundMutationLock {
 	return m
 }
 
+// lockInboundsSorted locks unique inbound IDs in ascending order to prevent
+// deadlocks across concurrent multi-inbound operations.
+func lockInboundsSorted(inboundIds []int) func() {
+	_, unlock := lockInboundsSortedWithLocks(inboundIds)
+	return unlock
+}
+
+// Hold the locks from the database read through local runtime delivery.
+// Release may also be called before a fallback that reacquires the locks.
+func lockInboundsSortedWithLocks(inboundIds []int) (map[int]*inboundMutationLock, func()) {
+	if len(inboundIds) == 0 {
+		return nil, func() {}
+	}
+	ids := uniqueInts(inboundIds)
+	slices.Sort(ids)
+	locks := make([]*inboundMutationLock, len(ids))
+	byID := make(map[int]*inboundMutationLock, len(ids))
+	inboundMutationLocksMu.Lock()
+	for i, id := range ids {
+		m, ok := inboundMutationLocks[id]
+		if !ok {
+			m = &inboundMutationLock{}
+			inboundMutationLocks[id] = m
+		}
+		locks[i] = m
+		byID[id] = m
+	}
+	inboundMutationLocksMu.Unlock()
+	for _, m := range locks {
+		m.Lock()
+	}
+	var once sync.Once
+	return byID, func() {
+		once.Do(func() {
+			for i := len(locks) - 1; i >= 0; i-- {
+				locks[i].Unlock()
+			}
+		})
+	}
+}
+
+// compactAddOrphansBatched runs the rotating 400-entry bounded orphan cleanup
+// across spliced inbounds inside the serialized writer, deduplicating DB probes.
+func compactAddOrphansBatched(
+	tx *gorm.DB,
+	idxByID map[int]*fastSettingsIndex,
+	locks map[int]*inboundMutationLock,
+	ids []int,
+) (map[int]*fastSettingsIndex, map[int]int, map[int]bool, error) {
+	const budget = 400
+	type windowInfo struct {
+		offset  int
+		end     int
+		wrapped bool
+	}
+	windows := make(map[int]windowInfo, len(ids))
+	missing := make(map[string]struct{})
+	emails := make([]string, 0, budget)
+	for _, id := range ids {
+		idx := idxByID[id]
+		if idx == nil || !idx.canSplice() || len(idx.spans) == 0 {
+			continue
+		}
+		offset := 0
+		if lk := locks[id]; lk != nil {
+			offset = lk.orphanOffset
+		}
+		if offset >= len(idx.spans) {
+			offset = 0
+		}
+		end := min(offset+budget, len(idx.spans))
+		windows[id] = windowInfo{offset: offset, end: end, wrapped: end == len(idx.spans)}
+		for i := offset; i < end; i++ {
+			em := idx.spans[i].email
+			if em == "" {
+				continue
+			}
+			if _, seen := missing[em]; !seen {
+				missing[em] = struct{}{}
+				emails = append(emails, em)
+			}
+		}
+	}
+	if len(emails) > 0 {
+		for start := 0; start < len(emails); start += budget {
+			end := min(start+budget, len(emails))
+			var found []string
+			if err := tx.Model(&model.ClientRecord{}).Where("email IN ?", emails[start:end]).Pluck("email", &found).Error; err != nil {
+				return idxByID, nil, nil, err
+			}
+			for _, em := range found {
+				delete(missing, em)
+			}
+		}
+	}
+	nextOffsets := make(map[int]int, len(windows))
+	pruned := make(map[int]bool)
+	for _, id := range ids {
+		w, ok := windows[id]
+		if !ok {
+			continue
+		}
+		idx := idxByID[id]
+		var dropPos map[int]struct{}
+		if len(missing) > 0 {
+			for i := w.offset; i < w.end; i++ {
+				if _, orphan := missing[idx.spans[i].email]; orphan {
+					if dropPos == nil {
+						dropPos = make(map[int]struct{})
+					}
+					dropPos[i] = struct{}{}
+				}
+			}
+		}
+		next := w.end - len(dropPos)
+		if w.wrapped {
+			next = 0
+		}
+		nextOffsets[id] = next
+		if len(dropPos) > 0 {
+			_, newIdx := idx.spliceRemove(dropPos)
+			idxByID[id] = newIdx
+			pruned[id] = true
+		}
+	}
+	return idxByID, nextOffsets, pruned, nil
+}
+
 // compactAddOrphans checks one rotating window of old settings entries per add.
 // The caller holds the inbound lock and runs the check on the serialized writer.
 func compactAddOrphans(tx *gorm.DB, clients []any, offset int) ([]any, int, error) {

@@ -666,3 +666,80 @@ func TestXrayAPI_E2E_WireguardPeerRemovedByKey(t *testing.T) {
 		t.Fatalf("peers after repeating the removal = %v, want %v", got, want)
 	}
 }
+
+// The batch workers share one gRPC channel into a real core: a registration that is lost,
+// doubled or left behind there is invisible to a fake handler service.
+func TestXrayAPI_E2E_BatchUsers(t *testing.T) {
+	c := startE2ECore(t, []any{
+		map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "vless", "tag": "batch-vless",
+			"settings": map[string]any{"clients": []any{}, "decryption": "none"},
+		},
+		map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "shadowsocks", "tag": "batch-ss",
+			"settings": map[string]any{
+				"method": "aes-256-gcm", "network": "tcp,udp",
+				"clients": []any{map[string]any{"method": "aes-256-gcm", "password": "seed-pw", "email": "seed-ss"}},
+			},
+		},
+	})
+
+	const total = 200
+	adds := make([]UserAddOp, total)
+	var all, even, odd []string
+	for i := range adds {
+		email := fmt.Sprintf("user-%03d@e2e", i)
+		adds[i] = UserAddOp{Replace: true, User: panelUser(email, map[string]any{
+			"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1),
+		})}
+		all = append(all, email)
+		if i%2 == 0 {
+			even = append(even, email)
+		} else {
+			odd = append(odd, email)
+		}
+	}
+	for i, err := range c.api.AddUsers("vless", "batch-vless", adds, 4) {
+		if err != nil {
+			t.Fatalf("AddUsers[%d]: %v", i, err)
+		}
+	}
+	if got := e2eInboundEmails(t, c, "batch-vless"); !slices.Equal(got, all) {
+		t.Fatalf("core holds %d vless users after the batch add, want the %d sent", len(got), total)
+	}
+
+	removals := append(slices.Clone(even), "ghost@e2e")
+	errs := c.api.RemoveUsers("batch-vless", removals, 4)
+	for i, err := range errs[:len(even)] {
+		if err != nil {
+			t.Fatalf("RemoveUsers[%s]: %v", removals[i], err)
+		}
+	}
+	if ghost := errs[len(even)]; ghost == nil || !IsMissingHandlerErr(ghost) {
+		t.Fatalf("removing an absent user in a batch = %v, want its own missing-user error", ghost)
+	}
+	if got := e2eInboundEmails(t, c, "batch-vless"); !slices.Equal(got, odd) {
+		t.Fatalf("after removing every even user the core holds %d users, want exactly the %d odd ones", len(got), len(odd))
+	}
+
+	// Legacy shadowsocks accepts a second registration of one email; Replace is what prevents it.
+	ssAdd := func(email string, replace bool) error {
+		user := map[string]any{"email": email, "password": "pw", "cipher": "aes-256-gcm"}
+		return c.api.AddUsers("shadowsocks", "batch-ss", []UserAddOp{{User: user, Replace: replace}}, 4)[0]
+	}
+	for range 2 {
+		if err := ssAdd("replaced-ss", true); err != nil {
+			t.Fatalf("AddUsers(replace): %v", err)
+		}
+		if err := ssAdd("stacked-ss", false); err != nil {
+			t.Fatalf("AddUsers(no replace): %v", err)
+		}
+	}
+	want := []string{"replaced-ss", "seed-ss", "stacked-ss", "stacked-ss"}
+	if got := e2eInboundEmails(t, c, "batch-ss"); !slices.Equal(got, want) {
+		t.Fatalf("legacy shadowsocks registrations = %v, want %v", got, want)
+	}
+	if !c.alive() {
+		t.Fatal("the core died during the batch")
+	}
+}

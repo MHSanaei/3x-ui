@@ -215,8 +215,9 @@ func runSerializedTx(fn func(tx *gorm.DB) error) error {
 // afterCommit runs on the writer in commit order and must not wait or perform I/O.
 func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 	return submitTrafficWrite(func() error {
+		db := database.GetDB()
 		state := &serializedTx{}
-		err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
@@ -226,6 +227,7 @@ func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 		if err == nil {
 			// Still on the writer, so no node merge runs between the commit and the lift.
 			withdrawClientTombstones(state.createdClientEmails...)
+			applySerializedTxSettingsCacheOps(db, state.settingsCacheOps)
 			if afterCommit != nil {
 				afterCommit()
 			}
@@ -237,6 +239,27 @@ func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 // serializedTx carries what may only take effect once its transaction commits.
 type serializedTx struct {
 	createdClientEmails []string
+	settingsCacheOps    map[int]*fastSettingsIndex
+}
+
+func (s *serializedTx) stageSettingsCache(inboundId int, idx *fastSettingsIndex) {
+	if s == nil {
+		return
+	}
+	if s.settingsCacheOps == nil {
+		s.settingsCacheOps = make(map[int]*fastSettingsIndex)
+	}
+	s.settingsCacheOps[inboundId] = idx
+}
+
+func (s *serializedTx) markSettingsDirty(inboundId int) {
+	if s == nil {
+		return
+	}
+	if s.settingsCacheOps == nil {
+		s.settingsCacheOps = make(map[int]*fastSettingsIndex)
+	}
+	s.settingsCacheOps[inboundId] = nil
 }
 
 func serializedTxOf(tx *gorm.DB) *serializedTx {

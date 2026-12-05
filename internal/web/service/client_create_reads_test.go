@@ -38,6 +38,12 @@ func trackInboundSettingsReads(t testing.TB) *inboundSettingsReads {
 		switch dest := tx.Statement.Dest.(type) {
 		case *model.Inbound:
 			reads.sizes = append(reads.sizes, len(dest.Settings))
+		case *[]*model.Inbound:
+			for _, ib := range *dest {
+				if ib != nil {
+					reads.sizes = append(reads.sizes, len(ib.Settings))
+				}
+			}
 		case *[]string:
 			for _, settings := range *dest {
 				reads.sizes = append(reads.sizes, len(settings))
@@ -75,9 +81,9 @@ func TestClientCreateReadsInboundSettingsOnlyForMutation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []int{0, len(ib.Settings), len(ib.Settings)}
+	want := []int{len(ib.Settings)}
 	if !slices.Equal(reads.sizes, want) {
-		t.Fatalf("inbound settings bytes by read = %v, want %v (preparation, locked read, transaction guard)", reads.sizes, want)
+		t.Fatalf("inbound settings bytes by read = %v, want %v (single transactional read)", reads.sizes, want)
 	}
 	if client, found := settingsClient(t, ib.Id, "create-reads@example.test"); !found || client.Flow != flow {
 		t.Fatalf("encrypted VLESS inbound saved flow %q, want %q", client.Flow, flow)

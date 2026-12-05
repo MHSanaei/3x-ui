@@ -127,6 +127,20 @@ func withClientSyncSavepoint(tx *gorm.DB, sync func() error) (rejected, fatal er
 	return rejected, nil
 }
 
+type inboundClientDelta struct {
+	inboundId    int
+	protocol     model.Protocol
+	nodeID       *int
+	hasMeta      bool
+	changed      []model.Client
+	detachEmails []string
+}
+
+type inboundClientMeta struct {
+	protocol model.Protocol
+	nodeID   *int
+}
+
 // ApplyInboundClientDelta persists only the clients an edit actually changed
 // plus the emails it detached, leaving every other link on the inbound alone —
 // the whole point being that a one-client edit must not rewrite the inbound's
@@ -135,56 +149,116 @@ func (s *ClientService) ApplyInboundClientDelta(tx *gorm.DB, inboundId int, chan
 	return s.syncInboundClients(tx, inboundId, changed, detachEmails, false, nil)
 }
 
+// ApplyMultiInboundClientDelta persists per-inbound client deltas across multiple
+// inbounds in one batched pass through the shared syncInboundDeltas engine.
+func (s *ClientService) ApplyMultiInboundClientDelta(tx *gorm.DB, deltas []inboundClientDelta) error {
+	return s.syncInboundDeltas(tx, deltas, false, nil)
+}
+
 type nodeInboundSyncResult struct {
 	detached []int
 }
 
 func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients []model.Client, detachEmails []string, prune bool, node *nodeInboundSyncResult) error {
-	if err := validateClientsRenewal(clients); err != nil {
-		return err
+	return s.syncInboundDeltas(tx, []inboundClientDelta{{
+		inboundId:    inboundId,
+		changed:      clients,
+		detachEmails: detachEmails,
+	}}, prune, node)
+}
+
+type inboundLinkSpec struct {
+	inboundId    int
+	nodeID       *int
+	wantedFlow   map[int]string
+	wantedIds    []int
+	detachEmails []string
+}
+
+func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDelta, prune bool, node *nodeInboundSyncResult) error {
+	if len(deltas) == 0 {
+		return nil
 	}
 	if tx == nil {
 		tx = database.GetDB()
 	}
 
+	metaByInbound := make(map[int]inboundClientMeta, len(deltas))
+	var missingMetaIDs []int
 	groupNames := make(map[string]string)
-	for i := range clients {
-		name := strings.TrimSpace(clients[i].Group)
-		if name == "" {
-			continue
+	for i := range deltas {
+		if err := validateClientsRenewal(deltas[i].changed); err != nil {
+			return err
 		}
-		canonical, ok := groupNames[name]
-		if !ok {
-			group, err := database.EnsureClientGroup(tx, name)
-			if err != nil {
+		for j := range deltas[i].changed {
+			name := strings.TrimSpace(deltas[i].changed[j].Group)
+			if name == "" {
+				continue
+			}
+			canonical, ok := groupNames[name]
+			if !ok {
+				group, err := database.EnsureClientGroup(tx, name)
+				if err != nil {
+					return err
+				}
+				canonical = group.Name
+				groupNames[name] = canonical
+			}
+			deltas[i].changed[j].Group = canonical
+		}
+		if deltas[i].hasMeta {
+			metaByInbound[deltas[i].inboundId] = inboundClientMeta{
+				protocol: deltas[i].protocol,
+				nodeID:   deltas[i].nodeID,
+			}
+		} else if _, ok := metaByInbound[deltas[i].inboundId]; !ok {
+			missingMetaIDs = append(missingMetaIDs, deltas[i].inboundId)
+		}
+	}
+	if len(missingMetaIDs) > 0 {
+		for _, batch := range chunkInts(uniqueInts(missingMetaIDs), sqlInChunk) {
+			var rows []struct {
+				Id       int
+				Protocol model.Protocol
+				NodeID   *int
+			}
+			if err := tx.Model(&model.Inbound{}).Select("id, protocol, node_id").Where("id IN ?", batch).Find(&rows).Error; err != nil {
 				return err
 			}
-			canonical = group.Name
-			groupNames[name] = canonical
+			for _, r := range rows {
+				metaByInbound[r.Id] = inboundClientMeta{protocol: r.Protocol, nodeID: r.NodeID}
+			}
 		}
-		clients[i].Group = canonical
 	}
 
-	var inbound model.Inbound
-	if err := tx.Select("protocol", "node_id").Where("id = ?", inboundId).Take(&inbound).Error; err != nil {
-		return err
-	}
-	if err := s.validateProtocolClients(tx, inbound.Protocol, inboundId, clients, detachEmails, prune); err != nil {
-		return err
+	anyTUIC := false
+	for i := range deltas {
+		meta, ok := metaByInbound[deltas[i].inboundId]
+		if !ok {
+			return gorm.ErrRecordNotFound
+		}
+		if meta.protocol == model.TUIC {
+			anyTUIC = true
+		}
+		if err := s.validateProtocolClients(tx, meta.protocol, deltas[i].inboundId, deltas[i].changed, deltas[i].detachEmails, prune); err != nil {
+			return err
+		}
 	}
 
-	emails := make([]string, 0, len(clients))
-	seen := make(map[string]struct{}, len(clients))
-	for i := range clients {
-		email := strings.TrimSpace(clients[i].Email)
-		if email == "" {
-			continue
+	emails := make([]string, 0)
+	seen := make(map[string]struct{})
+	for i := range deltas {
+		for j := range deltas[i].changed {
+			email := strings.TrimSpace(deltas[i].changed[j].Email)
+			if email == "" {
+				continue
+			}
+			if _, ok := seen[email]; ok {
+				continue
+			}
+			seen[email] = struct{}{}
+			emails = append(emails, email)
 		}
-		if _, ok := seen[email]; ok {
-			continue
-		}
-		seen[email] = struct{}{}
-		emails = append(emails, email)
 	}
 
 	existing := make(map[string]*model.ClientRecord, len(emails))
@@ -201,67 +275,78 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		}
 	}
 
-	isTunnel := inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG
-	var onLowerTunnel, onLowerWireguard map[int]struct{}
-	if isTunnel && len(existing) > 0 {
-		ids := make([]int, 0, len(existing))
-		for _, row := range existing {
-			ids = append(ids, row.Id)
-		}
-		var err error
-		if onLowerTunnel, err = clientsOnLowerTunnel(tx, inboundId, inbound.NodeID, ids, []model.Protocol{model.WireGuard, model.AmneziaWG}); err != nil {
-			return err
-		}
-		if inbound.Protocol == model.WireGuard {
-			if onLowerWireguard, err = clientsOnLowerTunnel(tx, inboundId, inbound.NodeID, ids, []model.Protocol{model.WireGuard}); err != nil {
-				return err
+	owners, err := resolveTunnelClientOwners(tx, deltas, metaByInbound, existing, prune)
+	if err != nil {
+		return err
+	}
+
+	idByEmail := make(map[string]int, len(emails))
+	beforeByEmail := make(map[string]model.ClientRecord, len(existing))
+	for em, row := range existing {
+		beforeByEmail[em] = *row
+	}
+	touchedExisting := make([]string, 0, len(existing))
+	touchedSeen := make(map[string]struct{}, len(existing))
+	pending := make(map[string]*model.ClientRecord, len(emails))
+	toCreate := make([]*model.ClientRecord, 0, len(emails))
+
+	for i := range deltas {
+		ibID := deltas[i].inboundId
+
+		for j := range deltas[i].changed {
+			email := strings.TrimSpace(deltas[i].changed[j].Email)
+			if email == "" {
+				continue
+			}
+			incoming := deltas[i].changed[j].ToRecord()
+			// ToRecord copies the raw email; store the trimmed key this function looks up by.
+			incoming.Email = email
+			incoming.ClientHostRuleIds = model.NormalizeClientHostRuleIds(incoming.ClientHostRuleIds)
+			owner := owners[email]
+			ownsPeer := owner.peer.inboundID == ibID
+			ownsDevices := owner.devices.inboundID == ibID
+			row, ok := existing[email]
+			if !ok {
+				// Pending rows have no previous owner; preserve the initial record
+				// behavior for fields without any owning tunnel in this batch.
+				ownsPeer = ownsPeer || owner.peer.inboundID == 0
+				ownsDevices = ownsDevices || owner.devices.inboundID == 0
+				if prev, dup := pending[email]; !dup {
+					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, ownsPeer, ownsDevices)
+					pending[email] = incoming
+					toCreate = append(toCreate, incoming)
+				} else {
+					before := *prev
+					applyClientRecordMerge(prev, incoming)
+					keepTunnelOwnedFields(prev, &before, ownsPeer, ownsDevices)
+					prev.UpdatedAt = max(incoming.UpdatedAt, before.UpdatedAt)
+				}
+				continue
+			}
+
+			stepBefore := *row
+			if node != nil {
+				incoming.Comment = beforeByEmail[email].Comment
+			}
+			applyClientRecordMerge(row, incoming)
+			keepLinkOwnedFields(row, &stepBefore, ownsPeer, ownsDevices)
+			row.UpdatedAt = max(incoming.UpdatedAt, row.UpdatedAt)
+
+			idByEmail[email] = row.Id
+			if _, seenT := touchedSeen[email]; !seenT {
+				touchedSeen[email] = struct{}{}
+				touchedExisting = append(touchedExisting, email)
 			}
 		}
 	}
 
-	idByEmail := make(map[string]int, len(emails))
-	pending := make(map[string]*model.ClientRecord, len(emails))
-	toCreate := make([]*model.ClientRecord, 0, len(emails))
-	for i := range clients {
-		email := strings.TrimSpace(clients[i].Email)
-		if email == "" {
-			continue
-		}
-
-		incoming := clients[i].ToRecord()
-		// ToRecord copies the raw email; store the trimmed key this function
-		// looks up by, or a padded email is inserted and never found again.
-		incoming.Email = email
-		incoming.ClientHostRuleIds = model.NormalizeClientHostRuleIds(incoming.ClientHostRuleIds)
-		row, ok := existing[email]
-		if !ok {
-			if _, dup := pending[email]; !dup {
-				pending[email] = incoming
-				toCreate = append(toCreate, incoming)
-			}
-			continue
-		}
-
-		before := *row
-		if node != nil {
-			incoming.Comment = before.Comment
-		}
-		applyClientRecordMerge(row, incoming)
-		_, outranked := onLowerTunnel[row.Id]
-		_, wireguardOutranked := onLowerWireguard[row.Id]
-		keepLinkOwnedFields(row, &before, isTunnel && !outranked, inbound.Protocol == model.WireGuard && !wireguardOutranked)
-		preservedUpdatedAt := max(incoming.UpdatedAt, row.UpdatedAt)
-		row.UpdatedAt = preservedUpdatedAt
-
-		idByEmail[email] = row.Id
-
-		// DeepEqual: ClientRecord now carries a slice (ClientHostRuleIds)
-		// and is no longer ==-comparable.
-		if reflect.DeepEqual(*row, before) {
+	for _, email := range touchedExisting {
+		row := existing[email]
+		if reflect.DeepEqual(*row, beforeByEmail[email]) {
 			continue
 		}
 		// Keep GORM's save hooks and serializers while writing the agreed timestamp once.
-		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(preservedUpdatedAt) }})
+		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(row.UpdatedAt) }})
 		if node != nil {
 			// An operator can change the note while this node merge is open.
 			save = save.Omit("Comment")
@@ -296,39 +381,96 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 		}
 	}
 
-	wantedFlow := make(map[int]string, len(clients))
-	wantedIds := make([]int, 0, len(clients))
-	for i := range clients {
-		email := strings.TrimSpace(clients[i].Email)
-		if email == "" {
-			continue
+	specs := make([]inboundLinkSpec, len(deltas))
+	inboundIDs := make([]int, 0, len(deltas))
+	allWantedSet := make(map[int]struct{})
+	allWantedIDs := make([]int, 0)
+	for i := range deltas {
+		d := deltas[i]
+		meta := metaByInbound[d.inboundId]
+		inboundIDs = append(inboundIDs, d.inboundId)
+		wantedFlow := make(map[int]string, len(d.changed))
+		wantedIds := make([]int, 0, len(d.changed))
+		for j := range d.changed {
+			email := strings.TrimSpace(d.changed[j].Email)
+			if email == "" {
+				continue
+			}
+			id, ok := idByEmail[email]
+			if !ok {
+				continue
+			}
+			if _, dup := wantedFlow[id]; dup {
+				continue
+			}
+			wantedFlow[id] = d.changed[j].Flow
+			wantedIds = append(wantedIds, id)
+			if _, seenW := allWantedSet[id]; !seenW {
+				allWantedSet[id] = struct{}{}
+				allWantedIDs = append(allWantedIDs, id)
+			}
 		}
-		id, ok := idByEmail[email]
-		if !ok {
-			continue
+		specs[i] = inboundLinkSpec{
+			inboundId:    d.inboundId,
+			nodeID:       meta.nodeID,
+			wantedFlow:   wantedFlow,
+			wantedIds:    wantedIds,
+			detachEmails: d.detachEmails,
 		}
-		if _, dup := wantedFlow[id]; dup {
-			continue
-		}
-		wantedFlow[id] = clients[i].Flow
-		wantedIds = append(wantedIds, id)
 	}
 
-	relinked, detached, err := s.reconcileInboundLinks(tx, inboundId, inbound.NodeID, wantedFlow, wantedIds, detachEmails, prune)
+	relinked, detached, err := s.reconcileInboundLinksBatch(tx, specs, allWantedIDs, prune)
 	if err != nil {
 		return err
 	}
 	if err := settleRecordFlows(tx, relinked); err != nil {
 		return err
 	}
+	if err := checkTuicDuplicateUUIDs(tx, uniqueInts(inboundIDs), allWantedIDs, anyTUIC); err != nil {
+		return err
+	}
 
-	affected := map[int]struct{}{inboundId: {}}
-	for _, ids := range chunkInts(wantedIds, sqlInChunk) {
-		var inboundIDs []int
-		if err := tx.Model(&model.ClientInbound{}).Distinct("inbound_id").Where("client_id IN ?", ids).Pluck("inbound_id", &inboundIDs).Error; err != nil {
+	var marked []int
+	for _, row := range existing {
+		if row.SyncOrphanedAt > 0 {
+			marked = append(marked, row.Id)
+		}
+	}
+	if err := clearSyncOrphanMarks(tx, marked); err != nil {
+		return err
+	}
+
+	// A failed validation can roll back the row while the outer transaction commits.
+	liftTombstonesOnCommit(tx, toCreate)
+	if node != nil {
+		node.detached = detached
+	}
+	return nil
+}
+
+func checkTuicDuplicateUUIDs(tx *gorm.DB, inboundIDs, clientIDs []int, anyTUIC bool) error {
+	if !anyTUIC && len(clientIDs) == 0 {
+		return nil
+	}
+	if !anyTUIC {
+		var hasTUIC int
+		if err := tx.Model(&model.Inbound{}).Select("1").Where("protocol = ?", model.TUIC).Limit(1).Scan(&hasTUIC).Error; err != nil {
 			return err
 		}
-		for _, id := range inboundIDs {
+		if hasTUIC != 1 {
+			return nil
+		}
+	}
+	affected := make(map[int]struct{}, len(inboundIDs))
+	for _, id := range inboundIDs {
+		affected[id] = struct{}{}
+	}
+	for _, ids := range chunkInts(clientIDs, sqlInChunk) {
+		var linkedIDs []int
+		if err := tx.Model(&model.ClientInbound{}).Distinct("inbound_id").Where("client_id IN ?", ids).Pluck("inbound_id", &linkedIDs).Error; err != nil {
+			return err
+		}
+		for _, id := range linkedIDs {
 			affected[id] = struct{}{}
 		}
 	}
@@ -352,123 +494,168 @@ func (s *ClientService) syncInboundClients(tx *gorm.DB, inboundId int, clients [
 			return fmt.Errorf("TUIC: duplicate client UUID within inbound")
 		}
 	}
-
-	var marked []int
-	for _, row := range existing {
-		if row.SyncOrphanedAt > 0 {
-			marked = append(marked, row.Id)
-		}
-	}
-	if err := clearSyncOrphanMarks(tx, marked); err != nil {
-		return err
-	}
-
-	// A failed validation can roll back the row while the outer transaction commits.
-	liftTombstonesOnCommit(tx, toCreate)
-	if node != nil {
-		node.detached = detached
-	}
 	return nil
 }
 
-// reconcileInboundLinks writes only the client_inbounds rows that differ and returns
-// affected and detached client IDs. Only full sync prunes links absent from wantedFlow.
-func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, nodeID *int, wantedFlow map[int]string, wantedIds []int, detachEmails []string, prune bool) (relinked, detached []int, err error) {
+// reconcileInboundLinksBatch writes only the client_inbounds rows that differ across
+// one or many inbounds. Only single-inbound full sync (prune=true) drops absent links.
+func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundLinkSpec, allWantedIDs []int, prune bool) (relinked, detached []int, err error) {
+	if len(specs) == 0 {
+		return nil, nil, nil
+	}
+	inboundIDs := make([]int, 0, len(specs))
+	detachEmailSet := make(map[string]struct{})
+	detachEmailsAll := make([]string, 0)
+	for _, sp := range specs {
+		inboundIDs = append(inboundIDs, sp.inboundId)
+		for _, em := range sp.detachEmails {
+			if em == "" {
+				continue
+			}
+			if _, ok := detachEmailSet[em]; !ok {
+				detachEmailSet[em] = struct{}{}
+				detachEmailsAll = append(detachEmailsAll, em)
+			}
+		}
+	}
+	uniqueIbIDs := uniqueInts(inboundIDs)
+
 	var current []model.ClientInbound
 	if prune {
-		if err := tx.Where("inbound_id = ?", inboundId).Find(&current).Error; err != nil {
-			return nil, nil, err
-		}
-	} else {
-		for _, batch := range chunkInts(wantedIds, sqlInChunk) {
+		for _, batch := range chunkInts(uniqueIbIDs, sqlInChunk) {
 			var rows []model.ClientInbound
-			if err := tx.Where("inbound_id = ? AND client_id IN ?", inboundId, batch).Find(&rows).Error; err != nil {
+			if err := tx.Where("inbound_id IN ?", batch).Find(&rows).Error; err != nil {
 				return nil, nil, err
 			}
 			current = append(current, rows...)
 		}
-	}
-
-	var toDelete []int
-	toUpdate := make(map[string][]int)
-	have := make(map[int]struct{}, len(current))
-	for _, link := range current {
-		have[link.ClientId] = struct{}{}
-		flow, keep := wantedFlow[link.ClientId]
-		if !keep {
-			if prune {
-				toDelete = append(toDelete, link.ClientId)
+	} else if len(allWantedIDs) > 0 {
+		for _, ibBatch := range chunkInts(uniqueIbIDs, sqlInChunk) {
+			for _, cidBatch := range chunkInts(allWantedIDs, sqlInChunk) {
+				var rows []model.ClientInbound
+				if err := tx.Where("inbound_id IN ? AND client_id IN ?", ibBatch, cidBatch).Find(&rows).Error; err != nil {
+					return nil, nil, err
+				}
+				current = append(current, rows...)
 			}
-			continue
-		}
-		// Plain compare, not non-empty-wins: clearing a flow must persist "".
-		if flow != link.FlowOverride {
-			toUpdate[flow] = append(toUpdate[flow], link.ClientId)
 		}
 	}
 
-	if len(detachEmails) > 0 {
-		for _, batch := range chunkStrings(detachEmails, sqlInChunk) {
-			var ids []int
-			if err := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).Pluck("id", &ids).Error; err != nil {
+	detachIDByEmail := make(map[string]int, len(detachEmailsAll))
+	if len(detachEmailsAll) > 0 {
+		for _, batch := range chunkStrings(detachEmailsAll, sqlInChunk) {
+			var rows []struct {
+				Id    int
+				Email string
+			}
+			if err := tx.Model(&model.ClientRecord{}).Select("id, email").Where("email IN ?", batch).Find(&rows).Error; err != nil {
 				return nil, nil, err
 			}
-			for _, id := range ids {
-				if _, keep := wantedFlow[id]; !keep {
-					toDelete = append(toDelete, id)
+			for _, r := range rows {
+				detachIDByEmail[r.Email] = r.Id
+			}
+		}
+	}
+
+	currentByIb := make(map[int][]model.ClientInbound, len(uniqueIbIDs))
+	for _, link := range current {
+		currentByIb[link.InboundId] = append(currentByIb[link.InboundId], link)
+	}
+
+	toDeleteByIb := make(map[int][]int)
+	toUpdateByFlow := make(map[string]map[int][]int)
+	toInsert := make([]model.ClientInbound, 0, len(allWantedIDs))
+	reattachedByNode := make(map[int][]int)
+	var allDeleted []int
+	var allRelinked []int
+
+	for _, sp := range specs {
+		have := make(map[int]struct{}, len(currentByIb[sp.inboundId]))
+		var delIDs []int
+		for _, link := range currentByIb[sp.inboundId] {
+			have[link.ClientId] = struct{}{}
+			flow, keep := sp.wantedFlow[link.ClientId]
+			if !keep {
+				if prune {
+					delIDs = append(delIDs, link.ClientId)
+				}
+				continue
+			}
+			// Plain compare, not non-empty-wins: clearing a flow must persist "".
+			if flow != link.FlowOverride {
+				byIb := toUpdateByFlow[flow]
+				if byIb == nil {
+					byIb = make(map[int][]int)
+					toUpdateByFlow[flow] = byIb
+				}
+				byIb[sp.inboundId] = append(byIb[sp.inboundId], link.ClientId)
+				allRelinked = append(allRelinked, link.ClientId)
+			}
+		}
+		for _, em := range sp.detachEmails {
+			if id, ok := detachIDByEmail[em]; ok {
+				if _, keep := sp.wantedFlow[id]; !keep {
+					delIDs = append(delIDs, id)
+				}
+			}
+		}
+		if len(delIDs) > 0 {
+			toDeleteByIb[sp.inboundId] = append(toDeleteByIb[sp.inboundId], delIDs...)
+			allDeleted = append(allDeleted, delIDs...)
+			allRelinked = append(allRelinked, delIDs...)
+		}
+		for _, id := range sp.wantedIds {
+			if _, exists := have[id]; exists {
+				continue
+			}
+			toInsert = append(toInsert, model.ClientInbound{
+				ClientId:     id,
+				InboundId:    sp.inboundId,
+				FlowOverride: sp.wantedFlow[id],
+			})
+			allRelinked = append(allRelinked, id)
+			if sp.nodeID != nil {
+				reattachedByNode[*sp.nodeID] = append(reattachedByNode[*sp.nodeID], id)
+			}
+		}
+	}
+
+	allDeleted = uniqueInts(allDeleted)
+	// A restored, still-attached client must lose its legacy mark before it loses its link.
+	if err := clearSyncOrphanMarks(tx, allDeleted); err != nil {
+		return nil, nil, err
+	}
+	for ibId, cids := range toDeleteByIb {
+		for _, batch := range chunkInts(uniqueInts(cids), sqlInChunk) {
+			if err := tx.Where("inbound_id = ? AND client_id IN ?", ibId, batch).
+				Delete(&model.ClientInbound{}).Error; err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	for flow, byIb := range toUpdateByFlow {
+		for ibId, cids := range byIb {
+			for _, batch := range chunkInts(uniqueInts(cids), sqlInChunk) {
+				if err := tx.Model(&model.ClientInbound{}).
+					Where("inbound_id = ? AND client_id IN ?", ibId, batch).
+					Update("flow_override", flow).Error; err != nil {
+					return nil, nil, err
 				}
 			}
 		}
 	}
-
-	toInsert := make([]model.ClientInbound, 0, len(wantedIds))
-	for _, id := range wantedIds {
-		if _, exists := have[id]; exists {
-			continue
-		}
-		toInsert = append(toInsert, model.ClientInbound{
-			ClientId:     id,
-			InboundId:    inboundId,
-			FlowOverride: wantedFlow[id],
-		})
-	}
-
-	// A restored, still-attached client must lose its legacy mark before it loses its link.
-	if err := clearSyncOrphanMarks(tx, toDelete); err != nil {
-		return nil, nil, err
-	}
-	for _, batch := range chunkInts(toDelete, sqlInChunk) {
-		if err := tx.Where("inbound_id = ? AND client_id IN ?", inboundId, batch).
-			Delete(&model.ClientInbound{}).Error; err != nil {
-			return nil, nil, err
-		}
-	}
-	for flow, ids := range toUpdate {
-		for _, batch := range chunkInts(ids, sqlInChunk) {
-			if err := tx.Model(&model.ClientInbound{}).
-				Where("inbound_id = ? AND client_id IN ?", inboundId, batch).
-				Update("flow_override", flow).Error; err != nil {
-				return nil, nil, err
-			}
-		}
-	}
 	if len(toInsert) > 0 {
-		// The delete this replaced also serialized concurrent syncs of one
-		// inbound; without the clause a racing node poll aborts its whole tx.
+		// OnConflict avoids aborting a racing node poll on concurrent syncs of one inbound.
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "client_id"}, {Name: "inbound_id"}},
 			DoUpdates: clause.AssignmentColumns([]string{"flow_override"}),
 		}).CreateInBatches(toInsert, 200).Error; err != nil {
 			return nil, nil, err
 		}
-		if nodeID != nil {
-			reattached := make([]int, 0, len(toInsert))
-			for _, link := range toInsert {
-				reattached = append(reattached, link.ClientId)
-			}
-			for _, batch := range chunkInts(reattached, sqlInChunk) {
+		for nodeID, reattached := range reattachedByNode {
+			for _, batch := range chunkInts(uniqueInts(reattached), sqlInChunk) {
 				emails := tx.Model(&model.ClientRecord{}).Select("email").Where("id IN ?", batch)
-				if err := tx.Where("node_id = ? AND email IN (?)", *nodeID, emails).
+				if err := tx.Where("node_id = ? AND email IN (?)", nodeID, emails).
 					Delete(&model.NodePendingClientDelete{}).Error; err != nil {
 					return nil, nil, err
 				}
@@ -476,20 +663,17 @@ func (s *ClientService) reconcileInboundLinks(tx *gorm.DB, inboundId int, nodeID
 		}
 	}
 
-	relinked = append([]int(nil), toDelete...)
-	for _, ids := range toUpdate {
-		relinked = append(relinked, ids...)
-	}
-	for _, link := range toInsert {
-		relinked = append(relinked, link.ClientId)
-	}
-	return relinked, toDelete, nil
+	return uniqueInts(allRelinked), allDeleted, nil
 }
 
-// keepLinkOwnedFields undoes the merge of the record fields one inbound cannot decide
-// alone, or syncing a client's inbounds in turn rewrites the record back and forth.
+// keepLinkOwnedFields preserves the canonical flow and the fields owned by other links.
 func keepLinkOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
 	row.Flow = before.Flow
+	keepTunnelOwnedFields(row, before, ownsTunnelPeer, ownsWireguardDevices)
+}
+
+// keepTunnelOwnedFields prevents a non-owning inbound from replacing shared tunnel fields.
+func keepTunnelOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWireguardDevices bool) {
 	if !ownsWireguardDevices {
 		row.WireguardDevices = model.CloneWireguardDevices(before.WireguardDevices)
 		row.WgDeviceLimit = before.WgDeviceLimit
@@ -504,29 +688,104 @@ func keepLinkOwnedFields(row, before *model.ClientRecord, ownsTunnelPeer, ownsWi
 	row.KeepAlive = before.KeepAlive
 }
 
-// clientsOnLowerTunnel returns the clients also attached to a higher-ranked WireGuard/AmneziaWG
-// inbound, which owns their record's peer fields: a master-local one first, then the lowest id.
-func clientsOnLowerTunnel(tx *gorm.DB, inboundId int, nodeID *int, clientIds []int, protocols []model.Protocol) (map[int]struct{}, error) {
-	outranks := "inbounds.node_id IS NULL AND client_inbounds.inbound_id < ?"
-	if nodeID != nil {
-		outranks = "(inbounds.node_id IS NULL OR client_inbounds.inbound_id < ?)"
+type tunnelOwner struct {
+	inboundID int
+	local     bool
+}
+
+func (o tunnelOwner) outranks(other tunnelOwner) bool {
+	if other.inboundID == 0 {
+		return true
 	}
-	out := make(map[int]struct{})
-	for _, batch := range chunkInts(clientIds, sqlInChunk) {
-		var ids []int
+	if o.local != other.local {
+		return o.local
+	}
+	return o.inboundID < other.inboundID
+}
+
+type tunnelClientOwners struct {
+	peer    tunnelOwner
+	devices tunnelOwner
+}
+
+func (o tunnelClientOwners) consider(inboundID int, meta inboundClientMeta) tunnelClientOwners {
+	candidate := tunnelOwner{inboundID: inboundID, local: meta.nodeID == nil}
+	if candidate.outranks(o.peer) {
+		o.peer = candidate
+	}
+	if meta.protocol == model.WireGuard && candidate.outranks(o.devices) {
+		o.devices = candidate
+	}
+	return o
+}
+
+// resolveTunnelClientOwners ranks the union of incoming and retained links. Peer
+// fields are shared with AmneziaWG, while devices belong only to WireGuard.
+func resolveTunnelClientOwners(tx *gorm.DB, deltas []inboundClientDelta, metaByInbound map[int]inboundClientMeta, existing map[string]*model.ClientRecord, prune bool) (map[string]tunnelClientOwners, error) {
+	owners := make(map[string]tunnelClientOwners)
+	linkChanges := make(map[int]map[string]bool)
+	for _, d := range deltas {
+		meta := metaByInbound[d.inboundId]
+		if meta.protocol != model.WireGuard && meta.protocol != model.AmneziaWG {
+			continue
+		}
+		changes := linkChanges[d.inboundId]
+		if changes == nil {
+			changes = make(map[string]bool, len(d.detachEmails)+len(d.changed))
+			linkChanges[d.inboundId] = changes
+		}
+		for _, email := range d.detachEmails {
+			if !changes[email] {
+				changes[email] = false
+			}
+		}
+		for _, client := range d.changed {
+			email := strings.TrimSpace(client.Email)
+			if email != "" {
+				changes[email] = true
+				owners[email] = owners[email].consider(d.inboundId, meta)
+			}
+		}
+	}
+	if len(owners) == 0 {
+		return nil, nil
+	}
+
+	emailByID := make(map[int]string)
+	var clientIDs []int
+	for email := range owners {
+		if record := existing[email]; record != nil {
+			emailByID[record.Id] = email
+			clientIDs = append(clientIDs, record.Id)
+		}
+	}
+	for _, batch := range chunkInts(clientIDs, sqlInChunk) {
+		var links []struct {
+			ClientID  int
+			InboundID int
+			NodeID    *int
+			Protocol  model.Protocol
+		}
 		if err := tx.Table("client_inbounds").
+			Select("client_inbounds.client_id, inbounds.id AS inbound_id, inbounds.node_id, inbounds.protocol").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Where("client_inbounds.client_id IN ? AND inbounds.protocol IN ?",
-				batch, protocols).
-			Where(outranks, inboundId).
-			Distinct().Pluck("client_inbounds.client_id", &ids).Error; err != nil {
+				batch, []model.Protocol{model.WireGuard, model.AmneziaWG}).
+			Scan(&links).Error; err != nil {
 			return nil, err
 		}
-		for _, id := range ids {
-			out[id] = struct{}{}
+		for _, link := range links {
+			email := emailByID[link.ClientID]
+			if changes, targeted := linkChanges[link.InboundID]; targeted {
+				wanted, explicit := changes[email]
+				if !wanted && (prune || explicit) {
+					continue
+				}
+			}
+			owners[email] = owners[email].consider(link.InboundID, inboundClientMeta{protocol: link.Protocol, nodeID: link.NodeID})
 		}
 	}
-	return out, nil
+	return owners, nil
 }
 
 // settleRecordFlows sets the record flow of each still-linked client to its

@@ -1530,46 +1530,12 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 	// Secure client ID
 	for _, client := range clients {
-		switch inbound.Protocol {
-		case "trojan", "masque":
-			if client.Password == "" {
-				return inbound, false, common.NewError("empty client ID")
-			}
-		case "shadowsocks":
-			if client.Email == "" {
-				return inbound, false, common.NewError("empty client ID")
-			}
-		case "hysteria":
-			if client.Auth == "" {
-				return inbound, false, common.NewError("empty client ID")
-			}
-		case "wireguard", "amneziawg":
-			if client.PublicKey == "" {
-				return inbound, false, common.NewError("wireguard client requires a key")
-			}
+		if err := validateClientProtocolCredentials(inbound.Protocol, client); err != nil {
+			return inbound, false, err
+		}
+		if inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG {
 			if _, err := normalizeWireguardAllowedIPs(client.AllowedIPs); err != nil {
 				return inbound, false, err
-			}
-		case "mtproto":
-			if client.Secret == "" {
-				return inbound, false, common.NewError("mtproto client requires a secret")
-			}
-			if client.AdTag != "" && !model.ValidMtprotoAdTag(client.AdTag) {
-				return inbound, false, common.NewError("mtproto client ad tag must be 32 hex characters")
-			}
-		case "tuic":
-			if client.ID == "" {
-				return inbound, false, common.NewError("empty client ID")
-			}
-			if client.Password == "" {
-				return inbound, false, common.NewError("tuic client requires a password")
-			}
-			if client.Email == "" {
-				return inbound, false, common.NewError("empty client email")
-			}
-		default:
-			if client.ID == "" {
-				return inbound, false, common.NewError("empty client ID")
 			}
 		}
 	}
@@ -2144,27 +2110,13 @@ func validateUpdatedInboundClients(protocol model.Protocol, clients, existing []
 	}
 	for _, client := range clients {
 		switch protocol {
-		case model.Hysteria:
-			if client.Auth == "" {
-				return common.NewError("empty client ID")
-			}
-		case model.MASQUE:
-			if client.Password == "" {
-				return common.NewError("empty client ID")
+		case model.Hysteria, model.MASQUE, model.TUIC:
+			if err := validateClientProtocolCredentials(protocol, client); err != nil {
+				return err
 			}
 		case model.WireGuard, model.AmneziaWG:
 			if _, err := normalizeWireguardAllowedIPs(client.AllowedIPs); err != nil {
 				return err
-			}
-		case model.TUIC:
-			if client.ID == "" {
-				return common.NewError("empty client ID")
-			}
-			if client.Password == "" {
-				return common.NewError("tuic client requires a password")
-			}
-			if client.Email == "" {
-				return common.NewError("empty client email")
 			}
 		}
 	}
@@ -2527,6 +2479,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	if txErr != nil {
 		return inbound, false, txErr
 	}
+	InvalidateInboundSettingsCache(oldInbound.Id)
 	if postCommitApply != nil {
 		postCommitApply()
 	}

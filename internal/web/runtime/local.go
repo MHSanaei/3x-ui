@@ -35,7 +35,9 @@ type LocalDeps struct {
 
 type Local struct {
 	deps            LocalDeps
-	mu              sync.Mutex
+	rwMu            sync.RWMutex
+	epochMu         sync.Mutex
+	activeMutations int
 	credentialEpoch atomic.Uint64
 }
 
@@ -45,11 +47,33 @@ func NewLocal(deps LocalDeps) *Local {
 
 func (l *Local) Name() string { return "local" }
 
+func (l *Local) beginCredentialMutation() {
+	l.epochMu.Lock()
+	l.activeMutations++
+	if l.activeMutations == 1 {
+		l.credentialEpoch.Add(1)
+	} else {
+		l.credentialEpoch.Add(2)
+	}
+	l.epochMu.Unlock()
+}
+
+func (l *Local) endCredentialMutation() {
+	l.epochMu.Lock()
+	l.activeMutations--
+	if l.activeMutations == 0 {
+		l.credentialEpoch.Add(1)
+	} else {
+		l.credentialEpoch.Add(2)
+	}
+	l.epochMu.Unlock()
+}
+
 func (l *Local) withAPI(fn func(api *xray.XrayAPI) error) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.credentialEpoch.Add(1)
-	defer l.credentialEpoch.Add(1)
+	l.rwMu.Lock()
+	defer l.rwMu.Unlock()
+	l.beginCredentialMutation()
+	defer l.endCredentialMutation()
 	return l.withLockedAPI(fn)
 }
 
@@ -74,6 +98,35 @@ func (l *Local) withLockedAPI(fn func(api *xray.XrayAPI) error) error {
 		return err
 	}
 	return fn(api)
+}
+
+// withUserAPI shares the channel across user mutations. An unavailable reply
+// can follow a committed mutation, so evict the channel without replaying it.
+func (l *Local) withUserAPI(fn func(api *xray.XrayAPI) error) error {
+	port := l.deps.APIPort()
+	if port <= 0 {
+		return errors.New("local xray is not running")
+	}
+	l.rwMu.RLock()
+	l.beginCredentialMutation()
+	api, err := localAPIForPort(port)
+	if err != nil {
+		l.endCredentialMutation()
+		l.rwMu.RUnlock()
+		return err
+	}
+	err = fn(api)
+	l.endCredentialMutation()
+	l.rwMu.RUnlock()
+	if status.Code(err) != codes.Unavailable {
+		return err
+	}
+
+	l.rwMu.Lock()
+	evictLocalAPIClient(api)
+	l.rwMu.Unlock()
+
+	return err
 }
 
 // ClientCredentialEpoch snapshots the core and sidecar mutation counters.
@@ -319,6 +372,33 @@ func (l *Local) updateTuicInbound(ctx context.Context, oldIb, newIb *model.Inbou
 	return tuic.GetManager().Ensure(inst)
 }
 
+const localUserBatchConcurrency = 4
+
+func (l *Local) withUserAPIBatch(n int, fn func(api *xray.XrayAPI) []error) []error {
+	if n == 0 {
+		return []error{}
+	}
+	var errs []error
+	err := l.withUserAPI(func(api *xray.XrayAPI) error {
+		errs = fn(api)
+		for _, opErr := range errs {
+			if status.Code(opErr) == codes.Unavailable {
+				return opErr
+			}
+		}
+		return nil
+	})
+	if errs != nil {
+		return errs
+	}
+	// The pooled channel could not be opened, so no operation was attempted.
+	errs = make([]error, n)
+	for i := range errs {
+		errs[i] = err
+	}
+	return errs
+}
+
 func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string]any) error {
 	if ib.Protocol == model.TUIC {
 		if l.deps.RequestReconcile != nil {
@@ -329,7 +409,7 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	return l.withAPI(func(api *xray.XrayAPI) error {
+	return l.withUserAPI(func(api *xray.XrayAPI) error {
 		if ib.Protocol == model.WireGuard {
 			if keepAlive, ok := userMap["keepAlive"].(string); ok {
 				userMap = maps.Clone(userMap)
@@ -363,6 +443,35 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	})
 }
 
+func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp) []error {
+	errs := make([]error, len(ops))
+	if len(ops) == 0 {
+		return errs
+	}
+	if ib.Protocol == model.TUIC {
+		if l.deps.RequestReconcile != nil {
+			l.deps.RequestReconcile()
+		}
+		return errs
+	}
+	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
+		return errs
+	}
+	if ib.Protocol == model.WireGuard {
+		for i, op := range ops {
+			errs[i] = l.AddUser(ctx, ib, op.User)
+		}
+		return errs
+	}
+	xrayOps := make([]xray.UserAddOp, len(ops))
+	for i, op := range ops {
+		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
+	}
+	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI) []error {
+		return api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
+	})
+}
+
 func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) error {
 	if ib.Protocol == model.TUIC {
 		if l.deps.RequestReconcile != nil {
@@ -373,11 +482,36 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	return l.withAPI(func(api *xray.XrayAPI) error {
+	return l.withUserAPI(func(api *xray.XrayAPI) error {
 		if ib.Protocol == model.WireGuard {
 			return api.RemoveWireguardUsers(ib.Tag, email)
 		}
 		return api.RemoveUser(ib.Tag, email)
+	})
+}
+
+func (l *Local) RemoveUsers(ctx context.Context, ib *model.Inbound, emails []string) []error {
+	errs := make([]error, len(emails))
+	if len(emails) == 0 {
+		return errs
+	}
+	if ib.Protocol == model.TUIC {
+		if l.deps.RequestReconcile != nil {
+			l.deps.RequestReconcile()
+		}
+		return errs
+	}
+	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
+		return errs
+	}
+	if ib.Protocol == model.WireGuard {
+		for i, email := range emails {
+			errs[i] = l.RemoveUser(ctx, ib, email)
+		}
+		return errs
+	}
+	return l.withUserAPIBatch(len(emails), func(api *xray.XrayAPI) []error {
+		return api.RemoveUsers(ib.Tag, emails, localUserBatchConcurrency)
 	})
 }
 
@@ -420,12 +554,12 @@ func (l *Local) DeleteClient(context.Context, string) (ClientApplyResult, error)
 
 // RemoveBoundVLESSRemnants keeps the live identity check and removal in one core mutation turn.
 func (l *Local) RemoveBoundVLESSRemnants(ctx context.Context, email, id string, requireDetached func() error) error {
-	if !l.mu.TryLock() {
+	if !l.rwMu.TryLock() {
 		return DeleteInventoryUnavailable
 	}
-	defer l.mu.Unlock()
-	l.credentialEpoch.Add(1)
-	defer l.credentialEpoch.Add(1)
+	defer l.rwMu.Unlock()
+	l.beginCredentialMutation()
+	defer l.endCredentialMutation()
 	return l.withLockedAPI(func(api *xray.XrayAPI) error {
 		return api.RemoveBoundVLESSUsers(ctx, email, id, requireDetached)
 	})
@@ -445,8 +579,8 @@ func (l *Local) VerifyClientAbsent(ctx context.Context, email string) (bool, err
 		return false, err
 	}
 	var present bool
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.rwMu.Lock()
+	defer l.rwMu.Unlock()
 	err := l.withLockedAPI(func(api *xray.XrayAPI) error {
 		var err error
 		present, err = api.HasInboundUser(ctx, email)
