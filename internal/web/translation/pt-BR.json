@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "URL JSON da assinatura",
       "subLinksCopyAll": "Copiar tudo",
       "subLinksCopiedAll": "Copiados {count} link(s)",
+      "subLinksUnavailable": "Não foi possível verificar {count} dos clientes selecionados. Os links deles foram omitidos.",
       "subLinksEmpty": "Nenhum dos clientes selecionados tem ID de assinatura.",
       "subLinksDisabled": "O serviço de assinatura está desabilitado.",
       "subLinksDisabledHint": "Habilite a assinatura em Configurações do Painel → Assinatura para gerar links.",

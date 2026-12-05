@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "آدرس JSON اشتراک",
       "subLinksCopyAll": "کپی همه",
       "subLinksCopiedAll": "{count} لینک کپی شد",
+      "subLinksUnavailable": "اعتبارسنجی {count} کلاینت انتخاب‌شده ممکن نبود. لینک‌های آن‌ها از خروجی حذف شدند.",
       "subLinksEmpty": "هیچ‌کدام از کاربران انتخابی شناسه اشتراک ندارند.",
       "subLinksDisabled": "سرویس اشتراک غیرفعال است.",
       "subLinksDisabledHint": "برای ساخت لینک، اشتراک را در تنظیمات پنل ← اشتراک فعال کنید.",

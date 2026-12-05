@@ -800,6 +800,13 @@ export const ClientSlimSchema = z.object({
 });
 export type ClientSlim = z.infer<typeof ClientSlimSchema>;
 
+export const ClientSubLinkIdentitySchema = z.object({
+  email: z.string(),
+  id: z.number().int(),
+  subId: z.string(),
+});
+export type ClientSubLinkIdentity = z.infer<typeof ClientSubLinkIdentitySchema>;
+
 export const ClientTrafficSchema = z.object({
   down: z.number().int(),
   email: z.string(),

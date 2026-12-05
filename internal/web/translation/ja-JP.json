@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "サブスクリプション JSON URL",
       "subLinksCopyAll": "すべてコピー",
       "subLinksCopiedAll": "{count} リンクをコピーしました",
+      "subLinksUnavailable": "選択したクライアントのうち{count}件を確認できなかったため、そのリンクを除外しました。",
       "subLinksEmpty": "選択したクライアントにはサブスクリプション ID がありません。",
       "subLinksDisabled": "サブスクリプションサービスは無効です。",
       "subLinksDisabledHint": "リンクを生成するにはパネル設定 → サブスクリプションで有効にしてください。",

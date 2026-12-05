@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "URL JSON-подписки",
       "subLinksCopyAll": "Копировать все",
       "subLinksCopiedAll": "Скопировано {count} ссылок",
+      "subLinksUnavailable": "Не удалось проверить выбранных клиентов ({count}). Их ссылки исключены.",
       "subLinksEmpty": "Ни у одного из выбранных клиентов нет ID подписки.",
       "subLinksDisabled": "Сервис подписки отключён.",
       "subLinksDisabledHint": "Включите подписку в Настройки панели → Подписка для генерации ссылок.",

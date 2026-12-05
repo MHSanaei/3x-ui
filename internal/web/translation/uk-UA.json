@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "URL JSON-підписки",
       "subLinksCopyAll": "Копіювати все",
       "subLinksCopiedAll": "Скопійовано {count} посилань",
+      "subLinksUnavailable": "Не вдалося перевірити вибраних клієнтів ({count}). Їхні посилання вилучено.",
       "subLinksEmpty": "Жоден з обраних клієнтів не має ID підписки.",
       "subLinksDisabled": "Сервіс підписки вимкнено.",
       "subLinksDisabledHint": "Увімкніть підписку в Налаштування панелі → Підписка для генерації посилань.",

@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "URL JSON Langganan",
       "subLinksCopyAll": "Salin semua",
       "subLinksCopiedAll": "{count} tautan disalin",
+      "subLinksUnavailable": "{count} klien terpilih tidak dapat diverifikasi. Tautannya tidak disertakan.",
       "subLinksEmpty": "Tidak ada klien terpilih yang memiliki ID langganan.",
       "subLinksDisabled": "Layanan langganan dinonaktifkan.",
       "subLinksDisabledHint": "Aktifkan langganan di Pengaturan Panel → Langganan untuk membuat tautan.",

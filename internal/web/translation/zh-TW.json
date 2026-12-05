@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "訂閱 JSON URL",
       "subLinksCopyAll": "全部複製",
       "subLinksCopiedAll": "已複製 {count} 條連結",
+      "subLinksUnavailable": "無法驗證 {count} 個選取的用戶端，已省略其連結。",
       "subLinksEmpty": "選取的客戶端皆無訂閱 ID。",
       "subLinksDisabled": "訂閱服務已停用。",
       "subLinksDisabledHint": "在面板設定 → 訂閱中啟用訂閱以產生連結。",

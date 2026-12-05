@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "URL JSON de suscripción",
       "subLinksCopyAll": "Copiar todo",
       "subLinksCopiedAll": "Copiados {count} enlace(s)",
+      "subLinksUnavailable": "No se pudieron verificar {count} de los clientes seleccionados. Se omitieron sus enlaces.",
       "subLinksEmpty": "Ninguno de los clientes seleccionados tiene ID de suscripción.",
       "subLinksDisabled": "El servicio de suscripción está deshabilitado.",
       "subLinksDisabledHint": "Habilita la suscripción en Ajustes del panel → Suscripción para generar enlaces.",

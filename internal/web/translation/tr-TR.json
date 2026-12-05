@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "Abonelik JSON URL",
       "subLinksCopyAll": "Tümünü Kopyala",
       "subLinksCopiedAll": "{count} bağlantı kopyalandı",
+      "subLinksUnavailable": "Seçili istemcilerden {count} tanesi doğrulanamadı. Bağlantıları dahil edilmedi.",
       "subLinksEmpty": "Seçilen kullanıcıların hiçbirinin abonelik ID'si yok.",
       "subLinksDisabled": "Abonelik hizmeti devre dışı.",
       "subLinksDisabledHint": "Bağlantı oluşturmak için Panel Ayarları → Abonelik'ten etkinleştirin.",
