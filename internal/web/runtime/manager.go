@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 
@@ -233,4 +234,20 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	defer r.mu.Unlock()
 	r.snapshotEpochs.identity++
 	r.snapshotBudgetSteps.Store(0)
+}
+
+// NodeOnlineTagAliases returns the deployed tag bindings learned for this peer.
+func (m *Manager) NodeOnlineTagAliases(node *model.Node) map[string]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	remote := m.remotes[node.Id]
+	if remote == nil {
+		return nil
+	}
+	remote.mu.RLock()
+	defer remote.mu.RUnlock()
+	if !sameRemoteIdentity(remote.node, node) {
+		return nil
+	}
+	return maps.Clone(remote.adoptedAliases)
 }

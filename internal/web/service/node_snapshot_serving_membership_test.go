@@ -2,6 +2,7 @@ package service
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestServingSnapshotMembershipTokensAndFallback(t *testing.T) {
 	if err := db.Create(&link).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&xray.ClientTraffic{Email: client.Email, InboundId: ib.Id, Enable: true}).Error; err != nil {
+	if err := db.Create(&xray.ClientTraffic{Email: client.Email, InboundId: ib.Id, Enable: true, LastOnline: 17}).Error; err != nil {
 		t.Fatal(err)
 	}
 	first, err := nodeTrafficSnapshot(db, 1, "", "serving")
@@ -44,6 +45,19 @@ func TestServingSnapshotMembershipTokensAndFallback(t *testing.T) {
 			t.Fatalf("trusted tokens performed full membership projection: %s", q)
 		}
 	}
+	log.statements = nil
+	compact, err := nodeTrafficSnapshot(measured, 1, first.Revision, "serving", true)
+	if err != nil || compact.Structure != nil || compact.Revision != first.Revision ||
+		!reflect.DeepEqual(compact.Clients, warm.Clients) ||
+		!reflect.DeepEqual(compact.InboundTraffic, warm.InboundTraffic) ||
+		warm.LastOnlineMap[client.Email] != 17 || compact.LastOnlineMap != nil {
+		t.Fatalf("lean response lost counter or revision semantics: %+v, %v", compact, err)
+	}
+	for _, q := range log.statements {
+		if strings.Contains(strings.ToLower(q), "select email, last_online") {
+			t.Fatalf("negotiated snapshot loaded a redundant last-online map: %s", q)
+		}
+	}
 	if err := db.Exec("UPDATE client_inbounds SET flow_override = ? WHERE inbound_id = ? AND client_id = ?", "xtls-rprx-vision", ib.Id, client.Id).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -51,25 +65,32 @@ func TestServingSnapshotMembershipTokensAndFallback(t *testing.T) {
 	if err != nil || changed.Structure == nil || changed.Revision == warm.Revision {
 		t.Fatalf("link edit not invalidated: %v", err)
 	}
-	if err := db.Exec("DELETE FROM inbound_membership_revisions WHERE inbound_id = ?", ib.Id).Error; err != nil {
-		t.Fatal(err)
-	}
-	log.statements = nil
-	fallback, err := nodeTrafficSnapshot(measured, 1, changed.Revision, "serving")
-	if err != nil || fallback.Structure == nil || fallback.Revision == changed.Revision {
-		t.Fatalf("missing token not invalidated: %v", err)
-	}
-	found := false
-	for _, q := range log.statements {
-		if strings.Contains(strings.ToLower(q), "ci.*, c.snapshot_revision") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("missing token did not use full projection")
-	}
-	again, err := nodeTrafficSnapshot(db, 1, fallback.Revision, "serving")
-	if err != nil || again.Structure != nil || again.Revision != fallback.Revision {
-		t.Fatalf("unchanged fallback: %v", err)
+	for _, tc := range []struct {
+		name, mutation string
+	}{
+		{"missing", "DELETE FROM inbound_membership_revisions WHERE inbound_id = ?"},
+		{"malformed", "INSERT INTO inbound_membership_revisions (inbound_id, revision) VALUES (?, '0123456789abcdef0123456789abcdez')"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := db.Exec(tc.mutation, ib.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			log.statements = nil
+			fallback, err := nodeTrafficSnapshot(measured, 1, changed.Revision, "serving")
+			if err != nil || fallback.Structure == nil || fallback.Revision == changed.Revision {
+				t.Fatalf("untrusted token did not invalidate: %v", err)
+			}
+			found := false
+			for _, q := range log.statements {
+				found = found || strings.Contains(strings.ToLower(q), "ci.*, c.snapshot_revision")
+			}
+			if !found {
+				t.Fatal("untrusted token did not use full projection")
+			}
+			again, err := nodeTrafficSnapshot(db, 1, fallback.Revision, "serving")
+			if err != nil || again.Structure != nil || again.Revision != fallback.Revision {
+				t.Fatalf("unchanged fallback: %v", err)
+			}
+		})
 	}
 }

@@ -34,6 +34,7 @@ import (
 )
 
 type HeartbeatPatch struct {
+	Online             *xray.NodeOnlineReport
 	Status             string
 	LastHeartbeat      int64
 	LatencyMs          int
@@ -208,16 +209,21 @@ func effectiveNodeKey(node *model.Node) string {
 	if node == nil {
 		return ""
 	}
-	if node.Guid == "" {
-		return synthNodeGuid(node.Id)
+	masterGuid, _ := (&SettingService{}).GetPanelGuid()
+	key, _ := effectiveNodeKeyWithDB(database.GetDB(), node, masterGuid)
+	return key
+}
+
+func effectiveNodeKeyWithDB(db *gorm.DB, node *model.Node, masterGuid string) (string, error) {
+	if node.Guid == "" || node.Guid == masterGuid {
+		return synthNodeGuid(node.Id), nil
 	}
 	var sameGuid int64
-	database.GetDB().Model(&model.Node{}).Where("guid = ?", node.Guid).Count(&sameGuid)
-	masterGuid, _ := (&SettingService{}).GetPanelGuid()
-	if sameGuid > 1 || node.Guid == masterGuid {
-		return synthNodeGuid(node.Id)
+	err := db.Model(&model.Node{}).Where("guid = ?", node.Guid).Count(&sameGuid).Error
+	if sameGuid > 1 {
+		return synthNodeGuid(node.Id), err
 	}
-	return node.Guid
+	return node.Guid, err
 }
 
 func (s *NodeService) GetById(id int) (*model.Node, error) {
@@ -1042,13 +1048,21 @@ func (s *NodeService) AggregateNodeMetric(id int, metric string, bucketSeconds i
 }
 
 func (s *NodeService) Probe(ctx context.Context, n *model.Node) (HeartbeatPatch, error) {
+	return s.probeWithEgress(ctx, n, false)
+}
+
+func (s *NodeService) ProbeHeartbeat(ctx context.Context, n *model.Node) (HeartbeatPatch, error) {
+	return s.probeWithEgress(ctx, n, true)
+}
+
+func (s *NodeService) probeWithEgress(ctx context.Context, n *model.Node, online bool) (HeartbeatPatch, error) {
 	proxyURL := ""
 	if n.OutboundTag != "" {
 		if mgr := runtime.GetManager(); mgr != nil {
 			proxyURL = mgr.NodeEgressProxyURL(n.Id)
 		}
 	}
-	return s.probe(ctx, n, proxyURL)
+	return s.probe(ctx, n, proxyURL, online)
 }
 
 func (s *NodeService) ProbeWithOutbound(ctx context.Context, n *model.Node, outboundTag string) (HeartbeatPatch, error) {
@@ -1062,7 +1076,7 @@ func (s *NodeService) ProbeWithOutbound(ctx context.Context, n *model.Node, outb
 			patch, err = s.Probe(ctx, n)
 			return
 		}
-		patch, err = s.probe(ctx, n, proxyURL)
+		patch, err = s.probe(ctx, n, proxyURL, false)
 	})
 	return patch, err
 }
@@ -1200,7 +1214,7 @@ const maxProbeBodyBytes = 1 << 20 // 1 MiB
 // value is copied into every inbound row and indexed columns.
 const maxPanelGuidLen = 64
 
-func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string) (HeartbeatPatch, error) {
+func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string, online bool) (HeartbeatPatch, error) {
 	patch := HeartbeatPatch{LastHeartbeat: time.Now().Unix()}
 
 	addr, err := netsafe.NormalizeHost(n.Address)
@@ -1238,6 +1252,9 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Accept", "application/json")
+	if online {
+		req.Header.Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+	}
 
 	client, err := runtime.HTTPClientForNode(n, proxyURL)
 	if err != nil {
@@ -1260,8 +1277,9 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 	}
 
 	var envelope struct {
-		Success bool   `json:"success"`
-		Msg     string `json:"msg"`
+		Online  json.RawMessage `json:"nodeOnline"`
+		Success bool            `json:"success"`
+		Msg     string          `json:"msg"`
 		Obj     *struct {
 			nodeStatusMetrics
 			Xray struct {
@@ -1288,6 +1306,15 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string)
 		return patch, errors.New(patch.LastError)
 	}
 	o := envelope.Obj
+	if online && len(envelope.Online) > 0 {
+		patch.Online = &xray.NodeOnlineReport{}
+		if len(envelope.Online) <= xray.NodeOnlineMaxReportBytes {
+			var report xray.NodeOnlineReport
+			if json.Unmarshal(envelope.Online, &report) == nil {
+				patch.Online = &report
+			}
+		}
+	}
 	patch.UnavailableMetrics = o.UnavailableMetrics
 	sample := o.telemetry(time.Now())
 	patch.Telemetry = sample

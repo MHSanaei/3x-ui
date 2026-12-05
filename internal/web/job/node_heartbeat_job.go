@@ -28,6 +28,7 @@ const (
 
 type NodeHeartbeatJob struct {
 	nodeService    service.NodeService
+	inboundService service.InboundService
 	settingService service.SettingService
 	running        sync.Mutex
 	health         map[int]nodeHealth
@@ -101,7 +102,9 @@ func (j *NodeHeartbeatJob) Run() {
 func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 	ctx, cancel := context.WithTimeout(context.Background(), nodeHeartbeatRequestTimeout)
 	defer cancel()
-	patch, err := j.nodeService.Probe(ctx, n)
+	presence, presenceErr := j.inboundService.BeginNodePresencePoll(ctx, n.Id)
+	sent := time.Now()
+	patch, err := j.nodeService.ProbeHeartbeat(ctx, n)
 	if err != nil {
 		patch.Status = "offline"
 	} else {
@@ -109,6 +112,10 @@ func (j *NodeHeartbeatJob) probeOne(n *model.Node) service.HeartbeatPatch {
 	}
 	if updErr := j.nodeService.UpdateHeartbeat(n.Id, patch); updErr != nil {
 		logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
+	} else if err == nil && presenceErr == nil {
+		if err := j.inboundService.PublishNodePresence(ctx, n, presence, patch.Guid, patch.Online, sent); err != nil {
+			logger.Debugf("node heartbeat: online observation omitted for node %d", n.Id)
+		}
 	}
 	// Learn the nodes this node manages so the panel can surface them as
 	// transitive sub-nodes (#4983). Use a fresh context after the status probe.
