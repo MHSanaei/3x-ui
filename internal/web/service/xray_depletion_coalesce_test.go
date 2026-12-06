@@ -221,8 +221,208 @@ func TestSessionDropCoverageKeepsNewerPendingDepletion(t *testing.T) {
 		t.Fatal("restart cleared a newer depletion that arrived after preRestartGen")
 	}
 	markSessionDropCovered(sessionDropRequestedGen.Load())
-	if pendingXraySessionDrop.Load() {
+	if got := pendingXraySessionDrop.Load(); got {
 		t.Fatal("covered depletion stayed pending")
+	}
+}
+
+func TestApplyPendingDepletionRestartCoalescesWhenCoveredWhileWaitingForLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "lock-race@test"
+	inbound, before := setupDepletionCoreFixture(t, email)
+	disableClientInInbound(t, inbound, email)
+	markSessionDropPending()
+
+	atLockWait := make(chan struct{})
+	releaseLocal := make(chan struct{})
+	var pauseOnce sync.Once
+	hook := func() {
+		pauseOnce.Do(func() {
+			close(atLockWait)
+			<-releaseLocal
+		})
+	}
+	beforeRestartLockAcquire.Store(&hook)
+	t.Cleanup(func() {
+		beforeRestartLockAcquire.Store(nil)
+		select {
+		case <-releaseLocal:
+		default:
+			close(releaseLocal)
+		}
+	})
+
+	svc := new(XrayService)
+	localDone := make(chan struct{})
+	go func() {
+		defer close(localDone)
+		svc.ApplyPendingDepletionRestart()
+	}()
+
+	select {
+	case <-atLockWait:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ApplyPendingDepletionRestart did not reach pre-lock wait point")
+	}
+	// Confirm local caller already consumed the pending bit before acquiring lock.
+	if pendingXraySessionDrop.Load() {
+		t.Fatal("expected pendingXraySessionDrop to be consumed before lock wait")
+	}
+
+	// Remote DropDepletedSessions acquires the Xray lock first, replaces the core,
+	// and marks the consumed generation covered.
+	beforeRestartLockAcquire.Store(nil)
+	if err := svc.DropDepletedSessions([]string{email}); err != nil {
+		t.Fatalf("DropDepletedSessions: %v", err)
+	}
+	afterRemote := XrayProcess()
+	if afterRemote == before || afterRemote == nil || !afterRemote.IsRunning() {
+		t.Fatal("remote depletion did not replace the running core")
+	}
+
+	// Release the waiting local caller; it must recheck covered generation under lock
+	// and coalesce instead of replacing the core a second time.
+	close(releaseLocal)
+	select {
+	case <-localDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ApplyPendingDepletionRestart did not finish after release")
+	}
+	if XrayProcess() != afterRemote {
+		t.Fatal("consumed local depletion intent restarted the core a second time after remote already covered it")
+	}
+}
+
+func TestApplyPendingRestartCoalescesConsumedDepletionWhileWaitingForLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+
+	for _, withReconcile := range []bool{false, true} {
+		name := "depletion only"
+		if withReconcile {
+			name = "depletion plus unchanged reconcile"
+		}
+		t.Run(name, func(t *testing.T) {
+			const email = "pending-restart-race@test"
+			inbound, before := setupDepletionCoreFixture(t, email)
+			disableClientInInbound(t, inbound, email)
+			markSessionDropPending()
+			if withReconcile {
+				(&XrayService{}).SetToNeedReconcile()
+			}
+
+			atLockWait := make(chan struct{})
+			releaseLocal := make(chan struct{})
+			var pauseOnce sync.Once
+			hook := func() {
+				pauseOnce.Do(func() {
+					close(atLockWait)
+					<-releaseLocal
+				})
+			}
+			beforeRestartLockAcquire.Store(&hook)
+			t.Cleanup(func() {
+				beforeRestartLockAcquire.Store(nil)
+				isNeedXrayReconcile.Store(false)
+				select {
+				case <-releaseLocal:
+				default:
+					close(releaseLocal)
+				}
+			})
+
+			svc := new(XrayService)
+			localDone := make(chan struct{})
+			go func() {
+				defer close(localDone)
+				svc.ApplyPendingRestart()
+			}()
+
+			select {
+			case <-atLockWait:
+			case <-time.After(3 * time.Second):
+				t.Fatal("ApplyPendingRestart did not reach pre-lock wait point")
+			}
+
+			beforeRestartLockAcquire.Store(nil)
+			if err := svc.DropDepletedSessions([]string{email}); err != nil {
+				t.Fatalf("DropDepletedSessions: %v", err)
+			}
+			afterRemote := XrayProcess()
+			if afterRemote == before || afterRemote == nil || !afterRemote.IsRunning() {
+				t.Fatal("remote depletion did not replace the running core")
+			}
+
+			close(releaseLocal)
+			select {
+			case <-localDone:
+			case <-time.After(5 * time.Second):
+				t.Fatal("ApplyPendingRestart did not finish after release")
+			}
+			if XrayProcess() != afterRemote {
+				t.Fatal("ApplyPendingRestart caused a duplicate restart after remote depletion covered the consumed generation")
+			}
+		})
+	}
+}
+
+func TestSessionDropCoverageConcurrentPendingAndCovered(t *testing.T) {
+	wasPending := pendingXraySessionDrop.Swap(false)
+	oldReq := sessionDropRequestedGen.Load()
+	oldCov := sessionDropCoveredGen.Load()
+	t.Cleanup(func() {
+		pendingXraySessionDrop.Store(wasPending)
+		sessionDropRequestedGen.Store(oldReq)
+		sessionDropCoveredGen.Store(oldCov)
+	})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				gen := markSessionDropPending()
+				if j%3 == 0 {
+					markSessionDropCovered(gen - 1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	sessionDropMu.Lock()
+	req := sessionDropRequestedGen.Load()
+	cov := sessionDropCoveredGen.Load()
+	pending := pendingXraySessionDrop.Load()
+	sessionDropMu.Unlock()
+	if req > cov && !pending {
+		t.Fatalf("lost pending flag with req=%d > cov=%d", req, cov)
+	}
+	markSessionDropCovered(req)
+	if pendingXraySessionDrop.Load() {
+		t.Fatal("pending flag remained set after covering latest requested generation")
+	}
+}
+
+func TestDropDepletedSessionsBlankOnlyEmailsFallsBackToDrop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "blank-fallback@test"
+	inbound, before := setupDepletionCoreFixture(t, email)
+	disableClientInInbound(t, inbound, email)
+
+	svc := new(XrayService)
+	if err := svc.DropDepletedSessions([]string{"", "   "}); err != nil {
+		t.Fatalf("DropDepletedSessions: %v", err)
+	}
+	after := XrayProcess()
+	if after == before || after == nil || !after.IsRunning() {
+		t.Fatal("blank-only email slice skipped session cutoff instead of falling back to core replacement")
 	}
 }
 

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -326,23 +327,56 @@ func (a *ServerController) stopXrayService(c *gin.Context) {
 	)
 }
 
+const maxDepletionPayloadBytes = 1 << 20 // 1 MiB
+
+// decodeDepletionEmails parses the optional JSON payload on a client-depletion
+// restart request. Oversized, unreadable, or malformed payloads fall back to an
+// empty slice (fallback=true) so DropDepletedSessions replaces the running core
+// instead of treating a truncated list as complete (#7411).
+func decodeDepletionEmails(body io.Reader, limit int64) ([]string, bool, string) {
+	if body == nil {
+		return nil, false, ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, true, fmt.Sprintf("read body: %v", err)
+	}
+	if int64(len(raw)) > limit {
+		return nil, true, fmt.Sprintf("payload exceeds %d bytes", limit)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, false, ""
+	}
+	var payload struct {
+		Emails []string `json:"emails"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, true, fmt.Sprintf("invalid json: %v", err)
+	}
+	return payload.Emails, false, ""
+}
+
 // restartXrayService restarts the Xray service, or coalesces a remote depletion drop.
 func (a *ServerController) restartXrayService(c *gin.Context) {
 	if c.Query("reason") == string(service.XrayOriginClientDepletion) {
-		var payload struct {
-			Emails []string `json:"emails"`
+		var body io.Reader
+		if c.Request != nil {
+			body = c.Request.Body
 		}
-		if c.Request != nil && c.Request.Body != nil {
-			_ = json.NewDecoder(io.LimitReader(c.Request.Body, 1<<20)).Decode(&payload)
+		emails, fallback, reason := decodeDepletionEmails(body, maxDepletionPayloadBytes)
+		if fallback {
+			logger.Warningf("drop depleted xray sessions: %s; falling back to unconditional session drop", reason)
 		}
-		err := a.serverService.DropDepletedSessions(payload.Emails)
+		err := a.serverService.DropDepletedSessions(emails)
 		if err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.xray.restartError"), err)
 			websocket.BroadcastXrayState("error", err.Error())
 			return
 		}
 		jsonMsg(c, I18nWeb(c, "pages.xray.restartSuccess"), nil)
-		websocket.BroadcastXrayState("running", "")
+		if (&service.XrayService{}).IsXrayRunning() {
+			websocket.BroadcastXrayState("running", "")
+		}
 		return
 	}
 	err := a.serverService.RestartXrayService()

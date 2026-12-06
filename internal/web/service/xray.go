@@ -1555,7 +1555,15 @@ func (s *XrayService) RestartXrayFrom(isForce bool, origin XrayOrigin) error {
 
 // dropSessions replaces a running core whatever its config says: only a new process
 // ends the sessions of clients the API has already removed.
+// beforeRestartLockAcquire is an optional test hook invoked in restartXrayFromForDropGen
+// after pre-lock work and immediately before acquiring the global Xray lifecycle lock.
+var beforeRestartLockAcquire atomic.Pointer[func()]
+
 func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, dropSessions bool) error {
+	return s.restartXrayFromForDropGen(isForce, origin, trigger, dropSessions, 0, false)
+}
+
+func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger XrayOrigin, dropSessions bool, dropTargetGen uint64, skipWhenDropCovered bool) error {
 	if !isForce && isManuallyStopped.Load() {
 		return nil
 	}
@@ -1563,8 +1571,25 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 	if _, _, err := s.inboundService.AddTraffic(nil, nil); err != nil {
 		logger.Warning("traffic maintenance before Xray restart failed:", err)
 	}
+	if hook := beforeRestartLockAcquire.Load(); hook != nil && *hook != nil {
+		(*hook)()
+	}
 	lock.Lock()
 	defer lock.Unlock()
+	if dropSessions && dropTargetGen > 0 && !sessionDropStillUncovered(dropTargetGen) {
+		if skipWhenDropCovered {
+			oldPID, _ := currentXrayProcess().LifecycleState()
+			logger.Infof("xray lifecycle event=coalesced origin=%s reason=already_covered old_pid=%d",
+				origin, oldPID)
+			return nil
+		}
+		dropSessions = false
+	}
+	if skipWhenDropCovered {
+		if previous := currentXrayProcess(); previous == nil || !previous.IsRunning() {
+			return nil
+		}
+	}
 	preDropGen := sessionDropRequestedGen.Load()
 	return s.restartXrayFromLocked(isForce, origin, trigger, dropSessions, preDropGen, nil)
 }
@@ -1799,7 +1824,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		*failure = hotApplyFailure{step: "plan_hot_diff", err: err}
 		return hotFailed, err
 	}
-	*failure = applyXrayHotDiff(&hotAPI, ordinary)
+	*failure = applyXrayHotDiffForProcess(process, &hotAPI, ordinary)
 	if failure.step != "" {
 		relayErr = errors.Join(relayErr, staged.rollback(&hotAPI))
 		intermediate.InboundConfigs = oldCfg.InboundConfigs
@@ -1821,6 +1846,10 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 }
 
 func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure {
+	return applyXrayHotDiffForProcess(nil, hotAPI, diff)
+}
+
+func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure {
 	// Removals first so changed handlers and port swaps never collide with
 	// the additions that follow.
 	for _, u := range diff.RemovedUsers {
@@ -1862,6 +1891,9 @@ func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure 
 	for _, u := range diff.AddedUsers {
 		if err := addUserReconciling(hotAPI, u); err != nil {
 			return hotApplyFailure{step: "add_user", subject: "[" + u.Email + "] to [" + u.Tag + "]", err: err}
+		}
+		if process != nil && u.Email != "" {
+			process.RecordServedEmail(u.Email)
 		}
 	}
 	if diff.RoutingConfig != nil {
@@ -2009,7 +2041,8 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 func (s *XrayService) ApplyPendingRestart() {
 	reconcile := isNeedXrayReconcile.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
-	depleted := pendingXraySessionDrop.Swap(false) && s.IsXrayRunning()
+	consumedDepletion, dropTargetGen := consumePendingSessionDrop()
+	depleted := consumedDepletion && s.IsXrayRunning()
 	if pending == nil && !reconcile && !depleted {
 		return
 	}
@@ -2021,9 +2054,10 @@ func (s *XrayService) ApplyPendingRestart() {
 	case depleted:
 		origin = XrayOriginClientDepletion
 	}
-	if err := s.restartXrayFrom(false, origin, trigger, depleted); err != nil {
+	skipWhenDropCovered := pending == nil && !reconcile
+	if err := s.restartXrayFromForDropGen(false, origin, trigger, depleted, dropTargetGen, skipWhenDropCovered); err != nil {
 		logger.Error("reconcile xray failed:", err)
-		if depleted {
+		if depleted && sessionDropStillUncovered(dropTargetGen) {
 			markSessionDropPending()
 		}
 		if pending != nil {
