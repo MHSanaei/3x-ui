@@ -2,14 +2,18 @@ package nodee2e
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,8 +28,16 @@ func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
 		t.Skip("requires Linux and a real Xray binary")
 	}
 	bin := panelBinary(t)
+	t.Run("master-first", func(t *testing.T) { runDepletionCutoffAcrossTwoNodes(t, bin, bin, false) })
+	t.Run("local-first", func(t *testing.T) { runDepletionCutoffAcrossTwoNodes(t, bin, bin, true) })
+	if old := os.Getenv("XUI_NODE_E2E_OLD_BINARY"); old != "" {
+		t.Run("legacy-receiver", func(t *testing.T) { runDepletionCutoffAcrossTwoNodes(t, bin, old, false) })
+	}
+}
+
+func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, localFirst bool) {
 	master := newPanel(t, bin, "cutoff-master")
-	nodes := [2]*panel{newPanel(t, bin, "cutoff-first"), newPanel(t, bin, "cutoff-second")}
+	nodes := [2]*panel{newPanel(t, bin, "cutoff-first"), newPanel(t, secondBin, "cutoff-second")}
 	target, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +78,11 @@ func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
 	var ports [2]int
 	var sessions [2][2]net.Conn
 	for i, node := range nodes {
-		configure(node, "false")
+		policy := "false"
+		if localFirst && i == 0 {
+			policy = "true"
+		}
+		configure(node, policy)
 		node.allowFixturePayload(targetPort)
 		replays[i] = panelruntime.NewRemote(&model.Node{
 			Name: node.name, Scheme: "http", Address: "127.0.0.1", Port: node.port,
@@ -77,7 +93,6 @@ func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
 		client := vlessClient(affected[i])
 		client["totalGB"] = 1_000_000
 		node.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound(node.name, ports[i], nil, client, vlessClient(control[i])))
-		enrollTrafficNode(t, master, node)
 	}
 	for i := range nodes {
 		for j, email := range [2]string{affected[i], control[i]} {
@@ -89,6 +104,17 @@ func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
 			t.Cleanup(func() { _ = sessions[i][j].Close() })
 		}
 	}
+	before := moveCorePIDs(t, master, nodes[0], nodes[1])
+	triggered := [2]time.Time{}
+	if localFirst {
+		triggered[0] = time.Now()
+		nodes[0].call(http.MethodPost, "/panel/api/clients/updateTraffic/"+affected[0], map[string]any{"upload": 2_000_000, "download": 0})
+		waitDepletionSessionClosed(t, nodes[0], sessions[0][0])
+	}
+	for _, node := range nodes {
+		enrollTrafficNode(t, master, node)
+	}
+
 	eventually(t, settleTimeout, "master adopts both remote inbounds", func() (bool, string) {
 		count := 0
 		for _, inbound := range master.inbounds() {
@@ -99,26 +125,42 @@ func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
 		return count == len(nodes), fmt.Sprintf("%d adopted", count)
 	})
 
-	before := moveCorePIDs(t, master, nodes[0], nodes[1])
-	for _, email := range affected {
-		master.call(http.MethodPost, "/panel/api/clients/updateTraffic/"+email, map[string]any{"upload": 2_000_000, "download": 0})
+	for i, email := range affected {
+		if !localFirst || i != 0 {
+			triggered[i] = time.Now()
+			master.call(http.MethodPost, "/panel/api/clients/updateTraffic/"+email, map[string]any{"upload": 2_000_000, "download": 0})
+		}
 	}
 	for i, node := range nodes {
-		conn := sessions[i][0]
-		if err := conn.SetReadDeadline(time.Now().Add(settleTimeout)); err != nil {
-			t.Fatal(err)
+		if !localFirst || i != 0 {
+			waitDepletionSessionClosed(t, node, sessions[i][0])
 		}
-		if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Fatalf("%s: affected session did not close: %v", node.name, err)
-		}
+		waitDepletionSessionClosed(t, node, sessions[i][1])
+		t.Logf("%s: affected and control sessions closed within %s of the traffic update", node.name, time.Since(triggered[i]).Round(time.Millisecond))
 	}
 	after := moveCorePIDs(t, master, nodes[0], nodes[1])
 	if before[0] != after[0] || before[1] == after[1] || before[2] == after[2] {
 		t.Fatalf("unexpected core replacements: before=%v after=%v", before, after)
 	}
 	for i, node := range nodes {
-		if err := replays[i].DropDepletedSessions(t.Context(), []string{affected[i]}); err != nil {
-			t.Fatalf("%s: replay cutoff: %v", node.name, err)
+		if i != 1 || secondBin == bin {
+			var identity struct {
+				PanelGuid string
+			}
+			status := node.call(http.MethodGet, "/panel/api/server/status", nil)
+			if err := json.Unmarshal(status, &identity); err != nil || identity.PanelGuid == "" {
+				t.Fatalf("%s: missing receiver identity: %v", node.name, err)
+			}
+			if err := replays[i].ConfirmDepletionCutoff(t.Context(), identity.PanelGuid, []string{affected[i]}); err != nil {
+				t.Fatalf("%s: replay cutoff: %v", node.name, err)
+			}
+		}
+		log, err := os.ReadFile(filepath.Join(node.dir, "stdout.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count := strings.Count(string(log), "xray_lifecycle event=restarted "); count != 1 {
+			t.Fatalf("%s: observed %d core replacements, want exactly one", node.name, count)
 		}
 		conn, err := dialDepletionSession(ports[i], targetPort, control[i])
 		if err != nil {
@@ -132,6 +174,16 @@ func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
 	}
 	if got := moveCorePIDs(t, master, nodes[0], nodes[1]); got != after {
 		t.Fatalf("replayed cutoff replaced a core: before=%v after=%v", after, got)
+	}
+}
+
+func waitDepletionSessionClosed(t *testing.T, node *panel, conn net.Conn) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(settleTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("%s: expected EOF or reset from cutoff, got %v", node.name, err)
 	}
 }
 

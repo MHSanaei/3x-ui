@@ -1,18 +1,15 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"os"
 	"runtime"
-	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	panelruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -497,86 +494,50 @@ func TestDropDepletedSessionsBlankOnlyEmailsFallsBackToDrop(t *testing.T) {
 	}
 }
 
-type recordingDepletionDropRuntime struct {
-	fakeNodeRuntime
-	mu          sync.Mutex
-	dropped     [][]string
-	restartHits int
-	block       chan struct{}
-	entered     chan struct{}
+func TestDepletionAdmissionAfterFailedManualStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "after-manual-stop@test"
+	_, previous := setupDepletionCoreFixture(t, email)
+	oldPending := pendingRemoteSessionDrop.Swap(nil)
+	t.Cleanup(func() { pendingRemoteSessionDrop.Store(oldPending) })
+	stopErr := errors.New("stop timed out")
+	svc := &XrayService{stopCore: func(*xray.Process) error { return stopErr }}
+	if err := svc.StopXray(); !errors.Is(err, stopErr) {
+		t.Fatalf("manual stop: %v", err)
+	}
+	if err := svc.DropDepletedSessions([]string{email}); !errors.Is(err, stopErr) {
+		t.Fatalf("accepted a cutoff while the core was still alive: %v", err)
+	}
+	if pending := pendingRemoteSessionDrop.Load(); pending == nil || pending.process != previous {
+		t.Fatal("new remote request was lost")
+	}
+	svc.stopCore = nil
+	svc.retryRemoteSessionDrop()
+	if pendingRemoteSessionDrop.Load() != nil || previous.IsRunning() || XrayProcess() != previous {
+		t.Fatal("remote retry did not stop the core or started a replacement")
+	}
 }
 
-func (r *recordingDepletionDropRuntime) RestartXray(context.Context) error {
-	r.mu.Lock()
-	r.restartHits++
-	r.mu.Unlock()
-	return nil
-}
-
-func (r *recordingDepletionDropRuntime) DropDepletedSessions(ctx context.Context, emails []string) error {
-	r.mu.Lock()
-	r.dropped = append(r.dropped, slices.Clone(emails))
-	r.mu.Unlock()
-	if r.entered != nil {
-		select {
-		case r.entered <- struct{}{}:
-		default:
-		}
+func TestDepletionStrictRequestWaitsForDisabledConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
 	}
-	if r.block != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-r.block:
-		}
+	const email = "still-active@test"
+	inbound, previous := setupDepletionCoreFixture(t, email)
+	svc := &XrayService{}
+	if err := svc.dropDepletedSessions([]string{email}, true); !errors.Is(err, errDepletionDesiredStatePending) {
+		t.Fatalf("acknowledged stale desired state: %v", err)
 	}
-	return nil
-}
-
-func TestRestartRemoteNodesOnDepletionUsesCoalescedDropAndFansOut(t *testing.T) {
-	setupConflictDB(t)
-	setRestartOnClientDisable(t, false)
-	if err := (&SettingService{}).saveSetting(restartOnDepletedKey, "true"); err != nil {
-		t.Fatal(err)
+	if XrayProcess() != previous || !previous.IsRunning() {
+		t.Fatal("an active client triggered a restart")
 	}
-
-	slowNodeID, _ := setupNodeRuntime(t)
-	fastNode := &model.Node{Name: "fast-node", Address: "127.0.0.1", Port: 2097, ApiToken: "tok", Enable: true, Status: "online"}
-	if err := database.GetDB().Create(fastNode).Error; err != nil {
-		t.Fatal(err)
+	disableClientInInbound(t, inbound, email)
+	if err := svc.dropDepletedSessions([]string{email}, true); err != nil || previous.IsRunning() {
+		t.Fatalf("did not complete the cutoff after disabling: %v", err)
 	}
-
-	slowRT := &recordingDepletionDropRuntime{block: make(chan struct{}), entered: make(chan struct{}, 1)}
-	fastRT := &recordingDepletionDropRuntime{entered: make(chan struct{}, 1)}
-	panelruntime.GetManager().SetRuntimeOverride(slowNodeID, slowRT)
-	panelruntime.GetManager().SetRuntimeOverride(fastNode.Id, fastRT)
-	t.Cleanup(func() {
-		close(slowRT.block)
-	})
-
-	(&InboundService{}).restartRemoteNodesOnDepletion(map[int][]string{
-		slowNodeID:  {"slow@test"},
-		fastNode.Id: {"fast-a@test", "fast-b@test"},
-	})
-
-	select {
-	case <-fastRT.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("healthy sibling node was blocked behind slow node depletion restart")
-	}
-	select {
-	case <-slowRT.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("slow node never received DropDepletedSessions")
-	}
-
-	fastRT.mu.Lock()
-	defer fastRT.mu.Unlock()
-	if fastRT.restartHits != 0 {
-		t.Fatalf("generic RestartXray hits = %d, want 0", fastRT.restartHits)
-	}
-	want := []string{"fast-a@test", "fast-b@test"}
-	if len(fastRT.dropped) != 1 || !slices.Equal(fastRT.dropped[0], want) {
-		t.Fatalf("DropDepletedSessions emails = %v, want [%v]", fastRT.dropped, want)
+	if err := svc.dropDepletedSessions([]string{email}, true); err != nil {
+		t.Fatalf("cutoff replay: %v", err)
 	}
 }

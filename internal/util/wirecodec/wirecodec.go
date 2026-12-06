@@ -35,10 +35,11 @@ const (
 	// CapTrafficSnapshot marks a node that serves revisioned traffic snapshots.
 	CapTrafficSnapshot     = "traffic-snapshot-v1"
 	CapClientDeleteOutcome = "client-delete-outcome-v1"
+	CapDepletionCutoff     = "depletion-cutoff-v1"
 	CapBoundClientDelete   = "bound-client-delete-v1"
 	CapScopedInboundRemark = "scoped-inbound-remark-v1"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapScopedInboundRemark
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapScopedInboundRemark + "," + CapDepletionCutoff
 
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64

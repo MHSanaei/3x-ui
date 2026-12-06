@@ -1168,6 +1168,21 @@ func (r *Remote) RestartXray(ctx context.Context) error {
 	return err
 }
 
+// SupportsDepletionCutoff distinguishes replay-safe receivers from legacy peers.
+func (r *Remote) SupportsDepletionCutoff(ctx context.Context) (bool, error) {
+	return r.nodeSupports(ctx, wirecodec.CapDepletionCutoff)
+}
+
+// ConfirmDepletionCutoff uses a separate route so a downgraded peer cannot
+// interpret a retry as an unconditional restart.
+func (r *Remote) ConfirmDepletionCutoff(ctx context.Context, guid string, emails []string) error {
+	_, err := r.do(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
+		Guid   string   `json:"guid"`
+		Emails []string `json:"emails"`
+	}{Guid: guid, Emails: emails})
+	return err
+}
+
 // DropDepletedSessions asks a node to drop surviving sessions for depleted emails.
 // Older nodes ignore the query/body and fall back to a forced restart (#7411).
 func (r *Remote) DropDepletedSessions(ctx context.Context, emails []string) error {

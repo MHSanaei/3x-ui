@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -122,33 +123,49 @@ func (s *XrayService) ApplyPendingDepletionRestart() {
 // DropDepletedSessions replaces the core if disabled clients may still have
 // sessions. Without usable emails, it checks the whole served roster.
 func (s *XrayService) DropDepletedSessions(emails []string) error {
-	if isManuallyStopped.Load() || !s.IsXrayRunning() {
-		return nil
-	}
+	return s.dropDepletedSessions(emails, false)
+}
+
+var errDepletionDesiredStatePending = errors.New("depletion cutoff is waiting for disabled credentials")
+
+func (s *XrayService) dropDepletedSessions(emails []string, requireInactive bool) error {
 	normalized := normalizeDepletionEmails(emails)
-	if _, _, err := s.inboundService.AddTraffic(nil, nil); err != nil {
-		logger.Warning("traffic maintenance before Xray depletion drop failed:", err)
+	if requireInactive && len(normalized) != len(emails) {
+		return errors.New("invalid depletion cutoff email")
+	}
+	if !isManuallyStopped.Load() && s.IsXrayRunning() {
+		if _, _, err := s.inboundService.AddTraffic(nil, nil); err != nil {
+			if requireInactive {
+				return err
+			}
+			logger.Warning("traffic maintenance before Xray depletion drop failed:", err)
+		}
 	}
 	lock.Lock()
 	defer lock.Unlock()
-	if isManuallyStopped.Load() {
-		return nil
-	}
 	previous := currentXrayProcess()
 	if previous == nil || !previous.IsRunning() {
 		return nil
 	}
-	if err := s.dropDepletedSessionsLocked(previous, normalized); err != nil {
-		// Keep at most one request body. If different requests fail for the
-		// same process, its whole roster covers both scopes on the retry.
-		if pending := pendingRemoteSessionDrop.Load(); pending != nil &&
-			pending.process == previous && !slices.Equal(pending.emails, normalized) {
-			normalized = nil
+	var err error
+	if isManuallyStopped.Load() {
+		if exited, stopErr := s.stopAndCheckCoreExit(previous); !exited {
+			err = stopErr
 		}
-		pendingRemoteSessionDrop.Store(&remoteSessionDrop{process: previous, emails: normalized})
+	} else {
+		err = s.dropDepletedSessionsLocked(previous, normalized, requireInactive)
+	}
+	if err == nil || errors.Is(err, errDepletionDesiredStatePending) {
 		return err
 	}
-	return nil
+	// Keep at most one request body. The strict sender retains an unacknowledged
+	// request, so the receiver can retry the normal roster check.
+	if pending := pendingRemoteSessionDrop.Load(); pending != nil &&
+		pending.process == previous && !slices.Equal(pending.emails, normalized) {
+		normalized = nil
+	}
+	pendingRemoteSessionDrop.Store(&remoteSessionDrop{process: previous, emails: normalized})
+	return err
 }
 
 func (s *XrayService) retryRemoteSessionDrop() {
@@ -169,7 +186,7 @@ func (s *XrayService) retryRemoteSessionDrop() {
 			err = stopErr
 		}
 	} else {
-		err = s.dropDepletedSessionsLocked(pending.process, pending.emails)
+		err = s.dropDepletedSessionsLocked(pending.process, pending.emails, false)
 	}
 	if err != nil {
 		pendingRemoteSessionDrop.Store(pending)
@@ -177,9 +194,9 @@ func (s *XrayService) retryRemoteSessionDrop() {
 	}
 }
 
-func (s *XrayService) dropDepletedSessionsLocked(previous *xray.Process, emails []string) error {
+func (s *XrayService) dropDepletedSessionsLocked(previous *xray.Process, emails []string, requireInactive bool) error {
 	oldPID, _ := previous.LifecycleState()
-	if len(emails) > 0 && !previous.HasServedInactiveEmail(nil, emails) {
+	if !requireInactive && len(emails) > 0 && !previous.HasServedInactiveEmail(nil, emails) {
 		logger.Infof("xray lifecycle event=coalesced origin=%s reason=already_covered old_pid=%d emails=%d",
 			XrayOriginClientDepletion, oldPID, len(emails))
 		return nil
@@ -189,12 +206,25 @@ func (s *XrayService) dropDepletedSessionsLocked(previous *xray.Process, emails 
 	if err != nil {
 		return err
 	}
-	if !previous.HasServedInactiveEmail(xray.ClientEmails(cfg), emails) {
+	active := xray.ClientEmails(cfg)
+	var remaining error
+	if requireInactive {
+		for _, email := range emails {
+			if _, exists := active[email]; exists {
+				remaining = errDepletionDesiredStatePending
+				break
+			}
+		}
+	}
+	if !previous.HasServedInactiveEmail(active, emails) {
 		logger.Infof("xray lifecycle event=coalesced origin=%s reason=no_inactive_sessions old_pid=%d emails=%d",
 			XrayOriginClientDepletion, oldPID, len(emails))
-		return nil
+		return remaining
 	}
-	return s.restartXrayFromLocked(false, XrayOriginClientDepletion, "", true, preDropGen, cfg)
+	if err := s.restartXrayFromLocked(false, XrayOriginClientDepletion, "", true, preDropGen, cfg); err != nil {
+		return err
+	}
+	return remaining
 }
 
 func normalizeDepletionEmails(emails []string) []string {

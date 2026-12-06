@@ -76,6 +76,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 
 	g.POST("/stopXrayService", a.stopXrayService)
 	g.POST("/restartXrayService", a.restartXrayService)
+	g.POST("/dropDepletedSessions", a.dropDepletedSessions)
 	g.POST("/installXray/:version", a.installXray)
 	g.POST("/updatePanel", a.updatePanel)
 	g.POST("/setUpdateChannel", a.setUpdateChannel)
@@ -352,6 +353,25 @@ func decodeDepletionEmails(body io.Reader, limit int64) ([]string, bool, string)
 		return nil, true, fmt.Sprintf("invalid json: %v", err)
 	}
 	return payload.Emails, false, ""
+}
+
+func (a *ServerController) dropDepletedSessions(c *gin.Context) {
+	var payload struct {
+		Guid   string   `json:"guid"`
+		Emails []string `json:"emails"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxDepletionPayloadBytes)
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil || json.Unmarshal(raw, &payload) != nil || len(payload.Emails) == 0 {
+		jsonMsg(c, "", errors.New("invalid depletion cutoff payload"))
+		return
+	}
+	guid, err := (&service.SettingService{}).GetPanelGuid()
+	if err != nil || payload.Guid == "" || payload.Guid != guid {
+		jsonMsg(c, "", errors.New("depletion cutoff receiver identity mismatch"))
+		return
+	}
+	jsonMsg(c, "", a.serverService.ConfirmDepletionCutoff(payload.Emails))
 }
 
 // restartXrayService restarts the Xray service, or coalesces a remote depletion drop.

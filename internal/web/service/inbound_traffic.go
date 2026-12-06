@@ -32,7 +32,6 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 }
 
 func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
-	var disabledNodeEmails map[int][]string
 	var remotePlans []trafficInboundUpdatePlan
 	var remoteTurns []*nodeConfigTurn
 	var renewed []string
@@ -51,7 +50,7 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 		// safeApply can recover a panic during maintenance after accounting committed.
 		committed = true
 		var inner error
-		needRestart, clientsDisabled, disabledNodeEmails, remotePlans, renewed, inner = s.maintainTrafficLocked()
+		needRestart, clientsDisabled, remotePlans, renewed, inner = s.maintainTrafficLocked()
 		if inner == nil {
 			remoteTurns = reserveTrafficRemoteTurns(remotePlans)
 		}
@@ -74,9 +73,7 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 	s.resetMtprotoClientQuotas(renewed)
 	// Off the serial writer: a hanging node must not stall traffic accounting.
 	needRestart = s.applyTrafficRemotePlans(remotePlans, remoteTurns) || needRestart
-	if len(disabledNodeEmails) > 0 {
-		s.restartRemoteNodesOnDepletion(disabledNodeEmails)
-	}
+	dispatchRemoteDepletion(database.GetDB())
 	return
 }
 
@@ -87,13 +84,16 @@ func (s *InboundService) accountInboundTraffic(tx *gorm.DB, inboundTraffics []*x
 	return s.addClientTraffic(tx, clientTraffics)
 }
 
-func (s *InboundService) maintainTrafficLocked() (bool, bool, map[int][]string, []trafficInboundUpdatePlan, []string, error) {
+func (s *InboundService) maintainTrafficLocked() (bool, bool, []trafficInboundUpdatePlan, []string, error) {
 	var (
 		needRestart          bool
 		clientsDisabled      bool
-		disabledNodeEmails   map[int][]string
 		disabledClientsCount int64
 	)
+	restartRemote, settingErr := (&SettingService{}).GetRestartXrayOnClientDepleted()
+	if settingErr != nil {
+		logger.Warning("get RestartXrayOnClientDepleted failed:", settingErr)
+	}
 	batch := newTrafficMutationBatch()
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
 		if err := database.LockPostgresWriter(tx); err != nil {
@@ -128,17 +128,21 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, map[int][]string, 
 		}
 		needRestart = needRestart0 || needRestart1 || needRestart2
 		clientsDisabled = disabledClientsCount > 0
-		disabledNodeEmails = nodeIDs
+		if restartRemote && len(nodeIDs) > 0 {
+			if err := queueRemoteDepletion(tx, nodeIDs); err != nil {
+				return fmt.Errorf("queue remote depletion: %w", err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
-		return false, false, nil, nil, nil, err
+		return false, false, nil, nil, err
 	}
 	needRestart = needRestart || s.applyTrafficMutationBatch(batch)
 	if clientsDisabled {
 		queueLocalDepletionRestart(batch)
 	}
-	return needRestart, clientsDisabled, disabledNodeEmails, batch.remotePlans, batch.renewedEmails, nil
+	return needRestart, clientsDisabled, batch.remotePlans, batch.renewedEmails, nil
 }
 
 func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic) error {

@@ -17,7 +17,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -1964,45 +1963,6 @@ func (*InboundService) BeginNodeOnlinePoll(nodeID int) xray.NodeOnlinePoll {
 
 func (*InboundService) FailNodeOnlinePoll(poll xray.NodeOnlinePoll, reason string) {
 	poll.Fail(currentXrayProcess(), reason)
-}
-
-func (s *InboundService) restartRemoteNodesOnDepletion(nodeEmails map[int][]string) {
-	restartOnDisable, err := (&SettingService{}).GetRestartXrayOnClientDepleted()
-	if err != nil {
-		logger.Warning("disableInvalidClients: get RestartXrayOnClientDepleted failed:", err)
-		return
-	}
-	if !restartOnDisable {
-		return
-	}
-	nodeIDs := make([]int, 0, len(nodeEmails))
-	for nodeID := range nodeEmails {
-		nodeIDs = append(nodeIDs, nodeID)
-	}
-	slices.Sort(nodeIDs)
-	// Best-effort and bounded per node: a slow node must not block sibling nodes (#7411).
-	common.GoRecover("restart-nodes-on-client-depletion", func() {
-		fanoutInboundResults(nodeIDs, nodeFanoutConcurrency, func(i int) bool {
-			nodeID := nodeIDs[i]
-			nodeIDCopy := nodeID
-			rt, rtErr := runtime.GetManager().RuntimeFor(&nodeIDCopy)
-			if rtErr != nil {
-				logger.Warning("disableInvalidClients: get runtime for node", nodeID, "failed:", rtErr)
-				return false
-			}
-			ctx, cancel := nodePushContext()
-			if dropper, ok := rt.(runtime.DepletionSessionDropper); ok {
-				rtErr = dropper.DropDepletedSessions(ctx, nodeEmails[nodeID])
-			} else {
-				rtErr = rt.RestartXray(ctx)
-			}
-			cancel()
-			if rtErr != nil {
-				logger.Warning("disableInvalidClients: restart xray on node", nodeID, "failed:", rtErr)
-			}
-			return rtErr != nil
-		})
-	})
 }
 
 func (s *InboundService) GetOnlineClients() []string {

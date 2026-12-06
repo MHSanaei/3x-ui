@@ -2001,7 +2001,7 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 		return ErrXrayNotRunning
 	}
 	start := time.Now()
-	err := process.Stop()
+	_, err := s.stopAndCheckCoreExit(process)
 	pid, exit := process.LifecycleState()
 	event := xray.LifecycleEvent{
 		Event: "stopped", Origin: string(origin), Reason: "stop_requested", OldPID: pid,

@@ -1059,6 +1059,10 @@ func (s *ServerService) DropDepletedSessions(emails []string) error {
 	return nil
 }
 
+func (s *ServerService) ConfirmDepletionCutoff(emails []string) error {
+	return s.xrayService.dropDepletedSessions(emails, true)
+}
+
 func (s *ServerService) restartXrayService(origin XrayOrigin) error {
 	err := s.xrayService.RestartXrayFrom(true, origin)
 	if err != nil {
