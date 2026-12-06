@@ -1,0 +1,41 @@
+package inboundsummary
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestRollupPrecedence(t *testing.T) {
+	members := []Membership{{"FULL", false}, {"expired", true}, {"disabled", false}, {"near", true}, {"missing", true}, {"", true}}
+	stats := []Traffic{{Email: "full", Total: 10, Up: 8, Down: 2}, {Email: "expired", ExpiryTime: 100}, {Email: "near", Total: 10, Up: 9, ExpiryTime: 101}}
+	if got, want := Rollup(true, members, stats, 100, 2, 2), (Counts{Total: 6, Active: 2, Disabled: 1, Depleted: 2, Expiring: 1}); got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+	if got, want := Rollup(false, members, stats, 100, 2, 2), (Counts{Total: 6, Disabled: 5}); got != want {
+		t.Fatalf("disabled inbound: got %+v want %+v", got, want)
+	}
+}
+
+func TestRollupStrictThreshold(t *testing.T) {
+	m := []Membership{{"a", true}}
+	s := []Traffic{{Email: "a", Total: 10, Up: 8, ExpiryTime: 102}}
+	if got := Rollup(true, m, s, 100, 2, 2); got.Expiring != 0 {
+		t.Fatalf("threshold equality must not be expiring: %+v", got)
+	}
+}
+
+func TestRowDoesNotExposeMemberships(t *testing.T) {
+	b, err := json.Marshal(Row{ID: 1, OnlineAttribution: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"settings", "clientStats", "email", "password", "subId"} {
+		if strings.Contains(string(b), forbidden) {
+			t.Fatalf("unexpected field %s: %s", forbidden, b)
+		}
+	}
+	if !strings.Contains(string(b), `"online":null`) {
+		t.Fatal("unknown online must be null")
+	}
+}
