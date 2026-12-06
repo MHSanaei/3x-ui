@@ -68,6 +68,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.GET("/traffic/:email", a.getTrafficByEmail)
 	g.GET("/usageHistory/:email", a.getUsageHistory)
 	g.GET("/subLinks/:subId", a.getSubLinks)
+	g.POST("/subLinks/lookup", a.lookupSubLinkIdentities)
 	g.GET("/links/:email", a.getClientLinks)
 	g.POST("/happLink/:id", a.generateHappLink)
 
@@ -208,6 +209,30 @@ func (a *ClientController) get(c *gin.Context) {
 		return
 	}
 	jsonObj(c, payloads[0], nil)
+}
+
+const maxSubLinkLookupEmails = 1000
+
+func (a *ClientController) lookupSubLinkIdentities(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	var req struct {
+		Emails []string `json:"emails"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	if len(req.Emails) == 0 || len(req.Emails) > maxSubLinkLookupEmails {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), fmt.Errorf("provide between 1 and %d client emails", maxSubLinkLookupEmails))
+		return
+	}
+	rows, err := a.clientService.LookupSubLinkIdentities(c.Request.Context(), req.Emails)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	jsonObj(c, rows, nil)
 }
 
 func (a *ClientController) getBySubId(c *gin.Context) {

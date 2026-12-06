@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "URL odberu JSON",
       "subLinksCopyAll": "Skopírovať všetko",
       "subLinksCopiedAll": "Skopírované odkazy: {count}",
+      "subLinksUnavailable": "Nepodarilo sa overiť {count} vybraných klientov. Ich odkazy boli vynechané.",
       "subLinksEmpty": "Žiadny z vybraných klientov nemá ID odberu.",
       "subLinksDisabled": "Služba odberu konfigurácií je vypnutá.",
       "subLinksDisabledHint": "Na vytváranie odkazov zapnite odber v časti Nastavenia panelu → Odber konfigurácií.",
