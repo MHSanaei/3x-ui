@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -40,16 +41,18 @@ func panelBinary(t *testing.T) string {
 }
 
 type panel struct {
-	t        *testing.T
-	name     string
-	bin      string
-	dir      string
-	port     int
-	corePort int
-	token    string
-	pgDSN    string
-	cmd      *exec.Cmd
-	logOut   *os.File
+	t              *testing.T
+	name           string
+	bin            string
+	dir            string
+	port           int
+	corePort       int
+	token          string
+	pgDSN          string
+	runPrefix      []string
+	requestTimeout time.Duration
+	cmd            *exec.Cmd
+	logOut         *os.File
 }
 
 // The fixture processes bind after their databases have been prepared. Keep
@@ -206,7 +209,12 @@ func (p *panel) start() {
 		p.t.Fatal(err)
 	}
 	p.logOut = logOut
-	p.cmd = exec.Command(p.bin, "run")
+	if len(p.runPrefix) > 0 {
+		args := append(slices.Clone(p.runPrefix[1:]), p.bin, "run")
+		p.cmd = exec.Command(p.runPrefix[0], args...)
+	} else {
+		p.cmd = exec.Command(p.bin, "run")
+	}
 	p.cmd.Env = p.env()
 	p.cmd.Stdout = logOut
 	p.cmd.Stderr = logOut
@@ -334,7 +342,11 @@ func (p *panel) try(method, path string, body any) (*envelope, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	timeout := p.requestTimeout
+	if timeout == 0 {
+		timeout = 20 * time.Second
+	}
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return nil, err
 	}

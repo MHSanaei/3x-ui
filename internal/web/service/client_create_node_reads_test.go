@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
@@ -11,8 +13,127 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
+
+func TestGroupedCreateRechecksOwnershipAndMoveFenceAfterPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		move   func(*gorm.DB, *model.Inbound, *model.Node) error
+		fenced bool
+	}{
+		{"reserved", func(db *gorm.DB, target *model.Inbound, node *model.Node) error {
+			return db.Create(&model.InboundMoveJob{
+				OperationID: "reserve-during-create", InboundID: target.Id,
+				ActiveInboundID: &target.Id, SourceNodeID: node.Id, Phase: "reserved",
+			}).Error
+		}, true},
+		{"moved to local", func(db *gorm.DB, target *model.Inbound, _ *model.Node) error {
+			return db.Model(target).Update("node_id", nil).Error
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer, node, inbounds, _ := setupGroupedCreatePeer(t)
+			spy := &recordingBatchRuntime{}
+			runtime.GetManager().SetLocalRuntimeOverride(spy)
+			db := database.GetDB()
+			target, sibling := inbounds[0], inbounds[1]
+			const hook = "test:move-after-create-preparation"
+			var once sync.Once
+			query := db.Callback().Query()
+			if err := query.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+				ib, ok := tx.Statement.Dest.(*model.Inbound)
+				if !ok || tx.Error != nil || ib.Id != target.Id || ib.Settings != "" {
+					return
+				}
+				once.Do(func() { _ = tx.AddError(tc.move(db, target, node)) })
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = query.Remove(hook) })
+			client := groupedRecoveryClient("move-during-create@x")
+			restart, err := (&ClientService{}).CreateWithContext(t.Context(), &InboundService{}, &ClientCreatePayload{
+				Client: client, InboundIds: []int{target.Id, sibling.Id},
+			})
+			if restart || (tc.fenced && !errors.Is(err, inboundmove.ErrReserved)) || (!tc.fenced && err != nil) {
+				t.Fatalf("create returned restart=%t, err=%v (fenced=%t)", restart, err, tc.fenced)
+			}
+			targetCommitted := settingsHoldUUID(t, &InboundService{}, target.Id, client.ID)
+			if targetCommitted == tc.fenced || !settingsHoldUUID(t, &InboundService{}, sibling.Id, client.ID) {
+				t.Fatal("unexpected desired state after the ownership transition")
+			}
+			if tc.fenced && len(spy.addedEmails) != 0 || !tc.fenced && !slices.Equal(spy.addedEmails, []string{client.Email}) {
+				t.Fatalf("unexpected local runtime additions: %v", spy.addedEmails)
+			}
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			if len(peer.adds) != 1 || !slices.Equal(peer.adds[0].InboundIds, []int{102}) {
+				t.Fatalf("receiver got %d calls or the wrong inbound roster", len(peer.adds))
+			}
+		})
+	}
+}
+
+func TestMixedCreateUsesIdentityCommittedDuringPreparation(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	mgr := useTestRuntimeManager(t)
+	mgr.SetLocalRuntimeOverride(&recordingBatchRuntime{})
+	db := database.GetDB()
+	peer := newFakeNodeHTTP(t)
+	remote := realNodeInbound(t, peer, 41009, nil)
+	local := mkInbound(t, 41008, model.VLESS, `{"clients":[]}`)
+	prior := mkInbound(t, 41007, model.VLESS, `{"clients":[]}`)
+	winner := groupedRecoveryClient("Canonical@x")
+	winner.Password, winner.Auth, winner.Secret = "canonical-password", "canonical-auth", "canonical-secret"
+	request := model.Client{Email: "canonical@x", SubID: winner.SubID, Enable: true}
+	svc, inbounds := &ClientService{}, &InboundService{}
+
+	const hook = "test:commit-identity-after-mixed-create-lookup"
+	query := db.Callback().Query()
+	var once sync.Once
+	if err := query.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		ib, ok := tx.Statement.Dest.(*model.Inbound)
+		if ok && tx.Error == nil && ib.Id == remote.Id && ib.Settings == "" {
+			once.Do(func() {
+				_, err := svc.Create(inbounds, &ClientCreatePayload{Client: winner, InboundIds: []int{prior.Id}})
+				_ = tx.AddError(err)
+			})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = query.Remove(hook) })
+
+	if _, err := svc.CreateWithContext(t.Context(), inbounds, &ClientCreatePayload{
+		Client: request, InboundIds: []int{local.Id, remote.Id},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertIdentity := func(where string, got *model.ClientRecord) {
+		t.Helper()
+		if got.Email != winner.Email || got.UUID != winner.ID || got.Password != winner.Password ||
+			got.Auth != winner.Auth || got.Secret != winner.Secret {
+			t.Errorf("%s did not retain the committed canonical identity", where)
+		}
+	}
+	record := lookupClientRecord(t, winner.Email)
+	assertIdentity("client record", &record)
+	for _, id := range []int{prior.Id, local.Id, remote.Id} {
+		got, ok := settingsClient(t, id, winner.Email)
+		if !ok {
+			t.Fatalf("client missing on inbound %d", id)
+		}
+		assertIdentity(fmt.Sprintf("inbound %d", id), got.ToRecord())
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if len(peer.clientAdds) != 1 {
+		t.Fatalf("got %d AddClient calls, want one", len(peer.clientAdds))
+	}
+	assertIdentity("remote delivery", peer.clientAdds[0].Client.ToRecord())
+}
 
 func TestSlimCreateUsesLockedFlowForGroupedDelivery(t *testing.T) {
 	peer, _, inbounds, _ := setupGroupedCreatePeer(t)
@@ -110,21 +231,7 @@ func TestSlimCreateHealthyTargetsProgressWithBlockedPeer(t *testing.T) {
 		apply(len(payload.InboundIds))
 		_, _ = w.Write([]byte(`{"success":true}`))
 	}
-	saved := make(chan int, 2)
 	db := database.GetDB()
-	const hook = "test:healthy-inbound-write-while-other-inbounds-block"
-	updates := db.Callback().Update()
-	if err := updates.After("gorm:update").Register(hook, func(tx *gorm.DB) {
-		if tx.Statement.Table == "inbounds" && len(tx.Statement.Vars) == 2 {
-			if id, ok := tx.Statement.Vars[1].(int); ok && (id == firstHealthy.Id || id == secondHealthy.Id) {
-				saved <- id
-			}
-		}
-	}); err != nil {
-		releaseLocks()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = updates.Remove(hook) })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	svc := (&ClientService{}).TrackNodeApplies()
@@ -137,17 +244,24 @@ func TestSlimCreateHealthyTargetsProgressWithBlockedPeer(t *testing.T) {
 		})
 	}()
 	deadline := time.After(3 * time.Second)
-	seen := make(map[int]bool)
-	for range 2 {
-		select {
-		case id := <-saved:
-			seen[id] = true
-		case <-deadline:
-			t.Fatalf("healthy node's writes waited for parked lanes: %v", seen)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var linked int64
+		err := db.Table("client_inbounds").Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Where("clients.email = ? AND inbound_id IN ?", "healthy-node@x", []int{firstHealthy.Id, secondHealthy.Id}).
+			Count(&linked).Error
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if len(seen) != 2 {
-		t.Fatalf("healthy writes seen = %v", seen)
+		if linked == 2 {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("healthy node committed %d of 2 memberships while the other lane was parked", linked)
+		}
 	}
 	if err := submitTrafficWrite(func() error { return nil }); err != nil {
 		t.Fatal(err)
