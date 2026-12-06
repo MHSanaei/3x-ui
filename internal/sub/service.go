@@ -1370,6 +1370,14 @@ func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
 	}
 	obj["id"] = client.ID
 	obj["scy"] = normalizeVmessSecurity(client.Security)
+	if security == "reality" {
+		params := make(map[string]string)
+		applyShareRealityParams(stream, params, subKey(client))
+		delete(params, "security")
+		for key, value := range params {
+			obj[key] = value
+		}
+	}
 
 	externalProxies, _ := stream["externalProxy"].([]any)
 
@@ -2316,10 +2324,21 @@ func buildVmessLink(obj map[string]any) string {
 
 func cloneVmessShareObj(baseObj map[string]any, newSecurity string) map[string]any {
 	newObj := map[string]any{}
+	stripReality := newSecurity != "same" && newSecurity != "reality" && baseObj["tls"] == "reality"
 	for key, value := range baseObj {
-		if newSecurity != "none" || (key != "alpn" && key != "sni" && key != "fp" && key != "pcs" && key != "cs") {
-			newObj[key] = value
+		if stripReality {
+			switch key {
+			case "sni", "fp", "pbk", "sid", "spx", "pqv":
+				continue
+			}
 		}
+		if newSecurity == "none" {
+			switch key {
+			case "alpn", "sni", "fp", "pcs", "cs":
+				continue
+			}
+		}
+		newObj[key] = value
 	}
 	return newObj
 }

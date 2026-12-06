@@ -1383,54 +1383,54 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		}
 	}
 	if !usedFast {
-		var settings map[string]any
-		if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
+		settings, err := parseRawSettingsDoc(oldInbound.Settings)
+		if err != nil {
 			return false, err
 		}
-		interfaceClients, ok := settings["clients"].([]any)
-		if !ok {
+		if settings.rawClients == nil {
 			return false, common.NewError("invalid clients format in inbound settings")
 		}
-		var newClients []any
+		type storedClient struct {
+			raw   json.RawMessage
+			email string
+		}
+		var newClients []storedClient
 		found := false
-		for _, client := range interfaceClients {
-			c, ok := client.(map[string]any)
-			if !ok {
-				if boundLegacy {
-					newClients = append(newClients, client)
-				}
+		for i, raw := range settings.rawClients {
+			if len(raw) == 0 || raw[0] != '{' {
+				newClients = append(newClients, storedClient{raw: raw})
 				continue
 			}
-			if cEmail, ok := c["email"].(string); ok && cEmail == email {
+			hdr := settings.clientHeaderAt(i)
+			if hdr.Email == email {
 				if boundLegacy {
 					// The inbound lock protects the raw credentials until the settings commit.
-					data, err := json.Marshal(c)
 					var legacy model.Client
-					if err != nil || json.Unmarshal(data, &legacy) != nil || legacy.CreatedAt <= 0 || legacy.ToRecord().ClientDeleteVersion() != target.identity {
+					if json.Unmarshal(raw, &legacy) != nil || legacy.CreatedAt <= 0 || legacy.ToRecord().ClientDeleteVersion() != target.identity {
 						return false, runtime.DeleteLegacyMembership
 					}
 				}
 				found = true
-				needApiDel, _ = c["enable"].(bool)
+				needApiDel = needApiDel || hdr.Enable
 			} else {
-				newClients = append(newClients, client)
+				newClients = append(newClients, storedClient{raw: raw, email: hdr.Email})
 			}
 		}
 		if !found && (!fullDelete || oldInbound.NodeID == nil) {
 			return false, fmt.Errorf("%w for email: %s", ErrClientNotInInbound, email)
 		}
 		if !boundLegacy {
-			newClients = compactOrphans(db, newClients)
+			newClients = compactOrphansByEmail(db, newClients, func(c storedClient) string { return c.email })
 		}
-		if newClients == nil {
-			newClients = []any{}
+		settings.rawClients = settings.rawClients[:0]
+		for _, c := range newClients {
+			settings.rawClients = append(settings.rawClients, c.raw)
 		}
-		settings["clients"] = newClients
-		encoded, err := json.MarshalIndent(settings, "", "  ")
+		encoded, err := settings.encodeCompact()
 		if err != nil {
 			return false, err
 		}
-		newSettingsStr = string(encoded)
+		newSettingsStr = encoded
 	}
 
 	prevSettings := oldInbound.Settings

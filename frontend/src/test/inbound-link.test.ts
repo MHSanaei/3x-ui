@@ -21,6 +21,7 @@ import {
   resolveAddr,
 } from '@/lib/xray/inbound-link';
 import { type DbInboundLike, inboundFromDb } from '@/lib/xray/inbound-from-db';
+import { parseVmessLink } from '@/lib/xray/outbound-link-parser';
 import { InboundSchema } from '@/schemas/api/inbound';
 import { Base64 } from '@/utils';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
@@ -61,6 +62,72 @@ function fixturesForProtocol(protocol: string): Array<[string, Record<string, un
 }
 
 describe('genVmessLink', () => {
+  it('round-trips VMess gRPC multi with REALITY and isolates endpoint overrides', () => {
+    const base = fixturesForProtocol('vmess')[0][1];
+    const inbound = InboundSchema.parse({
+      ...base,
+      streamSettings: {
+        network: 'grpc',
+        grpcSettings: { serviceName: 'vm-svc', multiMode: true },
+        security: 'reality',
+        realitySettings: {
+          serverNames: ['reality.example.test'],
+          shortIds: ['ab12cd'],
+          privateKey: 'server-only',
+          settings: {
+            publicKey: 'client-public',
+            fingerprint: 'chrome',
+            spiderX: '/?p=1',
+            mldsa65Verify: 'client-verify',
+          },
+        },
+      },
+    });
+    const input = {
+      inbound,
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    };
+    const link = genVmessLink(input);
+    const decode = (raw: string) => JSON.parse(Base64.decode(raw.slice('vmess://'.length)));
+    const obj = decode(link);
+    expect(obj).toMatchObject({
+      tls: 'reality',
+      net: 'grpc',
+      type: 'multi',
+      path: 'vm-svc',
+      pbk: 'client-public',
+      sid: 'ab12cd',
+      sni: 'reality.example.test',
+      fp: 'chrome',
+      pqv: 'client-verify',
+    });
+    expect(Base64.decode(link.slice('vmess://'.length))).not.toContain('server-only');
+    expect(obj.spx).toMatch(/^\/.*\?p=1$/);
+    expect(parseVmessLink(link)?.streamSettings).toMatchObject({
+      security: 'reality',
+      grpcSettings: { serviceName: 'vm-svc', multiMode: true },
+      realitySettings: {
+        publicKey: 'client-public',
+        shortId: 'ab12cd',
+        serverName: 'reality.example.test',
+        fingerprint: 'chrome',
+        spiderX: obj.spx,
+        mldsa65Verify: 'client-verify',
+      },
+    });
+    const { pbk, ...incomplete } = obj;
+    expect(pbk).toBe('client-public');
+    expect(parseVmessLink('vmess://' + Base64.encode(JSON.stringify(incomplete)))).toBeNull();
+    for (const forceTls of ['tls', 'none'] as const) {
+      const override = decode(genVmessLink({ ...input, forceTls }));
+      expect(override.tls).toBe(forceTls);
+      for (const key of ['pbk', 'sid', 'sni', 'fp', 'spx', 'pqv']) {
+        expect(override).not.toHaveProperty(key);
+      }
+    }
+  });
+
   const fixtures = fixturesForProtocol('vmess');
   expect(fixtures.length, 'need at least one vmess full-inbound fixture').toBeGreaterThan(0);
 

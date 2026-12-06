@@ -523,6 +523,9 @@ func scanClientObject(b []byte, start int) (clientSpan, int, bool) {
 				i = nextI
 			}
 		default:
+			if strings.EqualFold(keyName, "email") || strings.EqualFold(keyName, "enable") || strings.EqualFold(keyName, "flow") {
+				return sp, 0, false
+			}
 			nextI, ok := skipJSONValue(b, i)
 			if !ok {
 				return sp, 0, false
