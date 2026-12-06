@@ -106,10 +106,12 @@ func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, local
 	}
 	before := moveCorePIDs(t, master, nodes[0], nodes[1])
 	triggered := [2]time.Time{}
+	var cutoffDelay [2]time.Duration
 	if localFirst {
 		triggered[0] = time.Now()
 		nodes[0].call(http.MethodPost, "/panel/api/clients/updateTraffic/"+affected[0], map[string]any{"upload": 2_000_000, "download": 0})
 		waitDepletionSessionClosed(t, nodes[0], sessions[0][0])
+		cutoffDelay[0] = time.Since(triggered[0])
 	}
 	for _, node := range nodes {
 		enrollTrafficNode(t, master, node)
@@ -134,9 +136,10 @@ func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, local
 	for i, node := range nodes {
 		if !localFirst || i != 0 {
 			waitDepletionSessionClosed(t, node, sessions[i][0])
+			cutoffDelay[i] = time.Since(triggered[i])
 		}
 		waitDepletionSessionClosed(t, node, sessions[i][1])
-		t.Logf("%s: affected and control sessions closed within %s of the traffic update", node.name, time.Since(triggered[i]).Round(time.Millisecond))
+		t.Logf("%s: affected session closed within %s of the update; original control session also disconnected", node.name, cutoffDelay[i].Round(time.Millisecond))
 	}
 	after := moveCorePIDs(t, master, nodes[0], nodes[1])
 	if before[0] != after[0] || before[1] == after[1] || before[2] == after[2] {
@@ -159,8 +162,10 @@ func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, local
 		if err != nil {
 			t.Fatal(err)
 		}
-		if count := strings.Count(string(log), "xray_lifecycle event=restarted "); count != 1 {
-			t.Fatalf("%s: observed %d core replacements, want exactly one", node.name, count)
+		starts := strings.Count(string(log), "xray_lifecycle event=started ") +
+			strings.Count(string(log), "xray_lifecycle event=restarted ")
+		if starts != 2 {
+			t.Fatalf("%s: observed %d core launches, want startup plus exactly one replacement", node.name, starts)
 		}
 		conn, err := dialDepletionSession(ports[i], targetPort, control[i])
 		if err != nil {
