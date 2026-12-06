@@ -886,6 +886,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "traffic": null,
     "updatedAt": 1735100000000
   },
+  "ClientSubLinkIdentity": {
+    "email": "alice@example.com",
+    "id": 1,
+    "subId": "example-sub-id"
+  },
   "ClientTraffic": {
     "down": 2097152,
     "email": "user1",

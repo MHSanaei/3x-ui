@@ -120,6 +120,7 @@ func run(root, outDir string) error {
 				"ClientRenewalPreview",
 				"ClientPageResponse",
 				"ClientEmailSuggestions",
+				"ClientSubLinkIdentity",
 				"AttachCandidate",
 				"AttachCandidatePage",
 				"GroupClientPage",

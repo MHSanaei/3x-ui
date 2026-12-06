@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "订阅 JSON URL",
       "subLinksCopyAll": "全部复制",
       "subLinksCopiedAll": "已复制 {count} 条链接",
+      "subLinksUnavailable": "无法验证 {count} 个选中的客户端，已省略其链接。",
       "subLinksEmpty": "选中的客户端均无订阅 ID。",
       "subLinksDisabled": "订阅服务已禁用。",
       "subLinksDisabledHint": "在面板设置 → 订阅中启用订阅以生成链接。",

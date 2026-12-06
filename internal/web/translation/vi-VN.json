@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "URL JSON đăng ký",
       "subLinksCopyAll": "Sao chép tất cả",
       "subLinksCopiedAll": "Đã sao chép {count} liên kết",
+      "subLinksUnavailable": "Không thể xác minh {count} máy khách đã chọn. Liên kết của họ đã bị bỏ qua.",
       "subLinksEmpty": "Không client nào trong các client đã chọn có ID đăng ký.",
       "subLinksDisabled": "Dịch vụ đăng ký đã tắt.",
       "subLinksDisabledHint": "Bật đăng ký tại Cài đặt bảng điều khiển → Đăng ký để tạo liên kết.",

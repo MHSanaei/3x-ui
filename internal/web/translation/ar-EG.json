@@ -1057,6 +1057,7 @@
       "subJsonLinkColumn": "رابط JSON للاشتراك",
       "subLinksCopyAll": "نسخ الكل",
       "subLinksCopiedAll": "تم نسخ {count} رابط",
+      "subLinksUnavailable": "تعذّر التحقق من {count} من العملاء المحددين. تم استبعاد روابطهم.",
       "subLinksEmpty": "لا يحتوي أي من العملاء المحددين على معرف اشتراك.",
       "subLinksDisabled": "خدمة الاشتراك معطلة.",
       "subLinksDisabledHint": "فعّل الاشتراك من إعدادات اللوحة → الاشتراك لإنشاء الروابط.",
