@@ -826,6 +826,18 @@ func TestFastSettingsScannerRejectsDuplicateIndexedKeys(t *testing.T) {
 			name: "duplicate_client_flow",
 			raw:  `{"clients":[{"email":"a@example.com","flow":"","flow":"xtls-rprx-vision"}]}`,
 		},
+		{
+			name: "folded_client_email",
+			raw:  `{"clients":[{"Email":"a@example.com","enable":true}]}`,
+		},
+		{
+			name: "escaped_folded_client_enable",
+			raw:  `{"clients":[{"email":"a@example.com","\u0045nable":true}]}`,
+		},
+		{
+			name: "folded_client_flow",
+			raw:  `{"clients":[{"email":"a@example.com","Flow":"xtls-rprx-vision"}]}`,
+		},
 	}
 
 	for _, tc := range dupCases {
@@ -842,6 +854,43 @@ func TestFastSettingsScannerRejectsDuplicateIndexedKeys(t *testing.T) {
 	}
 	if _, _, ok := scanTopLevelStringFields(`{"method":"aes-128-gcm","method":"2022-blake3-aes-128-gcm","clients":[]}`, "method", ""); ok {
 		t.Fatal("scanTopLevelStringFields accepted duplicate method key")
+	}
+}
+
+func TestCaseFoldedClientFieldsPreserveCreateEnableDeleteSemantics(t *testing.T) {
+	setupBulkDB(t)
+	startSerializedWriter(t)
+	svc := &ClientService{}
+	inbounds := &InboundService{}
+	ib := mkInbound(t, 33430, model.VLESS, `{"clients":[]}`)
+	client := model.Client{Email: "case-folded@example.com", SubID: "case-folded", Enable: true}
+	create := func() {
+		t.Helper()
+		if _, err := svc.Create(inbounds, &ClientCreatePayload{Client: client, InboundIds: []int{ib.Id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create()
+	rec := lookupClientRecord(t, client.Email)
+	raw := fmt.Sprintf(`{"clients":[{"Email":%q,"id":%q,"\u0045nable":true}]}`, client.Email, rec.UUID)
+	if err := database.GetDB().Model(ib).Update("settings", raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	create()
+	if got := settingsClientEmails(t, ib.Id); !slices.Equal(got, []string{client.Email}) {
+		t.Fatalf("replayed create left %v", got)
+	}
+	if _, _, err := svc.BulkSetEnable(inbounds, []string{client.Email}, false); err != nil {
+		t.Fatal(err)
+	}
+	if stored, ok := settingsClient(t, ib.Id, client.Email); !ok || stored.Enable {
+		t.Fatalf("bulk disable left the aliased credential enabled: %+v", stored)
+	}
+	if _, err := svc.Delete(inbounds, rec.Id, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsClientEmails(t, ib.Id); len(got) != 0 {
+		t.Fatalf("delete left aliased clients: %v", got)
 	}
 }
 

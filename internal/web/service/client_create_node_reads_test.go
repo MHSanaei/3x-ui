@@ -110,21 +110,7 @@ func TestSlimCreateHealthyTargetsProgressWithBlockedPeer(t *testing.T) {
 		apply(len(payload.InboundIds))
 		_, _ = w.Write([]byte(`{"success":true}`))
 	}
-	saved := make(chan int, 2)
 	db := database.GetDB()
-	const hook = "test:healthy-inbound-write-while-other-inbounds-block"
-	updates := db.Callback().Update()
-	if err := updates.After("gorm:update").Register(hook, func(tx *gorm.DB) {
-		if tx.Statement.Table == "inbounds" && len(tx.Statement.Vars) == 2 {
-			if id, ok := tx.Statement.Vars[1].(int); ok && (id == firstHealthy.Id || id == secondHealthy.Id) {
-				saved <- id
-			}
-		}
-	}); err != nil {
-		releaseLocks()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = updates.Remove(hook) })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	svc := (&ClientService{}).TrackNodeApplies()
@@ -137,17 +123,24 @@ func TestSlimCreateHealthyTargetsProgressWithBlockedPeer(t *testing.T) {
 		})
 	}()
 	deadline := time.After(3 * time.Second)
-	seen := make(map[int]bool)
-	for range 2 {
-		select {
-		case id := <-saved:
-			seen[id] = true
-		case <-deadline:
-			t.Fatalf("healthy node's writes waited for parked lanes: %v", seen)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var linked int64
+		err := db.Table("client_inbounds").Joins("JOIN clients ON clients.id = client_inbounds.client_id").
+			Where("clients.email = ? AND inbound_id IN ?", "healthy-node@x", []int{firstHealthy.Id, secondHealthy.Id}).
+			Count(&linked).Error
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if len(seen) != 2 {
-		t.Fatalf("healthy writes seen = %v", seen)
+		if linked == 2 {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("healthy node committed %d of 2 memberships while the other lane was parked", linked)
+		}
 	}
 	if err := submitTrafficWrite(func() error { return nil }); err != nil {
 		t.Fatal(err)

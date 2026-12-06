@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -235,16 +235,7 @@ func TestGroupedCreateRepairsDeferredTargets(t *testing.T) {
 				peer.settings[101] = first.Settings
 			case "one rollback":
 				status, reason, want = "failed", "local_save_failed", nil
-				const callback = "test:grouped-create-local-rollback"
-				if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
-					vars := tx.Statement.Vars
-					if tx.Statement.Table == "inbounds" && len(vars) == 2 && vars[1] == first.Id {
-						_ = tx.AddError(errors.New("forced create rollback"))
-					}
-				}); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+				rejectGroupedCreateSettings(t, db, first.Id)
 			case "transport panic":
 				wantAdds, reason, want = 0, "push_failed", []int{101, 102}
 				failing := *node
@@ -442,8 +433,8 @@ func TestGroupedCreateReconcilesUnsentRebasedSettings(t *testing.T) {
 	const callback = "test:concurrent-settings-before-grouped-write"
 	if err := db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		read, ok := tx.Statement.Dest.(*model.Inbound)
-		if ok && read.Id == changed.Id && read.Settings == changed.Settings {
-			// VLESS preparation omits settings. The first full read is under the mutation lock.
+		if ok && read.Id == changed.Id && read.Settings == "" {
+			// Edit after preparation but before the settings read in the writer.
 			inject.Do(func() {
 				_ = tx.AddError(db.Model(&model.Inbound{}).Where("id = ?", changed.Id).
 					Update("settings", `{"clients":[],"decryption":"none"}`).Error)
@@ -465,7 +456,7 @@ func TestGroupedCreateReconcilesUnsentRebasedSettings(t *testing.T) {
 		}
 	}
 	stored, err := inboundSvc.GetInbound(changed.Id)
-	if err != nil || !strings.Contains(stored.Settings, `"decryption": "none"`) {
+	if err != nil || !strings.Contains(stored.Settings, `"decryption":"none"`) {
 		t.Fatalf("master lost concurrent settings change: %+v, %v", stored, err)
 	}
 	peer.mu.Lock()
@@ -485,5 +476,26 @@ func TestGroupedCreateReconcilesUnsentRebasedSettings(t *testing.T) {
 	defer peer.mu.Unlock()
 	if !slices.Equal(peer.updates, []int{101}) || peer.settings[101] != stored.Settings {
 		t.Fatalf("reconcile updates=%v settings=%s, want exactly one repair of inbound 101", peer.updates, peer.settings[101])
+	}
+}
+
+func rejectGroupedCreateSettings(t *testing.T, db *gorm.DB, id int) {
+	t.Helper()
+	query := fmt.Sprintf(`CREATE TRIGGER reject_grouped_create BEFORE UPDATE OF settings ON inbounds
+		FOR EACH ROW WHEN NEW.id = %d BEGIN SELECT RAISE(ABORT, 'forced create rollback'); END`, id)
+	if db.Name() == database.DialectPostgres {
+		if err := db.Exec(fmt.Sprintf(`CREATE FUNCTION reject_grouped_create() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN IF NEW.id = %d THEN RAISE EXCEPTION 'forced create rollback'; END IF; RETURN NEW; END $$`, id)).Error; err != nil {
+			t.Fatal(err)
+		}
+		query = `CREATE TRIGGER reject_grouped_create BEFORE UPDATE OF settings ON inbounds
+			FOR EACH ROW EXECUTE FUNCTION reject_grouped_create()`
+		t.Cleanup(func() {
+			_ = db.Exec("DROP TRIGGER IF EXISTS reject_grouped_create ON inbounds").Error
+			_ = db.Exec("DROP FUNCTION IF EXISTS reject_grouped_create()").Error
+		})
+	}
+	if err := db.Exec(query).Error; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -219,16 +219,20 @@ func compactAddOrphans(tx *gorm.DB, clients []any, offset int) ([]any, int, erro
 }
 
 func compactOrphans(db *gorm.DB, clients []any) []any {
+	return compactOrphansByEmail(db, clients, func(c any) string {
+		cm, _ := c.(map[string]any)
+		email, _ := cm["email"].(string)
+		return email
+	})
+}
+
+func compactOrphansByEmail[T any](db *gorm.DB, clients []T, emailOf func(T) string) []T {
 	if len(clients) == 0 {
 		return clients
 	}
 	emails := make([]string, 0, len(clients))
 	for _, c := range clients {
-		cm, ok := c.(map[string]any)
-		if !ok {
-			continue
-		}
-		if e, _ := cm["email"].(string); e != "" {
+		if e := emailOf(c); e != "" {
 			emails = append(emails, e)
 		}
 	}
@@ -251,14 +255,9 @@ func compactOrphans(db *gorm.DB, clients []any) []any {
 	if len(existing) == len(emails) {
 		return clients
 	}
-	out := make([]any, 0, len(existing))
+	out := make([]T, 0, len(existing))
 	for _, c := range clients {
-		cm, ok := c.(map[string]any)
-		if !ok {
-			out = append(out, c)
-			continue
-		}
-		e, _ := cm["email"].(string)
+		e := emailOf(c)
 		if e == "" {
 			out = append(out, c)
 			continue
