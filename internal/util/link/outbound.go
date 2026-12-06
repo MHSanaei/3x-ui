@@ -9,6 +9,7 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -239,8 +240,11 @@ func parseVmess(link string) (*ParseResult, error) {
 
 	network := getString(j, "net", "tcp")
 	security := "none"
-	if tls, _ := j["tls"].(string); tls == "tls" {
-		security = "tls"
+	if tls, _ := j["tls"].(string); tls == "tls" || tls == "reality" {
+		security = tls
+	}
+	if security == "reality" && strings.TrimSpace(getString(j, "pbk", "")) == "" {
+		return nil, errors.New("vmess REALITY link missing public key")
 	}
 	stream := buildStream(network, security)
 
@@ -263,6 +267,8 @@ func parseVmess(link string) (*ParseResult, error) {
 		xh["host"] = getString(j, "host", "")
 		xh["path"] = getString(j, "path", "/")
 		if m := getString(j, "mode", ""); m != "" {
+			xh["mode"] = m
+		} else if m := getString(j, "type", ""); m == "auto" || m == "packet-up" || m == "stream-up" || m == "stream-one" {
 			xh["mode"] = m
 		}
 		for _, k := range vmessXhttpKeys {
@@ -316,6 +322,14 @@ func parseVmess(link string) (*ParseResult, error) {
 		tls["verifyPeerCertByName"] = getString(j, "vcn", "")
 		tls["pinnedPeerCertSha256"] = getString(j, "pcs", "")
 		tls["cipherSuites"] = getString(j, "cs", "")
+	} else if security == "reality" {
+		params := url.Values{}
+		for _, field := range []string{"sni", "fp", "pbk", "sid", "spx", "pqv"} {
+			if value, ok := j[field].(string); ok {
+				params.Set(field, value)
+			}
+		}
+		applySecurity(stream, params)
 	}
 
 	port := num(j["port"])
