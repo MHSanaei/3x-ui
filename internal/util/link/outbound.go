@@ -309,7 +309,8 @@ func parseVmess(link string) (*ParseResult, error) {
 	}
 	applyFinalMask(stream, maskParams)
 
-	if security == "tls" {
+	switch security {
+	case "tls":
 		tls := stream["tlsSettings"].(map[string]any)
 		tls["serverName"] = getString(j, "sni", "")
 		tls["fingerprint"] = getString(j, "fp", "")
@@ -322,7 +323,7 @@ func parseVmess(link string) (*ParseResult, error) {
 		tls["verifyPeerCertByName"] = getString(j, "vcn", "")
 		tls["pinnedPeerCertSha256"] = getString(j, "pcs", "")
 		tls["cipherSuites"] = getString(j, "cs", "")
-	} else if security == "reality" {
+	case "reality":
 		params := url.Values{}
 		for _, field := range []string{"sni", "fp", "pbk", "sid", "spx", "pqv"} {
 			if value, ok := j[field].(string); ok {
