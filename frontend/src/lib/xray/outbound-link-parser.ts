@@ -522,7 +522,8 @@ export function parseVmessLink(link: string): Raw | null {
     const decoded = Base64.decode(link.slice('vmess://'.length));
     const json = JSON.parse(decoded) as Record<string, unknown>;
     const network = (json.net as string) || 'tcp';
-    const security = json.tls === 'tls' ? 'tls' : 'none';
+    const security = json.tls === 'tls' || json.tls === 'reality' ? json.tls : 'none';
+    if (security === 'reality' && (typeof json.pbk !== 'string' || !json.pbk.trim())) return null;
     const stream = buildStream(network, security);
     // Map the vmess JSON's net-specific keys onto the stream branch.
     if (network === 'tcp' && json.type === 'http') {
@@ -549,7 +550,12 @@ export function parseVmessLink(link: string): Raw | null {
       const xhttp = stream.xhttpSettings as Raw;
       xhttp.host = json.host ?? '';
       xhttp.path = json.path ?? '/';
-      if (json.mode) xhttp.mode = json.mode;
+      if (typeof json.mode === 'string' && json.mode) xhttp.mode = json.mode;
+      else if (
+        typeof json.type === 'string' &&
+        ['auto', 'packet-up', 'stream-up', 'stream-one'].includes(json.type)
+      )
+        xhttp.mode = json.type;
       applyXhttpStringFromJson(xhttp, json);
     } else if (network === 'kcp') {
       applyTransportParams(
@@ -576,6 +582,13 @@ export function parseVmessLink(link: string): Raw | null {
       if (typeof json.vcn === 'string') tls.verifyPeerCertByName = json.vcn;
       if (typeof json.pcs === 'string') tls.pinnedPeerCertSha256 = json.pcs;
       if (typeof json.cs === 'string') tls.cipherSuites = json.cs;
+    } else if (security === 'reality') {
+      const params = new URLSearchParams();
+      for (const field of ['sni', 'fp', 'pbk', 'sid', 'spx', 'pqv']) {
+        const value = json[field];
+        if (typeof value === 'string') params.set(field, value);
+      }
+      applySecurityParams(stream, params);
     }
 
     const port = Number(json.port) || 443;

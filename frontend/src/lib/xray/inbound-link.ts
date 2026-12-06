@@ -273,6 +273,7 @@ export interface GenVmessLinkInput {
   forceTls?: ForceTls;
   remark?: string;
   clientId: string;
+  clientKey?: string;
   security?: VmessSecurity;
   externalProxy?: ExternalProxyEntry | null;
 }
@@ -288,6 +289,7 @@ export function genVmessLink(input: GenVmessLinkInput): string {
     forceTls = 'same',
     remark = '',
     clientId,
+    clientKey = clientId,
     security,
     externalProxy = null,
   } = input;
@@ -369,6 +371,10 @@ export function genVmessLink(input: GenVmessLinkInput): string {
     if (tlsSettings.cipherSuites && tlsSettings.cipherSuites.length > 0) {
       obj.cs = tlsSettings.cipherSuites;
     }
+  } else if (tls === 'reality' && stream.security === 'reality') {
+    const params = new URLSearchParams();
+    writeRealityParams(stream, params, clientKey);
+    for (const [key, value] of params) obj[key] = value;
   }
 
   applyExternalProxyTLSObj(externalProxy, obj, tls);
@@ -646,7 +652,7 @@ function writeTlsParams(
   }
 }
 
-// Reality query-string writer shared by VLESS and Trojan. Preserves the
+// Reality field writer shared by VMess, VLESS and Trojan. Preserves the
 // legacy SNI-omission quirk (see genVlessLink for the full story).
 function writeRealityParams(
   stream: NonNullable<Inbound['streamSettings']>,
@@ -1588,6 +1594,7 @@ export function genLink(input: GenLinkInput): string {
         forceTls,
         remark,
         clientId: client.id ?? '',
+        clientKey: clientSubKey(client),
         security: client.security,
         externalProxy,
       });
