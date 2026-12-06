@@ -62,6 +62,7 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 	if n == nil {
 		return
 	}
+	generation := database.ConnectionGeneration()
 	mgr := runtime.GetManager()
 	if mgr == nil {
 		return
@@ -81,12 +82,15 @@ func (s *NodeService) RefreshDescendants(ctx context.Context, n *model.Node) {
 		}
 	}
 	nodeDescendantsMu.Lock()
+	defer nodeDescendantsMu.Unlock()
+	if ctx.Err() != nil || generation != database.ConnectionGeneration() {
+		return
+	}
 	if len(summaries) == 0 {
 		delete(nodeDescendantsCache, n.Id)
 	} else {
 		nodeDescendantsCache[n.Id] = summaries
 	}
-	nodeDescendantsMu.Unlock()
 }
 
 // MarkDescendantsUnreachable keeps host identities while invalidating the last observations.

@@ -33,7 +33,7 @@ func TestProbeParsesNetIO(t *testing.T) {
 	port, _ := strconv.Atoi(u.Port())
 	n := &model.Node{Scheme: "http", Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "t", AllowPrivateAddress: true}
 
-	patch, err := (&NodeService{}).probe(context.Background(), n, "")
+	patch, err := (&NodeService{}).probe(context.Background(), n, "", false)
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}

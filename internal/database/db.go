@@ -3650,6 +3650,9 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 	sqlDB.SetConnMaxLifetime(time.Hour)
 	sqlDB.SetConnMaxIdleTime(30 * time.Minute)
 
+	if err := runInitHooks(db); err != nil {
+		return err
+	}
 	if !initialize {
 		publishedDB.Store(db)
 		connectionGeneration.Add(1)

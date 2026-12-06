@@ -196,9 +196,17 @@ func bindCurrentHosts(tx *gorm.DB, job *model.InboundMoveJob) error {
 // CheckInboundFence reads the coordinator reservation and fails closed on a database error.
 // Mutation paths must synchronize reservation creation with this check before enabling moves.
 func CheckInboundFence(ctx context.Context, db *gorm.DB, inboundID int) error {
+	return CheckInboundFences(ctx, db, []int{inboundID})
+}
+
+// CheckInboundFences checks one bounded write batch for active move reservations.
+func CheckInboundFences(ctx context.Context, db *gorm.DB, inboundIDs []int) error {
+	if len(inboundIDs) == 0 {
+		return nil
+	}
 	var epoch int64
 	result := db.WithContext(ctx).Model(&model.InboundMoveJob{}).
-		Select("id").Where("active_inbound_id = ?", inboundID).Limit(1).Scan(&epoch)
+		Select("id").Where("active_inbound_id IN ?", inboundIDs).Limit(1).Scan(&epoch)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -206,7 +214,7 @@ func CheckInboundFence(ctx context.Context, db *gorm.DB, inboundID int) error {
 		return ErrReserved
 	}
 	result = db.WithContext(ctx).Model(&model.InboundMoveParticipant{}).Select("epoch").
-		Where("local_inbound_id = ? AND active_resource IS NOT NULL", inboundID).Limit(1).Scan(&epoch)
+		Where("local_inbound_id IN ? AND active_resource IS NOT NULL", inboundIDs).Limit(1).Scan(&epoch)
 	if result.Error != nil {
 		return result.Error
 	}

@@ -27,6 +27,7 @@ type nodeOnlineSample struct {
 	observation NodeOnlineObservation
 	observedAt  time.Time
 	liveAt      time.Time
+	hostTimes   map[string]time.Time
 }
 
 // NodeOnlinePoll ties a response to the process and node generation at dispatch.
@@ -34,6 +35,7 @@ type NodeOnlinePoll struct {
 	process    *Process
 	nodeID     int
 	generation uint64
+	presence   bool
 }
 
 func (p *Process) BeginNodeOnlinePoll(nodeID int) NodeOnlinePoll {
@@ -42,23 +44,37 @@ func (p *Process) BeginNodeOnlinePoll(nodeID int) NodeOnlinePoll {
 	}
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
+	return p.beginNodeOnlinePollLocked(nodeID)
+}
+
+func (p *Process) beginNodeOnlinePollLocked(nodeID int) NodeOnlinePoll {
 	if p.nodeOnlineGenerations == nil {
 		p.nodeOnlineGenerations = make(map[int]uint64)
 	}
 	p.nodeOnlineSequence++
 	p.nodeOnlineGenerations[nodeID] = p.nodeOnlineSequence
-	return NodeOnlinePoll{p, nodeID, p.nodeOnlineSequence}
+	return NodeOnlinePoll{process: p, nodeID: nodeID, generation: p.nodeOnlineSequence}
 }
 
 func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, failure string) {
+	poll.publish(p, tree, active, ownKey, total, observedAt, nil, failure)
+}
+
+func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, hostTimes map[string]time.Time, failure string) {
 	if p == nil || p != poll.process {
 		return
 	}
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	id := poll.nodeID
-	if p.nodeOnlineGenerations[id] != poll.generation {
+	if !poll.current(p) {
 		return
+	}
+	if poll.presence {
+		if p.nodePresenceCapable == nil {
+			p.nodePresenceCapable = make(map[int]bool)
+		}
+		p.nodePresenceCapable[id] = true
 	}
 	p.setNodeOnlineTree(id, tree)
 	p.setNodeActiveInboundTree(id, active)
@@ -66,18 +82,26 @@ func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string,
 	if p.nodeOnlineSamples == nil {
 		p.nodeOnlineSamples = make(map[int]nodeOnlineSample)
 	}
+	liveAt := observedAt
+	for _, at := range hostTimes {
+		if at.After(liveAt) {
+			liveAt = at
+		}
+	}
 	if failure != "" {
 		// A fresh partial report can still attribute some live clients and inbounds.
 		sample := p.nodeOnlineSamples[id]
 		sample.observation.Failure = failure
-		sample.liveAt = observedAt
+		sample.liveAt = liveAt
+		sample.hostTimes = hostTimes
 		p.nodeOnlineSamples[id] = sample
 		return
 	}
 	p.nodeOnlineSamples[id] = nodeOnlineSample{
 		observation: NodeOnlineObservation{ObservedAt: observedAt.UnixMilli(), Synced: len(tree[ownKey]), Total: total},
 		observedAt:  observedAt,
-		liveAt:      observedAt,
+		liveAt:      liveAt,
+		hostTimes:   hostTimes,
 	}
 }
 
@@ -88,7 +112,7 @@ func (poll NodeOnlinePoll) Fail(p *Process, reason string) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	id := poll.nodeID
-	if p.nodeOnlineGenerations[id] != poll.generation {
+	if !poll.current(p) {
 		return
 	}
 	p.clearNodeOnlineClients(id)

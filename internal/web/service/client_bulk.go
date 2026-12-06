@@ -17,10 +17,27 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
 )
+
+func propagateMintedRecordCredentials(rec *model.ClientRecord, src model.Client) {
+	if rec.UUID == "" {
+		rec.UUID = src.ID
+	}
+	if rec.Password == "" {
+		rec.Password = src.Password
+	}
+	if rec.Auth == "" {
+		rec.Auth = src.Auth
+	}
+	if rec.Secret == "" {
+		rec.Secret = src.Secret
+	}
+}
 
 // BulkAttachResult reports the outcome of a bulk attach across target inbounds.
 type BulkAttachResult struct {
@@ -41,7 +58,7 @@ func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, 
 		return result, false, nil
 	}
 
-	records := make([]*model.ClientRecord, 0, len(emails))
+	uniqueEmails := make([]string, 0, len(emails))
 	seenEmail := make(map[string]struct{}, len(emails))
 	for _, email := range emails {
 		if email == "" {
@@ -52,9 +69,26 @@ func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, 
 			continue
 		}
 		seenEmail[key] = struct{}{}
-		rec, err := s.GetRecordByEmail(nil, email)
-		if err != nil {
-			logAttachError(result, "%s: %v", email, err)
+		uniqueEmails = append(uniqueEmails, email)
+	}
+	recordsByEmail, err := clientRecordsByEmail(nil, uniqueEmails)
+	if err != nil {
+		return result, false, err
+	}
+	records := make([]*model.ClientRecord, 0, len(uniqueEmails))
+	for _, email := range uniqueEmails {
+		rec, ok := recordsByEmail[email]
+		if !ok {
+			for _, candidate := range recordsByEmail {
+				if strings.EqualFold(candidate.Email, email) {
+					rec = candidate
+					ok = true
+					break
+				}
+			}
+		}
+		if !ok || rec == nil {
+			logAttachError(result, "%s: %v", email, gorm.ErrRecordNotFound)
 			continue
 		}
 		records = append(records, rec)
@@ -81,6 +115,14 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 		return result, false, err
 	}
 
+	uniqueIDs := uniqueInts(inboundIds)
+	if len(records) > 0 && allLocalNonTunnelInbounds(uniqueIDs) {
+		batchedResult, restart, err := s.bulkAttachBatchedNonTunnel(inboundSvc, records, emailsForFlow, flowsByEmail, uniqueIDs, result)
+		if !errors.Is(err, errFallbackSlowPath) {
+			return batchedResult, restart, err
+		}
+	}
+
 	needRestart := false
 	// Prepared in order first, as in Create: fillProtocolDefaults mints the
 	// shared credentials, so only the node pushes below may overlap.
@@ -88,6 +130,20 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 	attachPayloads := make([]string, 0, len(inboundIds))
 	attachClients := make([][]model.Client, 0, len(inboundIds))
 	attachAnyTunnel := false
+	trafficDisabledByEmail := make(map[string]bool)
+	for _, batch := range chunkStrings(emailsForFlow, sqlInChunk) {
+		var rows []struct {
+			Email  string
+			Enable bool
+		}
+		if err := database.GetDB().Model(xray.ClientTraffic{}).Select("email, enable").Where("email IN ?", batch).Scan(&rows).Error; err == nil {
+			for _, r := range rows {
+				if !r.Enable {
+					trafficDisabledByEmail[r.Email] = true
+				}
+			}
+		}
+	}
 	// A repeated id used to be caught by the second pass seeing the client
 	// already attached; the applies no longer run before the next prep.
 	seenInbound := make(map[int]struct{}, len(inboundIds))
@@ -132,6 +188,10 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 				logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
 				continue
 			}
+			propagateMintedRecordCredentials(rec, client)
+			if trafficDisabledByEmail[rec.Email] {
+				client.Enable = false
+			}
 			clientsToAdd = append(clientsToAdd, clientWithInboundFlow(client, inbound))
 		}
 
@@ -170,6 +230,346 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 		}
 		for _, c := range attachClients[i] {
 			result.Attached = append(result.Attached, c.Email)
+		}
+	}
+
+	return result, needRestart, nil
+}
+
+func (s *ClientService) bulkAttachBatchedNonTunnel(
+	inboundSvc *InboundService,
+	records []*model.ClientRecord,
+	emailsForFlow []string,
+	flowsByEmail map[string]string,
+	targetIDs []int,
+	result *BulkAttachResult,
+) (*BulkAttachResult, bool, error) {
+	defer InvalidateSubData()
+	locks, unlock := lockInboundsSortedWithLocks(targetIDs)
+	defer unlock()
+
+	type attachPlan struct {
+		inbound      *model.Inbound
+		prevSettings string
+		newSettings  string
+		added        []model.Client
+		ssMethod     string
+	}
+	var plans []attachPlan
+	var nextOrphanOffsets map[int]int
+	trafficEnableByEmail := make(map[string]bool, len(emailsForFlow))
+	nowMs := time.Now().UnixMilli()
+
+	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+		inboundsByID, idxByID, loadErr := loadInboundsForClientWrite(tx, targetIDs)
+		if loadErr != nil {
+			return loadErr
+		}
+		for _, ib := range inboundsByID {
+			if ib != nil && (ib.NodeID != nil || ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG) {
+				return errFallbackSlowPath
+			}
+		}
+		var prunedOrphans map[int]bool
+		var cErr error
+		idxByID, nextOrphanOffsets, prunedOrphans, cErr = compactAddOrphansBatched(tx, idxByID, locks, targetIDs)
+		if cErr != nil {
+			return cErr
+		}
+
+		for _, batch := range chunkStrings(emailsForFlow, sqlInChunk) {
+			var rows []struct {
+				Email  string
+				Enable bool
+			}
+			if err := tx.Model(xray.ClientTraffic{}).Select("email, enable").Where("email IN ?", batch).Scan(&rows).Error; err != nil {
+				return err
+			}
+			for _, r := range rows {
+				trafficEnableByEmail[r.Email] = r.Enable
+			}
+		}
+
+		plans = make([]attachPlan, 0, len(targetIDs))
+		settingsUpdates := make([]inboundSettingsUpdate, 0, len(targetIDs))
+		deltas := make([]inboundClientDelta, 0, len(targetIDs))
+
+		for _, ibId := range targetIDs {
+			ib, ok := inboundsByID[ibId]
+			if !ok || ib == nil {
+				logAttachError(result, "inbound %d: %v", ibId, gorm.ErrRecordNotFound)
+				continue
+			}
+			idx := idxByID[ibId]
+			if idx != nil && idx.canSplice() {
+				clientsToAdd := make([]model.Client, 0, len(records))
+				for _, rec := range records {
+					if idx.hasFoldEmail(rec.Email) {
+						result.Skipped = append(result.Skipped, rec.Email)
+						continue
+					}
+					client := *rec.ToClient()
+					client.ForwardedPorts = nil
+					if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
+						client.Flow = flow
+					}
+					client.UpdatedAt = nowMs
+					if err := s.fillProtocolDefaultsWithIdx(&client, ib, idx); err != nil {
+						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+						continue
+					}
+					propagateMintedRecordCredentials(rec, client)
+					finalClient := clientWithInboundFlowIdx(client, ib, idx)
+					if err := validateClientsRenewal([]model.Client{finalClient}); err != nil {
+						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+						continue
+					}
+					if err := validateTuicClientEmails(ib.Protocol, []model.Client{finalClient}); err != nil {
+						logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+						continue
+					}
+					if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+						logAttachError(result, "inbound %d: %v", ibId, err)
+						clientsToAdd = nil
+						break
+					}
+					clientsToAdd = append(clientsToAdd, finalClient)
+				}
+				if len(clientsToAdd) == 0 {
+					if prunedOrphans[ibId] {
+						settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+							inboundId:   ib.Id,
+							newSettings: idx.raw,
+							newIdx:      idx,
+						})
+					}
+					continue
+				}
+				ssMethod := ""
+				if ib.Protocol == model.Shadowsocks {
+					ssMethod = idx.topMethod
+				}
+				encodedList := make([][]byte, 0, len(clientsToAdd))
+				spanList := make([]clientSpan, 0, len(clientsToAdd))
+				marshalOK := true
+				for _, c := range clientsToAdd {
+					enc, sp, mErr := marshalClientWire(c, ssMethod, nowMs)
+					if mErr != nil {
+						logAttachError(result, "inbound %d: %v", ibId, mErr)
+						marshalOK = false
+						break
+					}
+					encodedList = append(encodedList, enc)
+					spanList = append(spanList, sp)
+				}
+				if !marshalOK {
+					continue
+				}
+				newSettings, newIdx := idx.spliceAppend(encodedList, spanList)
+				prevSettings := ib.Settings
+				ibCopy := *ib
+				ibCopy.Settings = newSettings
+				for i := range clientsToAdd {
+					if _, hasRow := trafficEnableByEmail[clientsToAdd[i].Email]; hasRow {
+						continue
+					}
+					if e := inboundSvc.AddClientStat(tx, ib.Id, &clientsToAdd[i]); e != nil {
+						return e
+					}
+					trafficEnableByEmail[clientsToAdd[i].Email] = clientsToAdd[i].Enable
+				}
+				settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+					inboundId:   ib.Id,
+					newSettings: newSettings,
+					newIdx:      newIdx,
+				})
+				deltas = append(deltas, inboundClientDelta{
+					inboundId: ib.Id,
+					protocol:  ib.Protocol,
+					nodeID:    ib.NodeID,
+					hasMeta:   true,
+					changed:   clientsToAdd,
+				})
+				plans = append(plans, attachPlan{
+					inbound:      &ibCopy,
+					prevSettings: prevSettings,
+					newSettings:  newSettings,
+					added:        clientsToAdd,
+					ssMethod:     ssMethod,
+				})
+				continue
+			}
+
+			doc, dErr := parseRawSettingsDoc(ib.Settings)
+			if dErr != nil {
+				logAttachError(result, "inbound %d: %v", ibId, dErr)
+				continue
+			}
+			have := make(map[string]struct{}, len(doc.rawClients))
+			for i := range doc.rawClients {
+				if em := doc.clientHeaderAt(i).Email; em != "" {
+					have[strings.ToLower(em)] = struct{}{}
+				}
+			}
+			clientsToAdd := make([]model.Client, 0, len(records))
+			for _, rec := range records {
+				if _, attached := have[strings.ToLower(rec.Email)]; attached {
+					result.Skipped = append(result.Skipped, rec.Email)
+					continue
+				}
+				client := *rec.ToClient()
+				client.ForwardedPorts = nil
+				if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
+					client.Flow = flow
+				}
+				client.UpdatedAt = nowMs
+				if err := s.fillProtocolDefaults(&client, ib); err != nil {
+					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+					continue
+				}
+				propagateMintedRecordCredentials(rec, client)
+				finalClient := clientWithInboundFlow(client, ib)
+				if err := validateClientsRenewal([]model.Client{finalClient}); err != nil {
+					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+					continue
+				}
+				if err := validateTuicClientEmails(ib.Protocol, []model.Client{finalClient}); err != nil {
+					logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
+					continue
+				}
+				if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+					logAttachError(result, "inbound %d: %v", ibId, err)
+					clientsToAdd = nil
+					break
+				}
+				clientsToAdd = append(clientsToAdd, finalClient)
+			}
+			if len(clientsToAdd) == 0 {
+				continue
+			}
+			ssMethod := ""
+			if ib.Protocol == model.Shadowsocks {
+				ssMethod = doc.topString("method")
+			}
+			marshalOK := true
+			for _, c := range clientsToAdd {
+				enc, _, mErr := marshalClientWire(c, ssMethod, nowMs)
+				if mErr != nil {
+					logAttachError(result, "inbound %d: %v", ibId, mErr)
+					marshalOK = false
+					break
+				}
+				doc.hasClients = true
+				doc.rawClients = append(doc.rawClients, json.RawMessage(enc))
+			}
+			if !marshalOK {
+				continue
+			}
+			newSettings, eErr := doc.encodeCompact()
+			if eErr != nil {
+				logAttachError(result, "inbound %d: %v", ibId, eErr)
+				continue
+			}
+			prevSettings := ib.Settings
+			ibCopy := *ib
+			ibCopy.Settings = newSettings
+			for i := range clientsToAdd {
+				if _, hasRow := trafficEnableByEmail[clientsToAdd[i].Email]; hasRow {
+					continue
+				}
+				if e := inboundSvc.AddClientStat(tx, ib.Id, &clientsToAdd[i]); e != nil {
+					return e
+				}
+				trafficEnableByEmail[clientsToAdd[i].Email] = clientsToAdd[i].Enable
+			}
+			settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+				inboundId:   ib.Id,
+				newSettings: newSettings,
+			})
+			deltas = append(deltas, inboundClientDelta{
+				inboundId: ib.Id,
+				protocol:  ib.Protocol,
+				nodeID:    ib.NodeID,
+				hasMeta:   true,
+				changed:   clientsToAdd,
+			})
+			plans = append(plans, attachPlan{
+				inbound:      &ibCopy,
+				prevSettings: prevSettings,
+				newSettings:  newSettings,
+				added:        clientsToAdd,
+				ssMethod:     ssMethod,
+			})
+		}
+
+		if err := commitInboundsSettingsBatch(tx, settingsUpdates); err != nil {
+			return err
+		}
+		if err := s.ApplyMultiInboundClientDelta(tx, deltas); err != nil {
+			return err
+		}
+		return nil
+	}); txErr != nil {
+		return result, false, txErr
+	}
+	for ibId, next := range nextOrphanOffsets {
+		if lk := locks[ibId]; lk != nil {
+			lk.orphanOffset = next
+		}
+	}
+	needRestart := false
+	if len(plans) > 0 {
+		planIDs := make([]int, len(plans))
+		for i := range plans {
+			planIDs[i] = plans[i].inbound.Id
+		}
+		outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
+			ap := plans[i]
+			rt, push, _, perr := inboundSvc.nodePushPlan(ap.inbound)
+			if perr != nil {
+				return inboundApplyOutcome{err: perr}
+			}
+			var out inboundApplyOutcome
+			if !push {
+				out.needRestart = true
+			} else if ap.inbound.Protocol == model.MTProto {
+				inboundSvc.applyLocalMtproto(ap.inbound.Id)
+			} else if ap.inbound.Protocol == model.TUIC {
+				inboundSvc.applyLocalTuic(ap.inbound.Id)
+			} else {
+				addOps := make([]runtime.UserAddOp, 0, len(ap.added))
+				for idx := range ap.added {
+					c := &ap.added[idx]
+					if !c.Enable || !trafficEnableByEmail[c.Email] {
+						continue
+					}
+					addOps = append(addOps, runtime.UserAddOp{
+						User:    coreUserFromClient(c, ap.ssMethod),
+						Replace: true,
+					})
+				}
+				if localBatchAddUsers(rt, ap.inbound, addOps) {
+					out.needRestart = true
+				}
+			}
+			return out
+		})
+		for i, out := range outcomes {
+			err := out.err
+			if panics[i] != nil {
+				needRestart = true
+				err = panics[i]
+			}
+			if err != nil {
+				logAttachError(result, "inbound %d: %v", plans[i].inbound.Id, err)
+				continue
+			}
+			if out.needRestart {
+				needRestart = true
+			}
+			for _, c := range plans[i].added {
+				result.Attached = append(result.Attached, c.Email)
+			}
 		}
 	}
 
@@ -809,6 +1209,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 
 	interfaceClients, _ := settings["clients"].([]any)
 	foundEmails := map[string]bool{}
+	changedEntries := make([]any, 0, len(wantedEmails))
 	flowChanged := false
 	adTagChanged := false
 	hasInboundChanges := false
@@ -865,6 +1266,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 		if clientChanged {
 			c["updated_at"] = nowMs
 			hasInboundChanges = true
+			changedEntries = append(changedEntries, c)
 		}
 		interfaceClients[i] = c
 		foundEmails[targetEmail] = true
@@ -890,6 +1292,14 @@ func (s *ClientService) bulkAdjustInboundClients(
 	}
 	prevSettings := oldInbound.Settings
 	oldInbound.Settings = string(newSettings)
+
+	changedClients, err := settingsEntriesToClients(changedEntries)
+	if err != nil {
+		for email := range foundEmails {
+			res.perEmailSkipped[email] = err.Error()
+		}
+		return res
+	}
 
 	// A flow change rewrites the user's xray config, which the lightweight
 	// UpdateUser push below does not carry. Local nodes reload via restart;
@@ -924,11 +1334,7 @@ func (s *ClientService) bulkAdjustInboundClients(
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
 			return err
 		}
-		finalClients, gcErr := inboundSvc.GetClients(oldInbound)
-		if gcErr != nil {
-			return gcErr
-		}
-		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
+		if err := s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil); err != nil {
 			return err
 		}
 		if scope == nil {
@@ -1256,15 +1662,6 @@ func (s *ClientService) bulkDelInboundClients(
 		return res
 	}
 
-	var settings map[string]any
-	if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
-		s.recordClientNodeFailure(oldInbound.NodeID, &err)
-		for _, e := range emails {
-			res.perEmailSkipped[e] = err.Error()
-		}
-		return res
-	}
-
 	// Match by email — the client's stable identity (see Delete). The link-derived
 	// set is deletion intent: an email already absent from settings is successful,
 	// while foundEmails tracks entries that still need settings-specific cleanup.
@@ -1277,43 +1674,62 @@ func (s *ClientService) bulkDelInboundClients(
 		wantedEmails[email] = struct{}{}
 	}
 
-	interfaceClients, _ := settings["clients"].([]any)
-	newClients := make([]any, 0, len(interfaceClients))
+	db := database.GetDB()
 	foundEmails := map[string]bool{}
 	enableByEmail := map[string]bool{}
-	for _, client := range interfaceClients {
-		c, ok := client.(map[string]any)
-		if !ok {
-			newClients = append(newClients, client)
-			continue
-		}
-		em, _ := c["email"].(string)
-		if _, found := wantedEmails[em]; found && em != "" {
-			foundEmails[em] = true
-			en, _ := c["enable"].(bool)
-			enableByEmail[em] = en
-			continue
-		}
-		newClients = append(newClients, client)
-	}
-
-	db := database.GetDB()
-	newClients = compactOrphans(db, newClients)
-	if newClients == nil {
-		newClients = []any{}
-	}
-	settings["clients"] = newClients
-	newSettings, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		for email := range wantedEmails {
-			if _, skip := res.perEmailSkipped[email]; !skip {
-				res.perEmailSkipped[email] = err.Error()
+	var newSettingsStr string
+	if fastRaw, fastRemoved, ok := removeClientsFast(db, inboundId, oldInbound.Settings, wantedEmails); ok {
+		for _, r := range fastRemoved {
+			foundEmails[r.email] = true
+			if r.enable {
+				enableByEmail[r.email] = true
 			}
 		}
-		return res
+		newSettingsStr = fastRaw
+	} else {
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(oldInbound.Settings), &settings); err != nil {
+			s.recordClientNodeFailure(oldInbound.NodeID, &err)
+			for _, e := range emails {
+				res.perEmailSkipped[e] = err.Error()
+			}
+			return res
+		}
+		interfaceClients, _ := settings["clients"].([]any)
+		newClients := make([]any, 0, len(interfaceClients))
+		for _, client := range interfaceClients {
+			c, ok := client.(map[string]any)
+			if !ok {
+				newClients = append(newClients, client)
+				continue
+			}
+			em, _ := c["email"].(string)
+			if _, found := wantedEmails[em]; found && em != "" {
+				foundEmails[em] = true
+				en, _ := c["enable"].(bool)
+				enableByEmail[em] = en
+				continue
+			}
+			newClients = append(newClients, client)
+		}
+		newClients = compactOrphans(db, newClients)
+		if newClients == nil {
+			newClients = []any{}
+		}
+		settings["clients"] = newClients
+		encoded, err := json.MarshalIndent(settings, "", "  ")
+		if err != nil {
+			for email := range wantedEmails {
+				if _, skip := res.perEmailSkipped[email]; !skip {
+					res.perEmailSkipped[email] = err.Error()
+				}
+			}
+			return res
+		}
+		newSettingsStr = string(encoded)
 	}
 	prevSettings := oldInbound.Settings
-	oldInbound.Settings = string(newSettings)
+	oldInbound.Settings = newSettingsStr
 
 	foundList := make([]string, 0, len(foundEmails))
 	for email := range foundEmails {
@@ -1379,13 +1795,15 @@ func (s *ClientService) bulkDelInboundClients(
 		}
 	}
 
+	detachList := make([]string, 0, len(wantedEmails))
+	for email := range wantedEmails {
+		if _, skip := res.perEmailSkipped[email]; !skip {
+			detachList = append(detachList, email)
+		}
+	}
 	var dispatchEmails []string
 	if oldInbound.NodeID != nil {
-		for email := range wantedEmails {
-			if _, skip := res.perEmailSkipped[email]; !skip {
-				dispatchEmails = append(dispatchEmails, email)
-			}
-		}
+		dispatchEmails = append([]string(nil), detachList...)
 		slices.Sort(dispatchEmails)
 	}
 	var pending []model.NodePendingClientDelete
@@ -1396,15 +1814,12 @@ func (s *ClientService) bulkDelInboundClients(
 		if err := commitInboundClientSettings(tx, oldInbound, prevSettings); err != nil {
 			return err
 		}
-		finalClients, err := inboundSvc.GetClients(oldInbound)
-		if err != nil {
+		if err := s.ApplyInboundClientDelta(tx, inboundId, nil, detachList); err != nil {
 			return err
 		}
-		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
-			return err
-		}
-		pending, err = queueNodeClientDeletes(tx, oldInbound.NodeID, dispatchEmails)
-		return err
+		var qErr error
+		pending, qErr = queueNodeClientDeletes(tx, oldInbound.NodeID, dispatchEmails)
+		return qErr
 	})
 	if txErr != nil {
 		if !errors.Is(txErr, errGroupSelectionStale) {
@@ -1416,24 +1831,19 @@ func (s *ClientService) bulkDelInboundClients(
 			}
 		}
 	} else if oldInbound.NodeID == nil {
-		rt, rterr := inboundSvc.runtimeFor(oldInbound)
-		if rterr != nil {
-			res.needRestart = true
-		} else {
-			for email := range foundEmails {
-				if !enableByEmail[email] || !notDepletedByEmail[email] {
-					continue
-				}
-				err1 := rt.RemoveUser(context.Background(), oldInbound, email)
-				if err1 == nil {
-					logger.Debug("Client deleted on", rt.Name(), ":", email)
-					if endDroppedClientSessions(oldInbound) {
-						res.needRestart = true
-					}
-				} else if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", email)) {
-					logger.Debug("User is already deleted. Nothing to do more...")
-				} else {
-					logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
+		removeEmails := make([]string, 0, len(foundEmails))
+		for email := range foundEmails {
+			if enableByEmail[email] && notDepletedByEmail[email] {
+				removeEmails = append(removeEmails, email)
+			}
+		}
+		if len(removeEmails) > 0 {
+			rt, rterr := inboundSvc.runtimeFor(oldInbound)
+			if rterr != nil {
+				res.needRestart = true
+			} else {
+				removedAny, nr := localBatchRemoveUsers(rt, oldInbound, removeEmails)
+				if nr || (removedAny && endDroppedClientSessions(oldInbound)) {
 					res.needRestart = true
 				}
 			}
@@ -1548,10 +1958,13 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		reused     bool
 	}
 	prep := make([]prepared, 0, len(payloads))
+	lowerEmails := make([]string, 0, len(payloads))
 	emails := make([]string, 0, len(payloads))
 	subIDs := make([]string, 0, len(payloads))
 	seenEmail := make(map[string]struct{}, len(payloads))
 	seenSubID := make(map[string]string, len(payloads))
+	allInboundSet := make(map[int]struct{})
+	allInboundIDs := make([]int, 0)
 
 	for i := range payloads {
 		client := payloads[i].Client
@@ -1572,6 +1985,10 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			skip(email, verr.Error())
 			continue
 		}
+		if client.TotalGB < 0 {
+			skip(email, "totalGB must be >= 0")
+			continue
+		}
 		if verr := validateClientResetMax(client.ResetMax); verr != nil {
 			skip(email, verr.Error())
 			continue
@@ -1580,6 +1997,11 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			skip(email, verr.Error())
 			continue
 		}
+		normalizeClientTrafficReset(&client)
+		if client.ForwardedPortsSpec() == "" {
+			client.ForwardedPorts = nil
+		}
+		client.ClientHostRuleIds = model.NormalizeClientHostRuleIds(client.ClientHostRuleIds)
 		if len(payloads[i].InboundIds) == 0 {
 			skip(email, "at least one inbound is required")
 			continue
@@ -1608,7 +2030,16 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		seenEmail[le] = struct{}{}
 		seenSubID[client.SubID] = le
 
-		prep = append(prep, prepared{client: client, inboundIds: uniqueInts(payloads[i].InboundIds), limitHwid: payloads[i].LimitHwid, payloadIdx: i})
+		targetIBs := uniqueInts(payloads[i].InboundIds)
+		for _, ibId := range targetIBs {
+			if _, ok := allInboundSet[ibId]; !ok {
+				allInboundSet[ibId] = struct{}{}
+				allInboundIDs = append(allInboundIDs, ibId)
+			}
+		}
+
+		prep = append(prep, prepared{client: client, inboundIds: targetIBs, limitHwid: payloads[i].LimitHwid, payloadIdx: i})
+		lowerEmails = append(lowerEmails, le)
 		emails = append(emails, email)
 		subIDs = append(subIDs, client.SubID)
 	}
@@ -1617,13 +2048,712 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		return result, nil, false, nil
 	}
 
+	// Keep remote node creates on the per-inbound ordered dispatcher (#7314/#7308).
+	hasRemoteInbound := false
+	for _, batch := range chunkInts(allInboundIDs, sqlInChunk) {
+		var remoteCnt int64
+		if qErr := database.GetDB().Model(&model.Inbound{}).
+			Where("id IN ? AND node_id IS NOT NULL", batch).
+			Count(&remoteCnt).Error; qErr != nil {
+			hasRemoteInbound = true
+			break
+		}
+		if remoteCnt > 0 {
+			hasRemoteInbound = true
+			break
+		}
+	}
+
+	if !hasRemoteInbound {
+		defer InvalidateSubData()
+		locks, unlock := lockInboundsSortedWithLocks(allInboundIDs)
+		defer unlock()
+
+		type bulkCreatePlan struct {
+			inbound      *model.Inbound
+			prevSettings string
+			newSettings  string
+			clients      []model.Client
+			prepIdxs     []int
+			ssMethod     string
+		}
+
+		var plans []bulkCreatePlan
+		var nextOrphanOffsets map[int]int
+		committedClients := make([]model.Client, len(prep))
+		failed := make([]bool, len(prep))
+		reason := make([]string, len(prep))
+		reused := make([]bool, len(prep))
+
+		const lookupChunk = 400
+		if txErr := runSerializedTx(func(tx *gorm.DB) error {
+			txClients := make([]model.Client, len(prep))
+			for idx := range prep {
+				txClients[idx] = prep[idx].client
+			}
+			txFailed := make([]bool, len(prep))
+			txReason := make([]string, len(prep))
+			txReused := make([]bool, len(prep))
+			txExistingLimitHwid := make([]int, len(prep))
+
+			existingByEmail := make(map[string]model.ClientRecord, len(lowerEmails))
+			for start := 0; start < len(lowerEmails); start += lookupChunk {
+				end := min(start+lookupChunk, len(lowerEmails))
+				var rows []model.ClientRecord
+				if e := tx.Where("LOWER(email) IN ?", lowerEmails[start:end]).Find(&rows).Error; e != nil {
+					return e
+				}
+				for i := range rows {
+					existingByEmail[strings.ToLower(rows[i].Email)] = rows[i]
+				}
+			}
+			existingSubOwners := make(map[string]map[string]struct{}, len(subIDs))
+			for start := 0; start < len(subIDs); start += lookupChunk {
+				end := min(start+lookupChunk, len(subIDs))
+				var rows []model.ClientRecord
+				if e := tx.Where("sub_id IN ?", subIDs[start:end]).Find(&rows).Error; e != nil {
+					return e
+				}
+				for i := range rows {
+					owners := existingSubOwners[rows[i].SubID]
+					if owners == nil {
+						owners = make(map[string]struct{}, 1)
+						existingSubOwners[rows[i].SubID] = owners
+					}
+					owners[strings.ToLower(rows[i].Email)] = struct{}{}
+				}
+			}
+
+			for idx := range prep {
+				le := lowerEmails[idx]
+				if rec, ok := existingByEmail[le]; ok {
+					if rec.SubID == "" || rec.SubID != txClients[idx].SubID {
+						txFailed[idx] = true
+						txReason[idx] = "email already in use: " + txClients[idx].Email
+						continue
+					}
+					txReused[idx] = true
+					txExistingLimitHwid[idx] = rec.LimitHwid
+					txClients[idx].Email = rec.Email
+					if txClients[idx].ID == "" {
+						txClients[idx].ID = rec.UUID
+					}
+					if txClients[idx].Password == "" {
+						txClients[idx].Password = rec.Password
+					}
+					if txClients[idx].Auth == "" {
+						txClients[idx].Auth = rec.Auth
+					}
+					if txClients[idx].Secret == "" {
+						txClients[idx].Secret = rec.Secret
+					}
+				}
+				if owners, ok := existingSubOwners[txClients[idx].SubID]; ok {
+					if _, sameOwner := owners[le]; !sameOwner || len(owners) > 1 {
+						txFailed[idx] = true
+						txReason[idx] = "subId already in use: " + txClients[idx].SubID
+						continue
+					}
+				}
+			}
+
+			inboundsByID, idxByID, loadErr := loadInboundsForClientWrite(tx, allInboundIDs)
+			if loadErr != nil {
+				return loadErr
+			}
+			for _, ib := range inboundsByID {
+				if ib != nil && ib.NodeID != nil {
+					return errFallbackSlowPath
+				}
+			}
+			var prunedOrphans map[int]bool
+			var cErr error
+			idxByID, nextOrphanOffsets, prunedOrphans, cErr = compactAddOrphansBatched(tx, idxByID, locks, allInboundIDs)
+			if cErr != nil {
+				return cErr
+			}
+
+			nowMs := time.Now().UnixMilli()
+			var nilPortCtx portConflictContext
+			hasNilPortCtx := false
+
+			docCache := make(map[int]*rawSettingsDoc)
+			existingInDocCache := make(map[int]map[string]struct{})
+			tunnelClientsCache := make(map[int][]model.Client)
+			type batchTunnelAlloc struct {
+				owner string
+				label string
+				addrs []string
+			}
+			batchTunnelAllocs := make(map[int][]batchTunnelAlloc)
+
+			loadDocInbound := func(ib *model.Inbound) (*rawSettingsDoc, map[string]struct{}, error) {
+				if doc, ok := docCache[ib.Id]; ok {
+					return doc, existingInDocCache[ib.Id], nil
+				}
+				doc, dErr := parseRawSettingsDoc(ib.Settings)
+				if dErr != nil {
+					return nil, nil, dErr
+				}
+				existingInDoc := make(map[string]struct{}, len(doc.rawClients))
+				isTunnel := ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG
+				if isTunnel {
+					existingClients, gcErr := inboundSvc.GetClients(ib)
+					if gcErr != nil {
+						return nil, nil, gcErr
+					}
+					tunnelClientsCache[ib.Id] = existingClients
+					for _, ec := range existingClients {
+						if ec.Email != "" {
+							existingInDoc[strings.ToLower(ec.Email)] = struct{}{}
+						}
+					}
+				} else {
+					for i := range doc.rawClients {
+						if em := doc.clientHeaderAt(i).Email; em != "" {
+							existingInDoc[strings.ToLower(em)] = struct{}{}
+						}
+					}
+				}
+				docCache[ib.Id] = doc
+				existingInDocCache[ib.Id] = existingInDoc
+				return doc, existingInDoc, nil
+			}
+
+			type stagedInboundItem struct {
+				ibId     int
+				client   model.Client
+				isSplice bool
+				enc      []byte
+				sp       clientSpan
+				wm       map[string]any
+			}
+
+			byInbound := make(map[int][]model.Client)
+			idxByInbound := make(map[int][]int)
+			spliceEncodedByIb := make(map[int][][]byte)
+			spliceSpansByIb := make(map[int][]clientSpan)
+			wireMapsByIb := make(map[int][]map[string]any)
+			inboundOrder := make([]int, 0, len(allInboundIDs))
+
+			for idx := range prep {
+				if txFailed[idx] {
+					continue
+				}
+				candidate := txClients[idx]
+				le := strings.ToLower(candidate.Email)
+
+				failClient := func(err error) {
+					txFailed[idx] = true
+					txReason[idx] = err.Error()
+				}
+
+				staged := make([]stagedInboundItem, 0, len(prep[idx].inboundIds))
+				clientOK := true
+				for _, ibId := range prep[idx].inboundIds {
+					ib := inboundsByID[ibId]
+					if ib == nil {
+						failClient(gorm.ErrRecordNotFound)
+						clientOK = false
+						break
+					}
+					isTunnel := ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG
+					fIdx := idxByID[ibId]
+
+					clientForInbound := candidate
+					if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, fIdx); err != nil {
+						failClient(err)
+						clientOK = false
+						break
+					}
+					propagateMintedCredentials(&candidate, clientForInbound)
+
+					if !isTunnel && fIdx != nil && fIdx.canSplice() {
+						if fIdx.hasFoldEmail(clientForInbound.Email) {
+							if txReused[idx] {
+								continue
+							}
+							failClient(common.NewError("Duplicate email:", clientForInbound.Email))
+							clientOK = false
+							break
+						}
+						c := clientWithInboundFlowIdx(clientForInbound, ib, fIdx)
+						if err := validateTuicClientEmails(ib.Protocol, []model.Client{c}); err != nil {
+							failClient(err)
+							clientOK = false
+							break
+						}
+						if err := validateClientRequiredCredentials(ib.Protocol, c); err != nil {
+							failClient(err)
+							clientOK = false
+							break
+						}
+						ssMethod := ""
+						if ib.Protocol == model.Shadowsocks {
+							ssMethod = fIdx.topMethod
+						}
+						enc, sp, mErr := marshalClientWire(c, ssMethod, nowMs)
+						if mErr != nil {
+							failClient(mErr)
+							clientOK = false
+							break
+						}
+						staged = append(staged, stagedInboundItem{
+							ibId:     ibId,
+							client:   c,
+							isSplice: true,
+							enc:      enc,
+							sp:       sp,
+						})
+						continue
+					}
+
+					_, existingInDoc, docErr := loadDocInbound(ib)
+					if docErr != nil {
+						failClient(docErr)
+						clientOK = false
+						break
+					}
+					if _, exists := existingInDoc[le]; exists {
+						if txReused[idx] {
+							continue
+						}
+						failClient(common.NewError("Duplicate email:", clientForInbound.Email))
+						clientOK = false
+						break
+					}
+					c := clientWithInboundFlow(clientForInbound, ib)
+					c.WireguardDevices = model.CloneWireguardDevices(c.WireguardDevices)
+					if ips, hasIPs := clientForInbound.AllowedIPsByInbound[ibId]; hasIPs {
+						c.AllowedIPs = ips
+					} else if !addressesFitAmneziaWGInbound(c.AllowedIPs, ib) {
+						c.AllowedIPs = nil
+					}
+					if err := validateTuicClientEmails(ib.Protocol, []model.Client{c}); err != nil {
+						failClient(err)
+						clientOK = false
+						break
+					}
+
+					b, mErr := json.Marshal(c)
+					if mErr != nil {
+						failClient(mErr)
+						clientOK = false
+						break
+					}
+					var wm map[string]any
+					if uErr := json.Unmarshal(b, &wm); uErr != nil {
+						failClient(uErr)
+						clientOK = false
+						break
+					}
+					if c.CreatedAt > 0 {
+						wm["created_at"] = c.CreatedAt
+					} else {
+						wm["created_at"] = nowMs
+					}
+					wm["updated_at"] = c.UpdatedAt
+					if strings.TrimSpace(c.SubID) == "" {
+						wm["subId"] = random.NumLower(16)
+					}
+					interfaceClients := []any{wm}
+
+					finalClient := c
+					if isTunnel {
+						existingClients := tunnelClientsCache[ibId]
+						if kErr := validateClientsKeepAliveAgainstExisting(ib.Protocol, []model.Client{finalClient}, existingClients); kErr != nil {
+							failClient(kErr)
+							clientOK = false
+							break
+						}
+						selfEmails := map[string]struct{}{le: {}}
+						crossUsed, cErr := s.otherTunnelAllowedIPs(tx, inboundSvc, ib.Id, selfEmails)
+						if cErr != nil {
+							failClient(cErr)
+							clientOK = false
+							break
+						}
+						for otherIbID, allocs := range batchTunnelAllocs {
+							if otherIbID == ibId {
+								continue
+							}
+							for _, alloc := range allocs {
+								if alloc.owner == le {
+									continue
+								}
+								for _, addr := range alloc.addrs {
+									crossUsed[addr] = alloc.label
+								}
+							}
+						}
+						if ib.Protocol == model.WireGuard {
+							if dErr := defaultWireguardClients(ib.Settings, existingClients, []model.Client{finalClient}, interfaceClients, crossUsed); dErr != nil {
+								failClient(dErr)
+								clientOK = false
+								break
+							}
+						} else {
+							if dErr := defaultAmneziaWGClients(ib.Settings, existingClients, []model.Client{finalClient}, interfaceClients, crossUsed); dErr != nil {
+								failClient(dErr)
+								clientOK = false
+								break
+							}
+						}
+						stamped, sErr := settingsEntriesToClients(interfaceClients)
+						if sErr != nil {
+							failClient(sErr)
+							clientOK = false
+							break
+						}
+						finalClient = stamped[0]
+						crossAddrs := make([]string, 0, len(crossUsed))
+						for addr := range crossUsed {
+							crossAddrs = append(crossAddrs, addr)
+						}
+						if entry, taken := wireguardAllowedIPsOverlap(model.WireguardAllowedIPs(finalClient), crossAddrs); taken != "" {
+							failClient(common.NewError("allowedIPs entry", entry, "overlaps", taken, "used by a client on", crossUsed[taken]))
+							clientOK = false
+							break
+						}
+					}
+					if err := validateClientRequiredCredentials(ib.Protocol, finalClient); err != nil {
+						failClient(err)
+						clientOK = false
+						break
+					}
+					if err := validateAmneziaWGClientWrite(ib, []model.Client{finalClient}, ""); err != nil {
+						failClient(err)
+						clientOK = false
+						break
+					}
+					if ib.Protocol == model.AmneziaWG {
+						if !hasNilPortCtx {
+							var pErr error
+							nilPortCtx, pErr = inboundSvc.loadPortConflictContext(tx, nil)
+							if pErr != nil {
+								failClient(pErr)
+								clientOK = false
+								break
+							}
+							hasNilPortCtx = true
+						}
+						if hit := inboundSvc.checkForwardedPortsConflict(nilPortCtx, finalClient.ForwardedPortsSpec()); hit != "" {
+							failClient(common.NewError("amneziawg: forwardedPorts collides with", hit))
+							clientOK = false
+							break
+						}
+					}
+
+					staged = append(staged, stagedInboundItem{
+						ibId:   ibId,
+						client: finalClient,
+						wm:     wm,
+					})
+				}
+
+				if !clientOK {
+					continue
+				}
+
+				txClients[idx] = candidate
+				for _, st := range staged {
+					if _, seen := byInbound[st.ibId]; !seen {
+						inboundOrder = append(inboundOrder, st.ibId)
+					}
+					byInbound[st.ibId] = append(byInbound[st.ibId], st.client)
+					idxByInbound[st.ibId] = append(idxByInbound[st.ibId], idx)
+					if st.isSplice {
+						spliceEncodedByIb[st.ibId] = append(spliceEncodedByIb[st.ibId], st.enc)
+						spliceSpansByIb[st.ibId] = append(spliceSpansByIb[st.ibId], st.sp)
+					} else {
+						wireMapsByIb[st.ibId] = append(wireMapsByIb[st.ibId], st.wm)
+						if existingInDocCache[st.ibId] != nil {
+							existingInDocCache[st.ibId][le] = struct{}{}
+						}
+						ib := inboundsByID[st.ibId]
+						if ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG {
+							tunnelClientsCache[st.ibId] = append(tunnelClientsCache[st.ibId], st.client)
+							name := ib.Remark
+							if name == "" {
+								name = ib.Tag
+							}
+							batchTunnelAllocs[st.ibId] = append(batchTunnelAllocs[st.ibId], batchTunnelAlloc{
+								owner: le,
+								label: fmt.Sprintf("inbound '%s' (#%d)", name, ib.Id),
+								addrs: model.WireguardAllowedIPs(st.client),
+							})
+						}
+					}
+				}
+			}
+
+			statAdded := make(map[string]bool, len(prep))
+			txPlans := make([]bulkCreatePlan, 0, len(inboundOrder))
+			settingsUpdates := make([]inboundSettingsUpdate, 0, len(inboundOrder))
+			deltas := make([]inboundClientDelta, 0, len(inboundOrder))
+			writtenInbounds := make(map[int]struct{}, len(inboundOrder))
+
+			for _, ibId := range inboundOrder {
+				ib := inboundsByID[ibId]
+				batchClients := byInbound[ibId]
+				batchIdxs := idxByInbound[ibId]
+				if len(batchClients) == 0 {
+					continue
+				}
+				writtenInbounds[ibId] = struct{}{}
+
+				isTunnel := ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG
+				fIdx := idxByID[ibId]
+				if !isTunnel && fIdx != nil && fIdx.canSplice() {
+					ssMethod := ""
+					if ib.Protocol == model.Shadowsocks {
+						ssMethod = fIdx.topMethod
+					}
+					newSettings, newIdx := fIdx.spliceAppend(spliceEncodedByIb[ibId], spliceSpansByIb[ibId])
+					prevSettings := ib.Settings
+					ibCopy := *ib
+					ibCopy.Settings = newSettings
+					for i := range batchClients {
+						if statAdded[batchClients[i].Email] {
+							continue
+						}
+						if e := inboundSvc.AddClientStat(tx, ib.Id, &batchClients[i]); e != nil {
+							return e
+						}
+						statAdded[batchClients[i].Email] = true
+					}
+					settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+						inboundId:   ib.Id,
+						newSettings: newSettings,
+						newIdx:      newIdx,
+					})
+					deltas = append(deltas, inboundClientDelta{
+						inboundId: ib.Id,
+						protocol:  ib.Protocol,
+						nodeID:    ib.NodeID,
+						hasMeta:   true,
+						changed:   batchClients,
+					})
+					txPlans = append(txPlans, bulkCreatePlan{
+						inbound:      &ibCopy,
+						prevSettings: prevSettings,
+						newSettings:  newSettings,
+						clients:      batchClients,
+						prepIdxs:     batchIdxs,
+						ssMethod:     ssMethod,
+					})
+					continue
+				}
+
+				doc := docCache[ibId]
+				wireMaps := wireMapsByIb[ibId]
+				ssMethod := ""
+				if ib.Protocol == model.Shadowsocks {
+					ssMethod = doc.topString("method")
+					applyShadowsocksMethodToClientMaps(wireMaps, ssMethod)
+				}
+				if err := doc.appendMaps(wireMaps); err != nil {
+					return err
+				}
+				newSettings, eErr := doc.encodeCompact()
+				if eErr != nil {
+					return eErr
+				}
+				prevSettings := ib.Settings
+				ibCopy := *ib
+				ibCopy.Settings = newSettings
+
+				for i := range batchClients {
+					if statAdded[batchClients[i].Email] {
+						continue
+					}
+					if e := inboundSvc.AddClientStat(tx, ib.Id, &batchClients[i]); e != nil {
+						return e
+					}
+					statAdded[batchClients[i].Email] = true
+				}
+				settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+					inboundId:   ib.Id,
+					newSettings: newSettings,
+				})
+				deltas = append(deltas, inboundClientDelta{
+					inboundId: ib.Id,
+					protocol:  ib.Protocol,
+					nodeID:    ib.NodeID,
+					hasMeta:   true,
+					changed:   batchClients,
+				})
+				txPlans = append(txPlans, bulkCreatePlan{
+					inbound:      &ibCopy,
+					prevSettings: prevSettings,
+					newSettings:  newSettings,
+					clients:      batchClients,
+					prepIdxs:     batchIdxs,
+					ssMethod:     ssMethod,
+				})
+			}
+
+			for ibId := range prunedOrphans {
+				if _, written := writtenInbounds[ibId]; written {
+					continue
+				}
+				if fIdx := idxByID[ibId]; fIdx != nil {
+					settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+						inboundId:   ibId,
+						newSettings: fIdx.raw,
+						newIdx:      fIdx,
+					})
+				}
+			}
+
+			if e := commitInboundsSettingsBatch(tx, settingsUpdates); e != nil {
+				return e
+			}
+			if e := s.ApplyMultiInboundClientDelta(tx, deltas); e != nil {
+				return e
+			}
+
+			for idx := range prep {
+				if txFailed[idx] {
+					continue
+				}
+				if prep[idx].client.ClientHostRuleIds != nil {
+					if err := tx.Model(&model.ClientRecord{}).
+						Where("email = ?", txClients[idx].Email).
+						Update("client_host_rule_ids", model.EncodeClientHostRuleIds(prep[idx].client.ClientHostRuleIds)).Error; err != nil {
+						return err
+					}
+				}
+			}
+
+			// Savepoint each HWID trim so one failure rolls back only that client's limit.
+			hwidN := 0
+			for idx := range prep {
+				if txFailed[idx] {
+					continue
+				}
+				if prep[idx].limitHwid > 0 || (txReused[idx] && txExistingLimitHwid[idx] != prep[idx].limitHwid) {
+					hwidN++
+					spName := fmt.Sprintf("bulk_create_hwid_%d", hwidN)
+					if spErr := tx.SavePoint(spName).Error; spErr != nil {
+						return spErr
+					}
+					if err := s.setClientLimitHwidByEmailTx(tx, txClients[idx].Email, prep[idx].limitHwid); err != nil {
+						_ = tx.RollbackTo(spName).Error
+						txFailed[idx] = true
+						txReason[idx] = err.Error()
+						continue
+					}
+				}
+			}
+
+			plans = txPlans
+			committedClients = txClients
+			failed = txFailed
+			reason = txReason
+			reused = txReused
+			return nil
+		}); txErr != nil {
+			if !errors.Is(txErr, errFallbackSlowPath) {
+				return result, nil, false, txErr
+			}
+			// The per-inbound fallback takes these same locks itself.
+			unlock()
+		} else {
+			for ibId, next := range nextOrphanOffsets {
+				if lk := locks[ibId]; lk != nil {
+					lk.orphanOffset = next
+				}
+			}
+			needRestart := false
+			if len(plans) > 0 {
+				planIDs := make([]int, len(plans))
+				for i := range plans {
+					planIDs[i] = plans[i].inbound.Id
+				}
+				createResults, createPanics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
+					wp := plans[i]
+					rt, push, _, perr := inboundSvc.nodePushPlan(wp.inbound)
+					if perr != nil {
+						return inboundApplyOutcome{err: perr}
+					}
+					var out inboundApplyOutcome
+					if !push {
+						out.needRestart = true
+						return out
+					}
+					switch wp.inbound.Protocol {
+					case model.MTProto:
+						inboundSvc.applyLocalMtproto(wp.inbound.Id)
+					case model.AmneziaWG:
+						inboundSvc.applyLocalAmneziaWG(wp.inbound.Id)
+					case model.TUIC:
+						inboundSvc.applyLocalTuic(wp.inbound.Id)
+					default:
+						batchOps := make([]runtime.UserAddOp, 0, len(wp.clients))
+						for idx := range wp.clients {
+							c := &wp.clients[idx]
+							if len(c.Email) == 0 {
+								out.needRestart = true
+								continue
+							}
+							if !c.Enable {
+								continue
+							}
+							batchOps = append(batchOps, runtime.UserAddOp{
+								User:    coreUserFromClient(c, wp.ssMethod),
+								Replace: true,
+							})
+						}
+						if localBatchAddUsers(rt, wp.inbound, batchOps) {
+							out.needRestart = true
+						}
+					}
+					return out
+				})
+				for i, out := range createResults {
+					e := out.err
+					if createPanics[i] != nil {
+						needRestart = true
+						e = createPanics[i]
+					}
+					if e != nil {
+						for _, idx := range plans[i].prepIdxs {
+							failed[idx] = true
+							if reason[idx] == "" {
+								reason[idx] = e.Error()
+							}
+						}
+						continue
+					}
+					if out.needRestart {
+						needRestart = true
+					}
+				}
+			}
+
+			inserted := make([]int, 0, len(prep))
+			for idx := range prep {
+				if failed[idx] {
+					skip(committedClients[idx].Email, reason[idx])
+					continue
+				}
+				result.Created++
+				if !reused[idx] {
+					inserted = append(inserted, prep[idx].payloadIdx)
+				}
+			}
+			return result, inserted, needRestart, nil
+		}
+	}
+
 	db := database.GetDB()
 	const lookupChunk = 400
 	existingByEmail := make(map[string]model.ClientRecord, len(emails))
-	for start := 0; start < len(emails); start += lookupChunk {
-		end := min(start+lookupChunk, len(emails))
+	for start := 0; start < len(lowerEmails); start += lookupChunk {
+		end := min(start+lookupChunk, len(lowerEmails))
 		var rows []model.ClientRecord
-		if e := db.Where("email IN ?", emails[start:end]).Find(&rows).Error; e != nil {
+		if e := db.Where("LOWER(email) IN ?", lowerEmails[start:end]).Find(&rows).Error; e != nil {
 			return result, nil, false, e
 		}
 		for i := range rows {
@@ -1690,6 +2820,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			continue
 		}
 
+		perInbound := make([]model.Client, 0, len(prep[idx].inboundIds))
 		ok := true
 		for _, ibId := range prep[idx].inboundIds {
 			ib, e := getIb(ibId)
@@ -1702,22 +2833,24 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 			if ib.Protocol == model.WireGuard || ib.Protocol == model.AmneziaWG {
 				createAnyTunnel = true
 			}
-			if e := s.fillProtocolDefaults(&prep[idx].client, ib); e != nil {
+			c := prep[idx].client
+			if e := s.fillProtocolDefaults(&c, ib); e != nil {
 				failed[idx] = true
 				reason[idx] = e.Error()
 				ok = false
 				break
 			}
+			propagateMintedCredentials(&prep[idx].client, c)
+			perInbound = append(perInbound, clientWithInboundFlow(c, ib))
 		}
 		if !ok {
 			continue
 		}
-		for _, ibId := range prep[idx].inboundIds {
-			ib, _ := getIb(ibId)
+		for pos, ibId := range prep[idx].inboundIds {
 			if _, seen := byInbound[ibId]; !seen {
 				inboundOrder = append(inboundOrder, ibId)
 			}
-			byInbound[ibId] = append(byInbound[ibId], clientWithInboundFlow(prep[idx].client, ib))
+			byInbound[ibId] = append(byInbound[ibId], perInbound[pos])
 			idxByInbound[ibId] = append(idxByInbound[ibId], idx)
 		}
 	}
@@ -1872,8 +3005,29 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 		}
 	}
 
-	needRestart := false
 	enableIds := sortedInboundIds(emailsByInbound)
+	hasRemoteEnable := false
+	for _, batch := range chunkInts(enableIds, sqlInChunk) {
+		var remoteCnt int64
+		if qErr := db.Model(&model.Inbound{}).
+			Where("id IN ? AND node_id IS NOT NULL", batch).
+			Count(&remoteCnt).Error; qErr != nil {
+			hasRemoteEnable = true
+			break
+		}
+		if remoteCnt > 0 {
+			hasRemoteEnable = true
+			break
+		}
+	}
+	// Frozen group operations recheck both client identity and links as they write.
+	if scope == nil && !hasRemoteEnable {
+		if nr, handled, bErr := s.bulkSetEnableBatchedLocal(inboundSvc, enableIds, emailsByInbound, recordsByEmail, skippedReasons, enable, &result); handled {
+			return result, nr, bErr
+		}
+	}
+
+	needRestart := false
 	enableResults, enablePanics := fanoutClientInboundResults(enableIds, inboundFanoutConcurrency, func(i int) bulkSetEnableInboundResult {
 		return s.bulkSetEnableInboundClients(inboundSvc, enableIds[i], emailsByInbound[enableIds[i]], scope, enable)
 	})
@@ -1950,6 +3104,370 @@ func (s *ClientService) bulkSetEnable(inboundSvc *InboundService, emails []strin
 		result.Skipped = append(result.Skipped, BulkSetEnableReport{Email: email, Reason: reason})
 	}
 	return result, needRestart, nil
+}
+
+func (s *ClientService) bulkSetEnableBatchedLocal(
+	inboundSvc *InboundService,
+	enableIds []int,
+	emailsByInbound map[int][]string,
+	recordsByEmail map[string]*model.ClientRecord,
+	skippedReasons map[string]string,
+	enable bool,
+	result *BulkSetEnableResult,
+) (bool, bool, error) {
+	defer InvalidateSubData()
+	unlock := lockInboundsSorted(enableIds)
+	defer unlock()
+
+	type changedClient struct {
+		email     string
+		wasEnable bool
+		client    model.Client
+	}
+	type enableInboundPlan struct {
+		inbound      *model.Inbound
+		prevSettings string
+		newSettings  string
+		cipher       string
+		changed      []changedClient
+	}
+
+	var enablePlans []enableInboundPlan
+	var successEmails []string
+	nowMs := time.Now().UnixMilli()
+
+	txErr := runSerializedTx(func(tx *gorm.DB) error {
+		var (
+			inboundsByID map[int]*model.Inbound
+			idxMap       map[int]*fastSettingsIndex
+		)
+		if len(enableIds) > 0 {
+			var lErr error
+			inboundsByID, idxMap, lErr = loadInboundsForClientWrite(tx, enableIds)
+			if lErr != nil {
+				return lErr
+			}
+			for _, ib := range inboundsByID {
+				if ib != nil && ib.NodeID != nil {
+					return errFallbackSlowPath
+				}
+			}
+		}
+
+		enablePlans = make([]enableInboundPlan, 0, len(enableIds))
+		settingsUpdates := make([]inboundSettingsUpdate, 0, len(enableIds))
+		deltas := make([]inboundClientDelta, 0, len(enableIds))
+
+		for _, ibId := range enableIds {
+			ibEmails := emailsByInbound[ibId]
+			oldInbound, ok := inboundsByID[ibId]
+			if !ok || oldInbound == nil {
+				for _, e := range ibEmails {
+					if _, already := skippedReasons[e]; !already {
+						skippedReasons[e] = gorm.ErrRecordNotFound.Error()
+					}
+				}
+				continue
+			}
+
+			var (
+				cipher        string
+				changed       []changedClient
+				changedModels []model.Client
+				newSettings   string
+				newIdx        *fastSettingsIndex
+			)
+
+			idx := idxMap[ibId]
+			if idx != nil && idx.canSplice() {
+				if oldInbound.Protocol == model.Shadowsocks {
+					cipher = idx.topMethod
+				}
+				seenInIb := make(map[string]struct{}, len(ibEmails))
+				replacements := make([]clientReplacement, 0, len(ibEmails))
+				for _, email := range ibEmails {
+					if email == "" {
+						if _, already := skippedReasons[email]; !already {
+							skippedReasons[email] = "Client Not Found In Inbound"
+						}
+						continue
+					}
+					if _, dup := seenInIb[email]; dup {
+						continue
+					}
+					seenInIb[email] = struct{}{}
+					positions := idx.findExactPositions(email)
+					if len(positions) == 0 {
+						if _, already := skippedReasons[email]; !already {
+							skippedReasons[email] = "Client Not Found In Inbound"
+						}
+						continue
+					}
+					for _, pos := range positions {
+						sp := idx.spans[pos]
+						if sp.enable == enable {
+							continue
+						}
+						encoded, _, newClient, newSpan, patched, pErr := patchClientSlice(idx.raw[sp.start:sp.end], nowMs, func(entry map[string]any) (bool, error) {
+							entry["enable"] = enable
+							return true, nil
+						})
+						if pErr != nil {
+							if _, already := skippedReasons[email]; !already {
+								skippedReasons[email] = pErr.Error()
+							}
+							continue
+						}
+						if !patched {
+							continue
+						}
+						newClient.Email = email
+						newClient.Enable = enable
+						replacements = append(replacements, clientReplacement{
+							pos:     pos,
+							encoded: encoded,
+							span:    newSpan,
+						})
+						changed = append(changed, changedClient{email: email, wasEnable: sp.enable, client: newClient})
+						changedModels = append(changedModels, newClient)
+					}
+				}
+				if len(changed) == 0 {
+					continue
+				}
+				var spliced bool
+				newSettings, newIdx, spliced = idx.spliceReplaceMany(replacements, false)
+				if !spliced {
+					for _, ch := range changed {
+						if _, already := skippedReasons[ch.email]; !already {
+							skippedReasons[ch.email] = "failed to update inbound settings"
+						}
+					}
+					continue
+				}
+			} else {
+				doc, dErr := parseRawSettingsDoc(oldInbound.Settings)
+				if dErr != nil {
+					for _, e := range ibEmails {
+						if _, already := skippedReasons[e]; !already {
+							skippedReasons[e] = dErr.Error()
+						}
+					}
+					continue
+				}
+				if !doc.hasClients {
+					for _, e := range ibEmails {
+						if _, already := skippedReasons[e]; !already {
+							skippedReasons[e] = "invalid clients format in inbound settings"
+						}
+					}
+					continue
+				}
+
+				wanted := make(map[string]struct{}, len(ibEmails))
+				for _, email := range ibEmails {
+					wanted[email] = struct{}{}
+				}
+				if oldInbound.Protocol == model.Shadowsocks {
+					cipher = doc.topString("method")
+				}
+
+				found := make(map[string]bool, len(wanted))
+				for i := range doc.rawClients {
+					hdr := doc.clientHeaderAt(i)
+					email := hdr.Email
+					if _, want := wanted[email]; !want || email == "" {
+						continue
+					}
+					found[email] = true
+					prev := hdr.Enable
+					if prev == enable {
+						continue
+					}
+					entry, mErr := doc.clientMapAt(i)
+					if mErr != nil {
+						if _, already := skippedReasons[email]; !already {
+							skippedReasons[email] = mErr.Error()
+						}
+						continue
+					}
+					entry["enable"] = enable
+					entry["updated_at"] = nowMs
+					if rErr := doc.replaceAt(i, entry); rErr != nil {
+						if _, already := skippedReasons[email]; !already {
+							skippedReasons[email] = rErr.Error()
+						}
+						continue
+					}
+					var parsed model.Client
+					_ = json.Unmarshal(doc.rawClients[i], &parsed)
+					parsed.Email = email
+					parsed.Enable = enable
+					changed = append(changed, changedClient{email: email, wasEnable: prev, client: parsed})
+					changedModels = append(changedModels, parsed)
+				}
+
+				for email := range wanted {
+					if !found[email] {
+						if _, already := skippedReasons[email]; !already {
+							skippedReasons[email] = "Client Not Found In Inbound"
+						}
+					}
+				}
+
+				if len(changed) == 0 {
+					continue
+				}
+
+				var eErr error
+				newSettings, eErr = doc.encodeCompact()
+				if eErr != nil {
+					for _, ch := range changed {
+						if _, already := skippedReasons[ch.email]; !already {
+							skippedReasons[ch.email] = eErr.Error()
+						}
+					}
+					continue
+				}
+			}
+
+			settingsUpdates = append(settingsUpdates, inboundSettingsUpdate{
+				inboundId:   oldInbound.Id,
+				newSettings: newSettings,
+				newIdx:      newIdx,
+			})
+			deltas = append(deltas, inboundClientDelta{
+				inboundId: oldInbound.Id,
+				protocol:  oldInbound.Protocol,
+				nodeID:    oldInbound.NodeID,
+				hasMeta:   true,
+				changed:   changedModels,
+			})
+
+			ibCopy := *oldInbound
+			ibCopy.Settings = newSettings
+			enablePlans = append(enablePlans, enableInboundPlan{
+				inbound:      &ibCopy,
+				prevSettings: oldInbound.Settings,
+				newSettings:  newSettings,
+				cipher:       cipher,
+				changed:      changed,
+			})
+		}
+
+		if e := commitInboundsSettingsBatch(tx, settingsUpdates); e != nil {
+			return e
+		}
+		if e := s.ApplyMultiInboundClientDelta(tx, deltas); e != nil {
+			return e
+		}
+
+		successEmails = make([]string, 0, len(recordsByEmail))
+		for email := range recordsByEmail {
+			if _, skipped := skippedReasons[email]; skipped {
+				continue
+			}
+			successEmails = append(successEmails, email)
+		}
+
+		if len(successEmails) > 0 {
+			for _, batch := range chunkStrings(successEmails, sqlInChunk) {
+				if e := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("enable", enable).Error; e != nil {
+					return e
+				}
+				if e := tx.Model(&model.ClientRecord{}).Where("email IN ?", batch).
+					Updates(map[string]any{"enable": enable, "updated_at": nowMs}).Error; e != nil {
+					return e
+				}
+			}
+		}
+		return nil
+	})
+	if errors.Is(txErr, errFallbackSlowPath) {
+		return false, false, nil
+	}
+	if txErr != nil {
+		return false, true, txErr
+	}
+	needRestart := false
+	if len(enablePlans) > 0 {
+		planIDs := make([]int, len(enablePlans))
+		for i := range enablePlans {
+			planIDs[i] = enablePlans[i].inbound.Id
+		}
+		outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
+			ep := enablePlans[i]
+			rt, push, _, perr := inboundSvc.nodePushPlan(ep.inbound)
+			if perr != nil {
+				return inboundApplyOutcome{err: perr}
+			}
+			var out inboundApplyOutcome
+			if !push {
+				out.needRestart = true
+				return out
+			}
+			switch ep.inbound.Protocol {
+			case model.MTProto:
+				inboundSvc.applyLocalMtproto(ep.inbound.Id)
+			case model.AmneziaWG:
+				inboundSvc.applyLocalAmneziaWG(ep.inbound.Id)
+			case model.TUIC:
+				inboundSvc.applyLocalTuic(ep.inbound.Id)
+			default:
+				if enable {
+					ops := make([]runtime.UserAddOp, len(ep.changed))
+					for idx := range ep.changed {
+						ops[idx] = runtime.UserAddOp{
+							User:    coreUserFromClient(&ep.changed[idx].client, ep.cipher),
+							Replace: true,
+						}
+					}
+					if localBatchAddUsers(rt, ep.inbound, ops) {
+						out.needRestart = true
+					}
+				} else {
+					removeEmails := make([]string, 0, len(ep.changed))
+					for _, ch := range ep.changed {
+						if ch.wasEnable {
+							removeEmails = append(removeEmails, ch.email)
+						}
+					}
+					removedAny, nr := localBatchRemoveUsers(rt, ep.inbound, removeEmails)
+					if nr || (removedAny && endDroppedClientSessions(ep.inbound)) {
+						out.needRestart = true
+					}
+				}
+			}
+			return out
+		})
+		for i, out := range outcomes {
+			if panics[i] != nil {
+				needRestart = true
+				for _, ch := range enablePlans[i].changed {
+					if _, already := skippedReasons[ch.email]; !already {
+						skippedReasons[ch.email] = panics[i].Error()
+					}
+				}
+				continue
+			}
+			if out.needRestart {
+				needRestart = true
+			}
+			if out.err != nil {
+				for _, ch := range enablePlans[i].changed {
+					if _, already := skippedReasons[ch.email]; !already {
+						skippedReasons[ch.email] = out.err.Error()
+					}
+				}
+			}
+		}
+	}
+
+	result.Changed = len(successEmails)
+	for email, reason := range skippedReasons {
+		result.Skipped = append(result.Skipped, BulkSetEnableReport{Email: email, Reason: reason})
+	}
+	return needRestart, true, nil
 }
 
 type bulkSetEnableInboundResult struct {
@@ -2074,6 +3592,11 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		push = false
 	}
 
+	changedClients := make([]model.Client, len(changed))
+	for i := range changed {
+		changedClients[i] = changed[i].client
+	}
+
 	txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
 		if _, err := scope.inboundRecords(tx, inboundId, emails); err != nil {
 			return err
@@ -2081,11 +3604,7 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}
-		finalClients, gcErr := inboundSvc.GetClients(oldInbound)
-		if gcErr != nil {
-			return gcErr
-		}
-		if err := s.SyncInbound(tx, inboundId, finalClients); err != nil {
+		if err := s.ApplyInboundClientDelta(tx, inboundId, changedClients, nil); err != nil {
 			return err
 		}
 		return nil
@@ -2105,24 +3624,27 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 			res.needRestart = true
 		} else if servedOutsideXray(oldInbound.Protocol) {
 			res.sidecar = oldInbound.Protocol
-		} else {
-			for _, ch := range changed {
-				if enable {
-					err1 := rt.AddUser(context.Background(), oldInbound, coreUserFromClient(&ch.client, cipher))
-					if err1 != nil {
-						logger.Debug("Error in adding client on", rt.Name(), ":", err1)
-						res.needRestart = true
-					}
-				} else if ch.wasEnable {
-					err1 := rt.RemoveUser(context.Background(), oldInbound, ch.email)
-					if err1 != nil && !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", ch.email)) {
-						logger.Debug("Error in removing client on", rt.Name(), ":", err1)
-						res.needRestart = true
-					} else if err1 == nil && endDroppedClientSessions(oldInbound) {
-						// A removed credential does not end the session it was serving.
-						res.needRestart = true
-					}
+		} else if enable {
+			addOps := make([]runtime.UserAddOp, len(changed))
+			for i := range changed {
+				addOps[i] = runtime.UserAddOp{
+					User:    coreUserFromClient(&changed[i].client, cipher),
+					Replace: true,
 				}
+			}
+			if localBatchAddUsers(rt, oldInbound, addOps) {
+				res.needRestart = true
+			}
+		} else {
+			removeEmails := make([]string, 0, len(changed))
+			for _, ch := range changed {
+				if ch.wasEnable {
+					removeEmails = append(removeEmails, ch.email)
+				}
+			}
+			removedAny, nr := localBatchRemoveUsers(rt, oldInbound, removeEmails)
+			if nr || (removedAny && endDroppedClientSessions(oldInbound)) {
+				res.needRestart = true
 			}
 		}
 	} else if push {

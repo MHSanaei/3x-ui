@@ -85,6 +85,10 @@
           "happLinkEnable": {
             "type": "boolean"
           },
+          "inboundListOrder": {
+            "example": "id",
+            "type": "string"
+          },
           "ipLimitAllowlist": {
             "type": "string"
           },
@@ -715,6 +719,7 @@
           "externalTrafficInformInterval",
           "externalTrafficInformURI",
           "happLinkEnable",
+          "inboundListOrder",
           "ipLimitAllowlist",
           "ldapAutoCreate",
           "ldapAutoDelete",
@@ -991,6 +996,10 @@
           },
           "hasWechatWebhookURL": {
             "type": "boolean"
+          },
+          "inboundListOrder": {
+            "example": "id",
+            "type": "string"
           },
           "ipLimitAllowlist": {
             "type": "string"
@@ -1632,6 +1641,7 @@
           "hasWarpSecret",
           "hasWechatToken",
           "hasWechatWebhookURL",
+          "inboundListOrder",
           "ipLimitAllowlist",
           "ldapAutoCreate",
           "ldapAutoDelete",

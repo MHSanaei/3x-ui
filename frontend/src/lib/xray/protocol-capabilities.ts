@@ -52,8 +52,11 @@ export function canEnableOutboundTls(values: CapabilityProtocolSlice): boolean {
 }
 
 export function canEnableReality(values: CapabilityProtocolSlice): boolean {
+  const network = values.streamSettings?.network ?? '';
+  if (values.protocol === 'vmess')
+    return network === 'tcp' || network === 'grpc' || network === 'xhttp';
   if (!REALITY_ELIGIBLE_PROTOCOLS.includes(values.protocol)) return false;
-  return REALITY_NETWORKS.includes(values.streamSettings?.network ?? '');
+  return REALITY_NETWORKS.includes(network);
 }
 
 // VLESS encryption (vlessenc / ML-KEM) is on when encryption or decryption holds

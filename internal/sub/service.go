@@ -112,7 +112,8 @@ type SubService struct {
 	amneziaWGServerByInbound map[int]*amneziawg.ServerSettings
 	// linkRemarks maps a remark-less link (mtproto) to its remark; only the sub page
 	// sets it, so the Configs tab can name the row.
-	linkRemarks map[string]string
+	linkRemarks      map[string]string
+	fetchObservation *subscriptionFetchObservation
 }
 
 // tuicLinkInstance indexes a decoded TUIC inbound's clients by email
@@ -410,7 +411,18 @@ func listenIsInternalOnly(listen string) bool {
 // matchingClients selects normalized subId members (email-deduped, #5134).
 // WG/AWG copy this inbound's settings tunnel identity first so shared wg_* columns cannot leak (#6641).
 func (s *SubService) matchingClients(inbound *model.Inbound, subId string) []model.Client {
-	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId)
+	var observe func(model.Client, service.SubscriptionFetchIdentity)
+	if s.fetchObservation != nil {
+		observe = func(client model.Client, identity service.SubscriptionFetchIdentity) {
+			if inbound.Protocol == model.WireGuard && s.wireguardDevice != "" && s.wireguardDevice != "primary" {
+				if _, err := selectWireguardDevice(client, s.wireguardDevice); err != nil {
+					return
+				}
+			}
+			s.fetchObservation.add(identity)
+		}
+	}
+	clients, err := s.inboundService.GetClientsBySubId(inbound.Id, subId, observe)
 	if err != nil {
 		logger.Error("SubService - GetClientsBySubId: Unable to get clients from inbound")
 		return nil
@@ -488,16 +500,6 @@ func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, client
 		out = append(out, client)
 	}
 	return out, nil
-}
-
-// RecordSubscriptionFetch records a successful subscription response for all clients sharing subId.
-func (s *SubService) RecordSubscriptionFetch(subId string) error {
-	if strings.TrimSpace(subId) == "" {
-		return nil
-	}
-	return database.GetDB().Model(&xray.ClientTraffic{}).
-		Where("email IN (SELECT email FROM clients WHERE sub_id = ?)", subId).
-		Update("last_sub_fetch", time.Now().UnixMilli()).Error
 }
 
 // GetSubs retrieves subscription links for a given subscription ID and host.
@@ -1368,6 +1370,14 @@ func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
 	}
 	obj["id"] = client.ID
 	obj["scy"] = normalizeVmessSecurity(client.Security)
+	if security == "reality" {
+		params := make(map[string]string)
+		applyShareRealityParams(stream, params, subKey(client))
+		delete(params, "security")
+		for key, value := range params {
+			obj[key] = value
+		}
+	}
 
 	externalProxies, _ := stream["externalProxy"].([]any)
 
@@ -2314,10 +2324,21 @@ func buildVmessLink(obj map[string]any) string {
 
 func cloneVmessShareObj(baseObj map[string]any, newSecurity string) map[string]any {
 	newObj := map[string]any{}
+	stripReality := newSecurity != "same" && newSecurity != "reality" && baseObj["tls"] == "reality"
 	for key, value := range baseObj {
-		if newSecurity != "none" || (key != "alpn" && key != "sni" && key != "fp" && key != "pcs" && key != "cs") {
-			newObj[key] = value
+		if stripReality {
+			switch key {
+			case "sni", "fp", "pbk", "sid", "spx", "pqv":
+				continue
+			}
 		}
+		if newSecurity == "none" {
+			switch key {
+			case "alpn", "sni", "fp", "pcs", "cs":
+				continue
+			}
+		}
+		newObj[key] = value
 	}
 	return newObj
 }

@@ -372,25 +372,32 @@ func matrixTrafficOracle(t *testing.T, master, node *panel, inboundPort, unaffec
 		if got := readMatrixState(t, master).baseline; got != baselineBefore {
 			t.Fatalf("failed snapshots advanced the stored baseline: got %d want %d", got, baselineBefore)
 		}
-		var nodes []struct {
-			Name              string
-			Status            string
-			OnlineObservation struct{ Status string }
-		}
-		if err := json.Unmarshal(master.call(http.MethodGet, "/panel/api/nodes/list", nil), &nodes); err != nil {
-			t.Fatal(err)
-		}
-		var affectedStale, otherFresh bool
-		for _, n := range nodes {
-			switch n.Name {
-			case "matrix-node":
-				affectedStale = n.Status == "online" && n.OnlineObservation.Status != "fresh"
-			case "unaffected-node":
-				otherFresh = n.Status == "online" && n.OnlineObservation.Status == "fresh"
+		eventually(t, settleTimeout, "the heartbeat reports real online traffic while accounting remains blocked", func() (bool, string) {
+			var nodes []struct {
+				Name              string
+				Status            string
+				OnlineObservation struct {
+					Status string
+					Synced int
+				}
 			}
-		}
-		if !affectedStale || !otherFresh {
-			t.Fatalf("snapshot outage did not preserve heartbeat and age the observation: %+v", nodes)
+			if err := json.Unmarshal(master.call(http.MethodGet, "/panel/api/nodes/list", nil), &nodes); err != nil {
+				t.Fatal(err)
+			}
+			var affectedFresh, otherFresh bool
+			for _, n := range nodes {
+				fresh := n.Status == "online" && n.OnlineObservation.Status == "fresh" && n.OnlineObservation.Synced > 0
+				switch n.Name {
+				case "matrix-node":
+					affectedFresh = fresh
+				case "unaffected-node":
+					otherFresh = fresh
+				}
+			}
+			return affectedFresh && otherFresh, fmt.Sprintf("%+v", nodes)
+		})
+		if got, baseline := counter(master, email), readMatrixState(t, master).baseline; got != masterBefore || baseline != baselineBefore {
+			t.Fatalf("presence advanced accounting during the outage: counter=%d/%d baseline=%d/%d", got, masterBefore, baseline, baselineBefore)
 		}
 		want := masterBefore + observed - nodeBefore
 		holdSnapshots.Store(false)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -23,6 +24,12 @@ type trafficWriteRequest struct {
 	done  chan error
 }
 
+type trafficWriterAdmission struct {
+	closing chan struct{}
+	pending sync.WaitGroup
+	fetches *subscriptionFetchQueue
+}
+
 type serializedTxContextKey struct{}
 
 var (
@@ -33,6 +40,7 @@ var (
 	twCancel     context.CancelFunc
 	twDone       chan struct{}
 	twApplyMu    sync.Mutex
+	twAdmission  *trafficWriterAdmission
 )
 
 // StartTrafficWriter spins up the serial writer goroutine. Safe to call again
@@ -65,8 +73,10 @@ func StartTrafficWriter() {
 	twCtx = ctx
 	twCancel = cancel
 	twDone = done
+	fetches := &subscriptionFetchQueue{wake: make(chan struct{}, 1)}
+	twAdmission = &trafficWriterAdmission{closing: make(chan struct{}), fetches: fetches}
 
-	go runTrafficWriter(ctx, adminQueue, bgQueue, done)
+	go runTrafficWriter(ctx, adminQueue, bgQueue, fetches, done)
 }
 
 // StopTrafficWriter cancels the writer context and waits for the goroutine to
@@ -80,9 +90,16 @@ func StopTrafficWriter() {
 		twMu.Unlock()
 		return
 	}
-	cancel()
+	admission := twAdmission
+	select {
+	case <-admission.closing:
+	default:
+		close(admission.closing)
+	}
 	twMu.Unlock()
 
+	admission.pending.Wait()
+	cancel()
 	<-done
 
 	twMu.Lock()
@@ -98,6 +115,7 @@ func clearTrafficWriterState() {
 	twCtx = nil
 	twCancel = nil
 	twDone = nil
+	twAdmission = nil
 }
 
 // trafficWriterQueueLen is the test's view of both lanes' pending requests.
@@ -109,25 +127,49 @@ func trafficWriterQueueLen() int {
 
 // One goroutine serves both lanes (no two writes side by side — the Postgres
 // deadlock guard c5d31de4e; the admin lane is preferred over the 5s poll and node merges, #6035).
-func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWriteRequest, done chan struct{}) {
+func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWriteRequest, fetches *subscriptionFetchQueue, done chan struct{}) {
 	defer close(done)
+	defer func() {
+		drainTrafficWriter(adminQueue, bgQueue)
+		_ = safeApply(fetches.flush)
+	}()
+	preferAccounting := false
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case req := <-adminQueue:
 			req.done <- safeApply(req.apply)
-		case <-ctx.Done():
-			drainTrafficWriter(adminQueue, bgQueue)
-			return
+			continue
 		default:
+		}
+		if preferAccounting {
 			select {
-			case req := <-adminQueue:
-				req.done <- safeApply(req.apply)
 			case req := <-bgQueue:
 				req.done <- safeApply(req.apply)
-			case <-ctx.Done():
-				drainTrafficWriter(adminQueue, bgQueue)
-				return
+				preferAccounting = false
+				continue
+			default:
 			}
+		}
+		select {
+		case <-fetches.wake:
+			_ = safeApply(fetches.flush)
+			preferAccounting = true
+			continue
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case req := <-adminQueue:
+			req.done <- safeApply(req.apply)
+		case req := <-bgQueue:
+			req.done <- safeApply(req.apply)
+			preferAccounting = false
+		case <-fetches.wake:
+			_ = safeApply(fetches.flush)
+			preferAccounting = true
 		}
 	}
 }
@@ -173,8 +215,9 @@ func runSerializedTx(fn func(tx *gorm.DB) error) error {
 // afterCommit runs on the writer in commit order and must not wait or perform I/O.
 func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 	return submitTrafficWrite(func() error {
+		db := database.GetDB()
 		state := &serializedTx{}
-		err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
@@ -184,6 +227,7 @@ func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 		if err == nil {
 			// Still on the writer, so no node merge runs between the commit and the lift.
 			withdrawClientTombstones(state.createdClientEmails...)
+			applySerializedTxSettingsCacheOps(db, state.settingsCacheOps)
 			if afterCommit != nil {
 				afterCommit()
 			}
@@ -195,6 +239,27 @@ func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 // serializedTx carries what may only take effect once its transaction commits.
 type serializedTx struct {
 	createdClientEmails []string
+	settingsCacheOps    map[int]*fastSettingsIndex
+}
+
+func (s *serializedTx) stageSettingsCache(inboundId int, idx *fastSettingsIndex) {
+	if s == nil {
+		return
+	}
+	if s.settingsCacheOps == nil {
+		s.settingsCacheOps = make(map[int]*fastSettingsIndex)
+	}
+	s.settingsCacheOps[inboundId] = idx
+}
+
+func (s *serializedTx) markSettingsDirty(inboundId int) {
+	if s == nil {
+		return
+	}
+	if s.settingsCacheOps == nil {
+		s.settingsCacheOps = make(map[int]*fastSettingsIndex)
+	}
+	s.settingsCacheOps[inboundId] = nil
 }
 
 func serializedTxOf(tx *gorm.DB) *serializedTx {
@@ -236,51 +301,78 @@ func submitTrafficWriteBackground(fn func() error) error {
 }
 
 func submitTrafficWriteLane(fn func() error, background bool) error {
+	return submitTrafficWriteContext(context.Background(), fn, background)
+}
+
+func submitTrafficWriteContext(requestCtx context.Context, fn func() error, background bool) error {
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
 	end, allowed := beginDatabaseWork(true)
 	if !allowed {
 		return ErrDatabaseRestoring
 	}
 	defer end()
-	req := &trafficWriteRequest{apply: fn, done: make(chan error, 1)}
+	var started atomic.Bool
+	req := &trafficWriteRequest{apply: func() error {
+		if !started.CompareAndSwap(false, true) || requestCtx.Err() != nil {
+			return requestCtx.Err()
+		}
+		return fn()
+	}, done: make(chan error, 1)}
 
+	queued, err := enqueueTrafficWrite(requestCtx, req, background)
+	if err != nil {
+		return err
+	}
+	if !queued {
+		return safeApply(req.apply)
+	}
+	select {
+	case <-requestCtx.Done():
+		// A canceled queue entry cannot touch the DB after its restore admission ends.
+		if started.CompareAndSwap(false, true) {
+			return requestCtx.Err()
+		}
+	case err := <-req.done:
+		return err
+	}
+	return <-req.done
+}
+
+// enqueueTrafficWrite transfers the request only when it returns true.
+func enqueueTrafficWrite(ctx context.Context, req *trafficWriteRequest, background bool) (bool, error) {
 	twMu.Lock()
 	queue := twAdminQueue
-	ctx := twCtx
-	done := twDone
 	if background {
 		queue = twBgQueue
 	}
-	if queue == nil || ctx == nil || done == nil {
+	admission := twAdmission
+	if admission == nil {
 		twMu.Unlock()
-		return safeApply(fn)
+		return false, nil
 	}
-
 	select {
-	case <-ctx.Done():
+	case <-admission.closing:
 		twMu.Unlock()
-		return safeApply(fn)
+		return false, nil
 	default:
 	}
+	// Shutdown drains after all registered senders have left queue admission.
+	admission.pending.Add(1)
+	twMu.Unlock()
+	defer admission.pending.Done()
 
 	timer := time.NewTimer(trafficWriterSubmitTimeout)
 	defer timer.Stop()
 	select {
 	case queue <- req:
-		twMu.Unlock()
+		return true, nil
+	case <-admission.closing:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
 	case <-timer.C:
-		twMu.Unlock()
-		return errors.New("traffic writer queue full")
-	}
-
-	select {
-	case err := <-req.done:
-		return err
-	case <-done:
-		select {
-		case err := <-req.done:
-			return err
-		default:
-			return errors.New("traffic writer stopped before write completed")
-		}
+		return false, errors.New("traffic writer queue full")
 	}
 }

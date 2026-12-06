@@ -196,6 +196,16 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL mixed-scope client create regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(MixedCreateDefersDuringReconcile|GroupedCreateAdvancesOrphanCursorOnCommit|MixedCreateRejectsLongTUICEmailBeforeAnyWrite|GroupedCreateRechecksOwnershipAndMoveFenceAfterPreparation|MixedCreateUsesIdentityCommittedDuringPreparation|MixedCreateKeepsValidTargetsAfterTUICIdentityConflict|DeleteEnabledAliasUsesDecodedEmailAndEnable|CreateMixedScopeBatchesEachPeer)$' -count=1 -v | tee /tmp/postgres-mixed-create.log
+          passed=$(grep -c -- '^--- PASS:' /tmp/postgres-mixed-create.log || true)
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL mixed-scope client tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL client inbound read regressions
         run: |
           set -o pipefail
@@ -331,6 +341,48 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL serving snapshot and independent presence regressions
+        run: |
+          set -o pipefail
+          tests=(TestServingSnapshotMembershipTokensAndFallback TestNodePresenceFencesAndCoverage TestNodePresenceSurvivesPostgresAccountingFailure)
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-serving-presence.log
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-serving-presence.log
+          done
+
+      - name: PostgreSQL shared-client snapshot cache regressions
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          tests=(
+            TestNodeSnapshotSharedCachePreservesTraffic
+            TestNodeSnapshotCacheInvalidatesOnOutsideMembershipChange
+            TestNodeSnapshotSharedCacheRevalidatesLifecycleWrites
+            TestNodeSnapshotSharedCacheLifecycle
+            TestNodeSnapshotSharedCacheTracksOutsideLifecycle
+            TestNodeSnapshotSharedCacheOwedResetAndFrozenPolls
+            TestNodeSnapshotSharedCacheFailedPollRollsBack
+            TestNodeSnapshotSharedCacheConcurrentSiblingEdit
+            TestNodeSnapshotSharedCacheReopenAndMembershipFallback
+            TestNodeSnapshotSharedCachePreservesMasterCredentialsAndHwid
+            TestNodeSnapshotSharedCacheRechecksRefusedClaims
+            TestNodeSnapshotSharedCacheRechecksStoredSubID
+            TestNodeSnapshotSharedCacheMoveAbortAndDeleteFence
+            TestNodeSnapshotRefusedClaimsKeepUsageAcrossUnchangedTicks
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-shared-snapshot-cache.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-shared-snapshot-cache.log || true)
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "expected ${#tests[@]} passing shared snapshot cache tests, got $passed" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-shared-snapshot-cache.log
+          done
+
       - name: PostgreSQL node client reconciliation
         run: |
           set -o pipefail
@@ -372,10 +424,10 @@ jobs:
       - name: PostgreSQL node merge contention
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestNodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
+          go test ./internal/web/service -run '^Test(NodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)|NodeAccounting(SubscriptionConflictRecovery|MergeRetryPostgres|RetryRevalidatesScopePostgres|AmbiguousCommitPostgres)|SubscriptionFetch(SharesAccountingWriterPostgres|DelayedIdentityAndDrain))$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-merge-contention.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected both PostgreSQL node merge contention tests to pass, got $passed" >&2
+          if [ "$passed" -ne 8 ]; then
+            echo "expected all eight PostgreSQL node merge contention tests to pass, got $passed" >&2
             exit 1
           fi
 
@@ -419,10 +471,10 @@ jobs:
       - name: PostgreSQL subscription Host tests
         run: |
           set -o pipefail
-          go test ./internal/sub -run '^TestSubHosts_Postgres$' -count=1 -v | tee /tmp/postgres-hosts.log
+          go test ./internal/sub -run '^(TestSubHosts_Postgres|TestRecordSubscriptionFetch)$' -count=1 -v | tee /tmp/postgres-hosts.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-hosts.log || true)
-          if [ "$passed" -ne 1 ]; then
-            echo "expected passing PostgreSQL Host coverage, got $passed" >&2
+          if [ "$passed" -ne 2 ]; then
+            echo "expected passing PostgreSQL Host and timestamp coverage, got $passed" >&2
             exit 1
           fi
 
@@ -480,6 +532,15 @@ jobs:
           set -o pipefail
           go test ./internal/database -run '^TestMigrateData_InboundMoveReservationsRoundTrip$' -count=1 -v | tee /tmp/postgres-inbound-move-migration.log
           grep -q '^--- PASS: TestMigrateData_InboundMoveReservationsRoundTrip ' /tmp/postgres-inbound-move-migration.log
+      - name: PostgreSQL sequence resync regressions
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart$' -count=1 -v | tee /tmp/postgres-sequence-resync.log
+          grep -q -- '^--- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^    --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/update_only_no_select_or_usage ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/update_and_usage_no_select ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/select_only_no_update ' /tmp/postgres-sequence-resync.log
       - name: SQLite import host settings
         run: |
           set -o pipefail
@@ -592,6 +653,10 @@ jobs:
           go test ./internal/nodee2e -run '^(TestNodeSnapshotVersionCompatibility|TestPersistedMasterDeleteQueueAcrossUpgrade)$/^new-master-new-node$' -count=1 -timeout 10m -v | tee /tmp/node-e2e-postgres.log
           grep -q -- '--- PASS: TestNodeSnapshotVersionCompatibility/new-master-new-node ' /tmp/node-e2e-postgres.log
           grep -q -- '--- PASS: TestPersistedMasterDeleteQueueAcrossUpgrade ' /tmp/node-e2e-postgres.log
+          go test ./internal/nodee2e -run '^(TestNodeMixedCreateConverges|TestEnabledAliasDeleteRemovesLiveVLESSUser|TestNodeMixedCRUDAndAccountingAfterRestart)$' -count=1 -timeout 5m -v | tee /tmp/node-e2e-mixed-create-postgres.log
+          grep -q -- '--- PASS: TestNodeMixedCreateConverges ' /tmp/node-e2e-mixed-create-postgres.log
+          grep -q -- '--- PASS: TestEnabledAliasDeleteRemovesLiveVLESSUser ' /tmp/node-e2e-mixed-create-postgres.log
+          grep -q -- '--- PASS: TestNodeMixedCRUDAndAccountingAfterRestart ' /tmp/node-e2e-mixed-create-postgres.log
 
   # The core pinned in go.mod as a real child process, driven over its gRPC API.
   # A skip naming the binary means it was never handed over, so it fails the job.
@@ -685,7 +750,8 @@ jobs:
         run: bash deploy/test/installer-panel-port.sh
 
   frontend:
-    runs-on: ubuntu-latest
+    # Keep browser dependencies stable across ubuntu-latest image migrations.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -84,13 +86,10 @@ func readCappedBody(r io.Reader, limit int64) ([]byte, error) {
 }
 
 type envelope struct {
-	Success    bool            `json:"success"`
-	Msg        string          `json:"msg"`
-	Obj        json.RawMessage `json:"obj"`
-	caps       []string
-	bodyBytes  int
-	headerTime time.Duration
-	bodyTime   time.Duration
+	Success bool            `json:"success"`
+	Msg     string          `json:"msg"`
+	Obj     json.RawMessage `json:"obj"`
+	caps    []string
 }
 
 type remoteHTTPError struct {
@@ -106,17 +105,23 @@ type remoteAPIError struct{ msg string }
 
 func (e *remoteAPIError) Error() string { return "remote: " + e.msg }
 
+type remoteRequestError struct{ error }
+
+func (e *remoteRequestError) Unwrap() error { return e.error }
+
 type remoteInterruptedError struct{ error }
 
 func (e *remoteInterruptedError) Unwrap() error { return e.error }
 
 func remoteIOError(err error) error {
 	var network net.Error
+	var dns *net.DNSError
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.EPIPE) || (errors.As(err, &network) && network.Timeout()) {
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		(errors.As(err, &network) && network.Timeout()) || (errors.As(err, &dns) && dns.IsTemporary) {
 		return &remoteInterruptedError{err}
 	}
 	return err
@@ -139,12 +144,13 @@ type Remote struct {
 	// it, so they keep receiving plain bodies (mixed-version safe).
 	supportsZstd             bool
 	snapshotGate             chan struct{}
-	snapshotCapsEpoch        uint64
-	snapshotSeenCapsEpoch    uint64
+	snapshotEpochs           snapshotEpochs
+	snapshotSeenEpochs       snapshotEpochs
 	snapshotRevision         string
 	snapshotGeneration       uint64
 	snapshotUnsupportedUntil time.Time
-	snapshotColdFailures     atomic.Uint32
+	snapshotBudgetSteps      atomic.Uint32
+	snapshotFastSuccesses    uint8
 	snapshotStructure        *NodeSnapshotStructure
 	snapshotClients          map[int]snapshotClientIdentity
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
@@ -190,11 +196,15 @@ func (r *Remote) nodeSupportsZstd() bool {
 // recordCaps learns the node's capabilities from a response header so later
 // pushes can use the negotiated envelope.
 func (r *Remote) recordCaps(h http.Header) {
-	caps := strings.Split(h.Get(wirecodec.CapsHeader), ",")
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.recordCapsLocked(strings.Split(h.Get(wirecodec.CapsHeader), ","))
+}
+
+func (r *Remote) recordCapsLocked(caps []string) {
 	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) {
-		r.snapshotCapsEpoch++
+		r.snapshotEpochs.capability++
+		r.snapshotBudgetSteps.Store(0)
 	}
 	r.nodeCaps = caps
 	if slices.Contains(caps, wirecodec.CapZstd) {
@@ -452,13 +462,39 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		client = &scoped
 	}
 	started := time.Now()
+	var diagnostic *snapshotdiag.Attempt
+	compactSnapshot := strings.HasPrefix(path, "panel/api/inbounds/trafficSnapshot?")
+	if compactSnapshot {
+		diagnostic = snapshotdiag.From(ctx)
+	}
+	if diagnostic != nil {
+		diagnostic.Stage = "headers"
+		if diagnostic.Selected {
+			diagnostic.Requested = true
+			req.Header.Set(snapshotdiag.Header, diagnostic.Traceparent())
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) {
+				diagnostic.Connection.Store(int64(snapshotdiag.Measure(time.Since(started))))
+			},
+			GotFirstResponseByte: func() { diagnostic.FirstByte.Store(int64(snapshotdiag.Measure(time.Since(started)))) },
+		}))
+	}
 	resp, err := client.Do(req)
+	if diagnostic != nil {
+		diagnostic.Headers = snapshotdiag.Measure(time.Since(started))
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, path, remoteIOError(err))
+		return nil, &remoteRequestError{fmt.Errorf("%s %s: %w", method, path, remoteIOError(err))}
 	}
 	headersAt := time.Now()
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
+	if diagnostic != nil && diagnostic.Requested {
+		diagnostic.Acknowledged = resp.Header.Get(snapshotdiag.Header) == diagnostic.Traceparent()
+	}
+	// Only a validated compact response may replace its capability evidence.
+	// A proxy's interrupted 200 can omit the header while the peer remains warm.
+	if resp.StatusCode == http.StatusOK && !compactSnapshot {
 		r.recordCaps(resp.Header)
 	}
 
@@ -466,6 +502,9 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	// body is never used beyond a short diagnostic, so don't let a node force us
 	// to buffer a large body just to return an HTTP error.
 	if resp.StatusCode != http.StatusOK {
+		if diagnostic != nil {
+			diagnostic.Stage = "status"
+		}
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errBodyDiagBytes))
 		if msg := bytes.TrimSpace(snippet); len(msg) > 0 {
 			// %q quotes/escapes the untrusted node body so control characters or
@@ -482,7 +521,15 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		return nil, fmt.Errorf("%s %s: %w (content-length %d, cap %d)", method, path, errRemoteResponseTooLarge, resp.ContentLength, maxRemoteResponseBytes)
 	}
 
-	raw, err := readCappedBody(resp.Body, maxRemoteResponseBytes)
+	var reader io.Reader = resp.Body
+	if diagnostic != nil {
+		diagnostic.Stage = "body"
+		reader = &snapshotBodyReader{Reader: reader, bytes: &diagnostic.Bytes}
+	}
+	raw, err := readCappedBody(reader, maxRemoteResponseBytes)
+	if diagnostic != nil {
+		diagnostic.Body = snapshotdiag.Measure(time.Since(headersAt))
+	}
 	if err != nil {
 		if errors.Is(err, errRemoteResponseTooLarge) {
 			return nil, fmt.Errorf("%s %s: %w (cap %d bytes)", method, path, err, maxRemoteResponseBytes)
@@ -491,19 +538,37 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	}
 	bodyAt := time.Now()
 
+	if diagnostic != nil {
+		diagnostic.Stage = "envelope"
+		if err := ctx.Err(); err != nil {
+			return nil, &remoteInterruptedError{err}
+		}
+	}
 	var env envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
+	err = json.Unmarshal(raw, &env)
+	if diagnostic != nil {
+		diagnostic.Envelope = snapshotdiag.Measure(time.Since(bodyAt))
+	}
+	if err != nil {
 		return nil, fmt.Errorf("decode envelope: %w", err)
 	}
 	env.caps = strings.Split(resp.Header.Get(wirecodec.CapsHeader), ",")
-	env.bodyBytes = len(raw)
-	env.headerTime = headersAt.Sub(started)
-	env.bodyTime = bodyAt.Sub(headersAt)
 	if !env.Success {
 		env.Msg = truncateNodeMessage(env.Msg)
 		return &env, &remoteAPIError{msg: env.Msg}
 	}
 	return &env, nil
+}
+
+type snapshotBodyReader struct {
+	io.Reader
+	bytes *int
+}
+
+func (r *snapshotBodyReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	*r.bytes += n
+	return n, err
 }
 
 func (r *Remote) resolveRemoteID(ctx context.Context, tag string) (int, error) {

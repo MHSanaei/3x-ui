@@ -153,13 +153,14 @@ func TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership(t *testing.T) 
 	if err := db.Create(&local).Error; err != nil {
 		t.Fatal(err)
 	}
+	exclusive := svc.snapshotMerges[1].revision
 	if err := db.Exec("INSERT INTO client_inbounds (client_id, inbound_id) VALUES (?, ?)", client.Id, local.Id).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if svc.snapshotMerges[1] != nil {
+	if cached := svc.snapshotMerges[1]; cached != nil && cached.revision == exclusive {
 		t.Fatal("an outside attachment reused exclusive-ownership cache")
 	}
 }
@@ -176,42 +177,135 @@ func (l membershipConflictLog) Trace(_ context.Context, _ time.Time, sql func() 
 }
 
 func TestNodeMembershipRevisionConcurrentEditRollsBackDelta(t *testing.T) {
-	db, svc, snap, id := cachedAliasFixture(t)
-	if db.Name() != database.DialectPostgres {
-		t.Skip("exercises competing PostgreSQL sessions")
-	}
-	other := db.Session(&gorm.Session{Logger: logger.Discard})
-	var concurrentErr error
-	inject := sync.OnceFunc(func() {
-		concurrentErr = other.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("UPDATE inbounds SET remark = 'independent edit' WHERE id = ?", id).Error; err != nil {
-				return err
+	for _, edit := range []string{"remark and flow", "detach and rebind", "shared membership"} {
+		t.Run(edit, func(t *testing.T) {
+			db, svc, snap, id := cachedAliasFixture(t)
+			if db.Name() != database.DialectPostgres {
+				t.Skip("exercises competing PostgreSQL sessions")
 			}
-			return tx.Exec("UPDATE client_inbounds SET flow_override = 'xtls-rprx-vision' WHERE inbound_id = ?", id).Error
+			if err := db.Model(&model.Node{}).Where("id = ?", 1).Update("status", "online").Error; err != nil {
+				t.Fatal(err)
+			}
+			node, err := (&NodeService{}).GetById(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp, err := ReadNodeMovePollStamp(t.Context(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var client model.ClientRecord
+			if err := db.Where("email = ?", "alias-client").First(&client).Error; err != nil {
+				t.Fatal(err)
+			}
+			sibling := model.Inbound{Tag: "independent-attachment"}
+			if err := db.Create(&sibling).Error; err != nil {
+				t.Fatal(err)
+			}
+			other := db.Session(&gorm.Session{Logger: logger.Discard})
+			var concurrentErr error
+			inject := sync.OnceFunc(func() {
+				concurrentErr = other.Transaction(func(tx *gorm.DB) error {
+					// A row update forces a genuine repeatable-read conflict in the warm merge.
+					if err := tx.Exec("UPDATE inbounds SET remark = 'independent edit' WHERE id = ?", id).Error; err != nil {
+						return err
+					}
+					switch edit {
+					case "detach and rebind":
+						return tx.Exec("UPDATE client_inbounds SET inbound_id = ? WHERE inbound_id = ? AND client_id = ?", sibling.Id, id, client.Id).Error
+					case "shared membership":
+						return tx.Create(&model.ClientInbound{ClientId: client.Id, InboundId: sibling.Id}).Error
+					default:
+						return tx.Exec("UPDATE client_inbounds SET flow_override = 'xtls-rprx-vision' WHERE inbound_id = ?", id).Error
+					}
+				})
+			})
+			oldLog := db.Logger
+			db.Logger = membershipConflictLog{Interface: logger.Discard, beforeMerge: inject}
+			inbound := snap.Inbounds[0]
+			inbound.Up, inbound.ClientStats[0].Up = 40, 40
+			_, err = svc.MergeOnlineNodeTraffic(t.Context(), node, snap, false, false, svc.BeginNodeOnlinePoll(1), time.Now(), stamp)
+			db.Logger = oldLog
+			var conflict *pgconn.PgError
+			if concurrentErr != nil || !errors.Is(err, ErrStaleNodeAccountingSnapshot) || !errors.As(err, &conflict) || conflict.Code != "40001" {
+				t.Fatalf("expected rolled-back serialization failure and stale replay: merge=%v edit=%v", err, concurrentErr)
+			}
+			assertUpDown(t, readTraffic(t, db, client.Email), 0, 0, "failed warm merge")
+			var baseline model.NodeClientTraffic
+			if err := db.Where("node_id = ? AND email = ?", 1, client.Email).First(&baseline).Error; err != nil || baseline.Up != 0 || baseline.Down != 0 {
+				t.Fatalf("baseline did not roll back: %+v, %v", baseline, err)
+			}
+			if svc.snapshotMerges[1] != nil {
+				t.Fatal("rejected replay retained cached authority")
+			}
+			checkEdits := func(wantUp int64) {
+				t.Helper()
+				var stored model.Inbound
+				if err := db.First(&stored, id).Error; err != nil || stored.Remark != "independent edit" || stored.Up != wantUp {
+					t.Fatalf("lost independent edit or inbound counters: %+v, %v", stored, err)
+				}
+				var links []model.ClientInbound
+				if err := db.Where("client_id = ?", client.Id).Order("inbound_id").Find(&links).Error; err != nil {
+					t.Fatal(err)
+				}
+				switch edit {
+				case "remark and flow":
+					if len(links) != 1 || links[0].InboundId != id || links[0].FlowOverride != "xtls-rprx-vision" {
+						t.Fatalf("lost independent flow: %+v", links)
+					}
+				case "detach and rebind":
+					if len(links) != 1 || links[0].InboundId != sibling.Id {
+						t.Fatalf("revived detached link: %+v", links)
+					}
+				default:
+					if len(links) != 2 || links[0].InboundId != id || links[1].InboundId != sibling.Id {
+						t.Fatalf("lost shared membership: %+v", links)
+					}
+				}
+			}
+			checkEdits(0)
+			if edit == "detach and rebind" {
+				return
+			}
+			// The next observation reflects the independent configuration edits.
+			fresh := cloneNodeAccountingInput(snap)
+			fresh.StructuralRevision = "after-independent-edit"
+			fresh.Inbounds[0].Remark = "independent edit"
+			if edit == "remark and flow" {
+				next := &model.Client{Email: client.Email, Flow: "xtls-rprx-vision", Enable: true, TotalGB: 1000}
+				fresh.Inbounds[0].Settings = clientsSettings(t, []model.Client{*next})
+			}
+			for range 2 {
+				if _, err := svc.SetRemoteTraffic(1, fresh, false, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkEdits(40)
+			assertUpDown(t, readTraffic(t, db, client.Email), 40, 0, "fresh replay charged exactly once")
 		})
-	})
-	oldLog := db.Logger
-	db.Logger = membershipConflictLog{Interface: logger.Discard, beforeMerge: inject}
-	snap.Inbounds[0].Up, snap.Inbounds[0].ClientStats[0].Up = 40, 40
-	_, err := svc.SetRemoteTraffic(1, snap, false, false)
-	db.Logger = oldLog
-	var conflict *pgconn.PgError
-	if concurrentErr != nil || !errors.As(err, &conflict) || conflict.Code != "40001" {
-		t.Fatalf("expected a serialization failure and independent commit: merge=%v edit=%v", err, concurrentErr)
 	}
-	assertUpDown(t, readTraffic(t, db, "alias-client"), 0, 0, "failed warm merge")
-	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
-		t.Fatal(err)
-	}
-	assertUpDown(t, readTraffic(t, db, "alias-client"), 40, 0, "replayed delta")
 }
 
 func TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(map[bool]string{false: "local sibling", true: "remote sibling"}[remote], func(t *testing.T) {
+			testNodeConcurrentOutsideAttachment(t, remote)
+		})
+	}
+}
+
+func testNodeConcurrentOutsideAttachment(t *testing.T, remote bool) {
 	db, svc, snap, _ := cachedAliasFixture(t)
 	if db.Name() != database.DialectPostgres {
 		t.Skip("exercises a PostgreSQL predicate change from another session")
 	}
 	outside := model.Inbound{Tag: "outside-concurrent"}
+	if remote {
+		nodeID := 2
+		seedNodeRow(t, db, &model.Node{Id: nodeID, Guid: "sibling-node", Enable: true})
+		outside.NodeID = &nodeID
+	}
+	exclusive := svc.snapshotMerges[1].revision
 	if err := db.Create(&outside).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -245,8 +339,8 @@ func TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache(t *te
 		if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
 			t.Fatal(err)
 		}
-		if svc.snapshotMerges[1] != nil {
-			t.Fatal("client with an outside attachment became cacheable")
+		if cached := svc.snapshotMerges[1]; cached != nil && cached.revision == exclusive {
+			t.Fatal("outside attachment retained exclusive ownership on a later poll")
 		}
 		assertUpDown(t, readTraffic(t, db, "alias-client"), up, 0, "replayed and next deltas")
 	}
