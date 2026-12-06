@@ -1337,6 +1337,52 @@ export const EXAMPLES: Record<string, unknown> = {
     "wgMtu": 0,
     "wgPublicKey": ""
   },
+  "InboundSummaryCounts": {
+    "active": 0,
+    "depleted": 0,
+    "disabled": 0,
+    "expiring": 0,
+    "total": 0
+  },
+  "InboundSummaryFallback": {
+    "masterId": 0,
+    "path": ""
+  },
+  "InboundSummaryRow": {
+    "counts": {
+      "active": 0,
+      "depleted": 0,
+      "disabled": 0,
+      "expiring": 0,
+      "total": 0
+    },
+    "down": 0,
+    "enable": false,
+    "excludeFromSub": false,
+    "expiryTime": 0,
+    "fallbackParent": null,
+    "id": 1,
+    "lastTrafficResetTime": 0,
+    "listen": "",
+    "network": "",
+    "nodeId": null,
+    "online": null,
+    "onlineAttribution": "",
+    "originNodeGuid": "",
+    "port": 0,
+    "protocol": "",
+    "remark": "VLESS-443",
+    "security": "",
+    "shareAddr": "",
+    "shareAddrStrategy": "",
+    "subSortIndex": 0,
+    "tag": "",
+    "total": 0,
+    "trafficReset": "",
+    "trafficResetDay": 0,
+    "udpSupported": false,
+    "up": 0
+  },
   "InboundTrafficSummary": {
     "down": 2097152,
     "enable": true,

@@ -397,6 +397,16 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/inbounds/summary',
+        summary:
+          'List inbound counters and compact client counts for the authenticated panel user.',
+        description:
+          'Returns no per-client data. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.',
+        responseSchema: 'InboundSummaryRow',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'GET',
         path: '/panel/api/inbounds/catalog',
         summary:
           'List inbound metadata for the authenticated user. Returns id, tag, remark, listen, protocol, and port for remote ID lookup and reconciliation.',

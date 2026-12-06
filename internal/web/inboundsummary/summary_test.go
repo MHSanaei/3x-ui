@@ -25,6 +25,14 @@ func TestRollupStrictThreshold(t *testing.T) {
 	}
 }
 
+func TestRollupLegacyCounterArithmetic(t *testing.T) {
+	m := []Membership{{"negative", true}, {"large", true}}
+	s := []Traffic{{Email: "negative", Total: 10, Up: 12, Down: -5}, {Email: "large", Total: 20, Up: 1 << 62, Down: 1 << 62}}
+	if got, want := Rollup(true, m, s, 100, 0, 4), (Counts{Total: 2, Active: 1, Expiring: 1, Depleted: 1}); got != want {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+}
+
 func TestRowDoesNotExposeMemberships(t *testing.T) {
 	b, err := json.Marshal(Row{ID: 1, OnlineAttribution: "pending"})
 	if err != nil {
