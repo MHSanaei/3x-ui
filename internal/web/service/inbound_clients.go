@@ -53,14 +53,21 @@ func (s *InboundService) enrichClientStats(db *gorm.DB, inbounds []*model.Inboun
 
 // backfillClientStats loads identities once, then appends missing sibling-owned traffic.
 func (s *InboundService) backfillClientStats(db *gorm.DB, inbounds []*model.Inbound) map[int][]clientStatsIdentity {
+	identities, err := s.loadBackfilledClientStats(db, inbounds)
+	if err != nil {
+		logger.Warning("backfillClientStats:", err)
+	}
+	return identities
+}
+
+func (s *InboundService) loadBackfilledClientStats(db *gorm.DB, inbounds []*model.Inbound, columns ...string) (map[int][]clientStatsIdentity, error) {
 	ids := make([]int, 0, len(inbounds))
 	for _, inbound := range inbounds {
 		ids = append(ids, inbound.Id)
 	}
-	clientsByInbound, err := s.clientService.listStatsIdentitiesForInbounds(db, ids)
+	clientsByInbound, err := s.clientService.listStatsIdentitiesForInbounds(db, ids, len(columns) != 0)
 	if err != nil {
-		logger.Warning("backfillClientStats:", err)
-		return nil
+		return nil, err
 	}
 	seenByInbound := make([]map[string]struct{}, len(inbounds))
 	missing := make(map[string]struct{})
@@ -91,14 +98,14 @@ func (s *InboundService) backfillClientStats(db *gorm.DB, inbounds []*model.Inbo
 		var loadErr error
 		for _, batch := range chunkStrings(emails, sqlInChunk) {
 			var page []xray.ClientTraffic
-			if err := db.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Find(&page).Error; err != nil {
+			if err := db.Model(xray.ClientTraffic{}).Select(columns).Where("email IN ?", batch).Find(&page).Error; err != nil {
 				loadErr = err
 				break
 			}
 			extra = append(extra, page...)
 		}
 		if loadErr != nil {
-			logger.Warning("backfillClientStats:", loadErr)
+			return clientsByInbound, loadErr
 		} else {
 			byEmail := make(map[string]xray.ClientTraffic, len(extra))
 			for _, st := range extra {
@@ -121,7 +128,7 @@ func (s *InboundService) backfillClientStats(db *gorm.DB, inbounds []*model.Inbo
 			}
 		}
 	}
-	return clientsByInbound
+	return clientsByInbound, nil
 }
 
 // EmailSpellings returns the arguments a "LOWER(col) IN ? OR col IN ?" match

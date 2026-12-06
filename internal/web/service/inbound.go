@@ -304,7 +304,7 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 // for the edit/info/qr/export/clone flows that need it.
 func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	db := database.GetDB()
-	inbounds, err := loadSlimInboundRows(db, userId, inboundListOrderSQL(s.listOrder(), ""))
+	inbounds, err := loadSlimInboundRows(context.Background(), db, userId, inboundListOrderSQL(s.listOrder(), ""))
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}

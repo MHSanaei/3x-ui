@@ -112,7 +112,7 @@ func chunkCount(n, size int) int {
 
 // attachClientStats fills each inbound's ClientStats in chunks: GORM's Preload binds one
 // variable per inbound, and nodes alone can report more inbounds than SQLite binds.
-func attachClientStats(db *gorm.DB, inbounds []*model.Inbound) error {
+func attachClientStats(db *gorm.DB, inbounds []*model.Inbound, columns ...string) error {
 	byID := make(map[int]*model.Inbound, len(inbounds))
 	ids := make([]int, 0, len(inbounds))
 	for _, ib := range inbounds {
@@ -121,7 +121,7 @@ func attachClientStats(db *gorm.DB, inbounds []*model.Inbound) error {
 	}
 	for _, batch := range chunkInts(ids, sqliteMaxVars) {
 		var stats []xray.ClientTraffic
-		if err := db.Where("inbound_id IN ?", batch).Order("id ASC").Find(&stats).Error; err != nil {
+		if err := db.Select(columns).Where("inbound_id IN ?", batch).Order("id ASC").Find(&stats).Error; err != nil {
 			return err
 		}
 		for _, st := range stats {
