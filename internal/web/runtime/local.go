@@ -31,6 +31,7 @@ type LocalDeps struct {
 	// so the config snapshot a reconcile diffs against stays true.
 	InboundApplied func(*xray.InboundConfig)
 	InboundRemoved func(tag string)
+	UserAdded      func(email string)
 }
 
 type Local struct {
@@ -439,7 +440,15 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 			}
 			return nil
 		}
-		return api.AddUser(string(ib.Protocol), ib.Tag, userMap)
+		if err := api.AddUser(string(ib.Protocol), ib.Tag, userMap); err != nil {
+			return err
+		}
+		if l.deps.UserAdded != nil {
+			if email, ok := userMap["email"].(string); ok && email != "" {
+				l.deps.UserAdded(email)
+			}
+		}
+		return nil
 	})
 }
 
@@ -467,9 +476,19 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 	for i, op := range ops {
 		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
 	}
-	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI) []error {
+	errs = l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI) []error {
 		return api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
 	})
+	if l.deps.UserAdded != nil {
+		for i, op := range ops {
+			if errs[i] == nil {
+				if email, ok := op.User["email"].(string); ok && email != "" {
+					l.deps.UserAdded(email)
+				}
+			}
+		}
+	}
+	return errs
 }
 
 func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) error {

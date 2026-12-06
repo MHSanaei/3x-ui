@@ -1565,6 +1565,11 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 	}
 	lock.Lock()
 	defer lock.Unlock()
+	preDropGen := sessionDropRequestedGen.Load()
+	return s.restartXrayFromLocked(isForce, origin, trigger, dropSessions, preDropGen, nil)
+}
+
+func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config) error {
 	logger.Debug("restart Xray, force:", isForce)
 	if !isForce && isManuallyStopped.Load() {
 		return nil
@@ -1586,7 +1591,11 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 		event.Log(event.Event == "start_failed" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
 	}()
 
-	xrayConfig, err := s.GetXrayConfig()
+	xrayConfig := preConfig
+	var err error
+	if xrayConfig == nil {
+		xrayConfig, err = s.GetXrayConfig()
+	}
 	if err != nil {
 		if previous != nil && previous.IsRunning() {
 			xrayState.holdBack(fmt.Sprintf("config refused: %v", err))
@@ -1691,6 +1700,7 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 	if event.StopResult == "stopped" {
 		event.Event = "restarted"
 	}
+	markSessionDropCovered(preDropGen)
 
 	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
 		return err
@@ -2014,7 +2024,7 @@ func (s *XrayService) ApplyPendingRestart() {
 	if err := s.restartXrayFrom(false, origin, trigger, depleted); err != nil {
 		logger.Error("reconcile xray failed:", err)
 		if depleted {
-			pendingXraySessionDrop.Store(true)
+			markSessionDropPending()
 		}
 		if pending != nil {
 			pendingXrayRestart.CompareAndSwap(nil, pending)

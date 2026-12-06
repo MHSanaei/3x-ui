@@ -1966,7 +1966,7 @@ func (*InboundService) FailNodeOnlinePoll(poll xray.NodeOnlinePoll, reason strin
 	poll.Fail(currentXrayProcess(), reason)
 }
 
-func (s *InboundService) restartRemoteNodesOnDepletion(nodeIDs []int) {
+func (s *InboundService) restartRemoteNodesOnDepletion(nodeEmails map[int][]string) {
 	restartOnDisable, err := (&SettingService{}).GetRestartXrayOnClientDepleted()
 	if err != nil {
 		logger.Warning("disableInvalidClients: get RestartXrayOnClientDepleted failed:", err)
@@ -1975,22 +1975,33 @@ func (s *InboundService) restartRemoteNodesOnDepletion(nodeIDs []int) {
 	if !restartOnDisable {
 		return
 	}
-	// Best-effort and never replayed: a hanging node must not hold the traffic poll.
+	nodeIDs := make([]int, 0, len(nodeEmails))
+	for nodeID := range nodeEmails {
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+	slices.Sort(nodeIDs)
+	// Best-effort and bounded per node: a slow node must not block sibling nodes (#7411).
 	common.GoRecover("restart-nodes-on-client-depletion", func() {
-		for _, nodeID := range nodeIDs {
+		fanoutInboundResults(nodeIDs, nodeFanoutConcurrency, func(i int) bool {
+			nodeID := nodeIDs[i]
 			nodeIDCopy := nodeID
 			rt, rtErr := runtime.GetManager().RuntimeFor(&nodeIDCopy)
 			if rtErr != nil {
 				logger.Warning("disableInvalidClients: get runtime for node", nodeID, "failed:", rtErr)
-				continue
+				return false
 			}
 			ctx, cancel := nodePushContext()
-			rtErr = rt.RestartXray(ctx)
+			if dropper, ok := rt.(runtime.DepletionSessionDropper); ok {
+				rtErr = dropper.DropDepletedSessions(ctx, nodeEmails[nodeID])
+			} else {
+				rtErr = rt.RestartXray(ctx)
+			}
 			cancel()
 			if rtErr != nil {
 				logger.Warning("disableInvalidClients: restart xray on node", nodeID, "failed:", rtErr)
 			}
-		}
+			return rtErr != nil
+		})
 	})
 }
 

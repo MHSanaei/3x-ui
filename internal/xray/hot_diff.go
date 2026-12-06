@@ -222,6 +222,40 @@ func diffInbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 	return true
 }
 
+// ClientEmails returns every configured client email across cfg's inbounds.
+func ClientEmails(cfg *Config) map[string]struct{} {
+	emails := make(map[string]struct{})
+	if cfg == nil {
+		return emails
+	}
+	for i := range cfg.InboundConfigs {
+		addInboundClientEmails(emails, &cfg.InboundConfigs[i])
+	}
+	return emails
+}
+
+// InboundClientEmails returns every configured client email in one inbound.
+func InboundClientEmails(inbound *InboundConfig) map[string]struct{} {
+	emails := make(map[string]struct{})
+	addInboundClientEmails(emails, inbound)
+	return emails
+}
+
+func addInboundClientEmails(dst map[string]struct{}, inbound *InboundConfig) {
+	if inbound == nil {
+		return
+	}
+	clients, _, ok := splitSettingsClients(inbound.Settings)
+	if !ok {
+		return
+	}
+	for email := range clients {
+		if email != "" {
+			dst[email] = struct{}{}
+		}
+	}
+}
+
 // droppedClients lists the emails an inbound present in both configs stopped
 // serving, whatever its protocol: settings.clients is the shape they all share.
 func droppedClients(oldIb, newIb *InboundConfig) []UserOp {

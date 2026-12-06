@@ -1168,6 +1168,19 @@ func (r *Remote) RestartXray(ctx context.Context) error {
 	return err
 }
 
+// DropDepletedSessions asks a node to drop surviving sessions for depleted emails.
+// Older nodes ignore the query/body and fall back to a forced restart (#7411).
+func (r *Remote) DropDepletedSessions(ctx context.Context, emails []string) error {
+	var body any
+	if len(emails) > 0 {
+		body = struct {
+			Emails []string `json:"emails"`
+		}{Emails: emails}
+	}
+	_, err := r.do(ctx, http.MethodPost, "panel/api/server/restartXrayService?reason=client_depletion", body)
+	return err
+}
+
 func (r *Remote) RestartPanel(ctx context.Context) error {
 	_, err := r.do(ctx, http.MethodPost, "panel/api/setting/restartPanel", nil)
 	return err

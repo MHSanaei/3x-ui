@@ -206,11 +206,12 @@ type process struct {
 	// lazily by the first caller.
 	onlineAPISupport atomic.Int32
 
-	config     *Config
-	configPath string // if set, use this path instead of GetConfigPath() and remove on Stop
-	logWriter  *LogWriter
-	exitErr    error
-	startTime  time.Time
+	config       *Config
+	servedEmails map[string]struct{}
+	configPath   string // if set, use this path instead of GetConfigPath() and remove on Stop
+	logWriter    *LogWriter
+	exitErr      error
+	startTime    time.Time
 
 	intentionalStop atomic.Bool
 }
@@ -251,10 +252,11 @@ var (
 // newProcess creates a new internal process struct for Xray.
 func newProcess(config *Config) *process {
 	return &process{
-		version:   "Unknown",
-		config:    config,
-		logWriter: NewLogWriter(),
-		startTime: time.Now(),
+		version:      "Unknown",
+		config:       config,
+		servedEmails: ClientEmails(config),
+		logWriter:    NewLogWriter(),
+		startTime:    time.Now(),
 	}
 }
 
@@ -336,6 +338,50 @@ func (p *Process) SetConfig(config *Config) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.config = config
+	p.mergeServedEmailsLocked(ClientEmails(config))
+}
+
+// RecordServedEmail records a client dynamically added to this running core.
+func (p *Process) RecordServedEmail(email string) {
+	if p == nil || email == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.servedEmails == nil {
+		p.servedEmails = make(map[string]struct{})
+	}
+	p.servedEmails[email] = struct{}{}
+}
+
+// HasServedAnyEmail reports whether any email was ever active in this core process.
+func (p *Process) HasServedAnyEmail(emails []string) bool {
+	if p == nil || len(emails) == 0 {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, email := range emails {
+		if email == "" {
+			continue
+		}
+		if _, ok := p.servedEmails[email]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *process) mergeServedEmailsLocked(emails map[string]struct{}) {
+	if len(emails) == 0 {
+		return
+	}
+	if p.servedEmails == nil {
+		p.servedEmails = make(map[string]struct{}, len(emails))
+	}
+	for email := range emails {
+		p.servedEmails[email] = struct{}{}
+	}
 }
 
 // PutInbound records an inbound a runtime op placed in the running core, so the next
@@ -350,6 +396,11 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 		}
 		return append(inbounds, *inbound)
 	})
+	if inbound != nil {
+		p.mu.Lock()
+		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+		p.mu.Unlock()
+	}
 }
 
 // DropInbound records that a runtime op removed the tag's inbound from the running core.

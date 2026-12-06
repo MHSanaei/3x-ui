@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -325,8 +326,25 @@ func (a *ServerController) stopXrayService(c *gin.Context) {
 	)
 }
 
-// restartXrayService restarts the Xray service.
+// restartXrayService restarts the Xray service, or coalesces a remote depletion drop.
 func (a *ServerController) restartXrayService(c *gin.Context) {
+	if c.Query("reason") == string(service.XrayOriginClientDepletion) {
+		var payload struct {
+			Emails []string `json:"emails"`
+		}
+		if c.Request != nil && c.Request.Body != nil {
+			_ = json.NewDecoder(io.LimitReader(c.Request.Body, 1<<20)).Decode(&payload)
+		}
+		err := a.serverService.DropDepletedSessions(payload.Emails)
+		if err != nil {
+			jsonMsg(c, I18nWeb(c, "pages.xray.restartError"), err)
+			websocket.BroadcastXrayState("error", err.Error())
+			return
+		}
+		jsonMsg(c, I18nWeb(c, "pages.xray.restartSuccess"), nil)
+		websocket.BroadcastXrayState("running", "")
+		return
+	}
 	err := a.serverService.RestartXrayService()
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.xray.restartError"), err)
