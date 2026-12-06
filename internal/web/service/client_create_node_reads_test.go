@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync"
@@ -73,6 +74,65 @@ func TestGroupedCreateRechecksOwnershipAndMoveFenceAfterPreparation(t *testing.T
 			}
 		})
 	}
+}
+
+func TestMixedCreateUsesIdentityCommittedDuringPreparation(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	mgr := useTestRuntimeManager(t)
+	mgr.SetLocalRuntimeOverride(&recordingBatchRuntime{})
+	db := database.GetDB()
+	peer := newFakeNodeHTTP(t)
+	remote := realNodeInbound(t, peer, 41009, nil)
+	local := mkInbound(t, 41008, model.VLESS, `{"clients":[]}`)
+	prior := mkInbound(t, 41007, model.VLESS, `{"clients":[]}`)
+	winner := groupedRecoveryClient("Canonical@x")
+	winner.Password, winner.Auth, winner.Secret = "canonical-password", "canonical-auth", "canonical-secret"
+	request := model.Client{Email: "canonical@x", SubID: winner.SubID, Enable: true}
+	svc, inbounds := &ClientService{}, &InboundService{}
+
+	const hook = "test:commit-identity-after-mixed-create-lookup"
+	query := db.Callback().Query()
+	var once sync.Once
+	if err := query.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		ib, ok := tx.Statement.Dest.(*model.Inbound)
+		if ok && tx.Error == nil && ib.Id == remote.Id && ib.Settings == "" {
+			once.Do(func() {
+				_, err := svc.Create(inbounds, &ClientCreatePayload{Client: winner, InboundIds: []int{prior.Id}})
+				_ = tx.AddError(err)
+			})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = query.Remove(hook) })
+
+	if _, err := svc.CreateWithContext(t.Context(), inbounds, &ClientCreatePayload{
+		Client: request, InboundIds: []int{local.Id, remote.Id},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertIdentity := func(where string, got *model.ClientRecord) {
+		t.Helper()
+		if got.Email != winner.Email || got.UUID != winner.ID || got.Password != winner.Password ||
+			got.Auth != winner.Auth || got.Secret != winner.Secret {
+			t.Errorf("%s did not retain the committed canonical identity", where)
+		}
+	}
+	record := lookupClientRecord(t, winner.Email)
+	assertIdentity("client record", &record)
+	for _, id := range []int{prior.Id, local.Id, remote.Id} {
+		got, ok := settingsClient(t, id, winner.Email)
+		if !ok {
+			t.Fatalf("client missing on inbound %d", id)
+		}
+		assertIdentity(fmt.Sprintf("inbound %d", id), got.ToRecord())
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if len(peer.clientAdds) != 1 {
+		t.Fatalf("got %d AddClient calls, want one", len(peer.clientAdds))
+	}
+	assertIdentity("remote delivery", peer.clientAdds[0].Client.ToRecord())
 }
 
 func TestSlimCreateUsesLockedFlowForGroupedDelivery(t *testing.T) {

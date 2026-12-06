@@ -1398,9 +1398,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 		found := false
 		for i, raw := range settings.rawClients {
 			if len(raw) == 0 || raw[0] != '{' {
-				if boundLegacy {
-					newClients = append(newClients, storedClient{raw: raw})
-				}
+				newClients = append(newClients, storedClient{raw: raw})
 				continue
 			}
 			hdr := settings.clientHeaderAt(i)

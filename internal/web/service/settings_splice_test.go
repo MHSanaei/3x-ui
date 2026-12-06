@@ -914,19 +914,37 @@ func TestDeleteEnabledAliasUsesDecodedEmailAndEnable(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := lookupClientRecord(t, client.Email)
-			raw := fmt.Sprintf(`{"clients":[{"id":%q,%s}]}`, rec.UUID, fmt.Sprintf(tc.keys, client.Email))
+			raw := fmt.Sprintf(`{"clients":["untouched",{"id":%q,%s},null,[1,"keep"]]}`, rec.UUID, fmt.Sprintf(tc.keys, client.Email))
 			if err := database.GetDB().Model(ib).Update("settings", raw).Error; err != nil {
 				t.Fatal(err)
 			}
-			stored, ok := settingsClient(t, ib.Id, client.Email)
-			if !ok || !stored.Enable || stored.Flow != tc.flow {
-				t.Fatalf("unexpected decoded client: present=%t enabled=%t flow=%q", ok, stored.Enable, stored.Flow)
+			doc, err := parseRawSettingsDoc(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored := doc.clientHeaderAt(1); stored.Email != client.Email || !stored.Enable || stored.Flow != tc.flow {
+				t.Fatalf("unexpected decoded client: %+v", stored)
 			}
 			if _, err := svc.Delete(&InboundService{}, rec.Id, true); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(spy.removedEmails, []string{client.Email}) || len(settingsClientEmails(t, ib.Id)) != 0 {
+			if !slices.Equal(spy.removedEmails, []string{client.Email}) {
 				t.Fatalf("enabled alias removal did not reach runtime and settings: %v", spy.removedEmails)
+			}
+			updated, err := (&InboundService{}).GetInbound(ib.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err = parseRawSettingsDoc(updated.Settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, 0, len(doc.rawClients))
+			for _, entry := range doc.rawClients {
+				got = append(got, string(entry))
+			}
+			if want := []string{`"untouched"`, `null`, `[1,"keep"]`}; !slices.Equal(got, want) {
+				t.Fatalf("raw clients = %v, want %v", got, want)
 			}
 		})
 	}

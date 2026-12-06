@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -564,6 +565,11 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 			if batch != nil {
 				clientForInbound = batch.prepared[ibId]
 				clientForInbound.Email = client.Email
+				// A concurrent create or edit can establish credentials after preparation.
+				clientForInbound.ID = cmp.Or(existing.UUID, clientForInbound.ID)
+				clientForInbound.Password = cmp.Or(existing.Password, clientForInbound.Password)
+				clientForInbound.Auth = cmp.Or(existing.Auth, clientForInbound.Auth)
+				clientForInbound.Secret = cmp.Or(existing.Secret, clientForInbound.Secret)
 			}
 			if err := s.fillProtocolDefaultsWithIdx(&clientForInbound, ib, idx); err != nil {
 				if batch == nil {
