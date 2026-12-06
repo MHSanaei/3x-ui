@@ -2039,6 +2039,7 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 // ApplyPendingRestart re-arms the original flags when applying fails, so the next tick retries; a
 // reconcile retry never becomes a restart, which would disconnect unrelated clients.
 func (s *XrayService) ApplyPendingRestart() {
+	defer s.retryRemoteSessionDrop()
 	reconcile := isNeedXrayReconcile.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
 	consumedDepletion, dropTargetGen := consumePendingSessionDrop()

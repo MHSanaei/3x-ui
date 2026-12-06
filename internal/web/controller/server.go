@@ -329,10 +329,8 @@ func (a *ServerController) stopXrayService(c *gin.Context) {
 
 const maxDepletionPayloadBytes = 1 << 20 // 1 MiB
 
-// decodeDepletionEmails parses the optional JSON payload on a client-depletion
-// restart request. Oversized, unreadable, or malformed payloads fall back to an
-// empty slice (fallback=true) so DropDepletedSessions replaces the running core
-// instead of treating a truncated list as complete (#7411).
+// decodeDepletionEmails falls back to checking the full served roster when
+// the optional client-depletion payload is unusable (#7411).
 func decodeDepletionEmails(body io.Reader, limit int64) ([]string, bool, string) {
 	if body == nil {
 		return nil, false, ""
@@ -365,7 +363,7 @@ func (a *ServerController) restartXrayService(c *gin.Context) {
 		}
 		emails, fallback, reason := decodeDepletionEmails(body, maxDepletionPayloadBytes)
 		if fallback {
-			logger.Warningf("drop depleted xray sessions: %s; falling back to unconditional session drop", reason)
+			logger.Warningf("drop depleted xray sessions: %s; checking the full served roster", reason)
 		}
 		err := a.serverService.DropDepletedSessions(emails)
 		if err != nil {

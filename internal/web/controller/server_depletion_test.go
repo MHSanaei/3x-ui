@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -192,17 +194,22 @@ func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Pro
 	return proc
 }
 
-func postClientDepletionRestart(t *testing.T, body []byte) hostEnvelope {
-	t.Helper()
+const depletionRestartPath = "/panel/api/server/restartXrayService?reason=client_depletion"
+
+func clientDepletionHandler() http.Handler {
 	a := &ServerController{}
 	engine := gin.New()
 	engine.Use(middleware.DatabaseWork(service.BeginDatabaseWork))
 	engine.POST("/panel/api/server/restartXrayService", a.restartXrayService)
+	return engine
+}
 
-	req := httptest.NewRequest(http.MethodPost, "/panel/api/server/restartXrayService?reason=client_depletion", bytes.NewReader(body))
+func requestClientDepletion(t *testing.T, body []byte) hostEnvelope {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, depletionRestartPath, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	engine.ServeHTTP(w, req)
+	clientDepletionHandler().ServeHTTP(w, req)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
@@ -211,10 +218,15 @@ func postClientDepletionRestart(t *testing.T, body []byte) hostEnvelope {
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
 		t.Fatalf("decode envelope: %v body=%s", err, w.Body.String())
 	}
+	return env
+}
+
+func postClientDepletionRestart(t *testing.T, body []byte) {
+	t.Helper()
+	env := requestClientDepletion(t, body)
 	if !env.Success {
 		t.Fatalf("restartXrayService failed: %s", env.Msg)
 	}
-	return env
 }
 
 func TestRestartXrayServiceClientDepletionPayloadBoundaries(t *testing.T) {
@@ -252,4 +264,101 @@ func TestRestartXrayServiceClientDepletionPayloadBoundaries(t *testing.T) {
 			t.Fatal("malformed depletion payload failed to replace running core and preserve session cutoff")
 		}
 	})
+
+	for _, name := range []string{"oversized", "malformed"} {
+		t.Run("local restart covers "+name+" request", func(t *testing.T) {
+			const email = "already-covered@test"
+			before := startControllerTestFakeXrayCore(t, email)
+			if err := (&service.XrayService{}).RestartXray(true); err != nil {
+				t.Fatal(err)
+			}
+			after := service.XrayProcess()
+			if after == before || after == nil || !after.IsRunning() {
+				t.Fatal("local restart did not replace the old core")
+			}
+			body := []byte(`{"emails":["truncated"`)
+			if name == "oversized" {
+				body = buildOversizedDepletionPayload(maxDepletionPayloadBytes, email)
+			}
+			postClientDepletionRestart(t, body)
+			if service.XrayProcess() != after {
+				t.Fatal("fallback repeated a cutoff already covered by the local restart")
+			}
+		})
+	}
+}
+
+func TestClientDepletionRetriesWithoutAcknowledgement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stub xray binary is a shell script")
+	}
+
+	for _, mode := range []string{"timeout", "lost acknowledgement"} {
+		t.Run(mode, func(t *testing.T) {
+			before := startControllerTestFakeXrayCore(t, "retry-depletion@test")
+			db := database.GetDB()
+			var template model.Setting
+			if err := db.Where("key = ?", "xrayTemplateConfig").First(&template).Error; err != nil {
+				t.Fatal(err)
+			}
+			validTemplate := template.Value
+			if err := db.Model(&template).Update("value", "{").Error; err != nil {
+				t.Fatal(err)
+			}
+
+			handler := clientDepletionHandler()
+			response := make(chan *httptest.ResponseRecorder, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				response <- w
+				if mode == "timeout" {
+					<-r.Context().Done()
+				}
+				panic(http.ErrAbortHandler)
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			body := []byte(`{"emails":["retry-depletion@test"]}`)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+depletionRestartPath, bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := server.Client().Do(req)
+			if err == nil {
+				_ = res.Body.Close()
+				t.Fatal("caller unexpectedly received a response")
+			}
+			if mode == "timeout" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("caller error = %v, want deadline exceeded", err)
+			}
+			select {
+			case w := <-response:
+				var env hostEnvelope
+				if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || env.Success {
+					t.Fatalf("receiver should report a config-build failure: %s", w.Body.String())
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("receiver did not finish handling the request")
+			}
+			if service.XrayProcess() != before {
+				t.Fatal("failed config build replaced the running core")
+			}
+
+			if err := db.Model(&template).Update("value", validTemplate).Error; err != nil {
+				t.Fatal(err)
+			}
+			(&service.XrayService{}).ApplyPendingRestart()
+			after := service.XrayProcess()
+			if after == before || after == nil || !after.IsRunning() {
+				t.Fatal("receiver did not retry the cutoff after config recovery")
+			}
+			postClientDepletionRestart(t, body)
+			(&service.XrayService{}).ApplyPendingRestart()
+			if service.XrayProcess() != after {
+				t.Fatal("caller retry or later tick repeated the cutoff")
+			}
+		})
+	}
 }

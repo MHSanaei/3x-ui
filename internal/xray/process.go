@@ -206,12 +206,14 @@ type process struct {
 	// lazily by the first caller.
 	onlineAPISupport atomic.Int32
 
-	config       *Config
-	servedEmails map[string]struct{}
-	configPath   string // if set, use this path instead of GetConfigPath() and remove on Stop
-	logWriter    *LogWriter
-	exitErr      error
-	startTime    time.Time
+	config                 *Config
+	servedEmails           map[string]struct{}
+	servedEmailLimit       int
+	servedEmailsIncomplete bool
+	configPath             string // if set, use this path instead of GetConfigPath() and remove on Stop
+	logWriter              *LogWriter
+	exitErr                error
+	startTime              time.Time
 
 	intentionalStop atomic.Bool
 }
@@ -249,14 +251,19 @@ var (
 	ErrXrayNotRunning = errors.New("xray is not running")
 )
 
+// Keep the initial roster plus a bounded number of dynamically served emails.
+const maxAdditionalServedEmails = 65_536
+
 // newProcess creates a new internal process struct for Xray.
 func newProcess(config *Config) *process {
+	emails := ClientEmails(config)
 	return &process{
-		version:      "Unknown",
-		config:       config,
-		servedEmails: ClientEmails(config),
-		logWriter:    NewLogWriter(),
-		startTime:    time.Now(),
+		version:          "Unknown",
+		config:           config,
+		servedEmails:     emails,
+		servedEmailLimit: len(emails) + maxAdditionalServedEmails,
+		logWriter:        NewLogWriter(),
+		startTime:        time.Now(),
 	}
 }
 
@@ -338,7 +345,9 @@ func (p *Process) SetConfig(config *Config) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.config = config
-	p.mergeServedEmailsLocked(ClientEmails(config))
+	if !p.servedEmailsIncomplete {
+		p.mergeServedEmailsLocked(ClientEmails(config))
+	}
 }
 
 // RecordServedEmail records a client dynamically added to this running core.
@@ -348,24 +357,29 @@ func (p *Process) RecordServedEmail(email string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.servedEmails == nil {
-		p.servedEmails = make(map[string]struct{})
-	}
-	p.servedEmails[email] = struct{}{}
+	p.recordServedEmailLocked(email)
 }
 
-// HasServedAnyEmail reports whether any email was ever active in this core process.
-func (p *Process) HasServedAnyEmail(emails []string) bool {
-	if p == nil || len(emails) == 0 {
-		return false
-	}
+// HasServedInactiveEmail reports whether an email excluded from the desired
+// config might still have a live session. With no candidates, check all history.
+func (p *Process) HasServedInactiveEmail(active map[string]struct{}, candidates []string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	for _, email := range emails {
-		if email == "" {
-			continue
+	if len(candidates) == 0 {
+		if p.servedEmailsIncomplete {
+			return true
 		}
-		if _, ok := p.servedEmails[email]; ok {
+		for email := range p.servedEmails {
+			if _, stillActive := active[email]; !stillActive {
+				return true
+			}
+		}
+		return false
+	}
+	for _, email := range candidates {
+		_, stillActive := active[email]
+		_, served := p.servedEmails[email]
+		if email != "" && !stillActive && (served || p.servedEmailsIncomplete) {
 			return true
 		}
 	}
@@ -373,15 +387,29 @@ func (p *Process) HasServedAnyEmail(emails []string) bool {
 }
 
 func (p *process) mergeServedEmailsLocked(emails map[string]struct{}) {
-	if len(emails) == 0 {
+	for email := range emails {
+		p.recordServedEmailLocked(email)
+		if p.servedEmailsIncomplete {
+			return
+		}
+	}
+}
+
+func (p *process) recordServedEmailLocked(email string) {
+	if p.servedEmailsIncomplete {
 		return
 	}
-	if p.servedEmails == nil {
-		p.servedEmails = make(map[string]struct{}, len(emails))
+	if len(p.servedEmails) >= p.servedEmailLimit {
+		if _, alreadyServed := p.servedEmails[email]; alreadyServed {
+			return
+		}
+		// Removed credentials can leave draining sessions. On overflow,
+		// treat the roster as unknown until a replacement closes them.
+		p.servedEmails = nil
+		p.servedEmailsIncomplete = true
+		return
 	}
-	for email := range emails {
-		p.servedEmails[email] = struct{}{}
-	}
+	p.servedEmails[email] = struct{}{}
 }
 
 // PutInbound records an inbound a runtime op placed in the running core, so the next
@@ -398,7 +426,9 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 	})
 	if inbound != nil {
 		p.mu.Lock()
-		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+		if !p.servedEmailsIncomplete {
+			p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+		}
 		p.mu.Unlock()
 	}
 }
