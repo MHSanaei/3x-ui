@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"sync"
@@ -11,8 +12,68 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
+
+func TestGroupedCreateRechecksOwnershipAndMoveFenceAfterPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		move   func(*gorm.DB, *model.Inbound, *model.Node) error
+		fenced bool
+	}{
+		{"reserved", func(db *gorm.DB, target *model.Inbound, node *model.Node) error {
+			return db.Create(&model.InboundMoveJob{
+				OperationID: "reserve-during-create", InboundID: target.Id,
+				ActiveInboundID: &target.Id, SourceNodeID: node.Id, Phase: "reserved",
+			}).Error
+		}, true},
+		{"moved to local", func(db *gorm.DB, target *model.Inbound, _ *model.Node) error {
+			return db.Model(target).Update("node_id", nil).Error
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer, node, inbounds, _ := setupGroupedCreatePeer(t)
+			spy := &recordingBatchRuntime{}
+			runtime.GetManager().SetLocalRuntimeOverride(spy)
+			db := database.GetDB()
+			target, sibling := inbounds[0], inbounds[1]
+			const hook = "test:move-after-create-preparation"
+			var once sync.Once
+			query := db.Callback().Query()
+			if err := query.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+				ib, ok := tx.Statement.Dest.(*model.Inbound)
+				if !ok || tx.Error != nil || ib.Id != target.Id || ib.Settings != "" {
+					return
+				}
+				once.Do(func() { _ = tx.AddError(tc.move(db, target, node)) })
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = query.Remove(hook) })
+			client := groupedRecoveryClient("move-during-create@x")
+			restart, err := (&ClientService{}).CreateWithContext(t.Context(), &InboundService{}, &ClientCreatePayload{
+				Client: client, InboundIds: []int{target.Id, sibling.Id},
+			})
+			if restart || (tc.fenced && !errors.Is(err, inboundmove.ErrReserved)) || (!tc.fenced && err != nil) {
+				t.Fatalf("create returned restart=%t, err=%v (fenced=%t)", restart, err, tc.fenced)
+			}
+			targetCommitted := settingsHoldUUID(t, &InboundService{}, target.Id, client.ID)
+			if targetCommitted == tc.fenced || !settingsHoldUUID(t, &InboundService{}, sibling.Id, client.ID) {
+				t.Fatal("unexpected desired state after the ownership transition")
+			}
+			if tc.fenced && len(spy.addedEmails) != 0 || !tc.fenced && !slices.Equal(spy.addedEmails, []string{client.Email}) {
+				t.Fatalf("unexpected local runtime additions: %v", spy.addedEmails)
+			}
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			if len(peer.adds) != 1 || !slices.Equal(peer.adds[0].InboundIds, []int{102}) {
+				t.Fatalf("receiver got %d calls or the wrong inbound roster", len(peer.adds))
+			}
+		})
+	}
+}
 
 func TestSlimCreateUsesLockedFlowForGroupedDelivery(t *testing.T) {
 	peer, _, inbounds, _ := setupGroupedCreatePeer(t)

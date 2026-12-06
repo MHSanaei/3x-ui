@@ -60,6 +60,39 @@ func TestCreateMixedScopeBatchesEachPeer(t *testing.T) {
 	}
 }
 
+func TestMixedCreateRejectsLongTUICEmailBeforeAnyWrite(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	peer := newFakeNodeHTTP(t)
+	remote := realNodeInbound(t, peer, 41004, nil)
+	local := mkInbound(t, 41005, model.TUIC, `{"clients":[]}`)
+	email := strings.Repeat("x", 256) + "@fixture"
+	for _, ids := range [][]int{{local.Id, remote.Id}, {remote.Id, local.Id}} {
+		client := model.Client{Email: email, Enable: true}
+		if _, err := (&ClientService{}).CreateWithContext(t.Context(), &InboundService{}, &ClientCreatePayload{
+			Client: client, InboundIds: ids,
+		}); err == nil || !strings.Contains(err.Error(), "255") {
+			t.Fatalf("create %v returned %v, want TUIC email-length error", ids, err)
+		}
+		for _, table := range []string{"clients", "client_inbounds", "client_traffics"} {
+			var count int64
+			if err := database.GetDB().Table(table).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("%s left %d rows: %v", table, count, err)
+			}
+		}
+		for _, id := range ids {
+			if stored := settingsClientEmails(t, id); len(stored) != 0 {
+				t.Fatalf("invalid request wrote inbound %d", id)
+			}
+		}
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if len(peer.clientAdds) != 0 {
+		t.Fatal("invalid request reached the receiver")
+	}
+}
+
 func mixedCreateFixture(t *testing.T, settings string) ([]int, []*fakeNodeHTTP, []int) {
 	t.Helper()
 	setupClientNodeOrderDB(t)

@@ -159,6 +159,114 @@ func TestGroupedCreateRecoversIndeterminateDelivery(t *testing.T) {
 	}
 }
 
+func TestMixedCreateDefersDuringReconcile(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			peer, node, inbounds, remote := setupGroupedCreatePeer(t)
+			runtime.GetManager().SetLocalRuntimeOverride(&recordingBatchRuntime{})
+			local := mkInbound(t, 41002, model.VLESS, `{"clients":[]}`)
+			turn := reserveNodeConfigTurn(node.Id, 0, nodeFullReconcile)
+			t.Cleanup(turn.release)
+			client := groupedRecoveryClient("reconcile-before-create@x")
+			client.Enable = enabled
+			svc := (&ClientService{}).TrackNodeApplies()
+			restart, err := svc.CreateWithContext(t.Context(), &InboundService{}, &ClientCreatePayload{
+				Client: client, InboundIds: []int{local.Id, inbounds[0].Id},
+			})
+			if restart || err != nil {
+				t.Fatalf("committed create during reconcile requested restart=%t, err=%v", restart, err)
+			}
+			for _, id := range []int{local.Id, inbounds[0].Id} {
+				if !settingsHoldUUID(t, &InboundService{}, id, client.ID) {
+					t.Fatalf("inbound %d did not commit the desired client", id)
+				}
+			}
+			wantGroupedOutcome(t, &svc, node.Id, "pending", "deferred")
+			groupedDirtyGeneration(t, node.Id)
+			turn.release()
+			assertGroupedRecovery(t, peer, node, remote, inbounds, 0, []int{101})
+		})
+	}
+}
+
+func TestGroupedCreateAdvancesOrphanCursorOnCommit(t *testing.T) {
+	peer, node, inbounds, remote := setupGroupedCreatePeer(t)
+	db := database.GetDB()
+	first := inbounds[0]
+	const livePrefix = 405
+	clients := make([]model.Client, 0, livePrefix+1)
+	records := make([]model.ClientRecord, 0, livePrefix)
+	for i := range livePrefix {
+		client := orphanTestClient(fmt.Sprintf("prefix-%d@x", i))
+		clients = append(clients, client)
+		records = append(records, *client.ToRecord())
+	}
+	if err := db.CreateInBatches(&records, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	orphan := orphanTestClient("beyond-first-window@x")
+	clients = append(clients, orphan)
+	first.Settings = clientsSettings(t, clients)
+	if err := db.Model(first).Update("settings", first.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	remote.RecordAdoptedInbound(first)
+	peer.settings[101] = first.Settings
+	cursor := func(setInitial bool) int {
+		lk := lockInbound(first.Id)
+		defer lk.Unlock()
+		if setInitial {
+			lk.orphanOffset = 0
+		}
+		return lk.orphanOffset
+	}
+	cursor(true)
+	create := func(email string) error {
+		_, err := (&ClientService{}).CreateWithContext(t.Context(), &InboundService{}, &ClientCreatePayload{
+			Client: groupedRecoveryClient(email), InboundIds: []int{first.Id},
+		})
+		return err
+	}
+	if err := create("first-window-create@x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := cursor(false); got != 400 {
+		t.Fatalf("cursor after first commit = %d, want 400", got)
+	}
+	if !slices.Contains(settingsClientEmails(t, first.Id), orphan.Email) {
+		t.Fatal("first create pruned beyond its bounded window")
+	}
+	const hook = "test:rollback-after-orphan-window"
+	updates := db.Callback().Update()
+	if err := updates.After("gorm:update").Before("gorm:commit_or_rollback_transaction").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			_ = tx.AddError(fmt.Errorf("forced settings rollback"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	createErr := create("rollback-window-create@x")
+	if err := updates.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if createErr == nil || !strings.Contains(createErr.Error(), "forced settings rollback") {
+		t.Fatalf("create error = %v, want rollback", createErr)
+	}
+	if got := cursor(false); got != 400 {
+		t.Fatalf("rollback advanced the cursor to %d", got)
+	}
+	if !slices.Contains(settingsClientEmails(t, first.Id), orphan.Email) {
+		t.Fatal("rollback persisted the pruned settings")
+	}
+	if err := create("second-window-create@x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := cursor(false); got != 0 || slices.Contains(settingsClientEmails(t, first.Id), orphan.Email) {
+		t.Fatalf("second commit did not wrap the cursor and prune the orphan: cursor=%d", got)
+	}
+	assertGroupedRecovery(t, peer, node, remote, inbounds, 2, []int{101})
+}
+
 func TestGroupedCreateDispatchesIndependentReadyPayload(t *testing.T) {
 	peer, _, inbounds, _ := setupGroupedCreatePeer(t)
 	first, second := inbounds[0], inbounds[1]

@@ -726,7 +726,9 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 	}, func() {
 		if expectedNode != nil {
 			for _, plan := range plans {
-				turns[plan.inbound.Id] = reserveNodeConfigTurn(*expectedNode, plan.inbound.Id, nodeClientDelta)
+				if turn := reserveNodeConfigTurn(*expectedNode, plan.inbound.Id, nodeClientDelta); turn != nil {
+					turns[plan.inbound.Id] = turn
+				}
 			}
 		}
 	})
@@ -737,16 +739,16 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 		s.recordClientNodeFailure(expectedNode, &txErr)
 		return false, true, txErr
 	}
+	for ibId, next := range nextOrphanOffsets {
+		if lk := locks[ibId]; lk != nil {
+			lk.orphanOffset = next
+		}
+	}
 	if expectedNode != nil {
 		s.queueBatchedNodeCreates(inboundSvc, batch, plans, turns)
 		saveErr := errors.Join(errs...)
 		s.recordClientNodeFailure(expectedNode, &saveErr)
 		return false, true, saveErr
-	}
-	for ibId, next := range nextOrphanOffsets {
-		if lk := locks[ibId]; lk != nil {
-			lk.orphanOffset = next
-		}
 	}
 	needRestart := false
 	if len(plans) > 0 {
@@ -804,7 +806,9 @@ func (s *ClientService) queueBatchedNodeCreates(inboundSvc *InboundService, batc
 	rt, push, _, err := inboundSvc.nodePushPlan(plans[0].inbound)
 	remote, remoteOK := rt.(*runtime.Remote)
 	for _, plan := range plans {
-		if err != nil || !push || !remoteOK || !plan.client.Enable {
+		id := plan.inbound.Id
+		turn := turns[id]
+		if turn == nil || err != nil || !push || !remoteOK || !plan.client.Enable {
 			s.recordClientNodeDeferred(batch.nodeID)
 			continue
 		}
@@ -817,8 +821,7 @@ func (s *ClientService) queueBatchedNodeCreates(inboundSvc *InboundService, batc
 		}
 		previous := *plan.inbound
 		previous.Settings = plan.prevSettings
-		id := plan.inbound.Id
-		batch.pushes[id].prepare(turns[id], remote, &previous, plan.inbound, string(raw), plan.pruned)
+		batch.pushes[id].prepare(turn, remote, &previous, plan.inbound, string(raw), plan.pruned)
 		delete(turns, id)
 	}
 }

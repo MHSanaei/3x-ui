@@ -894,6 +894,44 @@ func TestCaseFoldedClientFieldsPreserveCreateEnableDeleteSemantics(t *testing.T)
 	}
 }
 
+func TestDeleteEnabledAliasUsesDecodedEmailAndEnable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		keys string
+		flow string
+	}{
+		{"alias last", `"email":"other@x","\u0045mail":%q,"enable":false,"\u0045nable":true,"flow":"","Flow":"xtls-rprx-vision"`, "xtls-rprx-vision"},
+		{"canonical last", `"Email":"other@x","email":%q,"Enable":false,"enable":true,"Flow":"xtls-rprx-vision","flow":""`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupClientNodeOrderDB(t)
+			spy := &recordingBatchRuntime{}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(spy)
+			ib := mkInbound(t, 41006, model.VLESS, `{"clients":[]}`)
+			svc := &ClientService{}
+			client := groupedRecoveryClient("enabled-alias@x")
+			if _, err := svc.Create(&InboundService{}, &ClientCreatePayload{Client: client, InboundIds: []int{ib.Id}}); err != nil {
+				t.Fatal(err)
+			}
+			rec := lookupClientRecord(t, client.Email)
+			raw := fmt.Sprintf(`{"clients":[{"id":%q,%s}]}`, rec.UUID, fmt.Sprintf(tc.keys, client.Email))
+			if err := database.GetDB().Model(ib).Update("settings", raw).Error; err != nil {
+				t.Fatal(err)
+			}
+			stored, ok := settingsClient(t, ib.Id, client.Email)
+			if !ok || !stored.Enable || stored.Flow != tc.flow {
+				t.Fatalf("unexpected decoded client: present=%t enabled=%t flow=%q", ok, stored.Enable, stored.Flow)
+			}
+			if _, err := svc.Delete(&InboundService{}, rec.Id, true); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(spy.removedEmails, []string{client.Email}) || len(settingsClientEmails(t, ib.Id)) != 0 {
+				t.Fatalf("enabled alias removal did not reach runtime and settings: %v", spy.removedEmails)
+			}
+		})
+	}
+}
+
 func TestDuplicateClientsKeyFallsBackToLastKeyWinsAcrossAppendRemoveAndServiceCache(t *testing.T) {
 	svc, inboundSvc := &ClientService{}, &InboundService{}
 
