@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"runtime"
 	"slices"
@@ -74,6 +75,76 @@ func disableClientInInbound(t *testing.T, inbound *model.Inbound, email string) 
 	}
 	if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", false).Error; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDepletionCutoffWaitsForCoreExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "stop-timeout@test"
+	inbound, previous := setupDepletionCoreFixture(t, email)
+	oldPending := pendingRemoteSessionDrop.Swap(nil)
+	t.Cleanup(func() { pendingRemoteSessionDrop.Store(oldPending) })
+	disableClientInInbound(t, inbound, email)
+	markSessionDropPending()
+	target := sessionDropRequestedGen.Load()
+
+	stopErr := errors.New("simulated core stop timeout")
+	svc := &XrayService{stopCore: func(process *xray.Process) error {
+		if process != previous {
+			t.Fatal("attempted to stop a different core")
+		}
+		return stopErr
+	}}
+	if err := svc.DropDepletedSessions([]string{email}); !errors.Is(err, stopErr) {
+		t.Fatalf("session drop returned %v, want stop error", err)
+	}
+	svc.retryRemoteSessionDrop()
+	if pending := pendingRemoteSessionDrop.Load(); pending == nil || pending.process != previous {
+		t.Fatal("lost the pending cutoff while the original core was alive")
+	}
+	if XrayProcess() != previous || !previous.IsRunning() || !sessionDropStillUncovered(target) {
+		t.Fatal("a live core was replaced or its sessions were acknowledged")
+	}
+	if err := svc.RestartXrayFrom(true, XrayOriginWatchdog); !errors.Is(err, stopErr) {
+		t.Fatalf("ordinary restart returned %v, want stop error", err)
+	}
+	if XrayProcess() != previous || !sessionDropStillUncovered(target) {
+		t.Fatal("ordinary restart lost or acknowledged the original core")
+	}
+
+	svc.stopCore = nil
+	svc.retryRemoteSessionDrop()
+	if previous.IsRunning() || XrayProcess() == previous || !svc.IsXrayRunning() {
+		t.Fatal("retry did not replace the original core after exit")
+	}
+	if pendingRemoteSessionDrop.Load() != nil || sessionDropStillUncovered(target) {
+		t.Fatal("verified replacement did not clear and cover the pending cutoff")
+	}
+}
+
+func TestRemoteDepletionRetryRetainsLiveCoreWhenManuallyStopped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	_, previous := setupDepletionCoreFixture(t, "manual-stop@test")
+	pending := &remoteSessionDrop{process: previous}
+	oldPending := pendingRemoteSessionDrop.Swap(pending)
+	t.Cleanup(func() { pendingRemoteSessionDrop.Store(oldPending) })
+	isManuallyStopped.Store(true)
+
+	// A successful return cannot substitute for observing process exit.
+	svc := &XrayService{stopCore: func(*xray.Process) error { return nil }}
+	svc.retryRemoteSessionDrop()
+	if pendingRemoteSessionDrop.Load() != pending || !previous.IsRunning() {
+		t.Fatal("manual stop lost the pending cutoff before core exit")
+	}
+
+	svc.stopCore = nil
+	svc.retryRemoteSessionDrop()
+	if pendingRemoteSessionDrop.Load() != nil || previous.IsRunning() || XrayProcess() != previous {
+		t.Fatal("retry failed to reap the original core without restarting it")
 	}
 }
 

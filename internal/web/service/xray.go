@@ -88,6 +88,7 @@ type XrayService struct {
 	inboundService InboundService
 	settingService SettingService
 	nodeService    NodeService
+	stopCore       func(*xray.Process) error
 
 	trafficMu      sync.Mutex
 	trafficAPI     xray.XrayAPI
@@ -1687,16 +1688,22 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 		invalidateTuicRelayReadiness(process.GetConfig())
 		invalidateTuicRelayReadiness(xrayConfig)
-		switch err := process.Stop(); {
-		case err == nil:
+		exited, stopErr := s.stopAndCheckCoreExit(process)
+		if !exited {
+			event.StopResult = "failed"
+			event.Event, event.Reason = "restart_failed", "stop_failed"
+			return stopErr
+		}
+		switch {
+		case stopErr == nil:
 			event.StopResult = "stopped"
-		case errors.Is(err, ErrXrayNotRunning):
+		case errors.Is(stopErr, ErrXrayNotRunning):
 			event.StopResult = "already_exited"
 		default:
 			event.StopResult = "failed"
 			if origin == XrayOriginInboundMoveCompleted {
 				event.Event, event.Reason = "restart_failed", "stop_failed"
-				return err
+				return stopErr
 			}
 		}
 	} else if conflicts := bindConflicts(xrayConfig, nil); len(conflicts) > 0 {
@@ -1732,6 +1739,21 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	}
 
 	return nil
+}
+
+// stopAndCheckCoreExit confirms that cmd.Wait has reaped the core before
+// callers replace it or acknowledge that its sessions have been closed.
+func (s *XrayService) stopAndCheckCoreExit(process *xray.Process) (bool, error) {
+	stop := s.stopCore
+	if stop == nil {
+		stop = (*xray.Process).Stop
+	}
+	err := stop(process)
+	exited := !process.IsRunning()
+	if !exited && err == nil {
+		err = errors.New("previous Xray core has not exited")
+	}
+	return exited, err
 }
 
 // restartToDropClients reports whether a diff that strands clients must be

@@ -1,6 +1,8 @@
 package xray
 
 import (
+	"encoding/json"
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -50,14 +52,54 @@ func TestServedEmailHistoryBoundsAndCoverage(t *testing.T) {
 }
 
 func BenchmarkServedEmailHistoryChurn(b *testing.B) {
-	const churn = 200_000
-	peak := 0
-	for b.Loop() {
-		p := &Process{process: newProcess(nil)}
-		for i := range churn {
-			p.RecordServedEmail(strconv.Itoa(i))
-			peak = max(peak, len(p.servedEmails))
+	// Ten inbounds sharing 5,400 emails represent 54,000 initial memberships.
+	const rosterSize = 5_400
+	type clientEmail struct {
+		Email string `json:"email"`
+	}
+	clients := make([]clientEmail, rosterSize)
+	for i := range clients {
+		clients[i].Email = "initial-" + strconv.Itoa(i) + "@example.test"
+	}
+	settings, err := json.Marshal(map[string][]clientEmail{"clients": clients})
+	if err != nil {
+		b.Fatal(err)
+	}
+	initial := &Config{InboundConfigs: make([]InboundConfig, 10)}
+	for i := range initial.InboundConfigs {
+		initial.InboundConfigs[i] = InboundConfig{Tag: strconv.Itoa(i), Settings: settings}
+	}
+	churn := func(p *Process) {
+		for i := range maxAdditionalServedEmails {
+			p.RecordServedEmail("churn-" + strconv.Itoa(i) + "@example.test")
 		}
 	}
-	b.ReportMetric(float64(peak), "peak_emails")
+	heapBytes := func() int64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	// Warm process-wide caches before taking heap deltas. These are
+	// process-wide GC measurements, so small signed deltas can include noise.
+	runtime.KeepAlive(newProcess(initial))
+	baseline := heapBytes()
+	p := &Process{process: newProcess(initial)}
+	rosterHeap := heapBytes()
+	churn(p)
+	cappedHeap := heapBytes()
+	p.RecordServedEmail("overflow")
+	overflowHeap := heapBytes()
+	runtime.KeepAlive(p)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		p := &Process{process: newProcess(initial)}
+		churn(p)
+		p.RecordServedEmail("overflow")
+	}
+	b.ReportMetric(float64(rosterSize+maxAdditionalServedEmails), "peak_emails")
+	b.ReportMetric(float64(rosterHeap-baseline), "roster_heap_delta_B")
+	b.ReportMetric(float64(cappedHeap-baseline), "capped_heap_delta_B")
+	b.ReportMetric(float64(overflowHeap-baseline), "overflow_heap_delta_B")
 }

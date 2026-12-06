@@ -158,11 +158,20 @@ func (s *XrayService) retryRemoteSessionDrop() {
 	lock.Lock()
 	defer lock.Unlock()
 	pending := pendingRemoteSessionDrop.Swap(nil)
-	if pending == nil || isManuallyStopped.Load() ||
-		pending.process != currentXrayProcess() || !pending.process.IsRunning() {
+	if pending == nil || !pending.process.IsRunning() {
 		return
 	}
-	if err := s.dropDepletedSessionsLocked(pending.process, pending.emails); err != nil {
+	var err error
+	if pending.process != currentXrayProcess() || isManuallyStopped.Load() {
+		// Retry the original cutoff without touching a replacement or
+		// starting a core that the operator intended to stop.
+		if exited, stopErr := s.stopAndCheckCoreExit(pending.process); !exited {
+			err = stopErr
+		}
+	} else {
+		err = s.dropDepletedSessionsLocked(pending.process, pending.emails)
+	}
+	if err != nil {
 		pendingRemoteSessionDrop.Store(pending)
 		logger.Error("retry remote Xray session drop failed:", err)
 	}
