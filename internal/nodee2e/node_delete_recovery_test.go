@@ -148,38 +148,58 @@ func newPayloadTarget(t *testing.T) *httptest.Server {
 // Dial the test inbound directly to avoid another proxy process between the payload and the receiver.
 func probeVLESSPayload(t *testing.T, port int, credential string, target *httptest.Server) {
 	t.Helper()
+	if _, err := measureVLESSPayload(port, credential, target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type payloadBytes struct{ up, down int64 }
+
+func measureVLESSPayload(port int, credential string, target *httptest.Server) (payloadBytes, error) {
 	id, err := uuid.Parse(credential)
 	if err != nil {
-		t.Fatal(err)
+		return payloadBytes{}, err
 	}
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 3*time.Second)
 	if err != nil {
-		t.Fatal(err)
+		return payloadBytes{}, err
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+		return payloadBytes{}, err
 	}
 	request := append([]byte{0}, id[:]...)
 	request = append(request, 0, 1) // no addons, TCP command
 	request = binary.BigEndian.AppendUint16(request, uint16(target.Listener.Addr().(*net.TCPAddr).Port))
 	request = append(request, 1, 127, 0, 0, 1) // IPv4 destination
-	request = append(request, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"...)
+	const payload = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+	request = append(request, payload...)
 	if _, err := conn.Write(request); err != nil {
-		t.Fatal(err)
+		return payloadBytes{}, err
 	}
 	reader := bufio.NewReader(conn)
 	var header [2]byte
-	if _, err := io.ReadFull(reader, header[:]); err != nil || header != [2]byte{} {
-		t.Fatalf("VLESS response header %v: %v", header, err)
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return payloadBytes{}, fmt.Errorf("read VLESS response header: %w", err)
 	}
-	response, err := http.ReadResponse(reader, nil)
+	if header != [2]byte{} {
+		return payloadBytes{}, fmt.Errorf("unexpected VLESS response header: %v", header)
+	}
+	wire, err := io.ReadAll(reader)
 	if err != nil {
-		t.Fatal(err)
+		return payloadBytes{}, err
+	}
+	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(wire)), nil)
+	if err != nil {
+		return payloadBytes{}, err
 	}
 	defer response.Body.Close()
 	got, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK || !bytes.Equal(got, bytes.Repeat([]byte("x"), proxyPayloadSize)) {
-		t.Fatalf("proxy payload status=%d bytes=%d err=%v", response.StatusCode, len(got), err)
+	if err != nil {
+		return payloadBytes{}, fmt.Errorf("read proxied response body: %w", err)
 	}
+	if response.StatusCode != http.StatusOK || !bytes.Equal(got, bytes.Repeat([]byte("x"), proxyPayloadSize)) {
+		return payloadBytes{}, fmt.Errorf("unexpected proxy payload status=%d bytes=%d", response.StatusCode, len(got))
+	}
+	return payloadBytes{up: int64(len(payload)), down: int64(len(wire))}, nil
 }

@@ -407,12 +407,32 @@ func (s *ClientService) createMixedInboundBatches(inboundSvc *InboundService, cl
 				batch.pushes[ids[j]] = &pushes[i]
 			}
 			applies = append(applies, inboundApply{id: ids[0], nodeID: batch.nodeID, batch: true, run: func() (bool, error) {
-				if restart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, ids, 0, now, &batch); handled {
-					return restart, err
+				var errs []error
+				remaining := ids
+				for {
+					restart, handled, err := s.createBatchedNonTunnel(inboundSvc, client, remaining, 0, now, &batch)
+					if !handled {
+						break
+					}
+					var invalid *inboundClientValidationError
+					if len(remaining) > 1 && errors.As(err, &invalid) {
+						if rejected := slices.Index(remaining, invalid.inboundID); rejected >= 0 {
+							// Validation rejected the transaction before commit. Retry only the remaining targets.
+							errs = append(errs, err)
+							remaining = slices.Delete(remaining, rejected, rejected+1)
+							continue
+						}
+					}
+					if len(errs) == 0 {
+						return restart, err
+					}
+					return restart, errors.Join(append(errs, err)...)
 				}
 				var restart bool
-				var errs []error
 				for _, i := range positions {
+					if !slices.Contains(remaining, adds[i].Id) {
+						continue
+					}
 					nr, err := s.addInboundClient(inboundSvc, adds[i], true, &pushes[i])
 					restart = restart || nr
 					if err != nil {
@@ -742,6 +762,13 @@ func (s *ClientService) createBatchedNonTunnel(inboundSvc *InboundService, clien
 		return false, false, nil
 	}
 	if txErr != nil {
+		var invalid *inboundClientValidationError
+		if batch != nil && errors.As(txErr, &invalid) && slices.Contains(uniqueIDs, invalid.inboundID) {
+			txErr = fmt.Errorf("inbound %d: %w", invalid.inboundID, txErr)
+			if len(uniqueIDs) > 1 {
+				return false, true, txErr
+			}
+		}
 		s.recordClientNodeFailure(expectedNode, &txErr)
 		return false, true, txErr
 	}

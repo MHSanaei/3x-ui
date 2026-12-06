@@ -199,10 +199,10 @@ jobs:
       - name: PostgreSQL mixed-scope client create regressions
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(MixedCreateDefersDuringReconcile|GroupedCreateAdvancesOrphanCursorOnCommit|MixedCreateRejectsLongTUICEmailBeforeAnyWrite|GroupedCreateRechecksOwnershipAndMoveFenceAfterPreparation|MixedCreateUsesIdentityCommittedDuringPreparation|DeleteEnabledAliasUsesDecodedEmailAndEnable|CreateMixedScopeBatchesEachPeer)$' -count=1 -v | tee /tmp/postgres-mixed-create.log
+          go test ./internal/web/service -run '^Test(MixedCreateDefersDuringReconcile|GroupedCreateAdvancesOrphanCursorOnCommit|MixedCreateRejectsLongTUICEmailBeforeAnyWrite|GroupedCreateRechecksOwnershipAndMoveFenceAfterPreparation|MixedCreateUsesIdentityCommittedDuringPreparation|MixedCreateKeepsValidTargetsAfterTUICIdentityConflict|DeleteEnabledAliasUsesDecodedEmailAndEnable|CreateMixedScopeBatchesEachPeer)$' -count=1 -v | tee /tmp/postgres-mixed-create.log
           passed=$(grep -c -- '^--- PASS:' /tmp/postgres-mixed-create.log || true)
-          if [ "$passed" -ne 7 ]; then
-            echo "expected 7 passing PostgreSQL mixed-scope client tests, got $passed" >&2
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL mixed-scope client tests, got $passed" >&2
             exit 1
           fi
 
@@ -653,9 +653,10 @@ jobs:
           go test ./internal/nodee2e -run '^(TestNodeSnapshotVersionCompatibility|TestPersistedMasterDeleteQueueAcrossUpgrade)$/^new-master-new-node$' -count=1 -timeout 10m -v | tee /tmp/node-e2e-postgres.log
           grep -q -- '--- PASS: TestNodeSnapshotVersionCompatibility/new-master-new-node ' /tmp/node-e2e-postgres.log
           grep -q -- '--- PASS: TestPersistedMasterDeleteQueueAcrossUpgrade ' /tmp/node-e2e-postgres.log
-          go test ./internal/nodee2e -run '^(TestNodeMixedCreateConverges|TestEnabledAliasDeleteRemovesLiveVLESSUser)$' -count=1 -timeout 5m -v | tee /tmp/node-e2e-mixed-create-postgres.log
+          go test ./internal/nodee2e -run '^(TestNodeMixedCreateConverges|TestEnabledAliasDeleteRemovesLiveVLESSUser|TestNodeMixedCRUDAndAccountingAfterRestart)$' -count=1 -timeout 5m -v | tee /tmp/node-e2e-mixed-create-postgres.log
           grep -q -- '--- PASS: TestNodeMixedCreateConverges ' /tmp/node-e2e-mixed-create-postgres.log
           grep -q -- '--- PASS: TestEnabledAliasDeleteRemovesLiveVLESSUser ' /tmp/node-e2e-mixed-create-postgres.log
+          grep -q -- '--- PASS: TestNodeMixedCRUDAndAccountingAfterRestart ' /tmp/node-e2e-mixed-create-postgres.log
 
   # The core pinned in go.mod as a real child process, driven over its gRPC API.
   # A skip naming the binary means it was never handed over, so it fails the job.

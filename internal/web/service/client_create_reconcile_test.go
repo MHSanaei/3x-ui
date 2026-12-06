@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -155,6 +156,81 @@ func TestGroupedCreateRecoversIndeterminateDelivery(t *testing.T) {
 				want = nil
 			}
 			assertGroupedRecovery(t, peer, node, remote, inbounds, 1, want)
+		})
+	}
+}
+
+func TestMixedCreateKeepsValidTargetsAfterTUICIdentityConflict(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reconcile=%t", blocked), func(t *testing.T) {
+			peer, node, inbounds, remote := setupGroupedCreatePeer(t)
+			vless, tuic := inbounds[0], inbounds[1]
+			db := database.GetDB()
+			if err := db.Model(tuic).Update("protocol", model.TUIC).Error; err != nil {
+				t.Fatal(err)
+			}
+			tuic.Protocol = model.TUIC
+			svc, inboundSvc := (&ClientService{}).TrackNodeApplies(), &InboundService{}
+			occupant := groupedRecoveryClient("existing-tuic@x")
+			occupant.Password = "already-in-tuic"
+			if _, err := svc.Create(inboundSvc, &ClientCreatePayload{Client: occupant, InboundIds: []int{tuic.Id}}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := inboundSvc.GetInbound(tuic.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			remote.RecordAdoptedInbound(before)
+			var turn *nodeConfigTurn
+			if blocked {
+				turn = reserveNodeConfigTurn(node.Id, 0, nodeFullReconcile)
+				t.Cleanup(turn.release)
+			}
+			client := groupedRecoveryClient("new-vless@x")
+			client.Password = "valid-tuic-password"
+			for attempt := range 2 {
+				request := svc.TrackNodeApplies()
+				restart, err := request.CreateWithContext(t.Context(), inboundSvc, &ClientCreatePayload{
+					Client: client, InboundIds: []int{vless.Id, tuic.Id},
+				})
+				var invalid *inboundClientValidationError
+				if restart || !errors.As(err, &invalid) || invalid.inboundID != tuic.Id || !errors.Is(err, errTuicDuplicateUUID) {
+					t.Fatalf("attempt %d: restart=%t err=%v", attempt, restart, err)
+				}
+				rec := lookupClientRecord(t, client.Email)
+				ids, err := svc.GetInboundIdsForRecord(rec.Id)
+				if err != nil || !slices.Equal(ids, []int{vless.Id}) || rec.UUID != client.ID {
+					t.Fatalf("partial success lost the canonical VLESS link: inbounds=%v err=%v", ids, err)
+				}
+				after, err := inboundSvc.GetInbound(tuic.Id)
+				if err != nil || after.Settings != before.Settings {
+					t.Fatalf("TUIC settings were not rolled back: %v", err)
+				}
+				if idx := inboundSettingsIdxCache.getOne(db, tuic.Id); idx != nil && idx.hasFoldEmail(client.Email) {
+					t.Fatal("rolled-back TUIC entry entered the settings cache")
+				}
+				if attempt == 0 {
+					if blocked {
+						wantGroupedOutcome(t, &request, node.Id, "pending", "deferred")
+					} else {
+						wantGroupedOutcome(t, &request, node.Id, "applied", "")
+					}
+					if err := db.Table("client_traffics").Where("email = ?", client.Email).Updates(map[string]any{"up": 17, "down": 23}).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			assertUpDown(t, readTraffic(t, db, client.Email), 17, 23, "partial create replay")
+			if blocked {
+				turn.release()
+				assertGroupedRecovery(t, peer, node, remote, inbounds, 1, []int{101})
+				return
+			}
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			if len(peer.adds) != 2 || !slices.Equal(peer.adds[1].InboundIds, []int{101}) {
+				t.Fatalf("only the valid target should receive one delta; got %d calls", len(peer.adds))
+			}
 		})
 	}
 }
