@@ -150,8 +150,10 @@ func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 		}
 	})
 	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).
-		Updates(map[string]any{"scheme": "http", "port": receiver.Listener.Addr().(*net.TCPAddr).Port,
-			"allow_private_address": true, "guid": "cutoff-receiver"}).Error; err != nil {
+		Updates(map[string]any{
+			"scheme": "http", "port": receiver.Listener.Addr().(*net.TCPAddr).Port,
+			"allow_private_address": true, "guid": "cutoff-receiver",
+		}).Error; err != nil {
 		t.Fatal(err)
 	}
 	seedDepletedNodeClient(t, nodeID, 46314)
