@@ -1911,11 +1911,12 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 		}
 	}
 	for _, u := range diff.AddedUsers {
-		if err := addUserReconciling(hotAPI, u); err != nil {
-			return hotApplyFailure{step: "add_user", subject: "[" + u.Email + "] to [" + u.Tag + "]", err: err}
-		}
-		if process != nil && u.Email != "" {
+		err := addUserReconciling(hotAPI, u)
+		if process != nil && xray.UserAddMayHaveApplied(err) {
 			process.RecordServedEmail(u.Email)
+		}
+		if err != nil {
+			return hotApplyFailure{step: "add_user", subject: "[" + u.Email + "] to [" + u.Tag + "]", err: err}
 		}
 	}
 	if diff.RoutingConfig != nil {

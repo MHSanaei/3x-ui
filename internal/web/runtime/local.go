@@ -29,9 +29,9 @@ type LocalDeps struct {
 	RequestReconcile func()
 	// InboundApplied and InboundRemoved report what an op changed in the running core,
 	// so the config snapshot a reconcile diffs against stays true.
-	InboundApplied func(*xray.InboundConfig)
-	InboundRemoved func(tag string)
-	UserAdded      func(email string)
+	InboundApplied       func(*xray.InboundConfig)
+	InboundRemoved       func(tag string)
+	UserMayHaveBeenAdded func(email string)
 }
 
 type Local struct {
@@ -440,16 +440,19 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 			}
 			return nil
 		}
-		if err := api.AddUser(string(ib.Protocol), ib.Tag, userMap); err != nil {
-			return err
-		}
-		if l.deps.UserAdded != nil {
-			if email, ok := userMap["email"].(string); ok && email != "" {
-				l.deps.UserAdded(email)
-			}
-		}
-		return nil
+		err := api.AddUser(string(ib.Protocol), ib.Tag, userMap)
+		l.recordPossibleUserAdd(userMap, err)
+		return err
 	})
+}
+
+func (l *Local) recordPossibleUserAdd(user map[string]any, err error) {
+	if l.deps.UserMayHaveBeenAdded == nil || !xray.UserAddMayHaveApplied(err) {
+		return
+	}
+	if email, ok := user["email"].(string); ok && email != "" {
+		l.deps.UserMayHaveBeenAdded(email)
+	}
 }
 
 func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp) []error {
@@ -476,19 +479,13 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 	for i, op := range ops {
 		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
 	}
-	errs = l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI) []error {
-		return api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
-	})
-	if l.deps.UserAdded != nil {
+	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI) []error {
+		results := api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
 		for i, op := range ops {
-			if errs[i] == nil {
-				if email, ok := op.User["email"].(string); ok && email != "" {
-					l.deps.UserAdded(email)
-				}
-			}
+			l.recordPossibleUserAdd(op.User, results[i])
 		}
-	}
-	return errs
+		return results
+	})
 }
 
 func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) error {

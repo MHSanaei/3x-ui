@@ -428,8 +428,8 @@ disabled client.
 
 Legacy receivers use a whole-core restart after the configuration is reconciled.
 The master records the attempt before
-dispatch, reschedules failures that occur before a connection is acquired, and
-retains an unresolved record if it cannot confirm the result. It does not replay
+dispatch, reschedules failures known to precede request delivery and HTTP 401 or
+403 rejections, and retains an unresolved record if it cannot confirm the result. It does not replay
 an ambiguous restart. Upgrade the same receiver so the master can verify cutoff
 via the GUID-bound API. On a legacy receiver, verify disabled credentials and use
 an explicit operator restart if cutoff is urgent. That manual restart does not

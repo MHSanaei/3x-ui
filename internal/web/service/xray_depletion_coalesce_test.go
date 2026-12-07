@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"net"
 	"os"
 	"runtime"
 	"sync"
@@ -10,7 +12,13 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+
+	"github.com/xtls/xray-core/app/proxyman/command"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func setupDepletionCoreFixture(t *testing.T, email string) (*model.Inbound, *xray.Process) {
@@ -539,5 +547,96 @@ func TestDepletionStrictRequestWaitsForDisabledConfig(t *testing.T) {
 	}
 	if err := svc.dropDepletedSessions([]string{email}, true); err != nil {
 		t.Fatalf("cutoff replay: %v", err)
+	}
+}
+
+type lostDepletionAddReply struct {
+	command.UnimplementedHandlerServiceServer
+	added chan string
+}
+
+func (s *lostDepletionAddReply) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
+	op, err := req.Operation.GetInstance()
+	if err != nil {
+		return nil, err
+	}
+	add, ok := op.(*command.AddUserOperation)
+	if !ok {
+		return nil, status.Error(codes.InvalidArgument, "unexpected mutation")
+	}
+	s.added <- add.User.Email
+	return nil, status.Error(codes.Unavailable, "committed add reply lost")
+}
+
+func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	for _, mode := range []string{"single", "batch", "hot-diff"} {
+		t.Run(mode, func(t *testing.T) {
+			const email = "ambiguous-add@test"
+			const clientID = "00000000-0000-4000-8000-000000000012"
+			inbound, previous := setupDepletionCoreFixture(t, "existing@test")
+			if previous.HasServedInactiveEmail(nil, []string{email}) {
+				t.Fatal("test client must not be in the initial roster")
+			}
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := grpc.NewServer()
+			handler := &lostDepletionAddReply{added: make(chan string, 2)}
+			command.RegisterHandlerServiceServer(core, handler)
+			go func() { _ = core.Serve(listener) }()
+			t.Cleanup(core.Stop)
+			port := listener.Addr().(*net.TCPAddr).Port
+			svc := &XrayService{}
+			deps := svc.LocalRuntimeDeps()
+			deps.APIPort = func() int { return port }
+			local := noderuntime.NewLocal(deps)
+			user := map[string]any{"email": email, "id": clientID}
+			switch mode {
+			case "single":
+				err = local.AddUser(t.Context(), inbound, user)
+			case "batch":
+				err = local.AddUsers(t.Context(), inbound, []noderuntime.UserAddOp{{User: user}})[0]
+			case "hot-diff":
+				var api xray.XrayAPI
+				if err := api.Init(port); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(api.Close)
+				diff := &xray.HotDiff{AddedUsers: []xray.UserOp{{
+					Email: email, Protocol: string(inbound.Protocol), Tag: inbound.Tag, User: user,
+				}}}
+				err = applyXrayHotDiffForProcess(previous, &api, diff).err
+			}
+			if status.Code(err) != codes.Unavailable {
+				t.Fatalf("add returned %v, want lost acknowledgement", err)
+			}
+			select {
+			case got := <-handler.added:
+				if got != email || len(handler.added) != 0 {
+					t.Fatalf("unexpected committed adds: got %q, pending %d", got, len(handler.added))
+				}
+			default:
+				t.Fatal("add did not reach the core")
+			}
+			if err := (&ClientService{}).SyncInbound(nil, inbound.Id, []model.Client{{Email: email, ID: clientID, Enable: true}}); err != nil {
+				t.Fatal(err)
+			}
+			disableClientInInbound(t, inbound, email)
+
+			if err := svc.dropDepletedSessions([]string{email}, true); err != nil {
+				t.Fatal(err)
+			}
+			replacement := XrayProcess()
+			if previous.IsRunning() || replacement == previous || !replacement.IsRunning() {
+				t.Fatal("acknowledged the cutoff without replacing the core that accepted the add")
+			}
+			if err := svc.dropDepletedSessions([]string{email}, true); err != nil || XrayProcess() != replacement {
+				t.Fatalf("replayed verified cutoff replaced the core: %v", err)
+			}
+		})
 	}
 }

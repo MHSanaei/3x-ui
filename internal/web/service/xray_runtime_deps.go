@@ -21,7 +21,7 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 				process.DropInbound(tag)
 			}
 		},
-		UserAdded: func(email string) {
+		UserMayHaveBeenAdded: func(email string) {
 			if process := currentXrayProcess(); process != nil {
 				process.RecordServedEmail(email)
 			}

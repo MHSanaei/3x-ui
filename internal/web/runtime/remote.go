@@ -1191,14 +1191,34 @@ func (r *Remote) ConfirmDepletionCutoff(ctx context.Context, guid string, emails
 }
 
 // TryLegacyDepletionCutoff forces one whole-core cutoff for unupgraded receivers.
-// An acquired connection makes a failed request ambiguous.
 func (r *Remote) TryLegacyDepletionCutoff(ctx context.Context) (mayHaveDispatched bool, err error) {
-	var connectionAcquired atomic.Bool
+	var acquired, mayHaveWritten atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connectionAcquired.Store(true) },
+		// With a non-idempotent POST and no redirects, another attempt follows a known transport rejection.
+		GetConn: func(string) {
+			acquired.Store(false)
+			mayHaveWritten.Store(false)
+		},
+		GotConn:      func(httptrace.GotConnInfo) { acquired.Store(true) },
+		WroteHeaders: func() { mayHaveWritten.Store(true) },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				mayHaveWritten.Store(true)
+			}
+		},
+		GotFirstResponseByte: func() { mayHaveWritten.Store(true) },
 	})
 	_, err = r.doRequest(ctx, http.MethodPost, "panel/api/server/restartXrayService", nil, true)
-	return connectionAcquired.Load(), err
+	if err == nil {
+		return true, nil
+	}
+	var statusErr *remoteHTTPError
+	if errors.As(err, &statusErr) {
+		return statusErr.code != http.StatusUnauthorized && statusErr.code != http.StatusForbidden, err
+	}
+	// Cancellation can race a still-running transport write.
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	return mayHaveWritten.Load() || (interrupted && acquired.Load()), err
 }
 
 func (r *Remote) RestartPanel(ctx context.Context) error {

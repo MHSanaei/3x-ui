@@ -23,7 +23,7 @@ import (
 )
 
 func TestRemoteDepletionRetainsUnacknowledgedCutoff(t *testing.T) {
-	for _, scenario := range []string{"pre-admission", "lost acknowledgement", "metadata edit", "token rotation", "renewal", "recreated email", "rebound node", "legacy refused", "legacy lost acknowledgement", "legacy HTTP failure", "legacy dirty config"} {
+	for _, scenario := range []string{"pre-admission", "lost acknowledgement", "metadata edit", "token rotation", "renewal", "recreated email", "rebound node", "legacy refused", "legacy lost acknowledgement", "legacy HTTP failure", "legacy unauthorized", "legacy forbidden", "legacy dirty config"} {
 		t.Run(scenario, func(t *testing.T) {
 			if os.Getenv("XUI_DB_TYPE") == database.DialectPostgres {
 				cleanup, err := testpg.IsolatePackage("depletion_delivery")
@@ -58,6 +58,19 @@ func TestRemoteDepletionRetainsUnacknowledgedCutoff(t *testing.T) {
 				if legacy && !upgraded.Load() {
 					if r.URL.Path != "/panel/api/server/restartXrayService" {
 						t.Errorf("legacy cutoff used %s", r.URL.Path)
+					}
+					if scenario == "legacy unauthorized" || scenario == "legacy forbidden" {
+						if hit == 1 {
+							code := http.StatusUnauthorized
+							if scenario == "legacy forbidden" {
+								code = http.StatusForbidden
+							}
+							http.Error(w, "rejected before handler", code)
+							return
+						}
+						cutoffs.Add(1)
+						fmt.Fprint(w, `{"success":true}`)
+						return
 					}
 					if scenario == "legacy dirty config" {
 						cutoffs.Add(1)
@@ -221,7 +234,7 @@ func TestRemoteDepletionRetainsUnacknowledgedCutoff(t *testing.T) {
 			}
 			assertPending(0)
 			switch scenario {
-			case "pre-admission", "lost acknowledgement", "metadata edit", "token rotation", "legacy lost acknowledgement":
+			case "pre-admission", "lost acknowledgement", "metadata edit", "token rotation", "legacy lost acknowledgement", "legacy unauthorized", "legacy forbidden":
 				if requests.Load() != 2 || cutoffs.Load() != 1 {
 					t.Fatalf("requests=%d cutoffs=%d", requests.Load(), cutoffs.Load())
 				}

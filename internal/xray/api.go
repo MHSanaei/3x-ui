@@ -1006,6 +1006,19 @@ type UserAddOp struct {
 	Replace bool
 }
 
+// UserAddMayHaveApplied identifies add results that must remain in the served history.
+func UserAddMayHaveApplied(err error) bool {
+	if err == nil {
+		return true
+	}
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.Internal, codes.DataLoss:
+		return true
+	default:
+		return false
+	}
+}
+
 // AddUser adds a user to an inbound in the Xray core using the specified
 // protocol and user data. On a legacy shadowsocks inbound the add first drops
 // any existing holder of the email: that is the one inbound whose validator
