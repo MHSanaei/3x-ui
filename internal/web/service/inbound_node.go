@@ -215,7 +215,7 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 			}
 		}
 		if _, err := rt.ReconcileInbound(ctx, runtimeIb, existsOnNode); err != nil {
-			errs = append(errs, fmt.Errorf("reconcile inbound %q: %w", ib.Tag, err))
+			errs = append(errs, fmt.Errorf("reconcile inbound %d: %w", ib.Id, err))
 		}
 	}
 	// Before the next clean sync adopts the node's inbounds, "absent locally"
@@ -242,6 +242,22 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// OnlyNodeReconcileCoolingDown reports whether reconciliation made no new
+// failed attempts, including pending deletion retry delays.
+func OnlyNodeReconcileCoolingDown(err error) bool {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		causes := joined.Unwrap()
+		for _, cause := range causes {
+			if !OnlyNodeReconcileCoolingDown(cause) {
+				return false
+			}
+		}
+		return len(causes) != 0
+	}
+	return errors.Is(err, runtime.ErrInboundReconcileCoolingDown) || OnlyNodeClientDeleteCoolingDown(err)
 }
 
 const resetGracePeriodMs int64 = 30000

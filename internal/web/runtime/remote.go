@@ -138,7 +138,8 @@ type Remote struct {
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
-	pushedFP map[string]pushedInboundState
+	pushedFP       map[string]pushedInboundState
+	inboundRetries map[string]inboundReconcileRetry
 	// supportsZstd is learned from the node's X-3x-Node-Caps response header; once
 	// seen, config pushes to this node are zstd-compressed. Old nodes never set
 	// it, so they keep receiving plain bodies (mixed-version safe).
@@ -505,6 +506,10 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		if diagnostic != nil {
 			diagnostic.Stage = "status"
 		}
+		if method == http.MethodPost && (path == "panel/api/inbounds/add" || strings.HasPrefix(path, "panel/api/inbounds/update/")) {
+			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			return nil, inboundConfigHTTPError(method, path, resp.StatusCode, snippet)
+		}
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errBodyDiagBytes))
 		if msg := bytes.TrimSpace(snippet); len(msg) > 0 {
 			// %q quotes/escapes the untrusted node body so control characters or
@@ -759,26 +764,9 @@ func (r *Remote) ReconcileInboundRemark(ctx context.Context, target RemoteInboun
 // whether a push actually happened. This turns a full-fleet reconcile from "send
 // every inbound's full settings" into "send only what changed".
 func (r *Remote) ReconcileInbound(ctx context.Context, ib *model.Inbound, existsOnNode bool) (bool, error) {
-	if !existsOnNode {
-		r.ForgetInbound(ib.Tag)
-		err := r.AddInbound(ctx, ib)
-		return err == nil, err
-	}
-	fp := wireFingerprint(wireInbound(ib, r.node.Id))
-	r.mu.RLock()
-	prev, ok := r.pushedFP[ib.Tag]
-	r.mu.RUnlock()
-	if ok && prev.fingerprint == fp {
-		return false, nil
-	}
-	if err := r.UpdateInbound(ctx, ib, ib); err != nil {
-		return false, err
-	}
-	return true, nil
+	return r.reconcileInboundAt(ctx, ib, existsOnNode, time.Now)
 }
 
-// recordPushedInbound stamps the fingerprint after a full-payload push — the
-// only operation that proves the node holds the entire wire payload.
 func (r *Remote) recordPushedInbound(ib *model.Inbound) {
 	state := stampPushedInbound(ib, r.node.Id)
 	r.mu.Lock()
