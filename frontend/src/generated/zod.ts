@@ -3,6 +3,9 @@ import { z } from 'zod';
 export const BlockerCodeSchema = z.string();
 export type BlockerCode = z.infer<typeof BlockerCodeSchema>;
 
+export const CountsSchema = z.lazy(() => InboundSummaryCountsSchema);
+export type Counts = z.infer<typeof CountsSchema>;
+
 export const DeletePendingReasonSchema = z.string();
 export type DeletePendingReason = z.infer<typeof DeletePendingReasonSchema>;
 
@@ -20,6 +23,9 @@ export type ProcessState = z.infer<typeof ProcessStateSchema>;
 
 export const ProtocolSchema = z.string();
 export type Protocol = z.infer<typeof ProtocolSchema>;
+
+export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
+export type Row = z.infer<typeof RowSchema>;
 
 export const AllSettingSchema = z.object({
   datepicker: z.string(),
@@ -1199,6 +1205,52 @@ export const InboundOptionSchema = z.object({
   wgPublicKey: z.string().optional(),
 });
 export type InboundOption = z.infer<typeof InboundOptionSchema>;
+
+export const InboundSummaryCountsSchema = z.object({
+  active: z.number().int(),
+  depleted: z.number().int(),
+  disabled: z.number().int(),
+  expiring: z.number().int(),
+  total: z.number().int(),
+});
+export type InboundSummaryCounts = z.infer<typeof InboundSummaryCountsSchema>;
+
+export const InboundSummaryFallbackSchema = z.object({
+  masterId: z.number().int(),
+  path: z.string(),
+});
+export type InboundSummaryFallback = z.infer<typeof InboundSummaryFallbackSchema>;
+
+export const InboundSummaryRowSchema = z.object({
+  counts: z.lazy(() => InboundSummaryCountsSchema),
+  down: z.number().int(),
+  enable: z.boolean(),
+  excludeFromSub: z.boolean(),
+  expiryTime: z.number().int(),
+  fallbackParent: z.lazy(() => InboundSummaryFallbackSchema).nullable().optional(),
+  id: z.number().int(),
+  lastTrafficResetTime: z.number().int(),
+  listen: z.string(),
+  network: z.string(),
+  nodeId: z.number().int().nullable().optional(),
+  online: z.number().int().nullable().optional(),
+  onlineAttribution: z.string(),
+  originNodeGuid: z.string(),
+  port: z.number().int(),
+  protocol: z.string(),
+  remark: z.string(),
+  security: z.string(),
+  shareAddr: z.string(),
+  shareAddrStrategy: z.string(),
+  subSortIndex: z.number().int(),
+  tag: z.string(),
+  total: z.number().int(),
+  trafficReset: z.string(),
+  trafficResetDay: z.number().int(),
+  udpSupported: z.boolean(),
+  up: z.number().int(),
+});
+export type InboundSummaryRow = z.infer<typeof InboundSummaryRowSchema>;
 
 export const InboundTrafficSummarySchema = z.object({
   down: z.number().int(),

@@ -841,11 +841,15 @@ type clientStatsIdentity struct {
 	SubID string
 }
 
-func (s *ClientService) listStatsIdentitiesForInbounds(tx *gorm.DB, inboundIDs []int) (map[int][]clientStatsIdentity, error) {
+func (s *ClientService) listStatsIdentitiesForInbounds(tx *gorm.DB, inboundIDs []int, emailOnly ...bool) (map[int][]clientStatsIdentity, error) {
 	if tx == nil {
 		tx = database.GetDB()
 	}
 	out := make(map[int][]clientStatsIdentity)
+	projection := "client_inbounds.inbound_id, clients.email"
+	if len(emailOnly) == 0 || !emailOnly[0] {
+		projection += ", clients.uuid, clients.sub_id"
+	}
 	for _, batch := range chunkInts(uniqueInts(inboundIDs), sqlInChunk) {
 		var rows []struct {
 			InboundID int    `gorm:"column:inbound_id"`
@@ -854,7 +858,7 @@ func (s *ClientService) listStatsIdentitiesForInbounds(tx *gorm.DB, inboundIDs [
 			SubID     string `gorm:"column:sub_id"`
 		}
 		err := tx.Table("clients").
-			Select("client_inbounds.inbound_id, clients.uuid, clients.email, clients.sub_id").
+			Select(projection).
 			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 			Where("client_inbounds.inbound_id IN ?", batch).
 			Order("client_inbounds.inbound_id ASC, clients.id ASC").

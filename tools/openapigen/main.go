@@ -102,6 +102,10 @@ func run(root, outDir string) error {
 			StructAllow: setOf("NodeSnapshotAttachment", "NodeSnapshotStructure", "NodeInboundTraffic", "NodeClientTraffic", "NodeTrafficSnapshotV1", "RemoteInboundOption"),
 		},
 		{
+			Path:        resolveRel(root, "internal/web/inboundsummary"),
+			StructAllow: setOf("InboundSummaryRow", "InboundSummaryCounts", "InboundSummaryFallback"),
+		},
+		{
 			Path: resolveRel(root, "internal/web/service"),
 			StructAllow: setOf(
 				"InboundOption",
