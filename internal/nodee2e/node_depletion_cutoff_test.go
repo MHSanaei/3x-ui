@@ -21,6 +21,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	panelruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
@@ -35,9 +36,28 @@ func TestDepletionCutoffAcrossTwoNodes(t *testing.T) {
 	}
 }
 
+func recordDepletionCoreLaunches(t *testing.T, node *panel) string {
+	t.Helper()
+	core := filepath.Join(node.dir, "bin", xray.GetBinaryName())
+	if err := os.Rename(core, core+".real"); err != nil {
+		t.Fatal(err)
+	}
+	const wrapper = `#!/bin/sh
+if [ "$1" = "-c" ] || { [ "$1" = "run" ] && [ "$2" != "-test" ]; }; then
+	printf '%s\n' "$$" >> "$0.starts"
+fi
+exec "$0.real" "$@"
+`
+	if err := os.WriteFile(core, []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return core + ".starts"
+}
+
 func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, localFirst bool) {
 	master := newPanel(t, bin, "cutoff-master")
 	nodes := [2]*panel{newPanel(t, bin, "cutoff-first"), newPanel(t, secondBin, "cutoff-second")}
+	launchLogs := [2]string{recordDepletionCoreLaunches(t, nodes[0]), recordDepletionCoreLaunches(t, nodes[1])}
 	target, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -158,12 +178,11 @@ func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, local
 				t.Fatalf("%s: replay cutoff: %v", node.name, err)
 			}
 		}
-		log, err := os.ReadFile(filepath.Join(node.dir, "log", "3xui.log"))
+		log, err := os.ReadFile(launchLogs[i])
 		if err != nil {
 			t.Fatal(err)
 		}
-		starts := strings.Count(string(log), "xray_lifecycle event=started ") +
-			strings.Count(string(log), "xray_lifecycle event=restarted ")
+		starts := len(strings.Fields(string(log)))
 		if starts != 2 {
 			t.Fatalf("%s: observed %d core launches, want startup plus exactly one replacement", node.name, starts)
 		}
