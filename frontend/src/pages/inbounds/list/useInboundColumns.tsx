@@ -1,11 +1,8 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
 import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
-
-import { keys } from '@/api/queryKeys';
 import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
@@ -28,14 +25,7 @@ import {
   mixedNetworkLabel,
   formatHostRemarksLabel,
 } from './helpers';
-import type {
-  ClientBadgeCategory,
-  ClientCountEntry,
-  DBInboundRecord,
-  InboundSpeedEntry,
-  LoadClientBadge,
-  RowAction,
-} from './types';
+import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry, RowAction } from './types';
 
 function ClientBadgeEmails({ emails }: { emails: string[] }) {
   return (
@@ -47,46 +37,19 @@ function ClientBadgeEmails({ emails }: { emails: string[] }) {
   );
 }
 
-function ClientBadgeDetails({
-  id,
-  category,
-  load,
-}: {
-  id: number;
-  category: ClientBadgeCategory;
-  load: LoadClientBadge;
-}) {
-  const { t } = useTranslation();
-  const details = useQuery({
-    queryKey: keys.inbounds.badge(id, category),
-    queryFn: ({ signal }) => load(id, category, signal),
-    gcTime: 0,
-  });
-  if (details.isPending) return <div role="status">{t('loading')}</div>;
-  if (details.isError) return <div role="alert">{t('somethingWentWrong')}</div>;
-  return <ClientBadgeEmails emails={details.data} />;
-}
-
 function ClientEmailBadge({
   emails,
   title,
   color,
   suffix,
   count = emails.length,
-  id,
-  category,
-  load,
 }: {
   emails: string[];
   title: string;
   color?: string;
   suffix?: string;
   count?: number;
-  id: number;
-  category: ClientBadgeCategory;
-  load?: LoadClientBadge;
 }) {
-  const [open, setOpen] = useState(false);
   const badge = (
     <Tag
       color={color}
@@ -97,21 +60,9 @@ function ClientEmailBadge({
       {suffix && ` ${suffix}`}
     </Tag>
   );
-  if (!count) return badge;
+  if (emails.length === 0) return badge;
   return (
-    <Popover
-      title={title}
-      onOpenChange={setOpen}
-      destroyOnHidden
-      content={
-        open &&
-        (load ? (
-          <ClientBadgeDetails id={id} category={category} load={load} />
-        ) : (
-          <ClientBadgeEmails emails={emails} />
-        ))
-      }
-    >
+    <Popover title={title} destroyOnHidden content={<ClientBadgeEmails emails={emails} />}>
       {badge}
     </Popover>
   );
@@ -125,7 +76,6 @@ interface UseInboundColumnsParams {
   hostRemarksByInboundId: Map<number, string[]>;
   clientCount: Record<number, ClientCountEntry>;
   clientCountsPending: boolean;
-  loadClientBadge?: LoadClientBadge;
   inboundSpeed: Record<number, InboundSpeedEntry>;
   subEnable: boolean;
   expireDiff: number;
@@ -142,7 +92,6 @@ export function useInboundColumns({
   hostRemarksByInboundId,
   clientCount,
   clientCountsPending,
-  loadClientBadge,
   inboundSpeed,
   subEnable,
   expireDiff,
@@ -403,29 +352,16 @@ export function useInboundColumns({
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
               <ClientEmailBadge
-                id={record.id}
-                category="active"
-                load={loadClientBadge}
                 count={cc.summary?.active}
                 emails={cc.active}
                 color="green"
                 title={t('subscription.active')}
               />
               {disabled > 0 && (
-                <ClientEmailBadge
-                  id={record.id}
-                  category="deactive"
-                  load={loadClientBadge}
-                  count={disabled}
-                  emails={cc.deactive}
-                  title={t('disabled')}
-                />
+                <ClientEmailBadge count={disabled} emails={cc.deactive} title={t('disabled')} />
               )}
               {depleted > 0 && (
                 <ClientEmailBadge
-                  id={record.id}
-                  category="depleted"
-                  load={loadClientBadge}
                   count={depleted}
                   emails={cc.depleted}
                   color="red"
@@ -439,9 +375,6 @@ export function useInboundColumns({
               )}
               {online > 0 && (
                 <ClientEmailBadge
-                  id={record.id}
-                  category="online"
-                  load={loadClientBadge}
                   count={online}
                   emails={cc.online}
                   color="blue"
@@ -541,7 +474,6 @@ export function useInboundColumns({
     hostRemarksByInboundId,
     clientCount,
     clientCountsPending,
-    loadClientBadge,
     inboundSpeed,
     subEnable,
     expireDiff,

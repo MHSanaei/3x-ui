@@ -48,7 +48,7 @@ import type { TextModalTab } from '@/components/feedback/TextModal';
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 
 import { useInbounds } from './useInbounds';
-import { hostActionReady, summaryTableState } from './summaryQuery';
+import { summaryTableState } from './summaryQuery';
 import { InboundList } from './list';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
@@ -78,7 +78,8 @@ type RowAction =
 
 type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 
-export default function InboundsPage() {
+// Keep the live route on the slim list until summary freshness and badge details are ready.
+export default function InboundsPage({ summaryMode = false }: { summaryMode?: boolean }) {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const { isMobile } = useMediaQuery();
@@ -86,6 +87,11 @@ export default function InboundsPage() {
   const {
     fetched,
     fetchError,
+    refreshError,
+    retryList,
+    defaultsReady,
+    defaultsError,
+    retryDefaults,
     dbInbounds,
     clientCount,
     clientCountsPending,
@@ -106,10 +112,9 @@ export default function InboundsPage() {
     refreshSummary,
     hydrateInbound,
     loadLastOnline,
-    loadClientBadge,
     applyTrafficEvent,
     applyClientStatsEvent,
-  } = useInbounds(true);
+  } = useInbounds(summaryMode);
 
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
@@ -117,15 +122,23 @@ export default function InboundsPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
-  const { nodes: nodesList, fetched: nodesFetched, fetchError: nodesError } = useNodesQuery();
+  const {
+    nodes: nodesList,
+    fetched: nodesFetched,
+    loading: nodesLoading,
+    fetchError: nodesError,
+    refetch: refetchNodes,
+  } = useNodesQuery();
   const [moveTarget, setMoveTarget] = useState<DBInbound | null>(null);
   const {
     hosts,
     fetched: hostsFetched,
-    fetchError: hostsFetchError,
+    loading: hostsLoading,
+    fetchError: hostsError,
     refetch: refetchHosts,
   } = useHostsQuery();
-  const hostsError = hosts.length > 0 ? '' : hostsFetchError;
+  const hostsReady = hostsFetched && !hostsLoading && !hostsError;
+  const nodesReady = nodesFetched && !nodesLoading && !nodesError;
   const tableState = summaryTableState(fetched && !fetchError, !fetched, !!fetchError);
   const nodesById = useMemo(() => {
     const map = new Map<number, ReturnType<typeof useNodesQuery>['nodes'][number]>();
@@ -604,7 +617,8 @@ export default function InboundsPage() {
           exportAllLinks();
           break;
         case 'subs':
-          exportAllSubs();
+          if (defaultsReady) void exportAllSubs();
+          else messageApi.warning(defaultsError || t('loading'));
           break;
         case 'resetInbounds':
           modal.confirm({
@@ -621,18 +635,34 @@ export default function InboundsPage() {
           messageApi.info(`General action "${key}" — coming in a later 5f subphase`);
       }
     },
-    [modal, importInbound, exportAllLinks, exportAllSubs, refresh, messageApi, t],
+    [
+      modal,
+      importInbound,
+      exportAllLinks,
+      exportAllSubs,
+      defaultsReady,
+      defaultsError,
+      refresh,
+      messageApi,
+      t,
+    ],
   );
 
   const onRowAction = useCallback(
     async ({ key, dbInbound }: { key: RowAction; dbInbound: DBInbound }) => {
       const needsHosts = key === 'export' || key === 'showInfo';
-      if (
-        needsHosts &&
-        (!hostActionReady(hostsFetched, !!hostsError) ||
-          (dbInbound.nodeId != null && (!nodesFetched || nodesError)))
-      ) {
-        messageApi.warning(hostsError || nodesError || t('loading'));
+      const needsNodes =
+        (needsHosts && dbInbound.nodeId != null) ||
+        (key === 'clone' && NODE_ELIGIBLE_PROTOCOLS[dbInbound.protocol]) ||
+        key === 'move';
+      if ((needsHosts || key === 'subs') && !defaultsReady) {
+        messageApi.warning(defaultsError || t('loading'));
+        return;
+      }
+      if ((needsHosts && !hostsReady) || (needsNodes && !nodesReady)) {
+        messageApi.warning(
+          (needsHosts && hostsError) || (needsNodes && nodesError) || t('loading'),
+        );
         return;
       }
       const hydratingKeys: RowAction[] = [
@@ -664,7 +694,7 @@ export default function InboundsPage() {
           openEdit(target);
           break;
         case 'showInfo':
-          loadLastOnline();
+          if (summaryMode) loadLastOnline();
           setInfoTarget({
             inbound: target,
             projectInbound: (detail) => {
@@ -722,10 +752,13 @@ export default function InboundsPage() {
       resolveFallbackMaster,
       projectChildThroughMaster,
       loadLastOnline,
-      hostsFetched,
+      defaultsReady,
+      defaultsError,
+      hostsReady,
       hostsError,
-      nodesFetched,
+      nodesReady,
       nodesError,
+      summaryMode,
       t,
       openEdit,
       exportInboundLinks,
@@ -760,30 +793,36 @@ export default function InboundsPage() {
                   title={t('somethingWentWrong')}
                   subTitle={fetchError}
                   extra={
-                    <Button
-                      type="primary"
-                      onClick={() => {
-                        void refresh();
-                      }}
-                    >
+                    <Button type="primary" onClick={() => void retryList({ cancelRefetch: false })}>
                       {t('refresh')}
                     </Button>
                   }
                 />
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, 12]}>
-                  {hostsError && (
-                    <Col span={24}>
-                      <Alert
-                        type="warning"
-                        title={hostsError}
-                        action={
-                          <Button size="small" onClick={() => void refetchHosts()}>
-                            {t('refresh')}
-                          </Button>
-                        }
-                      />
-                    </Col>
+                  {[
+                    { label: t('menu.inbounds'), error: refreshError, retry: retryList },
+                    { label: t('menu.settings'), error: defaultsError, retry: retryDefaults },
+                    { label: t('menu.hosts'), error: hostsError, retry: refetchHosts },
+                    { label: t('menu.nodes'), error: nodesError, retry: refetchNodes },
+                  ].map(({ label, error, retry }) =>
+                    error ? (
+                      <Col key={label} span={24}>
+                        <Alert
+                          type="warning"
+                          showIcon
+                          title={label + ': ' + error}
+                          action={
+                            <Button
+                              size="small"
+                              onClick={() => void retry({ cancelRefetch: false })}
+                            >
+                              {t('refresh')}
+                            </Button>
+                          }
+                        />
+                      </Col>
+                    ) : null,
                   )}
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
@@ -853,7 +892,6 @@ export default function InboundsPage() {
                       dbInbounds={dbInbounds}
                       clientCount={clientCount}
                       clientCountsPending={clientCountsPending}
-                      loadClientBadge={loadClientBadge}
                       onlineClients={onlineClients}
                       lastOnlineMap={lastOnlineMap}
                       inboundSpeed={inboundSpeed}
@@ -888,7 +926,7 @@ export default function InboundsPage() {
             dbInbound={formDbInbound}
             dbInbounds={dbInbounds}
             availableNodes={nodesList}
-            availableNodesFetched={nodesFetched}
+            availableNodesFetched={nodesReady}
           />
         </LazyMount>
         {infoTarget && (

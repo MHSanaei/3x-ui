@@ -335,16 +335,20 @@ it('keeps search, node filter, selection and summary counts through refetch and 
   const loadDetail = vi.fn(
     async () => new Msg(true, '', { ...local, remark: 'Kept hydrated', settings: clients(9000) }),
   );
+  let summaryAvailable = true;
   get.mockImplementation(async (url, ...args) => {
     if (url === '/panel/api/inbounds/get/1') return loadDetail();
-    if (url === '/panel/api/inbounds/summary')
-      return new Msg(true, '', queryClient.getQueryData(keys.inbounds.summary()));
+    if (url === '/panel/api/inbounds/summary') {
+      return summaryAvailable
+        ? new Msg(true, '', queryClient.getQueryData(keys.inbounds.summary()))
+        : new Msg(false, 'Summary refresh failed');
+    }
     return (await fallback?.(url, ...args)) ?? new Msg(true, '', []);
   });
 
   const view = renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode />
     </MemoryRouter>,
     { queryClient },
   );
@@ -371,6 +375,17 @@ it('keeps search, node filter, selection and summary counts through refetch and 
       ]),
     );
     await screen.findAllByText('8000');
+    expectContext();
+
+    summaryAvailable = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: keys.inbounds.summary() }));
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent).toContain('Summary refresh failed');
+    expectContext();
+
+    summaryAvailable = true;
+    fireEvent.click(within(warning).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(warning.isConnected).toBe(false));
     expectContext();
 
     fireEvent.click(within(row()).getByRole('button', { name: 'Edit' }));
@@ -513,7 +528,7 @@ it('renders summary rows while Hosts and defaults are pending and requests no cl
   });
   const view = renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode />
     </MemoryRouter>,
     { queryClient },
   );

@@ -13,7 +13,7 @@ import { OnlinesSchema, OnlineByNodeSchema, ActiveInboundsByNodeSchema } from '@
 import { DefaultsPayloadSchema, type DefaultsPayload } from '@/schemas/defaults';
 import type { InboundSummaryCounts } from '@/generated/types';
 
-import type { InboundSpeedEntry, LoadClientBadge } from './list/types';
+import type { InboundSpeedEntry } from './list/types';
 import { summaryToInbound, useInboundSummary } from './summaryQuery';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
 
@@ -184,9 +184,8 @@ async function fetchDefaultSettings(): Promise<DefaultsPayload> {
   const msg = await HttpUtil.post('/panel/api/setting/defaultSettings', undefined, {
     silent: true,
   });
-  if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch defaults');
-  const validated = parseMsg(msg, DefaultsPayloadSchema, 'setting/defaultSettings');
-  return validated.obj ?? {};
+  if (!msg?.success || msg.obj == null) throw new Error(msg?.msg || 'Failed to fetch defaults');
+  return DefaultsPayloadSchema.parse(msg.obj);
 }
 
 export function useInbounds(summaryMode = false) {
@@ -595,14 +594,10 @@ export function useInbounds(summaryMode = false) {
     setLastOnlineMap(lastOnlineQuery.data);
   }
 
-  const fetched = summaryMode
-    ? summaryQuery.data !== undefined || summaryQuery.isError
-    : (slimQuery.data !== undefined || slimQuery.isError) &&
-      (defaultsQuery.data !== undefined || defaultsQuery.isError);
-  const fetchErrorSource = summaryMode
-    ? summaryQuery.data === undefined && summaryQuery.error
-    : slimQuery.error || defaultsQuery.error;
-  const fetchError = fetchErrorSource ? (fetchErrorSource as Error).message : '';
+  const listQuery = summaryMode ? summaryQuery : slimQuery;
+  const fetched = listQuery.data !== undefined || listQuery.isError;
+  const fetchError = listQuery.isLoadingError ? listQuery.error.message : '';
+  const refreshError = listQuery.isRefetchError ? listQuery.error.message : '';
 
   const refresh = useCallback(async () => {
     // Invalidate at the inbounds root so both `slim` (this page's list)
@@ -621,8 +616,13 @@ export function useInbounds(summaryMode = false) {
     ]);
   }, [queryClient]);
   const refreshSummary = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: keys.inbounds.summary(), exact: true });
-  }, [queryClient]);
+    if (summaryMode) {
+      void queryClient.invalidateQueries(
+        { queryKey: keys.inbounds.summary(), exact: true },
+        { cancelRefetch: false },
+      );
+    }
+  }, [queryClient, summaryMode]);
 
   // Detail actions use the full inbound without widening the summary cache.
   const hydrateInbound = useCallback(
@@ -654,18 +654,6 @@ export function useInbounds(summaryMode = false) {
       .fetchQuery({ queryKey: keys.clients.lastOnline(), queryFn: fetchLastOnlineMap })
       .catch(() => {});
   }, [queryClient]);
-
-  const loadClientBadge = useCallback<LoadClientBadge>(
-    async (id, category, signal) => {
-      const inbound = await hydrateInbound(id, signal);
-      if (!inbound) throw new Error('Failed to fetch inbound clients');
-      const { base } = rollupClients(inbound, Date.now());
-      if (category !== 'online') return base[category];
-      const online = new Set((await fetchOnlineClientsByGuid(signal))[inbound.originNodeGuid]);
-      return base.active.filter((email) => online.has(email));
-    },
-    [hydrateInbound, rollupClients],
-  );
 
   const applyTrafficEvent = useCallback(
     (payload: unknown) => {
@@ -851,6 +839,11 @@ export function useInbounds(summaryMode = false) {
   return {
     fetched,
     fetchError,
+    refreshError,
+    retryList: listQuery.refetch,
+    defaultsReady: defaultsQuery.isSuccess && !defaultsQuery.isFetching,
+    defaultsError: defaultsQuery.error?.message ?? '',
+    retryDefaults: defaultsQuery.refetch,
     dbInbounds,
     clientCount,
     clientCountsPending: !summaryMode && !rollupsReady,
@@ -872,7 +865,6 @@ export function useInbounds(summaryMode = false) {
     refreshSummary,
     hydrateInbound,
     loadLastOnline,
-    loadClientBadge: summaryMode ? loadClientBadge : undefined,
     applyTrafficEvent,
     applyClientStatsEvent,
   };

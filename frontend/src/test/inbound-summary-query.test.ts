@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  hostActionReady,
-  inboundSummarySchema,
-  summaryTableState,
-} from '@/pages/inbounds/summaryQuery';
+import { inboundSummarySchema, summaryTableState } from '@/pages/inbounds/summaryQuery';
 
 const row = {
   id: 1,
@@ -40,12 +36,6 @@ describe('summary-first readiness contract', () => {
     expect(summaryTableState(true, true, true)).toBe('ready');
     expect(summaryTableState(false, true, false)).toBe('loading');
     expect(summaryTableState(false, false, true)).toBe('error');
-  });
-
-  it('gates host-dependent actions independently', () => {
-    expect(hostActionReady(false, false)).toBe(false);
-    expect(hostActionReady(true, true)).toBe(false);
-    expect(hostActionReady(true, false)).toBe(true);
   });
 
   it('preserves unknown online without converting it to zero', () => {

@@ -21,10 +21,6 @@ export function summaryTableState(hasRows: boolean, pending: boolean, failed: bo
   return pending ? 'loading' : 'ready';
 }
 
-export function hostActionReady(hostsFetched: boolean, hostsFailed: boolean) {
-  return hostsFetched && !hostsFailed;
-}
-
 export function summaryToInbound(row: InboundSummaryRow) {
   return new DBInbound({
     ...row,

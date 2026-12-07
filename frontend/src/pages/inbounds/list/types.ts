@@ -51,13 +51,6 @@ export interface ClientCountEntry {
   onlineTotal?: number | null;
 }
 
-export type ClientBadgeCategory = 'active' | 'deactive' | 'depleted' | 'online';
-export type LoadClientBadge = (
-  id: number,
-  category: ClientBadgeCategory,
-  signal: AbortSignal,
-) => Promise<string[]>;
-
 export interface InboundSpeedEntry {
   up: number;
   down: number;
@@ -81,7 +74,6 @@ export interface InboundListProps {
   dbInbounds: DBInboundRecord[];
   clientCount: Record<number, ClientCountEntry>;
   clientCountsPending: boolean;
-  loadClientBadge?: LoadClientBadge;
   onlineClients: string[];
   lastOnlineMap: Record<string, number>;
   inboundSpeed: Record<number, InboundSpeedEntry>;
