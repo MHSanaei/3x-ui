@@ -97,6 +97,24 @@
   .last-seen-separator {
     display: none;
   }
+
+  /* The protocol tags and buttons left the remark a few characters, so every
+     share link on a phone read the same; the remark takes its own line. */
+  .client-info-body .link-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .client-info-body .link-row-actions {
+    margin-inline-start: auto;
+  }
+
+  .client-info-body .link-row-title {
+    order: 1;
+    flex-basis: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .info-comment-tag {

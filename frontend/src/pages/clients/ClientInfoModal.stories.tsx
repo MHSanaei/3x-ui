@@ -9,6 +9,11 @@ const LONG_SUB_ID = 'enterprise-production-subscription-identifier-0001-long-cus
 const LONG_COMMENT =
   'Primary production workstation with multi-region routing, a backup relay and long operator notes';
 const SEEN_AT = Date.UTC(2026, 11, 7, 22, 42, 0);
+const SHARE_REMARKS = ['Main-server-Netherlands-xhttp-1', 'Main-server-Netherlands-xhttp-2'];
+const SHARE_LINKS = SHARE_REMARKS.map(
+  (remark) =>
+    `vless://56cf8ca6-c838-41ae-95d0-58e51ffae387@edge.example.test:443?type=xhttp&security=tls#${remark}`,
+);
 
 function Fixture() {
   const [query] = useState(() => new QueryClient());
@@ -41,7 +46,8 @@ function fakeApi() {
   window.fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, window.location.href);
     if (!url.pathname.startsWith('/panel/api/')) return original(input, init);
-    return Promise.resolve(Response.json({ success: true, msg: '', obj: null }));
+    const obj = url.pathname.includes('/clients/subLinks/') ? SHARE_LINKS : null;
+    return Promise.resolve(Response.json({ success: true, msg: '', obj }));
   };
   return () => {
     window.fetch = original;
@@ -126,6 +132,21 @@ export const PhoneWidthUsesACompactLayout: Story = {
     );
     for (const date of body.querySelectorAll<HTMLElement>('.last-seen-date')) {
       await expect(date.getClientRects()).toHaveLength(1);
+    }
+
+    await within(body).findByText(/Netherlands-xhttp-2/);
+    const shareRows = Array.from(body.querySelectorAll<HTMLElement>('.link-row')).filter((row) =>
+      SHARE_REMARKS.some((remark) => row.textContent?.includes(remark)),
+    );
+    await expect(shareRows).toHaveLength(SHARE_REMARKS.length);
+    for (const row of shareRows) {
+      const name = row.querySelector<HTMLElement>('.link-row-title')!;
+      await expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth + 1);
+      for (const action of row.querySelectorAll('button')) {
+        await expect(action.getBoundingClientRect().right).toBeLessThanOrEqual(
+          row.getBoundingClientRect().right,
+        );
+      }
     }
   },
 };
