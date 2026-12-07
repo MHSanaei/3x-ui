@@ -1,6 +1,19 @@
 import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Popover, Space, Switch, Table, Tag, Tooltip } from 'antd';
+import {
+  Button,
+  Card,
+  Checkbox,
+  Dropdown,
+  Popover,
+  Space,
+  Spin,
+  Switch,
+  Table,
+  Tag,
+  Tooltip,
+} from 'antd';
+import type { MenuProps } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   ArrowDownOutlined,
@@ -9,6 +22,7 @@ import {
   EditOutlined,
   GlobalOutlined,
   HolderOutlined,
+  MoreOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
 
@@ -112,6 +126,157 @@ export default function HostList(props: HostListProps) {
     },
   });
 
+  const renderEndpoint = (h: HostRecord) => {
+    const addrs = h.hosts?.filter((a) => a.trim() !== '') || [];
+    if (addrs.length === 0)
+      return <Tag color="orange">{t('pages.hosts.fields.inheritAddress') || 'inherits'}</Tag>;
+    const visible = addrs.slice(0, 1);
+    const overflow = addrs.slice(1);
+    return (
+      <>
+        {visible.map((addr) => (
+          <Tag key={addr}>{addr}</Tag>
+        ))}
+        {overflow.length > 0 && (
+          <Popover
+            trigger="click"
+            placement="bottomRight"
+            content={
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  maxWidth: 280,
+                  maxHeight: 280,
+                  overflowY: 'auto',
+                }}
+              >
+                {overflow.map((addr) => (
+                  <Tag key={addr}>{addr}</Tag>
+                ))}
+              </div>
+            }
+          >
+            <Tag color="default" style={{ margin: 2, cursor: 'pointer' }}>
+              +{overflow.length}
+            </Tag>
+          </Popover>
+        )}
+      </>
+    );
+  };
+
+  const renderInbounds = (h: HostRecord) => {
+    const ids = h.inboundIds || [];
+    if (ids.length === 0) return <span className="host-muted">—</span>;
+    const visible = ids.slice(0, 1);
+    const overflow = ids.slice(1);
+    const chip = (id: number) => {
+      const ib = inboundsMap.get(id);
+      const label = ib ? ib.remark || ib.tag || `#${id}` : `#${id}`;
+      const proto = (ib?.protocol || '').toLowerCase();
+      const color = INBOUND_PROTOCOL_COLORS[proto] ?? 'default';
+      return (
+        <Tooltip key={id} title={label}>
+          <Tag color={color} style={{ margin: 2 }}>
+            {label}
+          </Tag>
+        </Tooltip>
+      );
+    };
+    return (
+      <>
+        {visible.map(chip)}
+        {overflow.length > 0 && (
+          <Popover
+            trigger="click"
+            placement="bottomRight"
+            content={
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  maxWidth: 280,
+                  maxHeight: 280,
+                  overflowY: 'auto',
+                }}
+              >
+                {overflow.map(chip)}
+              </div>
+            }
+          >
+            <Tag color="default" style={{ margin: 2, cursor: 'pointer' }}>
+              +{overflow.length}
+            </Tag>
+          </Popover>
+        )}
+      </>
+    );
+  };
+
+  const renderTags = (h: HostRecord) =>
+    h.tags && h.tags.length > 0 ? (
+      <Space size={[0, 4]} wrap>
+        {h.tags.map((tag) => (
+          <Tag key={tag} color="blue">
+            {tag}
+          </Tag>
+        ))}
+      </Space>
+    ) : (
+      <span className="host-muted">—</span>
+    );
+
+  const allSelected =
+    sorted.length > 0 && sorted.every((h) => selectedGroupIds.includes(h.groupId));
+  const someSelected = !allSelected && sorted.some((h) => selectedGroupIds.includes(h.groupId));
+
+  const toggleSelect = (groupId: string, checked: boolean) => {
+    const next = checked
+      ? selectedGroupIds.includes(groupId)
+        ? selectedGroupIds
+        : [...selectedGroupIds, groupId]
+      : selectedGroupIds.filter((id) => id !== groupId);
+    onSelectionChange(next);
+  };
+
+  const selectAll = (checked: boolean) => {
+    onSelectionChange(checked ? sorted.map((h) => h.groupId) : []);
+  };
+
+  const cardActions = (h: HostRecord, idx: number): MenuProps['items'] => [
+    {
+      key: 'edit',
+      icon: <EditOutlined aria-hidden />,
+      label: t('edit'),
+      onClick: () => onEdit(h),
+    },
+    {
+      key: 'up',
+      icon: <ArrowUpOutlined aria-hidden />,
+      label: t('pages.hosts.moveUp'),
+      disabled: reordering || loading || idx === 0,
+      onClick: () => onMove(h, 'up'),
+    },
+    {
+      key: 'down',
+      icon: <ArrowDownOutlined aria-hidden />,
+      label: t('pages.hosts.moveDown'),
+      disabled: reordering || loading || idx >= sorted.length - 1,
+      onClick: () => onMove(h, 'down'),
+    },
+    { type: 'divider' },
+    {
+      key: 'delete',
+      icon: <DeleteOutlined aria-hidden />,
+      label: t('delete'),
+      danger: true,
+      onClick: () => onDelete(h),
+    },
+  ];
+
   const columns: ColumnsType<HostRecord> = [
     {
       title: t('pages.hosts.fields.actions'),
@@ -200,98 +365,12 @@ export default function HostList(props: HostListProps) {
     {
       title: t('pages.hosts.fields.endpoint'),
       key: 'endpoint',
-      render: (_, h) => {
-        const addrs = h.hosts?.filter((a) => a.trim() !== '') || [];
-        if (addrs.length === 0)
-          return <Tag color="orange">{t('pages.hosts.fields.inheritAddress') || 'inherits'}</Tag>;
-        const visible = addrs.slice(0, 1);
-        const overflow = addrs.slice(1);
-        return (
-          <>
-            {visible.map((addr) => (
-              <Tag key={addr}>{addr}</Tag>
-            ))}
-            {overflow.length > 0 && (
-              <Popover
-                trigger="click"
-                placement="bottomRight"
-                content={
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
-                      maxWidth: 280,
-                      maxHeight: 280,
-                      overflowY: 'auto',
-                    }}
-                  >
-                    {overflow.map((addr) => (
-                      <Tag key={addr}>{addr}</Tag>
-                    ))}
-                  </div>
-                }
-              >
-                <Tag color="default" style={{ margin: 2, cursor: 'pointer' }}>
-                  +{overflow.length}
-                </Tag>
-              </Popover>
-            )}
-          </>
-        );
-      },
+      render: (_, h) => renderEndpoint(h),
     },
     {
       title: t('pages.hosts.fields.inbound'),
       key: 'inbound',
-      render: (_, h) => {
-        const ids = h.inboundIds || [];
-        if (ids.length === 0) return <span className="host-muted">—</span>;
-        const visible = ids.slice(0, 1);
-        const overflow = ids.slice(1);
-        const chip = (id: number) => {
-          const ib = inboundsMap.get(id);
-          const label = ib ? ib.remark || ib.tag || `#${id}` : `#${id}`;
-          const proto = (ib?.protocol || '').toLowerCase();
-          const color = INBOUND_PROTOCOL_COLORS[proto] ?? 'default';
-          return (
-            <Tooltip key={id} title={label}>
-              <Tag color={color} style={{ margin: 2 }}>
-                {label}
-              </Tag>
-            </Tooltip>
-          );
-        };
-        return (
-          <>
-            {visible.map(chip)}
-            {overflow.length > 0 && (
-              <Popover
-                trigger="click"
-                placement="bottomRight"
-                content={
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
-                      maxWidth: 280,
-                      maxHeight: 280,
-                      overflowY: 'auto',
-                    }}
-                  >
-                    {overflow.map(chip)}
-                  </div>
-                }
-              >
-                <Tag color="default" style={{ margin: 2, cursor: 'pointer' }}>
-                  +{overflow.length}
-                </Tag>
-              </Popover>
-            )}
-          </>
-        );
-      },
+      render: (_, h) => renderInbounds(h),
     },
     {
       title: t('pages.hosts.fields.security'),
@@ -302,25 +381,19 @@ export default function HostList(props: HostListProps) {
     {
       title: t('pages.hosts.fields.tags'),
       key: 'tags',
-      render: (_, h) =>
-        h.tags && h.tags.length > 0 ? (
-          <Space size={[0, 4]} wrap>
-            {h.tags.map((tag) => (
-              <Tag key={tag} color="blue">
-                {tag}
-              </Tag>
-            ))}
-          </Space>
-        ) : (
-          <span className="host-muted">—</span>
-        ),
+      render: (_, h) => renderTags(h),
     },
   ];
 
   const toolbar = (
     <div className="card-toolbar">
       {selectedGroupIds.length === 0 ? (
-        <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={onAdd}>
+        <Button
+          type="primary"
+          icon={<PlusOutlined aria-hidden />}
+          aria-label={t('pages.hosts.addHost')}
+          onClick={onAdd}
+        >
           {!isMobile && t('pages.hosts.addHost')}
         </Button>
       ) : (
@@ -343,35 +416,151 @@ export default function HostList(props: HostListProps) {
     </div>
   );
 
+  const emptyState = (
+    <div className="card-empty">
+      <GlobalOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
+      <div>{t('noData')}</div>
+    </div>
+  );
+
   return (
     <Card size="small" hoverable title={toolbar} className="hosts-card" ref={tableRef}>
-      <Table<HostRecord>
-        rowKey="groupId"
-        size="small"
-        loading={loading}
-        columns={columns}
-        dataSource={sorted}
-        pagination={false}
-        rowClassName={(h) =>
-          [
-            drag?.from === h.groupId ? 'host-dragging' : '',
-            drag?.to === h.groupId ? (drag.after ? 'host-drop-after' : 'host-drop-before') : '',
-          ].join(' ')
-        }
-        scroll={{ x: 'max-content' }}
-        rowSelection={{
-          selectedRowKeys: selectedGroupIds,
-          onChange: (keys) => onSelectionChange(keys as string[]),
-        }}
-        locale={{
-          emptyText: (
-            <div className="card-empty">
-              <GlobalOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
-              <div>{t('noData')}</div>
-            </div>
-          ),
-        }}
-      />
+      {isMobile ? (
+        <Spin aria-live="off" spinning={!!loading}>
+          <div className="host-cards">
+            {sorted.length === 0 ? (
+              emptyState
+            ) : (
+              <>
+                <div className="card-bulk-bar">
+                  <Checkbox
+                    checked={allSelected}
+                    indeterminate={someSelected}
+                    onChange={(e) => selectAll(e.target.checked)}
+                  >
+                    {t('pages.clients.selectAll')}
+                  </Checkbox>
+                  {selectedGroupIds.length > 0 && (
+                    <span className="bulk-count">{selectedGroupIds.length}</span>
+                  )}
+                </div>
+                {sorted.map((h, idx) => {
+                  const selected = selectedGroupIds.includes(h.groupId);
+                  const classes = [
+                    'host-card',
+                    selected ? 'is-selected' : '',
+                    h.isDisabled ? 'is-disabled' : '',
+                    drag?.from === h.groupId ? 'host-dragging' : '',
+                    drag?.to === h.groupId
+                      ? drag.after
+                        ? 'host-drop-after'
+                        : 'host-drop-before'
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  return (
+                    <div key={h.groupId} className={classes} data-row-key={h.groupId}>
+                      <div className="host-card-head">
+                        <Checkbox
+                          checked={selected}
+                          aria-label={h.remark || h.groupId}
+                          onChange={(e) => toggleSelect(h.groupId, e.target.checked)}
+                        />
+                        <Button
+                          size="small"
+                          type="text"
+                          className="host-drag-handle"
+                          icon={<HolderOutlined aria-hidden />}
+                          aria-label={t('pages.hosts.dragToReorder', {
+                            name: h.remark || h.groupId,
+                          })}
+                          disabled={reordering || loading}
+                          onPointerDown={(event) => onHandlePointerDown(h.groupId, event)}
+                        />
+                        <div className="host-card-title">
+                          <span className="host-remark">{h.remark}</span>
+                          {h.serverDescription ? (
+                            <span className="host-desc">{h.serverDescription}</span>
+                          ) : null}
+                        </div>
+                        <div className="host-card-actions">
+                          <Switch
+                            size="small"
+                            checked={!h.isDisabled}
+                            aria-label={t('pages.hosts.fields.enable')}
+                            onChange={(next) => onToggleEnable(h, next)}
+                          />
+                          <Dropdown
+                            trigger={['click']}
+                            placement="bottomRight"
+                            menu={{ items: cardActions(h, idx) }}
+                          >
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<MoreOutlined aria-hidden />}
+                              aria-label={t('more')}
+                            />
+                          </Dropdown>
+                        </div>
+                      </div>
+
+                      <div className="host-card-stats">
+                        <div className="host-stat-row">
+                          <span className="host-stat-label">
+                            {t('pages.hosts.fields.endpoint')}
+                          </span>
+                          <div className="host-stat-value">{renderEndpoint(h)}</div>
+                        </div>
+                        <div className="host-stat-row">
+                          <span className="host-stat-label">{t('pages.hosts.fields.inbound')}</span>
+                          <div className="host-stat-value">{renderInbounds(h)}</div>
+                        </div>
+                        <div className="host-stat-row">
+                          <span className="host-stat-label">
+                            {t('pages.hosts.fields.security')}
+                          </span>
+                          <div className="host-stat-value">
+                            <Tag>{h.security || 'same'}</Tag>
+                          </div>
+                        </div>
+                        {h.tags && h.tags.length > 0 && (
+                          <div className="host-stat-row">
+                            <span className="host-stat-label">{t('pages.hosts.fields.tags')}</span>
+                            <div className="host-stat-value">{renderTags(h)}</div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        </Spin>
+      ) : (
+        <Table<HostRecord>
+          rowKey="groupId"
+          size="small"
+          loading={loading}
+          columns={columns}
+          dataSource={sorted}
+          pagination={false}
+          rowClassName={(h) =>
+            [
+              drag?.from === h.groupId ? 'host-dragging' : '',
+              drag?.to === h.groupId ? (drag.after ? 'host-drop-after' : 'host-drop-before') : '',
+            ].join(' ')
+          }
+          scroll={{ x: 'max-content' }}
+          rowSelection={{
+            selectedRowKeys: selectedGroupIds,
+            onChange: (keys) => onSelectionChange(keys as string[]),
+          }}
+          locale={{ emptyText: emptyState }}
+        />
+      )}
     </Card>
   );
 }

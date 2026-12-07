@@ -53,6 +53,7 @@ import { fetchGroupClients, type GroupBulkScope } from '@/api/groupClients';
 import { GroupSummaryListSchema, type GroupSummary } from '@/schemas/client';
 import { parseMsg } from '@/utils/zodValidate';
 import HostGroupSelect from './HostGroupSelect';
+import './GroupsPage.css';
 
 const SubLinksModal = lazy(() => import('../clients/SubLinksModal'));
 const ClientBulkAdjustModal = lazy(() => import('../clients/ClientBulkAdjustModal'));
@@ -624,6 +625,7 @@ export default function GroupsPage() {
                     <Card
                       size="small"
                       hoverable
+                      className="groups-card"
                       title={
                         <div className="card-toolbar">
                           <Button
@@ -637,22 +639,131 @@ export default function GroupsPage() {
                         </div>
                       }
                     >
-                      <Table<GroupSummary>
-                        dataSource={groups}
-                        columns={columns}
-                        rowKey="name"
-                        size="small"
-                        pagination={false}
-                        loading={loading}
-                        locale={{
-                          emptyText: (
-                            <div className="card-empty">
-                              <TagsOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
-                              <div>{t('noData')}</div>
-                            </div>
-                          ),
-                        }}
-                      />
+                      {isMobile ? (
+                        <Spin aria-live="off" spinning={loading}>
+                          <div className="group-cards">
+                            {groups.length === 0 ? (
+                              <div className="card-empty">
+                                <TagsOutlined
+                                  aria-hidden
+                                  style={{ fontSize: 32, marginBottom: 8 }}
+                                />
+                                <div>{t('noData')}</div>
+                              </div>
+                            ) : (
+                              groups.map((row) => (
+                                <div key={row.name} className="group-card">
+                                  <div className="group-card-head">
+                                    <div className="group-card-title">
+                                      <Tag color="geekblue" className="group-card-name">
+                                        {row.name}
+                                      </Tag>
+                                    </div>
+                                    <div className="group-card-actions">
+                                      <Tooltip title={t('pages.groups.hostRules')}>
+                                        <Button
+                                          aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
+                                          size="small"
+                                          type="text"
+                                          style={{ fontSize: 16 }}
+                                          icon={<PartitionOutlined aria-hidden />}
+                                          onClick={() => openHostRulesFor(row)}
+                                        />
+                                      </Tooltip>
+                                      <Tooltip title={t('pages.groups.editGroup')}>
+                                        <Button
+                                          aria-label={`${t('pages.groups.editGroup')}: ${row.name}`}
+                                          size="small"
+                                          type="text"
+                                          style={{ fontSize: 16 }}
+                                          icon={<EditOutlined aria-hidden />}
+                                          onClick={() => openEdit(row)}
+                                        />
+                                      </Tooltip>
+                                      <Dropdown
+                                        trigger={['click']}
+                                        placement="bottomRight"
+                                        menu={{ items: rowActions(row) }}
+                                      >
+                                        <Button
+                                          aria-label={t('more')}
+                                          size="small"
+                                          type="text"
+                                          style={{ fontSize: 16 }}
+                                          icon={<MoreOutlined aria-hidden />}
+                                        />
+                                      </Dropdown>
+                                    </div>
+                                  </div>
+
+                                  <div className="group-card-meta">
+                                    <div className="group-card-stat">
+                                      <span className="group-card-label">
+                                        {t('pages.groups.clientCount')}
+                                      </span>
+                                      <span className="group-card-value">
+                                        {row.clientCount || 0}
+                                      </span>
+                                    </div>
+                                    <div className="group-card-stat">
+                                      <span className="group-card-label">
+                                        {t('pages.groups.hostRules')}
+                                      </span>
+                                      <Button
+                                        aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
+                                        type="link"
+                                        size="small"
+                                        className="group-card-link"
+                                        onClick={() => openHostRulesFor(row)}
+                                      >
+                                        {row.hostGroupIds?.length || 0}
+                                      </Button>
+                                    </div>
+                                  </div>
+
+                                  <div className="group-card-foot">
+                                    <span className="group-card-traffic">
+                                      <span title={t('pages.groups.upload')}>
+                                        <ArrowUpOutlined aria-hidden />{' '}
+                                        {SizeFormatter.sizeFormat(row.up || 0)}
+                                      </span>
+                                      <span title={t('pages.groups.download')}>
+                                        <ArrowDownOutlined aria-hidden />{' '}
+                                        {SizeFormatter.sizeFormat(row.down || 0)}
+                                      </span>
+                                    </span>
+                                    <span className="group-card-total">
+                                      {t('pages.groups.trafficUsed')}:{' '}
+                                      {SizeFormatter.sizeFormat(row.trafficUsed || 0)}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </Spin>
+                      ) : (
+                        <Table<GroupSummary>
+                          dataSource={groups}
+                          columns={columns}
+                          rowKey="name"
+                          size="small"
+                          pagination={false}
+                          loading={loading}
+                          scroll={{ x: 'max-content' }}
+                          locale={{
+                            emptyText: (
+                              <div className="card-empty">
+                                <TagsOutlined
+                                  aria-hidden
+                                  style={{ fontSize: 32, marginBottom: 8 }}
+                                />
+                                <div>{t('noData')}</div>
+                              </div>
+                            ),
+                          }}
+                        />
+                      )}
                     </Card>
                   </Col>
                 </Row>
