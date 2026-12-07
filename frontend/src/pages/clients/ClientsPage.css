@@ -270,6 +270,12 @@
   border-radius: 10px;
   padding: 10px 12px;
   background: var(--ant-color-fill-quaternary);
+  cursor: pointer;
+}
+
+/* A row click opens the client info, the same as its info button. */
+.clients-page .ant-table-wrapper .ant-table-tbody > tr.ant-table-row {
+  cursor: pointer;
 }
 
 .client-card.is-selected {

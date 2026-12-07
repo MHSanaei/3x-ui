@@ -93,6 +93,7 @@ const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { ClientInboundChips, ClientRowActions } from './RowCells';
+import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
 import { emptyFilters, activeFilterCount } from './filters';
@@ -1292,6 +1293,15 @@ export default function ClientsPage() {
     [clientBucket],
   );
 
+  const onRow = useCallback<NonNullable<TableProps<ClientRecord>['onRow']>>(
+    (record) => ({
+      onClick: (e) => {
+        if (isRowInfoClick(e)) onShowInfo(record.email);
+      },
+    }),
+    [onShowInfo],
+  );
+
   const tablePagination = {
     current: currentPage,
     pageSize: tablePageSize,
@@ -1759,6 +1769,7 @@ export default function ClientsPage() {
                           rowKey="email"
                           rowSelection={rowSelection}
                           rowClassName={rowClassName}
+                          onRow={onRow}
                           pagination={tablePagination}
                           size="small"
                           scroll={{ x: 'max-content' }}
@@ -1824,7 +1835,15 @@ export default function ClientsPage() {
                               if (bucket === 'depleted' || bucket === 'expiring')
                                 cardClass.push(`is-${bucket}`);
                               return (
-                                <div key={row.email} className={cardClass.join(' ')}>
+                                // Mouse shortcut only: the card's info button stays the keyboard path.
+                                // oxlint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
+                                <div
+                                  key={row.email}
+                                  className={cardClass.join(' ')}
+                                  onClick={(e) => {
+                                    if (isRowInfoClick(e)) onShowInfo(row.email);
+                                  }}
+                                >
                                   <div className="card-head">
                                     <Checkbox
                                       checked={selectedRowKeys.includes(row.email)}
