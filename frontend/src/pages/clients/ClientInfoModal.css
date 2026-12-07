@@ -33,6 +33,15 @@
   table-layout: fixed;
 }
 
+/* Antd tags never wrap, so a long email, group or inbound name ran past its cell;
+   the copyable IDs keep their single-line ellipsis and full-value title instead. */
+.client-info-table .ant-tag:not(.info-large-tag),
+.chips-stack .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .info-copy-value {
   display: inline-flex;
   align-items: center;
