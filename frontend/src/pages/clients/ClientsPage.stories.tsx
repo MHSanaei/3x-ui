@@ -452,7 +452,9 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
 const dialogTitles = () =>
   Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap'))
     .filter((wrap) => getComputedStyle(wrap).display !== 'none')
-    .map((wrap) => wrap.querySelector('.ant-modal-title')?.textContent ?? '');
+    .map(
+      (wrap) => wrap.querySelector('.ant-modal-title, .ant-modal-confirm-title')?.textContent ?? '',
+    );
 
 async function expectOnlyDialog(title: string) {
   await waitFor(() => expect(dialogTitles()).toEqual([title]));
@@ -573,6 +575,38 @@ export const DesktopOnlyTheLatestDetailRequestIsShown: Story = {
     releaseDetail(EXPIRING);
     await settle();
     await expect(dialogTitles()).toEqual(['Add Client']);
+  },
+};
+
+export const DesktopConfirmationsDropAPendingDetail: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const screen = within(document.body);
+    const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
+    await canvas.findByText(ACTIVE);
+
+    await userEvent.click(canvas.getByText(ACTIVE));
+    await userEvent.click(within(rowOf(EXPIRING)).getByRole('button', { name: /reset traffic/i }));
+    await expectOnlyDialog(`Reset Traffic — ${EXPIRING}`);
+    releaseDetail(ACTIVE);
+    await settle();
+    await expect(dialogTitles()).toEqual([`Reset Traffic — ${EXPIRING}`]);
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(dialogTitles()).toEqual([]));
+    await settle();
+    await expect(dialogTitles()).toEqual([]);
+
+    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(within(rowOf(DEPLETED)).getByRole('button', { name: 'Delete' }));
+    const confirm = await screen.findByRole('dialog');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(dialogTitles()).toEqual([]));
+    releaseDetail(DEPLETED);
+    await settle();
+    await expect(dialogTitles()).toEqual([]);
   },
 };
 

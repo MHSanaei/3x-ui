@@ -704,8 +704,8 @@ export default function ClientsPage() {
     }
   }
 
-  // Info, QR and edit all wait for the full record; only the dialog asked for last
-  // opens, so a slow answer never replaces or reopens over a newer choice.
+  // Info, QR and edit wait for the full record; any newer dialog (add, delete,
+  // reset) bumps this, so a slow answer never opens over or after it.
   const detailIntent = useRef(0);
 
   function onAdd() {
@@ -743,6 +743,7 @@ export default function ClientsPage() {
     (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      detailIntent.current++;
       modal.confirm({
         title: t('pages.clients.deleteConfirmTitle', { email: row.email }),
         content: t('pages.clients.deleteConfirmContent'),
@@ -767,6 +768,7 @@ export default function ClientsPage() {
         messageApi.warning(t('pages.clients.resetNotPossible'));
         return;
       }
+      detailIntent.current++;
       modal.confirm({
         title: `${t('pages.inbounds.resetTraffic')} — ${row.email}`,
         content: t('pages.inbounds.resetTrafficContent'),
