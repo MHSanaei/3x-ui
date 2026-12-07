@@ -37,7 +37,9 @@ Chrome is the default browser. Set `XUI_SUMMARY_CHROME_CHANNEL` to use another i
 
 The [raw SQLite HTTP log](benchmarks/inbounds-summary/sqlite-http.txt) pins the harness at `51eb0c63c11c6498cb259785638358bef3ecd933` on base `563bf224`. Three samples per route and cache state, with two warm-ups per route, passed per-inbound parity at 54k and 108k on SQLite 3.54.1. At 54k, decoded responses were 17,640,115 and 11,458 bytes for legacy and summary. At 108k, they were 35,325,115 and 11,458 bytes. Background activity on the host was uncontrolled. Use this run for reproducibility and payload comparisons.
 
-The [raw Chrome replay](benchmarks/inbounds-summary/chrome-production.jsonl) pins the production-mode fixture at `a9a4daad72f2b3acf97ec96b91a1b4e964d01e18`. Both desktop and mobile checks passed with one measured navigation per variant. The desktop parity pass also covered the edit action, delayed Nodes failure and revision-aware badge continuation. Payload digests are in the metadata record.
+The [raw PostgreSQL smoke log](benchmarks/inbounds-summary/postgres-http-smoke.txt) pins the harness at `dc8fbfebe09096536d7092228a93f81413583211`. Both default layouts passed on disposable PostgreSQL 16.15: 1,000 shared memberships and 800 mixed memberships, with per-inbound parity and a payload reduction check in each cache state. The PostgreSQL CI job runs these two cases in a separate step alongside the existing summary and badge regressions.
+
+The [raw Chrome replay](benchmarks/inbounds-summary/chrome-production.jsonl) pins the production-mode fixture at `a9a4daad72f2b3acf97ec96b91a1b4e964d01e18`. Both desktop and mobile checks passed with one measured navigation per variant. The desktop parity pass also covered the edit action, delayed Nodes failure and revision-aware badge continuation. Payload digests are in the metadata record. Both modes reached count readiness before the delayed Hosts response in both scenarios. These single-navigation latency and heap snapshots describe readiness. Retained heap and production timing remain rollout checks.
 
 ## Production rollout gates
 
