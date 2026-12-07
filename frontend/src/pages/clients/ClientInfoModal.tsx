@@ -306,6 +306,7 @@ export default function ClientInfoModal({
         }
         footer={null}
         width={640}
+        classNames={{ body: 'client-info-body' }}
         onCancel={() => onOpenChange(false)}
       >
         {client && (

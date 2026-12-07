@@ -95,3 +95,37 @@ export const LongValuesStayInsideTheModal: Story = {
     await expect(comment.scrollWidth).toBeLessThanOrEqual(comment.clientWidth + 1);
   },
 };
+
+const PHONE_MODAL_WIDTH = 343;
+
+export const PhoneWidthUsesACompactLayout: Story = {
+  play: async () => {
+    const dialog = await within(document.body).findByRole('dialog');
+    await within(dialog).findByText(LONG_COMMENT);
+    dialog.closest<HTMLElement>('.ant-modal')!.style.width = `${PHONE_MODAL_WIDTH}px`;
+    await new Promise(requestAnimationFrame);
+    const body = dialog.querySelector<HTMLElement>('.ant-modal-body')!;
+    const table = body.querySelector<HTMLElement>('.info-table')!;
+
+    await expect(table.getBoundingClientRect().width).toBeLessThanOrEqual(body.clientWidth + 1);
+    const labels = Array.from(table.querySelectorAll<HTMLElement>('tr > td:first-child'));
+    await expect(labels[0]!.getBoundingClientRect().width).toBeLessThanOrEqual(120);
+    for (const label of labels) {
+      await expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth + 1);
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      await expect({ label: label.textContent, lines: text.getClientRects().length }).toEqual({
+        label: label.textContent,
+        lines: 1,
+      });
+    }
+
+    const [online, subFetch] = Array.from(body.querySelectorAll<HTMLElement>('.last-seen-item'));
+    await expect(subFetch!.getBoundingClientRect().top).toBeGreaterThan(
+      online!.getBoundingClientRect().bottom - 1,
+    );
+    for (const date of body.querySelectorAll<HTMLElement>('.last-seen-date')) {
+      await expect(date.getClientRects()).toHaveLength(1);
+    }
+  },
+};

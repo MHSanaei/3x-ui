@@ -52,7 +52,39 @@
   white-space: nowrap;
 }
 
-@media (max-width: 575px) {
+.client-info-body {
+  container-type: inline-size;
+}
+
+/* Keyed to the modal's own width, which shrinks below 640px on phones. */
+@container (max-width: 480px) {
+  /* A grid sizes the label column to the longest label in any locale and caps it,
+     where a fixed table needs one guessed width that either wraps or wastes room. */
+  .client-info-table {
+    display: block;
+  }
+
+  .client-info-table > tbody {
+    display: grid;
+    grid-template-columns: fit-content(40%) minmax(0, 1fr);
+    column-gap: 10px;
+  }
+
+  .client-info-table tr {
+    display: contents;
+  }
+
+  .info-table.client-info-table td {
+    padding-inline: 0;
+  }
+
+  .info-table.client-info-table td:first-child {
+    width: auto;
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .client-info-table .last-seen {
     display: block;
     margin: 4px 0 0;
