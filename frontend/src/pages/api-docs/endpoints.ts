@@ -401,7 +401,7 @@ export const sections: readonly Section[] = [
         summary:
           'List inbound counters and compact client counts for the authenticated panel user.',
         description:
-          'Returns no per-client data. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.',
+          'Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.',
         responseSchema: 'InboundSummaryRow',
         responseSchemaArray: true,
       },
@@ -463,7 +463,9 @@ export const sections: readonly Section[] = [
         path: '/panel/api/inbounds/:id/clients',
         summary: 'Page through an owned inbound’s client badge.',
         description:
-          'Returns email and comment only, in stored membership order. Start on page 1 and send its revision with later pages. If the ordered matching identities change or the requested page is past the end, the response is marked stale and has no items. Restart from page 1 without a revision. Requests that omit the revision read the current page independently. Comments are read live. An unavailable online page is distinct from a measured empty result.',
+          'Returns email and comment only, in stored membership order for protocols with client badges. Protocols outside that projection, such as Mixed/SOCKS, return available: false with empty items for every category, including all. Online without coverage also returns available: false. A measured empty page has available: true.\n\n' +
+          'Traffic categories match the summary. For each case-insensitive membership email, the inbound’s own traffic row takes precedence over a linked sibling row, with the highest ID winning ties. Fresh global traffic applies to that row’s exact stored email.\n\n' +
+          'Start on page 1 and send its revision with later pages. If the ordered matching identities change or the requested page is past the end, the response is marked stale and has no items. Restart from page 1 without a revision. Requests that omit the revision read the current page independently. Comments are read live.',
         params: [
           { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' },
           {

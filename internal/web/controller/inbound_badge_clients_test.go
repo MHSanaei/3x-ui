@@ -146,3 +146,31 @@ func TestInboundBadgeClientsAreScopedAndPaged(t *testing.T) {
 		t.Fatalf("membership shrink yielded an unsafe continuation: %+v", page)
 	}
 }
+
+func TestInboundBadgeClientsUnsupportedProtocol(t *testing.T) {
+	router := newInboundInfoTestRouter(t)
+	inbound := model.Inbound{
+		UserId: 1, Tag: "unsupported-badge", Enable: true, Protocol: model.Mixed,
+		Settings: `{"auth":"password","accounts":[{"user":"legacy-account","pass":"private-secret"}]}`,
+	}
+	if err := database.GetDB().Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, category := range []string{"all", "active", "disabled", "depleted", "expiring", "online"} {
+		response := getInboundInfoTestResponse(router, fmt.Sprintf("%d/clients?category=%s", inbound.Id, category))
+		var envelope struct {
+			Success bool
+			Obj     inbounddetails.InboundBadgePage
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		page := envelope.Obj
+		if response.Code != http.StatusOK || !envelope.Success || page.Available ||
+			page.Total != 0 || page.Items == nil || len(page.Items) != 0 || page.HasMore || page.Stale ||
+			page.Revision == "" || strings.Contains(response.Body.String(), "legacy-account") ||
+			strings.Contains(response.Body.String(), "private-secret") {
+			t.Errorf("%s: expected unavailable badge without accounts, got %s", category, response.Body)
+		}
+	}
+}

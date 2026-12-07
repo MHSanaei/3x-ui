@@ -31,14 +31,18 @@ func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inb
 			Where("user_id = ?", userID).First(&ib, inboundID).Error; err != nil {
 			return err
 		}
-		settings, err := readInboundSummarySettings(tx)
-		if err != nil {
-			return err
-		}
 		now := tx.NowFunc()
 		var emails []string
-		available := true
-		if q.Category == inbounddetails.Online {
+		available := inboundSummaryTracksClients(ib.Protocol)
+		var settings inboundSummarySettings
+		var err error
+		if available {
+			settings, err = readInboundSummarySettings(tx)
+			if err != nil {
+				return err
+			}
+		}
+		if available && q.Category == inbounddetails.Online {
 			guid := ib.OriginNodeGuid
 			if guid == "" {
 				if ib.NodeID != nil {
@@ -57,9 +61,9 @@ func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inb
 			}
 		}
 		var rows inboundBadgeRows
-		if available && inboundSummaryTracksClients(ib.Protocol) {
+		if available {
 			if useLegacy {
-				rows, err = s.legacyInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+				rows, err = s.legacyInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), globalTrafficFreshSince(now), settings.expireDiff, settings.trafficDiff)
 			} else {
 				rows, err = s.readInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), globalTrafficFreshSince(now), settings.expireDiff, settings.trafficDiff)
 			}
@@ -101,7 +105,7 @@ func (s *InboundService) readInboundBadgePage(db *gorm.DB, ib *model.Inbound, q 
 		return inboundBadgeRows{}, err
 	}
 	if bytes.Contains(onlineJSON, []byte(`\u0000`)) {
-		return s.legacyInboundBadgePage(db, ib, q, online, now, expires, quota)
+		return s.legacyInboundBadgePage(db, ib, q, online, now, freshSince, expires, quota)
 	}
 	members, onlineSource := sqliteBadgeMembers, "SELECT value AS email FROM json_each(?)"
 	attribution := sqliteBadgeAttribution
@@ -121,8 +125,10 @@ func (s *InboundService) readInboundBadgePage(db *gorm.DB, ib *model.Inbound, q 
 		NeedsGoFold bool
 	}
 	query := "WITH members AS MATERIALIZED (" + members + "), online_emails AS (" + onlineSource + "), " +
+		"traffic_sources AS MATERIALIZED (" + inboundDisplayTrafficSources + "), " +
 		fmt.Sprintf(inboundBadgePageQuery, collation, attribution, digest)
-	err = db.Raw(query, ib.Id, ib.UserId, string(onlineJSON), ib.Id, ib.Id, ib.Id, freshSince,
+	scope := []int{ib.Id}
+	err = db.Raw(query, ib.Id, ib.UserId, string(onlineJSON), scope, scope, freshSince,
 		ib.Enable, now, now, expires, quota, string(q.Category), q.PageSize, q.Offset).Scan(&records).Error
 	if err != nil {
 		return inboundBadgeRows{}, err
@@ -130,7 +136,7 @@ func (s *InboundService) readInboundBadgePage(db *gorm.DB, ib *model.Inbound, q 
 	rows := inboundBadgeRows{items: make([]inbounddetails.InboundBadgeClient, 0, len(records))}
 	for _, row := range records {
 		if row.NeedsGoFold {
-			return s.legacyInboundBadgePage(db, ib, q, online, now, expires, quota)
+			return s.legacyInboundBadgePage(db, ib, q, online, now, freshSince, expires, quota)
 		}
 		rows.total = row.Total
 		if row.Total > 0 {
@@ -178,15 +184,7 @@ FROM json_array_elements((SELECT CASE WHEN json_typeof(clients) = 'array' THEN c
 WHERE json_typeof(member) = 'object'`
 
 const inboundBadgePageQuery = `
-traffic_sources AS MATERIALIZED (
-  SELECT t.id, t.email, t.up, t.down, t.total, t.expiry_time, 0 AS priority
-  FROM client_traffics t WHERE t.inbound_id = ?
-  UNION ALL
-  SELECT t.id, t.email, t.up, t.down, t.total, t.expiry_time, 1 AS priority
-  FROM client_inbounds ci JOIN clients c ON c.id = ci.client_id
-  JOIN client_traffics t ON t.email = c.email
-  WHERE ci.inbound_id = ? AND COALESCE(t.inbound_id, 0) <> ?
-), fold_check AS MATERIALIZED (
+fold_check AS MATERIALIZED (
   SELECT EXISTS (SELECT 1 FROM members WHERE OCTET_LENGTH(email) <> LENGTH(email))
     OR EXISTS (SELECT 1 FROM traffic_sources WHERE OCTET_LENGTH(email) <> LENGTH(email)) AS needs_go_fold
 ), ranked AS MATERIALIZED (
@@ -239,7 +237,7 @@ const postgresBadgeAttribution = `attributed AS MATERIALIZED (
   WHERE NOT (SELECT needs_go_fold FROM fold_check)
 )`
 
-func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, q inbounddetails.Query, online []string, now, expires, quota int64) (inboundBadgeRows, error) {
+func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, q inbounddetails.Query, online []string, now, freshSince, expires, quota int64) (inboundBadgeRows, error) {
 	var projection struct {
 		Settings string
 	}
@@ -256,21 +254,11 @@ func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, 
 	if len(clients) == 0 || clients[0] != '[' {
 		return inboundBadgeRows{}, nil
 	}
-	if err := attachClientStats(db, []*model.Inbound{ib}, summaryTrafficColumns...); err != nil {
+	byInbound, err := indexInboundDisplayTraffic(db, []int{ib.Id}, freshSince)
+	if err != nil {
 		return inboundBadgeRows{}, err
 	}
-	if _, err := s.loadBackfilledClientStats(db, []*model.Inbound{ib}, summaryTrafficColumns...); err != nil {
-		return inboundBadgeRows{}, err
-	}
-	if err := overlayInboundSummaryTraffic(db, []*model.Inbound{ib}); err != nil {
-		return inboundBadgeRows{}, err
-	}
-	traffic := make(map[string]inboundsummary.Traffic, len(ib.ClientStats))
-	for _, row := range ib.ClientStats {
-		traffic[strings.ToLower(row.Email)] = inboundsummary.Traffic{
-			Email: row.Email, Total: row.Total, Up: row.Up, Down: row.Down, ExpiryTime: row.ExpiryTime,
-		}
-	}
+	traffic := byInbound[ib.Id]
 	onlineSet := make(map[string]struct{}, len(online))
 	for _, email := range online {
 		onlineSet[email] = struct{}{}

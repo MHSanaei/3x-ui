@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +140,84 @@ func TestInboundBadgeClientsFoldMemberAndStoredTraffic(t *testing.T) {
 	cancel()
 	if _, err := svc.GetInboundBadgeClients(ctx, 1, inbound.Id, q); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled badge request returned %v", err)
+	}
+}
+
+func TestInboundBadgeClientsMatchSummaryForCaseVariants(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	originalClock := db.NowFunc
+	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
+	db.NowFunc = func() time.Time { return now }
+	t.Cleanup(func() { db.NowFunc = originalClock })
+
+	const settings = `{"clients":[{"email":"aLiCe","enable":true}]}`
+	inbounds := []model.Inbound{
+		{UserId: 1, Port: 10001, Enable: true, Tag: "upper", Protocol: model.VLESS, Settings: settings},
+		{UserId: 1, Port: 10002, Enable: true, Tag: "lower", Protocol: model.VLESS, Settings: settings},
+		{UserId: 1, Port: 10003, Enable: true, Tag: "shared", Protocol: model.VLESS, Settings: settings},
+		{UserId: 1, Port: 10004, Enable: true, Tag: "unicode-fallback", Protocol: model.VLESS,
+			Settings: `{"clients":[{"email":"aLiCe","enable":true},{"email":"کاربر","enable":true}]}`},
+	}
+	if err := db.Create(&inbounds).Error; err != nil {
+		t.Fatal(err)
+	}
+	clients := []model.ClientRecord{{Email: "Alice"}, {Email: "alice"}}
+	if err := db.Create(&clients).Error; err != nil {
+		t.Fatal(err)
+	}
+	links := []model.ClientInbound{
+		{InboundId: inbounds[0].Id, ClientId: clients[1].Id},
+		{InboundId: inbounds[1].Id, ClientId: clients[0].Id},
+		{InboundId: inbounds[2].Id, ClientId: clients[1].Id},
+		{InboundId: inbounds[2].Id, ClientId: clients[0].Id},
+		{InboundId: inbounds[3].Id, ClientId: clients[1].Id},
+		{InboundId: inbounds[3].Id, ClientId: clients[0].Id},
+	}
+	if err := db.Create(&links).Error; err != nil {
+		t.Fatal(err)
+	}
+	counters := []xray.ClientTraffic{
+		{InboundId: inbounds[0].Id, Email: "Alice", Total: 100},
+		{InboundId: inbounds[1].Id, Email: "ALICE", Total: 100, Up: 100},
+		{InboundId: inbounds[1].Id, Email: "alice", Total: 100, Up: 10},
+	}
+	if err := db.Create(&counters).Error; err != nil {
+		t.Fatal(err)
+	}
+	globals := []model.ClientGlobalTraffic{
+		{MasterGuid: "fresh-up", Email: "Alice", Up: 60, UpdatedAt: now.UnixMilli()},
+		{MasterGuid: "fresh-down", Email: "Alice", Down: 40, UpdatedAt: now.UnixMilli()},
+		{MasterGuid: "stale-lower", Email: "alice", Up: 1000, UpdatedAt: globalTrafficFreshSince(now) - 1},
+	}
+	if err := db.Create(&globals).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	counts, err := svc.GetInboundSummaries(t.Context(), 1)
+	if err != nil || len(counts) != len(inbounds) {
+		t.Fatalf("summary rows: %+v, %v", counts, err)
+	}
+	for _, row := range counts {
+		total, depleted := 1, 0
+		if row.Tag == "upper" {
+			depleted = 1
+		}
+		if row.Tag == "unicode-fallback" {
+			total = 2
+		}
+		if row.Counts.Total != total || row.Counts.Depleted != depleted || row.Counts.Active != total-depleted {
+			t.Errorf("%s: summary counts = %+v, want %d total and %d depleted", row.Tag, row.Counts, total, depleted)
+		}
+		for _, check := range []struct {
+			category inbounddetails.Category
+			count    int
+		}{{inbounddetails.Active, total - depleted}, {inbounddetails.Depleted, depleted}} {
+			page, err := svc.GetInboundBadgeClients(t.Context(), 1, row.ID, inbounddetails.Query{Category: check.category, Page: 1, PageSize: 50})
+			if err != nil || !page.Available || page.Total != check.count || len(page.Items) != check.count || page.ObservedAt != now.UnixMilli() {
+				t.Errorf("%s/%s badge = %+v, %v, want %d matches", row.Tag, check.category, page, err, check.count)
+			}
+		}
 	}
 }
 
@@ -286,7 +365,7 @@ func TestInboundSummaryRejectsIncompleteGlobalOverlay(t *testing.T) {
 			batches := 0
 			if stage == "freshness probe" {
 				if err := db.Callback().Row().Before("gorm:row").Register("test:fail_overlay_probe", func(tx *gorm.DB) {
-					if tx.Statement.SQL.String() != "" {
+					if strings.Contains(tx.Statement.SQL.String(), "client_global_traffics") {
 						_ = tx.AddError(injected)
 					}
 				}); err != nil {

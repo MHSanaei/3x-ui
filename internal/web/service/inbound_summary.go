@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -17,8 +16,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
-
-var summaryTrafficColumns = []string{"inbound_id", "email", "up", "down", "total", "expiry_time"}
 
 // GetInboundSummaries returns one compact row per owned inbound.
 func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([]inboundsummary.Row, error) {
@@ -36,24 +33,19 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 		return rows, nil
 	}
 	db = db.WithContext(ctx)
-	tracked := make([]*model.Inbound, 0, len(inbounds))
+	tracked := make([]int, 0, len(inbounds))
 	for _, ib := range inbounds {
-		if inboundSummaryTracksClients(ib.Protocol) {
-			tracked = append(tracked, ib)
+		if ib.Enable && inboundSummaryTracksClients(ib.Protocol) {
+			tracked = append(tracked, ib.Id)
 		}
 	}
-	if err = attachClientStats(db, tracked, summaryTrafficColumns...); err != nil {
-		return nil, err
-	}
-	if _, err = s.loadBackfilledClientStats(db, tracked, summaryTrafficColumns...); err != nil {
-		return nil, err
-	}
-	if err = overlayInboundSummaryTraffic(db, tracked); err != nil {
+	now := db.NowFunc()
+	trafficByInbound, err := indexInboundDisplayTraffic(db, tracked, globalTrafficFreshSince(now))
+	if err != nil {
 		return nil, err
 	}
 	s.annotateFallbackParents(db, inbounds)
 
-	now := db.NowFunc().UnixMilli()
 	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
 	onlineSets := make(map[string]map[string]struct{}, len(onlineByGUID))
 	for _, ib := range inbounds {
@@ -85,18 +77,7 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 					onlineSets[effectiveGUID] = online
 				}
 			}
-			var traffic map[string]inboundsummary.Traffic
-			if ib.Enable && len(ib.ClientStats) > 0 {
-				traffic = make(map[string]inboundsummary.Traffic, len(ib.ClientStats))
-				for _, stats := range ib.ClientStats {
-					if stats.Email != "" {
-						traffic[strings.ToLower(stats.Email)] = inboundsummary.Traffic{
-							Up: stats.Up, Down: stats.Down, Total: stats.Total, ExpiryTime: stats.ExpiryTime,
-						}
-					}
-				}
-			}
-			counts, onlineCount := inboundsummary.RollupIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), traffic, online, now, settings.expireDiff, settings.trafficDiff)
+			counts, onlineCount := inboundsummary.RollupIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), trafficByInbound[ib.Id], online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
 			row.Counts, row.OnlineAttribution = counts, attribution
 			if includeOnline {
 				row.Online = new(onlineCount)
@@ -137,24 +118,6 @@ func readInboundSummarySettings(db *gorm.DB) (inboundSummarySettings, error) {
 		order: values["inboundListOrder"], guid: values["panelGuid"],
 		expireDiff: expire * (24 * time.Hour).Milliseconds(), trafficDiff: traffic << 30,
 	}, nil
-}
-
-func overlayInboundSummaryTraffic(db *gorm.DB, inbounds []*model.Inbound) error {
-	if !slices.ContainsFunc(inbounds, func(ib *model.Inbound) bool { return len(ib.ClientStats) != 0 }) {
-		return nil
-	}
-	freshSince := globalTrafficFreshSince(db.NowFunc())
-	fresh, err := queryFreshGlobalTraffic(db, freshSince)
-	if err != nil {
-		return fmt.Errorf("check fresh global traffic: %w", err)
-	}
-	if !fresh {
-		return nil
-	}
-	if err := applyFreshGlobalTraffic(db, inboundClientStatsPointers(inbounds), freshSince); err != nil {
-		return fmt.Errorf("read fresh global traffic: %w", err)
-	}
-	return nil
 }
 
 func inboundSummaryPresence(guid string) (map[string][]string, map[string][]string) {
