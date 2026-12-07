@@ -1,10 +1,14 @@
 import { useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { ConfigProvider } from 'antd';
+import i18next from 'i18next';
 import { expect, waitFor, within } from 'storybook/test';
 import { MemoryRouter } from 'react-router';
 
 import { ThemeProvider } from '@/hooks/useTheme';
+import { SizeFormatter } from '@/utils';
+import faIR from '../../../../internal/web/translation/fa-IR.json';
 import ClientsPage from './ClientsPage';
 
 const api = '/panel/api/clients';
@@ -19,9 +23,9 @@ let copied = '';
 const lookedUp: string[][] = [];
 const viewedPages: number[] = [];
 
-function Fixture() {
+function Fixture({ width, rtl = false }: { width?: number; rtl?: boolean }) {
   const [query] = useState(() => new QueryClient());
-  return (
+  const content = (
     <QueryClientProvider client={query}>
       <MemoryRouter initialEntries={['/panel/clients']}>
         <ThemeProvider>
@@ -29,6 +33,15 @@ function Fixture() {
         </ThemeProvider>
       </MemoryRouter>
     </QueryClientProvider>
+  );
+  return (
+    <div
+      data-testid="clients-layout-shell"
+      dir={rtl ? 'rtl' : 'ltr'}
+      style={width ? { width } : undefined}
+    >
+      {rtl ? <ConfigProvider direction="rtl">{content}</ConfigProvider> : content}
+    </div>
   );
 }
 
@@ -141,5 +154,240 @@ export const CrossPageExport: Story = {
     await expect(lookedUp.map((batch) => [...batch].sort())).toEqual([
       [1, 2, 3, 11].map((id) => clients[id - 1]!.email).sort(),
     ]);
+  },
+};
+
+const NOW = Date.now();
+const DAY_MS = 86_400_000;
+const WORST_CASE_GROUPS = ['enterprise-production-cluster', 'standard-tier-eu'];
+const WORST_CASE_INBOUNDS = [
+  { id: 1, tag: 'inbound-443', remark: 'VLESS-Reality-Frankfurt-Primary-Edge', protocol: 'vless' },
+  { id: 2, tag: 'inbound-8443', remark: 'Trojan-WS-TLS-Singapore-Backup', protocol: 'trojan' },
+  { id: 3, tag: 'inbound-9443', remark: 'Shadowsocks-2022-Tokyo-Relay', protocol: 'shadowsocks' },
+  { id: 4, tag: 'inbound-10443', remark: 'Hysteria2-Amsterdam-HighSpeed', protocol: 'hysteria2' },
+];
+const WORST_CASE_CLIENTS = [
+  {
+    id: 1,
+    email: 'online-active-user.very-long-address@enterprise.example.test',
+    subId: 'sub-enterprise-long-identifier-00001',
+    comment: 'Primary production workstation with multi-region routing and long notes',
+    enable: true,
+    group: WORST_CASE_GROUPS[0],
+    inboundIds: [1, 2, 3, 4],
+    totalGB: 1024 * SizeFormatter.ONE_GB,
+    expiryTime: NOW + 25 * DAY_MS,
+    traffic: {
+      up: 450 * SizeFormatter.ONE_GB,
+      down: 549 * SizeFormatter.ONE_GB,
+      lastOnline: NOW - 60_000,
+    },
+  },
+  {
+    id: 2,
+    email: 'depleting-soon-client.account@enterprise.example.test',
+    subId: 'sub-expiring-identifier-00002',
+    comment: 'Approaching quota and expiry threshold',
+    enable: true,
+    group: WORST_CASE_GROUPS[1],
+    inboundIds: [1, 2, 3],
+    totalGB: 100 * SizeFormatter.ONE_GB,
+    expiryTime: NOW + 2 * DAY_MS,
+    traffic: {
+      up: 12 * SizeFormatter.ONE_GB,
+      down: 85 * SizeFormatter.ONE_GB,
+      lastOnline: NOW - 300_000,
+    },
+  },
+  {
+    id: 3,
+    email: 'depleted-quota-user@enterprise.example.test',
+    subId: 'sub-depleted-00003',
+    comment: 'Quota reached',
+    enable: true,
+    group: WORST_CASE_GROUPS[0],
+    inboundIds: [2],
+    totalGB: 50 * SizeFormatter.ONE_GB,
+    expiryTime: NOW - 3 * DAY_MS,
+    traffic: {
+      up: 10 * SizeFormatter.ONE_GB,
+      down: 40 * SizeFormatter.ONE_GB,
+      lastOnline: NOW - DAY_MS,
+    },
+  },
+  {
+    id: 4,
+    email: 'disabled-unlimited-user@enterprise.example.test',
+    subId: 'sub-disabled-00004',
+    comment: 'Temporarily paused',
+    enable: false,
+    group: '',
+    inboundIds: [1, 4],
+    totalGB: 0,
+    expiryTime: 0,
+    traffic: {
+      up: 2 * SizeFormatter.ONE_GB,
+      down: 8 * SizeFormatter.ONE_GB,
+      lastOnline: 0,
+    },
+  },
+];
+
+function mockWorstCaseClientsApi(pinned: boolean) {
+  const originalFetch = window.fetch;
+  const originalFilters = localStorage.getItem('clientsFilterState');
+  const originalPinned = localStorage.getItem('sidebar-pinned');
+  const originalHidden = localStorage.getItem('clientsHiddenColumns');
+  localStorage.removeItem('clientsFilterState');
+  localStorage.removeItem('clientsHiddenColumns');
+  localStorage.setItem('sidebar-pinned', pinned ? 'true' : 'false');
+
+  window.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (url.pathname === api + '/list/paged') {
+      return response({
+        items: WORST_CASE_CLIENTS,
+        total: WORST_CASE_CLIENTS.length,
+        filtered: WORST_CASE_CLIENTS.length,
+        page: 1,
+        pageSize: 25,
+        groups: WORST_CASE_GROUPS,
+      });
+    }
+    if (url.pathname === '/panel/api/inbounds/options') {
+      return response(WORST_CASE_INBOUNDS);
+    }
+    if (url.pathname === api + '/onlines') {
+      return response([WORST_CASE_CLIENTS[0]!.email]);
+    }
+    if (url.pathname === '/panel/api/setting/defaultSettings') {
+      return response({
+        subEnable: true,
+        subURI: prefix,
+        pageSize: 25,
+        expireDiff: 5,
+        trafficDiff: 10,
+      });
+    }
+    if (url.pathname === '/panel/api/setting/all') return response({});
+    if (url.pathname === '/csrf-token') return response('story-token');
+    if (url.pathname.startsWith('/panel/api/')) return response([]);
+    return originalFetch(input, init);
+  };
+
+  return () => {
+    window.fetch = originalFetch;
+    if (originalFilters === null) localStorage.removeItem('clientsFilterState');
+    else localStorage.setItem('clientsFilterState', originalFilters);
+    if (originalPinned === null) localStorage.removeItem('sidebar-pinned');
+    else localStorage.setItem('sidebar-pinned', originalPinned);
+    if (originalHidden === null) localStorage.removeItem('clientsHiddenColumns');
+    else localStorage.setItem('clientsHiddenColumns', originalHidden);
+  };
+}
+
+async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
+  const tableContent = canvasElement.querySelector<HTMLElement>('.ant-table-content');
+  expect(tableContent).not.toBeNull();
+  const contentRect = tableContent!.getBoundingClientRect();
+
+  // Allow 1px subpixel rounding tolerance across zoom/DPR levels.
+  expect(tableContent!.scrollWidth).toBeLessThanOrEqual(tableContent!.clientWidth + 1);
+
+  const headers = Array.from(tableContent!.querySelectorAll<HTMLElement>('thead th'));
+  const lastHeader = headers[headers.length - 1];
+  expect(lastHeader).toBeDefined();
+  const lastHeaderRect = lastHeader!.getBoundingClientRect();
+  expect(lastHeaderRect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
+  expect(lastHeaderRect.right).toBeLessThanOrEqual(contentRect.right + 1);
+
+  const firstRow = tableContent!.querySelector<HTMLElement>('tbody tr.ant-table-row');
+  expect(firstRow).not.toBeNull();
+  const actionButtons = Array.from(
+    firstRow!.querySelectorAll<HTMLElement>('td:nth-child(2) button'),
+  );
+  expect(actionButtons).toHaveLength(5);
+  for (const btn of actionButtons) {
+    const rect = btn.getBoundingClientRect();
+    expect(rect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
+    expect(rect.right).toBeLessThanOrEqual(contentRect.right + 1);
+  }
+
+  for (const cell of Array.from(
+    tableContent!.querySelectorAll<HTMLElement>('.client-traffic-cell'),
+  )) {
+    const used = cell.querySelector<HTMLElement>('.client-traffic-cell-used');
+    const bar = cell.querySelector<HTMLElement>('.client-traffic-cell-bar');
+    const limit = cell.querySelector<HTMLElement>('.client-traffic-cell-limit');
+    expect(used && bar && limit).toBeTruthy();
+    const usedRect = used!.getBoundingClientRect();
+    const barRect = bar!.getBoundingClientRect();
+    const limitRect = limit!.getBoundingClientRect();
+    const isRtl = getComputedStyle(cell).direction === 'rtl';
+    if (isRtl) {
+      expect(barRect.right).toBeLessThanOrEqual(usedRect.left + 1);
+      expect(limitRect.right).toBeLessThanOrEqual(barRect.left + 1);
+    } else {
+      expect(usedRect.right).toBeLessThanOrEqual(barRect.left + 1);
+      expect(barRect.right).toBeLessThanOrEqual(limitRect.left + 1);
+    }
+  }
+}
+
+export const DesktopLayoutFit: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockWorstCaseClientsApi(true),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    await expect(canvas.getByText('+3')).toBeVisible();
+
+    // 1920px with pinned 220px sidebar fits all columns including Duration.
+    await assertTableFitsWithoutOverflow(canvasElement);
+
+    // Narrow desktop retains horizontal scrolling instead of crushing columns.
+    const shell = canvas.getByTestId('clients-layout-shell');
+    shell.style.width = '1024px';
+    await waitFor(() => {
+      const tableContent = canvasElement.querySelector<HTMLElement>('.ant-table-content');
+      expect(tableContent!.scrollWidth).toBeGreaterThan(tableContent!.clientWidth);
+    });
+  },
+};
+
+export const DesktopLayoutFitCollapsed1536: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1536} />,
+  beforeEach: () => mockWorstCaseClientsApi(false),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    await expect(canvas.getByText('+3')).toBeVisible();
+    const sider = canvasElement.querySelector<HTMLElement>('.ant-layout-sider');
+    expect(sider?.getBoundingClientRect().width).toBeLessThanOrEqual(80);
+    await assertTableFitsWithoutOverflow(canvasElement);
+  },
+};
+
+export const DesktopLayoutFitRTL: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} rtl />,
+  beforeEach: async () => {
+    const cleanupApi = mockWorstCaseClientsApi(true);
+    const originalLng = i18next.language;
+    if (!i18next.hasResourceBundle('fa-IR', 'translation')) {
+      i18next.addResourceBundle('fa-IR', 'translation', faIR, true, true);
+    }
+    await i18next.changeLanguage('fa-IR');
+    return async () => {
+      await i18next.changeLanguage(originalLng);
+      cleanupApi();
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    await assertTableFitsWithoutOverflow(canvasElement);
   },
 };
