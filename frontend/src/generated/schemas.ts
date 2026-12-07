@@ -4527,6 +4527,60 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "InboundBadgeClient": {
+    "properties": {
+      "comment": {
+        "type": "string"
+      },
+      "email": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "comment",
+      "email"
+    ],
+    "type": "object"
+  },
+  "InboundBadgePage": {
+    "properties": {
+      "available": {
+        "type": "boolean"
+      },
+      "hasMore": {
+        "type": "boolean"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/InboundBadgeClient"
+        },
+        "type": "array"
+      },
+      "observedAt": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "page": {
+        "type": "integer"
+      },
+      "pageSize": {
+        "type": "integer"
+      },
+      "total": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "available",
+      "hasMore",
+      "items",
+      "observedAt",
+      "page",
+      "pageSize",
+      "total"
+    ],
+    "type": "object"
+  },
   "InboundClientIps": {
     "description": "InboundClientIps stores IP addresses associated with inbound clients for access control.",
     "properties": {

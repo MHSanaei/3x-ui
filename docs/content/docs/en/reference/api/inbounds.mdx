@@ -123,6 +123,9 @@ _openapi:
         to 50 tunnel peers.
       url: '#load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers'
     - depth: 2
+      title: Page through an owned inbound’s client badge.
+      url: '#page-through-an-owned-inbounds-client-badge'
+    - depth: 2
       title: Stream the source pages for a WireGuard or AmneziaWG peer export.
       url: '#stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export'
     - depth: 2
@@ -290,6 +293,8 @@ _openapi:
       - content: Load inbound information and the first compatible client or a page of
           up to 50 tunnel peers.
         id: load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers
+      - content: Page through an owned inbound’s client badge.
+        id: page-through-an-owned-inbounds-client-badge
       - content: Stream the source pages for a WireGuard or AmneziaWG peer export.
         id: stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export
       - content: Create a new inbound. Send the full inbound payload (protocol, port,
@@ -367,6 +372,10 @@ _openapi:
           clients. Peer pages preserve stored order and return the total peer
           count and absolute offset.
         heading: load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers
+      - content: Returns email and comment only, in stored membership order. Each page
+          reflects a fresh observation. An unavailable online page is distinct
+          from a measured empty result.
+        heading: page-through-an-owned-inbounds-client-badge
       - content: Returns newline-delimited InboundInfoPage objects from one stored
           snapshot. Each contains at most 50 peers. Export consumers must check
           offsets and the total before publishing a completed download.
@@ -386,7 +395,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
     </>
   );
 }

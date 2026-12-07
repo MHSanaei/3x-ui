@@ -18,6 +18,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+var summaryTrafficColumns = []string{"inbound_id", "email", "up", "down", "total", "expiry_time"}
+
 // GetInboundSummaries returns one compact row per owned inbound.
 func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([]inboundsummary.Row, error) {
 	db := database.GetDB()
@@ -40,11 +42,10 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 			tracked = append(tracked, ib)
 		}
 	}
-	columns := []string{"inbound_id", "email", "up", "down", "total", "expiry_time"}
-	if err = attachClientStats(db, tracked, columns...); err != nil {
+	if err = attachClientStats(db, tracked, summaryTrafficColumns...); err != nil {
 		return nil, err
 	}
-	if _, err = s.loadBackfilledClientStats(db, tracked, columns...); err != nil {
+	if _, err = s.loadBackfilledClientStats(db, tracked, summaryTrafficColumns...); err != nil {
 		return nil, err
 	}
 	if err = overlayInboundSummaryTraffic(db, tracked); err != nil {
@@ -200,29 +201,35 @@ func inboundSummaryMemberships(settings string) []inboundsummary.Membership {
 	}
 	members := make([]inboundsummary.Membership, 0, len(projection.Clients))
 	for _, raw := range projection.Clients {
-		var fields struct {
-			Email   string `json:"email"`
-			Enabled any    `json:"enable"`
+		if member, ok := decodeSummaryMembership(raw); ok {
+			members = append(members, member)
 		}
-		// Slim settings discard non-object members; a malformed email still counts in the total.
-		if len(raw) == 0 || raw[0] != '{' {
-			continue
-		}
-		_ = json.Unmarshal(raw, &fields)
-		enabled := true
-		switch value := fields.Enabled.(type) {
-		case nil:
-			enabled = false
-		case bool:
-			enabled = value
-		case string:
-			enabled = value != ""
-		case float64:
-			enabled = value != 0
-		}
-		members = append(members, inboundsummary.Membership{Email: fields.Email, Enabled: enabled})
 	}
 	return members
+}
+
+func decodeSummaryMembership(raw json.RawMessage) (inboundsummary.Membership, bool) {
+	// Slim settings discard non-object members; a malformed email still counts in the total.
+	if len(raw) == 0 || raw[0] != '{' {
+		return inboundsummary.Membership{}, false
+	}
+	var fields struct {
+		Email   string `json:"email"`
+		Enabled any    `json:"enable"`
+	}
+	_ = json.Unmarshal(raw, &fields)
+	enabled := true
+	switch value := fields.Enabled.(type) {
+	case nil:
+		enabled = false
+	case bool:
+		enabled = value
+	case float64:
+		enabled = value != 0
+	case string:
+		enabled = value != ""
+	}
+	return inboundsummary.Membership{Email: fields.Email, Enabled: enabled}, true
 }
 
 func inboundSummaryOnline(ib *model.Inbound, observed bool, tags []string, hasEmails bool) (bool, string) {

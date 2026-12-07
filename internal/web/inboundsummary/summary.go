@@ -90,34 +90,42 @@ func RollupIndexed(enabled bool, memberships []Membership, byEmail map[string]Tr
 	counts := Counts{Total: len(memberships)}
 	onlineCount := 0
 	for _, client := range memberships {
-		if client.Email == "" {
-			continue
-		}
-		if !enabled {
+		stats := byEmail[strings.ToLower(client.Email)]
+		category, expiring := Classify(enabled, client, stats, now, expireDiff, trafficDiff)
+		switch category {
+		case "disabled":
 			counts.Disabled++
-			continue
-		}
-		stats, found := byEmail[strings.ToLower(client.Email)]
-		// Use the same numeric representation as the legacy JavaScript counter arithmetic.
-		usage := float64(stats.Up) + float64(stats.Down)
-		exhausted := found && stats.Total > 0 && usage >= float64(stats.Total)
-		expired := found && stats.ExpiryTime > 0 && stats.ExpiryTime <= now
-		if expired || exhausted {
+		case "depleted":
 			counts.Depleted++
-			continue
-		}
-		if !client.Enabled {
-			counts.Disabled++
-			continue
-		}
-		counts.Active++
-		if _, found := online[client.Email]; found {
-			onlineCount++
-		}
-		if found && ((stats.ExpiryTime > 0 && stats.ExpiryTime-now < expireDiff) ||
-			(stats.Total > 0 && float64(stats.Total)-usage < float64(trafficDiff))) {
-			counts.Expiring++
+		case "active":
+			counts.Active++
+			if _, found := online[client.Email]; found {
+				onlineCount++
+			}
+			if expiring {
+				counts.Expiring++
+			}
 		}
 	}
 	return counts, onlineCount
+}
+
+// Classify keeps missing traffic active unless the inbound or membership is disabled.
+func Classify(enabled bool, client Membership, stats Traffic, now, expireDiff, trafficDiff int64) (string, bool) {
+	switch {
+	case client.Email == "":
+		return "", false
+	case !enabled:
+		return "disabled", false
+	}
+	usage := float64(stats.Up) + float64(stats.Down)
+	if (stats.Total > 0 && usage >= float64(stats.Total)) ||
+		(stats.ExpiryTime > 0 && stats.ExpiryTime <= now) {
+		return "depleted", false
+	}
+	if !client.Enabled {
+		return "disabled", false
+	}
+	return "active", (stats.ExpiryTime > 0 && stats.ExpiryTime-now < expireDiff) ||
+		(stats.Total > 0 && float64(stats.Total)-usage < float64(trafficDiff))
 }

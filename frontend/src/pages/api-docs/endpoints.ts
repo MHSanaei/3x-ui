@@ -460,6 +460,33 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/inbounds/:id/clients',
+        summary: 'Page through an owned inbound’s client badge.',
+        description:
+          'Returns email and comment only, in stored membership order. Each page reflects a fresh observation. An unavailable online page is distinct from a measured empty result.',
+        params: [
+          { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' },
+          {
+            name: 'category',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'all, active, disabled, depleted, expiring, or online.',
+          },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+          {
+            name: 'pageSize',
+            in: 'query',
+            type: 'integer',
+            optional: true,
+            defaultValue: 50,
+            desc: 'Maximum 100.',
+          },
+        ],
+        responseSchema: 'InboundBadgePage',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/inbounds/:id/peerExport',
         summary: 'Stream the source pages for a WireGuard or AmneziaWG peer export.',
         description:

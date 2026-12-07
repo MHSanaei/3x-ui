@@ -13,6 +13,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/inbounddetails"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -31,7 +32,7 @@ func TestInboundSummaryBackfillsSharedTrafficAndUsesFreshOverlay(t *testing.T) {
 	initInboundSummaryTestDB(t)
 	db := database.GetDB()
 	client := model.Client{Email: "shared", ID: "f261ce67-1820-45ac-a4d0-022d283a2db7", Enable: true}
-	settings := fmt.Sprintf(`{"clients":[{"email":%q,"enable":true}]}`, client.Email)
+	settings := `{"clients":[{"email":"ShArEd","enable":true,"comment":"یادداشت"}]}`
 	inbounds := []model.Inbound{
 		{UserId: 1, Enable: true, Tag: "home", Protocol: model.VLESS, Settings: settings},
 		{UserId: 1, Enable: true, Tag: "sibling", Protocol: model.VLESS, Settings: settings},
@@ -72,6 +73,14 @@ func TestInboundSummaryBackfillsSharedTrafficAndUsesFreshOverlay(t *testing.T) {
 			t.Errorf("%s: got %+v want %+v", row.Tag, row.Counts, want)
 		}
 	}
+	query, err := inbounddetails.Parse("depleted", "1", "50")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badge, err := svc.GetInboundBadgeClients(t.Context(), 1, inbounds[1].Id, query)
+	if err != nil || badge.Total != 1 || len(badge.Items) != 1 || badge.Items[0].Email != "ShArEd" {
+		t.Fatalf("shared badge did not match the summary: %+v, %v", badge, err)
+	}
 	if err := db.Delete(&globals[1]).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +97,48 @@ func TestInboundSummaryBackfillsSharedTrafficAndUsesFreshOverlay(t *testing.T) {
 	cancel()
 	if _, err := svc.GetInboundSummaries(ctx, 1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled summary returned %v, want canceled", err)
+	}
+}
+
+func TestInboundBadgeClientsFoldMemberAndStoredTraffic(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	now := db.NowFunc().UnixMilli()
+	inbound := model.Inbound{
+		UserId: 1, Tag: "folded-badge", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"kelvin","enable":true},{"email":"\u0130nbound","enable":true}]}`,
+	}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	traffic := []xray.ClientTraffic{
+		{InboundId: inbound.Id, Email: "Kelvin", Total: 10, Up: 10},
+		{InboundId: inbound.Id, Email: "inbound", ExpiryTime: now - 1},
+	}
+	if err := db.Create(&traffic).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	q, err := inbounddetails.Parse("depleted", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := svc.GetInboundBadgeClients(t.Context(), 1, inbound.Id, q)
+	if err != nil || page.Total != 2 || len(page.Items) != 2 ||
+		page.Items[0].Email != "kelvin" || page.Items[1].Email != "İnbound" {
+		t.Fatalf("badge did not preserve folded identities and original order: %+v, %v", page, err)
+	}
+	if err := db.Model(&inbound).Update("settings", `{"clients":[{"email":"kelvin","enable":true}]}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	page, err = svc.GetInboundBadgeClients(t.Context(), 1, inbound.Id, q)
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Email != "kelvin" {
+		t.Fatalf("stored Unicode traffic identity did not match an ASCII member: %+v, %v", page, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.GetInboundBadgeClients(ctx, 1, inbound.Id, q); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled badge request returned %v", err)
 	}
 }
 

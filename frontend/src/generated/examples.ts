@@ -1271,6 +1271,24 @@ export const EXAMPLES: Record<string, unknown> = {
     "trafficResetDay": 1,
     "up": 0
   },
+  "InboundBadgeClient": {
+    "comment": "",
+    "email": ""
+  },
+  "InboundBadgePage": {
+    "available": false,
+    "hasMore": false,
+    "items": [
+      {
+        "comment": "",
+        "email": ""
+      }
+    ],
+    "observedAt": 0,
+    "page": 0,
+    "pageSize": 0,
+    "total": 0
+  },
   "InboundClientIps": {
     "clientEmail": "",
     "id": 0,

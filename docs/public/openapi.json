@@ -4553,6 +4553,60 @@
         ],
         "type": "object"
       },
+      "InboundBadgeClient": {
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment",
+          "email"
+        ],
+        "type": "object"
+      },
+      "InboundBadgePage": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InboundBadgeClient"
+            },
+            "type": "array"
+          },
+          "observedAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "pageSize": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "hasMore",
+          "items",
+          "observedAt",
+          "page",
+          "pageSize",
+          "total"
+        ],
+        "type": "object"
+      },
       "InboundClientIps": {
         "description": "InboundClientIps stores IP addresses associated with inbound clients for access control.",
         "properties": {
@@ -9020,6 +9074,96 @@
                     "inbound": null,
                     "peerOffset": 50,
                     "totalPeers": 120
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/clients": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Page through an owned inbound’s client badge.",
+        "operationId": "get_panel_api_inbounds_id_clients",
+        "description": "Returns email and comment only, in stored membership order. Each page reflects a fresh observation. An unavailable online page is distinct from a measured empty result.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "all, active, disabled, depleted, expiring, or online.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "Maximum 100.",
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundBadgePage"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "available": false,
+                    "hasMore": false,
+                    "items": [
+                      {
+                        "comment": "",
+                        "email": ""
+                      }
+                    ],
+                    "observedAt": 0,
+                    "page": 0,
+                    "pageSize": 0,
+                    "total": 0
                   }
                 }
               }
