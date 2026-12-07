@@ -10,7 +10,6 @@ import {
   Modal,
   Result,
   Row,
-  Skeleton,
   Spin,
   Statistic,
   message,
@@ -800,12 +799,15 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
-            <div>
+            <Spin
+              aria-live="off"
+              spinning={tableState === 'loading'}
+              delay={200}
+              description={t('loading')}
+              size="large"
+            >
               {tableState === 'loading' ? (
-                <div role="status" className="loading-spacer">
-                  {t('loading')}
-                  <Skeleton active />
-                </div>
+                <div className="loading-spacer" />
               ) : tableState === 'error' ? (
                 <Result
                   status="error"
@@ -932,7 +934,7 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
                   </Col>
                 </Row>
               )}
-            </div>
+            </Spin>
           </Layout.Content>
         </Layout>
 
