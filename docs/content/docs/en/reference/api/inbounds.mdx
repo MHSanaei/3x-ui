@@ -361,7 +361,9 @@ _openapi:
       - content: Returns no per-client data. Protocols outside the client badge
           projection, such as Mixed/SOCKS, do not have meaningful client counts.
           A null online count indicates unavailable or partial coverage. A
-          node-attributed count is based on a legacy node-wide report. Admin and
+          node-attributed count is based on a legacy node-wide report.
+          observedAt and optional nextRefreshAt are Unix milliseconds and
+          describe the client expiry thresholds for this observation. Admin and
           node-admin tokens and panel sessions can access this endpoint.
         heading: list-inbound-counters-and-compact-client-counts-for-the-authenticated-panel-user
       - content: Available to panel sessions, admin, node-admin, and node-sync tokens.

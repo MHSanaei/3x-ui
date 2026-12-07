@@ -31,6 +31,7 @@ export const keys = {
     root: () => ['inbounds'] as const,
     slim: () => ['inbounds', 'slim'] as const,
     summary: () => ['inbounds', 'summary'] as const,
+    badges: () => ['inbounds', 'badge'] as const,
     badgeCategory: (id: number, category: string) => ['inbounds', 'badge', id, category] as const,
     badge: (id: number, category: string, page: number, revision: string) =>
       ['inbounds', 'badge', id, category, page, revision] as const,

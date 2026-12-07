@@ -33,6 +33,19 @@ func TestRollupLegacyCounterArithmetic(t *testing.T) {
 	}
 }
 
+func TestObserveSchedulesStrictTimeOnlyTransitions(t *testing.T) {
+	members := []Membership{{"active", true}, {"disabled", false}}
+	traffic := map[string]Traffic{"active": {ExpiryTime: 120}, "disabled": {ExpiryTime: 112}}
+	counts, _, next := ObserveIndexed(true, members, traffic, nil, 100, 10, 0)
+	if counts.Expiring != 0 || next != 111 {
+		t.Fatalf("at 100 got %+v, next %d; want the strict warning boundary at 111", counts, next)
+	}
+	counts, _, next = ObserveIndexed(true, members, traffic, nil, 111, 10, 0)
+	if counts.Expiring != 1 || next != 112 {
+		t.Fatalf("at 111 got %+v, next %d; want disabled-client expiry at 112", counts, next)
+	}
+}
+
 func TestRowDoesNotExposeMemberships(t *testing.T) {
 	b, err := json.Marshal(Row{ID: 1, OnlineAttribution: "pending"})
 	if err != nil {

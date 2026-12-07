@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
+import { isLegacyInboundQuery } from './inboundInvalidation';
 import { getSharedWebSocketClient } from '@/api/websocket';
 import { keys } from '@/api/queryKeys';
 import { isRecentLocalInvalidate } from '@/api/invalidationTracker';
@@ -24,7 +25,10 @@ export function useWebSocketBridge() {
         invalidateTimer = undefined;
         if (!isRecentLocalInvalidate()) {
           for (const type of pendingInvalidations) {
-            queryClient.invalidateQueries({ queryKey: keys[type].root() });
+            queryClient.invalidateQueries({
+              queryKey: keys[type].root(),
+              predicate: type === 'inbounds' ? isLegacyInboundQuery : undefined,
+            });
           }
         }
         pendingInvalidations.clear();

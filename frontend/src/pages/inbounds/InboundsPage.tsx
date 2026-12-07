@@ -111,7 +111,6 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
     tgBotEnable,
     ipLimitEnable,
     refresh,
-    refreshSummary,
     hydrateInbound,
     loadLastOnline,
     applyTrafficEvent,
@@ -175,8 +174,6 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
   useWebSocket({
     traffic: applyTrafficEvent,
     client_stats: applyClientStatsEvent,
-    inbounds: refreshSummary,
-    connected: refreshSummary,
   });
 
   const [formOpen, setFormOpen] = useState(false);

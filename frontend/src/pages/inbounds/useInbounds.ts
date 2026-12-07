@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { invalidateInboundQueries } from '@/api/inboundInvalidation';
 import { HttpUtil } from '@/utils';
 import { fetchInboundDetail } from '@/api/inboundInfo';
 import { parseMsg } from '@/utils/zodValidate';
@@ -547,27 +548,27 @@ export function useInbounds(summaryMode = false) {
         depleted: EMPTY_ONLINE,
         expiring: EMPTY_ONLINE,
         online: EMPTY_ONLINE,
-        onlineAttribution: row.onlineAttribution,
+        onlineAttribution: summaryQuery.isRefetchError ? 'unavailable' : row.onlineAttribution,
         comments: new Map(),
         summary: row.counts,
-        onlineTotal: row.online,
+        onlineTotal: summaryQuery.isRefetchError ? null : row.online,
       };
     }
     return counts;
-  }, [summaryQuery.data]);
+  }, [summaryQuery.data, summaryQuery.isRefetchError]);
   const clientCount = summaryMode ? summaryCounts : legacyCount;
 
   // Adopting fetched data during render (rather than in an effect) keeps the
   // list from painting one frame of the previous data after a refetch.
   const [syncedSlim, setSyncedSlim] = useState<unknown>();
   const listData = summaryMode ? summaryQuery.data : slimQuery.data;
-  if (listData && listData !== syncedSlim) {
+  if ((summaryMode || listData) && listData !== syncedSlim) {
     setSyncedSlim(listData);
     setInboundGeneration((generation) => generation + 1);
     setDbInbounds(
       summaryQuery.data && summaryMode
         ? summaryQuery.data.map(summaryToInbound)
-        : (listData as { protocol: string; id: number }[]).map((row) => new DBInbound(row)),
+        : ((listData ?? []) as { protocol: string; id: number }[]).map((row) => new DBInbound(row)),
     );
   }
 
@@ -608,7 +609,7 @@ export function useInbounds(summaryMode = false) {
     // response carries inboundTags for the routing-rule tag picker, so it
     // needs invalidating too or that list stays stale until a hard refresh.
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: keys.inbounds.root() }),
+      invalidateInboundQueries(queryClient),
       queryClient.invalidateQueries({ queryKey: keys.clients.onlines() }),
       queryClient.invalidateQueries({ queryKey: keys.clients.onlinesByGuid() }),
       queryClient.invalidateQueries({ queryKey: keys.clients.activeInbounds() }),
@@ -616,14 +617,6 @@ export function useInbounds(summaryMode = false) {
       queryClient.invalidateQueries({ queryKey: keys.xray.config() }),
     ]);
   }, [queryClient]);
-  const refreshSummary = useCallback(() => {
-    if (summaryMode) {
-      void queryClient.invalidateQueries(
-        { queryKey: keys.inbounds.summary(), exact: true },
-        { cancelRefetch: false },
-      );
-    }
-  }, [queryClient, summaryMode]);
 
   // Detail actions use the full inbound without widening the summary cache.
   const hydrateInbound = useCallback(
@@ -717,7 +710,7 @@ export function useInbounds(summaryMode = false) {
 
   const applyClientStatsEvent = useCallback(
     (payload: unknown) => {
-      if (!payload || typeof payload !== 'object') return;
+      if (summaryMode || !payload || typeof payload !== 'object') return;
       const p = payload as {
         inbounds?: { id: number; up?: number; down?: number; total?: number; enable?: boolean }[];
         clients?: {
@@ -750,7 +743,7 @@ export function useInbounds(summaryMode = false) {
           enable?: boolean;
         }
       >();
-      if (!summaryMode && Array.isArray(p.clients)) {
+      if (Array.isArray(p.clients)) {
         for (const row of p.clients) {
           if (row && row.email) byEmail.set(row.email, row);
         }
@@ -859,7 +852,6 @@ export function useInbounds(summaryMode = false) {
     ipLimitEnable,
     pageSize,
     refresh,
-    refreshSummary,
     hydrateInbound,
     loadLastOnline,
     applyTrafficEvent,

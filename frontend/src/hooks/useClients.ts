@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { invalidateInboundQueries } from '@/api/inboundInvalidation';
 import { HttpUtil, Msg } from '@/utils';
 import { parseMsg } from '@/utils/zodValidate';
 import type { GroupBulkScope, GroupClientSelection } from '@/api/groupClients';
@@ -332,7 +333,7 @@ export function useClients(options: UseClientsOptions = {}) {
     markLocalInvalidate();
     return Promise.all([
       queryClient.invalidateQueries({ queryKey: keys.clients.root() }),
-      queryClient.invalidateQueries({ queryKey: keys.inbounds.root() }),
+      invalidateInboundQueries(queryClient),
       queryClient.invalidateQueries({ queryKey: keys.xray.config() }),
     ]);
   }, [queryClient]);

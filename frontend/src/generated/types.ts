@@ -1163,7 +1163,9 @@ export interface InboundSummaryRow {
   lastTrafficResetTime: number;
   listen: string;
   network: string;
+  nextRefreshAt?: number;
   nodeId?: number | null;
+  observedAt?: number;
   online?: number | null;
   onlineAttribution: string;
   originNodeGuid: string;

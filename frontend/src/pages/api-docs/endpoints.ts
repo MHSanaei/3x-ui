@@ -401,7 +401,7 @@ export const sections: readonly Section[] = [
         summary:
           'List inbound counters and compact client counts for the authenticated panel user.',
         description:
-          'Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.',
+          'Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. observedAt and optional nextRefreshAt are Unix milliseconds and describe the client expiry thresholds for this observation. Admin and node-admin tokens and panel sessions can access this endpoint.',
         responseSchema: 'InboundSummaryRow',
         responseSchemaArray: true,
       },

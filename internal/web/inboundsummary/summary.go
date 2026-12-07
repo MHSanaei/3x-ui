@@ -42,6 +42,8 @@ type InboundSummaryRow struct {
 	Counts            InboundSummaryCounts    `json:"counts"`
 	Online            *int                    `json:"online"`
 	OnlineAttribution string                  `json:"onlineAttribution"`
+	ObservedAt        int64                   `json:"observedAt,omitempty"`
+	NextRefreshAt     int64                   `json:"nextRefreshAt,omitempty"`
 }
 
 type InboundSummaryFallback struct {
@@ -82,16 +84,27 @@ func RollupOnline(enabled bool, memberships []Membership, traffic []Traffic, onl
 			byEmail[strings.ToLower(stats.Email)] = stats
 		}
 	}
-	return RollupIndexed(enabled, memberships, byEmail, online, now, expireDiff, trafficDiff)
+	counts, onlineCount, _ := ObserveIndexed(enabled, memberships, byEmail, online, now, expireDiff, trafficDiff)
+	return counts, onlineCount
 }
 
-// RollupIndexed consumes traffic indexed by case-folded email.
-func RollupIndexed(enabled bool, memberships []Membership, byEmail map[string]Traffic, online map[string]struct{}, now, expireDiff, trafficDiff int64) (Counts, int) {
+// ObserveIndexed gives the next threshold boundary using traffic indexed by case-folded email.
+func ObserveIndexed(enabled bool, memberships []Membership, byEmail map[string]Traffic, online map[string]struct{}, now, expireDiff, trafficDiff int64) (Counts, int, int64) {
 	counts := Counts{Total: len(memberships)}
 	onlineCount := 0
+	var next int64
 	for _, client := range memberships {
 		stats := byEmail[strings.ToLower(client.Email)]
 		category, expiring := Classify(enabled, client, stats, now, expireDiff, trafficDiff)
+		if enabled && category != "" && category != "depleted" && stats.ExpiryTime > now {
+			boundary := stats.ExpiryTime
+			if category == "active" && !expiring && expireDiff > 0 {
+				boundary = stats.ExpiryTime - expireDiff + 1
+			}
+			if next == 0 || boundary < next {
+				next = boundary
+			}
+		}
 		switch category {
 		case "disabled":
 			counts.Disabled++
@@ -107,7 +120,7 @@ func RollupIndexed(enabled bool, memberships []Membership, byEmail map[string]Tr
 			}
 		}
 	}
-	return counts, onlineCount
+	return counts, onlineCount, next
 }
 
 // Classify keeps missing traffic active unless the inbound or membership is disabled.

@@ -4981,8 +4981,16 @@
           "network": {
             "type": "string"
           },
+          "nextRefreshAt": {
+            "format": "int64",
+            "type": "integer"
+          },
           "nodeId": {
             "nullable": true,
+            "type": "integer"
+          },
+          "observedAt": {
+            "format": "int64",
             "type": "integer"
           },
           "online": {
@@ -8717,7 +8725,7 @@
         ],
         "summary": "List inbound counters and compact client counts for the authenticated panel user.",
         "operationId": "get_panel_api_inbounds_summary",
-        "description": "Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.",
+        "description": "Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. observedAt and optional nextRefreshAt are Unix milliseconds and describe the client expiry thresholds for this observation. Admin and node-admin tokens and panel sessions can access this endpoint.",
         "responses": {
           "200": {
             "description": "Successful response",
@@ -8760,7 +8768,9 @@
                       "lastTrafficResetTime": 0,
                       "listen": "",
                       "network": "",
+                      "nextRefreshAt": 0,
                       "nodeId": null,
+                      "observedAt": 0,
                       "online": null,
                       "onlineAttribution": "",
                       "originNodeGuid": "",
