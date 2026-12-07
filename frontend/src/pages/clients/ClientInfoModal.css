@@ -27,6 +27,52 @@
   display: inline-block;
 }
 
+/* Auto layout widens the table to fit an unbreakable ID, so the ellipsis
+   above never applied and long values pushed the modal off narrow screens. */
+.client-info-table {
+  table-layout: fixed;
+}
+
+.info-copy-value {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  vertical-align: top;
+}
+
+.info-copy-value .info-large-tag {
+  min-width: 0;
+}
+
+.info-copy-value .ant-btn {
+  flex-shrink: 0;
+}
+
+.last-seen-date {
+  white-space: nowrap;
+}
+
+@media (max-width: 575px) {
+  .client-info-table .last-seen {
+    display: block;
+    margin: 4px 0 0;
+  }
+
+  .last-seen-item {
+    display: block;
+  }
+
+  .last-seen-separator {
+    display: none;
+  }
+}
+
+.info-comment-tag {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .hint {
   font-size: 12px;
   opacity: 0.55;
