@@ -73,7 +73,7 @@ func TestInboundSummaryBackfillsSharedTrafficAndUsesFreshOverlay(t *testing.T) {
 			t.Errorf("%s: got %+v want %+v", row.Tag, row.Counts, want)
 		}
 	}
-	query, err := inbounddetails.Parse("depleted", "1", "50")
+	query, err := inbounddetails.Parse("depleted", "1", "50", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestInboundBadgeClientsFoldMemberAndStoredTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &InboundService{}
-	q, err := inbounddetails.Parse("depleted", "", "")
+	q, err := inbounddetails.Parse("depleted", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

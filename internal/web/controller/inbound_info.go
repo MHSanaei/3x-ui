@@ -59,7 +59,7 @@ func (a *InboundController) getInboundBadgeClients(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	id, idErr := strconv.Atoi(c.Param("id"))
-	query, err := inbounddetails.Parse(c.Query("category"), c.Query("page"), c.Query("pageSize"))
+	query, err := inbounddetails.Parse(c.Query("category"), c.Query("page"), c.Query("pageSize"), c.Query("revision"))
 	if idErr != nil || id <= 0 || err != nil {
 		jsonObj(c, nil, fmt.Errorf("invalid inbound badge query"))
 		return

@@ -599,16 +599,33 @@ it('loads only the opened badge page and aborts the next page when the badge clo
   const get = vi.mocked(HttpUtil.get);
   const fallback = get.getMockImplementation();
   const pages: number[] = [];
+  const revisions: (string | undefined)[] = [];
+  const revision = 'a'.repeat(64);
+  let staleNextPage = false;
   let pageSignal: AbortSignal | undefined;
   get.mockImplementation(async (path, params, options) => {
     if (path === '/panel/api/inbounds/summary') return new Msg(true, '', [row]);
     if (path !== '/panel/api/inbounds/1/clients') {
       return (await fallback?.(path, params, options)) ?? new Msg(true, '', []);
     }
-    const query = params as { category: string; page: number };
+    const query = params as { category: string; page: number; revision?: string };
     expect(query.category).toBe('active');
     pages.push(query.page);
+    revisions.push(query.revision);
     pageSignal = options?.signal;
+    if (query.page === 2 && staleNextPage) {
+      return new Msg(true, '', {
+        available: true,
+        page: 2,
+        pageSize: 50,
+        total: 1,
+        hasMore: false,
+        observedAt: 2,
+        revision: 'b'.repeat(64),
+        stale: true,
+        items: [],
+      });
+    }
     if (query.page === 2) return new Promise<Msg>(() => {});
     return new Msg(true, '', {
       available: true,
@@ -617,6 +634,8 @@ it('loads only the opened badge page and aborts the next page when the badge clo
       total: 51,
       hasMore: true,
       observedAt: 1,
+      revision,
+      stale: false,
       items: Array.from({ length: 50 }, (_, index) => ({
         email: `page-one-${index}`,
         comment: '',
@@ -642,6 +661,15 @@ it('loads only the opened badge page and aborts the next page when the badge clo
     fireEvent.click(badge);
     await waitFor(() => expect(pageSignal?.aborted).toBe(true));
     expect(pages).toEqual([1, 2]);
+    expect(revisions).toEqual([undefined, revision]);
+
+    staleNextPage = true;
+    fireEvent.click(badge);
+    await screen.findByText('page-one-49');
+    fireEvent.click(within(screen.getByTitle('2')).getByRole('button'));
+    await waitFor(() => expect(pages).toEqual([1, 2, 1, 2, 1]));
+    expect(revisions).toEqual([undefined, revision, undefined, revision, undefined]);
+    expect(await screen.findByText('page-one-49')).toBeTruthy();
   } finally {
     view.unmount();
     getSharedWebSocketClient().disconnect();

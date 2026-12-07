@@ -372,9 +372,13 @@ _openapi:
           clients. Peer pages preserve stored order and return the total peer
           count and absolute offset.
         heading: load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers
-      - content: Returns email and comment only, in stored membership order. Each page
-          reflects a fresh observation. An unavailable online page is distinct
-          from a measured empty result.
+      - content: Returns email and comment only, in stored membership order. Start on
+          page 1 and send its revision with later pages. If the ordered matching
+          identities change or the requested page is past the end, the response
+          is marked stale and has no items. Restart from page 1 without a
+          revision. Requests that omit the revision read the current page
+          independently. Comments are read live. An unavailable online page is
+          distinct from a measured empty result.
         heading: page-through-an-owned-inbounds-client-badge
       - content: Returns newline-delimited InboundInfoPage objects from one stored
           snapshot. Each contains at most 50 peers. Export consumers must check

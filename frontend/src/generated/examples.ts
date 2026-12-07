@@ -1287,6 +1287,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "observedAt": 0,
     "page": 0,
     "pageSize": 0,
+    "revision": "",
+    "stale": false,
     "total": 0
   },
   "InboundClientIps": {

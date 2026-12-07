@@ -1062,6 +1062,8 @@ export interface InboundBadgePage {
   observedAt: number;
   page: number;
   pageSize: number;
+  revision: string;
+  stale: boolean;
   total: number;
 }
 

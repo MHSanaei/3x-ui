@@ -4566,6 +4566,12 @@ export const SCHEMAS: Record<string, unknown> = {
       "pageSize": {
         "type": "integer"
       },
+      "revision": {
+        "type": "string"
+      },
+      "stale": {
+        "type": "boolean"
+      },
       "total": {
         "type": "integer"
       }
@@ -4577,6 +4583,8 @@ export const SCHEMAS: Record<string, unknown> = {
       "observedAt",
       "page",
       "pageSize",
+      "revision",
+      "stale",
       "total"
     ],
     "type": "object"

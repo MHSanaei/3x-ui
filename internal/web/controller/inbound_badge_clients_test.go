@@ -89,7 +89,7 @@ func TestInboundBadgeClientsAreScopedAndPaged(t *testing.T) {
 	if !success || page.Available || len(page.Items) != 0 {
 		t.Fatalf("missing online coverage was interpreted as measured: %+v", page)
 	}
-	for _, args := range []string{"?category=active%27%20OR%201%3D1", "?page=0", "?pageSize=101"} {
+	for _, args := range []string{"?category=active%27%20OR%201%3D1", "?page=0", "?pageSize=101", "?revision=invalid"} {
 		if _, success, page := request(ib.Id, args); success || len(page.Items) != 0 {
 			t.Fatalf("accepted invalid query %s: %+v", args, page)
 		}
@@ -99,5 +99,50 @@ func TestInboundBadgeClientsAreScopedAndPaged(t *testing.T) {
 	}
 	if status, _, _ := request(ib.Id, "?anonymous=true"); status != http.StatusUnauthorized {
 		t.Fatalf("anonymous badge status = %d", status)
+	}
+
+	_, success, first := request(ib.Id, "?category=active&pageSize=1")
+	if !success || first.Revision == "" || len(first.Items) != 1 || first.Items[0].Email != "member-0002" {
+		t.Fatalf("initial page did not establish a revision: %+v", first)
+	}
+	next := "?category=active&page=2&pageSize=1&revision=" + first.Revision
+	_, success, page = request(ib.Id, next)
+	if !success || page.Stale || page.Revision != first.Revision || len(page.Items) != 1 || page.Items[0].Email != "member-0004" {
+		t.Fatalf("stable page rejected its revision: %+v", page)
+	}
+	settings.Clients[4]["comment"] = "new comment"
+	updated, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&ib).Update("settings", string(updated)).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, success, page = request(ib.Id, next)
+	if !success || page.Stale || len(page.Items) != 1 || page.Items[0].Comment != "new comment" {
+		t.Fatalf("comment-only edit disrupted the continuation: %+v", page)
+	}
+	// Swap category members without changing the count or settings order.
+	if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "MEMBER-0000").Update("up", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: ib.Id, Email: "member-0002", Total: 1, Up: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, success, page = request(ib.Id, next)
+	if !success || !page.Stale || page.Total != first.Total || len(page.Items) != 0 || page.HasMore {
+		t.Fatalf("same-count category change yielded an unsafe continuation: %+v", page)
+	}
+
+	_, success, first = request(ib.Id, "?category=active&pageSize=1")
+	if !success || first.Stale || first.Revision == "" || len(first.Items) != 1 || first.Items[0].Email != "member-0000" {
+		t.Fatalf("restarting at page one failed: %+v", first)
+	}
+	if err := db.Model(&ib).Update("settings", `{"clients":[{"email":"member-0000","enable":true}]}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, success, page = request(ib.Id, "?category=active&page=2&pageSize=1&revision="+first.Revision)
+	if !success || !page.Stale || page.Total != 1 || len(page.Items) != 0 {
+		t.Fatalf("membership shrink yielded an unsafe continuation: %+v", page)
 	}
 }

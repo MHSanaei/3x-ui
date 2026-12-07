@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 // GetInboundBadgeClients reads the authorized inbound and page from one database view.
 func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inboundID int, q inbounddetails.Query) (inbounddetails.InboundBadgePage, error) {
+	generation := database.ConnectionGeneration()
 	db := database.GetDB().WithContext(ctx)
 	var page inbounddetails.InboundBadgePage
 	useLegacy := false
@@ -54,20 +56,26 @@ func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inb
 				emails = nil
 			}
 		}
-		var items []inbounddetails.InboundBadgeClient
-		total := 0
+		var rows inboundBadgeRows
 		if available && inboundSummaryTracksClients(ib.Protocol) {
 			if useLegacy {
-				items, total, err = s.legacyInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+				rows, err = s.legacyInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
 			} else {
-				items, total, err = s.readInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), globalTrafficFreshSince(now), settings.expireDiff, settings.trafficDiff)
+				rows, err = s.readInboundBadgePage(tx, &ib, q, emails, now.UnixMilli(), globalTrafficFreshSince(now), settings.expireDiff, settings.trafficDiff)
 			}
 			if err != nil {
 				return err
 			}
 		}
-		page, err = inbounddetails.BuildPage(q, items, total, now.UnixMilli())
+		page, err = inbounddetails.BuildPage(q, rows.items, rows.total, now.UnixMilli())
 		page.Available = available
+		scope := fmt.Sprintf("%d:%d:%d:%s:%d:%t:%s", generation, userID, inboundID, q.Category, q.PageSize, available, rows.digest)
+		page.Revision = fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))
+		if q.Revision != "" && (q.Revision != page.Revision || q.Page > 1 && q.Offset >= rows.total) {
+			page.Stale = true
+			page.Items = []inbounddetails.InboundBadgeClient{}
+			page.HasMore = false
+		}
 		return err
 	}
 	err := readNodeSnapshot(db, read)
@@ -81,10 +89,16 @@ func (s *InboundService) GetInboundBadgeClients(ctx context.Context, userID, inb
 	return page, err
 }
 
-func (s *InboundService) readInboundBadgePage(db *gorm.DB, ib *model.Inbound, q inbounddetails.Query, online []string, now, freshSince, expires, quota int64) ([]inbounddetails.InboundBadgeClient, int, error) {
+type inboundBadgeRows struct {
+	items  []inbounddetails.InboundBadgeClient
+	total  int
+	digest string
+}
+
+func (s *InboundService) readInboundBadgePage(db *gorm.DB, ib *model.Inbound, q inbounddetails.Query, online []string, now, freshSince, expires, quota int64) (inboundBadgeRows, error) {
 	onlineJSON, err := json.Marshal(append([]string{}, online...))
 	if err != nil {
-		return nil, 0, err
+		return inboundBadgeRows{}, err
 	}
 	if bytes.Contains(onlineJSON, []byte(`\u0000`)) {
 		return s.legacyInboundBadgePage(db, ib, q, online, now, expires, quota)
@@ -92,36 +106,41 @@ func (s *InboundService) readInboundBadgePage(db *gorm.DB, ib *model.Inbound, q 
 	members, onlineSource := sqliteBadgeMembers, "SELECT value AS email FROM json_each(?)"
 	attribution := sqliteBadgeAttribution
 	collation := ""
+	digest := "COALESCE(xui_ordered_text_digest(email ORDER BY pos), '')"
 	if db.Name() == database.DialectPostgres {
 		members, onlineSource = postgresBadgeMembers, "SELECT value AS email FROM json_array_elements_text(CAST(? AS json))"
 		attribution = postgresBadgeAttribution
 		collation = ` COLLATE "C"`
+		digest = "ENCODE(SHA256(CONVERT_TO(COALESCE(STRING_AGG(OCTET_LENGTH(email)::text || ':' || email, '' ORDER BY pos), ''), 'UTF8')), 'hex')"
 	}
 	var records []struct {
 		Email       *string
 		Comment     string
 		Total       int
+		Digest      string
 		NeedsGoFold bool
 	}
 	query := "WITH members AS MATERIALIZED (" + members + "), online_emails AS (" + onlineSource + "), " +
-		fmt.Sprintf(inboundBadgePageQuery, collation, attribution)
+		fmt.Sprintf(inboundBadgePageQuery, collation, attribution, digest)
 	err = db.Raw(query, ib.Id, ib.UserId, string(onlineJSON), ib.Id, ib.Id, ib.Id, freshSince,
 		ib.Enable, now, now, expires, quota, string(q.Category), q.PageSize, q.Offset).Scan(&records).Error
 	if err != nil {
-		return nil, 0, err
+		return inboundBadgeRows{}, err
 	}
-	items := make([]inbounddetails.InboundBadgeClient, 0, len(records))
-	total := 0
+	rows := inboundBadgeRows{items: make([]inbounddetails.InboundBadgeClient, 0, len(records))}
 	for _, row := range records {
 		if row.NeedsGoFold {
 			return s.legacyInboundBadgePage(db, ib, q, online, now, expires, quota)
 		}
-		total = row.Total
+		rows.total = row.Total
+		if row.Total > 0 {
+			rows.digest = row.Digest
+		}
 		if row.Email != nil {
-			items = append(items, inbounddetails.InboundBadgeClient{Email: *row.Email, Comment: row.Comment})
+			rows.items = append(rows.items, inbounddetails.InboundBadgeClient{Email: *row.Email, Comment: row.Comment})
 		}
 	}
-	return items, total, nil
+	return rows, nil
 }
 
 const sqliteBadgeMembers = `
@@ -201,8 +220,8 @@ traffic_sources AS MATERIALIZED (
     OR (c.category = 'active' AND f.category = 'expiring' AND c.expiring)
     OR (c.category = 'active' AND f.category = 'online' AND c.email IN (SELECT email FROM online_emails))
 )
-SELECT paged.email, COALESCE(paged.comment, '') AS comment, counts.total, fold.needs_go_fold
-FROM (SELECT COUNT(*) AS total FROM matches) counts
+SELECT paged.email, COALESCE(paged.comment, '') AS comment, counts.total, counts.digest, fold.needs_go_fold
+FROM (SELECT COUNT(*) AS total, %[3]s AS digest FROM matches) counts
 CROSS JOIN fold_check fold
 LEFT JOIN (SELECT pos, email, comment FROM matches ORDER BY pos LIMIT ? OFFSET ?) AS paged ON TRUE
 ORDER BY paged.pos`
@@ -213,48 +232,38 @@ const sqliteBadgeAttribution = `attributed AS (
   WHERE NOT (SELECT needs_go_fold FROM fold_check)
 )`
 
-// Partitioning the two inputs avoids nested-loop scans when PostgreSQL underestimates the JSON roster.
-const postgresBadgeAttribution = `member_counters AS (
-  SELECT m.pos, m.email, m.comment, m.enabled, LOWER(m.email COLLATE "C") AS email_key,
-    NULL AS total, NULL AS expiry_time, NULL AS used
-  FROM members m WHERE NOT (SELECT needs_go_fold FROM fold_check)
-  UNION ALL
-  SELECT NULL, NULL, NULL, NULL, t.email_key, t.total, t.expiry_time, t.used
-  FROM counters t
-), attributed AS (
-  SELECT pos, email, comment, enabled,
-    MAX(total) OVER email_partition AS total,
-    MAX(expiry_time) OVER email_partition AS expiry_time,
-    MAX(used) OVER email_partition AS used
-  FROM member_counters
-  WINDOW email_partition AS (PARTITION BY email_key)
+// Materialize the full join so PostgreSQL cannot reduce it to a nested-loop left join.
+const postgresBadgeAttribution = `attributed AS MATERIALIZED (
+  SELECT m.pos, m.email, m.comment, m.enabled, t.total, t.expiry_time, t.used
+  FROM members m FULL JOIN counters t ON t.email_key = LOWER(m.email COLLATE "C")
+  WHERE NOT (SELECT needs_go_fold FROM fold_check)
 )`
 
-func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, q inbounddetails.Query, online []string, now, expires, quota int64) ([]inbounddetails.InboundBadgeClient, int, error) {
+func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, q inbounddetails.Query, online []string, now, expires, quota int64) (inboundBadgeRows, error) {
 	var projection struct {
 		Settings string
 	}
 	if err := db.Model(&model.Inbound{}).Select("settings").Where("id = ? AND user_id = ?", ib.Id, ib.UserId).Take(&projection).Error; err != nil {
-		return nil, 0, err
+		return inboundBadgeRows{}, err
 	}
 	var settings struct {
 		Clients json.RawMessage `json:"clients"`
 	}
 	if err := json.Unmarshal([]byte(projection.Settings), &settings); err != nil {
-		return nil, 0, nil
+		return inboundBadgeRows{}, nil
 	}
 	clients := bytes.TrimSpace(settings.Clients)
 	if len(clients) == 0 || clients[0] != '[' {
-		return nil, 0, nil
+		return inboundBadgeRows{}, nil
 	}
 	if err := attachClientStats(db, []*model.Inbound{ib}, summaryTrafficColumns...); err != nil {
-		return nil, 0, err
+		return inboundBadgeRows{}, err
 	}
 	if _, err := s.loadBackfilledClientStats(db, []*model.Inbound{ib}, summaryTrafficColumns...); err != nil {
-		return nil, 0, err
+		return inboundBadgeRows{}, err
 	}
 	if err := overlayInboundSummaryTraffic(db, []*model.Inbound{ib}); err != nil {
-		return nil, 0, err
+		return inboundBadgeRows{}, err
 	}
 	traffic := make(map[string]inboundsummary.Traffic, len(ib.ClientStats))
 	for _, row := range ib.ClientStats {
@@ -268,17 +277,17 @@ func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, 
 	}
 	dec := json.NewDecoder(bytes.NewReader(clients))
 	if _, err := dec.Token(); err != nil {
-		return nil, 0, err
+		return inboundBadgeRows{}, err
 	}
-	items := make([]inbounddetails.InboundBadgeClient, 0, q.PageSize)
-	total := 0
+	rows := inboundBadgeRows{items: make([]inbounddetails.InboundBadgeClient, 0, q.PageSize)}
+	digest := database.NewOrderedTextDigest()
 	for dec.More() {
 		if err := db.Statement.Context.Err(); err != nil {
-			return nil, 0, err
+			return inboundBadgeRows{}, err
 		}
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return nil, 0, err
+			return inboundBadgeRows{}, err
 		}
 		member, valid := decodeSummaryMembership(raw)
 		if !valid {
@@ -291,15 +300,19 @@ func (s *InboundService) legacyInboundBadgePage(db *gorm.DB, ib *model.Inbound, 
 			(q.Category == inbounddetails.Expiring && expiring) ||
 			(q.Category == inbounddetails.Online && category == "active" && isOnline)
 		if match {
-			if total >= q.Offset && len(items) < q.PageSize {
+			digest.Step(member.Email)
+			if rows.total >= q.Offset && len(rows.items) < q.PageSize {
 				var fields struct {
 					Comment string `json:"comment"`
 				}
 				_ = json.Unmarshal(raw, &fields)
-				items = append(items, inbounddetails.InboundBadgeClient{Email: member.Email, Comment: fields.Comment})
+				rows.items = append(rows.items, inbounddetails.InboundBadgeClient{Email: member.Email, Comment: fields.Comment})
 			}
-			total++
+			rows.total++
 		}
 	}
-	return items, total, nil
+	if rows.total > 0 {
+		rows.digest = digest.Done()
+	}
+	return rows, nil
 }

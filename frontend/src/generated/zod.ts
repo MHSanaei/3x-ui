@@ -1144,6 +1144,8 @@ export const InboundBadgePageSchema = z.object({
   observedAt: z.number().int(),
   page: z.number().int(),
   pageSize: z.number().int(),
+  revision: z.string(),
+  stale: z.boolean(),
   total: z.number().int(),
 });
 export type InboundBadgePage = z.infer<typeof InboundBadgePageSchema>;

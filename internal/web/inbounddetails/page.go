@@ -2,8 +2,11 @@
 package inbounddetails
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -27,11 +30,21 @@ type Query struct {
 	Page     int
 	PageSize int
 	Offset   int
+	Revision string
 }
 
 // Parse validates the page before any per-inbound query runs.
-func Parse(category, page, size string) (Query, error) {
+func Parse(category, page, size, revision string) (Query, error) {
 	q := Query{Category: Category(category), Page: 1, PageSize: DefaultPageSize}
+	if revision != "" {
+		if len(revision) != hex.EncodedLen(sha256.Size) {
+			return Query{}, errors.New("invalid badge revision")
+		}
+		if _, err := hex.DecodeString(revision); err != nil {
+			return Query{}, errors.New("invalid badge revision")
+		}
+		q.Revision = strings.ToLower(revision)
+	}
 	switch q.Category {
 	case "":
 		q.Category = All
@@ -72,6 +85,8 @@ type InboundBadgePage struct {
 	HasMore    bool                 `json:"hasMore"`
 	ObservedAt int64                `json:"observedAt"`
 	Available  bool                 `json:"available"`
+	Revision   string               `json:"revision"`
+	Stale      bool                 `json:"stale"`
 }
 
 // BuildPage checks that the count and bounded rows came from the same observation.
