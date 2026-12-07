@@ -160,6 +160,14 @@ func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, local
 		}
 		waitDepletionSessionClosed(t, node, sessions[i][1])
 		t.Logf("%s: affected session closed within %s of the update; original control session also disconnected", node.name, cutoffDelay[i].Round(time.Millisecond))
+		eventually(t, settleTimeout, node.name+" accepts the control client after cutoff", func() (bool, string) {
+			conn, err := dialDepletionSession(ports[i], targetPort, control[i])
+			if err != nil {
+				return false, err.Error()
+			}
+			_ = conn.Close()
+			return true, ""
+		})
 	}
 	after := moveCorePIDs(t, master, nodes[0], nodes[1])
 	if before[0] != after[0] || before[1] == after[1] || before[2] == after[2] {
@@ -186,11 +194,6 @@ func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, local
 		if starts != 2 {
 			t.Fatalf("%s: observed %d core launches, want startup plus exactly one replacement", node.name, starts)
 		}
-		conn, err := dialDepletionSession(ports[i], targetPort, control[i])
-		if err != nil {
-			t.Fatalf("%s: unaffected client failed to reconnect: %v", node.name, err)
-		}
-		_ = conn.Close()
 		if conn, err := dialDepletionSession(ports[i], targetPort, affected[i]); err == nil {
 			_ = conn.Close()
 			t.Fatalf("%s: depleted client still authenticated", node.name)

@@ -29,8 +29,8 @@ const (
 )
 
 var (
-	remoteDepletionDispatchActive atomic.Bool
-	errLegacyDepletionUncertain   = errors.New("legacy depletion cutoff is unconfirmed; upgrade the receiver to verify it")
+	remoteDepletionDispatch     atomic.Pointer[chan struct{}]
+	errLegacyDepletionUncertain = errors.New("legacy depletion cutoff is unconfirmed; upgrade the receiver to verify it")
 )
 
 func depletionNodeBinding(n *model.Node, auth string) string {
@@ -108,13 +108,47 @@ func queueRemoteDepletion(tx *gorm.DB, byNode map[int][]string) error {
 	return nil
 }
 
+// WaitRemoteDepletionDispatch joins the current delivery after its callers have stopped.
+func WaitRemoteDepletionDispatch(ctx context.Context) error {
+	done := remoteDepletionDispatch.Load()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-*done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Retry during the existing traffic tick alongside the normal config recovery.
-func dispatchRemoteDepletion(db *gorm.DB) {
-	if db == nil || runtime.GetManager() == nil || !remoteDepletionDispatchActive.CompareAndSwap(false, true) {
+func dispatchRemoteDepletion() {
+	if runtime.GetManager() == nil || remoteDepletionDispatch.Load() != nil {
+		return
+	}
+	done := make(chan struct{})
+	if !remoteDepletionDispatch.CompareAndSwap(nil, &done) {
+		return
+	}
+	finish := func() {
+		close(done)
+		remoteDepletionDispatch.Store(nil)
+	}
+	end, admitted := BeginDatabaseWork()
+	if !admitted {
+		finish()
+		return
+	}
+	db := database.GetDB()
+	if db == nil {
+		end()
+		finish()
 		return
 	}
 	common.GoRecover("deliver-node-depletion", func() {
-		defer remoteDepletionDispatchActive.Store(false)
+		defer finish()
+		defer end()
 		due := time.Now().Add(-depletionRetryInterval).UnixMilli()
 		var ids []int
 		if err := db.Model(&model.NodePendingDepletion{}).Where("last_attempt_at <= ?", due).

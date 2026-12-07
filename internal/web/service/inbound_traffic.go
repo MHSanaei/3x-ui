@@ -73,7 +73,7 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 	s.resetMtprotoClientQuotas(renewed)
 	// Off the serial writer: a hanging node must not stall traffic accounting.
 	needRestart = s.applyTrafficRemotePlans(remotePlans, remoteTurns) || needRestart
-	dispatchRemoteDepletion(database.GetDB())
+	dispatchRemoteDepletion()
 	return
 }
 

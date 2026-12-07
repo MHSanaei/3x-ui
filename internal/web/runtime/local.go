@@ -434,7 +434,9 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 			for _, peer := range model.WireguardClients(client) {
 				user := model.WireguardPeerFromClient(peer)
 				user["keepAlive"] = wgKeepAlive(peer.KeepAliveSeconds())
-				if err := api.AddUser(string(ib.Protocol), ib.Tag, user); err != nil {
+				err := api.AddUser(string(ib.Protocol), ib.Tag, user)
+				l.recordPossibleUserAdd(user, err)
+				if err != nil {
 					return err
 				}
 			}

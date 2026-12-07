@@ -141,12 +141,10 @@ func TestTrafficDisableNodeRestartDoesNotBlockTrafficPoll(t *testing.T) {
 	t.Cleanup(receiver.Close)
 	t.Cleanup(func() {
 		close(release)
-		deadline := time.Now().Add(5 * time.Second)
-		for remoteDepletionDispatchActive.Load() && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-		if remoteDepletionDispatchActive.Load() {
-			t.Error("depletion dispatch did not settle")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := WaitRemoteDepletionDispatch(ctx); err != nil {
+			t.Errorf("join remote depletion dispatch: %v", err)
 		}
 	})
 	if err := database.GetDB().Model(&model.Node{}).Where("id = ?", nodeID).

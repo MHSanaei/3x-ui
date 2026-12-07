@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -552,7 +554,9 @@ func TestDepletionStrictRequestWaitsForDisabledConfig(t *testing.T) {
 
 type lostDepletionAddReply struct {
 	command.UnimplementedHandlerServiceServer
-	added chan string
+	added   chan string
+	partial bool
+	calls   atomic.Int32
 }
 
 func (s *lostDepletionAddReply) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {
@@ -564,6 +568,13 @@ func (s *lostDepletionAddReply) AlterInbound(_ context.Context, req *command.Alt
 	if !ok {
 		return nil, status.Error(codes.InvalidArgument, "unexpected mutation")
 	}
+	if s.partial {
+		if s.calls.Add(1) > 1 {
+			return nil, status.Error(codes.InvalidArgument, "second peer rejected")
+		}
+		s.added <- add.User.Email
+		return &command.AlterInboundResponse{}, nil
+	}
 	s.added <- add.User.Email
 	return nil, status.Error(codes.Unavailable, "committed add reply lost")
 }
@@ -572,7 +583,7 @@ func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake core is a shell script")
 	}
-	for _, mode := range []string{"single", "batch", "hot-diff"} {
+	for _, mode := range []string{"single", "batch", "hot-diff", "wireguard", "wireguard-partial"} {
 		t.Run(mode, func(t *testing.T) {
 			const email = "ambiguous-add@test"
 			const clientID = "00000000-0000-4000-8000-000000000012"
@@ -585,7 +596,7 @@ func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
 				t.Fatal(err)
 			}
 			core := grpc.NewServer()
-			handler := &lostDepletionAddReply{added: make(chan string, 2)}
+			handler := &lostDepletionAddReply{added: make(chan string, 2), partial: mode == "wireguard-partial"}
 			command.RegisterHandlerServiceServer(core, handler)
 			go func() { _ = core.Serve(listener) }()
 			t.Cleanup(core.Stop)
@@ -595,7 +606,22 @@ func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
 			deps.APIPort = func() int { return port }
 			local := noderuntime.NewLocal(deps)
 			user := map[string]any{"email": email, "id": clientID}
+			wantCode := codes.Unavailable
 			switch mode {
+			case "wireguard", "wireguard-partial":
+				wireguardInbound := &model.Inbound{Protocol: model.WireGuard, Tag: inbound.Tag}
+				user["publicKey"] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+				user["allowedIPs"] = []string{"10.0.0.2/32"}
+				if mode == "wireguard-partial" {
+					var deviceKey [32]byte
+					deviceKey[0] = 1
+					user["wireguardDevices"] = []model.WireguardDevice{{
+						Id: "second", Enable: true, PublicKey: base64.StdEncoding.EncodeToString(deviceKey[:]),
+						AllowedIPs: []string{"10.0.0.3/32"},
+					}}
+					wantCode = codes.InvalidArgument
+				}
+				err = local.AddUsers(t.Context(), wireguardInbound, []noderuntime.UserAddOp{{User: user}})[0]
 			case "single":
 				err = local.AddUser(t.Context(), inbound, user)
 			case "batch":
@@ -611,8 +637,8 @@ func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
 				}}}
 				err = applyXrayHotDiffForProcess(previous, &api, diff).err
 			}
-			if status.Code(err) != codes.Unavailable {
-				t.Fatalf("add returned %v, want lost acknowledgement", err)
+			if status.Code(err) != wantCode {
+				t.Fatalf("add returned %v, want %s", err, wantCode)
 			}
 			select {
 			case got := <-handler.added:

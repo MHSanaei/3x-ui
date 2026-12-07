@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -191,6 +192,11 @@ func TestNodeTrafficSyncDispatchesWhileTrafficWriterIsBusy(t *testing.T) {
 			<-runDone
 		}
 		j.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := service.WaitRemoteDepletionDispatch(ctx); err != nil {
+			t.Errorf("join remote depletion dispatch: %v", err)
+		}
 	})
 
 	wait := func(c <-chan struct{}, message string) {
