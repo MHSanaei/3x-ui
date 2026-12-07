@@ -1,9 +1,8 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
 import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
-
 import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
@@ -28,44 +27,42 @@ import {
 } from './helpers';
 import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry, RowAction } from './types';
 
+function ClientBadgeEmails({ emails }: { emails: string[] }) {
+  return (
+    <div className="client-email-list">
+      {emails.map((email, index) => (
+        <div key={`${email}:${index}`}>{email}</div>
+      ))}
+    </div>
+  );
+}
+
 function ClientEmailBadge({
   emails,
   title,
   color,
   suffix,
+  count = emails.length,
 }: {
   emails: string[];
   title: string;
   color?: string;
   suffix?: string;
+  count?: number;
 }) {
-  const [open, setOpen] = useState(false);
   const badge = (
     <Tag
       color={color}
       className="client-count-tag"
       style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
     >
-      {emails.length}
+      {count}
       {suffix && ` ${suffix}`}
     </Tag>
   );
-  if (!emails.length) return badge;
+  if (emails.length === 0) return badge;
   return (
-    <Popover
-      title={title}
-      onOpenChange={setOpen}
-      destroyOnHidden
-      content={
-        open ? (
-          <div className="client-email-list">
-            {emails.map((email) => (
-              <div key={email}>{email}</div>
-            ))}
-          </div>
-        ) : null
-      }
-    >
+    <Popover title={title} destroyOnHidden content={<ClientBadgeEmails emails={emails} />}>
       {badge}
     </Popover>
   );
@@ -343,6 +340,9 @@ export function useInboundColumns({
           if (!cc) return null;
           const onlineScope =
             cc.onlineAttribution === 'node' ? `(${t('pages.inbounds.node')})` : undefined;
+          const disabled = cc.summary?.disabled ?? cc.deactive.length;
+          const depleted = cc.summary?.depleted ?? cc.depleted.length;
+          const online = (cc.summary ? cc.onlineTotal : cc.online.length) ?? 0;
           return (
             <>
               <Tag
@@ -351,20 +351,31 @@ export function useInboundColumns({
               >
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
-              <ClientEmailBadge emails={cc.active} color="green" title={t('subscription.active')} />
-              {cc.deactive.length > 0 && (
-                <ClientEmailBadge emails={cc.deactive} title={t('disabled')} />
+              <ClientEmailBadge
+                count={cc.summary?.active}
+                emails={cc.active}
+                color="green"
+                title={t('subscription.active')}
+              />
+              {disabled > 0 && (
+                <ClientEmailBadge count={disabled} emails={cc.deactive} title={t('disabled')} />
               )}
-              {cc.depleted.length > 0 && (
-                <ClientEmailBadge emails={cc.depleted} color="red" title={t('depleted')} />
+              {depleted > 0 && (
+                <ClientEmailBadge
+                  count={depleted}
+                  emails={cc.depleted}
+                  color="red"
+                  title={t('depleted')}
+                />
               )}
-              {cc.onlineAttribution && cc.online.length === 0 && (
+              {cc.onlineAttribution && online === 0 && (
                 <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
                   {t('online')}: {onlineStatusLabel(cc, t)}
                 </Tag>
               )}
-              {cc.online.length > 0 && (
+              {online > 0 && (
                 <ClientEmailBadge
+                  count={online}
                   emails={cc.online}
                   color="blue"
                   title={`${t('online')}${onlineScope ? ` ${onlineScope}` : ''}`}

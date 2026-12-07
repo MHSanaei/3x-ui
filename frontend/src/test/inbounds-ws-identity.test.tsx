@@ -10,6 +10,7 @@ import { useWebSocket } from '@/hooks/useWebSocket';
 import InboundsPage from '@/pages/inbounds/InboundsPage';
 import { HttpUtil, Msg } from '@/utils';
 import { useInbounds } from '@/pages/inbounds/useInbounds';
+import type { InboundSummaryRow } from '@/pages/inbounds/summaryQuery';
 
 import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
@@ -43,6 +44,38 @@ function seedInbounds() {
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
   return { queryClient, rows, wrapper };
+}
+
+function summaryFixture(
+  row: { id: number; remark: string; nodeId?: number },
+  count: number,
+): InboundSummaryRow {
+  return {
+    ...row,
+    port: 443,
+    protocol: 'vless',
+    tag: `in-${row.id}`,
+    originNodeGuid: `node-${row.id}`,
+    enable: true,
+    up: 10,
+    down: 20,
+    total: 0,
+    expiryTime: 0,
+    listen: '',
+    subSortIndex: 1,
+    trafficReset: 'never',
+    trafficResetDay: 1,
+    lastTrafficResetTime: 0,
+    excludeFromSub: false,
+    shareAddrStrategy: 'node',
+    shareAddr: '',
+    network: 'tcp',
+    security: 'tls',
+    udpSupported: false,
+    counts: { total: count, active: count, disabled: 0, depleted: 0, expiring: 0 },
+    online: null,
+    onlineAttribution: 'unavailable',
+  };
 }
 
 async function renderInbounds() {
@@ -277,7 +310,7 @@ it('withholds large inbound rollups until they match the refetched or hydrated s
   await expectSnapshot(10000, 'hydrated', true);
 });
 
-it('keeps the search, node filter and selection through large-list refetch and detail hydration', async () => {
+it('keeps search, node filter, selection and summary counts through refetch and detail hydration', async () => {
   const { queryClient, rows } = seedInbounds();
   const clients = (count: number) =>
     JSON.stringify({
@@ -288,7 +321,10 @@ it('keeps the search, node filter and selection through large-list refetch and d
     });
   const local = { ...rows[0], remark: 'Kept local', settings: clients(7000) };
   const remote = { ...rows[1], remark: 'Kept remote', nodeId: 7 };
-  queryClient.setQueryData(keys.inbounds.slim(), [local, remote]);
+  queryClient.setQueryData(keys.inbounds.summary(), [
+    summaryFixture(local, 7000),
+    summaryFixture(remote, 1),
+  ]);
   queryClient.setQueryDefaults(keys.nodes.list(), { staleTime: Infinity });
   queryClient.setQueryData(keys.nodes.list(), [
     { id: 7, name: 'Remote', enable: true, status: 'online' },
@@ -296,15 +332,23 @@ it('keeps the search, node filter and selection through large-list refetch and d
   queryClient.setQueryData(keys.hosts.list(), []);
   const get = vi.mocked(HttpUtil.get);
   const fallback = get.getMockImplementation();
-  get.mockImplementation(async (url, ...args) =>
-    url === '/panel/api/inbounds/get/1'
-      ? new Msg(true, '', { ...local, remark: 'Kept hydrated', settings: clients(9000) })
-      : ((await fallback?.(url, ...args)) ?? new Msg(true, '', [])),
+  const loadDetail = vi.fn(
+    async () => new Msg(true, '', { ...local, remark: 'Kept hydrated', settings: clients(9000) }),
   );
+  let summaryAvailable = true;
+  get.mockImplementation(async (url, ...args) => {
+    if (url === '/panel/api/inbounds/get/1') return loadDetail();
+    if (url === '/panel/api/inbounds/summary') {
+      return summaryAvailable
+        ? new Msg(true, '', queryClient.getQueryData(keys.inbounds.summary()))
+        : new Msg(false, 'Summary refresh failed');
+    }
+    return (await fallback?.(url, ...args)) ?? new Msg(true, '', []);
+  });
 
   const view = renderWithProviders(
     <MemoryRouter>
-      <InboundsPage />
+      <InboundsPage summaryMode />
     </MemoryRouter>,
     { queryClient },
   );
@@ -325,16 +369,29 @@ it('keeps the search, node filter and selection through large-list refetch and d
     expectContext();
 
     act(() =>
-      queryClient.setQueryData(keys.inbounds.slim(), [
-        { ...local, remark: 'Kept refetched', settings: clients(8000) },
-        remote,
+      queryClient.setQueryData(keys.inbounds.summary(), [
+        summaryFixture({ ...local, remark: 'Kept refetched' }, 8000),
+        summaryFixture(remote, 1),
       ]),
     );
     await screen.findAllByText('8000');
     expectContext();
 
+    summaryAvailable = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: keys.inbounds.summary() }));
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent).toContain('Summary refresh failed');
+    expectContext();
+
+    summaryAvailable = true;
+    fireEvent.click(within(warning).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(warning.isConnected).toBe(false));
+    expectContext();
+
     fireEvent.click(within(row()).getByRole('button', { name: 'Edit' }));
-    await screen.findAllByText('9000');
+    await waitFor(() => expect(loadDetail).toHaveBeenCalledTimes(1));
+    expect(screen.getAllByText('8000')).toHaveLength(2);
+    expect(screen.queryByText('9000')).toBeNull();
     expectContext();
   } finally {
     view.unmount();
@@ -449,52 +506,44 @@ it('keeps online status pending while the activity query is unresolved', async (
   }
 });
 
-it.each(['onlinesByGuid', 'activeInbounds'] as const)(
-  'retries failed %s attribution without reloading successful queries',
-  async (source) => {
-    const { queryClient, rows } = seedInbounds();
-    queryClient.setQueryData(keys.inbounds.slim(), [{ ...rows[0], remark: 'Retry inbound' }]);
-    queryClient.setQueryDefaults(keys.nodes.list(), { staleTime: Infinity });
-    queryClient.setQueryData(keys.nodes.list(), []);
-    queryClient.setQueryData(keys.hosts.list(), []);
-    queryClient.setQueryData(keys.clients.onlinesByGuid(), { 'node-1': [] });
-    queryClient.setQueryData(keys.clients.activeInbounds(), { 'node-1': [] });
-    queryClient.removeQueries({ queryKey: keys.clients[source](), exact: true });
-
-    let finishRetry!: (message: Msg) => void;
-    const pending = new Promise<Msg>((resolve) => (finishRetry = resolve));
-    const post = vi.mocked(HttpUtil.post);
-    const fallback = post.getMockImplementation();
-    const retryEndpoint = `/panel/api/clients/${source}`;
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(new Msg(false, 'Unavailable'))
-      .mockReturnValueOnce(pending);
-    const otherRequests = vi.fn(fallback);
-    post.mockImplementation((url, ...args) =>
-      url === retryEndpoint ? request() : otherRequests(url, ...args),
-    );
-    const view = renderWithProviders(
-      <MemoryRouter>
-        <InboundsPage />
-      </MemoryRouter>,
-      { queryClient },
-    );
-    try {
-      const alert = await screen.findByRole('alert');
-      const row = () => screen.getByRole('row', { name: /Retry inbound/ });
-      expect(within(row()).queryByText(/^Online: 0$/i)).toBeNull();
-      fireEvent.click(within(alert).getByRole('button', { name: 'Refresh' }));
-      await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-      expect(screen.getByRole('alert')).toBe(alert);
-      await act(async () => finishRetry(new Msg(true, '', { 'node-1': [] })));
-      await within(row()).findByText(/^Online: 0$/i);
-      expect(screen.queryByRole('alert')).toBeNull();
-      expect(otherRequests).not.toHaveBeenCalled();
-    } finally {
-      view.unmount();
-      getSharedWebSocketClient().disconnect();
-      if (fallback) post.mockImplementation(fallback);
-    }
-  },
-);
+it('renders summary rows while Hosts and defaults are pending and requests no client list or online identities', async () => {
+  const { queryClient, rows } = seedInbounds();
+  const row = summaryFixture({ id: rows[0].id, remark: 'Progressive inbound' }, 18);
+  queryClient.removeQueries({ queryKey: keys.settings.defaults(), exact: true });
+  queryClient.setQueryDefaults(keys.nodes.list(), { staleTime: Infinity });
+  queryClient.setQueryData(keys.nodes.list(), []);
+  const get = vi.mocked(HttpUtil.get);
+  const post = vi.mocked(HttpUtil.post);
+  const fallbackGet = get.getMockImplementation();
+  const fallbackPost = post.getMockImplementation();
+  const pending = new Promise<Msg>(() => {});
+  const queryPaths: string[] = [];
+  get.mockImplementation(async (path) => {
+    queryPaths.push(path);
+    return path === '/panel/api/inbounds/summary' ? new Msg(true, '', [row]) : pending;
+  });
+  post.mockImplementation(async (path) => {
+    queryPaths.push(path);
+    return pending;
+  });
+  const view = renderWithProviders(
+    <MemoryRouter>
+      <InboundsPage summaryMode />
+    </MemoryRouter>,
+    { queryClient },
+  );
+  try {
+    const renderedRow = await screen.findByRole('row', { name: /Progressive inbound/ });
+    expect(within(renderedRow).queryByText(/^Online: 0$/i)).toBeNull();
+    expect(within(renderedRow).getAllByText('18')).toHaveLength(2);
+    expect(queryPaths).toContain('/panel/api/inbounds/summary');
+    expect(queryPaths).not.toContain('/panel/api/inbounds/list/slim');
+    expect(queryPaths.some((path) => path.startsWith('/panel/api/clients/'))).toBe(false);
+    expect(queryPaths.some((path) => path.startsWith('/panel/api/inbounds/get/'))).toBe(false);
+  } finally {
+    view.unmount();
+    getSharedWebSocketClient().disconnect();
+    if (fallbackGet) get.mockImplementation(fallbackGet);
+    if (fallbackPost) post.mockImplementation(fallbackPost);
+  }
+});

@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -39,6 +39,7 @@ import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
+import { fetchInboundDetail } from '@/api/inboundInfo';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
@@ -48,6 +49,7 @@ import type { TextModalTab } from '@/components/feedback/TextModal';
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 
 import { useInbounds } from './useInbounds';
+import { summaryTableState } from './summaryQuery';
 import { InboundList } from './list';
 import { LazyMount } from '@/components/utility';
 const InboundFormModal = lazy(() => import('./form/InboundFormModal'));
@@ -77,7 +79,10 @@ type RowAction =
 
 type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
 
-export default function InboundsPage() {
+const subscriptionExportBatchSize = 4;
+
+// Keep the live route on the slim list until summary freshness and badge details are ready.
+export default function InboundsPage({ summaryMode = false }: { summaryMode?: boolean }) {
   const { t } = useTranslation();
   const { isDark, isUltra, antdThemeConfig } = useTheme();
   const { isMobile } = useMediaQuery();
@@ -85,6 +90,11 @@ export default function InboundsPage() {
   const {
     fetched,
     fetchError,
+    refreshError,
+    retryList,
+    defaultsReady,
+    defaultsError,
+    retryDefaults,
     dbInbounds,
     clientCount,
     clientCountsPending,
@@ -102,10 +112,12 @@ export default function InboundsPage() {
     tgBotEnable,
     ipLimitEnable,
     refresh,
+    refreshSummary,
     hydrateInbound,
+    loadLastOnline,
     applyTrafficEvent,
     applyClientStatsEvent,
-  } = useInbounds();
+  } = useInbounds(summaryMode);
 
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
@@ -113,18 +125,24 @@ export default function InboundsPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
-  const { nodes: nodesList, fetched: nodesFetched } = useNodesQuery();
+  const {
+    nodes: nodesList,
+    fetched: nodesFetched,
+    loading: nodesLoading,
+    fetchError: nodesError,
+    refetch: refetchNodes,
+  } = useNodesQuery();
   const [moveTarget, setMoveTarget] = useState<DBInbound | null>(null);
-  // MTProto share links are generated from this list, so an empty one must mean
-  // "no hosts" and not "not loaded yet" — the gate below waits for it.
   const {
     hosts,
     fetched: hostsFetched,
-    fetchError: hostsFetchError,
+    loading: hostsLoading,
+    fetchError: hostsError,
     refetch: refetchHosts,
   } = useHostsQuery();
-  // A background refetch that fails while rows are still cached is not fatal.
-  const hostsError = hosts.length > 0 ? '' : hostsFetchError;
+  const hostsReady = hostsFetched && !hostsLoading && !hostsError;
+  const nodesReady = nodesFetched && !nodesLoading && !nodesError;
+  const tableState = summaryTableState(fetched && !fetchError, !fetched, !!fetchError);
   const nodesById = useMemo(() => {
     const map = new Map<number, ReturnType<typeof useNodesQuery>['nodes'][number]>();
     for (const n of nodesList || []) map.set(n.id, n);
@@ -158,6 +176,8 @@ export default function InboundsPage() {
   useWebSocket({
     traffic: applyTrafficEvent,
     client_stats: applyClientStatsEvent,
+    inbounds: refreshSummary,
+    connected: refreshSummary,
   });
 
   const [formOpen, setFormOpen] = useState(false);
@@ -288,35 +308,32 @@ export default function InboundsPage() {
     [],
   );
 
-  const checkFallback = useCallback(
-    (dbInbound: DBInbound): DBInbound => {
+  const resolveFallbackMaster = useCallback(
+    async (dbInbound: DBInbound): Promise<DBInbound | null> => {
       const parent = dbInbound?.fallbackParent;
-      if (parent?.masterId) {
-        const master = dbInbounds.find((ib) => ib.id === parent.masterId);
-        if (master) return projectChildThroughMaster(dbInbound, master);
-      }
-      if (!dbInbound?.listen?.startsWith?.('@')) return dbInbound;
+      if (parent?.masterId) return fetchInboundDetail(parent.masterId, { silent: true });
+      if (!dbInbound?.listen?.startsWith?.('@')) return null;
       for (const candidate of dbInbounds) {
         if (candidate.id === dbInbound.id) continue;
         if ((candidate.nodeId ?? 0) !== (dbInbound.nodeId ?? 0)) continue;
         if (!['trojan', 'vless'].includes(candidate.protocol)) continue;
         const candStream = coerceInboundJsonField(candidate.streamSettings) as { network?: string };
         if (candStream.network !== 'tcp') continue;
-        const candSettings = coerceInboundJsonField(candidate.settings) as {
-          fallbacks?: { dest?: string }[];
-        };
-        const fallbacks = candSettings.fallbacks || [];
-        if (!fallbacks.find((f) => f.dest === dbInbound.listen)) continue;
-        return projectChildThroughMaster(dbInbound, candidate);
+        const { fallbacks } = coerceInboundJsonField(candidate.settings);
+        if (
+          Array.isArray(fallbacks) &&
+          fallbacks.some((fallback) => fallback?.dest === dbInbound.listen)
+        )
+          return candidate;
       }
-      return dbInbound;
+      return null;
     },
-    [dbInbounds, projectChildThroughMaster],
+    [dbInbounds],
   );
 
   const exportInboundLinks = useCallback(
-    (dbInbound: DBInbound) => {
-      const projected = checkFallback(dbInbound);
+    (dbInbound: DBInbound, master: DBInbound | null) => {
+      const projected = master ? projectChildThroughMaster(dbInbound, master) : dbInbound;
       const hostOverride = hostOverrideFor(dbInbound);
       const fallbackHostname = preferPublicHost(window.location.hostname, subSettings.publicHost);
       const baseInbound = inboundFromDb(projected);
@@ -367,7 +384,7 @@ export default function InboundsPage() {
         tabs,
       });
     },
-    [checkFallback, hostOverrideFor, hosts, subSettings.publicHost, openText, t],
+    [projectChildThroughMaster, hostOverrideFor, hosts, subSettings.publicHost, openText, t],
   );
 
   const exportInboundClipboard = useCallback(
@@ -412,26 +429,47 @@ export default function InboundsPage() {
     });
   }, [openText, t]);
 
+  const exportingAllSubs = useRef(false);
   const exportAllSubs = useCallback(async () => {
-    const hydrated = await Promise.all(
-      dbInbounds.map((ib) => hydrateInbound(ib.id).then((r) => r ?? ib)),
-    );
-    const out: string[] = [];
-    for (const ib of hydrated) {
-      const settings = coerceInboundJsonField(ib.settings) as { clients?: { subId?: string }[] };
-      const clients = settings.clients || [];
-      for (const c of clients) {
-        if (c.subId && subSettings.subURI) {
-          out.push(subSettings.subURI + c.subId);
+    if (exportingAllSubs.current) return;
+    exportingAllSubs.current = true;
+    try {
+      const links = new Set<string>();
+      for (let start = 0; start < dbInbounds.length; start += subscriptionExportBatchSize) {
+        const batch = dbInbounds.slice(start, start + subscriptionExportBatchSize);
+        const details = await Promise.allSettled(
+          batch.map((row) => fetchInboundDetail(row.id, { silent: true })),
+        );
+        for (const [index, result] of details.entries()) {
+          if (result.status === 'rejected') {
+            const row = batch[index];
+            const reason = result.reason instanceof Error && result.reason.message;
+            messageApi.error(
+              [
+                t('pages.inbounds.exportAllSubsTitle'),
+                row?.remark || '#' + row?.id,
+                reason || t('somethingWentWrong'),
+              ].join(' - '),
+            );
+            return;
+          }
+          const { clients } = coerceInboundJsonField(result.value.settings);
+          if (!Array.isArray(clients)) continue;
+          for (const client of clients) {
+            if (typeof client?.subId === 'string' && client.subId && subSettings.subURI)
+              links.add(subSettings.subURI + client.subId);
+          }
         }
       }
+      openText({
+        title: t('pages.inbounds.exportAllSubsTitle'),
+        content: [...links].join('\r\n'),
+        fileName: t('pages.inbounds.exportAllSubsFileName'),
+      });
+    } finally {
+      exportingAllSubs.current = false;
     }
-    openText({
-      title: t('pages.inbounds.exportAllSubsTitle'),
-      content: [...new Set(out)].join('\r\n'),
-      fileName: t('pages.inbounds.exportAllSubsFileName'),
-    });
-  }, [dbInbounds, hydrateInbound, subSettings, openText, t]);
+  }, [dbInbounds, subSettings.subURI, openText, messageApi, t]);
 
   const importInbound = useCallback(() => {
     openPrompt({
@@ -598,7 +636,8 @@ export default function InboundsPage() {
           exportAllLinks();
           break;
         case 'subs':
-          exportAllSubs();
+          if (defaultsReady) void exportAllSubs();
+          else messageApi.warning(defaultsError || t('loading'));
           break;
         case 'resetInbounds':
           modal.confirm({
@@ -615,14 +654,36 @@ export default function InboundsPage() {
           messageApi.info(`General action "${key}" — coming in a later 5f subphase`);
       }
     },
-    [modal, importInbound, exportAllLinks, exportAllSubs, refresh, messageApi, t],
+    [
+      modal,
+      importInbound,
+      exportAllLinks,
+      exportAllSubs,
+      defaultsReady,
+      defaultsError,
+      refresh,
+      messageApi,
+      t,
+    ],
   );
 
   const onRowAction = useCallback(
     async ({ key, dbInbound }: { key: RowAction; dbInbound: DBInbound }) => {
-      // Actions that touch per-client secrets (uuid, password, flow, ...) need
-      // the full payload that the slim list view does not ship. Hydrate first
-      // and then operate on the rehydrated record.
+      const needsHosts = key === 'export' || key === 'showInfo';
+      const needsNodes =
+        (needsHosts && dbInbound.nodeId != null) ||
+        (key === 'clone' && NODE_ELIGIBLE_PROTOCOLS[dbInbound.protocol]) ||
+        key === 'move';
+      if ((needsHosts || key === 'subs') && !defaultsReady) {
+        messageApi.warning(defaultsError || t('loading'));
+        return;
+      }
+      if ((needsHosts && !hostsReady) || (needsNodes && !nodesReady)) {
+        messageApi.warning(
+          (needsHosts && hostsError) || (needsNodes && nodesError) || t('loading'),
+        );
+        return;
+      }
       const hydratingKeys: RowAction[] = [
         'edit',
         'export',
@@ -630,28 +691,39 @@ export default function InboundsPage() {
         'clipboard',
         'clone',
         'attachClients',
+        'detachClients',
       ];
       let target = dbInbound;
       if (hydratingKeys.includes(key)) {
         const hydrated = await hydrateInbound(dbInbound.id);
-        if (hydrated) target = hydrated;
+        if (!hydrated) return;
+        target = hydrated;
+      }
+      let master: DBInbound | null = null;
+      if (needsHosts) {
+        try {
+          master = await resolveFallbackMaster(target);
+        } catch {
+          messageApi.error(t('somethingWentWrong'));
+          return;
+        }
       }
       switch (key) {
         case 'edit':
           openEdit(target);
           break;
         case 'showInfo':
-          // Keep the fallback context for this open dialog across traffic pushes.
+          if (summaryMode) loadLastOnline();
           setInfoTarget({
             inbound: target,
             projectInbound: (detail) => {
               detail.fallbackParent = target.fallbackParent;
-              return checkFallback(detail);
+              return master ? projectChildThroughMaster(detail, master) : detail;
             },
           });
           break;
         case 'export':
-          exportInboundLinks(target);
+          exportInboundLinks(target, master);
           break;
         case 'subs':
           exportInboundSubs(target);
@@ -696,7 +768,17 @@ export default function InboundsPage() {
     },
     [
       hydrateInbound,
-      checkFallback,
+      resolveFallbackMaster,
+      projectChildThroughMaster,
+      loadLastOnline,
+      defaultsReady,
+      defaultsError,
+      hostsReady,
+      hostsError,
+      nodesReady,
+      nodesError,
+      summaryMode,
+      t,
       openEdit,
       exportInboundLinks,
       exportInboundSubs,
@@ -719,30 +801,48 @@ export default function InboundsPage() {
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">
             <div>
-              {!fetched || !hostsFetched ? (
+              {tableState === 'loading' ? (
                 <div role="status" className="loading-spacer">
                   {t('loading')}
                   <Skeleton active />
                 </div>
-              ) : fetchError || hostsError ? (
+              ) : tableState === 'error' ? (
                 <Result
                   status="error"
                   title={t('somethingWentWrong')}
-                  subTitle={fetchError || hostsError}
+                  subTitle={fetchError}
                   extra={
-                    <Button
-                      type="primary"
-                      onClick={() => {
-                        void refresh();
-                        void refetchHosts();
-                      }}
-                    >
+                    <Button type="primary" onClick={() => void retryList({ cancelRefetch: false })}>
                       {t('refresh')}
                     </Button>
                   }
                 />
               ) : (
                 <Row gutter={[isMobile ? 8 : 16, 12]}>
+                  {[
+                    { label: t('menu.inbounds'), error: refreshError, retry: retryList },
+                    { label: t('menu.settings'), error: defaultsError, retry: retryDefaults },
+                    { label: t('menu.hosts'), error: hostsError, retry: refetchHosts },
+                    { label: t('menu.nodes'), error: nodesError, retry: refetchNodes },
+                  ].map(({ label, error, retry }) =>
+                    error ? (
+                      <Col key={label} span={24}>
+                        <Alert
+                          type="warning"
+                          showIcon
+                          title={label + ': ' + error}
+                          action={
+                            <Button
+                              size="small"
+                              onClick={() => void retry({ cancelRefetch: false })}
+                            >
+                              {t('refresh')}
+                            </Button>
+                          }
+                        />
+                      </Col>
+                    ) : null,
+                  )}
                   <Col span={24}>
                     <Card size="small" hoverable className="summary-card">
                       <Row gutter={[16, 12]}>
@@ -845,7 +945,7 @@ export default function InboundsPage() {
             dbInbound={formDbInbound}
             dbInbounds={dbInbounds}
             availableNodes={nodesList}
-            availableNodesFetched={nodesFetched}
+            availableNodesFetched={nodesReady}
           />
         </LazyMount>
         {infoTarget && (
