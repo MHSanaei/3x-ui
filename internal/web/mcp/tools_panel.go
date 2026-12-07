@@ -27,7 +27,7 @@ type hostGroupIDInput struct {
 
 type hostGroupSaveInput struct {
 	GroupID string         `json:"group_id,omitempty" jsonschema:"host group id to update; omit to add a new group"`
-	Host    map[string]any `json:"host" jsonschema:"host group object as list_hosts returns it; inboundIds and remark are required"`
+	Host    map[string]any `json:"host" jsonschema:"host group object as list_hosts returns it; remark and inboundIds are required, hosts lists the addresses, e.g. [\"cdn.example.com\"]"`
 }
 
 type settingsUpdateInput struct {

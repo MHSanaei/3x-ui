@@ -2842,6 +2842,28 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "jsonrpc": "2.0",\n  "id": 1,\n  "method": "tools/list"\n}',
+        responses: {
+          '200': {
+            description: 'JSON-RPC 2.0 response to the request.',
+            content: { 'application/json': { schema: { type: 'object' } } },
+          },
+          '202': { description: 'Notification accepted. No body.' },
+          '404': {
+            description: 'The MCP server is disabled, or the request carried no credentials.',
+          },
+        },
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/mcp',
+        summary:
+          'Always answers 405 Method Not Allowed. The MCP server is stateless and has no server-to-client event stream; MCP clients probe for one after initialize and take the 405 as "none offered".',
+        responses: {
+          '405': { description: 'No event stream is offered. The Allow header lists POST.' },
+          '404': {
+            description: 'The MCP server is disabled, or the request carried no credentials.',
+          },
+        },
       },
     ],
   },

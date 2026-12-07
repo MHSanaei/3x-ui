@@ -9,6 +9,11 @@ _openapi:
     - ./public/openapi.json
   toc:
     - depth: 2
+      title: Always answers 405 Method Not Allowed. The MCP server is stateless and
+        has no server-to-client event stream; MCP clients probe for one after
+        initialize and take the 405 as "none offered".
+      url: '#always-answers-405-method-not-allowed-the-mcp-server-is-stateless-and-has-no-server-to-client-event-stream-mcp-clients-probe-for-one-after-initialize-and-take-the-405-as-none-offered'
+    - depth: 2
       title: 'Stateless streamable-HTTP MCP endpoint (JSON-RPC 2.0). Exposes panel
         tools for inbounds, clients, server, Xray, nodes, hosts and settings;
         each tool call runs the matching /panel/api route with the caller’s
@@ -17,6 +22,10 @@ _openapi:
       url: '#stateless-streamable-http-mcp-endpoint-json-rpc-20-exposes-panel-tools-for-inbounds-clients-server-xray-nodes-hosts-and-settings-each-tool-call-runs-the-matching-panelapi-route-with-the-callers-credentials-off-by-default-answers-404-until-the-mcp-server-is-enabled-under-settings--security--api-token'
   structuredData:
     headings:
+      - content: Always answers 405 Method Not Allowed. The MCP server is stateless and
+          has no server-to-client event stream; MCP clients probe for one after
+          initialize and take the 405 as "none offered".
+        id: always-answers-405-method-not-allowed-the-mcp-server-is-stateless-and-has-no-server-to-client-event-stream-mcp-clients-probe-for-one-after-initialize-and-take-the-405-as-none-offered
       - content: 'Stateless streamable-HTTP MCP endpoint (JSON-RPC 2.0). Exposes panel
           tools for inbounds, clients, server, Xray, nodes, hosts and settings;
           each tool call runs the matching /panel/api route with the caller’s
@@ -33,7 +42,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/mcp","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/mcp","method":"get"},{"path":"/panel/api/mcp","method":"post"}]} showTitle />
     </>
   );
 }

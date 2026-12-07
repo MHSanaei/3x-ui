@@ -32,7 +32,7 @@ type clientEmailsInput struct {
 }
 
 type saveClientInput struct {
-	Client     map[string]any `json:"client" jsonschema:"client object: email, totalGB (bytes, 0 = unlimited), expiryTime (Unix ms, e.g. 1767225600000; 0 = never), limitIp, limitHwid, tgId, subId, comment, group, enable, flow; secrets are generated when omitted"`
+	Client     map[string]any `json:"client" jsonschema:"client fields: email, totalGB (bytes, 0 = unlimited), expiryTime (Unix ms, e.g. 1767225600000; 0 = never), limitIp, limitHwid, tgId, subId, comment, group, enable, flow, and the credential: id (VLESS/VMess UUID) or password. Create generates omitted credentials; update needs only the fields that change"`
 	Email      string         `json:"email,omitempty" jsonschema:"current email of the client to update; omit to create"`
 	InboundIDs []int          `json:"inbound_ids,omitempty" jsonschema:"create: inbounds to attach to (required); update: limit the edit to these inbounds"`
 }
@@ -151,7 +151,8 @@ func addClientTools(s *sdk.Server, d *dispatcher) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "get_client",
 		Description: "Returns a client's full record: settings, attached inbound IDs and used traffic. " +
-			"Pass exactly one of email, sub_id or tg_id (the last two return a list). Its client field is what save_client takes.",
+			"Pass exactly one of email, sub_id or tg_id (the last two return a list). " +
+			"Do not send this record back to save_client: here id is the row number and the UUID is uuid, there the UUID is id.",
 		Annotations: readOnly(),
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in getClientInput) (*sdk.CallToolResult, any, error) {
 		if countClientSelectors(in.Email != "", in.SubID != "", in.TgID != 0) != 1 {
@@ -168,8 +169,9 @@ func addClientTools(s *sdk.Server, d *dispatcher) {
 
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "save_client",
-		Description: "Creates a client on inbound_ids, or with email replaces that client's settings. " +
-			"An update overwrites the row, so send the full client object from get_client. To extend expiry or quota use adjust_clients.",
+		Description: "Creates a client on inbound_ids, or with email updates that client. " +
+			"An update changes only the fields present in client and keeps the rest; a different email there renames the client. " +
+			"To extend expiry or quota use adjust_clients.",
 		Annotations: destructive(),
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in saveClientInput) (*sdk.CallToolResult, any, error) {
 		if in.Email == "" {

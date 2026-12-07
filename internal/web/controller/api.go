@@ -271,7 +271,10 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 
 	// Extra routes
 	api.POST("/backuptotgbot", a.BackuptoTgbot)
-	api.POST(mcp.Path, a.requireMCPEnabled, gin.WrapH(mcp.NewHandler(router)))
+	mcpHandler := gin.WrapH(mcp.NewHandler(router))
+	api.POST(mcp.Path, a.requireMCPEnabled, mcpHandler)
+	// Clients probe GET for an event stream; the handler's 405 is the spec's "none here".
+	api.GET(mcp.Path, a.requireMCPEnabled, mcpHandler)
 }
 
 // BackuptoTgbot sends a backup of the panel data to Telegram bot admins.
