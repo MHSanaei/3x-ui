@@ -59,14 +59,14 @@ describe('NodeList configuration sync', () => {
   it('reports a pending configuration independently of an online heartbeat', () => {
     renderList({ ...failing, status: 'online', lastError: '', configDirty: true });
 
-    expect(screen.getByText('Online')).toBeInTheDocument();
-    expect(screen.getByText('Config sync pending')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Online' })).toBeTruthy();
+    expect(screen.getByText('Config sync pending')).toBeTruthy();
   });
 
   it('does not claim that older responses acknowledge the applied configuration', () => {
     renderList({ ...failing, status: 'online', lastError: '' });
 
-    expect(screen.getByText('Online')).toBeInTheDocument();
-    expect(screen.queryByText('Config sync pending')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Online' })).toBeTruthy();
+    expect(screen.queryByText('Config sync pending')).toBeNull();
   });
 });
