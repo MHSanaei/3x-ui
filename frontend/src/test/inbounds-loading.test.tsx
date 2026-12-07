@@ -1,0 +1,114 @@
+import { act, fireEvent, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
+import { expect, it, vi } from 'vitest';
+
+import { keys } from '@/api/queryKeys';
+import InboundsPage from '@/pages/inbounds/InboundsPage';
+import { HttpUtil, Msg } from '@/utils';
+
+import { makeTestQueryClient, renderWithProviders } from './test-utils';
+
+vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
+vi.mock('@/hooks/useWebSocket', () => ({ useWebSocket: () => {} }));
+
+const inbound = { id: 7, remark: 'Edge', port: 7000, protocol: 'socks', settings: {} };
+const listUrl = '/panel/api/inbounds/list/slim';
+
+function deferredList() {
+  let resolve!: (value: Msg) => void;
+  const promise = new Promise<Msg>((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
+}
+
+function renderInbounds(loadList: () => Promise<Msg>, warm = false) {
+  const queryClient = makeTestQueryClient();
+  queryClient.setQueryDefaults(keys.inbounds.slim(), { staleTime: Infinity });
+  if (warm) queryClient.setQueryData(keys.inbounds.slim(), [inbound]);
+  const pending = new Promise<Msg>(() => {});
+  vi.mocked(HttpUtil.get).mockImplementation(async (url) =>
+    url === listUrl ? loadList() : pending,
+  );
+  vi.mocked(HttpUtil.post).mockImplementation(() => pending);
+
+  const { container } = renderWithProviders(
+    <MemoryRouter>
+      <InboundsPage />
+    </MemoryRouter>,
+    { queryClient },
+  );
+  return {
+    queryClient,
+    spacer: () => container.querySelector('#content-layout .loading-spacer'),
+    spinner: () => container.querySelector('#content-layout .ant-spin-lg.ant-spin-spinning'),
+  };
+}
+
+it.each([false, true])(
+  'delays the cold loader and renders with optional queries pending (fast: %s)',
+  async (fast) => {
+    vi.useFakeTimers();
+    try {
+      const request = deferredList();
+      const { spacer, spinner } = renderInbounds(() => request.promise);
+      await act(() => vi.advanceTimersByTimeAsync(fast ? 100 : 199));
+      expect(spacer()?.innerHTML).toBe('');
+      expect(spinner()).toBeNull();
+
+      if (!fast) {
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(spinner()?.getAttribute('aria-live')).toBe('off');
+        expect(spinner()?.textContent).toBe('Loading...');
+      }
+
+      await act(async () => request.resolve(new Msg(true, '', [inbound])));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByRole('row', { name: /Edge/ })).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(201));
+      expect(spacer()).toBeNull();
+      expect(spinner()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('keeps cached rows visible throughout a background refresh', async () => {
+  vi.useFakeTimers();
+  try {
+    const request = deferredList();
+    const fetchList = vi.fn(() => request.promise);
+    const { queryClient, spinner, spacer } = renderInbounds(fetchList, true);
+    expect(screen.getByRole('row', { name: /Edge/ })).toBeTruthy();
+    expect(fetchList).not.toHaveBeenCalled();
+
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: keys.inbounds.slim() });
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(fetchList).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('row', { name: /Edge/ })).toBeTruthy();
+    expect(spinner()).toBeNull();
+    expect(spacer()).toBeNull();
+
+    await act(async () => request.resolve(new Msg(true, '', [inbound])));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('clears the cold loader when the required list fails and retries the list', async () => {
+  const fetchList = vi
+    .fn<() => Promise<Msg>>()
+    .mockResolvedValueOnce(new Msg(false, 'Required list unavailable'))
+    .mockResolvedValueOnce(new Msg(true, '', [inbound]));
+  const { spinner, spacer } = renderInbounds(fetchList);
+  expect(await screen.findByText('Required list unavailable')).toBeTruthy();
+  expect(spinner()).toBeNull();
+  expect(spacer()).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  expect(await screen.findByRole('row', { name: /Edge/ })).toBeTruthy();
+  expect(fetchList).toHaveBeenCalledTimes(2);
+});
