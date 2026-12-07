@@ -75,7 +75,8 @@
 .xray-page .content-area,
 .settings-page .content-area,
 .nodes-page .content-area,
-.groups-page .content-area {
+.groups-page .content-area,
+.hosts-page .content-area {
   padding: 24px;
 }
 
@@ -220,10 +221,6 @@ body.dark .ant-dropdown-menu-item-divider {
 .hosts-page .ant-layout-content,
 .hosts-page .content-shell {
   background: transparent;
-}
-
-.hosts-page .content-area {
-  padding: 24px;
 }
 
 .hosts-page .summary-card {
