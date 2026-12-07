@@ -1168,6 +1168,59 @@ func (r *Remote) RestartXray(ctx context.Context) error {
 	return err
 }
 
+// SupportsDepletionCutoff distinguishes replay-safe receivers from legacy peers.
+func (r *Remote) SupportsDepletionCutoff(ctx context.Context, recheckLegacy bool) (bool, error) {
+	supported, err := r.nodeSupports(ctx, wirecodec.CapDepletionCutoff)
+	if err != nil || supported || !recheckLegacy {
+		return supported, err
+	}
+	if _, err := r.loadInboundCatalog(ctx, ""); err != nil {
+		return false, err
+	}
+	return r.nodeSupports(ctx, wirecodec.CapDepletionCutoff)
+}
+
+// ConfirmDepletionCutoff uses a separate route so a downgraded peer cannot
+// interpret a retry as an unconditional restart.
+func (r *Remote) ConfirmDepletionCutoff(ctx context.Context, guid string, emails []string) error {
+	_, err := r.doRequest(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
+		Guid   string   `json:"guid"`
+		Emails []string `json:"emails"`
+	}{Guid: guid, Emails: emails}, true)
+	return err
+}
+
+// TryLegacyDepletionCutoff forces one whole-core cutoff for unupgraded receivers.
+func (r *Remote) TryLegacyDepletionCutoff(ctx context.Context) (mayHaveDispatched bool, err error) {
+	var acquired, mayHaveWritten atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		// With a non-idempotent POST and no redirects, another attempt follows a known transport rejection.
+		GetConn: func(string) {
+			acquired.Store(false)
+			mayHaveWritten.Store(false)
+		},
+		GotConn:      func(httptrace.GotConnInfo) { acquired.Store(true) },
+		WroteHeaders: func() { mayHaveWritten.Store(true) },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				mayHaveWritten.Store(true)
+			}
+		},
+		GotFirstResponseByte: func() { mayHaveWritten.Store(true) },
+	})
+	_, err = r.doRequest(ctx, http.MethodPost, "panel/api/server/restartXrayService", nil, true)
+	if err == nil {
+		return true, nil
+	}
+	var statusErr *remoteHTTPError
+	if errors.As(err, &statusErr) {
+		return statusErr.code != http.StatusUnauthorized && statusErr.code != http.StatusForbidden, err
+	}
+	// Cancellation can race a still-running transport write.
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	return mayHaveWritten.Load() || (interrupted && acquired.Load()), err
+}
+
 func (r *Remote) RestartPanel(ctx context.Context) error {
 	_, err := r.do(ctx, http.MethodPost, "panel/api/setting/restartPanel", nil)
 	return err

@@ -17,7 +17,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -1964,34 +1963,6 @@ func (*InboundService) BeginNodeOnlinePoll(nodeID int) xray.NodeOnlinePoll {
 
 func (*InboundService) FailNodeOnlinePoll(poll xray.NodeOnlinePoll, reason string) {
 	poll.Fail(currentXrayProcess(), reason)
-}
-
-func (s *InboundService) restartRemoteNodesOnDepletion(nodeIDs []int) {
-	restartOnDisable, err := (&SettingService{}).GetRestartXrayOnClientDepleted()
-	if err != nil {
-		logger.Warning("disableInvalidClients: get RestartXrayOnClientDepleted failed:", err)
-		return
-	}
-	if !restartOnDisable {
-		return
-	}
-	// Best-effort and never replayed: a hanging node must not hold the traffic poll.
-	common.GoRecover("restart-nodes-on-client-depletion", func() {
-		for _, nodeID := range nodeIDs {
-			nodeIDCopy := nodeID
-			rt, rtErr := runtime.GetManager().RuntimeFor(&nodeIDCopy)
-			if rtErr != nil {
-				logger.Warning("disableInvalidClients: get runtime for node", nodeID, "failed:", rtErr)
-				continue
-			}
-			ctx, cancel := nodePushContext()
-			rtErr = rt.RestartXray(ctx)
-			cancel()
-			if rtErr != nil {
-				logger.Warning("disableInvalidClients: restart xray on node", nodeID, "failed:", rtErr)
-			}
-		}
-	})
 }
 
 func (s *InboundService) GetOnlineClients() []string {

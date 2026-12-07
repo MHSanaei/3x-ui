@@ -879,6 +879,22 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/server/dropDepletedSessions',
+        summary: 'Verify session cutoff for depleted clients on the enrolled receiver.',
+        description:
+          'Available to panel sessions and admin, node-admin and node-sync tokens. The receiver GUID and every email are required. A success acknowledges cutoff for the requested inactive clients. If credentials are still active, retry after reconciliation. Older receivers do not provide this endpoint.',
+        requestSchema: {
+          type: 'object',
+          required: ['guid', 'emails'],
+          properties: {
+            guid: { type: 'string', minLength: 1 },
+            emails: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+          },
+        },
+        body: JSON.stringify({ guid: 'receiver-panel-guid', emails: ['depleted@example.test'] }),
+      },
+      {
+        method: 'POST',
         path: '/panel/api/server/installXray/:version',
         summary:
           'Download and install the specified Xray version. Pass "latest" for the newest release.',

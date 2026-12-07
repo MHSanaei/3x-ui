@@ -21,5 +21,13 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 				process.DropInbound(tag)
 			}
 		},
+		InboundMayHaveBeenAdded: func(inbound *xray.InboundConfig) {
+			currentXrayProcess().RecordServedInbound(inbound)
+		},
+		UserMayHaveBeenAdded: func(email string) {
+			if process := currentXrayProcess(); process != nil {
+				process.RecordServedEmail(email)
+			}
+		},
 	}
 }

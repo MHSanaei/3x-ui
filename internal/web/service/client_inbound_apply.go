@@ -27,7 +27,7 @@ import (
 func endDroppedClientSessions(inbound *model.Inbound) bool {
 	on := restartAfterClientRemoval()
 	if on && removalLeavesXraySessions(inbound) {
-		pendingXraySessionDrop.Store(true)
+		markSessionDropPending()
 	}
 	return on
 }

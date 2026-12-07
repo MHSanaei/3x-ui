@@ -1049,6 +1049,20 @@ func (s *ServerService) RestartXrayService() error {
 	return s.restartXrayService(XrayOriginManual)
 }
 
+// DropDepletedSessions coalesces a remote master depletion request on this node (#7411).
+func (s *ServerService) DropDepletedSessions(emails []string) error {
+	err := s.xrayService.DropDepletedSessions(emails)
+	if err != nil {
+		logger.Error("drop depleted xray sessions failed:", err)
+		return err
+	}
+	return nil
+}
+
+func (s *ServerService) ConfirmDepletionCutoff(emails []string) error {
+	return s.xrayService.dropDepletedSessions(emails, true)
+}
+
 func (s *ServerService) restartXrayService(origin XrayOrigin) error {
 	err := s.xrayService.RestartXrayFrom(true, origin)
 	if err != nil {

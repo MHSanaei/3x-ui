@@ -221,6 +221,15 @@ func (x *XrayAPI) AddInbound(inbound []byte) error {
 	return err
 }
 
+// InboundAddMayHaveApplied includes unclassified RPC errors from the core.
+func InboundAddMayHaveApplied(err error) bool {
+	if UserAddMayHaveApplied(err) {
+		return true
+	}
+	s, ok := status.FromError(err)
+	return ok && s.Code() == codes.Unknown && !IsExistingTagErr(err)
+}
+
 // DelInbound removes an inbound configuration from the Xray core by tag.
 func (x *XrayAPI) DelInbound(tag string) error {
 	return x.DelInboundContext(context.Background(), tag)
@@ -1004,6 +1013,19 @@ func masqueUserPassword(user map[string]any) (string, error) {
 type UserAddOp struct {
 	User    map[string]any
 	Replace bool
+}
+
+// UserAddMayHaveApplied identifies add results that must remain in the served history.
+func UserAddMayHaveApplied(err error) bool {
+	if err == nil {
+		return true
+	}
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.Internal, codes.DataLoss:
+		return true
+	default:
+		return false
+	}
 }
 
 // AddUser adds a user to an inbound in the Xray core using the specified

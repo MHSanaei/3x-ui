@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,7 +171,11 @@ func TestLocalUserBatchUnavailableDoesNotReplay(t *testing.T) {
 				}
 			}}
 			port := startBatchCaptureCore(t, handler)
-			local := NewLocal(LocalDeps{APIPort: func() int { return port }})
+			var served []string
+			local := NewLocal(LocalDeps{
+				APIPort:              func() int { return port },
+				UserMayHaveBeenAdded: func(email string) { served = append(served, email) },
+			})
 			oldAPI, err := localAPIForPort(port)
 			if err != nil {
 				t.Fatal(err)
@@ -184,6 +189,9 @@ func TestLocalUserBatchUnavailableDoesNotReplay(t *testing.T) {
 					ops = append(ops, UserAddOp{User: map[string]any{"email": email, "id": "11111111-1111-1111-1111-111111111111"}})
 				}
 				errs = local.AddUsers(t.Context(), ib, ops)
+				if !slices.Equal(served, emails[:2]) {
+					t.Errorf("recorded possibly served clients = %v, want %v", served, emails[:2])
+				}
 			} else {
 				errs = local.RemoveUsers(t.Context(), ib, emails)
 			}

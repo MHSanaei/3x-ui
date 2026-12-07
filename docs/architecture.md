@@ -416,6 +416,26 @@ The heartbeat coarsens liveness, not counter propagation: an idle master can exp
 one hour earlier relative to its final unchanged push. Active hourly refresh leaves roughly
 23 hours of missed-push margin. No cache, external service or configurable interval is added.
 
+#### Remote client depletion cutoffs
+
+When the effective depletion-restart setting is enabled, the master records remote
+cutoffs in the same transaction that disables depleted clients. The normal
+configuration path delivers the credential change. A capable receiver validates
+its panel GUID and the current Xray configuration before acknowledging that
+inactive clients can no longer use their established sessions. A lost response
+remains retryable. A metadata edit does not retire a pending cutoff for the same
+disabled client.
+
+Legacy receivers use a whole-core restart after the configuration is reconciled.
+The master records the attempt before
+dispatch, reschedules failures known to precede request delivery and HTTP 401 or
+403 rejections, and retains an unresolved record if it cannot confirm the result. It does not replay
+an ambiguous restart. Upgrade the same receiver so the master can verify cutoff
+via the GUID-bound API. On a legacy receiver, verify disabled credentials and use
+an explicit operator restart if cutoff is urgent. That manual restart does not
+acknowledge the master's record. A token rotation requires GUID-bound recovery
+when the original legacy token binding can no longer be verified.
+
 ### 5.4 Background jobs (cron)
 
 All registered in `web.go` → `startTask()`. Each is a struct with a `Run()` method in `internal/web/job/`:

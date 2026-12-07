@@ -548,6 +548,28 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"Depletion cutoff uses the advertised capability and validates receiver identity", []string{"SupportsDepletionCutoff", "ConfirmDepletionCutoff"}, func() error {
+					if supported, err := master.SupportsDepletionCutoff(ctx, false); err != nil || !supported {
+						return fmt.Errorf("depletion cutoff capability is not available: %w", err)
+					}
+					guid, err := (&service.SettingService{}).GetPanelGuid()
+					if err != nil {
+						return err
+					}
+					emails := []string{"absent-depleted-client"}
+					if err := master.ConfirmDepletionCutoff(ctx, guid+"-different", emails); err == nil ||
+						!strings.Contains(err.Error(), "depletion cutoff receiver identity mismatch") {
+						return fmt.Errorf("expected mismatched receiver rejection: %w", err)
+					}
+					return master.ConfirmDepletionCutoff(ctx, guid, emails)
+				}, nil},
+				{"Legacy depletion cutoff uses the forced restart route", []string{"TryLegacyDepletionCutoff"}, func() error {
+					dispatched, err := master.TryLegacyDepletionCutoff(ctx)
+					if !dispatched || (err != nil && !strings.Contains(err.Error(), "rebooting the Xray")) {
+						return fmt.Errorf("legacy cutoff dispatched=%t: %w", dispatched, err)
+					}
+					return nil
+				}, nil},
 				{"RestartXray is accepted by the node", []string{"RestartXray"}, func() error {
 					// No core binary here: only the node's own restart failure may come back.
 					if err := master.RestartXray(ctx); err != nil && !strings.Contains(err.Error(), "rebooting the Xray") {
