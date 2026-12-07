@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -15,23 +16,58 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
-const depletionDeliveryPage = 1024
-const depletionRetryInterval = 5 * time.Second
+const (
+	depletionDeliveryPage  = 1024
+	depletionRetryInterval = 5 * time.Second
+)
 
-var remoteDepletionDispatchActive atomic.Bool
+var (
+	remoteDepletionDispatchActive atomic.Bool
+	errLegacyDepletionUncertain   = errors.New("legacy depletion cutoff is unconfirmed; upgrade the receiver to verify it")
+)
 
-func depletionNodeBinding(n *model.Node) string {
-	fields := []any{n.Id, n.CreatedAt, n.Scheme, n.Address, n.Port, n.BasePath, n.ApiToken,
-		n.AllowPrivateAddress, n.TlsVerifyMode, n.PinnedCertSha256, n.OutboundTag}
+func depletionNodeBinding(n *model.Node, auth string) string {
+	fields := []any{
+		n.Id, n.CreatedAt, n.Scheme, n.Address, n.Port, n.BasePath, auth,
+		n.AllowPrivateAddress, n.TlsVerifyMode, n.PinnedCertSha256, n.OutboundTag,
+	}
 	raw, _ := json.Marshal(fields)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+func (s depletionReceiver) matches(row model.NodePendingDepletion) bool {
+	if row.ReceiverGUID == "" {
+		return row.Binding == s.withToken
+	}
+	endpoint, _, _ := strings.Cut(row.Binding, ":")
+	return row.ReceiverGUID == s.guid && (endpoint == s.endpoint || row.Binding == s.withToken)
+}
+
+func (s depletionReceiver) allowsLegacy(row model.NodePendingDepletion) bool {
+	_, tokenBinding, ok := strings.Cut(row.Binding, ":")
+	if ok {
+		return tokenBinding == s.withToken
+	}
+	return row.Binding == s.withToken
+}
+
+type depletionReceiver struct {
+	guid, withToken, endpoint string
+}
+
+func depletionReceiverBinding(n *model.Node) depletionReceiver {
+	return depletionReceiver{
+		guid: n.Guid, withToken: depletionNodeBinding(n, n.ApiToken),
+		endpoint: depletionNodeBinding(n, ""),
+	}
 }
 
 func queueRemoteDepletion(tx *gorm.DB, byNode map[int][]string) error {
@@ -41,10 +77,14 @@ func queueRemoteDepletion(tx *gorm.DB, byNode map[int][]string) error {
 	}
 	generation := uuid.NewString()
 	for _, node := range nodes {
-		binding := depletionNodeBinding(&node)
+		receiver := depletionReceiverBinding(&node)
+		binding := receiver.endpoint + ":" + receiver.withToken
+		if node.Guid == "" {
+			binding = receiver.withToken
+		}
 		for _, batch := range chunkStrings(byNode[node.Id], sqlInChunk) {
 			var clients []model.ClientRecord
-			if err := tx.Select("id", "email", "updated_at").Where("email IN ?", batch).Find(&clients).Error; err != nil {
+			if err := tx.Select("id", "email", "created_at").Where("email IN ?", batch).Find(&clients).Error; err != nil {
 				return err
 			}
 			if len(clients) == 0 {
@@ -53,7 +93,7 @@ func queueRemoteDepletion(tx *gorm.DB, byNode map[int][]string) error {
 			rows := make([]model.NodePendingDepletion, 0, len(clients))
 			for _, client := range clients {
 				rows = append(rows, model.NodePendingDepletion{
-					NodeID: node.Id, Email: client.Email, ClientID: client.Id, ClientVersion: client.UpdatedAt,
+					NodeID: node.Id, Email: client.Email, ClientID: client.Id, ClientCreatedAt: client.CreatedAt,
 					Binding: binding, ReceiverGUID: node.Guid, Generation: generation,
 				})
 			}
@@ -86,7 +126,7 @@ func dispatchRemoteDepletion(db *gorm.DB) {
 			ctx, cancel := nodePushContext()
 			defer cancel()
 			if err := deliverRemoteDepletion(ctx, db, ids[i], due); err != nil {
-				logger.Debugf("node %d depletion delivery deferred: %v", ids[i], err)
+				logger.Debugf("node %d depletion delivery deferred (%T)", ids[i], err)
 				return true
 			}
 			return false
@@ -122,6 +162,7 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 	if !turn.wait(ctx) {
 		return ctx.Err()
 	}
+	dbGeneration := database.ConnectionGeneration()
 	db = db.WithContext(ctx)
 	queue := func() *gorm.DB {
 		return db.Model(&model.NodePendingDepletion{}).Where("node_id = ?", nodeID)
@@ -145,36 +186,43 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 	if err != nil || len(fences.inbounds) > 0 {
 		return err
 	}
-	binding := depletionNodeBinding(&node)
+	receiver := depletionReceiverBinding(&node)
 	var candidates []string
 	for _, row := range rows {
-		if row.Binding == binding && (row.ReceiverGUID == "" || row.ReceiverGUID == node.Guid) {
+		if receiver.matches(row) {
 			candidates = append(candidates, row.Email)
 		}
 	}
-	versions := make(map[string]model.ClientRecord, len(candidates))
+	clientsByEmail := make(map[string]model.ClientRecord, len(candidates))
 	for _, batch := range chunkStrings(candidates, sqlInChunk) {
 		var clients []model.ClientRecord
-		if err := db.Model(&model.ClientRecord{}).Select("id", "email", "updated_at").
+		if err := db.Model(&model.ClientRecord{}).Select("id", "email", "created_at").
 			Where("email IN ? AND enable = ?", batch, false).
 			Where("EXISTS (SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = ?)", nodeID).
 			Find(&clients).Error; err != nil {
 			return err
 		}
 		for _, client := range clients {
-			versions[client.Email] = client
+			clientsByEmail[client.Email] = client
 		}
 	}
 	var remove, live []model.NodePendingDepletion
 	var emails []string
+	var uncertain bool
 	for _, row := range rows {
-		client := versions[row.Email]
-		if row.Binding != binding || (row.ReceiverGUID != "" && row.ReceiverGUID != node.Guid) ||
-			client.Id == 0 || row.ClientID != client.Id || row.ClientVersion != client.UpdatedAt {
+		switch {
+		case row.ReceiverGUID != "" && node.Guid != "" && row.ReceiverGUID != node.Guid:
 			remove = append(remove, row)
-		} else {
+		case receiver.matches(row):
+			client := clientsByEmail[row.Email]
+			if client.Id == 0 || row.ClientID != client.Id ||
+				(row.ClientCreatedAt != 0 && row.ClientCreatedAt != client.CreatedAt) {
+				remove = append(remove, row)
+				continue
+			}
 			live = append(live, row)
 			emails = append(emails, row.Email)
+			uncertain = uncertain || row.LegacyAttemptID != "" || !receiver.allowsLegacy(row)
 		}
 	}
 	if err := updateDepletionPage(db, remove, 0, true); err != nil || len(live) == 0 {
@@ -184,24 +232,18 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 	if err != nil {
 		return err
 	}
-	modern, err := remote.SupportsDepletionCutoff(ctx)
+	modern, err := remote.SupportsDepletionCutoff(ctx, uncertain)
 	if err != nil {
 		return err
 	}
+	if database.ConnectionGeneration() != dbGeneration {
+		return errors.New("database changed during depletion delivery")
+	}
 	if !modern {
-		// One legacy forced restart covers every cutoff queued before this batch.
-		// Consume them first since a lost acknowledgement is ambiguous.
-		generations := make(map[string]struct{})
-		for _, row := range live {
-			generations[row.Generation] = struct{}{}
+		if node.ConfigDirty {
+			return nil
 		}
-		for _, batch := range chunkStrings(slices.Sorted(maps.Keys(generations)), sqlInChunk) {
-			if err := queue().Where("binding = ? AND (receiver_guid = '' OR receiver_guid = ?) AND generation IN ?", binding,
-				node.Guid, batch).Delete(&model.NodePendingDepletion{}).Error; err != nil {
-				return err
-			}
-		}
-		return remote.DropDepletedSessions(ctx, emails)
+		return deliverLegacyDepletion(ctx, db, remote, nodeID, live, receiver, dbGeneration)
 	}
 	if node.Guid == "" {
 		return errors.New("waiting for receiver identity")
@@ -210,4 +252,55 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 		return err
 	}
 	return updateDepletionPage(db, live, 0, true)
+}
+
+func deliverLegacyDepletion(ctx context.Context, db *gorm.DB, remote *runtime.Remote, nodeID int, rows []model.NodePendingDepletion, receiver depletionReceiver, dbGeneration uint64) error {
+	generations := make(map[string]struct{})
+	for _, row := range rows {
+		if row.LegacyAttemptID == "" && receiver.allowsLegacy(row) {
+			generations[row.Generation] = struct{}{}
+		}
+	}
+	if len(generations) == 0 {
+		return errLegacyDepletionUncertain
+	}
+
+	attempt := uuid.NewString()
+	var claimed int64
+	// The outcome is unknown if the master stops any time after the claim commits.
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for _, batch := range chunkStrings(slices.Sorted(maps.Keys(generations)), sqlInChunk) {
+			result := tx.Model(&model.NodePendingDepletion{}).
+				Where("node_id = ? AND generation IN ? AND legacy_attempt_id = ''", nodeID, batch).
+				Update("legacy_attempt_id", attempt)
+			if result.Error != nil {
+				return result.Error
+			}
+			claimed += result.RowsAffected
+		}
+		return nil
+	}); err != nil || claimed == 0 {
+		return err
+	}
+	if database.ConnectionGeneration() != dbGeneration {
+		return errors.New("database changed before legacy depletion dispatch")
+	}
+
+	mayHaveDispatched, err := remote.TryLegacyDepletionCutoff(ctx)
+	if err != nil && mayHaveDispatched {
+		logger.Warningf("node %d legacy depletion cutoff unconfirmed for %d entries; upgrade the receiver to verify it", nodeID, claimed)
+		return errors.Join(errLegacyDepletionUncertain, err)
+	}
+	if database.ConnectionGeneration() != dbGeneration {
+		return errors.Join(err, errors.New("database changed before legacy depletion settlement"))
+	}
+	// Cancellation of the RPC must not prevent settlement of a known result.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), depletionRetryInterval)
+	defer cancel()
+	query := db.WithContext(finishCtx).Model(&model.NodePendingDepletion{}).
+		Where("node_id = ? AND legacy_attempt_id = ?", nodeID, attempt)
+	if err != nil {
+		return errors.Join(err, query.Update("legacy_attempt_id", "").Error)
+	}
+	return query.Delete(&model.NodePendingDepletion{}).Error
 }

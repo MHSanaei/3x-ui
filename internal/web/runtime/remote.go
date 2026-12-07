@@ -1169,31 +1169,36 @@ func (r *Remote) RestartXray(ctx context.Context) error {
 }
 
 // SupportsDepletionCutoff distinguishes replay-safe receivers from legacy peers.
-func (r *Remote) SupportsDepletionCutoff(ctx context.Context) (bool, error) {
+func (r *Remote) SupportsDepletionCutoff(ctx context.Context, recheckLegacy bool) (bool, error) {
+	supported, err := r.nodeSupports(ctx, wirecodec.CapDepletionCutoff)
+	if err != nil || supported || !recheckLegacy {
+		return supported, err
+	}
+	if _, err := r.loadInboundCatalog(ctx, ""); err != nil {
+		return false, err
+	}
 	return r.nodeSupports(ctx, wirecodec.CapDepletionCutoff)
 }
 
 // ConfirmDepletionCutoff uses a separate route so a downgraded peer cannot
 // interpret a retry as an unconditional restart.
 func (r *Remote) ConfirmDepletionCutoff(ctx context.Context, guid string, emails []string) error {
-	_, err := r.do(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
+	_, err := r.doRequest(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
 		Guid   string   `json:"guid"`
 		Emails []string `json:"emails"`
-	}{Guid: guid, Emails: emails})
+	}{Guid: guid, Emails: emails}, true)
 	return err
 }
 
-// DropDepletedSessions asks a node to drop surviving sessions for depleted emails.
-// Older nodes ignore the query/body and fall back to a forced restart (#7411).
-func (r *Remote) DropDepletedSessions(ctx context.Context, emails []string) error {
-	var body any
-	if len(emails) > 0 {
-		body = struct {
-			Emails []string `json:"emails"`
-		}{Emails: emails}
-	}
-	_, err := r.do(ctx, http.MethodPost, "panel/api/server/restartXrayService?reason=client_depletion", body)
-	return err
+// TryLegacyDepletionCutoff forces one whole-core cutoff for unupgraded receivers.
+// An acquired connection makes a failed request ambiguous.
+func (r *Remote) TryLegacyDepletionCutoff(ctx context.Context) (mayHaveDispatched bool, err error) {
+	var connectionAcquired atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connectionAcquired.Store(true) },
+	})
+	_, err = r.doRequest(ctx, http.MethodPost, "panel/api/server/restartXrayService", nil, true)
+	return connectionAcquired.Load(), err
 }
 
 func (r *Remote) RestartPanel(ctx context.Context) error {

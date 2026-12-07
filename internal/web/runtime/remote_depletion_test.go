@@ -2,22 +2,19 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 )
 
-func TestRemoteDropDepletedSessionsWireContract(t *testing.T) {
+func TestRemoteLegacyDepletionCutoffWireContract(t *testing.T) {
 	var gotPath, gotReason string
-	var gotBody struct {
-		Emails []string `json:"emails"`
-	}
+	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotReason = r.URL.Query().Get("reason")
-		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		gotBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"success":true,"msg":"ok"}`))
 	}))
@@ -25,17 +22,16 @@ func TestRemoteDropDepletedSessionsWireContract(t *testing.T) {
 
 	remote := NewRemote(nodeForPlainServer(t, srv, "insecure", "test-token"), nil)
 
-	wantEmails := []string{"a@test", "b@test"}
-	if err := remote.DropDepletedSessions(context.Background(), wantEmails); err != nil {
-		t.Fatalf("DropDepletedSessions: %v", err)
+	if dispatched, err := remote.TryLegacyDepletionCutoff(context.Background()); !dispatched || err != nil {
+		t.Fatalf("legacy cutoff dispatched=%t: %v", dispatched, err)
 	}
 	if gotPath != "/panel/api/server/restartXrayService" {
 		t.Fatalf("path = %q, want /panel/api/server/restartXrayService", gotPath)
 	}
-	if gotReason != "client_depletion" {
-		t.Fatalf("reason = %q, want client_depletion", gotReason)
+	if gotReason != "" {
+		t.Fatalf("forced legacy restart unexpectedly used reason = %q", gotReason)
 	}
-	if !slices.Equal(gotBody.Emails, wantEmails) {
-		t.Fatalf("emails = %v, want %v", gotBody.Emails, wantEmails)
+	if len(gotBody) != 0 {
+		t.Fatalf("legacy roster cutoff unexpectedly sent a request body: %s", gotBody)
 	}
 }

@@ -158,7 +158,7 @@ func runDepletionCutoffAcrossTwoNodes(t *testing.T, bin, secondBin string, local
 				t.Fatalf("%s: replay cutoff: %v", node.name, err)
 			}
 		}
-		log, err := os.ReadFile(filepath.Join(node.dir, "stdout.log"))
+		log, err := os.ReadFile(filepath.Join(node.dir, "log", "3xui.log"))
 		if err != nil {
 			t.Fatal(err)
 		}
