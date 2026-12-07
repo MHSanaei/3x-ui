@@ -35,6 +35,7 @@ import (
 
 type HeartbeatPatch struct {
 	Online             *xray.NodeOnlineReport
+	OnlineReportBytes  int
 	SupportsOnline     bool
 	Status             string
 	LastHeartbeat      int64
@@ -1353,14 +1354,19 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	o := envelope.Obj
 	patch.SupportsOnline = resp.Header.Get(xray.NodeOnlineHeader) == xray.NodeOnlineVersion
 	if online && patch.SupportsOnline {
-		if len(envelope.Online) <= xray.NodeOnlineMaxReportBytes {
+		patch.OnlineReportBytes = len(envelope.Online)
+		if patch.OnlineReportBytes > xray.NodeOnlineMaxReportBytes {
+			return patch, ErrNodePresenceReportTooLarge
+		}
+		if len(envelope.Online) != 0 {
 			var report *xray.NodeOnlineReport
-			if json.Unmarshal(envelope.Online, &report) == nil {
-				patch.Online = report
+			if err := json.Unmarshal(envelope.Online, &report); err != nil {
+				return patch, ErrNodePresenceReportMalformed
 			}
+			patch.Online = report
 		}
 		if patch.Online == nil {
-			return patch, errors.New("node online report unavailable")
+			return patch, ErrNodePresenceReportUnavailable
 		}
 	}
 	patch.UnavailableMetrics = o.UnavailableMetrics
