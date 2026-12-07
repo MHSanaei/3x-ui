@@ -1,6 +1,9 @@
 package wirecodec
 
-import "net/http"
+import (
+	"errors"
+	"net/http"
+)
 
 // ConfigError describes an envelope failure without including request content.
 type ConfigError struct {
@@ -26,4 +29,62 @@ func LookupConfigError(code string, status int) (ConfigError, bool) {
 		}
 	}
 	return ConfigError{}, false
+}
+
+// InboundConfigRejection is an allowlisted reason inside the legacy HTTP 200
+// failure envelope. Its message is safe to expose without peer-supplied details.
+type InboundConfigRejection string
+
+const (
+	InboundPortConflict          InboundConfigRejection = "INBOUND_PORT_CONFLICT"
+	InboundValidationFailed      InboundConfigRejection = "INBOUND_VALIDATION_FAILED"
+	InboundTLSInvalid            InboundConfigRejection = "INBOUND_TLS_INVALID"
+	InboundCapabilityUnsupported InboundConfigRejection = "INBOUND_CAPABILITY_UNSUPPORTED"
+	InboundApplyFailed           InboundConfigRejection = "INBOUND_APPLY_FAILED"
+)
+
+func (r InboundConfigRejection) Error() string {
+	switch r {
+	case InboundPortConflict:
+		return "port already occupied on the receiving node"
+	case InboundValidationFailed:
+		return "receiver rejected inbound validation"
+	case InboundTLSInvalid:
+		return "receiver rejected inbound TLS settings"
+	case InboundCapabilityUnsupported:
+		return "receiver does not support the inbound configuration"
+	default:
+		return "receiver could not apply the inbound configuration"
+	}
+}
+
+func ParseInboundConfigRejection(code string) (InboundConfigRejection, bool) {
+	r := InboundConfigRejection(code)
+	switch r {
+	case InboundPortConflict, InboundValidationFailed, InboundTLSInvalid, InboundCapabilityUnsupported, InboundApplyFailed:
+		return r, true
+	default:
+		return "", false
+	}
+}
+
+// WithInboundConfigRejection adds a safe wire reason without changing the
+// detailed diagnostic returned to a local administrator.
+func WithInboundConfigRejection(err error, reason InboundConfigRejection) error {
+	return inboundConfigRejectionError{error: err, reason: reason}
+}
+
+type inboundConfigRejectionError struct {
+	error
+	reason InboundConfigRejection
+}
+
+func (e inboundConfigRejectionError) Unwrap() []error { return []error{e.error, e.reason} }
+
+// InboundConfigReason strips details from an error returned by a receiver.
+func InboundConfigReason(err error) InboundConfigRejection {
+	if reason, ok := errors.AsType[InboundConfigRejection](err); ok {
+		return reason
+	}
+	return InboundApplyFailed
 }

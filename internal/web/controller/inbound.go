@@ -84,6 +84,15 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 	return &svc
 }
 
+func writeInboundConfigFailure(c *gin.Context, fromNode bool, err error) {
+	if !fromNode {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	reason := wirecodec.InboundConfigReason(err)
+	c.JSON(http.StatusOK, gin.H{"success": false, "msg": reason.Error(), "obj": nil, "code": reason})
+}
+
 // initRouter initializes the routes for inbound-related operations.
 func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	a.registerMoveRoutes(g)
@@ -249,9 +258,10 @@ func (a *InboundController) addInbound(c *gin.Context) {
 		inbound.NodeID = nil
 	}
 
-	inbound, needRestart, err := a.inboundServiceFor(c).AddInbound(inbound)
+	svc := a.inboundServiceFor(c)
+	inbound, needRestart, err := svc.AddInbound(inbound)
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		writeInboundConfigFailure(c, svc.FromNodeSync, err)
 		return
 	}
 	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundCreateSuccess"), inbound, nil)
@@ -329,9 +339,10 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	if inbound.NodeID != nil && *inbound.NodeID == 0 {
 		inbound.NodeID = nil
 	}
-	inbound, needRestart, err := a.inboundServiceFor(c).UpdateInbound(inbound)
+	svc := a.inboundServiceFor(c)
+	inbound, needRestart, err := svc.UpdateInbound(inbound)
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		writeInboundConfigFailure(c, svc.FromNodeSync, err)
 		return
 	}
 	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), inbound, nil)

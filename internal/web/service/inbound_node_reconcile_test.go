@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +15,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -232,13 +235,17 @@ func TestReconcileNode_ContinuesPastFailedInbound(t *testing.T) {
 	seedInboundConflictNode(t, "legacy", "", 1080, model.Protocol("socks"), ``, `{"auth":"noauth"}`, &node.Id)
 	seedInboundConflictNode(t, "healthy", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
 
+	var legacy model.Inbound
+	if err := database.GetDB().Where("tag = ?", "legacy").Take(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
 	svc := InboundService{}
 	err := svc.ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node)
 	if err == nil {
 		t.Fatal("ReconcileNode: want an error naming the rejected inbound, got nil")
 	}
-	if !strings.Contains(err.Error(), `reconcile inbound "legacy"`) {
-		t.Fatalf("ReconcileNode error = %q, want it to name inbound \"legacy\"", err)
+	if want := fmt.Sprintf("reconcile inbound %d:", legacy.Id); !strings.Contains(err.Error(), want) {
+		t.Fatalf("ReconcileNode error = %q, want %q", err, want)
 	}
 
 	mu.Lock()
@@ -389,7 +396,7 @@ func TestReconcileNode_IncompatiblePortOccupantRemainsLoud(t *testing.T) {
 	}
 
 	err := (&InboundService{}).ReconcileNode(context.Background(), runtime.NewRemote(node, nil), node)
-	if err == nil || !strings.Contains(err.Error(), "port already occupied") {
+	if !errors.Is(err, wirecodec.InboundPortConflict) || !strings.Contains(err.Error(), "port already occupied") {
 		t.Fatalf("ReconcileNode error = %v, want loud incompatible-port error", err)
 	}
 }
@@ -538,5 +545,51 @@ func TestReconcileNode_SaveGrowingSelectionRearmsSweepGuard(t *testing.T) {
 				t.Fatalf("deleted remote ids = %v, want %v", got, tc.wantDeleted)
 			}
 		})
+	}
+}
+
+func TestReconcileNodeResumesDeferredPushAndReservesDeleteTime(t *testing.T) {
+	setupConflictDB(t)
+	var pushes, deletes atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panel/api/inbounds/list", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": []map[string]any{
+			{"id": 42, "tag": "obsolete"},
+		}})
+	})
+	mux.HandleFunc("/panel/api/inbounds/add", func(w http.ResponseWriter, req *http.Request) {
+		if err := req.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		pushes.Add(1)
+		if req.Form.Get("tag") == "slow" {
+			<-req.Context().Done()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	})
+	mux.HandleFunc("/panel/api/inbounds/del/42", func(w http.ResponseWriter, _ *http.Request) {
+		deletes.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	node := reconcileTestNode(t, ts, "slow-node", "all", nil)
+	for i, tag := range []string{"slow", "healthy"} {
+		seedInboundConflictNode(t, tag, "", 15000+i, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	}
+	r := runtime.NewRemote(node, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	svc := &InboundService{}
+	first := svc.ReconcileNode(ctx, r, node)
+	if !errors.Is(first, context.DeadlineExceeded) || pushes.Load() != 1 || deletes.Load() != 1 {
+		t.Fatalf("first reconcile = %v; pushes=%d deletes=%d", first, pushes.Load(), deletes.Load())
+	}
+	second := svc.ReconcileNode(t.Context(), r, node)
+	if !OnlyNodeReconcileCoolingDown(second) || pushes.Load() != 2 || deletes.Load() != 2 {
+		t.Fatalf("second reconcile = %v; pushes=%d deletes=%d", second, pushes.Load(), deletes.Load())
 	}
 }

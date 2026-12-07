@@ -23,6 +23,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/crypto/nodetoken"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -88,6 +89,7 @@ func readCappedBody(r io.Reader, limit int64) ([]byte, error) {
 type envelope struct {
 	Success bool            `json:"success"`
 	Msg     string          `json:"msg"`
+	Code    string          `json:"code"`
 	Obj     json.RawMessage `json:"obj"`
 	caps    []string
 }
@@ -138,8 +140,10 @@ type Remote struct {
 	// pushedFP holds the fingerprint of the last inbound wire payload successfully
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
-	pushedFP       map[string]pushedInboundState
-	inboundRetries map[string]inboundReconcileRetry
+	pushedFP               map[string]pushedInboundState
+	inboundRetries         map[string]inboundReconcileRetry
+	inboundRetryGeneration uint64
+	nextInboundReconcileID int
 	// supportsZstd is learned from the node's X-3x-Node-Caps response header; once
 	// seen, config pushes to this node are zstd-compressed. Old nodes never set
 	// it, so they keep receiving plain bodies (mixed-version safe).
@@ -177,12 +181,13 @@ type RemoteInboundOption struct {
 
 func NewRemote(n *model.Node, r NodeEgressResolver) *Remote {
 	return &Remote{
-		node:           n,
-		snapshotGate:   make(chan struct{}, 1),
-		remoteIDByTag:  make(map[string]int),
-		adoptedAliases: make(map[string]string),
-		pushedFP:       make(map[string]pushedInboundState),
-		egressResolver: r,
+		node:                   n,
+		inboundRetryGeneration: database.ConnectionGeneration(),
+		snapshotGate:           make(chan struct{}, 1),
+		remoteIDByTag:          make(map[string]int),
+		adoptedAliases:         make(map[string]string),
+		pushedFP:               make(map[string]pushedInboundState),
+		egressResolver:         r,
 	}
 }
 
@@ -481,11 +486,23 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 			GotFirstResponseByte: func() { diagnostic.FirstByte.Store(int64(snapshotdiag.Measure(time.Since(started)))) },
 		}))
 	}
+	inboundPush := isInboundConfigPush(method, path)
+	if inboundPush {
+		if err := cctx.Err(); err != nil {
+			return nil, err
+		}
+		if attempt, _ := ctx.Value(inboundReconcileAttemptKey{}).(*bool); attempt != nil {
+			*attempt = true
+		}
+	}
 	resp, err := client.Do(req)
 	if diagnostic != nil {
 		diagnostic.Headers = snapshotdiag.Measure(time.Since(started))
 	}
 	if err != nil {
+		if inboundPush {
+			return nil, &remoteRequestError{inboundConfigTransportError{method, path, remoteIOError(err)}}
+		}
 		return nil, &remoteRequestError{fmt.Errorf("%s %s: %w", method, path, remoteIOError(err))}
 	}
 	headersAt := time.Now()
@@ -506,7 +523,7 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		if diagnostic != nil {
 			diagnostic.Stage = "status"
 		}
-		if method == http.MethodPost && (path == "panel/api/inbounds/add" || strings.HasPrefix(path, "panel/api/inbounds/update/")) {
+		if inboundPush {
 			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			return nil, inboundConfigHTTPError(method, path, resp.StatusCode, snippet)
 		}
@@ -539,6 +556,9 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		if errors.Is(err, errRemoteResponseTooLarge) {
 			return nil, fmt.Errorf("%s %s: %w (cap %d bytes)", method, path, err, maxRemoteResponseBytes)
 		}
+		if inboundPush {
+			return nil, inboundConfigTransportError{method, path, remoteIOError(err)}
+		}
 		return nil, fmt.Errorf("read body: %w", remoteIOError(err))
 	}
 	bodyAt := time.Now()
@@ -555,10 +575,16 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		diagnostic.Envelope = snapshotdiag.Measure(time.Since(bodyAt))
 	}
 	if err != nil {
+		if inboundPush {
+			return nil, fmt.Errorf("%s %s: malformed inbound config response", method, path)
+		}
 		return nil, fmt.Errorf("decode envelope: %w", err)
 	}
 	env.caps = strings.Split(resp.Header.Get(wirecodec.CapsHeader), ",")
 	if !env.Success {
+		if inboundPush {
+			return nil, inboundConfigAPIError(method, path, env.Code, env.Msg)
+		}
 		env.Msg = truncateNodeMessage(env.Msg)
 		return &env, &remoteAPIError{msg: env.Msg}
 	}
@@ -647,6 +673,7 @@ func (r *Remote) cacheDel(tag string) {
 	defer r.mu.Unlock()
 	delete(r.remoteIDByTag, tag)
 	delete(r.pushedFP, tag)
+	delete(r.inboundRetries, tag)
 	r.catalogVersion++
 }
 
@@ -693,6 +720,7 @@ func (r *Remote) AddInbound(ctx context.Context, ib *model.Inbound) error {
 func (r *Remote) DelInbound(ctx context.Context, ib *model.Inbound) error {
 	id, err := r.resolveRemoteID(ctx, ib.Tag)
 	if errors.Is(err, errRemoteInboundNotFound) {
+		r.ForgetInbound(ib.Tag)
 		return nil
 	}
 	if err != nil {
@@ -771,6 +799,7 @@ func (r *Remote) recordPushedInbound(ib *model.Inbound) {
 	state := stampPushedInbound(ib, r.node.Id)
 	r.mu.Lock()
 	r.pushedFP[ib.Tag] = state
+	delete(r.inboundRetries, ib.Tag)
 	r.mu.Unlock()
 }
 
@@ -794,6 +823,10 @@ func (r *Remote) ForgetPushedInbound(tag string) {
 // ForgetInbound drops everything kept under an inbound the node no longer has, in either
 // tag form: a node rotating tags would otherwise grow these maps without bound.
 func (r *Remote) ForgetInbound(tag string) {
+	r.forgetInbound(tag, true)
+}
+
+func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
 	prefix := nodeInboundTagPrefix(r.node.Id)
 	bare := strings.TrimPrefix(tag, prefix)
 	r.mu.Lock()
@@ -803,6 +836,9 @@ func (r *Remote) ForgetInbound(tag string) {
 		for _, form := range []string{t, prefix + t} {
 			delete(r.remoteIDByTag, form)
 			delete(r.pushedFP, form)
+			if forgetRetry {
+				delete(r.inboundRetries, form)
+			}
 		}
 	}
 	for central, nodeTag := range r.adoptedAliases {
@@ -867,6 +903,7 @@ type pushedInboundClient struct {
 }
 
 type pushedInboundState struct {
+	inboundID    int
 	fingerprint  string
 	clients      []pushedInboundClient
 	clientsKnown bool
@@ -878,6 +915,7 @@ func stampPushedInbound(ib *model.Inbound, nodeID int) pushedInboundState {
 	}
 	err := json.Unmarshal([]byte(ib.Settings), &settings)
 	return pushedInboundState{
+		inboundID:    ib.Id,
 		fingerprint:  wireFingerprint(wireInbound(ib, nodeID)),
 		clients:      settings.Clients,
 		clientsKnown: err == nil,

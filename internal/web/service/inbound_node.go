@@ -142,7 +142,7 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 		return errors.Join(append(errs, err, s.reconcilePendingInboundRemarks(ctx, rt, n, fences))...)
 	}
 	var inbounds []*model.Inbound
-	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
+	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Order("id").Find(&inbounds).Error; err != nil {
 		return errors.Join(append(errs, err)...)
 	}
 	remoteInbounds, err := rt.ListInboundOptions(ctx)
@@ -162,7 +162,17 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 			desiredTags[remoteIb.Tag] = struct{}{}
 		}
 	}
-	for _, ib := range inbounds {
+	// Leave part of the reconcile deadline for deleting obsolete inbounds.
+	// Resume from the first deferred ID so slow pushes cannot monopolize ticks.
+	pushCtx, cancelPush := ctx, func() {}
+	if deadline, ok := ctx.Deadline(); ok {
+		reserve := min(5*time.Second, max(0, time.Until(deadline)/4))
+		pushCtx, cancelPush = context.WithDeadline(ctx, deadline.Add(-reserve))
+	}
+	defer cancelPush()
+	start, resumeID := rt.BeginInboundReconcile(inbounds), 0
+	for offset := range inbounds {
+		ib := inbounds[(start+offset)%len(inbounds)]
 		desiredTags[ib.Tag] = struct{}{}
 		if fences.protectsInbound(ib) {
 			continue
@@ -183,9 +193,12 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 				}
 			}
 		}
+		canPush := pushCtx.Err() == nil
 		runtimeIb := ib
-		if built, bErr := s.buildInboundForNodePush(db, ib); bErr == nil {
-			runtimeIb = built
+		if canPush {
+			if built, bErr := s.buildInboundForNodePush(db, ib); bErr == nil {
+				runtimeIb = built
+			}
 		}
 		if !existsOnNode && n.Guid != "" && ib.OriginNodeGuid == n.Guid {
 			var compatible []runtime.RemoteInboundOption
@@ -200,9 +213,11 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 			case 1:
 				alias := compatible[0]
 				desiredTags[alias.Tag] = struct{}{}
-				rt.AdoptInboundAlias(runtimeIb, alias)
+				if canPush {
+					rt.AdoptInboundAlias(runtimeIb, alias)
+					logger.Infof("adopted compatible inbound %q on node %s as %q", alias.Tag, n.Name, ib.Tag)
+				}
 				existsOnNode = true
-				logger.Infof("adopted compatible inbound %q on node %s as %q", alias.Tag, n.Name, ib.Tag)
 			case 0:
 				// No compatible occupant: keep the normal create path, which
 				// leaves a real port/protocol drift loud.
@@ -210,14 +225,23 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 				for _, candidate := range compatible {
 					desiredTags[candidate.Tag] = struct{}{}
 				}
-				errs = append(errs, fmt.Errorf("reconcile inbound %q: ambiguous compatible remote inbounds", ib.Tag))
+				errs = append(errs, fmt.Errorf("reconcile inbound %d: ambiguous compatible remote inbounds", ib.Id))
 				continue
 			}
 		}
-		if _, err := rt.ReconcileInbound(ctx, runtimeIb, existsOnNode); err != nil {
+		if !canPush {
+			if resumeID == 0 {
+				resumeID = ib.Id
+				errs = append(errs, runtime.ErrInboundReconcileCoolingDown)
+			}
+			continue
+		}
+		if _, err := rt.ReconcileInbound(pushCtx, runtimeIb, existsOnNode); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile inbound %d: %w", ib.Id, err))
 		}
 	}
+	rt.ResumeInboundReconcileAt(resumeID)
+	cancelPush()
 	// Before the next clean sync adopts the node's inbounds, "absent locally"
 	// means "not imported yet" — sweeping now would wipe the node at onboarding.
 	if n.InboundsAdoptedAt == 0 {

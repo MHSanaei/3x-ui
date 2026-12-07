@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"sort"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
-const maxInboundReconcileRetries = 128
+type inboundReconcileAttemptKey struct{}
 
 // ErrInboundReconcileCoolingDown keeps the desired revision dirty without
 // logging the same rejection on ticks that did not make an attempt.
@@ -28,82 +31,109 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	generation := database.ConnectionGeneration()
 	fp := wireFingerprint(wireInbound(ib, r.node.Id))
-	r.mu.RLock()
+	r.mu.Lock()
+	r.resetInboundRetriesForGeneration(generation)
+	identity := r.snapshotEpochs.identity
 	previous, pushed := r.pushedFP[ib.Tag]
 	retry := r.inboundRetries[ib.Tag]
-	r.mu.RUnlock()
+	r.mu.Unlock()
 	if retry.fingerprint != fp || retry.inboundID != ib.Id {
 		retry = inboundReconcileRetry{fingerprint: fp, inboundID: ib.Id}
 	}
-	if existsOnNode && pushed && previous.fingerprint == fp {
-		r.clearInboundReconcileRetry(ib.Tag)
+	if existsOnNode && pushed && previous.fingerprint == fp && previous.inboundID == ib.Id {
 		return false, nil
 	}
 	if now().Before(retry.next) {
 		return false, ErrInboundReconcileCoolingDown
 	}
+	var attempted bool
+	requestCtx := context.WithValue(ctx, inboundReconcileAttemptKey{}, &attempted)
 	var err error
 	if existsOnNode {
-		err = r.UpdateInbound(ctx, ib, ib)
+		err = r.UpdateInbound(requestCtx, ib, ib)
 	} else {
-		r.ForgetInbound(ib.Tag)
-		err = r.AddInbound(ctx, ib)
+		r.forgetInbound(ib.Tag, false)
+		err = r.AddInbound(requestCtx, ib)
 	}
 	if err == nil {
-		r.clearInboundReconcileRetry(ib.Tag)
 		return true, nil
 	}
-	if ctx.Err() != nil {
-		return false, ctx.Err()
+	if ctxErr := ctx.Err(); ctxErr != nil && (!attempted || !errors.Is(ctxErr, context.DeadlineExceeded)) {
+		return false, ctxErr
+	}
+	if generation != database.ConnectionGeneration() {
+		return false, context.Canceled
 	}
 
 	base := 5 * time.Second
 	var statusErr *remoteHTTPError
-	if errors.As(err, &statusErr) {
+	var rejection wirecodec.InboundConfigRejection
+	switch {
+	case errors.As(err, &rejection) && rejection != wirecodec.InboundApplyFailed:
+		base = 15 * time.Second
+	case errors.As(err, &statusErr):
 		switch statusErr.code {
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
 			base = 15 * time.Second
 		}
 	}
 	retry.attempt = min(retry.attempt+1, 30)
-	at := now()
-	retry.next = at.Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
-	r.storeInboundReconcileRetry(ib.Tag, retry, at)
-
-	var apiErr *remoteAPIError
-	if errors.As(err, &apiErr) {
-		// Legacy success=false messages may contain request input.
-		err = errors.New("receiver reported an inbound validation or apply failure")
+	retry.next = now().Add(min(base<<min(retry.attempt-1, 4), time.Minute) + rand.N(2*time.Second))
+	r.mu.Lock()
+	if r.inboundRetryGeneration != generation || r.snapshotEpochs.identity != identity {
+		r.mu.Unlock()
+		return false, context.Canceled
 	}
-	return false, fmt.Errorf("revision %.12s attempt %d, next retry %s: %w", fp, retry.attempt, retry.next.UTC().Format(time.RFC3339), err)
-}
-
-func (r *Remote) clearInboundReconcileRetry(tag string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.inboundRetries, tag)
-}
-
-func (r *Remote) storeInboundReconcileRetry(tag string, retry inboundReconcileRetry, now time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.inboundRetries == nil {
 		r.inboundRetries = make(map[string]inboundReconcileRetry)
 	}
-	if _, exists := r.inboundRetries[tag]; !exists && len(r.inboundRetries) >= maxInboundReconcileRetries {
-		// Prefer retaining active delays. The least recent record is evicted.
-		var oldestTag string
-		var oldest time.Time
-		for key, existing := range r.inboundRetries {
-			if oldest.IsZero() || existing.next.Before(oldest) {
-				oldestTag, oldest = key, existing.next
-			}
-		}
-		if now.Before(oldest) {
-			return
-		}
-		delete(r.inboundRetries, oldestTag)
+	r.inboundRetries[ib.Tag] = retry
+	r.mu.Unlock()
+	return false, fmt.Errorf("revision %.12s attempt %d, next retry %s: %w", fp, retry.attempt, retry.next.UTC().Format(time.RFC3339), err)
+}
+
+// BeginInboundReconcile prunes retries to the current desired roster, so memory
+// is bounded by persisted inbounds and no rejected revision loses its delay to
+// cache pressure. The ordered roster is also used to resume a budgeted sweep.
+func (r *Remote) BeginInboundReconcile(inbounds []*model.Inbound) int {
+	live := make(map[string]int, len(inbounds))
+	for _, ib := range inbounds {
+		live[ib.Tag] = ib.Id
 	}
-	r.inboundRetries[tag] = retry
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resetInboundRetriesForGeneration(database.ConnectionGeneration())
+	for tag, retry := range r.inboundRetries {
+		if id, exists := live[tag]; !exists || id != retry.inboundID {
+			delete(r.inboundRetries, tag)
+		}
+	}
+	if r.nextInboundReconcileID == 0 {
+		return 0
+	}
+	index := sort.Search(len(inbounds), func(i int) bool { return inbounds[i].Id >= r.nextInboundReconcileID })
+	if index == len(inbounds) {
+		return 0
+	}
+	return index
+}
+
+// ResumeInboundReconcileAt takes effect on the next reconcile for this binding.
+func (r *Remote) ResumeInboundReconcileAt(id int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inboundRetryGeneration == database.ConnectionGeneration() {
+		r.nextInboundReconcileID = id
+	}
+}
+
+func (r *Remote) resetInboundRetriesForGeneration(generation uint64) {
+	if r.inboundRetryGeneration != generation {
+		r.inboundRetryGeneration = generation
+		clear(r.inboundRetries)
+		clear(r.pushedFP)
+		r.nextInboundReconcileID = 0
+	}
 }
