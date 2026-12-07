@@ -1212,7 +1212,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.traffic'),
         key: 'traffic',
-        width: 240,
+        width: 244,
         render: (_v, record) => (
           <ClientTrafficCell
             up={record.traffic?.up}
