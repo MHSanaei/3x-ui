@@ -4,7 +4,7 @@ Phase 5 adds benchmark and replay fixtures. Production remains in legacy mode by
 
 ## Reproduce and capture raw samples
 
-Run from a clean checkout. The HTTP log includes the Git revision and tracked worktree state, Go and database versions, process limits, fixture version, layout, run order, raw sample metrics and errors. The deterministic fixture uses sequential client IDs. The 1,000-membership smoke run also checks an alternate topology containing disjoint single-inbound clients, a shared remote node and an unsupported Mixed inbound. Each measured response is decoded and checked per inbound after timing. Every paired sample must meet the payload-reduction threshold.
+Run from a clean checkout. The HTTP log includes the Git revision and tracked worktree state, Go and database versions, process limits, fixture version, layout, run order, raw sample metrics and errors. The deterministic fixture uses sequential client IDs. The smoke run checks 1,000 shared memberships and an alternate topology with 800 memberships containing disjoint single-inbound clients, a shared remote node and an unsupported Mixed inbound. Each measured response is decoded and checked per inbound after timing. Every paired sample must meet the payload-reduction threshold.
 
 ```sh
 set -o pipefail
@@ -14,11 +14,11 @@ GIN_MODE=release GOMAXPROCS=2 GOMEMLIMIT=4GiB XUI_SUMMARY_SCALE_TEST=1 \
   | tee /tmp/summary-replay/http.log
 ```
 
-Without flags the test exercises the 1,000-membership cases. Scale mode adds 10k, 54k and 108k shared-membership cases with 31 matched samples per route and three warm-ups per route. Set `XUI_SUMMARY_SAMPLES` and `XUI_SUMMARY_WARMUPS` to increase those counts for tail measurements. Runs alternate which route goes first and report p50, p95 and p99. Report sample sizes alongside percentiles. With 31 samples, nearest-rank p99 remains the maximum.
+Without flags the test exercises both small layouts. Scale mode adds 10k, 54k and 108k shared-membership cases with 31 matched samples per route and three warm-ups per route. Set `XUI_SUMMARY_SAMPLES` and `XUI_SUMMARY_WARMUPS` to increase those counts for tail measurements. Runs alternate which route goes first and report p50, p95 and p99. Report sample sizes alongside percentiles. With 31 samples, nearest-rank p99 remains the maximum.
 
 Use a disposable PostgreSQL database with `XUI_DB_TYPE=postgres` and `XUI_DB_DSN`. The fixture uses a separate schema per case. Set `XUI_SUMMARY_CONTENTION_TEST=1` for the two-reader, sort-write and exact-accounting fixture at 54k. Combine it with scale mode to include 108k. Set `XUI_SUMMARY_GIT` if the checkout requires a different Git executable, such as Git for Windows in a Windows-owned worktree accessed from WSL.
 
-Generate the 54k payloads and run the browser probe. JSONL metadata records the build mode, exact revision, tool versions and payload SHA-256. Each sample records the requested routes and metrics. The probe waits for the exact desktop total and active counts and checks the total in mobile's stats modal. It rejects unexpected API requests and checks both modes' details action under a delayed Nodes failure. The summary mode also verifies pagination with the returned revision. Heap at readiness is a snapshot. Retained heap requires a separate churn test.
+Generate the 54k payloads and run the browser probe. JSONL metadata records the build mode, exact revision, tool versions and payload SHA-256. Each sample records the requested routes and metrics. The probe waits for the exact desktop total and active counts and checks the total in mobile's stats modal. It rejects unexpected API requests and checks both modes' VLESS edit action under a delayed Nodes failure. The summary mode also verifies pagination with the returned revision. Heap at readiness is a snapshot. Retained heap requires a separate churn test.
 
 ```sh
 GIN_MODE=release XUI_SUMMARY_PAYLOAD_DIR=/tmp/summary-replay \
@@ -36,6 +36,8 @@ Chrome is the default browser. Set `XUI_SUMMARY_CHROME_CHANNEL` to use another i
 ## Pinned smoke run on the rebuilt branch
 
 The [raw SQLite HTTP log](benchmarks/inbounds-summary/sqlite-http.txt) pins the harness at `51eb0c63c11c6498cb259785638358bef3ecd933` on base `563bf224`. Three samples per route and cache state, with two warm-ups per route, passed per-inbound parity at 54k and 108k on SQLite 3.54.1. At 54k, decoded responses were 17,640,115 and 11,458 bytes for legacy and summary. At 108k, they were 35,325,115 and 11,458 bytes. Background activity on the host was uncontrolled. Use this run for reproducibility and payload comparisons.
+
+The [raw Chrome replay](benchmarks/inbounds-summary/chrome-production.jsonl) pins the production-mode fixture at `a9a4daad72f2b3acf97ec96b91a1b4e964d01e18`. Both desktop and mobile checks passed with one measured navigation per variant. The desktop parity pass also covered the edit action, delayed Nodes failure and revision-aware badge continuation. Payload digests are in the metadata record.
 
 ## Production rollout gates
 

@@ -100,6 +100,10 @@ func TestAuthenticatedInboundSummaryScale(t *testing.T) {
 			t.Cleanup(cleanup)
 			dbtest.InitDB(t, filepath.Join(t.TempDir(), "summary-scale.db"))
 			inbounds, expected := seedSummaryScaleFixture(t, f.members, f.mixed)
+			memberships := 0
+			for _, inbound := range expected {
+				memberships += inbound.members
+			}
 			db := database.GetDB()
 			versionSQL := "select sqlite_version()"
 			if db.Name() == "postgres" {
@@ -110,7 +114,7 @@ func TestAuthenticatedInboundSummaryScale(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("summary-metadata revision=%s tracked_changes=%t go=%s os=%s/%s engine=%s db_version=%q gomaxprocs=%d gomemlimit=%q fixture=sequential-v1 layout=%s memberships=%d inbounds=%d samples=%d warmups=%d",
-				revision, tracked != "", runtime.Version(), runtime.GOOS, runtime.GOARCH, db.Name(), dbVersion, runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), layout, f.members, len(inbounds), samples, warmups)
+				revision, tracked != "", runtime.Version(), runtime.GOOS, runtime.GOARCH, db.Name(), dbVersion, runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), layout, memberships, len(inbounds), samples, warmups)
 			meter := &summaryScaleSQL{Interface: db.Logger}
 			db.Logger = meter
 			server := newSummaryScaleHTTPServer(t)
@@ -153,7 +157,7 @@ func TestAuthenticatedInboundSummaryScale(t *testing.T) {
 							t.Fatal(err)
 						}
 						t.Logf("summary-sample engine=%s layout=%s members=%d mode=%s route=%s sample=%d position=%d %s",
-							db.Name(), layout, f.members, mode, routes[j], i+1, pos+1, raw)
+							db.Name(), layout, memberships, mode, routes[j], i+1, pos+1, raw)
 						pair[j] = sample
 						results[j] = append(results[j], sample)
 					}
@@ -162,7 +166,7 @@ func TestAuthenticatedInboundSummaryScale(t *testing.T) {
 					}
 				}
 				for i, result := range results {
-					reportSummaryHTTP(t, db.Name(), mode, routes[i], f.members, result)
+					reportSummaryHTTP(t, db.Name(), mode, routes[i], memberships, result)
 				}
 			}
 		})
