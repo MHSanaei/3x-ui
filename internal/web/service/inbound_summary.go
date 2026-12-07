@@ -53,6 +53,7 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 			return nil, err
 		}
 		row := inboundSummaryMetadata(ib)
+		row.ObservedAt = now.UnixMilli()
 		effectiveGUID := row.OriginNodeGUID
 		if effectiveGUID == "" {
 			if ib.NodeID != nil {
@@ -77,8 +78,8 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 					onlineSets[effectiveGUID] = online
 				}
 			}
-			counts, onlineCount := inboundsummary.RollupIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), trafficByInbound[ib.Id], online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
-			row.Counts, row.OnlineAttribution = counts, attribution
+			counts, onlineCount, next := inboundsummary.ObserveIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), trafficByInbound[ib.Id], online, now.UnixMilli(), settings.expireDiff, settings.trafficDiff)
+			row.Counts, row.OnlineAttribution, row.NextRefreshAt = counts, attribution, next
 			if includeOnline {
 				row.Online = new(onlineCount)
 			}

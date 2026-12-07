@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 
 import { keys } from '@/api/queryKeys';
 import InboundsPage from '@/pages/inbounds/InboundsPage';
@@ -11,6 +11,7 @@ import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
 const socket = vi.hoisted(() => ({
   handlers: {} as Record<string, (payload: unknown) => void>,
+  summaryHandlers: new Map<string, (payload: unknown) => void>(),
 }));
 vi.mock('@/hooks/useWebSocket', () => ({
   useWebSocket: (handlers: typeof socket.handlers) => {
@@ -18,6 +19,18 @@ vi.mock('@/hooks/useWebSocket', () => ({
   },
 }));
 vi.mock('@/layouts/AppSidebar', () => ({ default: () => null }));
+vi.mock('@/api/websocket', () => ({
+  getSharedWebSocketClient: () => ({
+    isConnected: false,
+    on: (event: string, handler: (payload: unknown) => void) =>
+      socket.summaryHandlers.set(event, handler),
+    off: (event: string) => socket.summaryHandlers.delete(event),
+  }),
+}));
+
+beforeAll(async () => {
+  await import('@/pages/inbounds/info/PagedInboundInfoModal');
+});
 
 it.each([false, true])(
   'keeps the info tab and loaded IPs across traffic (summary: %s)',
@@ -73,11 +86,13 @@ it.each([false, true])(
     queryClient.setQueryData(keys.clients.onlinesByGuid(), {});
     queryClient.setQueryData(keys.clients.activeInbounds(), {});
     queryClient.setQueryData(keys.clients.lastOnline(), {});
+    let summaryUp = 0;
     const get = vi
       .mocked(HttpUtil.get)
       .mockClear()
       .mockImplementation(async (url) => {
-        if (url === '/panel/api/inbounds/summary') return new Msg(true, '', [summary]);
+        if (url === '/panel/api/inbounds/summary')
+          return new Msg(true, '', [{ ...summary, up: summaryUp }]);
         if (url === '/panel/api/inbounds/7/info')
           return new Msg(true, '', { inbound, totalPeers: 0, peerOffset: 0 });
         throw new Error('Unexpected GET ' + url);
@@ -97,11 +112,11 @@ it.each([false, true])(
       </MemoryRouter>,
       { queryClient },
     );
+    const row = await screen.findByRole('row', { name: /Edge/ });
     if (!summaryMode) {
-      const row = await screen.findByRole('row', { name: /Edge/ });
       expect(within(row).getAllByText('1', { selector: '.client-count-tag' })).toHaveLength(2);
     }
-    await user.click(await screen.findByRole('button', { name: /^more$/i }));
+    await user.click(within(row).getByRole('button', { name: /^more$/i }));
     await user.click(await screen.findByRole('menuitem', { name: 'Inbound Information' }));
     expect(get.mock.calls.some(([url]) => url === '/panel/api/inbounds/summary')).toBe(summaryMode);
     const dialog = within(await screen.findByRole('dialog', { name: 'Inbound Information' }));
@@ -109,12 +124,24 @@ it.each([false, true])(
     const inboundTab = dialog.getByRole('tab', { name: 'Inbound' });
     await user.click(inboundTab);
 
-    act(() =>
-      socket.handlers.client_stats({
-        inbounds: [{ id: inbound.id, up: 1024, down: 0, total: 0, enable: true }],
-        clients: [{ ...stats, up: 1024 }],
-      }),
-    );
+    const traffic = {
+      inbounds: [{ id: inbound.id, up: 1024, down: 0, total: 0, enable: true }],
+      clients: [{ ...stats, up: 1024 }],
+    };
+    if (summaryMode) {
+      summaryUp = 1024;
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 15_000);
+      try {
+        act(() => socket.summaryHandlers.get('client_stats')?.(traffic));
+        await waitFor(() =>
+          expect(queryClient.getQueryData(keys.inbounds.summary())).toMatchObject([{ up: 1024 }]),
+        );
+      } finally {
+        now.mockRestore();
+      }
+    } else {
+      act(() => socket.handlers.client_stats(traffic));
+    }
 
     expect(inboundTab.getAttribute('aria-selected')).toBe('true');
     await user.click(dialog.getByRole('tab', { name: 'Client' }));

@@ -576,8 +576,9 @@ it('refreshes summary presence and depletion on a bounded interval without traff
   try {
     await act(() => vi.advanceTimersByTimeAsync(SUMMARY_REFRESH_INTERVAL_MS - 1));
     expect(get).not.toHaveBeenCalled();
-    await act(() => vi.advanceTimersByTimeAsync(2));
+    await act(() => vi.advanceTimersByTimeAsync(260));
     expect(get).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(10));
     expect(result.current.data?.[0]).toMatchObject({
       online: null,
       onlineAttribution: 'unavailable',
@@ -590,7 +591,8 @@ it('refreshes summary presence and depletion on a bounded interval without traff
   }
 });
 
-it('loads only the opened badge page and aborts the next page when the badge closes', async () => {
+it('refreshes only the opened badge page and aborts the next page when the badge closes', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const { queryClient } = seedInbounds();
   const row = summaryFixture({ id: 1, remark: 'Paged inbound' }, 51);
   queryClient.setQueryData(keys.inbounds.summary(), [row]);
@@ -602,6 +604,7 @@ it('loads only the opened badge page and aborts the next page when the badge clo
   const revisions: (string | undefined)[] = [];
   const revision = 'a'.repeat(64);
   let staleNextPage = false;
+  let firstPageEmailPrefix = 'page-one';
   let pageSignal: AbortSignal | undefined;
   get.mockImplementation(async (path, params, options) => {
     if (path === '/panel/api/inbounds/summary') return new Msg(true, '', [row]);
@@ -637,7 +640,7 @@ it('loads only the opened badge page and aborts the next page when the badge clo
       revision,
       stale: false,
       items: Array.from({ length: 50 }, (_, index) => ({
-        email: `page-one-${index}`,
+        email: `${firstPageEmailPrefix}-${index}`,
         comment: '',
       })),
     });
@@ -670,8 +673,17 @@ it('loads only the opened badge page and aborts the next page when the badge clo
     await waitFor(() => expect(pages).toEqual([1, 2, 1, 2, 1]));
     expect(revisions).toEqual([undefined, revision, undefined, revision, undefined]);
     expect(await screen.findByText('page-one-49')).toBeTruthy();
+
+    firstPageEmailPrefix = 'refreshed';
+    await act(() => vi.advanceTimersByTimeAsync(SUMMARY_REFRESH_INTERVAL_MS));
+    expect(await screen.findByText('refreshed-49')).toBeTruthy();
+    expect(pages).toEqual([1, 2, 1, 2, 1, 1]);
+    fireEvent.click(badge);
+    await act(() => vi.advanceTimersByTimeAsync(SUMMARY_REFRESH_INTERVAL_MS));
+    expect(pages).toEqual([1, 2, 1, 2, 1, 1]);
   } finally {
     view.unmount();
+    vi.useRealTimers();
     getSharedWebSocketClient().disconnect();
     if (fallback) get.mockImplementation(fallback);
   }

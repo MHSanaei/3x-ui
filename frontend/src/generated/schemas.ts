@@ -4955,8 +4955,16 @@ export const SCHEMAS: Record<string, unknown> = {
       "network": {
         "type": "string"
       },
+      "nextRefreshAt": {
+        "format": "int64",
+        "type": "integer"
+      },
       "nodeId": {
         "nullable": true,
+        "type": "integer"
+      },
+      "observedAt": {
+        "format": "int64",
         "type": "integer"
       },
       "online": {
