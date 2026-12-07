@@ -559,7 +559,7 @@ func TestMasterNodeContract(t *testing.T) {
 					emails := []string{"absent-depleted-client"}
 					if err := master.ConfirmDepletionCutoff(ctx, guid+"-different", emails); err == nil ||
 						!strings.Contains(err.Error(), "depletion cutoff receiver identity mismatch") {
-						return fmt.Errorf("expected mismatched receiver rejection, got %v", err)
+						return fmt.Errorf("expected mismatched receiver rejection: %w", err)
 					}
 					return master.ConfirmDepletionCutoff(ctx, guid, emails)
 				}, nil},
