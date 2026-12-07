@@ -38,3 +38,45 @@ func TestNodePresenceReportPreservesSampleAgeAndCoverage(t *testing.T) {
 		t.Fatalf("expired descendant was relayed: %+v", next)
 	}
 }
+
+func TestNodePresencePublicationOutcomes(t *testing.T) {
+	p := NewTestProcess(nil, "")
+	now := time.Now().Truncate(time.Millisecond)
+	poll := p.BeginNodeOnlinePresencePoll(1)
+	tree := map[string][]string{"peer": {}}
+	active := map[string][]string{"peer": {}}
+	times := map[string]time.Time{"peer": now}
+	if got := poll.PublishPresence(p, tree, active, "peer", 0, now, times, false); got != PresenceComplete {
+		t.Fatalf("measured zero = %s", got)
+	}
+	before := p.GetNodeOnlineObservations(now)[1]
+	if before.Status != "fresh" || before.ObservedAt != now.UnixMilli() || before.Total != 0 {
+		t.Fatalf("measured zero = %+v", before)
+	}
+	next := p.BeginNodeOnlinePresencePoll(1)
+	if got := poll.PublishPresence(p, tree, active, "peer", 0, now, times, false); got != PresenceSuperseded {
+		t.Fatalf("superseded poll = %s", got)
+	}
+	if got := next.PublishPresence(NewTestProcess(nil, ""), tree, active, "peer", 0, now, times, false); got != PresenceProcessChanged {
+		t.Fatalf("replaced process = %s", got)
+	}
+	if after := p.GetNodeOnlineObservations(now)[1]; after != before {
+		t.Fatalf("no-op changed observation: %+v", after)
+	}
+	if got := next.PublishPresence(p, tree, active, "peer", 0, now, times, true); got != PresencePartial {
+		t.Fatalf("partial poll = %s", got)
+	}
+	if got := next.PublishPresence(p, nil, nil, "peer", 0, now, nil, true); got != PresenceUnavailable {
+		t.Fatalf("missing sample = %s", got)
+	}
+	past := now.Add(-NodeOnlineMaxAge)
+	if got := next.PublishPresence(p, tree, active, "peer", 0, now, map[string]time.Time{"peer": past}, false); got != PresenceExpired {
+		t.Fatalf("expired at publication = %s", got)
+	}
+	if got := next.AllowLegacy(p); got != PresenceLegacyAllowed {
+		t.Fatalf("valid legacy transition = %s", got)
+	}
+	if got := next.AllowLegacy(p); got != PresenceSuperseded {
+		t.Fatalf("obsolete legacy transition = %s", got)
+	}
+}

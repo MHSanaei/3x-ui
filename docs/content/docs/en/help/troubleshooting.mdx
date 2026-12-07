@@ -25,6 +25,14 @@ supervisor can restart it. This recovery can interrupt Xray sessions. On a
 systemd installation, inspect `journalctl -u x-ui` for the phase and elapsed
 time. Use a supervisor configured to restart the service after failures.
 
+## Online node with a stale client count
+
+The node heartbeat and the online-client observation come from separate requests. A stale count is the last complete sample and does not indicate that the clients disconnected.
+
+Sampled debug logs on the master include the phase, outcome, original sample age, and timings for scope retrieval, HTTP acquisition, membership preparation, writer wait, recheck, and publication. Compare **http/deadline** with **writer_wait/deadline** to distinguish an acquisition timeout from a report that never reached the writer. **recheck/scope_changed** means the served scope changed and must be sampled again. A sample age of -1 means the peer's own sample time was unavailable.
+
+An oversized presence report may appear as **source_unavailable** on the master. The serving node separately logs **report_too_large** before omitting it. Neither a partial report nor a superseded poll counts as a complete publication.
+
 ## 502 / panel unreachable behind a proxy
 
 - Confirm the panel is actually listening on the upstream port (e.g. `2053`).

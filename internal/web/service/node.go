@@ -35,6 +35,7 @@ import (
 
 type HeartbeatPatch struct {
 	Online             *xray.NodeOnlineReport
+	OnlineReportBytes  int
 	SupportsOnline     bool
 	Status             string
 	LastHeartbeat      int64
@@ -202,7 +203,7 @@ func ambiguousNodeGuids(nodes []*model.Node, selfGuid string) map[string]struct{
 }
 
 // effectiveNodeKey returns one node's attribution key without a preloaded node
-// list — its panelGuid when that GUID uniquely identifies it among the master's
+// list â€” its panelGuid when that GUID uniquely identifies it among the master's
 // nodes and differs from the master's own, otherwise its node-unique
 // synthNodeGuid. Same rule as effectiveNodeGuid + ambiguousNodeGuids, for the
 // write paths that handle a single node (online tree, IP attribution).
@@ -692,8 +693,8 @@ func nodeSelectedTagSet(n *model.Node) map[string]struct{} {
 	return allowed
 }
 
-// A deselected tag is still served by the node — FilterNodeSnapshot just stops
-// reporting it — so its absence must never be read as "the node deleted it".
+// A deselected tag is still served by the node â€” FilterNodeSnapshot just stops
+// reporting it â€” so its absence must never be read as "the node deleted it".
 func unmanagedTagPredicate(n *model.Node) func(string) bool {
 	managed := nodeSelectedTagSet(n)
 	if managed == nil {
@@ -850,7 +851,7 @@ type NodeUpdateResult struct {
 }
 
 // UpdatePanels triggers the official self-updater on each given node. Only
-// enabled, online nodes are eligible — an offline node can't be reached, so it
+// enabled, online nodes are eligible â€” an offline node can't be reached, so it
 // is reported as skipped rather than silently dropped.
 func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, error) {
 	mgr := runtime.GetManager()
@@ -967,7 +968,7 @@ var warnedDupGuid sync.Map
 
 // warnOnDuplicateGuid logs once when a node reports a panelGuid already held by
 // another node or by the master itself (the cloned-server footgun). Attribution
-// still works — it falls back to node-unique keys — but the operator should
+// still works â€” it falls back to node-unique keys â€” but the operator should
 // regenerate the duplicate panelGuid to restore real identity and per-node IP
 // attribution. Re-arms if the collision later clears.
 func (s *NodeService) warnOnDuplicateGuid(id int, guid string) {
@@ -982,7 +983,7 @@ func (s *NodeService) warnOnDuplicateGuid(id int, guid string) {
 		return
 	}
 	warnedDupGuid.Store(id, guid)
-	logger.Warningf("node %d reports panelGuid %s already used by another node or the master (cloned server?) — regenerate it on that node so online and IP attribution stay per-node", id, guid)
+	logger.Warningf("node %d reports panelGuid %s already used by another node or the master (cloned server?) â€” regenerate it on that node so online and IP attribution stay per-node", id, guid)
 }
 
 func (s *NodeService) MarkNodeDirty(id int) error {
@@ -1070,7 +1071,7 @@ func (s *NodeService) NodeSyncStateContext(ctx context.Context, id int) (enabled
 }
 
 // IsNodePending reports whether a save targeting this node was deferred because
-// the node is unreachable right now — offline or disabled — so the edit only
+// the node is unreachable right now â€” offline or disabled â€” so the edit only
 // reaches it on the next reconcile. It deliberately ignores config_dirty: that
 // flag is set on EVERY node-backed edit as the reconcile self-heal marker,
 // including edits pushed live to an online node, so keying the user-facing
@@ -1353,14 +1354,17 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	o := envelope.Obj
 	patch.SupportsOnline = resp.Header.Get(xray.NodeOnlineHeader) == xray.NodeOnlineVersion
 	if online && patch.SupportsOnline {
-		if len(envelope.Online) <= xray.NodeOnlineMaxReportBytes {
-			var report *xray.NodeOnlineReport
-			if json.Unmarshal(envelope.Online, &report) == nil {
-				patch.Online = report
+		patch.OnlineReportBytes = len(envelope.Online)
+		if patch.OnlineReportBytes > xray.NodeOnlineMaxReportBytes {
+			return patch, ErrNodePresenceReportTooLarge
+		}
+		if len(envelope.Online) != 0 {
+			if err := json.Unmarshal(envelope.Online, &patch.Online); err != nil {
+				return patch, ErrNodePresenceReportMalformed
 			}
 		}
 		if patch.Online == nil {
-			return patch, errors.New("node online report unavailable")
+			return patch, ErrNodePresenceReportUnavailable
 		}
 	}
 	patch.UnavailableMetrics = o.UnavailableMetrics

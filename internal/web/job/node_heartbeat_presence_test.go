@@ -182,6 +182,9 @@ func TestNodeHeartbeatSlowPresenceKeepsLivenessAndLastSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := NewNodeHeartbeatJob()
+	t.Cleanup(j.Close)
+	j.generation = database.ConnectionGeneration()
+	j.health[n.Id] = &nodeHealth{enrollment: &n, ctx: t.Context(), cancel: func() {}}
 	if patch := j.probe(t.Context(), &n, database.ConnectionGeneration(), nil); patch.Status != "online" {
 		t.Fatalf("initial heartbeat offline: %+v", patch)
 	}
@@ -210,6 +213,10 @@ func TestNodeHeartbeatSlowPresenceKeepsLivenessAndLastSample(t *testing.T) {
 	}
 	if after := p.GetNodeOnlineObservations(time.Now())[n.Id]; after != before {
 		t.Fatalf("optional timeout changed last valid sample: before=%+v after=%+v", before, after)
+	}
+	counts := j.health[n.Id].presence.counts
+	if counts["publish/published_complete"] != 1 || counts["http/deadline"] != 1 || len(counts) != 2 {
+		t.Fatalf("presence diagnostics did not distinguish HTTP timeout from publication: %v", counts)
 	}
 }
 
@@ -289,7 +296,7 @@ func TestNodeHeartbeatRenegotiatesPresenceWithoutRestart(t *testing.T) {
 		t.Fatalf("capability transition changed the last observation: %+v", got)
 	}
 	oldReport := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{"peer": {Emails: []string{}, Active: []string{}}}}
-	if err := j.inboundService.PublishNodePresence(t.Context(), &node, late, node.Guid, oldReport, sent); err != nil {
+	if _, err := j.inboundService.PublishNodePresence(t.Context(), &node, late, node.Guid, oldReport, sent); err != nil {
 		t.Fatal(err)
 	}
 	if got := sample(); got != initial {
