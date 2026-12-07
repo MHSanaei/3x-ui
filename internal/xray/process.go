@@ -360,6 +360,18 @@ func (p *Process) RecordServedEmail(email string) {
 	p.recordServedEmailLocked(email)
 }
 
+// RecordServedInbound tracks an add independently of the running config snapshot.
+func (p *Process) RecordServedInbound(inbound *InboundConfig) {
+	if p == nil || inbound == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.servedEmailsIncomplete {
+		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+	}
+}
+
 // HasServedInactiveEmail reports whether an email excluded from the desired
 // config might still have a live session. With no candidates, check all history.
 func (p *Process) HasServedInactiveEmail(active map[string]struct{}, candidates []string) bool {
@@ -424,13 +436,7 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 		}
 		return append(inbounds, *inbound)
 	})
-	if inbound != nil {
-		p.mu.Lock()
-		if !p.servedEmailsIncomplete {
-			p.mergeServedEmailsLocked(InboundClientEmails(inbound))
-		}
-		p.mu.Unlock()
-	}
+	p.RecordServedInbound(inbound)
 }
 
 // DropInbound records that a runtime op removed the tag's inbound from the running core.

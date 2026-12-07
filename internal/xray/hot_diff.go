@@ -245,13 +245,17 @@ func addInboundClientEmails(dst map[string]struct{}, inbound *InboundConfig) {
 	if inbound == nil {
 		return
 	}
-	clients, _, ok := splitSettingsClients(inbound.Settings)
-	if !ok {
+	var settings struct {
+		Clients []struct {
+			Email string
+		}
+	}
+	if err := json.Unmarshal(inbound.Settings, &settings); err != nil {
 		return
 	}
-	for email := range clients {
-		if email != "" {
-			dst[email] = struct{}{}
+	for _, client := range settings.Clients {
+		if client.Email != "" {
+			dst[client.Email] = struct{}{}
 		}
 	}
 }

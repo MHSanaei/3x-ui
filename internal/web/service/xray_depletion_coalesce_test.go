@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -557,6 +559,137 @@ type lostDepletionAddReply struct {
 	added   chan string
 	partial bool
 	calls   atomic.Int32
+}
+
+type depletionInboundAddCore struct {
+	command.UnimplementedHandlerServiceServer
+	lostReply bool
+	added     chan string
+	calls     atomic.Int32
+}
+
+func (c *depletionInboundAddCore) AddInbound(_ context.Context, req *command.AddInboundRequest) (*command.AddInboundResponse, error) {
+	if c.calls.Add(1) > 1 {
+		return nil, status.Error(codes.InvalidArgument, "subsequent add rejected")
+	}
+	c.added <- req.GetInbound().GetTag()
+	if c.lostReply {
+		return nil, status.Error(codes.Unavailable, "committed inbound add reply lost")
+	}
+	return &command.AddInboundResponse{}, nil
+}
+
+func TestDepletionCutoffAfterWholeInboundAdd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	for _, mode := range []string{"runtime-retry", "hot-lost-reply", "hot-partial"} {
+		t.Run(mode, func(t *testing.T) {
+			const email = "added-inbound@test"
+			const rejectedEmail = "rejected-inbound@test"
+			_, previous := setupDepletionCoreFixture(t, "existing@test")
+			before := previous.GetConfig()
+
+			client := model.Client{ID: "00000000-0000-4000-8000-000000000012", Email: email, Enable: true}
+			settings, err := json.Marshal(map[string]any{
+				"decryption": "none",
+				"clients": []model.Client{
+					client,
+					{ID: "00000000-0000-4000-8000-000000000013", Enable: true},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbound := &model.Inbound{
+				UserId: 1, Tag: "possibly-added", Port: freeLoopbackPort(t), Enable: true,
+				Protocol: model.VLESS, Settings: string(settings), StreamSettings: `{"network":"tcp"}`,
+			}
+			if err := database.GetDB().Create(inbound).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := (&ClientService{}).SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := grpc.NewServer()
+			handler := &depletionInboundAddCore{lostReply: mode != "hot-partial", added: make(chan string, 1)}
+			command.RegisterHandlerServiceServer(core, handler)
+			go func() { _ = core.Serve(listener) }()
+			t.Cleanup(core.Stop)
+			port := listener.Addr().(*net.TCPAddr).Port
+			svc := &XrayService{}
+			wantCode, wantCalls := codes.InvalidArgument, int32(2)
+			if mode == "runtime-retry" {
+				deps := svc.LocalRuntimeDeps()
+				deps.APIPort = func() int { return port }
+				err = noderuntime.NewLocal(deps).AddInbound(t.Context(), inbound)
+			} else {
+				var api xray.XrayAPI
+				if err := api.Init(port); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(api.Close)
+				config := inbound.GenXrayInboundConfig()
+				raw, err := json.Marshal(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				diff := &xray.HotDiff{AddedInbounds: [][]byte{raw}}
+				if mode == "hot-partial" {
+					config.Tag = "rejected"
+					config.Settings = []byte(`{"decryption":"none","clients":[{"email":"` + rejectedEmail + `","id":"00000000-0000-4000-8000-000000000014"}]}`)
+					raw, err := json.Marshal(config)
+					if err != nil {
+						t.Fatal(err)
+					}
+					diff.AddedInbounds = append(diff.AddedInbounds, raw)
+				} else {
+					wantCode, wantCalls = codes.Unavailable, 1
+				}
+				failure := applyXrayHotDiffForProcess(previous, &api, diff)
+				if failure.step != "add_inbound" || status.Code(failure.err) != wantCode {
+					t.Fatalf("hot add failure = %+v, want %v from add_inbound", failure, wantCode)
+				}
+			}
+			if mode == "runtime-retry" && status.Code(err) != wantCode {
+				t.Fatalf("runtime add error = %v, want %v", err, wantCode)
+			}
+			if got := handler.calls.Load(); got != wantCalls {
+				t.Fatalf("inbound add calls = %d, want %d", got, wantCalls)
+			}
+			select {
+			case tag := <-handler.added:
+				if tag != inbound.Tag {
+					t.Fatalf("core accepted inbound %q, want %q", tag, inbound.Tag)
+				}
+			default:
+				t.Fatal("core did not accept the first inbound")
+			}
+			if XrayProcess() != previous || !previous.IsRunning() || previous.GetConfig() != before ||
+				slices.ContainsFunc(before.InboundConfigs, func(config xray.InboundConfig) bool { return config.Tag == inbound.Tag }) {
+				t.Fatal("failed add changed the core or published an unverified config")
+			}
+			if previous.HasServedInactiveEmail(nil, []string{rejectedEmail}) {
+				t.Fatal("definitively rejected inbound entered served history")
+			}
+
+			disableClientInInbound(t, inbound, email)
+			if err := svc.dropDepletedSessions([]string{email}, true); err != nil {
+				t.Fatal(err)
+			}
+			replacement := XrayProcess()
+			if previous.IsRunning() || replacement == previous || !replacement.IsRunning() {
+				t.Fatal("acknowledged the cutoff without replacing the core that accepted the inbound")
+			}
+			if err := svc.dropDepletedSessions([]string{email}, true); err != nil || XrayProcess() != replacement {
+				t.Fatalf("replayed verified cutoff replaced the core: %v", err)
+			}
+		})
+	}
 }
 
 func (s *lostDepletionAddReply) AlterInbound(_ context.Context, req *command.AlterInboundRequest) (*command.AlterInboundResponse, error) {

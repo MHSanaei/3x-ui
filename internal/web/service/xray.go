@@ -1906,7 +1906,7 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 		}
 	}
 	for _, ib := range diff.AddedInbounds {
-		if err := addInboundReconciling(hotAPI, ib); err != nil {
+		if err := addInboundReconciling(process, hotAPI, ib); err != nil {
 			return hotApplyFailure{step: "add_inbound", err: err}
 		}
 	}
@@ -1951,8 +1951,18 @@ func addUserReconciling(api *xray.XrayAPI, u xray.UserOp) error {
 // addInboundReconciling adds an inbound, and on a tag conflict (the handler
 // was already created through the runtime API while the stored snapshot was
 // stale) replaces the existing handler instead.
-func addInboundReconciling(api *xray.XrayAPI, inbound []byte) error {
-	err := api.AddInbound(inbound)
+func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound []byte) error {
+	add := func() error {
+		err := api.AddInbound(inbound)
+		if process != nil && xray.InboundAddMayHaveApplied(err) {
+			var config xray.InboundConfig
+			if json.Unmarshal(inbound, &config) == nil {
+				process.RecordServedInbound(&config)
+			}
+		}
+		return err
+	}
+	err := add()
 	if err == nil || !xray.IsExistingTagErr(err) {
 		return err
 	}
@@ -1965,7 +1975,7 @@ func addInboundReconciling(api *xray.XrayAPI, inbound []byte) error {
 	if delErr := api.DelInbound(meta.Tag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
 		return delErr
 	}
-	return api.AddInbound(inbound)
+	return add()
 }
 
 // addOutboundReconciling mirrors addInboundReconciling for outbounds.

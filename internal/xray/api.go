@@ -221,6 +221,15 @@ func (x *XrayAPI) AddInbound(inbound []byte) error {
 	return err
 }
 
+// InboundAddMayHaveApplied includes unclassified RPC errors from the core.
+func InboundAddMayHaveApplied(err error) bool {
+	if UserAddMayHaveApplied(err) {
+		return true
+	}
+	s, ok := status.FromError(err)
+	return ok && s.Code() == codes.Unknown && !IsExistingTagErr(err)
+}
+
 // DelInbound removes an inbound configuration from the Xray core by tag.
 func (x *XrayAPI) DelInbound(tag string) error {
 	return x.DelInboundContext(context.Background(), tag)

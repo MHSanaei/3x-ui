@@ -29,9 +29,10 @@ type LocalDeps struct {
 	RequestReconcile func()
 	// InboundApplied and InboundRemoved report what an op changed in the running core,
 	// so the config snapshot a reconcile diffs against stays true.
-	InboundApplied       func(*xray.InboundConfig)
-	InboundRemoved       func(tag string)
-	UserMayHaveBeenAdded func(email string)
+	InboundApplied          func(*xray.InboundConfig)
+	InboundRemoved          func(tag string)
+	InboundMayHaveBeenAdded func(*xray.InboundConfig)
+	UserMayHaveBeenAdded    func(email string)
 }
 
 type Local struct {
@@ -181,13 +182,15 @@ func (l *Local) AddInbound(_ context.Context, ib *model.Inbound) error {
 	if err != nil {
 		return err
 	}
-	err = l.withAPI(func(api *xray.XrayAPI) error {
-		return api.AddInbound(body)
+	return l.withAPI(func(api *xray.XrayAPI) error {
+		err := api.AddInbound(body)
+		if err == nil && l.deps.InboundApplied != nil {
+			l.deps.InboundApplied(config)
+		} else if l.deps.InboundMayHaveBeenAdded != nil && xray.InboundAddMayHaveApplied(err) {
+			l.deps.InboundMayHaveBeenAdded(config)
+		}
+		return err
 	})
-	if err == nil && l.deps.InboundApplied != nil {
-		l.deps.InboundApplied(config)
-	}
-	return err
 }
 
 // CheckAddInbound reports why AddInbound could not hand ib to the core, without
