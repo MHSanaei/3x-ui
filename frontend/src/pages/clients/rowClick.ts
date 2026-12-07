@@ -23,5 +23,10 @@ export function isRowInfoClick(event: MouseEvent<HTMLElement>): boolean {
   if (!(target instanceof Element) || !row.contains(target)) return false;
   const control = target.closest(OWN_CLICK_TARGET);
   if (control && row.contains(control)) return false;
-  return !window.getSelection()?.toString();
+  const selection = window.getSelection();
+  if (!selection?.toString()) return true;
+  for (let i = 0; i < selection.rangeCount; i++) {
+    if (selection.getRangeAt(i).intersectsNode(row)) return false;
+  }
+  return true;
 }

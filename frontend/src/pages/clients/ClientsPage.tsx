@@ -704,7 +704,12 @@ export default function ClientsPage() {
     }
   }
 
+  // Info, QR and edit all wait for the full record; only the dialog asked for last
+  // opens, so a slow answer never replaces or reopens over a newer choice.
+  const detailIntent = useRef(0);
+
   function onAdd() {
+    detailIntent.current++;
     setFormMode('add');
     setEditingClient(null);
     setEditingAttachedIds([]);
@@ -717,10 +722,12 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      setFormMode('edit');
+      const intent = ++detailIntent.current;
       // Paged list omits per-client secrets to keep the row payload tiny;
       // edit needs them, so fetch the full record first.
       const full = await hydrate(row.email);
+      if (intent !== detailIntent.current) return;
+      setFormMode('edit');
       const merged: ClientRecord = full ? { ...row, ...full.client } : { ...row };
       setEditingClient(merged);
       const ids = full?.inboundIds ?? (Array.isArray(row.inboundIds) ? row.inboundIds : []);
@@ -778,7 +785,9 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      const intent = ++detailIntent.current;
       const full = await hydrate(row.email);
+      if (intent !== detailIntent.current) return;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setInfoOpen(true);
@@ -790,7 +799,9 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      const intent = ++detailIntent.current;
       const full = await hydrate(row.email);
+      if (intent !== detailIntent.current) return;
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setQrOpen(true);
@@ -1078,6 +1089,9 @@ export default function ClientsPage() {
     if (pag?.pageSize) setPageSizeChoice(pag.pageSize);
   };
 
+  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
+  const actionsHidden = hiddenColumns.includes('actions');
+
   const baseColumns = useMemo<ColumnsType<ClientRecord>>(
     () => [
       {
@@ -1146,8 +1160,21 @@ export default function ClientsPage() {
         width: 180,
         render: (_v, record) => (
           <div className="email-cell">
-            <span className="email" title={record.email}>
-              {record.email}
+            <span className="email-line">
+              <span className="email" title={record.email}>
+                {record.email}
+              </span>
+              {/* A row click is mouse-only; with the actions hidden this is the keyboard path. */}
+              {actionsHidden && (
+                <Button
+                  type="text"
+                  size="small"
+                  className="email-cell-info"
+                  icon={<InfoCircleOutlined aria-hidden />}
+                  aria-label={t('pages.clients.clientInfo')}
+                  onClick={() => onShowInfo(record.email)}
+                />
+              )}
             </span>
             {record.subId && (
               <span className="sub" title={record.subId}>
@@ -1272,10 +1299,9 @@ export default function ClientsPage() {
       datepicker,
       trafficDiff,
       clientSpeed,
+      actionsHidden,
     ],
   );
-
-  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
 
   const columnOptions = useMemo(() => clientColumnOptions(baseColumns), [baseColumns]);
   const columns = useMemo(

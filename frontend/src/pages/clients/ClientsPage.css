@@ -221,6 +221,23 @@
   max-width: 164px;
 }
 
+.email-cell .email-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.email-cell .email-line .email {
+  min-width: 0;
+}
+
+.email-cell .email-cell-info {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
 .email-cell .sub {
   font-size: 11px;
   opacity: 0.55;
