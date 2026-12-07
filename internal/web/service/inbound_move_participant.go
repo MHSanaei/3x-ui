@@ -259,7 +259,10 @@ func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.
 	if conflict != nil {
 		return ErrMoveDestinationConflict
 	}
-	for _, validate := range []func(string) error{validateInboundTLSCertificates, validateFinalMaskRealityCombo, validateFinalMaskXmcProfiles, validateFinalMaskSalamander, validateXDriveStorage} {
+	if err := validateInboundTLSCertificates(row.StreamSettings, true); err != nil {
+		return err
+	}
+	for _, validate := range []func(string) error{validateFinalMaskRealityCombo, validateFinalMaskXmcProfiles, validateFinalMaskSalamander, validateXDriveStorage} {
 		if err := validate(row.StreamSettings); err != nil {
 			return err
 		}

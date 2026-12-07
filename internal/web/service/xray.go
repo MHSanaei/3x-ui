@@ -1633,15 +1633,30 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 
 	process := previous
 	wasRunning := process != nil && process.IsRunning()
+	configUnchanged := wasRunning && process.GetConfig().Equals(xrayConfig)
+	// A pending restart stays armed for the next tick: the config built here
+	// can predate the write behind it, so restarting an unchanged core gains nothing.
+	if !isForce && !dropSessions && configUnchanged {
+		logger.Debug("It does not need to restart Xray")
+		return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
+	}
+
+	// Recheck node-local certificate files before either mutating the running
+	// handlers or replacing the core. They may have changed since admission.
+	for _, inbound := range xrayConfig.InboundConfigs {
+		if err := validateInboundTLSCertificates(string(inbound.StreamSettings), true); err != nil {
+			refused := fmt.Errorf("inbound on port %d: %w", inbound.Port, err)
+			if previous != nil && previous.IsRunning() {
+				xrayState.holdBack(refused.Error())
+				event.NewPID = oldPID
+			}
+			event.Event, event.Reason = "config_rejected", "invalid_inbound_tls"
+			return refused
+		}
+	}
+
 	if wasRunning {
 		event.NewPID = oldPID
-		configUnchanged := process.GetConfig().Equals(xrayConfig)
-		// A pending restart stays armed for the next tick: the config built here
-		// can predate the write behind it, so restarting an unchanged core gains nothing.
-		if !isForce && !dropSessions && configUnchanged {
-			logger.Debug("It does not need to restart Xray")
-			return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
-		}
 		// A config the core cannot bind never replaces one that works: its failed
 		// start exits the core, and the watchdog would then loop on it forever.
 		conflicts := bindConflicts(xrayConfig, process.GetConfig())

@@ -1,6 +1,11 @@
 package service
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -8,6 +13,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestValidateInboundTLSCertificates(t *testing.T) {
@@ -58,7 +64,7 @@ func TestValidateInboundTLSCertificates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateInboundTLSCertificates(tt.streamSettings)
+			err := validateInboundTLSCertificates(tt.streamSettings, false)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("validateInboundTLSCertificates() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -67,7 +73,7 @@ func TestValidateInboundTLSCertificates(t *testing.T) {
 }
 
 func TestValidateInboundTLSCertificatesIdentifiesIncompleteRow(t *testing.T) {
-	err := validateInboundTLSCertificates(`{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem","keyFile":"/node/key.pem"},{"certificateFile":"/node/other.pem"}]}}`)
+	err := validateInboundTLSCertificates(`{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem","keyFile":"/node/key.pem"},{"certificateFile":"/node/other.pem"}]}}`, false)
 	if err == nil || !strings.Contains(err.Error(), "TLS certificate 2") || !strings.Contains(err.Error(), "private key") {
 		t.Fatalf("expected actionable error for the second certificate's private key, got %v", err)
 	}
@@ -170,6 +176,7 @@ func TestUpdateInboundAllowsUntouchedLegacyTLSCertificates(t *testing.T) {
 
 			update := existing
 			update.Remark = "renamed"
+			update.Enable = false
 			update.StreamSettings = tt.streamSettings
 			if _, _, err := (&InboundService{}).UpdateInbound(&update); err != nil {
 				t.Fatalf("UpdateInbound: %v", err)
@@ -281,5 +288,125 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 	changed.StreamSettings = `{"network":"hysteria","hysteriaSettings":{"masquerade":{"type":"proxy","url":"http://127.0.0.1:2053"}}}`
 	if _, _, err := push.UpdateInbound(&changed); err == nil {
 		t.Fatal("a push moved the masquerade proxy to the panel's own port")
+	}
+}
+
+func TestHostingInboundTLSCredentials(t *testing.T) {
+	certFile, keyFile := writeTestCertificate(t)
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDER, err := x509.MarshalPKCS8PrivateKey(otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: otherDER})
+	dir := filepath.Dir(certFile)
+	t.Setenv("XRAY_LOCATION_CERT", dir)
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+		want   string
+	}{
+		{"file pair", map[string]any{"certificateFile": certFile, "keyFile": keyFile}, ""},
+		{"relative file pair", map[string]any{"certificateFile": filepath.Base(certFile), "keyFile": filepath.Base(keyFile)}, ""},
+		{"inline pair", map[string]any{"certificate": []string{string(certPEM)}, "key": []string{string(keyPEM)}}, ""},
+		{"file wins over inline", map[string]any{"certificateFile": filepath.Join(dir, "private-marker"), "certificate": []string{string(certPEM)}, "keyFile": keyFile}, "certificateFile: file is missing"},
+		{"invalid certificate", map[string]any{"certificate": []string{"private-marker"}, "keyFile": keyFile}, "certificate has invalid PEM"},
+		{"mismatched key", map[string]any{"certificateFile": certFile, "key": []string{string(otherPEM)}}, "does not match"},
+		{"invalid key", map[string]any{"certificateFile": certFile, "key": []string{"private-marker"}}, "private key is invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{"security": "tls", "tlsSettings": map[string]any{"certificates": []map[string]any{tc.fields}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = validateInboundTLSCertificates(string(raw), true)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-marker")) {
+				t.Fatalf("validate = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnabledTLSInboundRejectsMissingHostFilesBeforeStorage(t *testing.T) {
+	for _, push := range []bool{false, true} {
+		name := "local"
+		if push {
+			name = "node push"
+		}
+		t.Run(name, func(t *testing.T) {
+			setupConflictDB(t)
+			fake := &fakeNodeRuntime{}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(fake)
+			svc := &InboundService{FromNodeSync: push}
+			inbound := &model.Inbound{
+				Enable: true, Port: 44315, Protocol: model.VLESS,
+				Settings:       `{"clients":[]}`,
+				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"nonexistent-private-marker.pem","keyFile":"nonexistent-key.pem"}]}}`,
+			}
+			_, restart, err := svc.AddInbound(inbound)
+			if restart || err == nil || !strings.Contains(err.Error(), "file is missing on this host") || strings.Contains(err.Error(), "private-marker") {
+				t.Fatalf("push=%t: rejected add restart=%t, err=%v", push, restart, err)
+			}
+			var count int64
+			if err := database.GetDB().Model(&model.Inbound{}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("rejected add stored %d inbounds: %v", count, err)
+			}
+			inbound.Enable = false
+			saved, _, err := svc.AddInbound(inbound)
+			if err != nil {
+				t.Fatalf("disabled draft: %v", err)
+			}
+			if restart, err := svc.SetInboundEnable(saved.Id, true); err == nil || restart {
+				t.Fatalf("activating invalid draft: restart=%t, err=%v", restart, err)
+			}
+			saved.Enable = true
+			if _, restart, err := svc.UpdateInbound(saved); err == nil || restart {
+				t.Fatalf("activating draft via update: restart=%t, err=%v", restart, err)
+			}
+			persisted, err := svc.GetInbound(saved.Id)
+			if err != nil || persisted.Enable || fake.addInbound.Load() != 0 {
+				t.Fatalf("unexpected runtime activation or enabled state, err=%v", err)
+			}
+		})
+	}
+}
+
+func TestRejectedInboundTLSKeepsRealXrayServing(t *testing.T) {
+	setupConflictDB(t)
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	process, _ := startBalancerTestXray(t, balancerTestConfig{outbounds: allBalancerTestOutbounds})
+	svc := &InboundService{FromNodeSync: true}
+	stream := `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"absent.crt","keyFile":"absent.key"}]}}`
+	inbound := &model.Inbound{
+		Enable: true, Port: freeLoopbackPort(t), Listen: "127.0.0.1", Protocol: model.VLESS,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: stream,
+	}
+	if _, restart, err := svc.AddInbound(inbound); err == nil || restart {
+		t.Fatalf("bad push: restart=%t, err=%v", restart, err)
+	}
+	// Also exercise the restart guard with a row restored from an older panel.
+	candidate := *process.GetConfig()
+	candidate.InboundConfigs = append(append([]xray.InboundConfig(nil), candidate.InboundConfigs...), xray.InboundConfig{
+		Port: inbound.Port, Tag: "invalid-tls", Protocol: string(inbound.Protocol), Listen: mustJSON(t, inbound.Listen),
+		Settings: []byte(inbound.Settings), StreamSettings: []byte(stream),
+	})
+	t.Cleanup(func() { xrayState.holdBack("") })
+	err := (&XrayService{}).restartXrayFromLocked(true, XrayOriginWatchdog, XrayOriginWatchdog, false, 0, &candidate)
+	if err == nil || !strings.Contains(err.Error(), "file is missing") || currentXrayProcess() != process || !process.IsRunning() {
+		t.Fatalf("bad runtime config was not refused while preserving the running core: %v", err)
+	}
+	if _, err := liveBalancerInfo(process, "b1"); err != nil {
+		t.Fatalf("working Xray API was interrupted: %v", err)
 	}
 }

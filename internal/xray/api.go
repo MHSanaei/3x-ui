@@ -182,6 +182,9 @@ func buildAddInboundRequest(inbound []byte) (*command.AddInboundRequest, error) 
 	if err := checkUntrustedBuildInput(conf.StreamSetting, inbound); err != nil {
 		return nil, err
 	}
+	if err := localizeInboundTLSFiles(conf.StreamSetting); err != nil {
+		return nil, err
+	}
 	localizeNoiseScripts(conf.StreamSetting)
 	config, err := conf.Build()
 	if err != nil {

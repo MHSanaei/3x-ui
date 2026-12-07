@@ -53,6 +53,11 @@ enabling this option on a managed inbound.
 
 </Steps>
 
+Enabled TLS inbounds require a usable certificate and matching private key on the panel that hosts the inbound.
+For a node-assigned inbound, install the files on that node before enabling the inbound. A local file takes precedence over inline content when both reach Xray.
+You can save a disabled inbound while preparing its certificates. If activation is refused, correct the certificate field identified in the error and then enable the inbound.
+Older receiving nodes may still accept invalid certificate paths.
+
 ## Supported protocols
 
 The inbound editor accepts these protocols:

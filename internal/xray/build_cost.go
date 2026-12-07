@@ -2,6 +2,9 @@ package xray
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,11 +169,91 @@ func CheckCertFile(path string) error {
 	if err != nil {
 		return nil
 	}
-	// procfs nodes such as /proc/kmsg report a regular file of size 0.
-	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxCertFileBytes {
+	if !boundedCertFile(info) {
 		return common.NewErrorf("certificate file %q must be a regular file of at most %d bytes", path, maxCertFileBytes)
 	}
 	return nil
+}
+
+// ReadInboundTLSFile resolves a TLS credential as Xray does, with bounded reads
+// and errors that omit the configured path and underlying filesystem details.
+func ReadInboundTLSFile(path string) ([]byte, error) {
+	path, err := inboundTLSFilePath(path)
+	if err != nil {
+		return nil, errors.New("file path cannot be resolved on this host")
+	}
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, errors.New("file is missing on this host")
+	case err != nil:
+		return nil, errors.New("file is unreadable on this host")
+	case !boundedCertFile(info):
+		return nil, errors.New("expected a nonempty, bounded regular file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("file is unreadable on this host")
+	}
+	defer file.Close()
+	// Check the opened file as well, since a renewal may have replaced the name.
+	info, err = file.Stat()
+	if err != nil || !boundedCertFile(info) {
+		return nil, errors.New("expected a nonempty, bounded regular file")
+	}
+	pem, err := io.ReadAll(io.LimitReader(file, maxCertFileBytes+1))
+	if err != nil {
+		return nil, errors.New("file is unreadable on this host")
+	}
+	if len(pem) == 0 || len(pem) > maxCertFileBytes {
+		return nil, errors.New("expected a nonempty, bounded regular file")
+	}
+	return pem, nil
+}
+
+// inboundTLSFilePath matches the executable and environment used by the
+// spawned Xray process, including installs that symlink the executable.
+func inboundTLSFilePath(path string) (string, error) {
+	if path == "" || filepath.IsAbs(path) {
+		return path, nil
+	}
+	dir := platform.NewEnvFlag(platform.CertLocation).GetValue(func() string {
+		bin := GetBinaryPath()
+		if resolved, err := filepath.EvalSymlinks(bin); err == nil {
+			bin = resolved
+		}
+		return filepath.Dir(bin)
+	})
+	return filepath.Abs(filepath.Join(dir, path))
+}
+
+// localizeInboundTLSFiles gives the in-process gRPC builder the same paths as
+// the spawned core. Keep raw settings and other certificate users unchanged.
+func localizeInboundTLSFiles(stream *conf.StreamConfig) error {
+	if stream == nil || !strings.EqualFold(stream.Security, "tls") || stream.TLSSettings == nil {
+		return nil
+	}
+	for _, cert := range stream.TLSSettings.Certs {
+		if cert == nil {
+			return errors.New("inbound TLS certificate entry is empty")
+		}
+		for _, field := range []*string{&cert.CertFile, &cert.KeyFile} {
+			path, err := inboundTLSFilePath(*field)
+			if err != nil {
+				return errors.New("inbound TLS path cannot be resolved on this host")
+			}
+			if err := CheckCertFile(path); err != nil {
+				return errors.New("inbound TLS credential must be a nonempty, bounded regular file")
+			}
+			*field = path
+		}
+	}
+	return nil
+}
+
+func boundedCertFile(info fs.FileInfo) bool {
+	// procfs nodes such as /proc/kmsg report a regular file of size 0.
+	return info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= maxCertFileBytes
 }
 
 // checkUntrustedBuildInput runs before every in-process conf.Build(): inbounds arrive from
