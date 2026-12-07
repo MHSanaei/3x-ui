@@ -210,10 +210,15 @@
 .email-cell {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .email-cell .email {
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 164px;
 }
 
 .email-cell .sub {
@@ -223,7 +228,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
+  max-width: 164px;
 }
 
 .client-cards {
