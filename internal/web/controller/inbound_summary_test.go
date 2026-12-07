@@ -15,8 +15,10 @@ import (
 func TestInboundSummaryReturnsOwnedCountsWithoutClientDetails(t *testing.T) {
 	router := newInboundInfoTestRouter(t)
 	db := database.GetDB()
-	owned := model.Inbound{UserId: 1, Tag: "owned", Remark: "owned", Enable: true, Protocol: model.VLESS,
-		Settings: `{"clients":[{"email":"private-email","enable":true,"password":"private-secret"},{"email":"no-stats","enable":true},{"email":"","enable":true}]}`}
+	owned := model.Inbound{
+		UserId: 1, Tag: "owned", Remark: "owned", Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"private-email","enable":true,"password":"private-secret"},{"email":"no-stats","enable":true},{"email":"","enable":true}]}`,
+	}
 	foreign := model.Inbound{UserId: 2, Tag: "foreign", Remark: "foreign", Enable: true, Protocol: model.VLESS}
 	if err := db.Create(&[]model.Inbound{owned, foreign}).Error; err != nil {
 		t.Fatal(err)

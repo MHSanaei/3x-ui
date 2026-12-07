@@ -50,8 +50,10 @@ type InboundSummaryFallback struct {
 }
 
 // Counts and Row keep domain call sites concise while the schema names identify the endpoint.
-type Counts = InboundSummaryCounts
-type Row = InboundSummaryRow
+type (
+	Counts = InboundSummaryCounts
+	Row    = InboundSummaryRow
+)
 
 type Membership struct {
 	Email   string `json:"email"`

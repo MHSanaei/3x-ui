@@ -77,8 +77,10 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 			}
 			traffic := make([]inboundsummary.Traffic, len(ib.ClientStats))
 			for i, stats := range ib.ClientStats {
-				traffic[i] = inboundsummary.Traffic{Email: stats.Email, Up: stats.Up, Down: stats.Down,
-					Total: stats.Total, ExpiryTime: stats.ExpiryTime}
+				traffic[i] = inboundsummary.Traffic{
+					Email: stats.Email, Up: stats.Up, Down: stats.Down,
+					Total: stats.Total, ExpiryTime: stats.ExpiryTime,
+				}
 			}
 			counts, onlineCount := inboundsummary.RollupOnline(ib.Enable, inboundSummaryMemberships(ib.Settings), traffic, online, now, expireDiff, trafficDiff)
 			row.Counts, row.OnlineAttribution = counts, attribution
