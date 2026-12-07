@@ -45,7 +45,13 @@ const scenarios = [
     locale: 'en-US',
     ultra: false,
   },
-  { name: 'mobile-fa-ultra', viewport: { width: 390, height: 844 }, locale: 'fa-IR', ultra: true },
+  {
+    name: 'mobile-fa-ultra',
+    viewport: { width: 390, height: 844 },
+    locale: 'fa-IR',
+    mobile: true,
+    ultra: true,
+  },
 ];
 const hostsDelayMs = 5000;
 const nodeDelayMs = 600;
@@ -153,8 +159,7 @@ async function run(base, scenario, variant, checkActions = false) {
   try {
     const page = await context.newPage();
     await page.addInitScript(
-      ({ ultra, locale }) => {
-        localStorage.setItem('i18nextLng', locale);
+      ({ ultra }) => {
         localStorage.setItem('theme-mode', 'dark');
         localStorage.setItem('isUltraDarkThemeEnabled', String(ultra));
         const setDirection = () => {
@@ -167,7 +172,7 @@ async function run(base, scenario, variant, checkActions = false) {
           window.longTasks.push(...list.getEntries().map(({ duration }) => duration));
         }).observe({ type: 'longtask', buffered: true });
       },
-      { ultra: scenario.ultra, locale: scenario.locale },
+      { ultra: scenario.ultra },
     );
     let hostsReady = false;
     const apiCalls = [];
@@ -238,12 +243,20 @@ async function run(base, scenario, variant, checkActions = false) {
     const url = new URL(fixture, base);
     url.searchParams.set('mode', variant.name);
     await page.goto(url.href, { waitUntil: 'commit' });
-    const row = page.getByRole('row').filter({ has: page.getByText('Scale 5', { exact: true }) });
-    const badges = row
+    const row = (scenario.mobile ? page.locator('.inbound-card') : page.getByRole('row')).filter({
+      has: page.getByText('Scale 5', { exact: true }),
+    });
+    await row.waitFor({ state: 'visible', timeout: 30_000 });
+    const firstVisibleMs = await page.evaluate(() => performance.now());
+    if (scenario.mobile) {
+      await row.getByRole('button', { name: 'اطلاعات ورودی' }).click();
+    }
+    const countSurface = scenario.mobile ? page.getByRole('dialog') : row;
+    const badges = countSurface
       .locator('.client-count-tag')
       .filter({ hasText: new RegExp('^\\s*' + roster.length + '\\s*$') });
     await badges
-      .nth(1)
+      .nth(scenario.mobile ? 0 : 1)
       .waitFor({ state: 'visible', timeout: 60_000 })
       .catch((error) => {
         throw new Error(
@@ -256,7 +269,7 @@ async function run(base, scenario, variant, checkActions = false) {
           { cause: error },
         );
       });
-    assert.equal(await badges.count(), 2);
+    assert.equal(await badges.count(), scenario.mobile ? 1 : 2);
     const measurement = await page.evaluate(() => ({
       readyMs: performance.now(),
       longTasks: window.longTasks.length,
@@ -301,7 +314,7 @@ async function run(base, scenario, variant, checkActions = false) {
     }
     assert.deepEqual(unexpected, []);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
-    return { ...measurement, beforeHosts, apiCalls: initialAPI, errors: 0 };
+    return { ...measurement, firstVisibleMs, beforeHosts, apiCalls: initialAPI, errors: 0 };
   } finally {
     await context.close();
   }
