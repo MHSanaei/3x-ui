@@ -456,6 +456,16 @@ jobs:
           grep -q '^--- PASS: TestNodeFleetQuotaClassificationAtInt64Limits ' /tmp/postgres-node-fleet.log
           grep -q '^--- PASS: TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients ' /tmp/postgres-node-fleet.log
 
+      - name: PostgreSQL inbound summary regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service ./internal/web/controller -run '^(TestInboundSummary(BackfillsSharedTrafficAndUsesFreshOverlay|DistinguishesUnknownOnlineFromZero|UsesEffectiveHostingGUID|ReadOnlyAndCancellable|RejectsIncompleteGlobalOverlay|MatchesLegacyProjection|ReturnsOwnedCountsWithoutClientDetails)|TestInboundSummaryProjectionScale)$' -count=1 -v | tee /tmp/postgres-inbound-summary.log
+          passed=$(grep -c -- '^--- PASS: TestInboundSummary' /tmp/postgres-inbound-summary.log || true)
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL inbound summary tests, got $passed" >&2
+            exit 1
+          fi
+
       - name: PostgreSQL schema and migration tests
         run: |
           set -o pipefail

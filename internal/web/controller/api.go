@@ -154,6 +154,7 @@ var nodeSyncScopeAllow = map[string]map[string]struct{}{
 }
 
 var nodeAdminScopeAllow = map[string]map[string]struct{}{
+	"/inbounds/summary":     {http.MethodGet: {}},
 	"/server/updatePanel":   {http.MethodPost: {}},
 	"/setting/restartPanel": {http.MethodPost: {}},
 }

@@ -90,6 +90,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/list", a.getInbounds)
 	g.GET("/trafficSnapshot", a.getTrafficSnapshot)
 	g.GET("/list/slim", a.getInboundsSlim)
+	g.GET("/summary", a.getInboundSummaries)
 	g.GET("/options", a.getInboundOptions)
 	g.GET("/catalog", a.getInboundCatalog)
 	g.GET("/allLinks", a.getAllInboundLinks)
@@ -162,6 +163,17 @@ func (a *InboundController) getInboundsSlim(c *gin.Context) {
 		return
 	}
 	jsonObj(c, inbounds, nil)
+}
+
+func (a *InboundController) getInboundSummaries(c *gin.Context) {
+	user := session.GetLoginUser(c)
+	if user == nil {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	rows, err := a.inboundService.GetInboundSummaries(c.Request.Context(), user.Id)
+	jsonObj(c, rows, err)
 }
 
 // getAllInboundLinks returns every inbound's share links across all clients,

@@ -4834,6 +4834,176 @@
         ],
         "type": "object"
       },
+      "InboundSummaryCounts": {
+        "description": "InboundSummaryCounts mirrors the current Inbounds rollup. Expiring is a subset of Active.",
+        "properties": {
+          "active": {
+            "type": "integer"
+          },
+          "depleted": {
+            "type": "integer"
+          },
+          "disabled": {
+            "type": "integer"
+          },
+          "expiring": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active",
+          "depleted",
+          "disabled",
+          "expiring",
+          "total"
+        ],
+        "type": "object"
+      },
+      "InboundSummaryFallback": {
+        "properties": {
+          "masterId": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "masterId",
+          "path"
+        ],
+        "type": "object"
+      },
+      "InboundSummaryRow": {
+        "description": "InboundSummaryRow is independent of the full inbound settings model.\nOnline is nil when an observation is not available or complete.",
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/InboundSummaryCounts"
+          },
+          "down": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "enable": {
+            "type": "boolean"
+          },
+          "excludeFromSub": {
+            "type": "boolean"
+          },
+          "expiryTime": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fallbackParent": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InboundSummaryFallback"
+              }
+            ],
+            "nullable": true
+          },
+          "id": {
+            "example": 1,
+            "type": "integer"
+          },
+          "lastTrafficResetTime": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "nodeId": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "online": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "onlineAttribution": {
+            "type": "string"
+          },
+          "originNodeGuid": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "remark": {
+            "example": "VLESS-443",
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          },
+          "shareAddr": {
+            "type": "string"
+          },
+          "shareAddrStrategy": {
+            "type": "string"
+          },
+          "subSortIndex": {
+            "type": "integer"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trafficReset": {
+            "type": "string"
+          },
+          "trafficResetDay": {
+            "type": "integer"
+          },
+          "udpSupported": {
+            "type": "boolean"
+          },
+          "up": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "counts",
+          "down",
+          "enable",
+          "excludeFromSub",
+          "expiryTime",
+          "id",
+          "lastTrafficResetTime",
+          "listen",
+          "network",
+          "onlineAttribution",
+          "originNodeGuid",
+          "port",
+          "protocol",
+          "remark",
+          "security",
+          "shareAddr",
+          "shareAddrStrategy",
+          "subSortIndex",
+          "tag",
+          "total",
+          "trafficReset",
+          "trafficResetDay",
+          "udpSupported",
+          "up"
+        ],
+        "type": "object"
+      },
       "InboundTrafficSummary": {
         "properties": {
           "down": {
@@ -8469,6 +8639,82 @@
                         "decryption": "none"
                       },
                       "clientStats": []
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/summary": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "List inbound counters and compact client counts for the authenticated panel user.",
+        "operationId": "get_panel_api_inbounds_summary",
+        "description": "Returns no per-client data. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/InboundSummaryRow"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": [
+                    {
+                      "counts": {
+                        "active": 0,
+                        "depleted": 0,
+                        "disabled": 0,
+                        "expiring": 0,
+                        "total": 0
+                      },
+                      "down": 0,
+                      "enable": false,
+                      "excludeFromSub": false,
+                      "expiryTime": 0,
+                      "fallbackParent": null,
+                      "id": 1,
+                      "lastTrafficResetTime": 0,
+                      "listen": "",
+                      "network": "",
+                      "nodeId": null,
+                      "online": null,
+                      "onlineAttribution": "",
+                      "originNodeGuid": "",
+                      "port": 0,
+                      "protocol": "",
+                      "remark": "VLESS-443",
+                      "security": "",
+                      "shareAddr": "",
+                      "shareAddrStrategy": "",
+                      "subSortIndex": 0,
+                      "tag": "",
+                      "total": 0,
+                      "trafficReset": "",
+                      "trafficResetDay": 0,
+                      "udpSupported": false,
+                      "up": 0
                     }
                   ]
                 }
