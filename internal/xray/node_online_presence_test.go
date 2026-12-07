@@ -70,8 +70,18 @@ func TestNodePresencePublicationOutcomes(t *testing.T) {
 		t.Fatalf("missing sample = %s", got)
 	}
 	past := now.Add(-NodeOnlineMaxAge)
-	if got := next.PublishPresence(p, tree, active, "peer", 0, now, map[string]time.Time{"peer": past}, false); got != PresenceExpired {
+	// The previous ordering still stores the observation. The expired host
+	// is stale for display and filtered out of the live tree.
+	tree = map[string][]string{"peer": {"old"}, "relay": {"live"}, "expired-relay": {"expired"}}
+	times = map[string]time.Time{"peer": past, "relay": now, "expired-relay": past}
+	if got := next.PublishPresence(p, tree, active, "peer", 1, now, times, false); got != PresenceExpired {
 		t.Fatalf("expired at publication = %s", got)
+	}
+	if view := p.GetNodeOnlineObservations(now)[1]; view.Status != "stale" || view.ObservedAt != past.UnixMilli() || view.Total != 1 {
+		t.Fatalf("expired own sample changed the existing display semantics: %+v", view)
+	}
+	if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "live" {
+		t.Fatalf("expired own or relayed sample leaked into live tree: %+v", live)
 	}
 	if got := next.AllowLegacy(p); got != PresenceLegacyAllowed {
 		t.Fatalf("valid legacy transition = %s", got)

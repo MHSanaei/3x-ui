@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
@@ -270,14 +273,27 @@ func TestNodeHeartbeatRenegotiatesPresenceWithoutRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := NewNodeHeartbeatJob()
-	beat := func(step uint64, capable bool) {
+	t.Cleanup(j.Close)
+	j.generation = database.ConnectionGeneration()
+	j.nodes = map[int]*model.Node{node.Id: &node}
+	j.reconcileHealth(false)
+	beatWith := func(ctx context.Context, step uint64, capable bool, after func(service.HeartbeatPatch)) {
 		t.Helper()
 		phase.Store(step)
-		patch := j.probe(t.Context(), &node, database.ConnectionGeneration(), nil)
+		patch := j.probe(ctx, &node, j.generation, after)
 		if patch.Status != "online" || patch.Guid != "peer" || patch.UptimeSecs != 100+step || patch.SupportsOnline != capable {
 			t.Fatalf("heartbeat %d changed the enrollment or liveness: %+v", step, patch)
 		}
 	}
+	beat := func(step uint64, capable bool) {
+		t.Helper()
+		beatWith(t.Context(), step, capable, nil)
+	}
+	beat(2, false)
+	if state := j.health[node.Id].presence; state.counts["legacy_scope/legacy_no_fence"] != 1 || !state.lastFailure.at.IsZero() {
+		t.Fatalf("ordinary legacy heartbeat became a failure: %+v", state)
+	}
+
 	sample := func() xray.NodeOnlineObservation { return p.GetNodeOnlineObservations(time.Now())[node.Id] }
 	beat(1, true)
 	initial := sample()
@@ -290,7 +306,55 @@ func TestNodeHeartbeatRenegotiatesPresenceWithoutRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := time.Now()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const failScopeRead = "test:presence_source_capture"
+	if err := db.Callback().Row().Before("gorm:row").Register(failScopeRead, func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "InboundMoveJob" {
+			_ = tx.AddError(errors.New("injected source capture failure"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	beat(2, false)
+	state := &j.health[node.Id].presence
+	if err := db.Callback().Row().Remove(failScopeRead); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.lastFailure.attempt; got.Phase != "legacy_scope" || got.Outcome != "db_read" || got.WriterWait != 0 {
+		t.Fatalf("failed source capture was not recorded before writer submission: %+v", got)
+	}
+	beatWith(ctx, 2, false, func(service.HeartbeatPatch) { cancel() })
+	if got := state.lastFailure.attempt; got.Phase != "legacy_writer_wait" || got.Outcome != "canceled" || got.Recheck != 0 {
+		t.Fatalf("canceled downgrade was not attributed to writer admission: %+v", got)
+	}
+	beatWith(t.Context(), 2, false, func(service.HeartbeatPatch) { p.BeginNodeOnlinePresencePoll(node.Id) })
+	if got := state.lastFailure.attempt; got.Phase != "legacy_publish" || got.Outcome != xray.PresenceSuperseded {
+		t.Fatalf("superseded downgrade was not recorded: %+v", got)
+	}
+	beatWith(t.Context(), 2, false, func(service.HeartbeatPatch) {
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("guid", "changed").Error; err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := state.lastFailure.attempt; got.Phase != "legacy_recheck" || got.Outcome != "scope_changed" {
+		t.Fatalf("stale downgrade binding was not rejected in recheck: %+v", got)
+	}
+	if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("guid", "peer").Error; err != nil {
+		t.Fatal(err)
+	}
+	var restore func()
+	beatWith(t.Context(), 2, false, func(service.HeartbeatPatch) {
+		restore = service.SetXrayProcessForTest(xray.NewTestProcess(nil, ""))
+	})
+	restore()
+	if got := state.lastFailure.attempt; got.Phase != "legacy_publish" || got.Outcome != xray.PresenceProcessChanged {
+		t.Fatalf("process replacement was not recorded: %+v", got)
+	}
+	beat(2, false)
+	if state.counts["legacy_publish/legacy_allowed"] != 1 || state.lastFailure.recoveredAt.IsZero() {
+		t.Fatalf("successful downgrade was not recorded as recovery: %+v", state)
+	}
 	oldSnapshot.Fail(p, "fetch")
 	if got := sample(); got != initial {
 		t.Fatalf("capability transition changed the last observation: %+v", got)

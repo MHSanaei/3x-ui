@@ -31,7 +31,11 @@ The node heartbeat and the online-client observation come from separate requests
 
 Sampled debug logs on the master include the phase, outcome, original sample age, and timings for scope retrieval, HTTP acquisition, membership preparation, writer wait, recheck, and publication. Compare **http/deadline** with **writer_wait/deadline** to distinguish an acquisition timeout from a report that never reached the writer. **recheck/scope_changed** means the served scope changed and must be sampled again. A sample age of -1 means the peer's own sample time was unavailable.
 
-An oversized presence report may appear as **source_unavailable** on the master. The serving node separately logs **report_too_large** before omitting it. Neither a partial report nor a superseded poll counts as a complete publication.
+The master retains the latest failed attempt's phase, timings and recovery time in sampled summaries, alongside cumulative counts for the current enrollment. Legacy transitions use **legacy_scope**, **legacy_writer_wait**, **legacy_recheck**, and **legacy_publish**. A legacy heartbeat with no existing presence fence is normal.
+
+These measurements cover the presence path and the scope capture used for legacy transitions. They omit dispatch delay, heartbeat persistence, and WebSocket delivery.
+
+An oversized presence report may appear as **source_unavailable** on the master. The serving node separately logs **report_too_large** before omitting it. If decoding the whole status response fails, the outcome is **request_failed**. Neither a partial report nor a superseded poll counts as a complete publication.
 
 ## 502 / panel unreachable behind a proxy
 

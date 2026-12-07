@@ -12,10 +12,17 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+type presenceFailure struct {
+	attempt     service.NodePresenceAttempt
+	at          time.Time
+	recoveredAt time.Time
+}
+
 type presenceLogState struct {
 	counts          map[string]uint64
 	lastLog         time.Time
 	lastComplete    time.Time
+	lastFailure     presenceFailure
 	omittedSinceLog bool
 }
 
@@ -26,10 +33,19 @@ func (s *presenceLogState) observe(now time.Time, a service.NodePresenceAttempt)
 		s.counts = make(map[string]uint64)
 	}
 	s.counts[a.Phase+"/"+string(a.Outcome)]++
-	if a.Outcome == xray.PresenceComplete {
-		s.lastComplete = a.SampleAt
-	} else {
+	switch a.Outcome {
+	case xray.PresenceComplete, xray.PresenceLegacyAllowed:
+		if a.Outcome == xray.PresenceComplete {
+			s.lastComplete = a.SampleAt
+		}
+		if !s.lastFailure.at.IsZero() && s.lastFailure.recoveredAt.IsZero() {
+			s.lastFailure.recoveredAt = now
+		}
+	case xray.PresenceLegacyNoFence:
+		// Ordinary legacy heartbeats have no presence work to recover.
+	default:
 		s.omittedSinceLog = true
+		s.lastFailure = presenceFailure{attempt: a, at: now}
 	}
 	interval := 5 * time.Minute
 	if s.omittedSinceLog {
@@ -52,7 +68,8 @@ func (j *NodeHeartbeatJob) recordPresenceAttempt(n *model.Node, generation uint6
 		j.dispatch.Unlock()
 		return
 	}
-	counts, lastComplete := maps.Clone(h.presence.counts), h.presence.lastComplete
+	counts := maps.Clone(h.presence.counts)
+	lastComplete, failure := h.presence.lastComplete, h.presence.lastFailure
 	j.dispatch.Unlock()
 
 	sampleAge, lastAge := int64(-1), int64(-1)
@@ -62,6 +79,15 @@ func (j *NodeHeartbeatJob) recordPresenceAttempt(n *model.Node, generation uint6
 	if !lastComplete.IsZero() {
 		lastAge = now.Sub(lastComplete).Milliseconds()
 	}
-	logger.Debugf("node presence node=%d phase=%s outcome=%s scope_ms=%d http_ms=%d prepare_ms=%d writer_wait_ms=%d recheck_ms=%d publish_ms=%d sample_age_ms=%d last_complete_age_ms=%d report_bytes=%d hosts=%d matched=%d totals=%v",
-		n.Id, a.Phase, a.Outcome, a.Scope.Milliseconds(), a.HTTP.Milliseconds(), a.Prepare.Milliseconds(), a.WriterWait.Milliseconds(), a.Recheck.Milliseconds(), a.Publish.Milliseconds(), sampleAge, lastAge, a.ReportBytes, a.Hosts, a.Matched, counts)
+	failedAt, recoveredAt := int64(0), int64(0)
+	if !failure.at.IsZero() {
+		failedAt = failure.at.UnixMilli()
+	}
+	if !failure.recoveredAt.IsZero() {
+		recoveredAt = failure.recoveredAt.UnixMilli()
+	}
+	failed := failure.attempt
+	logger.Debugf("node presence node=%d phase=%s outcome=%s scope_ms=%d http_ms=%d prepare_ms=%d writer_wait_ms=%d recheck_ms=%d publish_ms=%d sample_age_ms=%d last_complete_age_ms=%d report_bytes=%d hosts=%d matched=%d cumulative=%v last_failure_phase=%s last_failure_outcome=%s last_failure_at_ms=%d recovered_at_ms=%d last_failure_scope_ms=%d last_failure_http_ms=%d last_failure_prepare_ms=%d last_failure_writer_wait_ms=%d last_failure_recheck_ms=%d last_failure_publish_ms=%d",
+		n.Id, a.Phase, a.Outcome, a.Scope.Milliseconds(), a.HTTP.Milliseconds(), a.Prepare.Milliseconds(), a.WriterWait.Milliseconds(), a.Recheck.Milliseconds(), a.Publish.Milliseconds(), sampleAge, lastAge, a.ReportBytes, a.Hosts, a.Matched, counts,
+		failed.Phase, failed.Outcome, failedAt, recoveredAt, failed.Scope.Milliseconds(), failed.HTTP.Milliseconds(), failed.Prepare.Milliseconds(), failed.WriterWait.Milliseconds(), failed.Recheck.Milliseconds(), failed.Publish.Milliseconds())
 }

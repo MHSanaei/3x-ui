@@ -530,7 +530,7 @@ func (a *ServerController) descendants(c *gin.Context) {
 // getWebCertFiles returns this panel's own web TLS certificate and key file
 // paths. The central panel calls it on a node (via the node's API token) so
 // "Set Cert from Panel" can fill a node-assigned inbound with paths that exist
-// on the node's filesystem instead of the central panel's â€” see issue #4854.
+// on the node's filesystem instead of the central panel's — see issue #4854.
 func (a *ServerController) getWebCertFiles(c *gin.Context) {
 	certFile, err := a.settingService.GetCertFile()
 	if err != nil {

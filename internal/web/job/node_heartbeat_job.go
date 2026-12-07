@@ -324,7 +324,9 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 		return service.HeartbeatPatch{}
 	}
 	ctx, cancel := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
+	sourceStarted := time.Now()
 	source, presenceErr := j.inboundService.CaptureNodePresenceSource(ctx, n.Id)
+	sourceTime := time.Since(sourceStarted)
 	cancel()
 	if parent.Err() != nil || generation != database.ConnectionGeneration() {
 		return service.HeartbeatPatch{}
@@ -357,13 +359,17 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 	if err == nil {
 		if patch.SupportsOnline {
 			j.recordPresenceAttempt(n, generation, j.pollPresence(parent, n, generation))
-		} else if presenceErr == nil {
-			ctx, cancel = context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
-			presenceErr = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
-			cancel()
-		}
-		if presenceErr != nil {
-			logger.Debugf("node heartbeat: online observation omitted for node %d", n.Id)
+		} else {
+			attempt := service.NodePresenceAttempt{Phase: "legacy_scope", Outcome: "db_read"}
+			if presenceErr != nil {
+				attempt.ClassifyContextError(presenceErr)
+			} else {
+				ctx, cancel = context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
+				attempt = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
+				cancel()
+			}
+			attempt.Scope = sourceTime
+			j.recordPresenceAttempt(n, generation, attempt)
 		}
 	}
 	return patch

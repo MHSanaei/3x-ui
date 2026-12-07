@@ -31,6 +31,9 @@ func (a *NodePresenceAttempt) ClassifyContextError(err error) {
 	switch {
 	case errors.Is(err, ErrDatabaseRestoring):
 		a.Outcome = "restoring"
+	case presenceScopeChanged(err):
+		// ErrIneligibleNodeSnapshot wraps context.Canceled.
+		a.Outcome = "scope_changed"
 	case errors.Is(err, context.DeadlineExceeded):
 		a.Outcome = "deadline"
 	case errors.Is(err, context.Canceled):

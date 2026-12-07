@@ -66,6 +66,7 @@ const (
 	PresenceExpired        NodePresenceOutcome = "source_expired"
 	PresenceSuperseded     NodePresenceOutcome = "superseded"
 	PresenceProcessChanged NodePresenceOutcome = "process_changed"
+	PresenceLegacyNoFence  NodePresenceOutcome = "legacy_no_fence"
 	PresenceLegacyAllowed  NodePresenceOutcome = "legacy_allowed"
 )
 
