@@ -140,10 +140,13 @@ try {
       JSON.stringify({
         type: 'parity',
         variant: variant.name,
-        scenario: 'nodes-failure-badge-info',
+        scenario: 'nodes-failure-badge-edit',
       }),
     );
   }
+} catch (error) {
+  console.log(JSON.stringify({ type: 'error', message: error.message }));
+  throw error;
 } finally {
   await browser?.close();
   await server?.close();
@@ -205,15 +208,14 @@ async function run(base, scenario, variant, checkActions = false) {
         return route.fulfill({ json: { success: false, msg: 'Replay Nodes unavailable' } });
       }
       if (common.has(key)) return json(route, common.get(key));
-      if ((variant.name === 'legacy' || checkActions) && legacyStartup.has(key)) {
+      if (variant.name === 'legacy' && legacyStartup.has(key)) {
         return json(route, legacyStartup.get(key));
       }
-      if (checkActions && key === 'GET /panel/api/inbounds/' + legacy.id + '/info') {
-        return json(route, {
-          inbound: { ...legacy, clientStats: [] },
-          totalPeers: 0,
-          peerOffset: 0,
-        });
+      if (checkActions && key === 'GET /panel/api/inbounds/get/' + legacy.id) {
+        return json(route, legacy);
+      }
+      if (checkActions && key === 'GET /panel/api/inbounds/' + legacy.id + '/fallbacks') {
+        return json(route, []);
       }
       if (
         checkActions &&
@@ -249,7 +251,7 @@ async function run(base, scenario, variant, checkActions = false) {
     await row.waitFor({ state: 'visible', timeout: 30_000 });
     const firstVisibleMs = await page.evaluate(() => performance.now());
     if (scenario.mobile) {
-      await row.getByRole('button', { name: 'اطلاعات ورودی' }).click();
+      await row.locator('.card-actions .anticon-info-circle').click();
     }
     const countSurface = scenario.mobile ? page.getByRole('dialog') : row;
     const badges = countSurface
@@ -307,10 +309,16 @@ async function run(base, scenario, variant, checkActions = false) {
         assert.equal(badgePages.length, 0);
       }
       await page.getByText(/Replay Nodes unavailable/).waitFor();
-      await row.getByRole('button', { name: /^more$/i }).click();
-      await page.getByRole('menuitem', { name: 'Inbound Information' }).click();
-      await page.getByRole('dialog', { name: 'Inbound Information' }).waitFor();
-      assert.ok(apiCalls.includes('GET /panel/api/inbounds/' + legacy.id + '/info'));
+      await row.getByRole('button', { name: 'Edit', exact: true }).click();
+      await page
+        .getByRole('dialog', { name: 'Modify Inbound' })
+        .waitFor({ timeout: 10_000 })
+        .catch((cause) => {
+          throw new Error('Edit replay ' + variant.name + '; API calls: ' + apiCalls.join(', '), {
+            cause,
+          });
+        });
+      assert.ok(apiCalls.includes('GET /panel/api/inbounds/get/' + legacy.id));
     }
     assert.deepEqual(unexpected, []);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
