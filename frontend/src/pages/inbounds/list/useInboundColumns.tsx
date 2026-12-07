@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { onlineStatusLabel } from './onlineStatusLabel';
 import { Popover, Switch, Tag, Tooltip, type TableColumnType } from 'antd';
 import { TeamOutlined } from '@ant-design/icons';
+import { useQuery } from '@tanstack/react-query';
 
+import { keys } from '@/api/queryKeys';
 import { SizeFormatter, IntlUtil, ColorUtils } from '@/utils';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
@@ -26,18 +28,63 @@ import {
   mixedNetworkLabel,
   formatHostRemarksLabel,
 } from './helpers';
-import type { ClientCountEntry, DBInboundRecord, InboundSpeedEntry, RowAction } from './types';
+import type {
+  ClientBadgeCategory,
+  ClientCountEntry,
+  DBInboundRecord,
+  InboundSpeedEntry,
+  LoadClientBadge,
+  RowAction,
+} from './types';
+
+function ClientBadgeEmails({ emails }: { emails: string[] }) {
+  return (
+    <div className="client-email-list">
+      {emails.map((email, index) => (
+        <div key={`${email}:${index}`}>{email}</div>
+      ))}
+    </div>
+  );
+}
+
+function ClientBadgeDetails({
+  id,
+  category,
+  load,
+}: {
+  id: number;
+  category: ClientBadgeCategory;
+  load: LoadClientBadge;
+}) {
+  const { t } = useTranslation();
+  const details = useQuery({
+    queryKey: keys.inbounds.badge(id, category),
+    queryFn: ({ signal }) => load(id, category, signal),
+    gcTime: 0,
+  });
+  if (details.isPending) return <div role="status">{t('loading')}</div>;
+  if (details.isError) return <div role="alert">{t('somethingWentWrong')}</div>;
+  return <ClientBadgeEmails emails={details.data} />;
+}
 
 function ClientEmailBadge({
   emails,
   title,
   color,
   suffix,
+  count = emails.length,
+  id,
+  category,
+  load,
 }: {
   emails: string[];
   title: string;
   color?: string;
   suffix?: string;
+  count?: number;
+  id: number;
+  category: ClientBadgeCategory;
+  load?: LoadClientBadge;
 }) {
   const [open, setOpen] = useState(false);
   const badge = (
@@ -46,24 +93,23 @@ function ClientEmailBadge({
       className="client-count-tag"
       style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
     >
-      {emails.length}
+      {count}
       {suffix && ` ${suffix}`}
     </Tag>
   );
-  if (!emails.length) return badge;
+  if (!count) return badge;
   return (
     <Popover
       title={title}
       onOpenChange={setOpen}
       destroyOnHidden
       content={
-        open ? (
-          <div className="client-email-list">
-            {emails.map((email) => (
-              <div key={email}>{email}</div>
-            ))}
-          </div>
-        ) : null
+        open &&
+        (load ? (
+          <ClientBadgeDetails id={id} category={category} load={load} />
+        ) : (
+          <ClientBadgeEmails emails={emails} />
+        ))
       }
     >
       {badge}
@@ -79,6 +125,7 @@ interface UseInboundColumnsParams {
   hostRemarksByInboundId: Map<number, string[]>;
   clientCount: Record<number, ClientCountEntry>;
   clientCountsPending: boolean;
+  loadClientBadge?: LoadClientBadge;
   inboundSpeed: Record<number, InboundSpeedEntry>;
   subEnable: boolean;
   expireDiff: number;
@@ -95,6 +142,7 @@ export function useInboundColumns({
   hostRemarksByInboundId,
   clientCount,
   clientCountsPending,
+  loadClientBadge,
   inboundSpeed,
   subEnable,
   expireDiff,
@@ -343,6 +391,9 @@ export function useInboundColumns({
           if (!cc) return null;
           const onlineScope =
             cc.onlineAttribution === 'node' ? `(${t('pages.inbounds.node')})` : undefined;
+          const disabled = cc.summary?.disabled ?? cc.deactive.length;
+          const depleted = cc.summary?.depleted ?? cc.depleted.length;
+          const online = (cc.summary ? cc.onlineTotal : cc.online.length) ?? 0;
           return (
             <>
               <Tag
@@ -351,20 +402,47 @@ export function useInboundColumns({
               >
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
-              <ClientEmailBadge emails={cc.active} color="green" title={t('subscription.active')} />
-              {cc.deactive.length > 0 && (
-                <ClientEmailBadge emails={cc.deactive} title={t('disabled')} />
+              <ClientEmailBadge
+                id={record.id}
+                category="active"
+                load={loadClientBadge}
+                count={cc.summary?.active}
+                emails={cc.active}
+                color="green"
+                title={t('subscription.active')}
+              />
+              {disabled > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="deactive"
+                  load={loadClientBadge}
+                  count={disabled}
+                  emails={cc.deactive}
+                  title={t('disabled')}
+                />
               )}
-              {cc.depleted.length > 0 && (
-                <ClientEmailBadge emails={cc.depleted} color="red" title={t('depleted')} />
+              {depleted > 0 && (
+                <ClientEmailBadge
+                  id={record.id}
+                  category="depleted"
+                  load={loadClientBadge}
+                  count={depleted}
+                  emails={cc.depleted}
+                  color="red"
+                  title={t('depleted')}
+                />
               )}
-              {cc.onlineAttribution && cc.online.length === 0 && (
+              {cc.onlineAttribution && online === 0 && (
                 <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
                   {t('online')}: {onlineStatusLabel(cc, t)}
                 </Tag>
               )}
-              {cc.online.length > 0 && (
+              {online > 0 && (
                 <ClientEmailBadge
+                  id={record.id}
+                  category="online"
+                  load={loadClientBadge}
+                  count={online}
                   emails={cc.online}
                   color="blue"
                   title={`${t('online')}${onlineScope ? ` ${onlineScope}` : ''}`}
@@ -463,6 +541,7 @@ export function useInboundColumns({
     hostRemarksByInboundId,
     clientCount,
     clientCountsPending,
+    loadClientBadge,
     inboundSpeed,
     subEnable,
     expireDiff,

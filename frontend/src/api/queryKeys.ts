@@ -30,6 +30,8 @@ export const keys = {
   inbounds: {
     root: () => ['inbounds'] as const,
     slim: () => ['inbounds', 'slim'] as const,
+    summary: () => ['inbounds', 'summary'] as const,
+    badge: (id: number, category: string) => ['inbounds', 'badge', id, category] as const,
     options: () => ['inbounds', 'options'] as const,
     amneziawgKernelReadiness: () => ['inbounds', 'amneziawgKernelReadiness'] as const,
   },

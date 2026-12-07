@@ -1,5 +1,6 @@
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { HostRecord } from '@/schemas/api/host';
+import type { InboundSummaryCounts } from '@/generated/types';
 
 export interface StreamHints {
   network: string;
@@ -46,7 +47,16 @@ export interface ClientCountEntry {
   expiring: string[];
   online: string[];
   onlineAttribution?: 'pending' | 'unavailable' | 'inbound' | 'node' | 'unsupported';
+  summary?: InboundSummaryCounts;
+  onlineTotal?: number | null;
 }
+
+export type ClientBadgeCategory = 'active' | 'deactive' | 'depleted' | 'online';
+export type LoadClientBadge = (
+  id: number,
+  category: ClientBadgeCategory,
+  signal: AbortSignal,
+) => Promise<string[]>;
 
 export interface InboundSpeedEntry {
   up: number;
@@ -71,6 +81,7 @@ export interface InboundListProps {
   dbInbounds: DBInboundRecord[];
   clientCount: Record<number, ClientCountEntry>;
   clientCountsPending: boolean;
+  loadClientBadge?: LoadClientBadge;
   onlineClients: string[];
   lastOnlineMap: Record<string, number>;
   inboundSpeed: Record<number, InboundSpeedEntry>;
