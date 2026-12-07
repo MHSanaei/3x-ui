@@ -158,9 +158,13 @@ export default function HostList(props: HostListProps) {
               </div>
             }
           >
-            <Tag color="default" style={{ margin: 2, cursor: 'pointer' }}>
+            <Button
+              size="small"
+              className="host-overflow-btn"
+              aria-label={`${t('pages.hosts.fields.endpoint')} (+${overflow.length}): ${h.remark || h.groupId}`}
+            >
               +{overflow.length}
-            </Tag>
+            </Button>
           </Popover>
         )}
       </>
@@ -207,9 +211,13 @@ export default function HostList(props: HostListProps) {
               </div>
             }
           >
-            <Tag color="default" style={{ margin: 2, cursor: 'pointer' }}>
+            <Button
+              size="small"
+              className="host-overflow-btn"
+              aria-label={`${t('pages.hosts.fields.inbound')} (+${overflow.length}): ${h.remark || h.groupId}`}
+            >
               +{overflow.length}
-            </Tag>
+            </Button>
           </Popover>
         )}
       </>
@@ -488,7 +496,7 @@ export default function HostList(props: HostListProps) {
                           <Switch
                             size="small"
                             checked={!h.isDisabled}
-                            aria-label={t('pages.hosts.fields.enable')}
+                            aria-label={`${t('pages.hosts.fields.enable')}: ${h.remark || h.groupId}`}
                             onChange={(next) => onToggleEnable(h, next)}
                           />
                           <Dropdown
@@ -500,7 +508,7 @@ export default function HostList(props: HostListProps) {
                               size="small"
                               type="text"
                               icon={<MoreOutlined aria-hidden />}
-                              aria-label={t('more')}
+                              aria-label={`${t('more')}: ${h.remark || h.groupId}`}
                             />
                           </Dropdown>
                         </div>

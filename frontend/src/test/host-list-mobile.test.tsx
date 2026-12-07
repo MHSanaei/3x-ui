@@ -115,9 +115,17 @@ describe('HostList mobile card layout', () => {
     expect(onSelectionChange).toHaveBeenLastCalledWith(['h1', 'h2']);
 
     // Toggle enable switch calls onToggleEnable with next boolean.
-    const switches = screen.getAllByRole('switch');
-    fireEvent.click(switches[0]);
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable: Primary EU' }));
     expect(onToggleEnable).toHaveBeenCalledWith(sampleHosts[0], false);
+  });
+
+  it('renders semantic keyboard-accessible buttons for +N overflow popovers', () => {
+    renderWithProviders(<HostList {...makeProps()} />);
+
+    const endpointOverflow = screen.getByRole('button', { name: 'Endpoint (+1): Primary EU' });
+    const inboundOverflow = screen.getByRole('button', { name: 'Inbounds (+1): Primary EU' });
+    expect(endpointOverflow.tagName).toBe('BUTTON');
+    expect(inboundOverflow.tagName).toBe('BUTTON');
   });
 
   it('exposes edit, move up/down, and delete actions in the card dropdown menu', async () => {
@@ -126,8 +134,8 @@ describe('HostList mobile card layout', () => {
     const onDelete = vi.fn();
     renderWithProviders(<HostList {...makeProps({ onEdit, onMove, onDelete })} />);
 
-    const moreButtons = screen.getAllByRole('button', { name: 'more' });
-    fireEvent.click(moreButtons[0]);
+    const moreButton = screen.getByRole('button', { name: 'more: Primary EU' });
+    fireEvent.click(moreButton);
 
     const editItem = await screen.findByRole('menuitem', { name: 'Edit' });
     const moveUpItem = screen.getByRole('menuitem', { name: 'Move up' });
@@ -139,11 +147,11 @@ describe('HostList mobile card layout', () => {
     fireEvent.click(editItem);
     expect(onEdit).toHaveBeenCalledWith(sampleHosts[0]);
 
-    fireEvent.click(moreButtons[0]);
+    fireEvent.click(moreButton);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Move down' }));
     expect(onMove).toHaveBeenCalledWith(sampleHosts[0], 'down');
 
-    fireEvent.click(moreButtons[0]);
+    fireEvent.click(moreButton);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     expect(onDelete).toHaveBeenCalledWith(sampleHosts[0]);
   });

@@ -686,7 +686,7 @@ export default function GroupsPage() {
                                         menu={{ items: rowActions(row) }}
                                       >
                                         <Button
-                                          aria-label={t('more')}
+                                          aria-label={`${t('more')}: ${row.name}`}
                                           size="small"
                                           type="text"
                                           style={{ fontSize: 16 }}
