@@ -2,16 +2,23 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 )
 
 // TestRemoteSendsEnvelopeWhenNodeAdvertisesCap: once a node has advertised the
@@ -239,10 +246,245 @@ func TestInboundEnvelopeRejectsOversizeBeforeSending(t *testing.T) {
 	if _, err := r.do(ctx, http.MethodPost, path, url.Values{"settings": {strings.Repeat("+", 18) + "a"}}); err != nil {
 		t.Fatalf("exact 64-byte request: %v", err)
 	}
-	if _, err := r.do(ctx, http.MethodPost, path, url.Values{"settings": {strings.Repeat("+", 18) + "aa"}}); err == nil || !strings.Contains(err.Error(), "CONFIG_TOO_LARGE") {
-		t.Fatalf("65-byte request = %v", err)
-	}
+	_, err := r.do(ctx, http.MethodPost, path, url.Values{"settings": {strings.Repeat("+", 18) + "aa"}})
+	requireConfigSizeError(t, err, 65, 64, InboundConfigLimitPreflight)
 	if requests.Load() != 1 {
 		t.Fatalf("server received %d requests, want 1", requests.Load())
+	}
+}
+
+func requireConfigSizeError(t *testing.T, err error, size, limit int, origin InboundConfigLimitOrigin) {
+	t.Helper()
+	var outcome *InboundConfigTooLargeError
+	want := InboundConfigTooLargeError{EncodedBytes: size, LimitBytes: limit, Origin: origin}
+	if !errors.As(err, &outcome) || *outcome != want {
+		t.Fatalf("size error = %v, want %+v", err, want)
+	}
+}
+
+func TestInboundEnvelopeRefreshesAdvertisement(t *testing.T) {
+	var advertised atomic.Pointer[string]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if value := *advertised.Load(); value != "" {
+			w.Header().Set(wirecodec.ConfigLimitHeader, value)
+			w.Header().Set(wirecodec.CapsHeader, wirecodec.CapZstd)
+		}
+		_, _ = io.WriteString(w, `{"success":true}`)
+	}))
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	ceiling := wirecodec.MaxDecodedConfigBytes
+	if r.inboundConfigLimit() != ceiling {
+		t.Fatal("new peer did not start at the default limit")
+	}
+	for _, tc := range []struct {
+		header string
+		want   int
+	}{
+		{"2048", 2048}, {"1024", 1024}, {"4096", 4096}, {"", ceiling},
+		{"1024", 1024}, {"invalid", ceiling}, {"-5", ceiling}, {"0", ceiling},
+		{strconv.Itoa(ceiling + 1), ceiling}, {"9999999999999999999999999999", ceiling},
+	} {
+		advertised.Store(&tc.header)
+		if _, err := r.do(t.Context(), http.MethodGet, "ping", nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.inboundConfigLimit(); got != tc.want || r.nodeSupportsZstd() != (tc.header != "") {
+			t.Fatalf("advertisement %q: limit=%d zstd=%t", tc.header, got, r.nodeSupportsZstd())
+		}
+	}
+}
+
+func TestInboundEnvelopeOnlyLearnsConfirmedRejection(t *testing.T) {
+	const response = `{"success":false,"code":"CONFIG_TOO_LARGE","limitBytes":64}`
+	for _, tc := range []struct {
+		name, header, body string
+		confirmed          bool
+	}{
+		{"no header", "", response, true},
+		{"proxy reply", "64", "too large", false},
+		{"mismatched header", "63", response, false},
+		{"invalid header", "-1", response, false},
+		{"missing success", "64", `{"code":"CONFIG_TOO_LARGE","limitBytes":64}`, false},
+		{"oversized reply", "64", response + strings.Repeat(" ", errBodyDiagBytes), false},
+		{"not smaller than request", "128", `{"success":false,"code":"CONFIG_TOO_LARGE","limitBytes":128}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(wirecodec.ConfigLimitHeader, tc.header)
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+			payload := url.Values{"settings": {strings.Repeat("x", 100)}}
+			_, err := r.do(t.Context(), http.MethodPost, "panel/api/inbounds/add", payload)
+			if tc.confirmed {
+				requireConfigSizeError(t, err, len(payload.Encode()), 64, InboundConfigLimitReceiver)
+				if r.inboundConfigLimit() != 64 {
+					t.Fatal("confirmed limit was not learned")
+				}
+			} else {
+				var status *remoteHTTPError
+				if !errors.As(err, &status) || status.code != http.StatusRequestEntityTooLarge ||
+					r.inboundConfigLimit() != wirecodec.MaxDecodedConfigBytes {
+					t.Fatalf("unconfirmed 413 changed classification or limit: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestInboundEnvelopeRejectedUpdateDoesNotAdvanceFingerprint(t *testing.T) {
+	old := model.Inbound{Tag: "edge", Protocol: model.VLESS, Settings: `{"clients":[]}`}
+	desired := old
+	desired.Settings = `{"clients":[],"note":"` + strings.Repeat("+", 2048) + `"}`
+	limit := len(wireInbound(&old, 0).Encode()) + 64
+	var maxSize, updates atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		current := int(maxSize.Load())
+		if current > 0 {
+			w.Header().Set(wirecodec.ConfigLimitHeader, strconv.Itoa(current))
+		}
+		if req.URL.Path == "/panel/api/inbounds/update/7" {
+			updates.Add(1)
+			if current > 0 && req.ContentLength > int64(current) {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = fmt.Fprintf(w, `{"success":false,"code":"CONFIG_TOO_LARGE","limitBytes":%d,"msg":"untrusted peer text"}`, current)
+				return
+			}
+		}
+		_, _ = io.WriteString(w, `{"success":true,"obj":{"id":7,"tag":"edge"}}`)
+	}))
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	ctx := t.Context()
+	if err := r.AddInbound(ctx, &old); err != nil {
+		t.Fatal(err)
+	}
+	original := r.pushedFP[old.Tag].fingerprint
+	maxSize.Store(int32(limit))
+	for i, origin := range []InboundConfigLimitOrigin{InboundConfigLimitReceiver, InboundConfigLimitPreflight} {
+		pushed, err := r.ReconcileInbound(ctx, &desired, true)
+		requireConfigSizeError(t, err, len(wireInbound(&desired, r.node.Id).Encode()), limit, origin)
+		if pushed || strings.Contains(err.Error(), "untrusted peer text") || updates.Load() != 1 ||
+			original == "" || r.pushedFP[old.Tag].fingerprint != original {
+			t.Fatalf("attempt %d changed successful state or retried over the network: %v", i, err)
+		}
+	}
+	old.Remark = "smaller edit"
+	if pushed, err := r.ReconcileInbound(ctx, &old, true); err != nil || !pushed || updates.Load() != 2 {
+		t.Fatalf("smaller desired payload did not recover: pushed=%t err=%v", pushed, err)
+	}
+	maxSize.Store(0)
+	if _, err := r.do(ctx, http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	if pushed, err := r.ReconcileInbound(ctx, &desired, true); err != nil || !pushed || updates.Load() != 3 {
+		t.Fatalf("capability refresh did not unblock update: pushed=%t err=%v", pushed, err)
+	}
+	if pushed, err := r.ReconcileInbound(ctx, &desired, true); err != nil || pushed || updates.Load() != 3 {
+		t.Fatalf("success was not stamped: pushed=%t err=%v", pushed, err)
+	}
+}
+
+func TestInboundEnvelopeLargeAddAndUpdate(t *testing.T) {
+	const members = 4000
+	clients := make([]map[string]string, 0, members)
+	for i := range members {
+		clients = append(clients, map[string]string{
+			"email":   fmt.Sprintf("fixture-%04d@example.test", i),
+			"id":      fmt.Sprintf("00000000-0000-4000-8000-%012d", i),
+			"comment": strings.Repeat("synthetic member + ", 12),
+		})
+	}
+	settings, err := json.MarshalIndent(map[string]any{"clients": clients}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib := &model.Inbound{Tag: "edge", Protocol: model.VLESS, Settings: string(settings)}
+	var received atomic.Int32
+	router := gin.New()
+	router.Use(middleware.ConfigEnvelopeMiddleware())
+	router.GET("/ping", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"success": true}) })
+	check := func(c *gin.Context) {
+		if err := c.Request.ParseForm(); err != nil {
+			t.Error(err)
+			return
+		}
+		form := c.Request.PostForm
+		var roster struct{ Clients []map[string]string }
+		if err := json.Unmarshal([]byte(form.Get("settings")), &roster); err != nil ||
+			len(roster.Clients) != members || roster.Clients[members-1]["email"] != clients[members-1]["email"] {
+			t.Errorf("receiver lost roster data: clients=%d err=%v", len(roster.Clients), err)
+		}
+		encoded := form.Encode()
+		if got := c.Request.ContentLength; got != int64(len(encoded)) || got < 1<<20 ||
+			c.GetHeader(wirecodec.HashHeader) != wirecodec.Sha256Hex([]byte(encoded)) {
+			t.Errorf("invalid full form body, decoded bytes=%d expected bytes=%d", got, len(encoded))
+		}
+		received.Add(1)
+		c.JSON(http.StatusOK, gin.H{"success": true, "obj": gin.H{"id": 7, "tag": ib.Tag}})
+	}
+	router.POST("/panel/api/inbounds/add", check)
+	router.POST("/panel/api/inbounds/update/7", check)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	if _, err := r.do(t.Context(), http.MethodGet, "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AddInbound(t.Context(), ib); err != nil {
+		t.Fatal(err)
+	}
+	update := *ib
+	update.Remark = "edited"
+	if err := r.UpdateInbound(t.Context(), ib, &update); err != nil {
+		t.Fatal(err)
+	}
+	if received.Load() != 2 || ib.Settings != string(settings) || update.Settings != string(settings) {
+		t.Fatalf("add/update changed stored settings or skipped handler: received=%d", received.Load())
+	}
+}
+
+func TestInboundEnvelopePreservesTLSNumbersAndMalformedJSON(t *testing.T) {
+	const stream = `{"tlsSettings":{"certificates":[
+		{"certificate":["inline"],"key":["inline"],"certificateFile":"/master.crt","keyFile":"/master.key"},
+		{"certificateFile":"/node.crt","keyFile":"/node.key"}]},"counter":9007199254740993}`
+	const want = `{"counter":9007199254740993,"tlsSettings":{"certificates":[{"certificate":["inline"],"key":["inline"]},{"certificateFile":"/node.crt","keyFile":"/node.key"}]}}`
+	const sniffing = `{ "enabled": true }`
+	const malformed = ` { "invalid": ] `
+	ib := &model.Inbound{Settings: malformed, StreamSettings: stream, Sniffing: sniffing}
+	form := wireInbound(ib, 0)
+	if form.Get("streamSettings") != want || ib.StreamSettings != stream ||
+		form.Get("sniffing") != `{"enabled":true}` || ib.Sniffing != sniffing || form.Get("settings") != malformed {
+		t.Fatalf("wire transformations changed data: %v", form)
+	}
+	bad := wireInbound(&model.Inbound{StreamSettings: malformed, Sniffing: malformed}, 0)
+	if bad.Get("streamSettings") != malformed || bad.Get("sniffing") != malformed {
+		t.Fatal("malformed JSON did not pass through unchanged")
+	}
+}
+
+func TestInboundEnvelopePeerChangeClearsNegotiation(t *testing.T) {
+	m := NewManager(LocalDeps{})
+	node := &model.Node{Id: 1, Guid: "old"}
+	old, err := m.RemoteFor(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := make(http.Header)
+	headers.Set(wirecodec.ConfigLimitHeader, "1024")
+	headers.Set(wirecodec.CapsHeader, wirecodec.CapZstd)
+	old.recordCaps(headers)
+
+	replaced := *node
+	replaced.Guid = "new"
+	next, err := m.RemoteFor(&replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next == old || next.inboundConfigLimit() != wirecodec.MaxDecodedConfigBytes || next.nodeSupportsZstd() {
+		t.Fatal("replacement peer inherited old capabilities")
 	}
 }

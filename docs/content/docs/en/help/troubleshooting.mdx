@@ -67,5 +67,17 @@ An oversized presence report may appear as **source_unavailable** on the master.
 
 ## An inbound config push exceeds the request limit
 
-An inbound add/update sent to a node is limited to 8 MiB after form encoding and before compression. The receiving node may advertise a smaller limit through the X-3x-Config-Max-Decoded response header. Older nodes use the default.
-A size rejection carries HTTP 413 and the CONFIG_TOO_LARGE code on receivers that support it. The sender compacts JSON for transport while preserving stored settings. If the compact encoded request exceeds the limit, split clients across smaller inbounds before retrying.
+The sender checks the full form-encoded inbound before compression. It uses
+an 8 MiB default for older peers and can learn a smaller limit from
+`X-3x-Config-Max-Decoded`. On the receiver, the 8 MiB limit applies to
+hashed or Zstd envelopes. Headerless legacy requests pass through this
+middleware unchanged.
+
+A receiver that supports the size contract returns HTTP 413 with
+`CONFIG_TOO_LARGE` and `limitBytes`. Sender preflight and a verified receiver
+rejection report the encoded size and the limit. JSON is compacted only for
+transport, and a rejected push leaves the previous applied config in place.
+If a compact payload still exceeds the limit, review its membership and
+accounting requirements before changing the inbound. Staged transfers and
+suppression of repeated reconciliation attempts remain tracked in #7445 and
+#7444, respectively.
