@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -39,6 +39,7 @@ import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
+import { fetchInboundDetail } from '@/api/inboundInfo';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
@@ -77,6 +78,8 @@ type RowAction =
   | 'clone';
 
 type GeneralAction = 'import' | 'export' | 'subs' | 'resetInbounds';
+
+const subscriptionExportBatchSize = 4;
 
 // Keep the live route on the slim list until summary freshness and badge details are ready.
 export default function InboundsPage({ summaryMode = false }: { summaryMode?: boolean }) {
@@ -308,11 +311,7 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
   const resolveFallbackMaster = useCallback(
     async (dbInbound: DBInbound): Promise<DBInbound | null> => {
       const parent = dbInbound?.fallbackParent;
-      if (parent?.masterId) {
-        const master = await hydrateInbound(parent.masterId);
-        if (!master) throw new Error(`Could not load inbound ${parent.masterId}`);
-        return master;
-      }
+      if (parent?.masterId) return fetchInboundDetail(parent.masterId, { silent: true });
       if (!dbInbound?.listen?.startsWith?.('@')) return null;
       for (const candidate of dbInbounds) {
         if (candidate.id === dbInbound.id) continue;
@@ -320,18 +319,16 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
         if (!['trojan', 'vless'].includes(candidate.protocol)) continue;
         const candStream = coerceInboundJsonField(candidate.streamSettings) as { network?: string };
         if (candStream.network !== 'tcp') continue;
-        const detail = await hydrateInbound(candidate.id);
-        if (!detail) throw new Error(`Could not load inbound ${candidate.id}`);
-        const candSettings = coerceInboundJsonField(detail.settings) as {
-          fallbacks?: { dest?: string }[];
-        };
-        const fallbacks = candSettings.fallbacks || [];
-        if (!fallbacks.find((f) => f.dest === dbInbound.listen)) continue;
-        return detail;
+        const { fallbacks } = coerceInboundJsonField(candidate.settings);
+        if (
+          Array.isArray(fallbacks) &&
+          fallbacks.some((fallback) => fallback?.dest === dbInbound.listen)
+        )
+          return candidate;
       }
       return null;
     },
-    [dbInbounds, hydrateInbound],
+    [dbInbounds],
   );
 
   const exportInboundLinks = useCallback(
@@ -432,25 +429,47 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
     });
   }, [openText, t]);
 
+  const exportingAllSubs = useRef(false);
   const exportAllSubs = useCallback(async () => {
-    const out: string[] = [];
-    for (const row of dbInbounds) {
-      const ib = await hydrateInbound(row.id);
-      if (!ib) return;
-      const settings = coerceInboundJsonField(ib.settings) as { clients?: { subId?: string }[] };
-      const clients = settings.clients || [];
-      for (const c of clients) {
-        if (c.subId && subSettings.subURI) {
-          out.push(subSettings.subURI + c.subId);
+    if (exportingAllSubs.current) return;
+    exportingAllSubs.current = true;
+    try {
+      const links = new Set<string>();
+      for (let start = 0; start < dbInbounds.length; start += subscriptionExportBatchSize) {
+        const batch = dbInbounds.slice(start, start + subscriptionExportBatchSize);
+        const details = await Promise.allSettled(
+          batch.map((row) => fetchInboundDetail(row.id, { silent: true })),
+        );
+        for (const [index, result] of details.entries()) {
+          if (result.status === 'rejected') {
+            const row = batch[index];
+            const reason = result.reason instanceof Error && result.reason.message;
+            messageApi.error(
+              [
+                t('pages.inbounds.exportAllSubsTitle'),
+                row?.remark || '#' + row?.id,
+                reason || t('somethingWentWrong'),
+              ].join(' - '),
+            );
+            return;
+          }
+          const { clients } = coerceInboundJsonField(result.value.settings);
+          if (!Array.isArray(clients)) continue;
+          for (const client of clients) {
+            if (typeof client?.subId === 'string' && client.subId && subSettings.subURI)
+              links.add(subSettings.subURI + client.subId);
+          }
         }
       }
+      openText({
+        title: t('pages.inbounds.exportAllSubsTitle'),
+        content: [...links].join('\r\n'),
+        fileName: t('pages.inbounds.exportAllSubsFileName'),
+      });
+    } finally {
+      exportingAllSubs.current = false;
     }
-    openText({
-      title: t('pages.inbounds.exportAllSubsTitle'),
-      content: [...new Set(out)].join('\r\n'),
-      fileName: t('pages.inbounds.exportAllSubsFileName'),
-    });
-  }, [dbInbounds, hydrateInbound, subSettings, openText, t]);
+  }, [dbInbounds, subSettings.subURI, openText, messageApi, t]);
 
   const importInbound = useCallback(() => {
     openPrompt({

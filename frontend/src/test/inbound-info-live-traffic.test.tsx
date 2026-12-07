@@ -190,3 +190,121 @@ it('keeps rows while defaults and cached Hosts fail, and re-enables info only af
     expect(get.mock.calls.some(([url]) => url === '/panel/api/inbounds/7/info')).toBe(true),
   );
 });
+
+function renderSlimInbounds(rows: object[], defaults: object = {}) {
+  const queryClient = makeTestQueryClient();
+  queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } });
+  queryClient.setQueryData(keys.inbounds.slim(), rows);
+  queryClient.setQueryData(keys.settings.defaults(), defaults);
+  queryClient.setQueryData(keys.hosts.list(), []);
+  queryClient.setQueryData(keys.nodes.list(), []);
+  queryClient.setQueryData(keys.clients.onlines(), []);
+  queryClient.setQueryData(keys.clients.onlinesByGuid(), {});
+  queryClient.setQueryData(keys.clients.activeInbounds(), {});
+  queryClient.setQueryData(keys.clients.lastOnline(), {});
+  renderWithProviders(
+    <MemoryRouter>
+      <InboundsPage />
+    </MemoryRouter>,
+    { queryClient },
+  );
+}
+
+it.each([false, true])(
+  'projects the correct fallback parent (annotated: %s)',
+  async (annotated) => {
+    const unrelated = {
+      id: 1,
+      protocol: 'vless',
+      remark: 'Unrelated',
+      port: 443,
+      settings: {
+        clients: [{ email: 'slim@example.test', enable: true }],
+        fallbacks: [{ dest: '@other' }],
+      },
+      streamSettings: { network: 'tcp', security: 'tls' },
+    };
+    const master = {
+      ...unrelated,
+      id: 2,
+      remark: 'Matching parent',
+      port: 8444,
+      settings: { fallbacks: [{ dest: '@child' }] },
+    };
+    const child = {
+      id: 7,
+      protocol: 'socks',
+      remark: 'Fallback child',
+      listen: '@child',
+      port: 7000,
+      fallbackParent: annotated ? { masterId: 2, path: '' } : null,
+    };
+    const get = vi
+      .mocked(HttpUtil.get)
+      .mockClear()
+      .mockImplementation(async (url) => {
+        if (url === '/panel/api/inbounds/7/info')
+          return new Msg(true, '', { inbound: child, totalPeers: 0, peerOffset: 0 });
+        if (url === '/panel/api/inbounds/get/2') return new Msg(true, '', master);
+        return new Msg(false, 'Unrelated inbound unavailable');
+      });
+    renderSlimInbounds([unrelated, master, child]);
+    const user = userEvent.setup();
+    const row = await screen.findByRole('row', { name: /Fallback child/ });
+    await user.click(within(row).getByRole('button', { name: /^more$/i }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Inbound Information' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Inbound Information' }));
+    await dialog.findByText('8444');
+    const requests = get.mock.calls
+      .map(([url]) => url)
+      .filter((url) => url.includes('/inbounds/get/'));
+    expect(requests).toEqual(annotated ? ['/panel/api/inbounds/get/2'] : []);
+  },
+);
+
+it('reports a failed inbound during bulk subscription export and can retry the whole export', async () => {
+  const first = { id: 1, protocol: 'vless', remark: 'First', port: 443 };
+  const second = { ...first, id: 2, remark: 'Second', port: 8444 };
+  const get = vi
+    .mocked(HttpUtil.get)
+    .mockClear()
+    .mockImplementation(async (url) => {
+      if (url === '/panel/api/inbounds/get/1')
+        return new Msg(true, '', { ...first, settings: { clients: [{ subId: 'first' }] } });
+      if (url === '/panel/api/inbounds/get/2') return new Msg(false, 'Receiver unavailable');
+      throw new Error('Unexpected GET ' + url);
+    });
+  renderSlimInbounds([first, second], { subEnable: true, subURI: 'https://example.test/sub/' });
+  const user = userEvent.setup();
+  const startExport = async () => {
+    await user.click(await screen.findByRole('button', { name: 'General Actions' }));
+    await user.click(
+      await screen.findByRole('menuitem', { name: 'Export All URLs — Subscription' }),
+    );
+  };
+  await startExport();
+  await screen.findByText(/Second.*Receiver unavailable/);
+  expect(screen.queryByRole('dialog', { name: 'Export all subscription links' })).toBeNull();
+
+  get.mockImplementation(async (url) => {
+    const inbound = url.endsWith('/1') ? first : second;
+    const clients = [{ subId: 'first' }, { subId: 'second' }].slice(0, inbound.id);
+    return new Msg(true, '', { ...inbound, settings: { clients } });
+  });
+  await startExport();
+  await waitFor(() =>
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      '/panel/api/inbounds/get/1',
+      '/panel/api/inbounds/get/2',
+      '/panel/api/inbounds/get/1',
+      '/panel/api/inbounds/get/2',
+    ]),
+  );
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Export all subscription links' }, { timeout: 5000 }),
+  );
+  const textbox = dialog.getByRole<HTMLTextAreaElement>('textbox', {
+    name: 'Export all subscription links',
+  });
+  expect(textbox.value).toBe('https://example.test/sub/first\nhttps://example.test/sub/second');
+});

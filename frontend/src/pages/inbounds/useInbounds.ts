@@ -2,13 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { HttpUtil } from '@/utils';
+import { fetchInboundDetail } from '@/api/inboundInfo';
 import { parseMsg } from '@/utils/zodValidate';
 import { DBInbound, coerceInboundJsonField } from '@/models/dbinbound';
 import type { ClientStats, DBInboundInit } from '@/models/dbinbound';
 import { Protocols } from '@/schemas/primitives';
 import { setDatepicker } from '@/hooks/useDatepicker';
 import { keys } from '@/api/queryKeys';
-import { SlimInboundListSchema, LastOnlineMapSchema, InboundDetailSchema } from '@/schemas/inbound';
+import { SlimInboundListSchema, LastOnlineMapSchema } from '@/schemas/inbound';
 import { OnlinesSchema, OnlineByNodeSchema, ActiveInboundsByNodeSchema } from '@/schemas/client';
 import { DefaultsPayloadSchema, type DefaultsPayload } from '@/schemas/defaults';
 import type { InboundSummaryCounts } from '@/generated/types';
@@ -627,14 +628,10 @@ export function useInbounds(summaryMode = false) {
   // Detail actions use the full inbound without widening the summary cache.
   const hydrateInbound = useCallback(
     async (id: number, signal?: AbortSignal) => {
-      const msg = await HttpUtil.get(`/panel/api/inbounds/get/${id}`, undefined, {
-        signal,
-        silent: !!signal,
-      });
-      if (!msg?.success || !msg.obj) return null;
-      const validated = parseMsg(msg, InboundDetailSchema, `inbounds/get/${id}`);
-      if (!validated.obj) return null;
-      const dbInbound = new DBInbound(validated.obj) as DBInboundInstance;
+      const dbInbound = await fetchInboundDetail(id, { signal, silent: !!signal }).catch(
+        () => null,
+      );
+      if (!dbInbound) return null;
       if (summaryMode) return dbInbound;
       setInboundGeneration((generation) => generation + 1);
       setDbInbounds((prev) => {
