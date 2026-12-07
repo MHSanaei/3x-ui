@@ -156,8 +156,10 @@ func TestInboundBadgeClientsMatchSummaryForCaseVariants(t *testing.T) {
 		{UserId: 1, Port: 10001, Enable: true, Tag: "upper", Protocol: model.VLESS, Settings: settings},
 		{UserId: 1, Port: 10002, Enable: true, Tag: "lower", Protocol: model.VLESS, Settings: settings},
 		{UserId: 1, Port: 10003, Enable: true, Tag: "shared", Protocol: model.VLESS, Settings: settings},
-		{UserId: 1, Port: 10004, Enable: true, Tag: "unicode-fallback", Protocol: model.VLESS,
-			Settings: `{"clients":[{"email":"aLiCe","enable":true},{"email":"کاربر","enable":true}]}`},
+		{
+			UserId: 1, Port: 10004, Enable: true, Tag: "unicode-fallback", Protocol: model.VLESS,
+			Settings: `{"clients":[{"email":"aLiCe","enable":true},{"email":"کاربر","enable":true}]}`,
+		},
 	}
 	if err := db.Create(&inbounds).Error; err != nil {
 		t.Fatal(err)
