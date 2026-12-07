@@ -3,6 +3,7 @@ package controller
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -72,9 +73,7 @@ func newAPIAuthTestEngine(t *testing.T) (*gin.Engine, *APIController) {
 	api.POST("/inbounds/:id/resetTraffic", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"reached": true})
 	})
-	api.GET("/inbounds/summary", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"reached": true})
-	})
+	api.GET("/inbounds/summary", new(InboundController).getInboundSummaries)
 	api.POST("/clients/clientIpsByGuid", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"reached": true})
 	})
@@ -142,6 +141,37 @@ func TestPanelUpdateRequiresNodeAdminScope(t *testing.T) {
 
 			if w.Code != tc.wantCode || w.Body.String() != tc.wantBody {
 				t.Fatalf("response = %d %s, want %d %s", w.Code, w.Body.String(), tc.wantCode, tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestInboundSummaryTokenScopes(t *testing.T) {
+	engine, _ := newAPIAuthTestEngine(t)
+	for _, tc := range []struct {
+		scope string
+		code  int
+	}{
+		{model.ApiScopeNodeAdmin, http.StatusOK},
+		{model.ApiScopeNodeSync, http.StatusForbidden},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			token := "summary-" + tc.scope
+			if err := database.GetDB().Create(&model.ApiToken{
+				Name: tc.scope, Token: crypto.HashTokenSHA256(token), Scope: tc.scope, Enabled: true,
+			}).Error; err != nil {
+				t.Fatalf("seed token: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/panel/api/inbounds/summary", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, req)
+			var body struct {
+				Success bool
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil ||
+				response.Code != tc.code || body.Success != (tc.code == http.StatusOK) {
+				t.Fatalf("response = %d %s (decode error %v), want status %d", response.Code, response.Body, err, tc.code)
 			}
 		})
 	}
