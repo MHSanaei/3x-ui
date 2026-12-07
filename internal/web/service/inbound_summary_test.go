@@ -2,19 +2,33 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/inboundsummary"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-func TestInboundSummaryBackfillsSharedTrafficAndUsesFreshOverlay(t *testing.T) {
+func initInboundSummaryTestDB(t *testing.T) {
+	t.Helper()
+	cleanup, err := testpg.IsolatePackage("inbound_summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
 	initInboundFeaturesTestDB(t)
+}
+
+func TestInboundSummaryBackfillsSharedTrafficAndUsesFreshOverlay(t *testing.T) {
+	initInboundSummaryTestDB(t)
 	db := database.GetDB()
 	client := model.Client{Email: "shared", ID: "f261ce67-1820-45ac-a4d0-022d283a2db7", Enable: true}
 	settings := fmt.Sprintf(`{"clients":[{"email":%q,"enable":true}]}`, client.Email)
@@ -97,5 +111,192 @@ func TestInboundSummaryDistinguishesUnknownOnlineFromZero(t *testing.T) {
 				t.Fatalf("got %v, %q; want %v, %q", known, attribution, tc.known, tc.attribution)
 			}
 		})
+	}
+}
+
+func TestInboundSummaryUsesEffectiveHostingGUID(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	proc := useOnlineTestProcess(t)
+	const nodeID = 5
+	legacy := model.Inbound{
+		UserId: 1, Tag: "legacy", Enable: true, Protocol: model.VLESS, NodeID: new(nodeID),
+		Settings: `{"clients":[{"email":"client","enable":true}]}`,
+	}
+	chained := legacy
+	chained.Tag, chained.OriginNodeGuid = "chained", "leaf"
+	if err := db.Create(&[]model.Inbound{legacy, chained}).Error; err != nil {
+		t.Fatal(err)
+	}
+	guid := synthNodeGuid(nodeID)
+	svc := &InboundService{}
+	for _, tc := range []struct {
+		name        string
+		legacyTags  []string
+		age         time.Duration
+		want        *int
+		attribution string
+	}{
+		{name: "legacy", want: new(1), attribution: "node"},
+		{name: "measured zero", legacyTags: []string{}, want: new(0), attribution: "inbound"},
+		{name: "partial", legacyTags: []string{"other", xray.PartialInboundActivityTag}, attribution: "unavailable"},
+		{name: "stale", legacyTags: []string{"legacy"}, age: time.Hour, attribution: "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().Add(-tc.age)
+			tree := map[string][]string{guid: {"client"}, "leaf": {"client"}}
+			tags := map[string][]string{guid: tc.legacyTags, "leaf": {"chained"}}
+			proc.BeginNodeOnlinePoll(nodeID).Publish(proc, tree, tags, guid, 1, now, "")
+			rows, err := svc.GetInboundSummaries(t.Context(), 1)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("summary = %+v, %v", rows, err)
+			}
+			for _, row := range rows {
+				want, attribution := tc.want, tc.attribution
+				if row.Tag == "chained" && tc.age == 0 {
+					want, attribution = new(1), "inbound"
+				}
+				if row.OnlineAttribution != attribution || (row.Online == nil) != (want == nil) ||
+					(want != nil && *row.Online != *want) {
+					t.Errorf("%s: online=%v attribution=%q, want %v %q", row.Tag, row.Online, row.OnlineAttribution, want, attribution)
+				}
+			}
+		})
+	}
+}
+
+func TestInboundSummaryReadOnlyAndCancellable(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	if err := db.Where("key = ?", "panelGuid").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Inbound{UserId: 1, Tag: "local", Protocol: model.VLESS, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	process := useOnlineTestProcess(t)
+	process.RecordXrayOnlineSample(nil, nil, time.Now().UnixMilli(), onlineGracePeriodMs)
+	svc := &InboundService{}
+	rows, err := svc.GetInboundSummaries(t.Context(), 1)
+	if err != nil || len(rows) != 1 || rows[0].Online == nil || *rows[0].Online != 0 {
+		t.Fatalf("cold summary = %+v, %v", rows, err)
+	}
+	var persisted int64
+	if err := db.Model(&model.Setting{}).Where("key = ?", "panelGuid").Count(&persisted).Error; err != nil || persisted != 0 {
+		t.Fatalf("cold GET persisted GUID: count=%d error=%v", persisted, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var observed context.Context
+	if err := db.Callback().Query().Before("gorm:query").Register("test:cancel_summary_settings", func(tx *gorm.DB) {
+		if tx.Statement.Table == "settings" {
+			observed = tx.Statement.Context
+			cancel()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := svc.GetInboundSummaries(ctx, 1); observed != ctx || rows != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-flight cancellation: propagated=%v rows=%v error=%v", observed == ctx, rows, err)
+	}
+}
+
+func TestInboundSummaryRejectsIncompleteGlobalOverlay(t *testing.T) {
+	for _, stage := range []string{"freshness probe", "second batch"} {
+		t.Run(stage, func(t *testing.T) {
+			initInboundSummaryTestDB(t)
+			db := database.GetDB()
+			clients := make([]inboundsummary.Membership, sqlInChunk+1)
+			traffic := make([]xray.ClientTraffic, len(clients))
+			for i := range clients {
+				email := fmt.Sprintf("overlay-%04d@example.test", i)
+				clients[i] = inboundsummary.Membership{Email: email, Enabled: true}
+				traffic[i] = xray.ClientTraffic{Email: email, Up: 1, Total: 2}
+			}
+			settings, err := json.Marshal(map[string]any{"clients": clients})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ib := model.Inbound{UserId: 1, Tag: "overlay", Protocol: model.VLESS, Enable: true, Settings: string(settings)}
+			if err := db.Create(&ib).Error; err != nil {
+				t.Fatal(err)
+			}
+			for i := range traffic {
+				traffic[i].InboundId = ib.Id
+			}
+			if err := db.CreateInBatches(&traffic, 100).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.ClientGlobalTraffic{MasterGuid: "master", Email: clients[0].Email, Up: 2, UpdatedAt: time.Now().UnixMilli()}).Error; err != nil {
+				t.Fatal(err)
+			}
+			injected := errors.New("injected global traffic read error")
+			batches := 0
+			if stage == "freshness probe" {
+				if err := db.Callback().Row().Before("gorm:row").Register("test:fail_overlay_probe", func(tx *gorm.DB) {
+					if tx.Statement.SQL.String() != "" {
+						_ = tx.AddError(injected)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := db.Callback().Query().Before("gorm:query").Register("test:fail_overlay_batch", func(tx *gorm.DB) {
+				if tx.Statement.Table == "client_global_traffics" {
+					batches++
+					if batches == 2 {
+						_ = tx.AddError(injected)
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := (&InboundService{}).GetInboundSummaries(t.Context(), 1); rows != nil || !errors.Is(err, injected) {
+				t.Fatalf("partial summary = %d rows, %v; want injected failure at %s", len(rows), err, stage)
+			}
+		})
+	}
+}
+
+func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
+	initInboundSummaryTestDB(t)
+	db := database.GetDB()
+	inbounds := []model.Inbound{
+		{
+			UserId: 1, Tag: "shadowsocks", Protocol: model.Shadowsocks, Enable: true,
+			Settings:       `{"clients":[null,42,{"email":"full","enable":true},{"email":"stays","enable":"true"},{"email":"off","enable":-0},{}]}`,
+			StreamSettings: `{"security":"tls"}`,
+		},
+		{UserId: 1, Tag: "tunnel", Protocol: model.Tunnel, Settings: `{"allowedNetwork":"tcp,udp"}`},
+		{UserId: 1, Tag: "mixed", Protocol: model.Mixed, Settings: `{"udp":true}`},
+		{UserId: 1, Tag: "malformed", Protocol: model.VLESS, Enable: true, Settings: `{broken`},
+	}
+	if err := db.Create(&inbounds).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: inbounds[0].Id, Email: "FULL", Up: 1, Down: 1, Total: 2}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &InboundService{}
+	legacy, err := svc.GetInboundsSlim(1)
+	if err != nil || len(legacy) != 4 {
+		t.Fatalf("legacy = %v, %v", legacy, err)
+	}
+	var projection struct {
+		Clients []json.RawMessage `json:"clients"`
+		Network string            `json:"network"`
+	}
+	if err := json.Unmarshal([]byte(legacy[0].Settings), &projection); err != nil || len(projection.Clients) != 4 ||
+		len(legacy[0].ClientStats) != 1 || legacy[0].ClientStats[0].Up+legacy[0].ClientStats[0].Down != 2 {
+		t.Fatalf("unexpected legacy projection: %s (%v)", legacy[0].Settings, err)
+	}
+	rows, err := svc.GetInboundSummaries(t.Context(), 1)
+	if err != nil || len(rows) != len(legacy) {
+		t.Fatalf("summary = %v, %v", rows, err)
+	}
+	want := inboundsummary.Counts{Total: len(projection.Clients), Active: 1, Disabled: 1, Depleted: 1}
+	if rows[0].Counts != want || rows[0].Security != "tls" || rows[0].Network != projection.Network ||
+		rows[1].Network != "tcp,udp" || !rows[2].UDPSupported || rows[3].Counts != (inboundsummary.Counts{}) {
+		t.Fatalf("summary does not preserve legacy counts or protocol hints: %+v", rows)
 	}
 }

@@ -76,14 +76,19 @@ func Rollup(enabled bool, memberships []Membership, traffic []Traffic, now, expi
 }
 
 func RollupOnline(enabled bool, memberships []Membership, traffic []Traffic, online map[string]struct{}, now, expireDiff, trafficDiff int64) (Counts, int) {
-	counts := Counts{Total: len(memberships)}
-	onlineCount := 0
 	byEmail := make(map[string]Traffic, len(traffic))
 	for _, stats := range traffic {
 		if stats.Email != "" {
 			byEmail[strings.ToLower(stats.Email)] = stats
 		}
 	}
+	return RollupIndexed(enabled, memberships, byEmail, online, now, expireDiff, trafficDiff)
+}
+
+// RollupIndexed consumes traffic indexed by case-folded email.
+func RollupIndexed(enabled bool, memberships []Membership, byEmail map[string]Traffic, online map[string]struct{}, now, expireDiff, trafficDiff int64) (Counts, int) {
+	counts := Counts{Total: len(memberships)}
+	onlineCount := 0
 	for _, client := range memberships {
 		if client.Email == "" {
 			continue

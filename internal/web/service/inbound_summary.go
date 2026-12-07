@@ -3,8 +3,14 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -15,7 +21,11 @@ import (
 // GetInboundSummaries returns one compact row per owned inbound.
 func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([]inboundsummary.Row, error) {
 	db := database.GetDB()
-	inbounds, err := loadSlimInboundRows(ctx, db, userID, inboundListOrderSQL(s.listOrder(), ""))
+	settings, err := readInboundSummarySettings(db.WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	inbounds, err := loadSlimInboundRows(ctx, db, userID, inboundListOrderSQL(settings.order, ""))
 	if err != nil {
 		return nil, err
 	}
@@ -37,52 +47,55 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 	if _, err = s.loadBackfilledClientStats(db, tracked, columns...); err != nil {
 		return nil, err
 	}
-	s.overlayInboundsClientStats(db, tracked)
+	if err = overlayInboundSummaryTraffic(db, tracked); err != nil {
+		return nil, err
+	}
 	s.annotateFallbackParents(db, inbounds)
-	s.annotateLocalOriginGuid(inbounds)
 
-	settings := &SettingService{}
-	expireDays, err := settings.GetExpireDiff()
-	if err != nil {
-		return nil, err
-	}
-	trafficGiB, err := settings.GetTrafficDiff()
-	if err != nil {
-		return nil, err
-	}
 	now := db.NowFunc().UnixMilli()
-	expireDiff := int64(expireDays) * (24 * time.Hour).Milliseconds()
-	trafficDiff := int64(trafficGiB) << 30
-	onlineByGUID, activeByGUID := s.GetOnlineClientsByGuid(), s.GetActiveInboundsByGuid()
+	onlineByGUID, activeByGUID := inboundSummaryPresence(settings.guid)
 	onlineSets := make(map[string]map[string]struct{}, len(onlineByGUID))
 	for _, ib := range inbounds {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		row := inboundSummaryMetadata(ib)
+		effectiveGUID := row.OriginNodeGUID
+		if effectiveGUID == "" {
+			if ib.NodeID != nil {
+				effectiveGUID = synthNodeGuid(*ib.NodeID)
+			} else {
+				effectiveGUID = settings.guid
+				row.OriginNodeGUID = effectiveGUID
+			}
+		}
 		if inboundSummaryTracksClients(ib.Protocol) {
-			active, observed := activeByGUID[ib.OriginNodeGuid]
-			emails, hasEmails := onlineByGUID[ib.OriginNodeGuid]
+			active, observed := activeByGUID[effectiveGUID]
+			emails, hasEmails := onlineByGUID[effectiveGUID]
 			includeOnline, attribution := inboundSummaryOnline(ib, observed, active, hasEmails)
 			var online map[string]struct{}
 			if includeOnline && (active == nil || slices.Contains(active, ib.Tag)) {
-				online = onlineSets[ib.OriginNodeGuid]
+				online = onlineSets[effectiveGUID]
 				if online == nil {
 					online = make(map[string]struct{}, len(emails))
 					for _, email := range emails {
 						online[email] = struct{}{}
 					}
-					onlineSets[ib.OriginNodeGuid] = online
+					onlineSets[effectiveGUID] = online
 				}
 			}
-			traffic := make([]inboundsummary.Traffic, len(ib.ClientStats))
-			for i, stats := range ib.ClientStats {
-				traffic[i] = inboundsummary.Traffic{
-					Email: stats.Email, Up: stats.Up, Down: stats.Down,
-					Total: stats.Total, ExpiryTime: stats.ExpiryTime,
+			var traffic map[string]inboundsummary.Traffic
+			if ib.Enable && len(ib.ClientStats) > 0 {
+				traffic = make(map[string]inboundsummary.Traffic, len(ib.ClientStats))
+				for _, stats := range ib.ClientStats {
+					if stats.Email != "" {
+						traffic[strings.ToLower(stats.Email)] = inboundsummary.Traffic{
+							Up: stats.Up, Down: stats.Down, Total: stats.Total, ExpiryTime: stats.ExpiryTime,
+						}
+					}
 				}
 			}
-			counts, onlineCount := inboundsummary.RollupOnline(ib.Enable, inboundSummaryMemberships(ib.Settings), traffic, online, now, expireDiff, trafficDiff)
+			counts, onlineCount := inboundsummary.RollupIndexed(ib.Enable, inboundSummaryMemberships(ib.Settings), traffic, online, now, settings.expireDiff, settings.trafficDiff)
 			row.Counts, row.OnlineAttribution = counts, attribution
 			if includeOnline {
 				row.Online = new(onlineCount)
@@ -90,7 +103,73 @@ func (s *InboundService) GetInboundSummaries(ctx context.Context, userID int) ([
 		}
 		rows = append(rows, row)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return rows, nil
+}
+
+type inboundSummarySettings struct {
+	order, guid             string
+	expireDiff, trafficDiff int64
+}
+
+func readInboundSummarySettings(db *gorm.DB) (inboundSummarySettings, error) {
+	keys := []string{"inboundListOrder", "panelGuid", "expireDiff", "trafficDiff"}
+	var rows []model.Setting
+	if err := db.Select("key", "value").Where("key IN ?", keys).Find(&rows).Error; err != nil {
+		return inboundSummarySettings{}, err
+	}
+	values := make(map[string]string, len(keys))
+	for _, key := range keys {
+		values[key] = defaultValueMap[key]
+	}
+	for _, row := range rows {
+		values[row.Key] = row.Value
+	}
+	expire, expiryErr := strconv.ParseInt(effectiveSettingValue("expireDiff", values["expireDiff"]), 10, 64)
+	traffic, trafficErr := strconv.ParseInt(effectiveSettingValue("trafficDiff", values["trafficDiff"]), 10, 64)
+	if err := errors.Join(expiryErr, trafficErr); err != nil {
+		return inboundSummarySettings{}, fmt.Errorf("inbound summary thresholds: %w", err)
+	}
+	return inboundSummarySettings{
+		order: values["inboundListOrder"], guid: values["panelGuid"],
+		expireDiff: expire * (24 * time.Hour).Milliseconds(), trafficDiff: traffic << 30,
+	}, nil
+}
+
+func overlayInboundSummaryTraffic(db *gorm.DB, inbounds []*model.Inbound) error {
+	if !slices.ContainsFunc(inbounds, func(ib *model.Inbound) bool { return len(ib.ClientStats) != 0 }) {
+		return nil
+	}
+	freshSince := globalTrafficFreshSince(db.NowFunc())
+	fresh, err := queryFreshGlobalTraffic(db, freshSince)
+	if err != nil {
+		return fmt.Errorf("check fresh global traffic: %w", err)
+	}
+	if !fresh {
+		return nil
+	}
+	if err := applyFreshGlobalTraffic(db, inboundClientStatsPointers(inbounds), freshSince); err != nil {
+		return fmt.Errorf("read fresh global traffic: %w", err)
+	}
+	return nil
+}
+
+func inboundSummaryPresence(guid string) (map[string][]string, map[string][]string) {
+	process := currentXrayProcess()
+	if process == nil {
+		return nil, nil
+	}
+	online, active := process.GetMergedNodeTrees(), process.GetMergedActiveInboundTrees()
+	localEmails, localTags := process.LocalOnlineSnapshot(time.Now().UnixMilli(), onlineGracePeriodMs)
+	if guid != "" && localEmails != nil {
+		online[guid] = mergeEmails(online[guid], localEmails)
+	}
+	if guid != "" && localTags != nil {
+		active[guid] = mergeEmails(active[guid], localTags)
+	}
+	return online, active
 }
 
 func inboundSummaryTracksClients(protocol model.Protocol) bool {
@@ -121,20 +200,26 @@ func inboundSummaryMemberships(settings string) []inboundsummary.Membership {
 	members := make([]inboundsummary.Membership, 0, len(projection.Clients))
 	for _, raw := range projection.Clients {
 		var fields struct {
-			Email   string          `json:"email"`
-			Enabled json.RawMessage `json:"enable"`
+			Email   string `json:"email"`
+			Enabled any    `json:"enable"`
 		}
 		// Slim settings discard non-object members; a malformed email still counts in the total.
 		if len(raw) == 0 || raw[0] != '{' {
 			continue
 		}
 		_ = json.Unmarshal(raw, &fields)
-		switch string(fields.Enabled) {
-		case "", "false", "null", "0", `""`:
-			members = append(members, inboundsummary.Membership{Email: fields.Email})
-		default:
-			members = append(members, inboundsummary.Membership{Email: fields.Email, Enabled: true})
+		enabled := true
+		switch value := fields.Enabled.(type) {
+		case nil:
+			enabled = false
+		case bool:
+			enabled = value
+		case string:
+			enabled = value != ""
+		case float64:
+			enabled = value != 0
 		}
+		members = append(members, inboundsummary.Membership{Email: fields.Email, Enabled: enabled})
 	}
 	return members
 }
