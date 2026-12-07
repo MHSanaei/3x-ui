@@ -187,10 +187,11 @@ func inboundSummaryMemberships(settings string) []inboundsummary.Membership {
 	var typed struct {
 		Clients []inboundsummary.Membership `json:"clients"`
 	}
-	if err := json.Unmarshal(rawSettings, &typed); err == nil {
+	// A zero entry can be null or a real object that still contributes to the total.
+	if err := json.Unmarshal(rawSettings, &typed); err == nil && !slices.Contains(typed.Clients, inboundsummary.Membership{}) {
 		return typed.Clients
 	}
-	// Older settings can carry non-boolean enable values.
+	// Decode ambiguous entries individually and preserve legacy enable values.
 	var projection struct {
 		Clients []json.RawMessage `json:"clients"`
 	}

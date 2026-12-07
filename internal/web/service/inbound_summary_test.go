@@ -270,6 +270,11 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 		{UserId: 1, Tag: "tunnel", Protocol: model.Tunnel, Settings: `{"allowedNetwork":"tcp,udp"}`},
 		{UserId: 1, Tag: "mixed", Protocol: model.Mixed, Settings: `{"udp":true}`},
 		{UserId: 1, Tag: "malformed", Protocol: model.VLESS, Enable: true, Settings: `{broken`},
+		{UserId: 1, Tag: "null-only", Protocol: model.VLESS, Enable: true, Settings: `{"clients":[null]}`},
+		{
+			UserId: 1, Tag: "null-with-objects", Protocol: model.VLESS, Enable: true,
+			Settings: `{"clients":[null,{"email":"active","enable":true},{},null]}`,
+		},
 	}
 	if err := db.Create(&inbounds).Error; err != nil {
 		t.Fatal(err)
@@ -279,7 +284,7 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 	}
 	svc := &InboundService{}
 	legacy, err := svc.GetInboundsSlim(1)
-	if err != nil || len(legacy) != 4 {
+	if err != nil || len(legacy) != len(inbounds) {
 		t.Fatalf("legacy = %v, %v", legacy, err)
 	}
 	var projection struct {
@@ -298,5 +303,23 @@ func TestInboundSummaryMatchesLegacyProjection(t *testing.T) {
 	if rows[0].Counts != want || rows[0].Security != "tls" || rows[0].Network != projection.Network ||
 		rows[1].Network != "tcp,udp" || !rows[2].UDPSupported || rows[3].Counts != (inboundsummary.Counts{}) {
 		t.Fatalf("summary does not preserve legacy counts or protocol hints: %+v", rows)
+	}
+	for i, want := range []inboundsummary.Counts{{}, {Total: 2, Active: 1}} {
+		index := i + 4
+		t.Run(inbounds[index].Tag, func(t *testing.T) {
+			var slim struct {
+				Clients []json.RawMessage `json:"clients"`
+			}
+			if err := json.Unmarshal([]byte(legacy[index].Settings), &slim); err != nil {
+				t.Fatal(err)
+			}
+			if len(slim.Clients) != want.Total || rows[index].Counts != want {
+				t.Fatalf("legacy total=%d summary=%+v, want %+v", len(slim.Clients), rows[index].Counts, want)
+			}
+			// Exercise the parser before the slim projection has removed null entries.
+			if count := len(inboundSummaryMemberships(inbounds[index].Settings)); count != want.Total {
+				t.Fatalf("raw roster total=%d, want legacy total %d", count, want.Total)
+			}
+		})
 	}
 }
