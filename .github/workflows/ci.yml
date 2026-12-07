@@ -459,10 +459,10 @@ jobs:
       - name: PostgreSQL inbound summary regressions
         run: |
           set -o pipefail
-          go test ./internal/web/service ./internal/web/controller -run '^(TestInboundSummary(BackfillsSharedTrafficAndUsesFreshOverlay|DistinguishesUnknownOnlineFromZero|UsesEffectiveHostingGUID|ReadOnlyAndCancellable|RejectsIncompleteGlobalOverlay|MatchesLegacyProjection|ReturnsOwnedCountsWithoutClientDetails)|TestInboundSummaryProjectionScale)$' -count=1 -v | tee /tmp/postgres-inbound-summary.log
-          passed=$(grep -c -- '^--- PASS: TestInboundSummary' /tmp/postgres-inbound-summary.log || true)
-          if [ "$passed" -ne 8 ]; then
-            echo "expected 8 passing PostgreSQL inbound summary tests, got $passed" >&2
+          go test ./internal/web/service ./internal/web/controller -run '^(TestInboundSummary(BackfillsSharedTrafficAndUsesFreshOverlay|DistinguishesUnknownOnlineFromZero|UsesEffectiveHostingGUID|ReadOnlyAndCancellable|RejectsIncompleteGlobalOverlay|MatchesLegacyProjection|ReturnsOwnedCountsWithoutClientDetails|ProjectionScale)|TestInboundBadgeClients(AreScopedAndPaged|FoldMemberAndStoredTraffic|MatchSummaryForCaseVariants|UnsupportedProtocol))$' -count=1 -v | tee /tmp/postgres-inbound-summary.log
+          passed=$(grep -Ec -- '^--- PASS: TestInbound(Summary|BadgeClients)' /tmp/postgres-inbound-summary.log || true)
+          if [ "$passed" -ne 12 ]; then
+            echo "expected 12 passing PostgreSQL inbound summary and badge tests, got $passed" >&2
             exit 1
           fi
 

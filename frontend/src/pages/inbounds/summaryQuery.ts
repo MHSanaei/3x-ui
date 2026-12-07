@@ -14,6 +14,7 @@ const summaryRowSchema = InboundSummaryRowSchema.extend({
 
 export const inboundSummarySchema = z.array(summaryRowSchema);
 export type InboundSummaryRow = z.infer<typeof summaryRowSchema>;
+export const SUMMARY_REFRESH_INTERVAL_MS = 30_000;
 
 export function summaryTableState(hasRows: boolean, pending: boolean, failed: boolean) {
   if (hasRows) return 'ready';
@@ -42,5 +43,8 @@ export function useInboundSummary(enabled: boolean) {
       return inboundSummarySchema.parse(msg.obj);
     },
     staleTime: 10000,
+    // Refresh time-based classifications and presence without reacting to every traffic event.
+    refetchInterval: SUMMARY_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: false,
   });
 }

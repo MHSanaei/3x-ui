@@ -106,6 +106,10 @@ func run(root, outDir string) error {
 			StructAllow: setOf("InboundSummaryRow", "InboundSummaryCounts", "InboundSummaryFallback"),
 		},
 		{
+			Path:        resolveRel(root, "internal/web/inbounddetails"),
+			StructAllow: setOf("InboundBadgeClient", "InboundBadgePage"),
+		},
+		{
 			Path: resolveRel(root, "internal/web/service"),
 			StructAllow: setOf(
 				"InboundOption",

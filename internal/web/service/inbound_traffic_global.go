@@ -137,13 +137,17 @@ func overlayGlobalTraffic(db *gorm.DB, rows []*xray.ClientTraffic) {
 }
 
 func applyFreshGlobalTraffic(db *gorm.DB, rows []*xray.ClientTraffic, freshSince int64) error {
+	return applyFreshGlobalTrafficByIdentity(db, rows, freshSince, strings.ToLower)
+}
+
+func applyFreshGlobalTrafficByIdentity(db *gorm.DB, rows []*xray.ClientTraffic, freshSince int64, identity func(string) string) error {
 	emails := make([]string, 0, len(rows))
 	byEmail := make(map[string][]*xray.ClientTraffic, len(rows))
 	for _, r := range rows {
 		if r == nil || r.Email == "" {
 			continue
 		}
-		key := strings.ToLower(r.Email)
+		key := identity(r.Email)
 		if _, ok := byEmail[key]; !ok {
 			emails = append(emails, r.Email)
 		}
@@ -155,7 +159,7 @@ func applyFreshGlobalTraffic(db *gorm.DB, rows []*xray.ClientTraffic, freshSince
 			return err
 		}
 		for i := range globals {
-			for _, r := range byEmail[strings.ToLower(globals[i].Email)] {
+			for _, r := range byEmail[identity(globals[i].Email)] {
 				if globals[i].Up > r.Up {
 					r.Up = globals[i].Up
 				}

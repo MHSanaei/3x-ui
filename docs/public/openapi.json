@@ -4553,6 +4553,68 @@
         ],
         "type": "object"
       },
+      "InboundBadgeClient": {
+        "properties": {
+          "comment": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment",
+          "email"
+        ],
+        "type": "object"
+      },
+      "InboundBadgePage": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InboundBadgeClient"
+            },
+            "type": "array"
+          },
+          "observedAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "pageSize": {
+            "type": "integer"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "hasMore",
+          "items",
+          "observedAt",
+          "page",
+          "pageSize",
+          "revision",
+          "stale",
+          "total"
+        ],
+        "type": "object"
+      },
       "InboundClientIps": {
         "description": "InboundClientIps stores IP addresses associated with inbound clients for access control.",
         "properties": {
@@ -8655,7 +8717,7 @@
         ],
         "summary": "List inbound counters and compact client counts for the authenticated panel user.",
         "operationId": "get_panel_api_inbounds_summary",
-        "description": "Returns no per-client data. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.",
+        "description": "Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. Admin and node-admin tokens and panel sessions can access this endpoint.",
         "responses": {
           "200": {
             "description": "Successful response",
@@ -9020,6 +9082,107 @@
                     "inbound": null,
                     "peerOffset": 50,
                     "totalPeers": 120
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/{id}/clients": {
+      "get": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Page through an owned inbound’s client badge.",
+        "operationId": "get_panel_api_inbounds_id_clients",
+        "description": "Returns email and comment only, in stored membership order for protocols with client badges. Protocols outside that projection, such as Mixed/SOCKS, return available: false with empty items for every category, including all. Online without coverage also returns available: false. A measured empty page has available: true.\n\nTraffic categories match the summary. For each case-insensitive membership email, the inbound’s own traffic row takes precedence over a linked sibling row, with the highest ID winning ties. Fresh global traffic applies to that row’s exact stored email.\n\nStart on page 1 and send its revision with later pages. If the ordered matching identities change or the requested page is past the end, the response is marked stale and has no items. Restart from page 1 without a revision. Requests that omit the revision read the current page independently. Comments are read live.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Inbound ID.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "all, active, disabled, depleted, expiring, or online.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "Maximum 100.",
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "description": "Opaque revision from page 1 of the same inbound, category, and page size.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/InboundBadgePage"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "available": false,
+                    "hasMore": false,
+                    "items": [
+                      {
+                        "comment": "",
+                        "email": ""
+                      }
+                    ],
+                    "observedAt": 0,
+                    "page": 0,
+                    "pageSize": 0,
+                    "revision": "",
+                    "stale": false,
+                    "total": 0
                   }
                 }
               }
