@@ -20,6 +20,13 @@
   border-bottom: 2px solid var(--ant-color-primary) !important;
 }
 
+.host-card.host-drop-before {
+  box-shadow: 0 -2px 0 0 var(--ant-color-primary);
+}
+.host-card.host-drop-after {
+  box-shadow: 0 2px 0 0 var(--ant-color-primary);
+}
+
 .host-remark-cell {
   display: flex;
   flex-direction: column;
@@ -73,4 +80,127 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
+}
+
+.host-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.hosts-card .card-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 8px;
+}
+
+.hosts-card .bulk-count {
+  font-size: 12px;
+  background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
+  color: var(--ant-color-primary);
+  padding: 1px 8px;
+  border-radius: 10px;
+}
+
+.host-card {
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--ant-color-fill-quaternary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.host-card.is-selected {
+  border-color: var(--ant-color-primary);
+  background: color-mix(in srgb, var(--ant-color-primary) 6%, transparent);
+}
+
+.host-card.is-disabled {
+  opacity: 0.72;
+}
+
+.host-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.host-card-title {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+  flex: 1;
+  min-width: 0;
+}
+
+.host-card-title .host-remark,
+.host-card-title .host-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.host-card-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+
+.host-stat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.host-stat-label {
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+  min-width: 78px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.host-stat-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.host-stat-value .ant-tag {
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 768px) {
+  .hosts-page .ant-card-head {
+    padding: 0 12px;
+    min-height: 44px;
+  }
+
+  .hosts-page .ant-card-head-title,
+  .hosts-page .ant-card-extra {
+    padding: 8px 0;
+  }
+
+  .hosts-page .ant-card-body {
+    padding: 8px;
+  }
 }

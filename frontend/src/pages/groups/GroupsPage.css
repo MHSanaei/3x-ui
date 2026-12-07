@@ -1,0 +1,144 @@
+.groups-card {
+  width: 100%;
+}
+
+/* card-toolbar and card-empty are shared with other list pages whose CSS is
+   lazily loaded — declare scoped rules here so direct /groups visits render
+   styled on first load. */
+.groups-card .card-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+
+.groups-card .card-empty {
+  text-align: center;
+  color: var(--ant-color-text-secondary);
+  padding: 24px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.group-card {
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--ant-color-fill-quaternary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.group-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.group-card-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.group-card-name {
+  margin: 0;
+  font-size: 13px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.group-card-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.group-card-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.group-card-label {
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+}
+
+.group-card-value {
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-card-link {
+  padding-inline: 0;
+  height: auto;
+  line-height: 1.4;
+  width: fit-content;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-card-traffic {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ant-color-text-secondary);
+}
+
+.group-card-total {
+  color: var(--ant-color-text);
+  font-weight: 500;
+}
+
+@media (max-width: 768px) {
+  .groups-page .ant-card-head {
+    padding: 0 12px;
+    min-height: 44px;
+  }
+
+  .groups-page .ant-card-head-title,
+  .groups-page .ant-card-extra {
+    padding: 8px 0;
+  }
+
+  .groups-page .ant-card-body {
+    padding: 8px;
+  }
+}
