@@ -115,6 +115,21 @@ func runStatsBenchmark(b *testing.B, listMode string) {
 				defer func() { db.Logger = original }()
 				svc := &InboundService{}
 				run := func() {
+					if listMode == "summary" {
+						rows, err := svc.GetInboundSummaries(b.Context(), 1)
+						if err != nil {
+							b.Fatal(err)
+						}
+						total := 0
+						for _, row := range rows {
+							total += row.Counts.Total
+						}
+						// This fixture adds sibling joins without rewriting the displayed settings roster.
+						if len(rows) != 8 || total != n {
+							b.Fatalf("summary returned inbounds=%d members=%d, want 8/%d", len(rows), total, n)
+						}
+						return
+					}
 					var inbounds []*model.Inbound
 					var err error
 					switch listMode {
@@ -188,7 +203,7 @@ func runStatsBenchmark(b *testing.B, listMode string) {
 func BenchmarkInboundClientStats(b *testing.B) { runStatsBenchmark(b, "") }
 
 func BenchmarkInboundListStats(b *testing.B) {
-	for _, mode := range []string{"full", "slim"} {
+	for _, mode := range []string{"full", "slim", "summary"} {
 		b.Run(mode, func(b *testing.B) { runStatsBenchmark(b, mode) })
 	}
 }
