@@ -128,7 +128,8 @@ func remoteIOError(err error) error {
 }
 
 type Remote struct {
-	node *model.Node
+	node        *model.Node
+	configLimit int // protected by mu
 
 	mu             sync.RWMutex
 	remoteIDByTag  map[string]int
@@ -199,6 +200,20 @@ func (r *Remote) recordCaps(h http.Header) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.recordCapsLocked(strings.Split(h.Get(wirecodec.CapsHeader), ","))
+	if limit, err := strconv.Atoi(h.Get(wirecodec.ConfigLimitHeader)); err == nil && limit > 0 {
+		r.configLimit = min(limit, wirecodec.MaxDecodedConfigBytes)
+	} else {
+		r.configLimit = 0
+	}
+}
+
+func (r *Remote) inboundConfigLimit() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.configLimit > 0 {
+		return r.configLimit
+	}
+	return wirecodec.MaxDecodedConfigBytes
 }
 
 func (r *Remote) recordCapsLocked(caps []string) {
@@ -391,7 +406,13 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	switch b := body.(type) {
 	case nil:
 	case url.Values:
-		bodyBytes = []byte(b.Encode())
+		encoded := b.Encode()
+		if method == http.MethodPost && (path == "panel/api/inbounds/add" || strings.HasPrefix(path, "panel/api/inbounds/update/")) {
+			if limit := r.inboundConfigLimit(); len(encoded) > limit {
+				return nil, fmt.Errorf("%s: encoded inbound config is %d bytes; node limit is %d bytes", wirecodec.ConfigTooLargeCode, len(encoded), limit)
+			}
+		}
+		bodyBytes = []byte(encoded)
 		contentType = "application/x-www-form-urlencoded"
 	default:
 		buf, jerr := json.Marshal(b)
@@ -1414,14 +1435,14 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	v.Set("listen", ib.Listen)
 	v.Set("port", strconv.Itoa(ib.Port))
 	v.Set("protocol", string(ib.Protocol))
-	v.Set("settings", ib.Settings)
-	v.Set("streamSettings", sanitizeStreamSettingsForRemote(ib.StreamSettings))
+	v.Set("settings", compactConfigJSON(ib.Settings))
+	v.Set("streamSettings", compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)))
 	tag := ib.Tag
 	if remoteNodeID > 0 {
 		tag = stripNodeInboundTagPrefix(remoteNodeID, tag)
 	}
 	v.Set("tag", tag)
-	v.Set("sniffing", ib.Sniffing)
+	v.Set("sniffing", compactConfigJSON(ib.Sniffing))
 	shareAddrStrategy := strings.TrimSpace(ib.ShareAddrStrategy)
 	switch shareAddrStrategy {
 	case "listen", "custom":
@@ -1441,6 +1462,15 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	return v
 }
 
+// compactConfigJSON removes wire-only whitespace while retaining the original tokens.
+func compactConfigJSON(raw string) string {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(raw)); err != nil {
+		return raw
+	}
+	return compact.String()
+}
+
 // sanitizeStreamSettingsForRemote strips file-based TLS certificate paths
 // from the StreamSettings before sending to a remote node, but ONLY when
 // inline certificate content (certificate / key) is also present in the same
@@ -1456,8 +1486,10 @@ func sanitizeStreamSettingsForRemote(streamSettings string) string {
 		return streamSettings
 	}
 
+	decoder := json.NewDecoder(strings.NewReader(streamSettings))
+	decoder.UseNumber()
 	var stream map[string]any
-	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
+	if err := decoder.Decode(&stream); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return streamSettings
 	}
 

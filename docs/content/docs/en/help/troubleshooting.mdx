@@ -52,3 +52,8 @@ time. Use a supervisor configured to restart the service after failures.
   [GitHub issues](https://github.com/MHSanaei/3x-ui/issues) — your symptom has
   probably been seen before.
 </Callout>
+
+## An inbound config push exceeds the request limit
+
+An inbound add/update sent to a node is limited to 8 MiB after form encoding and before compression. The receiving node may advertise a smaller limit through the X-3x-Config-Max-Decoded response header. Older nodes use the default.
+A size rejection carries HTTP 413 and the CONFIG_TOO_LARGE code on receivers that support it. The sender compacts JSON for transport while preserving stored settings. If the compact encoded request exceeds the limit, split clients across smaller inbounds before retrying.

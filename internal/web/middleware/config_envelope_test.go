@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -109,5 +110,43 @@ func TestConfigEnvelope_CapsTheRawBody(t *testing.T) {
 	engine.ServeHTTP(w, req)
 	if w.Code != http.StatusRequestEntityTooLarge || called {
 		t.Fatalf("oversized envelope body = %d (handler called %v), want 413", w.Code, called)
+	}
+}
+
+func TestIncidentEnvelopeSizes(t *testing.T) {
+	for _, n := range []int{7405037, maxDecodedConfigBytes, maxDecodedConfigBytes + 1, 8830738} {
+		for _, compressed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/zstd=%t", n, compressed), func(t *testing.T) {
+				raw := []byte("settings=" + strings.Repeat("a", n-len("settings=")))
+				body := raw
+				if compressed {
+					body = wirecodec.Compress(raw)
+				}
+				req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+				req.Header.Set(wirecodec.HashHeader, wirecodec.Sha256Hex(raw))
+				if compressed {
+					req.Header.Set("Content-Encoding", wirecodec.EncodingZstd)
+				}
+				called := false
+				router := gin.New()
+				router.Use(ConfigEnvelopeMiddleware())
+				router.POST("/", func(c *gin.Context) {
+					called = true
+					if c.Request.ContentLength != int64(n) {
+						t.Errorf("handler decoded length = %d, want %d", c.Request.ContentLength, n)
+					}
+					c.Status(http.StatusOK)
+				})
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				want := http.StatusOK
+				if n > maxDecodedConfigBytes {
+					want = http.StatusRequestEntityTooLarge
+				}
+				if w.Code != want || called != (want == http.StatusOK) {
+					t.Fatalf("status=%d, handler called=%t, want status=%d", w.Code, called, want)
+				}
+			})
+		}
 	}
 }
