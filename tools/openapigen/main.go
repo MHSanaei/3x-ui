@@ -85,6 +85,7 @@ func run(root, outDir string) error {
 				"Traffic",
 				"NodeOnlineObservation",
 			),
+			AliasAllow: setOf("OnlineAPISupport", "ProcessState"),
 		},
 		{
 			Path: resolveRel(root, "internal/xray/geodata"),
