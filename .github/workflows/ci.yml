@@ -466,6 +466,18 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL authenticated Inbounds summary smoke
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          go test ./internal/web/controller -run '^TestAuthenticatedInboundSummaryScale$' -count=1 -v | tee /tmp/postgres-inbound-summary-smoke.log
+          for layout in 1000/shared 1000/mixed; do
+            grep -q "^[[:space:]]*--- PASS: TestAuthenticatedInboundSummaryScale/$layout " /tmp/postgres-inbound-summary-smoke.log
+          done
+          grep -q 'summary-metadata .*engine=postgres .*layout=shared memberships=1000 ' /tmp/postgres-inbound-summary-smoke.log
+          grep -q 'summary-metadata .*engine=postgres .*layout=mixed memberships=800 ' /tmp/postgres-inbound-summary-smoke.log
+
       - name: PostgreSQL schema and migration tests
         run: |
           set -o pipefail
@@ -780,6 +792,9 @@ jobs:
         working-directory: frontend
       - name: Typecheck
         run: npm run typecheck
+        working-directory: frontend
+      - name: Test synthetic Inbounds summary probe
+        run: node --test tools/inbounds-summary-bench.test.mjs
         working-directory: frontend
       - name: Install Playwright Chromium (Storybook story tests)
         run: npx playwright install --with-deps chromium
