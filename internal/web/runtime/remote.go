@@ -86,10 +86,49 @@ func readCappedBody(r io.Reader, limit int64) ([]byte, error) {
 }
 
 type envelope struct {
-	Success bool            `json:"success"`
-	Msg     string          `json:"msg"`
-	Obj     json.RawMessage `json:"obj"`
-	caps    []string
+	Success     bool            `json:"success"`
+	Msg         string          `json:"msg"`
+	Obj         json.RawMessage `json:"obj"`
+	caps        []string
+	configLimit int
+}
+
+// InboundConfigLimitOrigin identifies where a config push was rejected.
+type InboundConfigLimitOrigin string
+
+const (
+	InboundConfigLimitPreflight InboundConfigLimitOrigin = "preflight"
+	InboundConfigLimitReceiver  InboundConfigLimitOrigin = "receiver"
+)
+
+// InboundConfigTooLargeError reports the full form size before compression.
+// It contains no inbound settings or peer response text.
+type InboundConfigTooLargeError struct {
+	EncodedBytes int
+	LimitBytes   int
+	Origin       InboundConfigLimitOrigin
+}
+
+func (e *InboundConfigTooLargeError) Error() string {
+	return fmt.Sprintf("%s: %s rejected inbound config of %d encoded bytes (limit %d bytes)",
+		wirecodec.ConfigTooLargeCode, e.Origin, e.EncodedBytes, e.LimitBytes)
+}
+
+func parseInboundConfigRejection(body []byte, header string, encodedBytes int) *InboundConfigTooLargeError {
+	var response struct {
+		Success *bool  `json:"success"`
+		Code    string `json:"code"`
+		Limit   int    `json:"limitBytes"`
+	}
+	if json.Unmarshal(body, &response) != nil || response.Success == nil || *response.Success ||
+		response.Code != wirecodec.ConfigTooLargeCode || response.Limit <= 0 || response.Limit >= encodedBytes {
+		return nil
+	}
+	// The JSON limit can stand on its own if a proxy stripped the header.
+	if header != "" && advertisedConfigLimit(header) != response.Limit {
+		return nil
+	}
+	return &InboundConfigTooLargeError{EncodedBytes: encodedBytes, LimitBytes: response.Limit, Origin: InboundConfigLimitReceiver}
 }
 
 type remoteHTTPError struct {
@@ -140,9 +179,7 @@ type Remote struct {
 	// pushed, keyed by panel-side tag, so reconcile can skip re-sending an
 	// unchanged inbound. Guarded by mu; dropped with the Remote on node config change.
 	pushedFP map[string]pushedInboundState
-	// supportsZstd is learned from the node's X-3x-Node-Caps response header; once
-	// seen, config pushes to this node are zstd-compressed. Old nodes never set
-	// it, so they keep receiving plain bodies (mixed-version safe).
+	// supportsZstd follows the latest validated capability response.
 	supportsZstd             bool
 	snapshotGate             chan struct{}
 	snapshotEpochs           snapshotEpochs
@@ -199,12 +236,16 @@ func (r *Remote) nodeSupportsZstd() bool {
 func (r *Remote) recordCaps(h http.Header) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recordCapsLocked(strings.Split(h.Get(wirecodec.CapsHeader), ","))
-	if limit, err := strconv.Atoi(h.Get(wirecodec.ConfigLimitHeader)); err == nil && limit > 0 {
-		r.configLimit = min(limit, wirecodec.MaxDecodedConfigBytes)
-	} else {
-		r.configLimit = 0
+	r.recordCapsLocked(strings.Split(h.Get(wirecodec.CapsHeader), ","), advertisedConfigLimit(h.Get(wirecodec.ConfigLimitHeader)))
+}
+
+// Missing or invalid values restore the default; larger values cannot raise
+// the sender ceiling past its codec limit.
+func advertisedConfigLimit(raw string) int {
+	if limit, err := strconv.Atoi(raw); err == nil && limit > 0 {
+		return min(limit, wirecodec.MaxDecodedConfigBytes)
 	}
+	return 0
 }
 
 func (r *Remote) inboundConfigLimit() int {
@@ -216,15 +257,14 @@ func (r *Remote) inboundConfigLimit() int {
 	return wirecodec.MaxDecodedConfigBytes
 }
 
-func (r *Remote) recordCapsLocked(caps []string) {
+func (r *Remote) recordCapsLocked(caps []string, configLimit int) {
 	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) {
 		r.snapshotEpochs.capability++
 		r.snapshotBudgetSteps.Store(0)
 	}
 	r.nodeCaps = caps
-	if slices.Contains(caps, wirecodec.CapZstd) {
-		r.supportsZstd = true
-	}
+	r.supportsZstd = slices.Contains(caps, wirecodec.CapZstd)
+	r.configLimit = configLimit
 }
 
 // requireAmneziaWGKernel refuses to push a kernel-mode AmneziaWG inbound to a
@@ -400,16 +440,18 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	target := base + strings.TrimPrefix(path, "/")
 
 	var (
-		bodyBytes   []byte
-		contentType string
+		bodyBytes          []byte
+		contentType        string
+		encodedConfigBytes int
 	)
 	switch b := body.(type) {
 	case nil:
 	case url.Values:
 		encoded := b.Encode()
 		if method == http.MethodPost && (path == "panel/api/inbounds/add" || strings.HasPrefix(path, "panel/api/inbounds/update/")) {
-			if limit := r.inboundConfigLimit(); len(encoded) > limit {
-				return nil, fmt.Errorf("%s: encoded inbound config is %d bytes; node limit is %d bytes", wirecodec.ConfigTooLargeCode, len(encoded), limit)
+			encodedConfigBytes = len(encoded)
+			if limit := r.inboundConfigLimit(); encodedConfigBytes > limit {
+				return nil, &InboundConfigTooLargeError{EncodedBytes: encodedConfigBytes, LimitBytes: limit, Origin: InboundConfigLimitPreflight}
 			}
 		}
 		bodyBytes = []byte(encoded)
@@ -513,12 +555,6 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	if diagnostic != nil && diagnostic.Requested {
 		diagnostic.Acknowledged = resp.Header.Get(snapshotdiag.Header) == diagnostic.Traceparent()
 	}
-	// Only a validated compact response may replace its capability evidence.
-	// A proxy's interrupted 200 can omit the header while the peer remains warm.
-	if resp.StatusCode == http.StatusOK && !compactSnapshot {
-		r.recordCaps(resp.Header)
-	}
-
 	// Validate status before reading a success payload: a non-OK response's
 	// body is never used beyond a short diagnostic, so don't let a node force us
 	// to buffer a large body just to return an HTTP error.
@@ -526,8 +562,17 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		if diagnostic != nil {
 			diagnostic.Stage = "status"
 		}
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errBodyDiagBytes))
-		if msg := bytes.TrimSpace(snippet); len(msg) > 0 {
+		snippet, readErr := io.ReadAll(io.LimitReader(resp.Body, errBodyDiagBytes+1))
+		if resp.StatusCode == http.StatusRequestEntityTooLarge && encodedConfigBytes > 0 &&
+			readErr == nil && len(snippet) <= errBodyDiagBytes {
+			if rejection := parseInboundConfigRejection(snippet, resp.Header.Get(wirecodec.ConfigLimitHeader), encodedConfigBytes); rejection != nil {
+				r.mu.Lock()
+				r.configLimit = rejection.LimitBytes
+				r.mu.Unlock()
+				return nil, rejection
+			}
+		}
+		if msg := bytes.TrimSpace(snippet[:min(len(snippet), errBodyDiagBytes)]); len(msg) > 0 {
 			// %q quotes/escapes the untrusted node body so control characters or
 			// newlines in it can't garble or inject into the error/log output.
 			return nil, &remoteHTTPError{code: resp.StatusCode, err: fmt.Errorf("%s %s: HTTP %d: %q", method, path, resp.StatusCode, msg)}
@@ -577,6 +622,13 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	if !env.Success {
 		env.Msg = truncateNodeMessage(env.Msg)
 		return &env, &remoteAPIError{msg: env.Msg}
+	}
+	// The compact snapshot caller publishes capabilities after validating
+	// the structure and counters for the current peer.
+	if compactSnapshot {
+		env.configLimit = advertisedConfigLimit(resp.Header.Get(wirecodec.ConfigLimitHeader))
+	} else {
+		r.recordCaps(resp.Header)
 	}
 	return &env, nil
 }

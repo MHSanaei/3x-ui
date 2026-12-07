@@ -355,7 +355,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, er
 	if err := ctx.Err(); err != nil {
 		return nil, &remoteInterruptedError{err}
 	}
-	r.recordCapsLocked(env.caps)
+	r.recordCapsLocked(env.caps, env.configLimit)
 	if err := r.snapshotEpochError(r.snapshotSeenEpochs, true); err != nil {
 		return nil, err
 	}
