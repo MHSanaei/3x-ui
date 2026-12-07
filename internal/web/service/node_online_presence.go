@@ -54,24 +54,21 @@ func (*InboundService) CaptureNodePresenceSource(ctx context.Context, nodeID int
 }
 
 // AllowLegacyNodePresence accepts capability loss only for the binding that was probed.
-func (*InboundService) AllowLegacyNodePresence(ctx context.Context, node *model.Node, source NodePresenceSource, guid string) error {
+func (*InboundService) AllowLegacyNodePresence(ctx context.Context, node *model.Node, source NodePresenceSource, guid string) NodePresenceAttempt {
+	attempt := NodePresenceAttempt{Phase: "legacy_scope", Outcome: xray.PresenceLegacyNoFence}
 	if source.move.nodeID == 0 {
-		return nil
+		return attempt
 	}
-	return submitTrafficWriteContext(ctx, func() error {
-		err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
+	err := submitNodePresence(ctx, &attempt, "legacy_", func() error {
+		return readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
 			_, err := validatePresenceSource(db, node, source.move, guid)
 			return err
 		})
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		source.online.AllowLegacy(currentXrayProcess())
-		return nil
-	}, true)
+	}, func() xray.NodePresenceOutcome {
+		return source.online.AllowLegacy(currentXrayProcess())
+	})
+	attempt.ClassifyContextError(err)
+	return attempt
 }
 
 func (*InboundService) HeartbeatOnlineReport(guid string, now time.Time) xray.NodeOnlineReport {
@@ -116,18 +113,33 @@ type preparedNodePresence struct {
 }
 
 // PublishNodePresence prepares membership outside the writer and fences the prepared evidence before publishing.
-func (*InboundService) PublishNodePresence(ctx context.Context, sampled *model.Node, poll NodePresencePoll, guid string, report *xray.NodeOnlineReport, sent time.Time) error {
-	if report != nil && time.Since(sent) >= xray.NodeOnlineMaxAge {
-		return context.DeadlineExceeded
+func (*InboundService) PublishNodePresence(ctx context.Context, sampled *model.Node, poll NodePresencePoll, guid string, report *xray.NodeOnlineReport, sent time.Time) (NodePresenceAttempt, error) {
+	attempt := NodePresenceAttempt{Phase: "prepare", Outcome: "db_read"}
+	if report != nil {
+		attempt.Hosts = len(report.Hosts)
+		if host, ok := report.Hosts[guid]; ok && host.AgeMs >= 0 && host.AgeMs < xray.NodeOnlineMaxAge.Milliseconds() {
+			attempt.SampleAt = sent.Add(-time.Duration(host.AgeMs) * time.Millisecond)
+		}
+		if time.Since(sent) >= xray.NodeOnlineMaxAge {
+			attempt.Outcome = xray.PresenceExpired
+			return attempt, context.DeadlineExceeded
+		}
 	}
-	err := prepareAndPublishNodePresence(ctx, sampled, poll, guid, report, sent)
-	if errors.Is(err, errStaleNodePresence) || errors.Is(err, ErrIneligibleNodeSnapshot) || errors.Is(err, gorm.ErrRecordNotFound) {
+	err := prepareAndPublishNodePresence(ctx, sampled, poll, guid, report, sent, &attempt)
+	if presenceScopeChanged(err) {
 		poll.online.Fail(currentXrayProcess(), "unavailable")
 	}
-	return err
+	if attempt.Outcome == xray.PresenceUnavailable && report != nil {
+		if host, ok := report.Hosts[guid]; ok && (host.AgeMs >= xray.NodeOnlineMaxAge.Milliseconds() || !attempt.SampleAt.IsZero()) {
+			attempt.Outcome = xray.PresenceExpired
+		}
+	}
+	attempt.ClassifyContextError(err)
+	return attempt, err
 }
 
-func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, poll NodePresencePoll, guid string, report *xray.NodeOnlineReport, sent time.Time) error {
+func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, poll NodePresencePoll, guid string, report *xray.NodeOnlineReport, sent time.Time, attempt *NodePresenceAttempt) error {
+	start := time.Now()
 	end, ok := BeginDatabaseWork()
 	if !ok {
 		return ErrDatabaseRestoring
@@ -166,13 +178,16 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 			prepared, err = validatedPresence(db, &node, self, poll.scope, fences, report, sent)
 			return err
 		})
+		attempt.Prepare = time.Since(start)
 		if err != nil {
 			return err
 		}
+		attempt.Matched = len(prepared.clients)
 	}
-	return submitTrafficWriteContext(ctx, func() error {
-		process := currentXrayProcess()
-		err := readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
+	var process *xray.Process
+	return submitNodePresence(ctx, attempt, "", func() error {
+		process = currentXrayProcess()
+		return readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
 			node, err := validatePresenceScope(db, sampled, poll, guid)
 			if err != nil || report == nil {
 				return err
@@ -186,19 +201,52 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 			}
 			return recheckPresenceClients(db, prepared.clients)
 		})
+	}, func() xray.NodePresenceOutcome {
+		switch {
+		case report == nil:
+			return poll.online.AllowLegacy(process)
+		case time.Since(sent) >= xray.NodeOnlineMaxAge:
+			return xray.PresenceExpired
+		default:
+			return poll.online.PublishPresence(process, prepared.tree, prepared.active, prepared.self, prepared.total, sent, prepared.times, prepared.partial)
+		}
+	})
+}
+
+// submitNodePresence measures the same writer and cancellation boundaries for
+// both a presence publication and a transition to the legacy source.
+func submitNodePresence(ctx context.Context, attempt *NodePresenceAttempt, prefix string, recheck func() error, publish func() xray.NodePresenceOutcome) error {
+	waitPhase := prefix + "writer_wait"
+	attempt.Phase, attempt.Outcome = waitPhase, "writer_rejected"
+	queuedAt := time.Now()
+	err := submitTrafficWriteContext(ctx, func() error {
+		attempt.WriterWait = time.Since(queuedAt)
+		attempt.Phase, attempt.Outcome = prefix+"recheck", "db_read"
+		recheckAt := time.Now()
+		err := recheck()
+		attempt.Recheck = time.Since(recheckAt)
 		if err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if report == nil {
-			poll.online.AllowLegacy(process)
-		} else if time.Since(sent) < xray.NodeOnlineMaxAge {
-			poll.online.PublishPresence(process, prepared.tree, prepared.active, prepared.self, prepared.total, sent, prepared.times, prepared.partial)
-		}
+		attempt.Phase = prefix + "publish"
+		publishAt := time.Now()
+		attempt.Outcome = publish()
+		attempt.Publish = time.Since(publishAt)
 		return nil
 	}, true)
+	// A request canceled before it runs cannot update the attempt after
+	// submitTrafficWriteContext returns.
+	if attempt.Phase == waitPhase {
+		attempt.WriterWait = time.Since(queuedAt)
+	}
+	return err
+}
+
+func presenceScopeChanged(err error) bool {
+	return errors.Is(err, errStaleNodePresence) || errors.Is(err, ErrIneligibleNodeSnapshot) || errors.Is(err, gorm.ErrRecordNotFound)
 }
 
 func validatePresenceScope(db *gorm.DB, sampled *model.Node, poll NodePresencePoll, guid string) (model.Node, error) {

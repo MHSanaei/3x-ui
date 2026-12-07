@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -18,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const (
@@ -104,6 +106,7 @@ type nodeHealth struct {
 	failStreak int
 	notified   bool
 	pending    int
+	presence   presenceLogState
 }
 
 type nodeHealthTransition struct {
@@ -321,7 +324,9 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 		return service.HeartbeatPatch{}
 	}
 	ctx, cancel := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
+	sourceStarted := time.Now()
 	source, presenceErr := j.inboundService.CaptureNodePresenceSource(ctx, n.Id)
+	sourceTime := time.Since(sourceStarted)
 	cancel()
 	if parent.Err() != nil || generation != database.ConnectionGeneration() {
 		return service.HeartbeatPatch{}
@@ -353,35 +358,58 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 	}
 	if err == nil {
 		if patch.SupportsOnline {
-			presenceErr = j.pollPresence(parent, n, generation)
-		} else if presenceErr == nil {
-			ctx, cancel = context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
-			presenceErr = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
-			cancel()
-		}
-		if presenceErr != nil {
-			logger.Debugf("node heartbeat: online observation omitted for node %d", n.Id)
+			j.recordPresenceAttempt(n, generation, j.pollPresence(parent, n, generation))
+		} else {
+			attempt := service.NodePresenceAttempt{Phase: "legacy_scope", Outcome: "db_read"}
+			if presenceErr != nil {
+				attempt.ClassifyContextError(presenceErr)
+			} else {
+				ctx, cancel = context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
+				attempt = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
+				cancel()
+			}
+			attempt.Scope = sourceTime
+			j.recordPresenceAttempt(n, generation, attempt)
 		}
 	}
 	return patch
 }
 
-func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node, generation uint64) error {
+func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node, generation uint64) service.NodePresenceAttempt {
 	ctx, cancel := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
 	defer cancel()
+	start := time.Now()
 	poll, err := j.inboundService.BeginNodePresencePoll(ctx, node.Id)
+	attempt := service.NodePresenceAttempt{Phase: "scope", Outcome: "db_read", Scope: time.Since(start)}
 	if err != nil {
-		return err
+		attempt.ClassifyContextError(err)
+		return attempt
 	}
 	if generation != database.ConnectionGeneration() {
-		return service.ErrDatabaseRestoring
+		attempt.Outcome = "restoring"
+		return attempt
 	}
 	sent := time.Now()
 	patch, err := j.nodeService.ProbePresence(ctx, node)
+	httpTime := time.Since(sent)
 	if err != nil {
-		return err
+		attempt.Phase, attempt.Outcome = "http", "request_failed"
+		attempt.HTTP, attempt.ReportBytes = httpTime, patch.OnlineReportBytes
+		switch {
+		case errors.Is(err, service.ErrNodePresenceReportTooLarge):
+			attempt.Outcome = "report_too_large"
+		case errors.Is(err, service.ErrNodePresenceReportMalformed):
+			attempt.Outcome = "report_malformed"
+		case errors.Is(err, service.ErrNodePresenceReportUnavailable):
+			attempt.Outcome = xray.PresenceUnavailable
+		}
+		attempt.ClassifyContextError(err)
+		return attempt
 	}
-	return j.inboundService.PublishNodePresence(ctx, node, poll, patch.Guid, patch.Online, sent)
+	scopeTime := attempt.Scope
+	attempt, _ = j.inboundService.PublishNodePresence(ctx, node, poll, patch.Guid, patch.Online, sent)
+	attempt.Scope, attempt.HTTP, attempt.ReportBytes = scopeTime, httpTime, patch.OnlineReportBytes
+	return attempt
 }
 
 // recordHealth runs at probe completion under dispatch, even if delivery is blocked.
