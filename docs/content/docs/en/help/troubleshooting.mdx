@@ -39,6 +39,13 @@ time. Use a supervisor configured to restart the service after failures.
 - For REALITY, remember it needs **no certificate** — the issue is usually a bad
   `dest`/SNI instead (see [REALITY pitfalls](/docs/config/reality)).
 
+## Xray rejected a restart
+
+Before a cold restart, the panel runs the installed core's config test. If it refuses the candidate, the panel keeps any running Xray process and shows the rejection on the status page.
+If startup fails after an additive inbound change, the panel can restore the previous listeners when the latest desired configuration still authorizes them unchanged. The rejected change remains pending.
+Correct the affected configuration or files, then apply the pending changes. If the process is down, automatic restarts back off to at most one minute between attempts.
+A config test checks whether the core can load the candidate. Listener readiness still depends on the resources available at startup.
+
 ## A client can't connect
 
 - Decode the client's link with the

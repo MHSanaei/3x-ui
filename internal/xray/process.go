@@ -298,6 +298,28 @@ func (p *process) IsRunning() bool {
 	return true
 }
 
+// CheckStartup observes the child for a short startup window. It detects early
+// exits independently of whether starting the OS process succeeded.
+func (p *process) CheckStartup(window time.Duration) error {
+	p.mu.RLock()
+	done := p.done
+	p.mu.RUnlock()
+	if done == nil {
+		return errors.New("Xray process did not start")
+	}
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return errors.New("Xray exited during startup")
+	case <-timer.C:
+		if !p.IsRunning() {
+			return errors.New("Xray exited during startup")
+		}
+		return nil
+	}
+}
+
 // GetErr returns the last error encountered by the Xray process.
 func (p *process) GetErr() error {
 	p.mu.RLock()
@@ -896,6 +918,16 @@ const xrayCheckTimeout = 30 * time.Second
 // CheckConfig runs the core at binaryPath in test mode against cfg. Updates call it first,
 // so a core that rejects cfg never replaces the running one.
 func CheckConfig(binaryPath string, cfg *Config) error {
+	return checkConfig(binaryPath, cfg, true)
+}
+
+// PreflightConfig runs the installed core's config test without retaining
+// process diagnostics, which can include configuration or credential details.
+func PreflightConfig(cfg *Config) error {
+	return checkConfig(GetBinaryPath(), cfg, false)
+}
+
+func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	// The test run builds every outbound. A kernel-TUN WireGuard one would add a second wg
 	// device and IPv6 policy rules to the host, and the run exits without removing the rules.
 	checked := *cfg
@@ -919,7 +951,11 @@ func CheckConfig(binaryPath string, cfg *Config) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name()).CombinedOutput()
+	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
+	if !diagnostics {
+		return cmd.Run()
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}

@@ -229,3 +229,117 @@ func TestUpdateXray(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartXrayPreflightKeepsWorkingCore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "preflight-test")
+	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
+	if err := os.WriteFile(candidate, []byte(fakeXrayCore("99.0.0", false)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	svc := XrayService{}
+	if err := svc.RestartXrayFrom(true, XrayOriginWatchdog); err == nil || !strings.Contains(err.Error(), "config test") {
+		t.Fatalf("forced restart with rejected candidate: %v", err)
+	}
+	if currentXrayProcess() != first || !first.IsRunning() {
+		t.Fatal("rejected candidate replaced the healthy core")
+	}
+}
+
+func TestRestartXrayReportsEarlyExitAfterPreflight(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "preflight-early-exit")
+	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
+	exitsOnStart := strings.Replace(fakeXrayCore("99.0.0", true), "exec sleep 60", "exit 23", 1)
+	if err := os.WriteFile(candidate, []byte(exitsOnStart), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	svc := XrayService{}
+	err := svc.RestartXrayFrom(true, XrayOriginWatchdog)
+	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
+		t.Fatalf("an unsuccessful startup was not reported: %v", err)
+	}
+	if svc.IsXrayRunning() || first.IsRunning() {
+		t.Fatal("restart failure left a process marked as running")
+	}
+}
+
+func TestXrayRecoveryRequiresPriorHandlersRemainAuthorized(t *testing.T) {
+	prior := &xray.Config{
+		InboundConfigs: []xray.InboundConfig{
+			{Tag: "existing", Settings: []byte(`{"clients":[{"email":"previous"}]}`)},
+		},
+	}
+	added := *prior
+	added.InboundConfigs = append(append([]xray.InboundConfig(nil), prior.InboundConfigs...), xray.InboundConfig{Tag: "new"})
+	if !retainsPriorXrayConfig(&added, prior) {
+		t.Fatal("an additive config may safely restore still-authorized handlers")
+	}
+	added.InboundConfigs[0].Settings = []byte(`{"clients":[]}`)
+	if retainsPriorXrayConfig(&added, prior) {
+		t.Fatal("restore would revive a removed client")
+	}
+	added.InboundConfigs[0] = prior.InboundConfigs[0]
+	added.RouterConfig = []byte(`{"rules":[{"outboundTag":"deny"}]}`)
+	if retainsPriorXrayConfig(&added, prior) {
+		t.Fatal("restore would replay stale routing policy")
+	}
+}
+
+func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "recovery-existing")
+	needReconcile := isNeedXrayReconcile.Load()
+	t.Cleanup(func() { isNeedXrayReconcile.Store(needReconcile) })
+	svc := XrayService{}
+	templateText, err := svc.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template xray.Config
+	if err := json.Unmarshal([]byte(templateText), &template); err != nil {
+		t.Fatal(err)
+	}
+	template.InboundConfigs = append(template.InboundConfigs, xray.InboundConfig{
+		Tag: "recovery-added-inbound", Port: freeLoopbackPort(t), Protocol: "vless",
+		Listen: []byte(`"127.0.0.1"`), Settings: []byte(`{"clients":[],"decryption":"none"}`),
+	})
+	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, template))); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
+	rejectAddition := strings.Replace(fakeXrayCore("99.0.0", true), "exec sleep 60", `if grep -q 'recovery-added-inbound' "$2"; then exit 23; fi; exec sleep 60`, 1)
+	if err := os.WriteFile(candidate, []byte(rejectAddition), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	err = svc.RestartXrayFrom(true, XrayOriginWatchdog)
+	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
+		t.Fatalf("candidate restart should still report the failure: %v", err)
+	}
+	recovered := currentXrayProcess()
+	if recovered == first || !recovered.IsRunning() || !recovered.GetConfig().Equals(first.GetConfig()) {
+		t.Fatal("recovery did not restore the still-authorized configuration")
+	}
+	if !strings.Contains(xrayState.heldBackReason(), "were restored") {
+		t.Fatal("recovery did not retain the candidate's failed status")
+	}
+	desired, err := svc.GetXrayConfig()
+	if err != nil || !retainsPriorXrayConfig(desired, recovered.GetConfig()) {
+		t.Fatalf("recovery modified desired configuration: %v", err)
+	}
+}

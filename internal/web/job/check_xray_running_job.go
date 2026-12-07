@@ -3,6 +3,9 @@
 package job
 
 import (
+	"math/rand/v2"
+	"time"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -13,8 +16,11 @@ var EventBus *eventbus.Bus
 
 // CheckXrayRunningJob monitors Xray process health and restarts it if it crashes.
 type CheckXrayRunningJob struct {
-	xrayService service.XrayService
-	checkTime   int
+	xrayService    service.XrayService
+	checkTime      int
+	failedAttempts int
+	nextAttempt    time.Time
+	healthySince   time.Time
 }
 
 // NewCheckXrayRunningJob creates a new Xray health check job instance.
@@ -22,19 +28,42 @@ func NewCheckXrayRunningJob() *CheckXrayRunningJob {
 	return new(CheckXrayRunningJob)
 }
 
-// Run checks if Xray has crashed and restarts it after confirming it's down for 2 consecutive checks.
+const (
+	xrayWatchdogMaxDelay   = time.Minute
+	xrayWatchdogHealthyFor = 30 * time.Second
+)
+
+// Run confirms the core is down before restarting it. A short-lived child
+// does not reset the retry delay.
 func (j *CheckXrayRunningJob) Run() {
-	if !j.xrayService.DidXrayCrash() {
+	j.check(time.Now, j.xrayService.DidXrayCrash(), func() error {
+		return j.xrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)
+	})
+}
+
+func (j *CheckXrayRunningJob) check(now func() time.Time, crashed bool, restart func() error) {
+	if !crashed {
 		j.checkTime = 0
-	} else {
-		j.checkTime++
-		// only restart if it's down 2 times in a row
-		if j.checkTime > 1 {
-			err := j.xrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)
-			j.checkTime = 0
-			if err != nil {
-				logger.Error("Restart xray failed:", err)
-			}
+		if j.healthySince.IsZero() {
+			j.healthySince = now()
+		} else if now().Sub(j.healthySince) >= xrayWatchdogHealthyFor {
+			j.failedAttempts = 0
+			j.nextAttempt = time.Time{}
 		}
+		return
+	}
+	j.healthySince = time.Time{}
+	j.checkTime = min(2, j.checkTime+1)
+	if j.checkTime < 2 || now().Before(j.nextAttempt) {
+		return
+	}
+	err := restart()
+	j.checkTime = 0
+	base := time.Second << min(j.failedAttempts+1, 6)
+	delay := min(base+rand.N(time.Second), xrayWatchdogMaxDelay)
+	j.failedAttempts = min(j.failedAttempts+1, 6)
+	j.nextAttempt = now().Add(delay)
+	if err != nil {
+		logger.Error("Restart xray failed:", err)
 	}
 }

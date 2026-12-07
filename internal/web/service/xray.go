@@ -1595,6 +1595,8 @@ func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger Xr
 	return s.restartXrayFromLocked(isForce, origin, trigger, dropSessions, preDropGen, nil)
 }
 
+const xrayStartupWindow = 250 * time.Millisecond
+
 func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config) error {
 	logger.Debug("restart Xray, force:", isForce)
 	if !isForce && isManuallyStopped.Load() {
@@ -1614,7 +1616,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 		event.Duration = time.Since(start)
 		_, event.Exit = previous.LifecycleState()
-		event.Log(event.Event == "start_failed" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
+		event.Log(event.Event == "start_failed" || event.Event == "restored" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
 	}()
 
 	xrayConfig := preConfig
@@ -1633,9 +1635,22 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 
 	process := previous
 	wasRunning := process != nil && process.IsRunning()
+	var priorConfig *xray.Config
+	if wasRunning {
+		priorConfig = process.GetConfig()
+	}
+	preflight := func() error {
+		if xray.PreflightConfig(xrayConfig) == nil {
+			return nil
+		}
+		const reason = "config refused: Xray rejected the candidate during its config test"
+		xrayState.holdBack(reason)
+		event.Event, event.Reason = "config_rejected", "core_config_test"
+		return errors.New(reason)
+	}
 	if wasRunning {
 		event.NewPID = oldPID
-		configUnchanged := process.GetConfig().Equals(xrayConfig)
+		configUnchanged := priorConfig.Equals(xrayConfig)
 		// A pending restart stays armed for the next tick: the config built here
 		// can predate the write behind it, so restarting an unchanged core gains nothing.
 		if !isForce && !dropSessions && configUnchanged {
@@ -1669,6 +1684,10 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			event.HotApply = string(outcome)
 			if err != nil {
 				event.Event, event.Reason = "apply_failed", "hot_apply_failed"
+				if failure.step == "validate_inbound" {
+					xrayState.holdBack(err.Error())
+					event.Event, event.Reason = "config_rejected", "inbound_build"
+				}
 				return err
 			}
 			if outcome == hotApplied {
@@ -1685,6 +1704,9 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			if origin == XrayOriginInboundMoveCompleted {
 				event.Reason = string(origin)
 			}
+		}
+		if err := preflight(); err != nil {
+			return err
 		}
 		invalidateTuicRelayReadiness(process.GetConfig())
 		invalidateTuicRelayReadiness(xrayConfig)
@@ -1712,6 +1734,11 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		logger.Warning("xray config may not start:", conflicts[0].String())
 	}
 
+	if !wasRunning {
+		if err := preflight(); err != nil {
+			return err
+		}
+	}
 	if !wasRunning && !isForce {
 		if origin == XrayOriginWatchdog && oldPID != 0 {
 			event.Reason = "crash_recovery"
@@ -1723,9 +1750,24 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	process = xray.NewProcess(xrayConfig)
 	xrayState.replace(process)
 	err = process.Start()
+	if err == nil {
+		err = process.CheckStartup(xrayStartupWindow)
+	}
 	event.NewPID, _ = process.LifecycleState()
 	if err != nil {
 		event.Event = "start_failed"
+		if !dropSessions && origin != XrayOriginInboundMoveCompleted && priorConfig != nil {
+			recovered, recoveryErr := s.restoreAdditiveXrayConfig(priorConfig)
+			if recoveryErr != nil {
+				err = errors.Join(err, recoveryErr)
+			}
+			if recovered != nil {
+				event.Event, event.Reason = "restored", "candidate_start_failed"
+				event.NewPID, _ = recovered.LifecycleState()
+				xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
+				s.SetToNeedReconcile()
+			}
+		}
 		return err
 	}
 	event.Event = "started"
@@ -1739,6 +1781,61 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	}
 
 	return nil
+}
+
+// restoreAdditiveXrayConfig recovers only prior handlers that are byte-for-byte
+// part of current desired state. Never replay an old config after a client,
+// inbound or routing policy has changed.
+func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Process, error) {
+	desired, err := s.GetXrayConfig()
+	if err != nil || !retainsPriorXrayConfig(desired, prior) {
+		return nil, nil
+	}
+	if err := xray.PreflightConfig(prior); err != nil {
+		return nil, errors.New("Xray refused the recovery config")
+	}
+	// Revalidate after the subprocess, since desired state may have changed
+	// while testing the recovery config.
+	desired, err = s.GetXrayConfig()
+	if err != nil || !retainsPriorXrayConfig(desired, prior) {
+		return nil, nil
+	}
+	recovery := xray.NewProcess(prior)
+	xrayState.replace(recovery)
+	if err := recovery.Start(); err != nil {
+		return nil, fmt.Errorf("restore Xray: %w", err)
+	}
+	if err := recovery.CheckStartup(xrayStartupWindow); err != nil {
+		return nil, fmt.Errorf("restore Xray: %w", err)
+	}
+	return recovery, publishTuicRelayReadiness(prior)
+}
+
+func retainsPriorXrayConfig(desired, prior *xray.Config) bool {
+	if len(desired.InboundConfigs) <= len(prior.InboundConfigs) {
+		return false
+	}
+	tags := make(map[string]struct{}, len(prior.InboundConfigs))
+	for _, ib := range prior.InboundConfigs {
+		tags[ib.Tag] = struct{}{}
+	}
+	retained := *desired
+	retained.InboundConfigs = make([]xray.InboundConfig, 0, len(prior.InboundConfigs))
+	for _, ib := range desired.InboundConfigs {
+		if _, ok := tags[ib.Tag]; ok {
+			retained.InboundConfigs = append(retained.InboundConfigs, ib)
+		}
+	}
+	if !retained.Equals(prior) {
+		return false
+	}
+	for i, ib := range prior.InboundConfigs {
+		keep := retained.InboundConfigs[i]
+		if ib.TuicRelay != keep.TuicRelay || ib.TuicInboundID != keep.TuicInboundID {
+			return false
+		}
+	}
+	return true
 }
 
 // stopAndCheckCoreExit confirms that cmd.Wait has reaped the core before
@@ -1796,6 +1893,18 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	// client needs the restart this setting asks for.
 	if s.restartToDropClients(diff) {
 		return hotClientsRemoved, nil
+	}
+
+	for _, inbound := range diff.AddedInbounds {
+		err := xray.CheckAddInbound(inbound)
+		if errors.Is(err, xray.ErrAPIRequestTooLarge) {
+			return hotUnsupported, nil
+		}
+		if err != nil {
+			rejected := errors.New("Xray rejected a candidate inbound during its config build")
+			*failure = hotApplyFailure{step: "validate_inbound", err: rejected}
+			return hotFailed, rejected
+		}
 	}
 
 	if tuicRequiresOrdinaryRemoval(oldCfg, diff.TuicRelayChanges) {
