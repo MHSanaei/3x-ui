@@ -17,27 +17,26 @@ var validate = validator.New(validator.WithRequiredStructEnabled())
 
 func BindAndValidate[T any](c *gin.Context) (*T, bool) {
 	var dst T
-	if err := c.ShouldBind(&dst); err != nil {
-		writeBindFailure(c, err)
-		return nil, false
-	}
-	if err := validate.Struct(&dst); err != nil {
-		writeBindFailure(c, err)
+	if !BindAndValidateInto(c, &dst) {
 		return nil, false
 	}
 	return &dst, true
 }
 
 func BindAndValidateInto(c *gin.Context, dst any) bool {
-	if err := c.ShouldBind(dst); err != nil {
-		writeBindFailure(c, err)
-		return false
-	}
-	if err := validate.Struct(dst); err != nil {
+	if err := BindAndValidateRequest(c, dst); err != nil {
 		writeBindFailure(c, err)
 		return false
 	}
 	return true
+}
+
+// BindAndValidateRequest lets callers choose how much of a binding error to expose.
+func BindAndValidateRequest(c *gin.Context, dst any) error {
+	if err := c.ShouldBind(dst); err != nil {
+		return err
+	}
+	return validate.Struct(dst)
 }
 
 func BindJSONAndValidate[T any](c *gin.Context) (*T, bool) {

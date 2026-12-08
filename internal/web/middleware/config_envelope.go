@@ -35,7 +35,7 @@ func ConfigEnvelopeMiddleware() gin.HandlerFunc {
 		// other Content-Encoding rather than hashing/forwarding a still-encoded body
 		// the downstream handler can't read.
 		if enc != "" && enc != wirecodec.EncodingZstd {
-			c.AbortWithStatus(http.StatusUnsupportedMediaType)
+			rejectConfigEnvelope(c, http.StatusUnsupportedMediaType, "CONFIG_UNSUPPORTED_ENCODING")
 			return
 		}
 
@@ -43,17 +43,17 @@ func ConfigEnvelopeMiddleware() gin.HandlerFunc {
 		// (monitor) callers must not reach the decoder.
 		switch c.Request.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-			c.AbortWithStatus(http.StatusBadRequest)
+			rejectConfigEnvelope(c, http.StatusBadRequest, "CONFIG_UNSUPPORTED_METHOD")
 			return
 		}
 
 		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxDecodedConfigBytes+1))
 		if err != nil {
-			c.AbortWithStatus(http.StatusBadRequest)
+			rejectConfigEnvelope(c, http.StatusBadRequest, "CONFIG_READ_FAILED")
 			return
 		}
 		if len(raw) > maxDecodedConfigBytes {
-			c.AbortWithStatus(http.StatusRequestEntityTooLarge)
+			rejectConfigEnvelope(c, http.StatusRequestEntityTooLarge, "CONFIG_TOO_LARGE")
 			return
 		}
 		_ = c.Request.Body.Close()
@@ -61,7 +61,7 @@ func ConfigEnvelopeMiddleware() gin.HandlerFunc {
 		if enc == wirecodec.EncodingZstd {
 			decoded, derr := wirecodec.Decompress(raw, maxDecodedConfigBytes)
 			if derr != nil {
-				c.AbortWithStatus(http.StatusBadRequest)
+				rejectConfigEnvelope(c, http.StatusBadRequest, "CONFIG_DECODE_FAILED")
 				return
 			}
 			raw = decoded
@@ -71,7 +71,7 @@ func ConfigEnvelopeMiddleware() gin.HandlerFunc {
 		if sum != "" {
 			got := wirecodec.Sha256Hex(raw)
 			if subtle.ConstantTimeCompare([]byte(got), []byte(sum)) != 1 {
-				c.AbortWithStatus(http.StatusBadRequest)
+				rejectConfigEnvelope(c, http.StatusBadRequest, "CONFIG_HASH_MISMATCH")
 				return
 			}
 		}
@@ -80,4 +80,9 @@ func ConfigEnvelopeMiddleware() gin.HandlerFunc {
 		c.Request.ContentLength = int64(len(raw))
 		c.Next()
 	}
+}
+
+func rejectConfigEnvelope(c *gin.Context, status int, code string) {
+	failure, _ := wirecodec.LookupConfigError(code, status)
+	c.AbortWithStatusJSON(status, gin.H{"success": false, "code": code, "msg": failure.Message})
 }

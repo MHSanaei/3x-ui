@@ -64,6 +64,9 @@ func TestConfigEnvelope_RejectsHashMismatch(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("a hash mismatch must be rejected 4xx, got %d", w.Code)
 	}
+	if !strings.Contains(w.Body.String(), "CONFIG_HASH_MISMATCH") {
+		t.Fatalf("expected a structured integrity error, got %s", w.Body.String())
+	}
 	if called {
 		t.Fatal("the handler must NOT be invoked on a hash mismatch")
 	}

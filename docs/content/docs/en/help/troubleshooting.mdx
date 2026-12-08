@@ -64,3 +64,11 @@ An oversized presence report may appear as **source_unavailable** on the master.
   [GitHub issues](https://github.com/MHSanaei/3x-ui/issues) — your symptom has
   probably been seen before.
 </Callout>
+
+## A node is online with configuration sync pending
+
+**Online** reports connectivity. **Config sync pending** means the master still has configuration to reconcile. Reachable nodes can carry traffic while a change is rejected or awaiting retry.
+Check the master's reconcile log for the inbound ID, desired wire revision, failure category and next retry time. Older nodes may return only an HTTP status. Current nodes can distinguish body-read, decompression, size and integrity errors.
+Fix the desired revision or the receiver-side cause. A changed inbound revision is eligible on the next reconcile tick. The master keeps retry delays for failed revisions in the current desired roster and resumes deferred work on the next tick, with time reserved for deleting obsolete inbounds. Traffic collection and reset delivery continue independently.
+
+Inbound add and update errors preserve the status and known failure category. Updated receivers can report port conflicts, validation, TLS and unsupported configuration in the existing failure envelope. The master displays a fixed message for each category and omits arbitrary response text.

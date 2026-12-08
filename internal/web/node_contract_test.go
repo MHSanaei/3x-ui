@@ -707,6 +707,7 @@ func TestMasterNodeContract(t *testing.T) {
 // Remote methods that never reach the node, or that this table must not run.
 var remoteMethodsOutsideContract = map[string]string{
 	"SnapshotFetchBudget":         "local retry budgeting",
+	"BeginInboundReconcile":       "local retry roster and cursor bookkeeping",
 	"Name":                        "local label",
 	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
 	"AdoptInboundAlias":           "local alias bookkeeping",
