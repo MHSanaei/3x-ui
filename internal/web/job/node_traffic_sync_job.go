@@ -611,7 +611,7 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 			// The dirty flag stays set so reconcile retries next tick, but traffic
 			// accounting must keep flowing: one rejected inbound used to starve the
 			// whole node's traffic/online sync forever (#5685).
-			if !service.OnlyNodeClientDeleteCoolingDown(reconcileErr) {
+			if !service.OnlyNodeReconcileCoolingDown(reconcileErr) {
 				logger.Warningf("node traffic sync: reconcile for %s failed, continuing with traffic pull: %v", n.Name, reconcileErr)
 			}
 		} else {

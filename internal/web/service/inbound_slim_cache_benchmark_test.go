@@ -95,11 +95,12 @@ func BenchmarkSlimInboundList(b *testing.B) {
 			}
 			for _, variant := range []struct {
 				name          string
-				read          func() ([]*model.Inbound, error)
+				read          func() (any, error)
 				settingsBytes int
 			}{
-				{"full-read", baseline, settingsBytes},
-				{"warm-projection", func() ([]*model.Inbound, error) { return svc.GetInboundsSlim(userID) }, 0},
+				{"full-read", func() (any, error) { return baseline() }, settingsBytes},
+				{"warm-projection", func() (any, error) { return svc.GetInboundsSlim(userID) }, 0},
+				{"summary", func() (any, error) { return svc.GetInboundSummaries(b.Context(), userID) }, 0},
 			} {
 				b.Run(fmt.Sprintf("%d/shared=%t/%s", count, shared, variant.name), func(b *testing.B) {
 					var samples []time.Duration

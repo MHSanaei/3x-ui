@@ -1,0 +1,42 @@
+=== RUN   TestAuthenticatedInboundSummaryScale
+=== RUN   TestAuthenticatedInboundSummaryScale/54000/shared
+    inbound_summary_scale_test.go:112: summary-metadata revision=51eb0c63c11c6498cb259785638358bef3ecd933 tracked_changes=false go=go1.27.4 os=linux/amd64 engine=sqlite db_version="3.54.1" gomaxprocs=2 gomemlimit="4GiB" fixture=sequential-v1 layout=shared memberships=54000 inbounds=20 samples=3 warmups=2
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=cold route=list/slim sample=1 position=1 {"decodedBytes":17640115,"gzipBytes":486007,"requestNs":939790273,"ttfbNs":874571151,"sqlCalls":39}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=cold route=summary sample=1 position=2 {"decodedBytes":11458,"gzipBytes":711,"requestNs":762206619,"ttfbNs":761991662,"sqlCalls":8}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=cold route=summary sample=2 position=1 {"decodedBytes":11458,"gzipBytes":711,"requestNs":657603611,"ttfbNs":657565326,"sqlCalls":8}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=cold route=list/slim sample=2 position=2 {"decodedBytes":17640115,"gzipBytes":486007,"requestNs":1053076799,"ttfbNs":1000277592,"sqlCalls":39}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=cold route=list/slim sample=3 position=1 {"decodedBytes":17640115,"gzipBytes":486007,"requestNs":1084975628,"ttfbNs":1030612165,"sqlCalls":39}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=cold route=summary sample=3 position=2 {"decodedBytes":11458,"gzipBytes":711,"requestNs":569087096,"ttfbNs":568866885,"sqlCalls":8}
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=54000 mode=cold route=list/slim samples=3 errors=0 http_ms=1053.08/1084.97/1084.97 ttfb_ms=1000.28/1030.61/1030.61
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=54000 mode=cold route=summary samples=3 errors=0 http_ms=657.60/762.21/762.21 ttfb_ms=657.57/761.99/761.99
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=warm route=list/slim sample=1 position=1 {"decodedBytes":17640115,"gzipBytes":486007,"requestNs":431375061,"ttfbNs":384313987,"sqlCalls":38}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=warm route=summary sample=1 position=2 {"decodedBytes":11458,"gzipBytes":710,"requestNs":234906421,"ttfbNs":234875678,"sqlCalls":7}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=warm route=summary sample=2 position=1 {"decodedBytes":11458,"gzipBytes":711,"requestNs":247863027,"ttfbNs":247819173,"sqlCalls":7}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=warm route=list/slim sample=2 position=2 {"decodedBytes":17640115,"gzipBytes":486007,"requestNs":421213525,"ttfbNs":374013943,"sqlCalls":38}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=warm route=list/slim sample=3 position=1 {"decodedBytes":17640115,"gzipBytes":486007,"requestNs":414729732,"ttfbNs":368633129,"sqlCalls":38}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=54000 mode=warm route=summary sample=3 position=2 {"decodedBytes":11458,"gzipBytes":711,"requestNs":214883943,"ttfbNs":214815873,"sqlCalls":7}
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=54000 mode=warm route=list/slim samples=3 errors=0 http_ms=421.21/431.38/431.38 ttfb_ms=374.01/384.31/384.31
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=54000 mode=warm route=summary samples=3 errors=0 http_ms=234.91/247.86/247.86 ttfb_ms=234.88/247.82/247.82
+=== RUN   TestAuthenticatedInboundSummaryScale/108000/shared
+    inbound_summary_scale_test.go:112: summary-metadata revision=51eb0c63c11c6498cb259785638358bef3ecd933 tracked_changes=false go=go1.27.4 os=linux/amd64 engine=sqlite db_version="3.54.1" gomaxprocs=2 gomemlimit="4GiB" fixture=sequential-v1 layout=shared memberships=108000 inbounds=20 samples=3 warmups=2
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=cold route=list/slim sample=1 position=1 {"decodedBytes":35325115,"gzipBytes":954551,"requestNs":1447271990,"ttfbNs":1360172184,"sqlCalls":66}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=cold route=summary sample=1 position=2 {"decodedBytes":11458,"gzipBytes":711,"requestNs":1300350778,"ttfbNs":1300293201,"sqlCalls":8}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=cold route=summary sample=2 position=1 {"decodedBytes":11458,"gzipBytes":711,"requestNs":1026542385,"ttfbNs":1026514219,"sqlCalls":8}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=cold route=list/slim sample=2 position=2 {"decodedBytes":35325115,"gzipBytes":954551,"requestNs":1469654655,"ttfbNs":1373442114,"sqlCalls":66}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=cold route=list/slim sample=3 position=1 {"decodedBytes":35325115,"gzipBytes":954551,"requestNs":1895205343,"ttfbNs":1792830574,"sqlCalls":66}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=cold route=summary sample=3 position=2 {"decodedBytes":11458,"gzipBytes":711,"requestNs":1177117474,"ttfbNs":1177052159,"sqlCalls":8}
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=108000 mode=cold route=list/slim samples=3 errors=0 http_ms=1469.65/1895.20/1895.20 ttfb_ms=1373.44/1792.83/1792.83
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=108000 mode=cold route=summary samples=3 errors=0 http_ms=1177.12/1300.35/1300.35 ttfb_ms=1177.05/1300.29/1300.29
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=warm route=list/slim sample=1 position=1 {"decodedBytes":35325115,"gzipBytes":954551,"requestNs":1046030133,"ttfbNs":914848042,"sqlCalls":65}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=warm route=summary sample=1 position=2 {"decodedBytes":11458,"gzipBytes":711,"requestNs":539946991,"ttfbNs":539868281,"sqlCalls":7}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=warm route=summary sample=2 position=1 {"decodedBytes":11458,"gzipBytes":711,"requestNs":684927531,"ttfbNs":684800033,"sqlCalls":7}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=warm route=list/slim sample=2 position=2 {"decodedBytes":35325115,"gzipBytes":954551,"requestNs":888514234,"ttfbNs":797426793,"sqlCalls":65}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=warm route=list/slim sample=3 position=1 {"decodedBytes":35325115,"gzipBytes":954551,"requestNs":971541936,"ttfbNs":878695869,"sqlCalls":65}
+    inbound_summary_scale_test.go:155: summary-sample engine=sqlite layout=shared members=108000 mode=warm route=summary sample=3 position=2 {"decodedBytes":11458,"gzipBytes":711,"requestNs":455778353,"ttfbNs":455726277,"sqlCalls":7}
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=108000 mode=warm route=list/slim samples=3 errors=0 http_ms=971.54/1046.03/1046.03 ttfb_ms=878.70/914.85/914.85
+    inbound_summary_scale_test.go:165: summary-ab engine=sqlite members=108000 mode=warm route=summary samples=3 errors=0 http_ms=539.95/684.93/684.93 ttfb_ms=539.87/684.80/684.80
+--- PASS: TestAuthenticatedInboundSummaryScale (34.41s)
+    --- PASS: TestAuthenticatedInboundSummaryScale/54000/shared (11.24s)
+    --- PASS: TestAuthenticatedInboundSummaryScale/108000/shared (23.01s)
+PASS
+ok  	github.com/mhsanaei/3x-ui/v3/internal/web/controller	34.455s

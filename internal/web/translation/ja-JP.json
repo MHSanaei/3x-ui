@@ -1248,6 +1248,7 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "設定の同期を保留中",
       "restartXray": "Xrayを再起動",
       "restartPanel": "パネルを再起動",
       "restartConfirmTitle": "{name}を再起動しますか？",

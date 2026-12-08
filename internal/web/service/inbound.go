@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -803,71 +804,16 @@ func canonicalizeStreamNetworkKey(streamSettings string) string {
 // bound; certificate paths are checked only where this host is the one opening them.
 func validateInboundBuildInput(inbound *model.Inbound) error {
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
-		return err
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := xray.CheckStreamBuildCost([]byte(inbound.StreamSettings)); err != nil {
-		return err
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if inbound.NodeID != nil {
 		return nil
 	}
-	return xray.CheckConfigCertFiles([]byte(inbound.StreamSettings))
-}
-
-// validateInboundTLSCertificates rejects incomplete TLS credentials before a save
-// can restart Xray. File paths belong to the node, so only presence is checked.
-func validateInboundTLSCertificates(streamSettings string) error {
-	if strings.TrimSpace(streamSettings) == "" {
-		return nil
-	}
-	var stream struct {
-		Security    string          `json:"security"`
-		TLSSettings json.RawMessage `json:"tlsSettings"`
-	}
-	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
-		return common.NewError("Invalid inbound stream settings: ", err)
-	}
-	if !strings.EqualFold(stream.Security, "tls") {
-		return nil
-	}
-	var settings struct {
-		Certificates []struct {
-			CertificateFile string   `json:"certificateFile"`
-			KeyFile         string   `json:"keyFile"`
-			Certificate     []string `json:"certificate"`
-			Key             []string `json:"key"`
-			Usage           string   `json:"usage"`
-		} `json:"certificates"`
-	}
-	if len(stream.TLSSettings) > 0 {
-		if err := json.Unmarshal(stream.TLSSettings, &settings); err != nil {
-			return common.NewError("Invalid inbound TLS settings: ", err)
-		}
-	}
-	hasServerCertificate := false
-	for i, cert := range settings.Certificates {
-		// Match Xray's file-over-inline precedence for each credential.
-		certificate := cert.CertificateFile
-		if certificate == "" {
-			certificate = strings.Join(cert.Certificate, "\n")
-		}
-		if strings.TrimSpace(certificate) == "" {
-			return common.NewErrorf("TLS certificate %d is missing. Configure a certificate file path or certificate content before saving the inbound.", i+1)
-		}
-		if strings.EqualFold(cert.Usage, "verify") {
-			continue
-		}
-		key := cert.KeyFile
-		if key == "" {
-			key = strings.Join(cert.Key, "\n")
-		}
-		if strings.TrimSpace(key) == "" {
-			return common.NewErrorf("TLS certificate %d is missing its private key. Configure a private key file path or private key content before saving the inbound.", i+1)
-		}
-		hasServerCertificate = true
-	}
-	if !hasServerCertificate {
-		return common.NewError("TLS requires a server certificate and private key. Configure an encipherment or issue certificate before saving the inbound.")
+	if err := xray.CheckInboundCertFiles([]byte(inbound.StreamSettings)); err != nil {
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundTLSInvalid)
 	}
 	return nil
 }
@@ -1390,21 +1336,22 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		return nil, false, err
 	}
 	if err := normalizeTuicSettings(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
 	// Normalize streamSettings based on protocol
 	s.normalizeStreamSettings(inbound)
-	if !s.FromNodeSync {
-		if err := validateInboundTLSCertificates(inbound.StreamSettings); err != nil {
+	if s.FromNodeSync {
+		if err := validatePushedInbound(inbound, nil); err != nil {
 			return inbound, false, err
 		}
-	} else if err := validatePushedInbound(inbound, nil); err != nil {
+	}
+	if err := validateEnabledInboundTLS(inbound); err != nil {
 		return inbound, false, err
 	}
 	if err := validateInboundEnvRefs(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := validateInboundBuildInput(inbound); err != nil {
 		return inbound, false, err
@@ -1541,7 +1488,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	}
 
 	if err := validateTuicClientEmails(inbound.Protocol, clients); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 
 	needRestart := false
@@ -1552,7 +1499,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 			return cErr
 		}
 		if conflict != nil {
-			return common.NewError(conflict.String())
+			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
 		}
 		markDirty := false
 		if err := tx.Omit("ClientStats").Save(inbound).Error; err != nil {
@@ -2006,6 +1953,12 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	if inbound.Enable == enable {
 		return false, nil
 	}
+	stream := inbound.StreamSettings
+	if enable {
+		if err := validateInboundTLSCertificates(stream, inbound.NodeID == nil); err != nil {
+			return false, err
+		}
+	}
 
 	db := database.GetDB()
 	changed := false
@@ -2017,7 +1970,8 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, id); err != nil {
 			return err
 		}
-		if differentInboundHosts(inbound.NodeID, stored.NodeID) || inbound.Tag != stored.Tag {
+		if differentInboundHosts(inbound.NodeID, stored.NodeID) || inbound.Tag != stored.Tag ||
+			(enable && stored.StreamSettings != stream) {
 			return inboundmove.ErrIdentityMismatch
 		}
 		inbound = &stored
@@ -2162,6 +2116,10 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	// Restore the stored NodeID before any host-scoped check so a node inbound
 	// stays scoped to its own node (the payload's nodeId is unreliable, often absent).
 	inbound.NodeID = oldInbound.NodeID
+	// Operator edits keep the persisted enable flag. Node pushes carry the desired flag.
+	if !s.FromNodeSync {
+		inbound.Enable = oldInbound.Enable
+	}
 	if err := s.validateNodeTrafficReset(inbound, oldInbound); err != nil {
 		return inbound, false, err
 	}
@@ -2169,32 +2127,26 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return nil, false, err
 	}
 	if err := normalizeTuicSettings(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := s.normalizeAmneziaWGSettings(inbound, oldInbound); err != nil {
 		return inbound, false, err
 	}
 	inbound.SubSortIndex = normalizeSubSortIndex(inbound.SubSortIndex)
 
-	if err := validateInboundBuildInput(inbound); err != nil {
-		return inbound, false, err
-	}
 	if err := validateInboundEnvRefs(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if s.FromNodeSync {
 		if err := validatePushedInbound(inbound, oldInbound); err != nil {
 			return inbound, false, err
 		}
 	}
-	// Grandfather a row that was already stored incomplete so it stays editable;
-	// only a save that breaks a previously valid TLS block is refused.
-	if !s.FromNodeSync {
-		if err := validateInboundTLSCertificates(inbound.StreamSettings); err != nil {
-			if validateInboundTLSCertificates(oldInbound.StreamSettings) == nil {
-				return inbound, false, err
-			}
-		}
+	if err := validateEnabledInboundTLS(inbound); err != nil {
+		return inbound, false, err
+	}
+	if err := validateInboundBuildInput(inbound); err != nil {
+		return inbound, false, err
 	}
 	// The node assignment is the stored one, so only a protocol change can
 	// introduce one; a row adopted from a node keeps the protocol it arrived with.
@@ -2233,6 +2185,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
 			return inboundmove.ErrIdentityMismatch
 		}
+		if !s.FromNodeSync && stored.Enable != oldInbound.Enable {
+			return common.NewError("Inbound enable state changed during the edit. Reload the inbound and try again.")
+		}
 		running := *stored
 		oldInbound = stored
 		storedFields, storedOK := settingsObject(stored.Settings)
@@ -2250,7 +2205,6 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				}
 				inbound.Settings, encoded = kept, true
 			}
-			inbound.Enable = stored.Enable
 		}
 		newClients, err := ParseInboundSettingsClients(inbound.Settings)
 		if err != nil {
@@ -2266,7 +2220,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			sameProtocolClients = storedClients
 		}
 		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
-			return err
+			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
 		if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
 			return err
@@ -2276,7 +2230,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			return cErr
 		}
 		if conflict != nil {
-			return common.NewError(conflict.String())
+			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
 		}
 		if err := s.updateClientTraffics(tx, inbound.Id, storedClients, newClients); err != nil {
 			return err
@@ -2416,11 +2370,15 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
 						return
 					}
-					// Removed first, a handler whose replacement the core's API cannot
-					// take would leave the inbound down until the restart.
-					if checker, ok := rt.(interface{ CheckAddInbound(*model.Inbound) error }); ok && runtimeInbound != nil {
-						if err2 := checker.CheckAddInbound(runtimeInbound); err2 != nil {
-							logger.Warning("Inbound", oldInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err2)
+					if inbound.Enable && runtimeInbound == nil {
+						return
+					}
+					add := func() error { return rt.AddInbound(context.Background(), runtimeInbound) }
+					if local, ok := rt.(*runtime.Local); ok && runtimeInbound != nil {
+						var err error
+						add, err = local.PrepareAddInbound(runtimeInbound)
+						if err != nil {
+							logger.Warning("Inbound", oldInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err)
 							needRestart = true
 							return
 						}
@@ -2431,7 +2389,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					if runtimeInbound == nil {
 						return
 					}
-					if err2 := rt.AddInbound(context.Background(), runtimeInbound); err2 == nil {
+					if err2 := add(); err2 == nil {
 						logger.Debug("Updated inbound added on", rt.Name(), ":", oldInbound.Tag)
 					} else {
 						logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)

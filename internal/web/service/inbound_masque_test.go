@@ -8,8 +8,20 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
-const masqueTestStream = `{"network":"masque","security":"tls","masqueSettings":{"path":"/.well-known/masque/ip/*/*/"},
-	"tlsSettings":{"alpn":["h3"],"certificates":[{"certificateFile":"/etc/ssl/certs/m.crt","keyFile":"/etc/ssl/private/m.key"}]}}`
+func masqueTestStream(t *testing.T) string {
+	t.Helper()
+	cert, key := writeTestCertificate(t)
+	stream := map[string]any{
+		"network":        "masque",
+		"security":       "tls",
+		"masqueSettings": map[string]string{"path": "/.well-known/masque/ip/*/*/"},
+		"tlsSettings": map[string]any{
+			"alpn":         []string{"h3"},
+			"certificates": []map[string]string{{"certificateFile": cert, "keyFile": key}},
+		},
+	}
+	return string(mustJSON(t, stream))
+}
 
 // GetXrayConfig rebuilds every inbound's users from the clients table; a MASQUE user
 // emitted without its password makes xray-core refuse the whole config at startup.
@@ -18,7 +30,7 @@ func TestGetXrayConfig_EmitsMasqueUserPasswords(t *testing.T) {
 	in := &model.Inbound{
 		Tag: "in-8443-masque", Enable: true, Listen: "127.0.0.1", Port: 8443, Protocol: model.MASQUE,
 		Settings:       `{"clients":[{"email":"ivy@example.test","password":"masque-pass-ivy","enable":true}],"address":["10.14.0.1/24"]}`,
-		StreamSettings: masqueTestStream,
+		StreamSettings: masqueTestStream(t),
 	}
 	if _, _, err := (&InboundService{}).AddInbound(in); err != nil {
 		t.Fatalf("AddInbound: %v", err)
@@ -65,7 +77,7 @@ func TestCreateClient_RefusesColonEmailOnMasque(t *testing.T) {
 	in := &model.Inbound{
 		Tag: "in-8443-masque", Enable: true, Listen: "127.0.0.1", Port: 8443, Protocol: model.MASQUE,
 		Settings:       `{"clients":[{"email":"ivy@example.test","password":"masque-pass-ivy","enable":true}],"address":["10.14.0.1/24"]}`,
-		StreamSettings: masqueTestStream,
+		StreamSettings: masqueTestStream(t),
 	}
 	if _, _, err := (&InboundService{}).AddInbound(in); err != nil {
 		t.Fatalf("AddInbound: %v", err)
