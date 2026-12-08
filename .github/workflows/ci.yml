@@ -613,9 +613,14 @@ jobs:
       - name: Run govulncheck
         run: govulncheck ./...
 
-  # Race + shuffle hygiene gate: data races and order-dependent tests fail the build.
-  race:
+  # Keep each package intact so shuffle still covers all tests in the package.
+  race-shards:
+    name: race-${{ matrix.shard }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [service, controller, subscription, remaining]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -624,12 +629,126 @@ jobs:
           cache: true
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
-      - name: Race + shuffle
+      - name: Discover and validate race package assignments
+        shell: bash
+        env:
+          RACE_SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
         run: |
-          go list ./... | grep -v '/frontend/node_modules/' > /tmp/go-packages.txt
-          # internal/web/service runs ~10x slower under -race and overruns the 10m default.
-          mapfile -t go_packages < /tmp/go-packages.txt
-          go test -race -shuffle=on -count=1 -timeout 25m "${go_packages[@]}"
+          go list ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/race-discovered.txt"
+          python3 - "$(go list -m)" <<'PY'
+          import os
+          from collections import Counter
+          from pathlib import Path
+          import sys
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          discovered = (root / "race-discovered.txt").read_text().splitlines()
+          module = sys.argv[1]
+          dedicated = {
+              "service": module + "/internal/web/service",
+              "controller": module + "/internal/web/controller",
+              "subscription": module + "/internal/sub",
+          }
+          shards = {name: [pkg] for name, pkg in dedicated.items()}
+          shards["remaining"] = [pkg for pkg in discovered if pkg not in dedicated.values()]
+          assigned = Counter(pkg for packages in shards.values() for pkg in packages)
+          expected = Counter(set(discovered))
+          if len(discovered) != len(expected) or assigned != expected:
+              raise SystemExit(
+                  "Race package coverage mismatch: "
+                  f"missing {list((expected - assigned).elements())}, "
+                  f"unexpected or duplicated {list((assigned - expected).elements())}"
+              )
+          if len(shards) != int(os.environ["SHARD_COUNT"]) or not all(shards.values()):
+              raise SystemExit("Race matrix and nonempty package assignments must match")
+          packages = shards[os.environ["RACE_SHARD"]]
+          (root / "race-packages.txt").write_text("\n".join(packages) + "\n")
+          print(f"Validated {len(discovered)} packages across {len(shards)} shards; running {len(packages)}")
+          PY
+
+      - name: Race + shuffle
+        shell: bash
+        run: |
+          mapfile -t go_packages < "$RUNNER_TEMP/race-packages.txt"
+          test "${#go_packages[@]}" -gt 0
+          go test -race -shuffle=on -count=1 -timeout 25m -json "${go_packages[@]}" 2>&1 |
+            tee "$RUNNER_TEMP/race-test.jsonl"
+
+      - name: Summarize race timings
+        if: ${{ always() }}
+        env:
+          RACE_SHARD: ${{ matrix.shard }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          log = Path(os.environ["RUNNER_TEMP"]) / "race-test.jsonl"
+          durations = {"packages": [], "tests": []}
+          if log.is_file():
+              with log.open() as events:
+                  for line in events:
+                      try:
+                          event = json.loads(line)
+                      except json.JSONDecodeError:
+                          continue
+                      if not isinstance(event, dict) or event.get("Action") not in ("pass", "fail"):
+                          continue
+                      if "Elapsed" not in event or "Package" not in event:
+                          continue
+                      package = event["Package"]
+                      test = event.get("Test")
+                      group = "tests" if test else "packages"
+                      name = f"{package}/{test}" if test else package
+                      durations[group].append((event["Elapsed"], name, event["Action"]))
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"### Race timings for {os.environ['RACE_SHARD']}", file=summary)
+              for group, entries in durations.items():
+                  print(f"\n#### Slowest {group}\n", file=summary)
+                  if not entries:
+                      print("No completed timing events.", file=summary)
+                      continue
+                  print("| Name | Seconds | Result |\n| --- | ---: | --- |", file=summary)
+                  for elapsed, name, status in sorted(entries, reverse=True)[:15]:
+                      label = name.replace("|", "&#124;").replace("\n", " ")
+                      print(f"| {label} | {elapsed:.3f} | {status} |", file=summary)
+          PY
+
+  # Keep the required Race and Node E2E checks stable. Matrix dependencies expose
+  # a summarized result, so require the latest execution of every named shard.
+  race:
+    if: ${{ always() }}
+    needs: race-shards
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    env:
+      REQUIRED_JOBS: '["race-service", "race-controller", "race-subscription", "race-remaining"]'
+    steps:
+      - &require-ci-shards
+        name: Require every shard to succeed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          if ! jq -e 'length > 0 and all(.[]; . == "success")' <<< "$DEPENDENCY_RESULTS" > /dev/null; then
+            echo "Required job results: $DEPENDENCY_RESULTS" >&2
+            exit 1
+          fi
+          # Keep successful jobs from earlier attempts on a partial rerun.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+            jq -e --argjson required "$REQUIRED_JOBS" '
+              [.[] | .jobs[]] as $jobs
+              | [$required[] as $name
+                 | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
+                 | select($latest.status != "completed" or $latest.conclusion != "success")
+                 | "\($name): \($latest.conclusion // $latest.status // "missing")"]
+              | if length == 0 then true else error(join("\n")) end
+            '
 
   # Build the panels, core and test runner once for all Node E2E shards.
   node-e2e-build:
@@ -677,11 +796,16 @@ jobs:
           from collections import Counter
 
           sqlite = {
-              "traffic": ["TestDepletionCutoffAcrossTwoNodes", "TestNodeGlobalTrafficHeartbeatChain"],
+              "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
-              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeBoundDeleteRecoversLiveRemnantAcrossUpgrade"],
+              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
               "crud-recovery": ["TestNodeMixedCreateConverges", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
-              "move-lifecycle": ["TestMoveInboundThroughAllHostsWithoutRestartingXray", "TestNodePanelRestartPreservesNodeAndMaster"],
+              "move-lifecycle": [
+                  "TestMoveInboundThroughAllHostsWithoutRestartingXray",
+                  "TestNodePanelRestartPreservesNodeAndMaster",
+                  "TestDepletionCutoffAcrossTwoNodes",
+                  "TestNodeBoundDeleteRecoversLiveRemnantAcrossUpgrade",
+              ],
           }
           postgres = {
               "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
@@ -844,39 +968,16 @@ jobs:
           echo "XUI_NODE_E2E_POSTGRES_DSN=postgres://postgres:postgres@127.0.0.1:$POSTGRES_PORT/postgres?sslmode=disable" >> "$GITHUB_ENV"
       - *node-e2e-tests
 
-  # Branch protection continues to require this one check. Inspect each shard
-  # since a matrix dependency exposes only a single summarized result.
   node-e2e:
     if: ${{ always() }}
     needs: [node-e2e-build, node-e2e-sqlite, node-e2e-postgres]
     runs-on: ubuntu-latest
     permissions:
       actions: read
+    env:
+      REQUIRED_JOBS: ${{ needs.node-e2e-build.outputs.required-jobs }}
     steps:
-      - name: Require the build and every Node E2E shard to succeed
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_RESULT: ${{ needs.node-e2e-build.result }}
-          SQLITE_RESULT: ${{ needs.node-e2e-sqlite.result }}
-          POSTGRES_RESULT: ${{ needs.node-e2e-postgres.result }}
-          REQUIRED_JOBS: ${{ needs.node-e2e-build.outputs.required-jobs }}
-        run: |
-          if [[ "$BUILD_RESULT" != success || "$SQLITE_RESULT" != success || "$POSTGRES_RESULT" != success ]]; then
-            echo "Node E2E results: build=$BUILD_RESULT sqlite=$SQLITE_RESULT postgres=$POSTGRES_RESULT" >&2
-            exit 1
-          fi
-          # Keep successful jobs from earlier attempts on a partial rerun,
-          # using the latest execution of each named shard.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
-            jq -e --argjson required "$REQUIRED_JOBS" '
-              [.[] | .jobs[]] as $jobs
-              | [$required[] as $name
-                 | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
-                 | select($latest.status != "completed" or $latest.conclusion != "success")
-                 | "\($name): \($latest.conclusion // $latest.status // "missing")"]
-              | if length == 0 then true else error(join("\n")) end
-            '
+      - *require-ci-shards
 
   # The core pinned in go.mod as a real child process, driven over its gRPC API.
   # A skip naming the binary means it was never handed over, so it fails the job.
