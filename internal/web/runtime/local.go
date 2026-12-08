@@ -177,34 +177,35 @@ func (l *Local) AddInbound(_ context.Context, ib *model.Inbound) error {
 		}
 		return err
 	}
+	add, err := l.PrepareAddInbound(ib)
+	if err != nil {
+		return err
+	}
+	return add()
+}
+
+// PrepareAddInbound snapshots the gRPC request before a caller removes a handler.
+func (l *Local) PrepareAddInbound(ib *model.Inbound) (func() error, error) {
 	config := ib.GenXrayInboundConfig()
 	body, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return l.withAPI(func(api *xray.XrayAPI) error {
-		err := api.AddInbound(body)
-		if err == nil && l.deps.InboundApplied != nil {
-			l.deps.InboundApplied(config)
-		} else if l.deps.InboundMayHaveBeenAdded != nil && xray.InboundAddMayHaveApplied(err) {
-			l.deps.InboundMayHaveBeenAdded(config)
-		}
-		return err
-	})
-}
-
-// CheckAddInbound reports why AddInbound could not hand ib to the core, without
-// touching the core: a replace asks it before removing the handler that still serves.
-func (l *Local) CheckAddInbound(ib *model.Inbound) error {
-	switch ib.Protocol {
-	case model.MTProto, model.AmneziaWG, model.TUIC:
-		return nil
-	}
-	body, err := json.MarshalIndent(ib.GenXrayInboundConfig(), "", "  ")
+	add, err := xray.PrepareAddInbound(body)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return xray.CheckAddInbound(body)
+	return func() error {
+		return l.withAPI(func(api *xray.XrayAPI) error {
+			err := add(api)
+			if err == nil && l.deps.InboundApplied != nil {
+				l.deps.InboundApplied(config)
+			} else if l.deps.InboundMayHaveBeenAdded != nil && xray.InboundAddMayHaveApplied(err) {
+				l.deps.InboundMayHaveBeenAdded(config)
+			}
+			return err
+		})
+	}, nil
 }
 
 func (l *Local) DelInbound(_ context.Context, ib *model.Inbound) error {
@@ -248,11 +249,16 @@ func (l *Local) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound) 
 	if oldIb.Protocol == model.TUIC || newIb.Protocol == model.TUIC {
 		return l.updateTuicInbound(ctx, oldIb, newIb)
 	}
-	_ = l.DelInbound(ctx, oldIb)
 	if !newIb.Enable {
+		_ = l.DelInbound(ctx, oldIb)
 		return nil
 	}
-	return l.AddInbound(ctx, newIb)
+	add, err := l.PrepareAddInbound(newIb)
+	if err != nil {
+		return err
+	}
+	_ = l.DelInbound(ctx, oldIb)
+	return add()
 }
 
 // updateMtprotoInbound applies an inbound update without the Del+Add sequence

@@ -179,13 +179,23 @@ func buildAddInboundRequest(inbound []byte) (*command.AddInboundRequest, error) 
 		logger.Debug("Failed to unmarshal inbound:", err)
 		return nil, err
 	}
-	if err := checkUntrustedBuildInput(conf.StreamSetting, inbound); err != nil {
+	if err := checkStreamBuildCost(conf.StreamSetting); err != nil {
+		return nil, err
+	}
+	if err := CheckInboundCertFiles(inbound); err != nil {
+		return nil, err
+	}
+	tlsPaths, err := snapshotInboundTLSFiles(conf.StreamSetting)
+	if err != nil {
 		return nil, err
 	}
 	localizeNoiseScripts(conf.StreamSetting)
 	config, err := conf.Build()
 	if err != nil {
 		logger.Debug("Failed to build inbound Detur:", err)
+		return nil, err
+	}
+	if err := restoreInboundTLSPaths(config, tlsPaths); err != nil {
 		return nil, err
 	}
 	request := &command.AddInboundRequest{Inbound: config}
@@ -195,30 +205,31 @@ func buildAddInboundRequest(inbound []byte) (*command.AddInboundRequest, error) 
 	return request, nil
 }
 
-// CheckAddInbound reports what would stop AddInbound before the request reaches the
-// core, so a caller replacing a running handler can ask before it removes that one.
-func CheckAddInbound(inbound []byte) error {
-	_, err := buildAddInboundRequest(inbound)
-	return err
+// PrepareAddInbound builds once so a replacement never reopens credentials after
+// the running handler is removed.
+func PrepareAddInbound(inbound []byte) (func(*XrayAPI) error, error) {
+	request, err := buildAddInboundRequest(inbound)
+	if err != nil {
+		return nil, err
+	}
+	return func(x *XrayAPI) error {
+		if x.HandlerServiceClient == nil {
+			return common.NewError("xray HandlerServiceClient is not initialized")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
+		defer cancel()
+		_, err := (*x.HandlerServiceClient).AddInbound(ctx, request)
+		return err
+	}, nil
 }
 
 // AddInbound adds a new inbound configuration to the Xray core via gRPC.
 func (x *XrayAPI) AddInbound(inbound []byte) error {
-	if x.HandlerServiceClient == nil {
-		return common.NewError("xray HandlerServiceClient is not initialized")
-	}
-	client := *x.HandlerServiceClient
-
-	request, err := buildAddInboundRequest(inbound)
+	add, err := PrepareAddInbound(inbound)
 	if err != nil {
 		return err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
-	defer cancel()
-	_, err = client.AddInbound(ctx, request)
-
-	return err
+	return add(x)
 }
 
 // InboundAddMayHaveApplied includes unclassified RPC errors from the core.
