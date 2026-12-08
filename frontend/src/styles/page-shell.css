@@ -75,16 +75,24 @@
 .xray-page .content-area,
 .settings-page .content-area,
 .nodes-page .content-area,
-.groups-page .content-area {
+.groups-page .content-area,
+.hosts-page .content-area {
   padding: 24px;
 }
 
 @media (max-width: 768px) {
+  /* Leave top clearance for the fixed mobile .drawer-handle (top: 12px, height: 40px). */
   .clients-page .content-area,
   .inbounds-page .content-area,
   .nodes-page .content-area,
-  .groups-page .content-area {
-    padding: 8px;
+  .groups-page .content-area,
+  .hosts-page .content-area {
+    padding: 60px 8px 8px;
+  }
+
+  .xray-page .content-area,
+  .settings-page .content-area {
+    padding: 60px 12px 12px;
   }
 }
 
@@ -215,16 +223,11 @@ body.dark .ant-dropdown-menu-item-divider {
   background: transparent;
 }
 
-.hosts-page .content-area {
-  padding: 24px;
-}
-
 .hosts-page .summary-card {
   padding: 16px;
 }
 
 @media (max-width: 768px) {
-  .hosts-page .content-area,
   .hosts-page .summary-card {
     padding: 8px;
   }

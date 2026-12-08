@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 )
 
@@ -107,8 +108,10 @@ func TestRemoteSnapshotRejectsUnknownPartialAndRecovers(t *testing.T) {
 		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
 		switch tick.Add(1) {
 		case 1:
+			w.Header().Set(wirecodec.ConfigLimitHeader, "1024")
 			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
 		case 2:
+			w.Header().Set(wirecodec.ConfigLimitHeader, "2048")
 			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"unknown","clients":[],"inboundTraffic":[]}}`)
 		default:
 			if req.URL.Query().Get("revision") != "" {
@@ -124,13 +127,22 @@ func TestRemoteSnapshotRejectsUnknownPartialAndRecovers(t *testing.T) {
 	if err != nil || first.Inbounds == nil || len(first.Inbounds) != 0 {
 		t.Fatalf("valid empty rejected: %+v %v", first, err)
 	}
+	if got := remote.inboundConfigLimit(); got != 1024 {
+		t.Fatalf("valid snapshot limit = %d", got)
+	}
 	bad, err := remote.FetchTrafficSnapshot(context.Background())
 	if bad != nil || err == nil || !strings.Contains(err.Error(), "no matching structure") {
 		t.Fatalf("unknown partial trusted: %+v %v", bad, err)
 	}
+	if got := remote.inboundConfigLimit(); got != 1024 {
+		t.Fatalf("invalid snapshot published limit = %d", got)
+	}
 	last, err := remote.FetchTrafficSnapshot(context.Background())
 	if err != nil || last.Inbounds == nil || last.StructuralRevision == first.StructuralRevision {
 		t.Fatalf("recovery failed: %+v %v", last, err)
+	}
+	if got := remote.inboundConfigLimit(); got != wirecodec.MaxDecodedConfigBytes {
+		t.Fatalf("missing advertisement did not restore default: %d", got)
 	}
 }
 

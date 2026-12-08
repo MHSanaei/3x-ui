@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -8,10 +9,12 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 )
 
-func hysteriaSalamanderStream(password string) string {
-	return `{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2},
-		"tlsSettings":{"alpn":["h3"],"certificates":[{"certificateFile":"/etc/ssl/h.crt","keyFile":"/etc/ssl/h.key"}]},
-		"finalmask":{"udp":[{"type":"salamander","settings":{"password":"` + password + `"}}]}}`
+func hysteriaSalamanderStream(t *testing.T, password string) string {
+	t.Helper()
+	cert, key := writeTestCertificate(t)
+	return fmt.Sprintf(`{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2},
+		"tlsSettings":{"alpn":["h3"],"certificates":[{"certificateFile":%q,"keyFile":%q}]},
+		"finalmask":{"udp":[{"type":"salamander","settings":{"password":%q}}]}}`, cert, key, password)
 }
 
 func hysteriaInbound(port int, stream string) *model.Inbound {
@@ -31,15 +34,15 @@ func TestSavePathsRefuseShortSalamanderPassword(t *testing.T) {
 		save func(t *testing.T) error
 	}{
 		{"add inbound", func(t *testing.T) error {
-			_, _, err := (&InboundService{}).AddInbound(hysteriaInbound(18443, hysteriaSalamanderStream("")))
+			_, _, err := (&InboundService{}).AddInbound(hysteriaInbound(18443, hysteriaSalamanderStream(t, "")))
 			return err
 		}},
 		{"update inbound", func(t *testing.T) error {
-			in, _, err := (&InboundService{}).AddInbound(hysteriaInbound(18444, hysteriaSalamanderStream("long-enough")))
+			in, _, err := (&InboundService{}).AddInbound(hysteriaInbound(18444, hysteriaSalamanderStream(t, "long-enough")))
 			if err != nil {
 				t.Fatalf("AddInbound: %v", err)
 			}
-			in.StreamSettings = hysteriaSalamanderStream("abc")
+			in.StreamSettings = hysteriaSalamanderStream(t, "abc")
 			_, _, err = (&InboundService{}).UpdateInbound(in)
 			return err
 		}},
@@ -62,7 +65,7 @@ func TestSavePathsRefuseShortSalamanderPassword(t *testing.T) {
 		}},
 		{"xray template inbound", func(t *testing.T) error {
 			return (&XraySettingService{}).SaveXraySetting(`{"inbounds":[{"tag":"hy","port":18446,"protocol":"hysteria",
-				"settings":{"version":2,"clients":[]},"streamSettings":` + hysteriaSalamanderStream("") + `}],
+				"settings":{"version":2,"clients":[]},"streamSettings":` + hysteriaSalamanderStream(t, "") + `}],
 				"outbounds":[{"protocol":"freedom","tag":"direct"}]}`)
 		}},
 		{"xray template outbound", func(t *testing.T) error {
