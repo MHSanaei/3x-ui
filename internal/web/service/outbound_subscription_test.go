@@ -1131,6 +1131,15 @@ func TestStoredOutboundsUnchanged(t *testing.T) {
 			name: "whitespace-tailed stored stays equal", stored: "[{\"tag\":\"a\"}]\n  ",
 			fresh: []any{map[string]any{"tag": "a"}}, unchanged: true,
 		},
+		{
+			// Only ASCII whitespace is ignorable: U+00A0 is a corrupt byte, not padding.
+			name: "NBSP-prefixed stored counts as changed", stored: "\u00A0[{\"tag\":\"a\"}]",
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
+		},
+		{
+			name: "NBSP-only stored counts as changed", stored: "\u00A0",
+			fresh: nil, unchanged: false,
+		},
 	} {
 		freshJSON := []byte(tc.freshRaw)
 		if tc.freshRaw == "" {
@@ -1438,11 +1447,9 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 	requests := 0
 	tickBlocked := make(chan struct{})
 	release := make(chan struct{})
-	// A failed assert after tickBlocked must not strand the held handler: the
-	// cleanup release is the only guarantee the suite does not hang on Close.
-	var releaseOnce sync.Once
-	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(closeRelease)
+	tickDone := make(chan struct{})
+	// LIFO-safe cleanup: the failure path releases the held handler and joins the
+	// tick goroutine before Server.Close runs, so an assert fails instead of freezing.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		switch requests {
@@ -1457,6 +1464,12 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		closeRelease()
+		<-tickDone
+	})
 
 	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
 	if err := database.GetDB().Create(sub).Error; err != nil {
@@ -1473,7 +1486,6 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 
 	var tickedRefreshed, tickedChanged int
 	var tickErr error
-	tickDone := make(chan struct{})
 	go func() {
 		defer close(tickDone)
 		tickedRefreshed, tickedChanged, tickErr = svc.RefreshAllEnabled()
@@ -1532,9 +1544,9 @@ func TestRefreshAllEnabledConcurrentManualRefreshReleaseOnFailure(t *testing.T) 
 	requests := 0
 	tickBlocked := make(chan struct{})
 	release := make(chan struct{})
-	var releaseOnce sync.Once
-	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(closeRelease)
+	tickDone := make(chan struct{})
+	// LIFO-safe cleanup: the failure path releases the held handler and joins the
+	// tick goroutine before Server.Close runs, so an assert fails instead of freezing.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		switch requests {
@@ -1549,6 +1561,12 @@ func TestRefreshAllEnabledConcurrentManualRefreshReleaseOnFailure(t *testing.T) 
 		}
 	}))
 	t.Cleanup(server.Close)
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		closeRelease()
+		<-tickDone
+	})
 
 	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
 	if err := database.GetDB().Create(sub).Error; err != nil {
@@ -1565,7 +1583,6 @@ func TestRefreshAllEnabledConcurrentManualRefreshReleaseOnFailure(t *testing.T) 
 
 	var tickedRefreshed, tickedChanged int
 	var tickErr error
-	tickDone := make(chan struct{})
 	go func() {
 		defer close(tickDone)
 		tickedRefreshed, tickedChanged, tickErr = svc.RefreshAllEnabled()
@@ -1629,9 +1646,9 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 	requests := 0
 	started := make(chan struct{})
 	release := make(chan struct{})
-	var releaseOnce sync.Once
-	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(closeRelease)
+	tickDone := make(chan struct{})
+	// LIFO-safe cleanup: the failure path releases the held handler and joins the
+	// tick goroutine before Server.Close runs, so an assert fails instead of freezing.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		if requests == 1 {
@@ -1641,6 +1658,12 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 		_, _ = w.Write([]byte(node))
 	}))
 	t.Cleanup(server.Close)
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		closeRelease()
+		<-tickDone
+	})
 
 	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
 	if err := database.GetDB().Create(sub).Error; err != nil {
@@ -1649,7 +1672,6 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 	svc := &OutboundSubscriptionService{}
 
 	var tickedRefreshed, tickedChanged int
-	tickDone := make(chan struct{})
 	go func() {
 		defer close(tickDone)
 		tickedRefreshed, tickedChanged, _ = svc.RefreshAllEnabled()
@@ -1663,8 +1685,6 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 	// A real admin edit during the download: on a blank pair rewriteStoredPrefix
 	// returns early, so only the fetch inputs change on the row.
 	if err := svc.Update(sub.Id, "new-remark", server.URL, "changed-", "new-agent", true, 600, true, false, false); err != nil {
-		closeRelease()
-		<-tickDone
 		t.Fatalf("admin reconfigure during the fetch: %v", err)
 	}
 	closeRelease()

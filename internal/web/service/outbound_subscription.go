@@ -498,7 +498,7 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 func storedOutboundsUnchanged(stored string, freshJSON []byte) bool {
 	// Both sides are this code's own deterministic json.Marshal output: equal bytes
 	// are equal documents, and only differing pairs need the canonical compare.
-	trimmed := strings.TrimSpace(stored)
+	trimmed := strings.Trim(stored, " \t\r\n") // only JSON whitespace is ignorable; an NBSP-prefixed column is corrupt, not blank.
 	if bytes.Equal([]byte(trimmed), freshJSON) {
 		return true
 	}
