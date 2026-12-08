@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,11 +36,13 @@ type updateUserForm struct {
 // "unchanged", so clearing needs its own signal — see #5724).
 type updateSettingForm struct {
 	entity.AllSetting
-	TwoFactorCode        string `json:"twoFactorCode" form:"twoFactorCode"`
-	ClearTgBotToken      bool   `json:"clearTgBotToken" form:"clearTgBotToken"`
-	ClearLdapPassword    bool   `json:"clearLdapPassword" form:"clearLdapPassword"`
-	ClearSmtpPassword    bool   `json:"clearSmtpPassword" form:"clearSmtpPassword"`
-	ClearDiscordBotToken bool   `json:"clearDiscordBotToken" form:"clearDiscordBotToken"`
+	TwoFactorCode         string `json:"twoFactorCode" form:"twoFactorCode"`
+	ClearTgBotToken       bool   `json:"clearTgBotToken" form:"clearTgBotToken"`
+	ClearLdapPassword     bool   `json:"clearLdapPassword" form:"clearLdapPassword"`
+	ClearSmtpPassword     bool   `json:"clearSmtpPassword" form:"clearSmtpPassword"`
+	ClearDiscordBotToken  bool   `json:"clearDiscordBotToken" form:"clearDiscordBotToken"`
+	ClearWechatWebhookURL bool   `json:"clearWechatWebhookURL" form:"clearWechatWebhookURL"`
+	ClearWechatToken      bool   `json:"clearWechatToken" form:"clearWechatToken"`
 }
 
 type validateRegexForm struct {
@@ -80,7 +83,9 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/apiTokens/setEnabled/:id", a.setApiTokenEnabled)
 	g.POST("/testSmtp", a.testSmtp)
 	g.POST("/testTgBot", a.testTgBot)
+	g.POST("/tgBotCapabilities", a.tgBotCapabilities)
 	g.POST("/testDiscord", a.testDiscord)
+	g.POST("/testWechat", a.testWechat)
 }
 
 func (a *SettingController) validateRegex(c *gin.Context) {
@@ -151,10 +156,12 @@ func (a *SettingController) updateSetting(c *gin.Context) {
 		}
 	}
 	err := a.settingService.UpdateAllSetting(allSetting, service.SecretClears{
-		TgBotToken:      form.ClearTgBotToken,
-		LdapPassword:    form.ClearLdapPassword,
-		SmtpPassword:    form.ClearSmtpPassword,
-		DiscordBotToken: form.ClearDiscordBotToken,
+		TgBotToken:       form.ClearTgBotToken,
+		LdapPassword:     form.ClearLdapPassword,
+		SmtpPassword:     form.ClearSmtpPassword,
+		DiscordBotToken:  form.ClearDiscordBotToken,
+		WechatWebhookURL: form.ClearWechatWebhookURL,
+		WechatToken:      form.ClearWechatToken,
 	})
 	if err == nil && twoFactorErr == nil && !oldTwoFactor && allSetting.TwoFactorEnable {
 		if bumpErr := a.userService.BumpLoginEpoch(); bumpErr != nil {
@@ -187,6 +194,9 @@ func (a *SettingController) updateSetting(c *gin.Context) {
 		if discordChanged {
 			reloadDiscordFunc()
 		}
+	}
+	if err == nil && reloadWechatFunc != nil {
+		reloadWechatFunc()
 	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 }
@@ -225,8 +235,13 @@ func (a *SettingController) updateUser(c *gin.Context) {
 
 // restartPanel restarts the panel service after a delay.
 func (a *SettingController) restartPanel(c *gin.Context) {
+	answer := entity.PanelRestart{TLS: c.Request.TLS != nil, NextTLS: a.settingService.DirectHTTPSConfigured()}
+	if addr, ok := c.Request.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+		answer.Port = addr.Port
+	}
+	answer.NextPort, _ = a.settingService.GetListenPort()
 	err := a.panelService.RestartPanel(time.Second * 3)
-	jsonMsg(c, I18nWeb(c, "pages.settings.restartPanelSuccess"), err)
+	jsonMsgObj(c, I18nWeb(c, "pages.settings.restartPanelSuccess"), answer, err)
 }
 
 // getDefaultXrayConfig retrieves the default Xray configuration.
@@ -347,6 +362,42 @@ func (a *SettingController) testTgBot(c *gin.Context) {
 	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.tgBotNotRunning"), errors.New("bot not started"))
 }
+
+// tgBotCapabilities reports what the bot can do. Inline mode is a BotFather
+// switch the API can read but never set, so the panel warns when lists can't open.
+func (a *SettingController) tgBotCapabilities(c *gin.Context) {
+	enabled, err := a.settingService.GetTgbotEnabled()
+	if err != nil || !enabled {
+		jsonMsg(c, I18nWeb(c, "pages.settings.tgBotNotEnabled"), errors.New("telegram bot disabled"))
+		return
+	}
+	if tgCapsFunc == nil {
+		jsonMsg(c, I18nWeb(c, "pages.settings.tgBotNotRunning"), errors.New("bot not started"))
+		return
+	}
+	caps, err := tgCapsFunc()
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.settings.tgTestFailed")+": "+err.Error(), err)
+		return
+	}
+	jsonObj(c, caps, nil)
+}
+
+// TgBotCapabilities is the browser-safe shape of the bot's own capabilities.
+type TgBotCapabilities struct {
+	InlineEnabled bool `json:"inlineEnabled" example:"true"`
+	// GroupPrivacy off means the bot reads every group message; when it is on,
+	// a bare /start in a group is invisible to the bot.
+	GroupPrivacy bool   `json:"groupPrivacy" example:"false"`
+	Username     string `json:"username" example:"xui_bot"`
+	Running      bool   `json:"running" example:"true"`
+}
+
+// tgCapsFunc is wired from the web layer; importing tgbot here is circular.
+var tgCapsFunc func() (TgBotCapabilities, error)
+
+// SetTgBotCapsFunc registers the capability probe.
+func SetTgBotCapsFunc(fn func() (TgBotCapabilities, error)) { tgCapsFunc = fn }
 
 // testTgFunc is set from web layer to test Telegram sending without circular imports.
 var testTgFunc func() error

@@ -1,6 +1,6 @@
 # GEMINI.md
 
-本仓库（`TEAMO233/3x-ui`，当前版本 `3.10.0-teamo.1`，见 `internal/config/version`）的 AI 代理开发与运维操作手册。更详尽的参考文档：
+本仓库（`TEAMO233/3x-ui`，当前版本 `3.12.0-teamo.1`，见 `internal/config/version`）的 AI 代理开发与运维操作手册。更详尽的参考文档：
 
 - `docs/architecture.md`：请求链路、定时任务总表、按症状定位文件索引与分层规则（不确定文件位置时直接查阅，不要盲猜）。
 - `CONTRIBUTING.md` / `frontend/CLAUDE.md`：本地环境搭建、前端详细规范与 Storybook 工作流。
@@ -23,7 +23,7 @@
 ## 2. 技术栈与运行时模型
 
 ### 后端
-- **语言与核心框架**：Go `1.27.2`（`go.mod`）、Gin `v1.12`、GORM `v1.31`、`robfig/cron/v3`（秒级调度，默认挂载 `SkipIfStillRunning` + `Recover`）、`gorilla/websocket`、`nicksnyder/go-i18n/v2`、`mymmrac/telego`（Telegram Bot）、Discord REST/Gateway v10、`gopsutil/v4`。
+- **语言与核心框架**：Go `1.27.4`（`go.mod`）、Gin `v1.12`、GORM `v1.31`、`robfig/cron/v3`（秒级调度，默认挂载 `SkipIfStillRunning` + `Recover`）、`gorilla/websocket`、`nicksnyder/go-i18n/v2`、`mymmrac/telego`（Telegram Bot）、Discord REST/Gateway v10、`modelcontextprotocol/go-sdk`（内置 MCP Server，`/panel/api/mcp`，默认关闭）、`gopsutil/v4`。
 - **数据库**：
   - 默认 SQLite（`github.com/mattn/go-sqlite3`，Linux 默认 `/etc/x-ui/x-ui.db`，Windows 默认在可执行文件目录）。**依赖 CGo，必须具备 C 编译器，`CGO_ENABLED=0` 无法编译。**
   - 可选 PostgreSQL（`XUI_DB_TYPE=postgres` + `XUI_DB_DSN`），方言差异集中于 `internal/database/dialect.go`。
@@ -37,7 +37,7 @@
     2. **TUIC v5**（`internal/tuic/`）：基于 `github.com/apernet/quic-go` 的进程内 QUIC 服务器 + `socks_bridge.go` 与本地流量计量。
 
 ### 前端（`frontend/`）
-- **核心栈**：React 19 + Ant Design 6 + TypeScript 7（strict）+ Vite `8.3.4`（精确锁版本）+ React Router 8 + TanStack Query 5 + React Hook Form 7 + Zod 4 + CodeMirror 6 + uPlot。
+- **核心栈**：React 19 + Ant Design 6 + TypeScript 7（strict）+ Vite `8.4.0`（精确锁版本）+ React Router 8 + TanStack Query 5 + React Hook Form 7 + Zod 4 + CodeMirror 6 + uPlot。
 - **工具链**：Node `26`（`.nvmrc`）、npm `11+`、`oxlint` + `oxfmt` + `vitest` 5（`unit` / `components`(jsdom) / `storybook`(Playwright Chromium) 三个 project）+ `msw` 3 + Storybook 10。
 - **构建与嵌入**：产出 3 个独立 HTML 入口到 `internal/web/dist/`（gitignored），经 `internal/web/web.go` 的 `//go:embed all:dist` 嵌入 Go 二进制：
   - `index.html`：管理面板 SPA（`src/main.tsx`，路由挂载于 `{basePath}/panel`，懒加载页面）
@@ -81,7 +81,8 @@
 │   │   ├── runtime/              # ⭐ Local（本机 gRPC）与 Remote（mTLS/pin/verify/skip HTTPS）统一分发接口
 │   │   ├── job/                  # 后台定时任务（流量采集、IP 限流、节点心跳/同步、协议对账、重置与清理）
 │   │   ├── middleware/           # 安全头、请求体限制、域名校验、CSRF、zstd+SHA-256 配置信封
-│   │   ├── locale/ + translation/# i18n 加载器与 13 个共享语言 JSON（前后端共用）
+│   │   ├── mcp/                  # 内置 MCP Server（/panel/api/mcp，受 API token 作用域控制，默认关闭）
+│   │   ├── locale/ + translation/# i18n 加载器与 14 个共享语言 JSON（前后端共用）
 │   │   ├── entity/ / session/ / network/ / global/ / websocket/
 │   │   └── dist/                 # ⚠️ Vite 构建产物（gitignored，禁止手改）
 │   ├── nodee2e/                  # 真实双进程 Master + Node 同步端到端测试
@@ -123,21 +124,21 @@
    - Step 1：在 `internal/web/controller/` 注册路由后，同步维护 `frontend/src/pages/api-docs/endpoints.ts`（覆盖 `/panel/api/*` 及 `routes_contract_test.go` 声明的会话/WS 路由；`TestRouteRegistryContract` 双向校验漏记与过期项）。
    - Step 2：新增跨 API 边界的 Go struct 必须加入 `tools/openapigen/main.go` 的 `StructAllow` 白名单，并通过 struct tag `example:"..."` 提供示例（不要手写示例）。
    - Step 3：执行 `make gen` 刷新 `frontend/src/generated/*` 与 `frontend/public/openapi.json`。
-   - Step 4（**CI 不自动检查，极易遗漏**）：将 `frontend/public/openapi.json` 复制到 `docs/public/openapi.json`，并运行 `cd docs && pnpm gen:api` 更新 `docs/content/docs/en/reference/api/`。
+   - Step 4（`make docs-openapi-check` 校验 OpenAPI 一致性，MDX 需手动刷新）：将 `frontend/public/openapi.json` 复制到 `docs/public/openapi.json`，并运行 `cd docs && pnpm gen:api` 更新 `docs/content/docs/en/reference/api/`。
 4. **数据库模型变更与双库兼容**
    - 修改 `internal/database/model/` 必须在 `internal/database/db.go`（必要时含 `internal/database/migrate_data.go`）编写兼容存量数据的迁移。
    - **没有独立迁移文件，也没有 down-migration**：升级必须保留存量运维数据、容忍旧行零值/旧 JSON 形态，且在 SQLite 与 PostgreSQL 上行为一致。
    - `Inbound.Settings` / `StreamSettings` / `Sniffing` 为原始 JSON 字符串列，校验与结构演化在 service 及 `internal/xray/` 中处理。
 5. **i18n 双向强一致**
-   - 翻译词条统一存放在 `internal/web/translation/` 下的全部 **13 个 JSON**（Go 与前端共享），插值使用单花括号 `{var}`（非 `{{var}}`）。
-   - 新增英文 key 必须**同一提交**写入全部 13 个 locale 文件并在 Go 或 `frontend/src` 中被引用；`frontend/src/test/i18n-dead-keys.test.ts` 对缺键与死键双向报错。
+   - 翻译词条统一存放在 `internal/web/translation/` 下的全部 **14 个 JSON**（Go 与前端共享），插值使用单花括号 `{var}`（非 `{{var}}`）。
+   - 新增英文 key 必须**同一提交**写入全部 14 个 locale 文件并在 Go 或 `frontend/src` 中被引用；`frontend/src/test/i18n-dead-keys.test.ts` 对缺键与死键双向报错。
    - 涉及波斯语（`fa-IR`）/ 阿拉伯语（`ar-EG`）文本时，将代码标识符独立成行以保证 RTL 可读性。
 6. **多端协议与线格式同步**
    - 分享链接/订阅存在三套独立实现：Go（`internal/util/link/` + `internal/sub/`）、前端（`frontend/src/lib/xray/`）、文档站（`docs/lib/xray/`）。
    - AmneziaWG 3.1 混淆参数存在 Go（`internal/amneziawg/params.go`）与 TS（`frontend/src/lib/xray/amneziawg-obfuscation.ts`）两套实现。
    - 修改任何发往 Xray/mihomo/sing-box/mtg-multi/GOST 的线格式或链接参数时，必须跨实现核对并检查下游客户端兼容性。
 7. **禁止手改生成文件**
-   - 禁止直接编辑 `frontend/src/generated/*`、`internal/web/dist/*`、`frontend/public/openapi.json`；升级 `msw` 时须同步更新 `frontend/public/mockServiceWorker.js`（由 `make msw-worker-check` 校验）。
+   - 禁止直接编辑 `frontend/src/generated/*`、`internal/web/dist/*`、`frontend/public/openapi.json`、`docs/public/openapi.json`。
 
 ---
 
@@ -188,7 +189,7 @@
 ### 常用命令速查
 
 ```bash
-# 完整本地 PR 门禁（等同主要 CI 检查：gen-check + lint + format-check + typecheck + msw-worker-check + test + build + build-storybook）
+# 完整本地 PR 门禁（等同主要 CI 检查：gen-check + lint + format-check + typecheck + test + build + build-storybook + docs-openapi-check）
 make verify
 
 # 单独步骤

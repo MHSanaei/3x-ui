@@ -102,9 +102,7 @@ func (s *DiscordService) BuildReport(ctx context.Context, server ServerProvider,
 	}
 
 	tr := translator(s.settingService)
-	days := status.Uptime / 86400
-	hours := (status.Uptime % 86400) / 3600
-	uptimeStr := tr("discord.values.uptime", "Days=="+fmt.Sprint(days), "Hours=="+fmt.Sprint(hours))
+	uptimeStr := formatStatusUptime(status, tr)
 
 	ramStr := fmt.Sprintf("%s / %s", common.FormatTraffic(int64(status.Mem.Current)), common.FormatTraffic(int64(status.Mem.Total)))
 	trafficStr := tr("discord.values.traffic",
@@ -112,6 +110,9 @@ func (s *DiscordService) BuildReport(ctx context.Context, server ServerProvider,
 		"Down=="+common.FormatTraffic(int64(status.NetTraffic.Recv)),
 		"Total=="+common.FormatTraffic(int64(status.NetTraffic.Sent+status.NetTraffic.Recv)),
 	)
+	if !status.MetricAvailable("netTraffic") {
+		trafficStr = tr("pages.settings.networkTrafficUnavailable")
+	}
 	load1, load2, load3 := 0.0, 0.0, 0.0
 	if len(status.Loads) > 0 {
 		load1 = status.Loads[0]
@@ -238,4 +239,12 @@ func getInterfaceIPs() (ipv4, ipv6 string) {
 		}
 	}
 	return strings.Join(v4s, ", "), strings.Join(v6s, ", ")
+}
+
+// formatStatusUptime is shared by scheduled reports and the status command.
+func formatStatusUptime(status *service.Status, tr func(string, ...string) string) string {
+	if !status.MetricAvailable("uptime") {
+		return "—"
+	}
+	return tr("discord.values.uptime", "Days=="+fmt.Sprint(status.Uptime/86400), "Hours=="+fmt.Sprint((status.Uptime%86400)/3600))
 }

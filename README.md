@@ -28,7 +28,7 @@
 - 对每个客户端在每个入站上分别设置上传、下载 Mbps，保持原有身份绑定和 GOST 转发实现。
 - 支持本机 VLESS、VMess、Trojan 的 TCP/WS/gRPC/HTTPUpgrade/XHTTP 等传输，以及 Shadowsocks TCP/UDP；远程入站需在实际承载该入站的面板设置。
 - 订阅自动使用该客户端的专属限速端口，保留故障恢复、状态展示、删除/解绑后的端口与进程回收。
-- 用户级限速已随 v3.10.0 同步基线保留，并继续由本分支维护。
+- 用户级限速已随 v3.12.0 同步基线保留，并继续由本分支维护。
 
 ### 一键推荐协议模板
 
@@ -82,7 +82,9 @@
 - **出站与路由**：WARP、NordVPN、自定义路由规则、负载均衡和出站代理链。
 - **内置订阅服务器**：支持多种订阅格式和自定义订阅页面模板。
 - **Telegram 机器人**：用于远程监控和管理。
-- **RESTful API**：提供面板内置 Swagger 文档。
+- **内置 MCP 服务器与 RESTful API**：支持按作用域和有效期签发的 API 令牌、内置 Swagger 文档以及默认关闭的 `/panel/api/mcp` 代理管理接口。
+- **多设备 WireGuard 与内核态 AmneziaWG**：单客户端支持多设备 WireGuard 配置热更新，AmneziaWG 支持嵌入式与 Linux 内核数据面。
+- **14 种界面语言与 PWA**：支持 14 种语言（含简体中文、繁体中文、斯洛伐克语等）及暗/亮主题，可作为 PWA 安装。
 - **数据库支持**：SQLite（默认）和 PostgreSQL。
 - **Fail2ban 集成**：用于执行按客户端的 IP 限制。
 
@@ -119,9 +121,9 @@ Every release asset is published with a `.sha256` sum next to it. Both `install.
 
 For full documentation — installation, configuration, operations, and the complete API reference — visit **[docs.sanaei.dev](https://docs.sanaei.dev)**.
 
-当前合并分支基于 Fourgetu 已完成上游同步并验证的 `v3.10.0` 基线；TEAMO233 对应版本尚未在本仓库发布，发布状态以 [Releases](https://github.com/TEAMO233/3x-ui/releases) 为准。
+当前同步分支基于上游 `MHSanaei/3x-ui` `v3.12.0` 稳定版并保留 TEAMO233/Fourgetu 分支定制；发布状态以 [Releases](https://github.com/TEAMO233/3x-ui/releases) 为准。
 
-兼容处理和验证结果见 [v3.10.0 同步记录](docs/upstream-v3.10.0-sync.md)。构建要求：Go 1.27.2、Node 26 / npm 11、CGO C 编译器；Xray 使用官方 v26.10.10。
+构建要求：Go 1.27.4、Node 26 / npm 11、CGO C 编译器；Xray 使用官方 v26.11.9。Windows 发布包可执行文件已随上游更名为 `3x-ui.exe`。
 
 升级时需要同步升级各节点。官方新增 systemd 沙箱：默认限速配置位于允许写入的数据库目录中；如果用 `XUI_GOST_CONFIG_PATH` 指向该目录之外，请将配置所在目录加入本机 `20-local.conf` 的 `ReadWritePaths=`。使用私有 CA 的出站应启用官方的“Use system CA”。
 
@@ -206,6 +208,12 @@ The complete list is on the [environment variables reference](https://docs.sanae
 
 本项目基于 GPL v3 开源协议发布。
 
+## 支持语言
+
+面板界面提供 14 种语言：
+
+English · فارسی · العربية · 中文（简体） · 中文（繁體） · Español · Русский · Українська · Türkçe · Tiếng Việt · 日本語 · Bahasa Indonesia · Português (Brasil) · Slovenčina
+
 ## 致谢
 
 - [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui)
@@ -224,6 +232,7 @@ Tools and integrations built by the community around 3x-ui.
 
 - [terraform-provider-3x-ui](https://github.com/batonogov/terraform-provider-threexui) (License: **MIT**): _Manage inbounds, clients, panel settings, and Xray configuration as code with Terraform / OpenTofu._
 - [3X-UI Manager](https://github.com/yukh975/3X-UI-Manager) (License: **MIT**): _Native Android client for 3x-ui — dashboard, inbounds, clients with QR sharing, nodes and multi-panel management. Available on F-Droid._
+- [3x-ui-exporter](https://github.com/nike38rus/3x-ui-exporter) (License: **MIT**): _Lightweight Prometheus exporter and Grafana dashboard for 3x-ui and Xray Core — real-time traffic throughput, active clients, open sockets, balancers, and latency health._
 
 ## Support project
 

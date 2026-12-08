@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -93,6 +95,15 @@ func TestIntentionalStopDoesNotRecordExitError(t *testing.T) {
 	}
 	if result := p.GetResult(); result != "" {
 		t.Fatalf("GetResult after intentional stop = %q, want empty", result)
+	}
+}
+
+func TestStopWhenNotRunningReturnsErrXrayNotRunning(t *testing.T) {
+	initProcessTestLogger(t)
+
+	p := NewProcess(&Config{})
+	if err := p.Stop(); !errors.Is(err, ErrXrayNotRunning) {
+		t.Fatalf("Stop() on unstarted process err = %v, want ErrXrayNotRunning", err)
 	}
 }
 
@@ -206,5 +217,47 @@ func markProcessHelperReady(t *testing.T) {
 	}
 	if err := os.WriteFile(readyPath, []byte("ready"), 0o644); err != nil {
 		t.Fatalf("write helper ready file: %v", err)
+	}
+}
+
+func TestManagedCoreLogsUnexpectedExitWithPIDAndStatus(t *testing.T) {
+	initProcessTestLogger(t)
+	for _, tc := range []struct {
+		name, command, field string
+		args                 []string
+		kill                 bool
+	}{
+		{name: "external signal", command: "sleep", args: []string{"60"}, kill: true, field: "signal=killed"},
+		{name: "clean child exit", command: "true", field: "exit_code=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core := NewProcess(nil)
+			cmd := exec.Command(tc.command, tc.args...)
+			if err := core.startCommand(cmd); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = core.Stop() })
+			if tc.kill {
+				if err := cmd.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := core.waitForExit(3 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+			matches := 0
+			for _, line := range xuilogger.GetLogs(32, "WARNING") {
+				if strings.Contains(line, "xray_lifecycle event=unexpected_exit origin=child reason=process_exit") &&
+					strings.Contains(line, " old_pid="+strconv.Itoa(cmd.Process.Pid)+" new_pid=0 ") {
+					matches++
+					if !strings.Contains(line, tc.field) {
+						t.Errorf("unexpected exit lacked %q: %s", tc.field, line)
+					}
+				}
+			}
+			if matches != 1 {
+				t.Fatalf("unexpected exit entries for PID %d = %d, want 1", cmd.Process.Pid, matches)
+			}
+		})
 	}
 }

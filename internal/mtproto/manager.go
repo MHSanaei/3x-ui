@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -58,9 +59,12 @@ type Instance struct {
 	// fair-share algorithm; zero disables throttling.
 	ThrottleMaxConnections int
 
-	// PublicIPv4/PublicIPv6 pin the proxy's reachable address the Telegram
-	// middle proxy needs when clients carry advertising tags; they are omitted
-	// when empty so mtg auto-detects, and a change forces a restart.
+	// PendingHandshakesMaxPerIP caps unauthenticated handshakes held open by one
+	// client IP (mtg-multi >= 1.16.0); zero leaves the limit off.
+	PendingHandshakesMaxPerIP int
+
+	// PublicIPv4/PublicIPv6 are the address Telegram's middle proxy sees for ad-tagged clients.
+	// Empty leaves mtg on its socket's local address, wrong behind NAT; a change forces a restart.
 	PublicIPv4 string
 	PublicIPv6 string
 
@@ -93,6 +97,7 @@ func (inst Instance) structuralFingerprint() string {
 		strconv.Itoa(inst.FrontingPort),
 		strconv.FormatBool(inst.FrontingProxyProtocol),
 		strconv.Itoa(inst.ThrottleMaxConnections),
+		strconv.Itoa(inst.PendingHandshakesMaxPerIP),
 		strconv.FormatBool(inst.RouteThroughXray),
 		strconv.Itoa(inst.XrayRoutePort),
 		inst.PublicIPv4,
@@ -124,9 +129,22 @@ type Traffic struct {
 	Down  int64
 }
 
+// FrontedTraffic is what an mtg process relayed to its fronting target since the
+// previous scrape. No client owns these bytes; only the inbound does.
+type FrontedTraffic struct {
+	Tag  string
+	Up   int64
+	Down int64
+}
+
 type clientCounters struct {
 	up   int64
 	down int64
+}
+
+// since returns the growth over prev; a counter that went backwards counts as none.
+func (c clientCounters) since(prev clientCounters) (up, down int64) {
+	return max(c.up-prev.up, 0), max(c.down-prev.down, 0)
 }
 
 type managed struct {
@@ -137,6 +155,9 @@ type managed struct {
 	apiPort      int
 	apiToken     string
 	last         map[string]clientCounters
+	fronted      clientCounters
+	// ips is replaced whole on every scrape and never edited, so readers may share it.
+	ips map[string]map[string]int64
 }
 
 // Manager owns the set of running mtg processes keyed by inbound id.
@@ -164,8 +185,9 @@ func GetManager() *Manager {
 // InstanceFromInbound derives a desired Instance from an mtproto inbound,
 // building one named secret per active client. Secrets are healed on save (see
 // normalizeMtprotoSecret) and by the migration, so they are read as-is here to
-// keep the fingerprint stable across reconciles. Returns false when the inbound
-// is not a usable mtproto inbound or has no active client secret to serve.
+// keep the fingerprint stable across reconciles; a client whose stored values
+// mtg could not parse is left out (see usableAdTag). Returns false when the
+// inbound is not a usable mtproto inbound or has no active client secret to serve.
 func InstanceFromInbound(ib *model.Inbound) (Instance, bool) {
 	if ib == nil || ib.Protocol != model.MTProto {
 		return Instance{}, false
@@ -179,13 +201,14 @@ func InstanceFromInbound(ib *model.Inbound) (Instance, bool) {
 			Port          int    `json:"port"`
 			ProxyProtocol bool   `json:"proxyProtocol"`
 		} `json:"domainFronting"`
-		PreferIP               string `json:"preferIp"`
-		ThrottleMaxConnections int    `json:"throttleMaxConnections"`
-		RouteThroughXray       bool   `json:"routeThroughXray"`
-		RouteXrayPort          int    `json:"routeXrayPort"`
-		PublicIPv4             string `json:"publicIpv4"`
-		PublicIPv6             string `json:"publicIpv6"`
-		Clients                []struct {
+		PreferIP                  string `json:"preferIp"`
+		ThrottleMaxConnections    int    `json:"throttleMaxConnections"`
+		PendingHandshakesMaxPerIP int    `json:"pendingHandshakesMaxPerIp"`
+		RouteThroughXray          bool   `json:"routeThroughXray"`
+		RouteXrayPort             int    `json:"routeXrayPort"`
+		PublicIPv4                string `json:"publicIpv4"`
+		PublicIPv6                string `json:"publicIpv6"`
+		Clients                   []struct {
 			Email      string `json:"email"`
 			Secret     string `json:"secret"`
 			AdTag      string `json:"adTag"`
@@ -199,15 +222,15 @@ func InstanceFromInbound(ib *model.Inbound) (Instance, bool) {
 	}
 	secrets := make([]SecretEntry, 0, len(parsed.Clients))
 	for _, c := range parsed.Clients {
-		if !c.Enable || c.Secret == "" || c.Email == "" {
+		if !c.Enable || c.Email == "" || !model.ValidMtprotoSecret(c.Secret) {
 			continue
 		}
 		entry := SecretEntry{Name: c.Email, Secret: c.Secret, AdTag: usableAdTag(c.AdTag)}
 		if c.TotalGB > 0 {
-			entry.QuotaBytes = c.TotalGB
+			entry.QuotaBytes = min(c.TotalGB, maxQuotaBytes)
 		}
 		if c.ExpiryTime > 0 {
-			entry.ExpiresUnix = c.ExpiryTime / 1000
+			entry.ExpiresUnix = min(c.ExpiryTime/1000, maxExpiresUnix)
 		}
 		secrets = append(secrets, entry)
 	}
@@ -215,22 +238,23 @@ func InstanceFromInbound(ib *model.Inbound) (Instance, bool) {
 		return Instance{}, false
 	}
 	return Instance{
-		Id:                     ib.Id,
-		Tag:                    ib.Tag,
-		Listen:                 ib.Listen,
-		Port:                   ib.Port,
-		Secrets:                secrets,
-		Debug:                  parsed.Debug,
-		ProxyProtocolListener:  parsed.ProxyProtocolListener,
-		PreferIP:               parsed.PreferIP,
-		FrontingIP:             parsed.DomainFronting.IP,
-		FrontingPort:           parsed.DomainFronting.Port,
-		FrontingProxyProtocol:  parsed.DomainFronting.ProxyProtocol,
-		ThrottleMaxConnections: parsed.ThrottleMaxConnections,
-		RouteThroughXray:       parsed.RouteThroughXray,
-		XrayRoutePort:          parsed.RouteXrayPort,
-		PublicIPv4:             strings.TrimSpace(parsed.PublicIPv4),
-		PublicIPv6:             strings.TrimSpace(parsed.PublicIPv6),
+		Id:                        ib.Id,
+		Tag:                       ib.Tag,
+		Listen:                    ib.Listen,
+		Port:                      ib.Port,
+		Secrets:                   secrets,
+		Debug:                     parsed.Debug,
+		ProxyProtocolListener:     parsed.ProxyProtocolListener,
+		PreferIP:                  parsed.PreferIP,
+		FrontingIP:                parsed.DomainFronting.IP,
+		FrontingPort:              parsed.DomainFronting.Port,
+		FrontingProxyProtocol:     parsed.DomainFronting.ProxyProtocol,
+		ThrottleMaxConnections:    parsed.ThrottleMaxConnections,
+		PendingHandshakesMaxPerIP: parsed.PendingHandshakesMaxPerIP,
+		RouteThroughXray:          parsed.RouteThroughXray,
+		XrayRoutePort:             parsed.RouteXrayPort,
+		PublicIPv4:                strings.TrimSpace(parsed.PublicIPv4),
+		PublicIPv6:                strings.TrimSpace(parsed.PublicIPv6),
 	}, true
 }
 
@@ -245,6 +269,13 @@ func usableAdTag(tag string) string {
 	}
 	return tag
 }
+
+// The largest limits mtg parses: its byte parser overflows just short of
+// MaxInt64 and RFC 3339 ends with the year 9999. Larger stored values are capped.
+const (
+	maxQuotaBytes  = int64(9_000_000_000_000_000_000)
+	maxExpiresUnix = int64(253402300799)
+)
 
 // Ensure starts the mtg process for an instance, or restarts it when its
 // configuration changed. A no-op when the desired process is already running.
@@ -396,16 +427,17 @@ func (m *Manager) StopAll() {
 	}
 }
 
-// CollectTraffic scrapes each running mtg /stats endpoint and returns the
-// per-client byte deltas since the previous scrape, plus the emails of clients
-// with at least one live connection.
-func (m *Manager) CollectTraffic() ([]Traffic, []string) {
+// CollectTraffic scrapes each running mtg /stats endpoint for the byte deltas since the
+// previous scrape, per client and per inbound's fronted connections, and the online emails.
+func (m *Manager) CollectTraffic() ([]Traffic, []FrontedTraffic, []string) {
 	type snap struct {
 		id       int
 		apiPort  int
 		apiToken string
 		tag      string
 		last     map[string]clientCounters
+		fronted  clientCounters
+		ips      map[string]map[string]int64
 	}
 	m.mu.Lock()
 	snaps := make([]snap, 0, len(m.procs))
@@ -415,22 +447,29 @@ func (m *Manager) CollectTraffic() ([]Traffic, []string) {
 		}
 		lastCopy := make(map[string]clientCounters, len(cur.last))
 		maps.Copy(lastCopy, cur.last)
-		snaps = append(snaps, snap{id: id, apiPort: cur.apiPort, apiToken: cur.apiToken, tag: cur.tag, last: lastCopy})
+		snaps = append(snaps, snap{id: id, apiPort: cur.apiPort, apiToken: cur.apiToken, tag: cur.tag, last: lastCopy, fronted: cur.fronted, ips: cur.ips})
 	}
 	m.mu.Unlock()
 
 	var out []Traffic
+	var fronted []FrontedTraffic
 	var online []string
+	now := time.Now().Unix()
 	for _, s := range snaps {
-		users, ok := scrapeStats(s.apiPort, s.apiToken)
+		stats, ok := scrapeStats(s.apiPort, s.apiToken)
 		if !ok {
+			// Nothing is known about who is connected now: stale addresses must not stay live.
+			m.mu.Lock()
+			if cur, ok := m.procs[s.id]; ok {
+				cur.ips = nil
+			}
+			m.mu.Unlock()
 			continue
 		}
-		newLast := make(map[string]clientCounters, len(users))
-		for email, u := range users {
-			up := u.BytesIn
-			down := u.BytesOut
-			newLast[email] = clientCounters{up: up, down: down}
+		newLast := make(map[string]clientCounters, len(stats.Users))
+		for email, u := range stats.Users {
+			now := u.counters()
+			newLast[email] = now
 			if u.Connections > 0 {
 				online = append(online, email)
 			}
@@ -438,26 +477,66 @@ func (m *Manager) CollectTraffic() ([]Traffic, []string) {
 			if !had {
 				continue
 			}
-			du := up - prev.up
-			dd := down - prev.down
-			if du < 0 {
-				du = 0
-			}
-			if dd < 0 {
-				dd = 0
-			}
-			if du > 0 || dd > 0 {
+			if du, dd := now.since(prev); du > 0 || dd > 0 {
 				out = append(out, Traffic{Tag: s.tag, Email: email, Up: du, Down: dd})
 			}
+		}
+		// mtg counts fronted bytes from zero at start, the same point this baseline begins.
+		frontedNow := stats.Fronting.counters()
+		if du, dd := frontedNow.since(s.fronted); du > 0 || dd > 0 {
+			fronted = append(fronted, FrontedTraffic{Tag: s.tag, Up: du, Down: dd})
 		}
 
 		m.mu.Lock()
 		if cur, ok := m.procs[s.id]; ok {
 			cur.last = newLast
+			cur.fronted = frontedNow
+			cur.ips = activeIPsSince(s.ips, stats.Users, now)
 		}
 		m.mu.Unlock()
 	}
-	return out, online
+	return out, fronted, online
+}
+
+// ClientIPs returns the addresses mtg reported connected at the last scrape,
+// as email -> address -> Unix time the address was first seen connected.
+func (m *Manager) ClientIPs() map[string]map[string]int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]map[string]int64{}
+	for _, cur := range m.procs {
+		for email, ips := range cur.ips {
+			if _, ok := out[email]; !ok {
+				out[email] = make(map[string]int64, len(ips))
+			}
+			for ip, since := range ips {
+				out[email][ip] = max(out[email][ip], since)
+			}
+		}
+	}
+	return out
+}
+
+// activeIPsSince carries each address's first sighting over from prev while mtg still
+// lists it. A loopback address is a relay in front of mtg, not a client, as in the core.
+func activeIPsSince(prev map[string]map[string]int64, users map[string]statsUser, now int64) map[string]map[string]int64 {
+	out := make(map[string]map[string]int64, len(users))
+	for email, u := range users {
+		for _, ip := range u.ActiveIPs {
+			if addr, err := netip.ParseAddr(ip); err == nil && addr.IsLoopback() {
+				continue
+			}
+			since, known := prev[email][ip]
+			if !known {
+				since = now
+			}
+			if _, ok := out[email]; !ok {
+				out[email] = make(map[string]int64, len(u.ActiveIPs))
+			}
+			out[email][ip] = since
+		}
+	}
+	return out
 }
 
 func (m *Manager) HasRunning() bool {
@@ -523,7 +602,7 @@ func FreeLocalPort() (int, error) {
 // precede any [section] header in TOML, and [secrets] must be the final section
 // so trailing keys are not swallowed by another table. The layout is therefore:
 // top-level scalars (incl. api-bind-to and api-token), then [domain-fronting],
-// [network] and [throttle], then [secret-ad-tags] for clients overriding the
+// [network], [throttle] and [defense.pending-handshakes], then [secret-ad-tags] for clients overriding the
 // global advertising tag, and finally [secrets] with one named secret per
 // active client.
 func renderConfig(inst Instance, apiPort int, apiToken string) string {
@@ -548,7 +627,8 @@ func renderConfig(inst Instance, apiPort int, apiToken string) string {
 	if inst.PublicIPv6 != "" {
 		fmt.Fprintf(&b, "public-ipv6 = %q\n", inst.PublicIPv6)
 	}
-	if inst.FrontingIP != "" || inst.FrontingPort > 0 || inst.FrontingProxyProtocol {
+	requireSNIMatch := !frontsIntoOwnNetwork(inst.FrontingIP)
+	if inst.FrontingIP != "" || inst.FrontingPort > 0 || inst.FrontingProxyProtocol || requireSNIMatch {
 		b.WriteString("\n[domain-fronting]\n")
 		if inst.FrontingIP != "" {
 			fmt.Fprintf(&b, "host = %q\n", inst.FrontingIP)
@@ -559,6 +639,9 @@ func renderConfig(inst Instance, apiPort int, apiToken string) string {
 		if inst.FrontingProxyProtocol {
 			b.WriteString("proxy-protocol = true\n")
 		}
+		if requireSNIMatch {
+			b.WriteString("require-sni-match = true\n")
+		}
 	}
 	// When the inbound opts into Xray routing, mtg reaches Telegram through the
 	// loopback SOCKS bridge the panel injects into the running Xray config. mtg
@@ -568,6 +651,9 @@ func renderConfig(inst Instance, apiPort int, apiToken string) string {
 	}
 	if inst.ThrottleMaxConnections > 0 {
 		fmt.Fprintf(&b, "\n[throttle]\nmax-connections = %d\n", inst.ThrottleMaxConnections)
+	}
+	if inst.PendingHandshakesMaxPerIP > 0 {
+		fmt.Fprintf(&b, "\n[defense.pending-handshakes]\nmax-per-ip = %d\n", inst.PendingHandshakesMaxPerIP)
 	}
 	// Only clients present in [secrets] may appear here: mtg rejects a config
 	// whose [secret-ad-tags] names an unknown secret, so a disabled client's
@@ -602,6 +688,16 @@ func renderConfig(inst Instance, apiPort int, apiToken string) string {
 	return b.String()
 }
 
+// frontsIntoOwnNetwork reports whether the fronting target is the operator's own server.
+// Any other target answers by the stranger's SNI: a CDN there makes the inbound an open relay.
+func frontsIntoOwnNetwork(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
 func writeConfig(path string, inst Instance, apiPort int, apiToken string) error {
 	if err := os.MkdirAll(configDir(), 0o750); err != nil {
 		return err
@@ -613,9 +709,21 @@ func writeConfig(path string, inst Instance, apiPort int, apiToken string) error
 // the client sent to the proxy (upload) and bytes_out is what the proxy returned
 // (download).
 type statsUser struct {
-	Connections int64 `json:"connections"`
-	BytesIn     int64 `json:"bytes_in"`
-	BytesOut    int64 `json:"bytes_out"`
+	Connections int64    `json:"connections"`
+	BytesIn     int64    `json:"bytes_in"`
+	BytesOut    int64    `json:"bytes_out"`
+	ActiveIPs   []string `json:"active_ips"`
+}
+
+func (u statsUser) counters() clientCounters {
+	return clientCounters{up: u.BytesIn, down: u.BytesOut}
+}
+
+// statsSnapshot is the part of mtg-multi's /stats the panel reads. Fronting counts the
+// connections relayed to the fronting target; a binary older than 1.17.0 omits it.
+type statsSnapshot struct {
+	Users    map[string]statsUser `json:"users"`
+	Fronting statsUser            `json:"fronting"`
 }
 
 type secretPutEntry struct {
@@ -700,26 +808,23 @@ func applySecrets(port int, token string, inst Instance) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// scrapeStats reads the mtg-multi /stats JSON API and returns the per-user
-// cumulative counters. Best-effort: an unreachable endpoint or unparseable body
-// yields ok=false.
-func scrapeStats(port int, token string) (map[string]statsUser, bool) {
+// scrapeStats reads the mtg-multi /stats JSON API. Best-effort: an unreachable
+// endpoint or unparseable body yields ok=false.
+func scrapeStats(port int, token string) (statsSnapshot, bool) {
 	client := http.Client{Timeout: 3 * time.Second}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/stats", port), nil)
 	if err != nil {
-		return nil, false
+		return statsSnapshot{}, false
 	}
 	authorize(req, token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, false
+		return statsSnapshot{}, false
 	}
 	defer resp.Body.Close()
-	var parsed struct {
-		Users map[string]statsUser `json:"users"`
-	}
+	var parsed statsSnapshot
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return nil, false
+		return statsSnapshot{}, false
 	}
-	return parsed.Users, true
+	return parsed, true
 }

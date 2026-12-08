@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 
+import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
 import { JsonEditor } from '@/components/form';
 import {
   pruneEmpty,
@@ -8,6 +9,15 @@ import {
   normalizeClients,
   dropLegacyOptionalEmpties,
 } from '@/lib/xray/inbound-form-adapter';
+
+function normalizeAdvancedStream(stream: unknown): unknown {
+  if (!stream || typeof stream !== 'object' || !('xhttpSettings' in stream)) return stream;
+  const xhttp = stream.xhttpSettings;
+  if (!xhttp || typeof xhttp !== 'object' || Array.isArray(xhttp)) return stream;
+  const flat = flattenXhttpExtra(xhttp as Record<string, unknown>);
+  if (flat.xmux) flat.enableXmux = true;
+  return { ...stream, xhttpSettings: flat };
+}
 
 /*
  * Sub-editor for one slice of the form (settings, streamSettings, sniffing).
@@ -43,12 +53,8 @@ export function AdvancedSliceEditor({
   };
 
   const watched = useWatch({ control, name: path });
-  const lastEmitRef = useRef<string>('');
-  const [text, setText] = useState(() => {
-    const initial = serialize(getValues(path));
-    lastEmitRef.current = initial;
-    return initial;
-  });
+  const [text, setText] = useState(() => serialize(getValues(path)));
+  const lastEmitRef = useRef(text);
 
   useEffect(() => {
     const formStr = serialize(watched);
@@ -71,14 +77,56 @@ export function AdvancedSliceEditor({
             wrapKey && parsed && typeof parsed === 'object' && !Array.isArray(parsed)
               ? ((parsed as Record<string, unknown>)[wrapKey] ?? {})
               : parsed;
-          setValue(path, toWrite);
-          lastEmitRef.current = JSON.stringify(wrapKey ? { [wrapKey]: toWrite } : toWrite, null, 2);
+          const value = path === 'streamSettings' ? normalizeAdvancedStream(toWrite) : toWrite;
+          setValue(path, value);
+          lastEmitRef.current = serialize(value);
         } catch {
           /* invalid JSON; keep buffer, don't push to form */
         }
       }}
     />
   );
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((item, index) => sameJsonValue(item, right[index]))
+    );
+  }
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => key in b && sameJsonValue(a[key], b[key]))
+  );
+}
+
+function updateTagOnly(raw: string, canonical: string): string | null {
+  let expected: Record<string, unknown>;
+  try {
+    expected = JSON.parse(canonical) as Record<string, unknown>;
+    if (typeof expected.tag !== 'string') return null;
+  } catch {
+    return null;
+  }
+  for (const match of raw.matchAll(/("tag"\s*:\s*)("(?:\\.|[^"\\])*")/g)) {
+    const start = match.index + match[1].length;
+    const candidate =
+      raw.slice(0, start) + JSON.stringify(expected.tag) + raw.slice(start + match[2].length);
+    try {
+      if (sameJsonValue(JSON.parse(candidate), expected)) return candidate;
+    } catch {
+      // Invalid intermediate buffers are replaced with the form's canonical JSON.
+    }
+  }
+  return null;
 }
 
 /*
@@ -96,7 +144,7 @@ export function AdvancedAllEditor({
   streamEnabled: boolean;
   sniffingEnabled: boolean;
 }) {
-  const { control, setValue } = useFormContext();
+  const { control, getValues, setValue } = useFormContext();
   const wListen = useWatch({ control, name: 'listen' });
   const wPort = useWatch({ control, name: 'port' });
   const wProtocol = useWatch({ control, name: 'protocol' });
@@ -106,45 +154,42 @@ export function AdvancedAllEditor({
   const wStream = useWatch({ control, name: 'streamSettings' });
 
   const serialize = () => {
+    const current = getValues();
     /*
      * Apply the same prune/normalize as the wire payload so the JSON
      * shown here is what the panel actually POSTs (no empty defaults,
      * disabled sniffing as { enabled: false }, finalmask dropped when
      * there are no masks).
      */
-    const settingsView = (pruneEmpty(wSettings ?? {}) ?? {}) as Record<string, unknown>;
-    if (typeof wProtocol === 'string' && Array.isArray(settingsView.clients)) {
-      settingsView.clients = normalizeClients(wProtocol, settingsView.clients);
+    const settingsView = (pruneEmpty(current.settings ?? {}) ?? {}) as Record<string, unknown>;
+    if (typeof current.protocol === 'string' && Array.isArray(settingsView.clients)) {
+      settingsView.clients = normalizeClients(current.protocol, settingsView.clients);
     }
     const streamView = streamEnabled
-      ? ((pruneEmpty(wStream ?? {}) ?? {}) as Record<string, unknown>)
+      ? ((pruneEmpty(current.streamSettings ?? {}) ?? {}) as Record<string, unknown>)
       : undefined;
     dropLegacyOptionalEmpties(settingsView, streamView);
     const out: Record<string, unknown> = {
-      listen: wListen ?? '',
-      port: wPort ?? 0,
-      protocol: wProtocol ?? '',
-      tag: wTag ?? '',
+      listen: current.listen ?? '',
+      port: current.port ?? 0,
+      protocol: current.protocol ?? '',
+      tag: current.tag ?? '',
       settings: settingsView,
     };
     if (sniffingEnabled) {
-      out.sniffing = normalizeSniffing(wSniffing as Parameters<typeof normalizeSniffing>[0]);
+      out.sniffing = normalizeSniffing(current.sniffing as Parameters<typeof normalizeSniffing>[0]);
     }
     if (streamView) out.streamSettings = streamView;
     return JSON.stringify(out, null, 2);
   };
 
-  const lastEmitRef = useRef<string>('');
-  const [text, setText] = useState(() => {
-    const initial = serialize();
-    lastEmitRef.current = initial;
-    return initial;
-  });
+  const [text, setText] = useState(serialize);
+  const lastEmitRef = useRef(text);
 
   useEffect(() => {
     const formStr = serialize();
     if (formStr === lastEmitRef.current) return;
-    setText(formStr);
+    setText((previous) => updateTagOnly(previous, formStr) ?? formStr);
     lastEmitRef.current = formStr;
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [
@@ -186,9 +231,12 @@ export function AdvancedAllEditor({
           setValue('sniffing', parsed.sniffing);
         }
         if (streamEnabled && parsed.streamSettings && typeof parsed.streamSettings === 'object') {
+          parsed.streamSettings = normalizeAdvancedStream(parsed.streamSettings);
           setValue('streamSettings', parsed.streamSettings);
         }
-        lastEmitRef.current = next;
+        const canonical = serialize();
+        lastEmitRef.current = canonical;
+        if (!sameJsonValue(parsed, JSON.parse(canonical))) setText(canonical);
       }}
     />
   );

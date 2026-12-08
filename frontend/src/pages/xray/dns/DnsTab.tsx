@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -23,9 +23,11 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 
+import { selectTagRender } from '@/components/form';
 import { onNumber } from '@/utils/onNumber';
 import { SettingListItem } from '@/components/ui';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { usePointerRowReorder } from '@/hooks/usePointerRowReorder';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
 import DnsServerModal from './DnsServerModal';
 import type { DnsServerValue } from './DnsServerModal';
@@ -42,6 +44,9 @@ interface DnsTabProps {
   setTemplateSettings: SetTemplate;
 }
 
+// Never equal to a serialized hosts object, so turning DNS off always clears the rows.
+const DNS_OFF = 'off';
+
 export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTabProps) {
   const { t } = useTranslation();
   const { isMobile } = useMediaQuery();
@@ -51,28 +56,25 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
   const [editingServer, setEditingServer] = useState<DnsServerValue | null>(null);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [presetsModalOpen, setPresetsModalOpen] = useState(false);
+  const serversContainerRef = useRef<HTMLDivElement>(null);
 
   const dns = (templateSettings?.dns as DnsConfig | undefined) ?? null;
   const dnsEnabled = !!dns;
   const sourceHosts = dns?.hosts;
   const incomingHosts = JSON.stringify(sourceHosts ?? {});
-  const lastWrittenHostsRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!dnsEnabled) {
-      lastWrittenHostsRef.current = '{}';
-      setHostsList([]);
-      return;
-    }
-    if (incomingHosts === lastWrittenHostsRef.current) return;
-    lastWrittenHostsRef.current = incomingHosts;
+  // The rows are re-seeded only by hosts this tab did not write itself, so a
+  // half-typed row survives the template round trip.
+  const templateHosts = dnsEnabled ? incomingHosts : DNS_OFF;
+  const [seededHosts, setSeededHosts] = useState<string | null>(null);
+  if (templateHosts !== seededHosts) {
+    setSeededHosts(templateHosts);
     setHostsList(
       Object.entries(sourceHosts ?? {}).map(([domain, values]) => ({
         domain,
         values: Array.isArray(values) ? [...values] : [String(values)],
       })),
     );
-  }, [dnsEnabled, incomingHosts, sourceHosts]);
+  }
 
   const mutate = useCallback(
     (mutator: (next: XraySettingsValue) => void) => {
@@ -118,7 +120,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
       if (vals.length === 0) continue;
       obj[row.domain] = vals.length === 1 ? vals[0] : vals;
     }
-    lastWrittenHostsRef.current = JSON.stringify(obj);
+    setSeededHosts(JSON.stringify(obj));
     setHostsList(next);
     mutate((tt) => {
       if (!tt.dns) return;
@@ -165,8 +167,33 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
     },
     [mutate],
   );
+  const moveServer = useCallback(
+    (from: number, to: number) => {
+      mutate((tt) => {
+        const servers = (tt.dns as DnsConfig | undefined)?.servers;
+        if (!servers) return;
+        const [moved] = servers.splice(from, 1);
+        servers.splice(to, 0, moved);
+      });
+    },
+    [mutate],
+  );
 
-  const dnsColumns = useDnsServerColumns({ openEditServer, deleteServer });
+  const { drag, onPointerDown: onHandlePointerDown } = usePointerRowReorder({
+    containerRef: serversContainerRef,
+    getRowKey: (row) => Number(row.dataset.rowKey),
+    onDrop: ({ from, to }) => moveServer(from, to),
+  });
+  const draggedIndex = drag?.from ?? null;
+  const dropTargetIndex = drag?.to ?? null;
+
+  const dnsColumns = useDnsServerColumns({
+    rowsLength: dnsServers.length,
+    onHandlePointerDown,
+    openEditServer,
+    moveServer,
+    deleteServer,
+  });
 
   function openAddServer() {
     setEditingServer(null);
@@ -245,7 +272,11 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
     const out = [
       {
         key: '1',
-        label: catTabLabel(<SettingOutlined />, t('pages.xray.generalConfigs'), isMobile),
+        label: catTabLabel(
+          <SettingOutlined aria-hidden />,
+          t('pages.xray.generalConfigs'),
+          isMobile,
+        ),
         children: (
           <>
             <SettingListItem
@@ -376,13 +407,13 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
     if (dnsEnabled) {
       out.push({
         key: 'hosts',
-        label: catTabLabel(<ProfileOutlined />, t('pages.xray.dns.hosts'), isMobile),
+        label: catTabLabel(<ProfileOutlined aria-hidden />, t('pages.xray.dns.hosts'), isMobile),
         children:
           hostsList.length === 0 ? (
             <Empty description={t('pages.xray.dns.hostsEmpty')}>
               <Button
                 type="primary"
-                icon={<PlusOutlined />}
+                icon={<PlusOutlined aria-hidden />}
                 onClick={() => syncHosts([...hostsList, { domain: '', values: [] }])}
               >
                 {t('pages.xray.dns.hostsAdd')}
@@ -392,7 +423,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
             <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
               <Button
                 type="primary"
-                icon={<PlusOutlined />}
+                icon={<PlusOutlined aria-hidden />}
                 onClick={() => syncHosts([...hostsList, { domain: '', values: [] }])}
               >
                 {t('pages.xray.dns.hostsAdd')}
@@ -413,6 +444,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
                   />
                   <Select
                     mode="tags"
+                    tagRender={selectTagRender}
                     value={row.values}
                     aria-label={t('pages.xray.dns.hostsValues')}
                     placeholder={t('pages.xray.dns.hostsValues')}
@@ -426,7 +458,7 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
                   <Button
                     danger
                     aria-label={t('delete')}
-                    icon={<DeleteOutlined />}
+                    icon={<DeleteOutlined aria-hidden />}
                     onClick={() => syncHosts(hostsList.filter((_, i) => i !== idx))}
                   />
                 </div>
@@ -437,15 +469,18 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
 
       out.push({
         key: '2',
-        label: catTabLabel(<DatabaseOutlined />, 'DNS', isMobile),
+        label: catTabLabel(<DatabaseOutlined aria-hidden />, 'DNS', isMobile),
         children:
           dnsServers.length === 0 ? (
             <Empty description={t('emptyDnsDesc')}>
               <Space>
-                <Button type="primary" icon={<PlusOutlined />} onClick={openAddServer}>
+                <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAddServer}>
                   {t('pages.xray.dns.add')}
                 </Button>
-                <Button icon={<MenuOutlined />} onClick={() => setPresetsModalOpen(true)}>
+                <Button
+                  icon={<MenuOutlined aria-hidden />}
+                  onClick={() => setPresetsModalOpen(true)}
+                >
                   {t('pages.xray.dns.usePreset')}
                 </Button>
               </Space>
@@ -453,41 +488,51 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
           ) : (
             <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
               <Space wrap>
-                <Button type="primary" icon={<PlusOutlined />} onClick={openAddServer}>
+                <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAddServer}>
                   {t('pages.xray.dns.add')}
                 </Button>
-                <Button icon={<MenuOutlined />} onClick={() => setPresetsModalOpen(true)}>
+                <Button
+                  icon={<MenuOutlined aria-hidden />}
+                  onClick={() => setPresetsModalOpen(true)}
+                >
                   {t('pages.xray.dns.usePreset')}
                 </Button>
-                <Button danger icon={<DeleteOutlined />} onClick={clearAllServers}>
+                <Button danger icon={<DeleteOutlined aria-hidden />} onClick={clearAllServers}>
                   {t('pages.xray.dns.clearAll')}
                 </Button>
               </Space>
-              <Table
-                columns={dnsColumns}
-                dataSource={dnsServers}
-                rowKey={(r) => r.key}
-                pagination={false}
-                size="small"
-                bordered
-              />
+              <div ref={serversContainerRef}>
+                <Table
+                  columns={dnsColumns}
+                  dataSource={dnsServers}
+                  rowKey={(r) => r.key}
+                  rowClassName={(_r, i) => {
+                    if (i === draggedIndex) return 'row-dragging';
+                    if (i !== dropTargetIndex || draggedIndex == null) return '';
+                    return i > draggedIndex ? 'drop-after' : 'drop-before';
+                  }}
+                  pagination={false}
+                  size="small"
+                  bordered
+                />
+              </div>
             </Space>
           ),
       });
 
       out.push({
         key: '3',
-        label: catTabLabel(<ExperimentOutlined />, 'Fake DNS', isMobile),
+        label: catTabLabel(<ExperimentOutlined aria-hidden />, 'Fake DNS', isMobile),
         children:
           fakeDnsList.length === 0 ? (
             <Empty description={t('emptyFakeDnsDesc')}>
-              <Button type="primary" icon={<PlusOutlined />} onClick={addFakedns}>
+              <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={addFakedns}>
                 {t('pages.xray.fakedns.add')}
               </Button>
             </Empty>
           ) : (
             <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-              <Button type="primary" icon={<PlusOutlined />} onClick={addFakedns}>
+              <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={addFakedns}>
                 {t('pages.xray.fakedns.add')}
               </Button>
               <Table
@@ -505,7 +550,17 @@ export default function DnsTab({ templateSettings, setTemplateSettings }: DnsTab
 
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, isMobile, dnsEnabled, dns, hostsList, dnsServers, fakeDnsList]);
+  }, [
+    t,
+    isMobile,
+    dnsEnabled,
+    dns,
+    hostsList,
+    dnsServers,
+    fakeDnsList,
+    draggedIndex,
+    dropTargetIndex,
+  ]);
 
   return (
     <>

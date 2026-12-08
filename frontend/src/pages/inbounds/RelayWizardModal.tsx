@@ -133,10 +133,12 @@ export default function RelayWizardModal({
 
   // Build the landing outbound (with a finalized unique tag) from the current
   // inputs. Returns an error key when the inputs are incomplete/unparseable.
-  function buildLanding(existingTags: string[]): { outbound: RelayOutbound } | { error: string } {
+  async function buildLanding(
+    existingTags: string[],
+  ): Promise<{ outbound: RelayOutbound } | { error: string }> {
     const tag = uniqueOutboundTag(existingTags, `relay-${landingProtocol}`);
     if (effectiveMode === 'link') {
-      const ob = landingOutboundFromLink(link, tag);
+      const ob = await landingOutboundFromLink(link, tag);
       if (!ob)
         return {
           error: t('pages.inbounds.relay.badLink', { defaultValue: '落地分享链接无法解析' }),
@@ -162,7 +164,7 @@ export default function RelayWizardModal({
   // the panel's TCP dial-probe (mode=tcp) on the built landing outbound — a
   // delay means relay → landing IP:port is reachable.
   const testLanding = async () => {
-    const built = buildLanding([]);
+    const built = await buildLanding([]);
     if ('error' in built) {
       setTestResult({ ok: false, error: built.error });
       return;
@@ -269,7 +271,7 @@ export default function RelayWizardModal({
         .map((o) => (o as { tag?: string }).tag)
         .filter((x): x is string => typeof x === 'string');
 
-      const built = buildLanding(existingTags);
+      const built = await buildLanding(existingTags);
       if ('error' in built) {
         messageApi.error(built.error);
         return;
@@ -338,9 +340,11 @@ export default function RelayWizardModal({
           {entryMode === 'existing' ? (
             <>
               <Form.Item
+                htmlFor="relay-existing-entry"
                 label={t('pages.inbounds.relay.existingEntry', { defaultValue: '已有入口' })}
               >
                 <Select<number>
+                  id="relay-existing-entry"
                   value={existingEntryId ?? undefined}
                   onChange={(value) => setExistingEntryId(value)}
                   placeholder={t('pages.inbounds.relay.selectExistingEntry', {
@@ -384,15 +388,23 @@ export default function RelayWizardModal({
                   }))}
                 />
               </Form.Item>
-              <Form.Item label={t('pages.inbounds.remark', { defaultValue: '备注' })}>
+              <Form.Item
+                htmlFor="relay-entry-remark"
+                label={t('pages.inbounds.remark', { defaultValue: '备注' })}
+              >
                 <Input
+                  id="relay-entry-remark"
                   value={remark}
                   onChange={(e) => setRemark(e.target.value)}
                   placeholder={t('pages.inbounds.relay.defaultRemark', { defaultValue: '中转' })}
                 />
               </Form.Item>
-              <Form.Item label={t('pages.inbounds.relay.entryPort', { defaultValue: '入口端口' })}>
+              <Form.Item
+                htmlFor="relay-entry-port"
+                label={t('pages.inbounds.relay.entryPort', { defaultValue: '入口端口' })}
+              >
                 <InputNumber
+                  id="relay-entry-port"
                   min={1}
                   max={65535}
                   value={port}
@@ -409,9 +421,11 @@ export default function RelayWizardModal({
         </Divider>
         <Form colon={false} labelCol={{ span: 6 }} wrapperCol={{ span: 18 }}>
           <Form.Item
+            htmlFor="relay-landing-protocol"
             label={t('pages.inbounds.relay.landingProtocol', { defaultValue: '落地协议' })}
           >
             <Select
+              id="relay-landing-protocol"
               value={landingProtocol}
               onChange={(v) => setLandingProtocol(v)}
               options={LANDING_PROTOCOLS}
@@ -433,8 +447,12 @@ export default function RelayWizardModal({
           )}
 
           {effectiveMode === 'link' ? (
-            <Form.Item label={t('pages.inbounds.relay.landingLink', { defaultValue: '落地链接' })}>
+            <Form.Item
+              htmlFor="relay-landing-link"
+              label={t('pages.inbounds.relay.landingLink', { defaultValue: '落地链接' })}
+            >
               <Input.TextArea
+                id="relay-landing-link"
                 value={link}
                 onChange={(e) => setLink(e.target.value)}
                 rows={3}
@@ -444,21 +462,25 @@ export default function RelayWizardModal({
           ) : (
             <>
               <Form.Item
+                htmlFor="relay-landing-address"
                 label={t('pages.inbounds.relay.landingAddress', { defaultValue: '落地地址' })}
                 extra={t('pages.inbounds.relay.landingAddressHint', {
                   defaultValue: '可直接粘 host:port 或 host:port:用户名:密码，自动拆分',
                 })}
               >
                 <Input
+                  id="relay-landing-address"
                   value={address}
                   onChange={(e) => onLandingAddressChange(e.target.value)}
                   placeholder="1.2.3.4  或  1.2.3.4:1080:user:pass"
                 />
               </Form.Item>
               <Form.Item
+                htmlFor="relay-landing-port"
                 label={t('pages.inbounds.relay.landingPort', { defaultValue: '落地端口' })}
               >
                 <InputNumber
+                  id="relay-landing-port"
                   min={1}
                   max={65535}
                   value={landingPort}
@@ -467,8 +489,9 @@ export default function RelayWizardModal({
                 />
               </Form.Item>
               {(landingProtocol === 'vless' || landingProtocol === 'vmess') && (
-                <Form.Item label="UUID">
+                <Form.Item htmlFor="relay-landing-uuid" label="UUID">
                   <Input
+                    id="relay-landing-uuid"
                     value={uuid}
                     onChange={(e) => setUuid(e.target.value)}
                     placeholder="客户端 UUID"
@@ -477,15 +500,24 @@ export default function RelayWizardModal({
               )}
               {landingProtocol === 'trojan' && (
                 <Form.Item
+                  htmlFor="relay-trojan-password"
                   label={t('pages.inbounds.relay.passwordLabel', { defaultValue: '密码' })}
                 >
-                  <Input value={password} onChange={(e) => setPassword(e.target.value)} />
+                  <Input
+                    id="relay-trojan-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
                 </Form.Item>
               )}
               {landingProtocol === 'shadowsocks' && (
                 <>
-                  <Form.Item label={t('pages.inbounds.relay.method', { defaultValue: '加密方式' })}>
+                  <Form.Item
+                    htmlFor="relay-ss-method"
+                    label={t('pages.inbounds.relay.method', { defaultValue: '加密方式' })}
+                  >
                     <Select
+                      id="relay-ss-method"
                       value={ssMethod}
                       onChange={setSsMethod}
                       options={SS_METHODS.map((m) => ({ value: m, label: m }))}
@@ -493,27 +525,42 @@ export default function RelayWizardModal({
                     />
                   </Form.Item>
                   <Form.Item
+                    htmlFor="relay-ss-password"
                     label={t('pages.inbounds.relay.passwordLabel', { defaultValue: '密码' })}
                   >
-                    <Input value={password} onChange={(e) => setPassword(e.target.value)} />
+                    <Input
+                      id="relay-ss-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
                   </Form.Item>
                 </>
               )}
               {(landingProtocol === 'socks' || landingProtocol === 'http') && (
                 <>
                   <Form.Item
+                    htmlFor="relay-proxy-user"
                     label={t('pages.inbounds.relay.usernameOptional', {
                       defaultValue: '用户名（可选）',
                     })}
                   >
-                    <Input value={user} onChange={(e) => setUser(e.target.value)} />
+                    <Input
+                      id="relay-proxy-user"
+                      value={user}
+                      onChange={(e) => setUser(e.target.value)}
+                    />
                   </Form.Item>
                   <Form.Item
+                    htmlFor="relay-proxy-pass"
                     label={t('pages.inbounds.relay.passwordOptional', {
                       defaultValue: '密码（可选）',
                     })}
                   >
-                    <Input value={pass} onChange={(e) => setPass(e.target.value)} />
+                    <Input
+                      id="relay-proxy-pass"
+                      value={pass}
+                      onChange={(e) => setPass(e.target.value)}
+                    />
                   </Form.Item>
                 </>
               )}

@@ -1,5 +1,10 @@
 import { ObjectUtil } from '@/utils';
-import type { SubProfileMode } from '@/schemas/setting';
+import type {
+  SubProfileMode,
+  SubHostSortMode,
+  NetworkTrafficMode,
+  WechatMode,
+} from '@/schemas/setting';
 
 export class AllSetting {
   webListen = '';
@@ -9,17 +14,25 @@ export class AllSetting {
   webKeyFile = '';
   webBasePath = '/';
   sessionMaxAge = 360;
+  publicIpRefreshMinutes = 5;
+  publicIpv6Detect = true;
+  publicIpv4Override = '';
+  publicIpv6Override = '';
   trustedProxyCIDRs = '127.0.0.1/32,::1/128';
   realityScanCandidates =
     'www.cloudflare.com:443,www.microsoft.com:443,www.amazon.com:443,aws.amazon.com:443,www.samsung.com:443,www.nvidia.com:443,www.amd.com:443,www.intel.com:443,www.sony.com:443,dl.google.com:443';
   ipLimitAllowlist = '';
   panelOutbound = '';
+  networkTrafficMode: NetworkTrafficMode = 'legacy';
+  networkTrafficInterface = '';
   pageSize = 25;
   expireDiff = 0;
   trafficDiff = 0;
   remarkTemplate = '{{INBOUND}}-{{EMAIL}}|📊{{TRAFFIC_LEFT}}|⏳{{DAYS_LEFT}}D';
   subShowIdentityOnAllLinks = false;
   subInfoNodeEnable = false;
+  subHwidRejectWithConfig = false;
+  subHostSortMode: SubHostSortMode = 'inbound-first';
   subCalendarExpireInclusive = false;
   subExpiredTemplate = '⛔ {{EMAIL}} | Expired: {{EXPIRE_DATE}}';
   subTrafficDepletedTemplate =
@@ -62,18 +75,25 @@ export class AllSetting {
   subClashPath = '/clash/';
   subDomain = '';
   externalTrafficInformEnable = false;
+  externalTrafficInformInterval = 5;
   externalTrafficInformURI = '';
   restartXrayOnClientDisable = true;
+  restartXrayOnClientDepleted = true;
+  nodeTrafficFetchTimeout = 4;
+  mcpEnable = false;
   subCertFile = '';
   subKeyFile = '';
   externalSubUserAgent = 'v2rayNG/1.8.5';
   subUpdates = 12;
+  subRateLimitEnable = false;
+  subRateLimit = 60;
   subEncrypt = true;
   subURI = '';
   subJsonURI = '';
   subClashURI = '';
   subClashEnableRouting = false;
   subClashRules = '';
+  subClashRemoteDNS = false;
   subJsonMux = '';
   subJsonRules = '';
   subJsonRoutingRules = '';
@@ -173,6 +193,7 @@ export class AllSetting {
   smtpCpu = 80;
   smtpMemory = 80;
   outboundDownThreshold = 3;
+  nodeDownThreshold = 1;
   hasTgBotToken = false;
   hasTwoFactorToken = false;
   hasLdapPassword = false;
@@ -195,6 +216,20 @@ export class AllSetting {
   discordEnabledEvents = 'login.attempt,cpu.high';
   hasDiscordBotToken = false;
   clearDiscordBotToken = false;
+  wechatEnable = false;
+  wechatMode: WechatMode = 'wecom';
+  wechatWebhookURL = '';
+  hasWechatWebhookURL = false;
+  clearWechatWebhookURL = false;
+  wechatToken = '';
+  hasWechatToken = false;
+  clearWechatToken = false;
+  wechatLang = 'en-US';
+  wechatReportEnable = false;
+  wechatRunTime = '@daily';
+  wechatEnabledEvents = 'login.attempt,cpu.high';
+  wechatCpu = 80;
+  wechatMemory = 80;
 
   constructor(data?: unknown) {
     if (data != null) {
@@ -215,6 +250,10 @@ export class AllSetting {
     this.outboundDownThreshold = Number.isFinite(threshold)
       ? Math.min(100, Math.max(1, threshold))
       : 3;
+    const nodeThreshold = Math.round(Number(this.nodeDownThreshold));
+    this.nodeDownThreshold = Number.isFinite(nodeThreshold)
+      ? Math.min(100, Math.max(1, nodeThreshold))
+      : 1;
   }
 
   equals(other: AllSetting): boolean {

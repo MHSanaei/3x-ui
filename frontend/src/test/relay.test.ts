@@ -80,17 +80,17 @@ describe('relay landing outbound (manual)', () => {
 });
 
 describe('relay landing outbound (link)', () => {
-  it('parses a vless share link into an outbound, overriding the tag', () => {
+  it('parses a vless share link into an outbound, overriding the tag', async () => {
     const link =
       'vless://8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02@198.51.100.7:443?encryption=none&security=reality&type=tcp#landing-node';
-    const ob = landingOutboundFromLink(link, 'relay-landing');
+    const ob = await landingOutboundFromLink(link, 'relay-landing');
     expect(ob).not.toBeNull();
     expect(ob!.protocol).toBe('vless');
     expect(ob!.tag).toBe('relay-landing'); // remark from link is discarded
   });
 
-  it('returns null for an unparseable link', () => {
-    expect(landingOutboundFromLink('not-a-link', 'relay-x')).toBeNull();
+  it('returns null for an unparseable link', async () => {
+    expect(await landingOutboundFromLink('not-a-link', 'relay-x')).toBeNull();
   });
 });
 

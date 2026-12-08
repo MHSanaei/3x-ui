@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal, Select, Typography, message } from 'antd';
 
 import { HttpUtil } from '@/utils';
-import { SelectAllClearButtons } from '@/components/form';
+import { SelectAllClearButtons, selectTagRender } from '@/components/form';
 import { buildClonePayload, pickClonePort } from '@/lib/xray/inbound-clone';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import type { DBInbound } from '@/models/dbinbound';
@@ -58,20 +58,18 @@ export default function CloneInboundModal({
     [targetOptions],
   );
 
-  // Reset the selection when the dialog OPENS: pre-select the source
-  // inbound's own node when it is a selectable target, otherwise the local
-  // panel (the only destination the clone action had before this picker).
-  // Deps are deliberately `[open]` only — `nodes` gets a new identity on every
-  // background refetch (heartbeats bump latency/status), and keying the reset
-  // on it would clobber the user's selection mid-dialog.
-  useEffect(() => {
-    if (!open || !dbInbound) return;
-    const src = dbInbound.nodeId ?? LOCAL_PANEL;
-    const srcNode = (nodes || []).find((n) => n.id === src);
-    const selectable = !!srcNode && !!srcNode.enable && srcNode.status === 'online';
-    setTargets([selectable ? src : LOCAL_PANEL]);
-    /* eslint-disable-next-line react-hooks/exhaustive-deps */
-  }, [open]);
+  // Opening pre-selects the source inbound's node when selectable, else the local panel.
+  // Only the open transition resets: `nodes` is replaced on every heartbeat refetch.
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && dbInbound) {
+      const src = dbInbound.nodeId ?? LOCAL_PANEL;
+      const srcNode = (nodes || []).find((n) => n.id === src);
+      const selectable = !!srcNode && !!srcNode.enable && srcNode.status === 'online';
+      setTargets([selectable ? src : LOCAL_PANEL]);
+    }
+  }
 
   async function submit() {
     if (!dbInbound || targets.length === 0) return;
@@ -132,6 +130,7 @@ export default function CloneInboundModal({
         <Select
           aria-label={t('pages.inbounds.deployTo')}
           mode="multiple"
+          tagRender={selectTagRender}
           style={{ width: '100%' }}
           value={targets}
           onChange={setTargets}

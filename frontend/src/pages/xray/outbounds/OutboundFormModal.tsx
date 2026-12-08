@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, Input, InputNumber, Modal, Radio, Select, Space, Tabs, message } from 'antd';
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
@@ -9,7 +9,7 @@ import { Wireguard } from '@/utils';
 import { formValuesToWirePayload, rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
 import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
-import { XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
+import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
 import { OutboundFormBaseSchema, type OutboundFormValues } from '@/schemas/forms/outbound-form';
 import {
   canEnableReality,
@@ -22,7 +22,7 @@ import {
   FLOW_OPTIONS,
   HYSTERIA_NETWORK_OPTION,
   MASQUE_NETWORK_OPTION,
-  NETWORK_OPTIONS,
+  networkOptionsFor,
   PROTOCOL_OPTIONS,
   SERVER_PROTOCOLS,
   TARGET_STRATEGY_OPTIONS,
@@ -85,6 +85,7 @@ export default function OutboundFormModal({
   onConfirm,
 }: OutboundFormModalProps) {
   const { t } = useTranslation();
+  const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
   const methods = useForm<OutboundFormValues>({ defaultValues: buildAddModeValues() });
   const [activeKey, setActiveKey] = useState('1');
@@ -126,13 +127,13 @@ export default function OutboundFormModal({
 
   /*
    * Parse a share link (vmess:// / vless:// / trojan:// / ss:// /
-   * hysteria2:// / wireguard://) and replace form state with the result.
+   * hysteria2:// / wireguard:// / vpn://) and replace form state with the result.
    * The current tag is preserved when the parsed link doesn't carry one.
    */
-  function importLink() {
+  async function importLink() {
     const link = linkInput.trim();
     if (!link) return;
-    const parsed = parseOutboundLink(link);
+    const parsed = await parseOutboundLink(link);
     if (!parsed) {
       messageApi.error('Wrong Link!');
       return;
@@ -265,9 +266,11 @@ export default function OutboundFormModal({
    * wsSettings, etc.) so the DU branch matches. Preserve security if
    * the new network supports it, otherwise force back to 'none'.
    */
+  // xray-core 26.10.17 (#7182) dials XDRIVE only through Mux, so picking XDRIVE turns Mux on.
   function onNetworkChange(next: string) {
     const stream = (methods.getValues('streamSettings') ?? {}) as Record<string, unknown>;
     methods.setValue('streamSettings', applyNetworkChange(protocol, stream, next) as StreamValue);
+    if (next === 'xdrive') methods.setValue('mux.enabled', true);
   }
 
   function onXmuxToggle(checked: boolean) {
@@ -347,6 +350,15 @@ export default function OutboundFormModal({
       if (!(await methods.trigger())) return;
       values = methods.getValues();
     }
+    if (values.streamSettings?.network === 'xhttp') {
+      const result = XHttpChunkSizeSchema.safeParse(
+        values.streamSettings.xhttpSettings?.uplinkChunkSize,
+      );
+      if (!result.success) {
+        messageApi.error(result.error.issues[0].message);
+        return;
+      }
+    }
     const tagValue = (values.tag ?? '').trim();
     if (!tagValue) {
       messageApi.error(t('pages.xray.outboundForm.tagRequired'));
@@ -417,6 +429,7 @@ export default function OutboundFormModal({
                           return (
                             <Form.Item
                               label={t('pages.xray.outbound.tag')}
+                              htmlFor={`${uid}-tag`}
                               required
                               validateStatus={
                                 errorMessage ? 'error' : duplicateTag ? 'warning' : undefined
@@ -429,6 +442,7 @@ export default function OutboundFormModal({
                               }
                             >
                               <Input
+                                id={`${uid}-tag`}
                                 value={field.value}
                                 onChange={(e) => field.onChange(e.target.value)}
                                 onBlur={field.onBlur}
@@ -490,8 +504,9 @@ export default function OutboundFormModal({
 
                       {streamAllowed && network && (
                         <>
-                          <Form.Item label={t('transmission')}>
+                          <Form.Item label={t('transmission')} htmlFor={`${uid}-network`}>
                             <Select
+                              id={`${uid}-network`}
                               value={network}
                               onChange={onNetworkChange}
                               options={
@@ -499,7 +514,7 @@ export default function OutboundFormModal({
                                   ? [HYSTERIA_NETWORK_OPTION]
                                   : protocol === 'masque'
                                     ? [MASQUE_NETWORK_OPTION]
-                                    : NETWORK_OPTIONS
+                                    : networkOptionsFor(protocol)
                               }
                             />
                           </Form.Item>
@@ -548,7 +563,11 @@ export default function OutboundFormModal({
                             <Space.Compact block>
                               {[0, 1, 2, 3].map((i) => (
                                 <FormField key={i} name={['settings', 'testseed', i]} noStyle>
-                                  <InputNumber min={1} style={{ width: '25%' }} />
+                                  <InputNumber
+                                    aria-label={`${t('pages.inbounds.form.visionTestseed')} ${i + 1}`}
+                                    min={1}
+                                    style={{ width: '25%' }}
+                                  />
                                 </FormField>
                               ))}
                             </Space.Compact>
@@ -581,6 +600,7 @@ export default function OutboundFormModal({
                         protocol === 'wireguard') && (
                         <SockoptForm
                           outboundTags={dialerProxyTags ?? existingTags}
+                          warnMissingDialerProxy
                           showDomainStrategy={protocol !== 'freedom'}
                         />
                       )}
@@ -613,6 +633,7 @@ export default function OutboundFormModal({
                       style={{ width: '100%', marginTop: 10 }}
                     >
                       <Input.Search
+                        aria-label={t('pages.clients.link')}
                         value={linkInput}
                         placeholder="vmess:// vless:// trojan:// ss:// hysteria2:// wireguard://"
                         enterButton="Import"

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/cronspec"
@@ -19,18 +20,33 @@ type Msg struct {
 	Obj     any    `json:"obj"`
 }
 
+// PanelRestart describes the listener that took the restart call and the one that follows.
+type PanelRestart struct {
+	Port     int  `json:"port" example:"2053"`
+	TLS      bool `json:"tls" example:"false"`
+	NextPort int  `json:"nextPort" example:"2053"`
+	NextTLS  bool `json:"nextTls" example:"false"`
+}
+
 type AllSetting struct {
-	WebListen             string `json:"webListen" form:"webListen"`
-	WebDomain             string `json:"webDomain" form:"webDomain"`
-	WebPort               int    `json:"webPort" form:"webPort" validate:"gte=1,lte=65535"`
-	WebCertFile           string `json:"webCertFile" form:"webCertFile"`
-	WebKeyFile            string `json:"webKeyFile" form:"webKeyFile"`
-	WebBasePath           string `json:"webBasePath" form:"webBasePath"`
-	SessionMaxAge         int    `json:"sessionMaxAge" form:"sessionMaxAge" validate:"gte=1,lte=525600"`
-	TrustedProxyCIDRs     string `json:"trustedProxyCIDRs" form:"trustedProxyCIDRs"`
-	RealityScanCandidates string `json:"realityScanCandidates" form:"realityScanCandidates"`
-	IpLimitAllowlist      string `json:"ipLimitAllowlist" form:"ipLimitAllowlist"`
-	PanelOutbound         string `json:"panelOutbound" form:"panelOutbound"`
+	WebListen     string `json:"webListen" form:"webListen"`
+	WebDomain     string `json:"webDomain" form:"webDomain"`
+	WebPort       int    `json:"webPort" form:"webPort" validate:"gte=1,lte=65535"`
+	WebCertFile   string `json:"webCertFile" form:"webCertFile"`
+	WebKeyFile    string `json:"webKeyFile" form:"webKeyFile"`
+	WebBasePath   string `json:"webBasePath" form:"webBasePath"`
+	SessionMaxAge int    `json:"sessionMaxAge" form:"sessionMaxAge" validate:"gte=1,lte=525600"`
+	// 0 stops refreshing the detected public IP after the first success.
+	PublicIpRefreshMinutes  int    `json:"publicIpRefreshMinutes" form:"publicIpRefreshMinutes" validate:"gte=0,lte=10080"`
+	PublicIpv6Detect        bool   `json:"publicIpv6Detect" form:"publicIpv6Detect"`
+	PublicIpv4Override      string `json:"publicIpv4Override" form:"publicIpv4Override"`
+	PublicIpv6Override      string `json:"publicIpv6Override" form:"publicIpv6Override"`
+	TrustedProxyCIDRs       string `json:"trustedProxyCIDRs" form:"trustedProxyCIDRs"`
+	RealityScanCandidates   string `json:"realityScanCandidates" form:"realityScanCandidates"`
+	IpLimitAllowlist        string `json:"ipLimitAllowlist" form:"ipLimitAllowlist"`
+	PanelOutbound           string `json:"panelOutbound" form:"panelOutbound"`
+	NetworkTrafficMode      string `json:"networkTrafficMode" form:"networkTrafficMode" validate:"omitempty,oneof=legacy auto manual" example:"legacy"`
+	NetworkTrafficInterface string `json:"networkTrafficInterface" form:"networkTrafficInterface" example:"eth0"`
 
 	PageSize                   int    `json:"pageSize" form:"pageSize" validate:"gte=0,lte=1000"`
 	ExpireDiff                 int    `json:"expireDiff" form:"expireDiff" validate:"gte=0"`
@@ -38,6 +54,9 @@ type AllSetting struct {
 	RemarkTemplate             string `json:"remarkTemplate" form:"remarkTemplate"`
 	SubShowIdentityOnAllLinks  bool   `json:"subShowIdentityOnAllLinks" form:"subShowIdentityOnAllLinks"`
 	SubInfoNodeEnable          bool   `json:"subInfoNodeEnable" form:"subInfoNodeEnable"`
+	SubHwidRejectWithConfig    bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
+	McpEnable                  bool   `json:"mcpEnable" form:"mcpEnable"`
+	SubHostSortMode            string `json:"subHostSortMode" form:"subHostSortMode" example:"inbound-first"`
 	SubCalendarExpireInclusive bool   `json:"subCalendarExpireInclusive" form:"subCalendarExpireInclusive"`
 	SubExpiredTemplate         string `json:"subExpiredTemplate" form:"subExpiredTemplate"`
 	SubTrafficDepletedTemplate string `json:"subTrafficDepletedTemplate" form:"subTrafficDepletedTemplate"`
@@ -68,6 +87,17 @@ type AllSetting struct {
 	SmtpCpu            int    `json:"smtpCpu" form:"smtpCpu" validate:"gte=0,lte=100"`
 	SmtpMemory         int    `json:"smtpMemory" form:"smtpMemory" validate:"gte=0,lte=100"`
 
+	WechatEnable        bool   `json:"wechatEnable" form:"wechatEnable"`
+	WechatMode          string `json:"wechatMode" form:"wechatMode"`
+	WechatWebhookURL    string `json:"wechatWebhookURL" form:"wechatWebhookURL"`
+	WechatToken         string `json:"wechatToken" form:"wechatToken"`
+	WechatLang          string `json:"wechatLang" form:"wechatLang"`
+	WechatReportEnable  bool   `json:"wechatReportEnable" form:"wechatReportEnable"`
+	WechatRunTime       string `json:"wechatRunTime" form:"wechatRunTime"`
+	WechatEnabledEvents string `json:"wechatEnabledEvents" form:"wechatEnabledEvents"`
+	WechatCpu           int    `json:"wechatCpu" form:"wechatCpu" validate:"gte=0,lte=100"`
+	WechatMemory        int    `json:"wechatMemory" form:"wechatMemory" validate:"gte=0,lte=100"`
+
 	DiscordBotEnable     bool   `json:"discordBotEnable" form:"discordBotEnable"`
 	DiscordBotToken      string `json:"discordBotToken" form:"discordBotToken"`
 	DiscordChannelId     string `json:"discordChannelId" form:"discordChannelId"`
@@ -80,6 +110,7 @@ type AllSetting struct {
 	DiscordEnabledEvents string `json:"discordEnabledEvents" form:"discordEnabledEvents"`
 
 	OutboundDownThreshold int `json:"outboundDownThreshold" form:"outboundDownThreshold" validate:"gte=1,lte=100"`
+	NodeDownThreshold     int `json:"nodeDownThreshold" form:"nodeDownThreshold" validate:"gte=1,lte=100"`
 
 	TimeLocation    string `json:"timeLocation" form:"timeLocation"`
 	TwoFactorEnable bool   `json:"twoFactorEnable" form:"twoFactorEnable"`
@@ -110,26 +141,34 @@ type AllSetting struct {
 	SubKeyFile                  string `json:"subKeyFile" form:"subKeyFile"`
 	ExternalSubUserAgent        string `json:"externalSubUserAgent" form:"externalSubUserAgent"`
 	SubUpdates                  int    `json:"subUpdates" form:"subUpdates" validate:"gte=0,lte=525600"`
+	SubRateLimitEnable          bool   `json:"subRateLimitEnable" form:"subRateLimitEnable"`
+	SubRateLimit                int    `json:"subRateLimit" form:"subRateLimit" validate:"gte=1,lte=1000"`
 	ExternalTrafficInformEnable bool   `json:"externalTrafficInformEnable" form:"externalTrafficInformEnable"`
 	ExternalTrafficInformURI    string `json:"externalTrafficInformURI" form:"externalTrafficInformURI"`
+	TrafficInformInterval       int    `json:"externalTrafficInformInterval" form:"externalTrafficInformInterval" example:"5"`
 	RestartXrayOnClientDisable  bool   `json:"restartXrayOnClientDisable" form:"restartXrayOnClientDisable"`
-	SubEncrypt                  bool   `json:"subEncrypt" form:"subEncrypt"`
-	SubURI                      string `json:"subURI" form:"subURI"`
-	SubJsonPath                 string `json:"subJsonPath" form:"subJsonPath"`
-	SubJsonURI                  string `json:"subJsonURI" form:"subJsonURI"`
-	SubClashEnable              bool   `json:"subClashEnable" form:"subClashEnable"`
-	SubClashPath                string `json:"subClashPath" form:"subClashPath"`
-	SubClashURI                 string `json:"subClashURI" form:"subClashURI"`
-	SubClashEnableRouting       bool   `json:"subClashEnableRouting" form:"subClashEnableRouting"`
-	SubClashRules               string `json:"subClashRules" form:"subClashRules"`
-	SubJsonMux                  string `json:"subJsonMux" form:"subJsonMux"`
-	SubJsonRules                string `json:"subJsonRules" form:"subJsonRules"`
-	SubJsonRoutingRules         string `json:"subJsonRoutingRules" form:"subJsonRoutingRules"`
-	SubJsonDns                  string `json:"subJsonDns" form:"subJsonDns"`
-	SubJsonFinalMask            string `json:"subJsonFinalMask" form:"subJsonFinalMask"`
-	SubJsonObservatory          string `json:"subJsonObservatory" form:"subJsonObservatory"`
-	SubThemeDir                 string `json:"subThemeDir" form:"subThemeDir"`
-	SubHideSettings             bool   `json:"subHideSettings" form:"subHideSettings"`
+
+	RestartOnClientDepleted *bool `json:"restartXrayOnClientDepleted,omitempty" form:"restartXrayOnClientDepleted"`
+	NodeTrafficFetchTimeout int   `json:"nodeTrafficFetchTimeout" form:"nodeTrafficFetchTimeout" example:"4"`
+
+	SubEncrypt            bool   `json:"subEncrypt" form:"subEncrypt"`
+	SubURI                string `json:"subURI" form:"subURI"`
+	SubJsonPath           string `json:"subJsonPath" form:"subJsonPath"`
+	SubJsonURI            string `json:"subJsonURI" form:"subJsonURI"`
+	SubClashEnable        bool   `json:"subClashEnable" form:"subClashEnable"`
+	SubClashPath          string `json:"subClashPath" form:"subClashPath"`
+	SubClashURI           string `json:"subClashURI" form:"subClashURI"`
+	SubClashEnableRouting bool   `json:"subClashEnableRouting" form:"subClashEnableRouting"`
+	SubClashRules         string `json:"subClashRules" form:"subClashRules"`
+	SubClashRemoteDNS     bool   `json:"subClashRemoteDNS" form:"subClashRemoteDNS"`
+	SubJsonMux            string `json:"subJsonMux" form:"subJsonMux"`
+	SubJsonRules          string `json:"subJsonRules" form:"subJsonRules"`
+	SubJsonRoutingRules   string `json:"subJsonRoutingRules" form:"subJsonRoutingRules"`
+	SubJsonDns            string `json:"subJsonDns" form:"subJsonDns"`
+	SubJsonFinalMask      string `json:"subJsonFinalMask" form:"subJsonFinalMask"`
+	SubJsonObservatory    string `json:"subJsonObservatory" form:"subJsonObservatory"`
+	SubThemeDir           string `json:"subThemeDir" form:"subThemeDir"`
+	SubHideSettings       bool   `json:"subHideSettings" form:"subHideSettings"`
 
 	// Happ client customization settings (app-management / routing / UX).
 	SubHappAutoDetect          bool   `json:"subHappAutoDetect" form:"subHappAutoDetect"`
@@ -216,14 +255,16 @@ type AllSetting struct {
 type AllSettingView struct {
 	AllSetting
 
-	HasTgBotToken      bool `json:"hasTgBotToken"`
-	HasTwoFactorToken  bool `json:"hasTwoFactorToken"`
-	HasLdapPassword    bool `json:"hasLdapPassword"`
-	HasApiToken        bool `json:"hasApiToken"`
-	HasWarpSecret      bool `json:"hasWarpSecret"`
-	HasNordSecret      bool `json:"hasNordSecret"`
-	HasSmtpPassword    bool `json:"hasSmtpPassword"`
-	HasDiscordBotToken bool `json:"hasDiscordBotToken"`
+	HasTgBotToken       bool `json:"hasTgBotToken"`
+	HasTwoFactorToken   bool `json:"hasTwoFactorToken"`
+	HasLdapPassword     bool `json:"hasLdapPassword"`
+	HasApiToken         bool `json:"hasApiToken"`
+	HasWarpSecret       bool `json:"hasWarpSecret"`
+	HasNordSecret       bool `json:"hasNordSecret"`
+	HasSmtpPassword     bool `json:"hasSmtpPassword"`
+	HasDiscordBotToken  bool `json:"hasDiscordBotToken"`
+	HasWechatWebhookURL bool `json:"hasWechatWebhookURL"`
+	HasWechatToken      bool `json:"hasWechatToken"`
 }
 
 func pathHasForbiddenChar(s string) bool {
@@ -271,7 +312,34 @@ func checkIPOrCIDRList(list, message string) error {
 	return nil
 }
 
+// normalizeDomain stores the domain in the form the Host header is compared in;
+// a scheme, port, path or inner space could never match, so it is refused.
+func normalizeDomain(name, value string) (string, error) {
+	domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(value)), ".")
+	if domain == "" || net.ParseIP(domain) != nil {
+		return domain, nil
+	}
+	if strings.ContainsAny(domain, ":/@[]?#\\") || strings.IndexFunc(domain, unicode.IsSpace) >= 0 {
+		return "", common.NewErrorf("%s must be a bare host name without scheme, port or path: %s", name, value)
+	}
+	return domain, nil
+}
+
 func (s *AllSetting) CheckValid() error {
+	for _, d := range []struct {
+		name  string
+		value *string
+	}{
+		{"web domain", &s.WebDomain},
+		{"subscription domain", &s.SubDomain},
+	} {
+		domain, err := normalizeDomain(d.name, *d.value)
+		if err != nil {
+			return err
+		}
+		*d.value = domain
+	}
+
 	if s.WebListen != "" {
 		ip := net.ParseIP(s.WebListen)
 		if ip == nil {
@@ -366,6 +434,13 @@ func (s *AllSetting) CheckValid() error {
 		}
 	}
 
+	if err := checkPublicIPOverride(s.PublicIpv4Override, true); err != nil {
+		return err
+	}
+	if err := checkPublicIPOverride(s.PublicIpv6Override, false); err != nil {
+		return err
+	}
+
 	if err := checkIPOrCIDRList(s.TrustedProxyCIDRs, "trusted proxy CIDR is not valid:"); err != nil {
 		return err
 	}
@@ -387,6 +462,23 @@ func (s *AllSetting) CheckValid() error {
 		}
 	}
 
+	return nil
+}
+
+// checkPublicIPOverride accepts an empty value or a bare address of the
+// family; the override is shown on the overview and used in backup filenames.
+func checkPublicIPOverride(value string, wantV4 bool) error {
+	if value == "" {
+		return nil
+	}
+	ip, err := netip.ParseAddr(value)
+	if err != nil || ip.Zone() != "" || ip.Is4() != wantV4 || ip.Is4In6() {
+		family := "IPv6"
+		if wantV4 {
+			family = "IPv4"
+		}
+		return common.NewErrorf("public %s override is not a valid %s address: %s", family, family, value)
+	}
 	return nil
 }
 
@@ -425,6 +517,8 @@ type HostGroup struct {
 	Port                   int      `json:"port" validate:"gte=0,lte=65535"`
 	Security               string   `json:"security" validate:"omitempty,oneof=same tls none reality"`
 	Sni                    string   `json:"sni"`
+	Snis                   []string `json:"snis"`
+	SniSharedRandom        bool     `json:"sniSharedRandom"`
 	HostHeader             string   `json:"hostHeader"`
 	Path                   string   `json:"path"`
 	Alpn                   []string `json:"alpn"`
@@ -445,4 +539,5 @@ type HostGroup struct {
 	MihomoIpVersion        string   `json:"mihomoIpVersion" validate:"omitempty,oneof=dual ipv4 ipv6 ipv4-prefer ipv6-prefer"`
 	MihomoX25519           bool     `json:"mihomoX25519"`
 	ShuffleHost            bool     `json:"shuffleHost"`
+	RandomCount            int      `json:"randomCount" validate:"omitempty,min=1,max=100"`
 }

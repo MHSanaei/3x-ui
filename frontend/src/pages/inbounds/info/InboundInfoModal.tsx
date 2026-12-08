@@ -17,7 +17,7 @@ import {
   preferPublicHost,
 } from '@/lib/xray/inbound-link';
 import { inboundFromDb } from '@/lib/xray/inbound-from-db';
-import { withHostEndpoints } from '@/lib/hosts/host-link';
+import { hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
 
 import {
   buildInboundInfo,
@@ -69,7 +69,9 @@ export default function InboundInfoModal({
     if (!clientStats?.email) return;
     setRefreshing(true);
     try {
-      const msg = await HttpUtil.post(`/panel/api/clients/ips/${clientStats.email}`);
+      const msg = await HttpUtil.post(
+        `/panel/api/clients/ips/${encodeURIComponent(clientStats.email)}`,
+      );
       if (!msg?.success) {
         setClientIpsText((msg?.obj as string) || 'No IP record');
         setClientIpsArray([]);
@@ -101,7 +103,9 @@ export default function InboundInfoModal({
 
   const clearClientIps = useCallback(async () => {
     if (!clientStats?.email) return;
-    const msg = await HttpUtil.post(`/panel/api/clients/clearIps/${clientStats.email}`);
+    const msg = await HttpUtil.post(
+      `/panel/api/clients/clearIps/${encodeURIComponent(clientStats.email)}`,
+    );
     if (msg?.success) {
       setClientIpsArray([]);
       setClientIpsText(t('tgbot.noIpRecord'));
@@ -146,14 +150,21 @@ export default function InboundInfoModal({
       window.location.hostname,
       subSettings?.publicHost ?? '',
     );
+    const baseInbound = inboundFromDb(dbInbound);
     const inboundForLinks = withHostEndpoints(
-      inboundFromDb(dbInbound),
+      baseInbound,
       dbInbound.id,
       hosts,
       nodeAddress,
       fallbackHostname,
     );
-    if (info.protocol === Protocols.WIREGUARD) {
+    if (hostLinksClosed(baseInbound, dbInbound.id, hosts)) {
+      setWireguardConfigs([]);
+      setWireguardLinks([]);
+      setAmneziawgConfigs([]);
+      setAmneziawgLinks([]);
+      setLinks([]);
+    } else if (info.protocol === Protocols.WIREGUARD) {
       setWireguardConfigs(
         genWireguardPeerConfigs({
           inbound: inboundForLinks,
@@ -223,7 +234,8 @@ export default function InboundInfoModal({
     setClientIpsText('');
 
     if (ipLimitEnable && (clientSet?.limitIp ?? 0) > 0 && stats?.email) {
-      void HttpUtil.post(`/panel/api/clients/ips/${stats.email}`).then((msg) => {
+      const email = encodeURIComponent(stats.email);
+      void HttpUtil.post(`/panel/api/clients/ips/${email}`).then((msg) => {
         if (!msg?.success) {
           setClientIpsText((msg?.obj as string) || 'No IP record');
           return;
@@ -533,7 +545,7 @@ export default function InboundInfoModal({
             <Tooltip title={t('copy')}>
               <Button
                 size="small"
-                icon={<CopyOutlined />}
+                icon={<CopyOutlined aria-hidden />}
                 aria-label={t('copy')}
                 onClick={() => copyText(clientSettings.tgId, t)}
               />
@@ -552,7 +564,7 @@ export default function InboundInfoModal({
                 <Tooltip title={t('copy')}>
                   <Button
                     size="small"
-                    icon={<CopyOutlined />}
+                    icon={<CopyOutlined aria-hidden />}
                     aria-label={t('copy')}
                     onClick={() => copyText(link.link, t)}
                   />
@@ -573,7 +585,7 @@ export default function InboundInfoModal({
               <Tooltip title={t('copy')}>
                 <Button
                   size="small"
-                  icon={<CopyOutlined />}
+                  icon={<CopyOutlined aria-hidden />}
                   aria-label={t('copy')}
                   onClick={() => copyText(subLink, t)}
                 />
@@ -595,7 +607,7 @@ export default function InboundInfoModal({
                 <Tooltip title={t('copy')}>
                   <Button
                     size="small"
-                    icon={<CopyOutlined />}
+                    icon={<CopyOutlined aria-hidden />}
                     aria-label={t('copy')}
                     onClick={() => copyText(subJsonLink, t)}
                   />
@@ -714,7 +726,7 @@ export default function InboundInfoModal({
                     <Button
                       size="small"
                       className="value-copy"
-                      icon={<CopyOutlined />}
+                      icon={<CopyOutlined aria-hidden />}
                       aria-label={t('copy')}
                       onClick={() => copyText(encryptionLabel, t)}
                     />
@@ -984,7 +996,7 @@ export default function InboundInfoModal({
                         <Button
                           size="small"
                           type="text"
-                          icon={<CopyOutlined />}
+                          icon={<CopyOutlined aria-hidden />}
                           aria-label={t('copy')}
                           onClick={() => copyText(`${account.user}:${account.pass}`, t)}
                         />
@@ -1100,7 +1112,7 @@ export default function InboundInfoModal({
                     <Tooltip title={t('copy')}>
                       <Button
                         size="small"
-                        icon={<CopyOutlined />}
+                        icon={<CopyOutlined aria-hidden />}
                         aria-label={t('copy')}
                         onClick={() => copyText(`${account.user}:${account.pass}`, t)}
                       />
@@ -1201,7 +1213,7 @@ export default function InboundInfoModal({
                           <Tooltip title={t('copy')}>
                             <Button
                               size="small"
-                              icon={<CopyOutlined />}
+                              icon={<CopyOutlined aria-hidden />}
                               aria-label={t('copy')}
                               onClick={() => copyText(cfg, t)}
                             />
@@ -1209,7 +1221,7 @@ export default function InboundInfoModal({
                           <Tooltip title={t('download')}>
                             <Button
                               size="small"
-                              icon={<DownloadOutlined />}
+                              icon={<DownloadOutlined aria-hidden />}
                               aria-label={t('download')}
                               onClick={() =>
                                 downloadText(cfg, peerConfFileName(idx, j, all.length))
@@ -1230,7 +1242,7 @@ export default function InboundInfoModal({
                           <Tooltip title={t('copy')}>
                             <Button
                               size="small"
-                              icon={<CopyOutlined />}
+                              icon={<CopyOutlined aria-hidden />}
                               aria-label={t('copy')}
                               onClick={() => copyText(link, t)}
                             />
@@ -1261,7 +1273,7 @@ export default function InboundInfoModal({
                         <Tooltip title={t('copy')}>
                           <Button
                             size="small"
-                            icon={<CopyOutlined />}
+                            icon={<CopyOutlined aria-hidden />}
                             aria-label={t('copy')}
                             onClick={() => copyText(cfg, t)}
                           />
@@ -1269,7 +1281,7 @@ export default function InboundInfoModal({
                         <Tooltip title={t('download')}>
                           <Button
                             size="small"
-                            icon={<DownloadOutlined />}
+                            icon={<DownloadOutlined aria-hidden />}
                             aria-label={t('download')}
                             onClick={() => downloadText(cfg, peerConfFileName(idx, j, all.length))}
                           />
@@ -1288,7 +1300,7 @@ export default function InboundInfoModal({
                         <Tooltip title={t('copy')}>
                           <Button
                             size="small"
-                            icon={<CopyOutlined />}
+                            icon={<CopyOutlined aria-hidden />}
                             aria-label={t('copy')}
                             onClick={() => copyText(link, t)}
                           />

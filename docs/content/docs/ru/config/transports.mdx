@@ -110,6 +110,13 @@ HTTPUpgrade — это одноразовый HTTP/1.1 `Upgrade` без фрей
 `sessionIDLength`) и параметры `scMin/MaxEachPostBytes` — продвинутые; оставьте
 их пустыми, если только вы не подстраиваетесь под конкретный upstream.
 
+Включите **Использовать отдельный канал загрузки**, чтобы клиент отправлял запросы
+на скачивание на другой адрес. Укажите адрес и порт, затем задайте HTTP-параметры
+`host` и `path` и настройки безопасности для этой точки подключения. Оба маршрута
+должны вести к одному и тому же обработчику XHTTP. Если задать эти параметры для
+входящего подключения, панель включит их в клиентские подписки. Переключатель
+доступен в режимах `auto`, `packet-up` и `stream-up`.
+
 ### Hysteria — `hysteriaSettings`
 
 Допустимо, только когда протокол — **Hysteria2**.
@@ -128,13 +135,19 @@ XDRIVE передаёт поток файлами в папке, доступн�
 **одинаковые** сервис, папку и секреты, поэтому JSON-подписка передаёт их каждому
 клиенту; для XDRIVE-инбаундов не создаются ссылки и записи Clash.
 
+Начиная с Xray 26.10.17 XDRIVE передаёт только **VLESS** внутри **шифрования VLESS** и
+без flow: инбаунду нужно значение `decryption`, исходящему — `encryption` и включённый
+Mux. Панель предлагает XDRIVE только для VLESS, не сохраняет инбаунд без `decryption` и
+не включает в работающую конфигурацию инбаунд, сохранённый до обновления.
+
 | Поле           | По умолчанию   | Значение |
 | -------------- | -------------- | -------- |
-| `service`      | `Google Drive` | `Google Drive`, `local` (папка на диске) или `template` (любой HTTP API хранилища). |
+| `service`      | `google-drive` | `google-drive`, `local` (папка на диске), `template` (любой HTTP API хранилища) или `s3` (S3-совместимое хранилище). Старое написание `Google Drive` по-прежнему читается. |
 | `remoteFolder` | —              | Папка с файлами сессий. |
-| `secrets`      | —              | Google Drive: ровно три значения — ClientID, ClientSecret, RefreshToken, в этом порядке. Template: значения, доступные как `{secret0}`, `{secret1}`, …. |
+| `secrets`      | —              | Google Drive: ровно три значения — ClientID, ClientSecret, RefreshToken, в этом порядке. Template: значения, доступные как `{secret0}`, `{secret1}`, …. S3: AccessKeyID, SecretAccessKey и при необходимости SessionToken. |
 | `template`     | —              | Только для template: операции `auth`, `put`, `get`, `list` и `delete` API хранилища. |
-| тонкая настройка | значения ядра | `segmentBytes` (512 KiB), `flushIntervalMs` (20), `pollIntervalMs`/`maxPollIntervalMs` (50/500), `eagerWindowMs` (2000), `holeTimeoutMs` (30000), `sessionTtlSeconds` (300), `concurrency` (8). |
+| `s3`           | —              | Только для s3: `endpoint` (URL http(s)), `region`, `bucket` и `pathStyle` (по умолчанию `true`; `false` переносит бакет в имя хоста). `remoteFolder` — префикс объектов. |
+| тонкая настройка | значения ядра | `segmentBytes` (512 KiB), `flushIntervalMs` (20), `pollIntervalMs`/`maxPollIntervalMs` (50/500), `eagerWindowMs` (2000), `holeTimeoutMs` (30000), `sessionTtlSeconds` (300), `concurrency` (8). Для Google Drive по умолчанию `flushIntervalMs` 10, `maxPollIntervalMs` 200 и `concurrency` 64 (xray-core 26.11.9). |
 
 Необязательные **адрес/порт фронтинга** (`address`/`port` на уровне stream) — домен-фронт,
 через который идёт подключение к API хранилища; в TLS по-прежнему указывается хост API.
@@ -150,9 +163,10 @@ SNI, отпечаток uTLS и ALPN.
 
 - **TCP-маски** — `fragment`, `sudoku`, `header-custom`, `xmc` (маскирует поток
   под трафик протокола Minecraft; требуется пароль, имя хоста и имена игроков
-  опциональны).
+  опциональны), а также только инбаундная `filter`.
 - **UDP-маски** — `salamander`, `mkcp-legacy`, `header-custom`, `xdns`, `xicmp`,
-  `noise`, `sudoku`, `realm`, а также только клиентская `udphop`. (`mkcp-legacy`
+  `noise`, `sudoku`, `realm`, а также только клиентская `udphop` и только инбаундная
+  `filter`. (`mkcp-legacy`
   воспроизводит старую обфускацию заголовка mKCP; `udphop` меняет удалённый порт —
   и при желании удалённый IP — по интервалу или для каждого соединения, чтобы
   обходить блокировку портов.)
@@ -162,6 +176,12 @@ SNI, отпечаток uTLS и ALPN.
   (`mport` в ссылке и маска `udphop` в JSON-подписке); сам сервер слушает свой
   порт. Начиная с Xray 26.9.9 клиент меняет порт только через маску `udphop`,
   поэтому панель преобразует старый клиентский `quicParams.udpHop` в неё.
+
+`filter` (Xray 26.10.21) отбрасывает соединения инбаунда по IP источника:
+`allowedSourceIPs` пропускает только перечисленные источники, `blockedSourceIPs`
+отбрасывает свои, а совпадение с блок-листом имеет приоритет. Оба принимают CIDR или
+записи `geoip:`. Ссылки и JSON-подписки её не содержат, ведь она действует только на
+слушающей стороне.
 
 FinalMask заменяет обфускацию `header`/`seed` на уровне отдельного транспорта,
 которую предоставляли старые сборки Xray.

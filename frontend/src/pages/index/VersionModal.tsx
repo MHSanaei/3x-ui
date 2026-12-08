@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Collapse, Modal, Radio, Spin, Tag, Tooltip } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
@@ -37,15 +37,6 @@ export default function VersionModal({ open, status, onClose, onBusy }: VersionM
   const [versions, setVersions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const fetchVersions = useCallback(async () => {
-    try {
-      const msg = await HttpUtil.get<string[]>('/panel/api/server/getXrayVersion');
-      if (msg?.success) setVersions(msg.obj || []);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   const [wasOpen, setWasOpen] = useState(false);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -53,8 +44,20 @@ export default function VersionModal({ open, status, onClose, onBusy }: VersionM
   }
 
   useEffect(() => {
-    if (open) void fetchVersions();
-  }, [open, fetchVersions]);
+    if (!open) return;
+    let closed = false;
+    void (async () => {
+      try {
+        const msg = await HttpUtil.get<string[]>('/panel/api/server/getXrayVersion');
+        if (!closed && msg?.success) setVersions(msg.obj || []);
+      } finally {
+        if (!closed) setLoading(false);
+      }
+    })();
+    return () => {
+      closed = true;
+    };
+  }, [open]);
 
   function switchXrayVersion(version: string) {
     modal.confirm({
@@ -103,7 +106,7 @@ export default function VersionModal({ open, status, onClose, onBusy }: VersionM
   return (
     <Modal open={open} title={t('pages.index.xrayUpdates')} footer={null} onCancel={onClose}>
       {modalContextHolder}
-      <Spin spinning={loading}>
+      <Spin aria-live="off" spinning={loading}>
         <Collapse
           accordion
           activeKey={activeKey}

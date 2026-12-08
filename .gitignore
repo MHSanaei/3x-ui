@@ -20,7 +20,7 @@ bin/
 x-ui/
 dist/
 release/
-node_modules/
+node_modules
 
 # Ignore compiled binaries
 main
@@ -32,6 +32,7 @@ Thumbs.db
 
 # Ignore Go build files
 *.exe
+*.syso
 x-ui.db
 x-ui.db-shm
 x-ui.db-wal

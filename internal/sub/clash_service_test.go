@@ -1,8 +1,10 @@
 package sub
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
@@ -167,7 +169,7 @@ func TestBuildProxy_VLESSRealityFieldsForClash(t *testing.T) {
 }
 
 func TestClashRealityMLKEMAcrossSources(t *testing.T) {
-	svc := NewSubClashService(false, "", &SubService{})
+	svc := NewSubClashService(false, "", false, &SubService{})
 	for _, security := range []string{"reality", "tls", "none"} {
 		for _, fingerprint := range []string{"", "chrome", "firefox"} {
 			t.Run(security+"/"+fingerprint, func(t *testing.T) {
@@ -223,6 +225,132 @@ func TestApplyTransport_TCPHeader(t *testing.T) {
 	httpStream := map[string]any{"tcpSettings": map[string]any{"header": map[string]any{"type": "http"}}}
 	if svc.applyTransport(map[string]any{}, "tcp", httpStream) {
 		t.Fatal("tcp + non-none (http) header is not representable in clash and must be rejected")
+	}
+
+	testCases := []struct {
+		name         string
+		proxyType    string
+		stream       map[string]any
+		wantAccepted bool
+		wantPlugin   string
+		wantHost     string
+	}{
+		{
+			name:      "Actual 3x-ui Panel Inbound Data Structure (Including Empty Response Headers)",
+			proxyType: "ss",
+			stream: map[string]any{
+				"tcpSettings": map[string]any{
+					"header": map[string]any{
+						"type": "http",
+						"request": map[string]any{
+							"version": "1.1",
+							"method":  "GET",
+							"path":    []any{"/"},
+							"headers": map[string]any{
+								"Host": []any{"gateway.icloud.com"},
+							},
+						},
+						"response": map[string]any{
+							"version": "1.1",
+							"status":  "200",
+							"reason":  "OK",
+							"headers": map[string]any{},
+						},
+					},
+				},
+			},
+			wantAccepted: true,
+			wantPlugin:   "obfs",
+			wantHost:     "gateway.icloud.com",
+		},
+		{
+			name:      "Host must be a lowercase plain string",
+			proxyType: "ss",
+			stream: map[string]any{
+				"tcpSettings": map[string]any{
+					"header": map[string]any{
+						"type": "http",
+						"request": map[string]any{
+							"headers": map[string]any{
+								"host": "single.example.com",
+							},
+						},
+					},
+				},
+			},
+			wantAccepted: true,
+			wantPlugin:   "obfs",
+			wantHost:     "single.example.com",
+		},
+		{
+			name:      "Non-Shadowsocks protocols must be rejected when paired with TCP HTTP obfuscation",
+			proxyType: "vmess",
+			stream: map[string]any{
+				"tcpSettings": map[string]any{
+					"header": map[string]any{
+						"type": "http",
+						"request": map[string]any{
+							"headers": map[string]any{
+								"Host": []any{"vmess.example.com"},
+							},
+						},
+					},
+				},
+			},
+			wantAccepted: false,
+		},
+		{
+			name:      "A header path other than / is dropped: obfs always requests /",
+			proxyType: "ss",
+			stream: map[string]any{
+				"tcpSettings": map[string]any{
+					"header": map[string]any{
+						"type": "http",
+						"request": map[string]any{
+							"path":    []any{"/download"},
+							"headers": map[string]any{"Host": []any{"cdn.example.com"}},
+						},
+					},
+				},
+			},
+			wantAccepted: false,
+		},
+		{
+			name:      "Host comes from the request headers only",
+			proxyType: "ss",
+			stream: map[string]any{
+				"tcpSettings": map[string]any{
+					"header": map[string]any{
+						"type":     "http",
+						"response": map[string]any{"headers": map[string]any{"Host": []any{"response.example.com"}}},
+					},
+				},
+			},
+			wantAccepted: true,
+			wantPlugin:   "obfs",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := map[string]any{"type": tc.proxyType}
+			got := svc.applyTransport(proxy, "tcp", tc.stream)
+			if got != tc.wantAccepted {
+				t.Fatalf("expected accepted=%v, got=%v", tc.wantAccepted, got)
+			}
+			if tc.wantAccepted {
+				if proxy["plugin"] != tc.wantPlugin {
+					t.Fatalf("expected plugin=%q, got=%v", tc.wantPlugin, proxy["plugin"])
+				}
+				opts, _ := proxy["plugin-opts"].(map[string]any)
+				if opts["mode"] != "http" {
+					t.Fatalf("expected mode=http, got=%v", opts["mode"])
+				}
+				if host, _ := opts["host"].(string); host != tc.wantHost {
+					t.Fatalf("expected host=%q, got=%v", tc.wantHost, opts["host"])
+				}
+			}
+		})
 	}
 }
 
@@ -531,17 +659,17 @@ func TestBuildXhttpClashOpts_FullFieldMapping(t *testing.T) {
 	if opts["uplink-http-method"] != "POST" {
 		t.Errorf("uplink-http-method = %v", opts["uplink-http-method"])
 	}
-	if opts["session-id-placement"] != "query" {
-		t.Errorf("session-id-placement = %v", opts["session-id-placement"])
+	if opts["session-placement"] != "query" {
+		t.Errorf("session-placement = %v", opts["session-placement"])
 	}
-	if opts["session-id-key"] != "sess" {
-		t.Errorf("session-id-key = %v", opts["session-id-key"])
+	if opts["session-key"] != "sess" {
+		t.Errorf("session-key = %v", opts["session-key"])
 	}
-	if opts["session-id-table"] != "Base62" {
-		t.Errorf("session-id-table = %v", opts["session-id-table"])
+	if opts["session-table"] != "Base62" {
+		t.Errorf("session-table = %v", opts["session-table"])
 	}
-	if opts["session-id-length"] != "16-32" {
-		t.Errorf("session-id-length = %v", opts["session-id-length"])
+	if opts["session-length"] != "16-32" {
+		t.Errorf("session-length = %v", opts["session-length"])
 	}
 	if opts["seq-placement"] != "header" {
 		t.Errorf("seq-placement = %v", opts["seq-placement"])
@@ -798,6 +926,37 @@ func TestBuildXhttpClashOpts_XmuxMapsToReuseSettings(t *testing.T) {
 			t.Error("reuse-settings should not appear when only hKeepAlivePeriod=0")
 		}
 	})
+
+	// Sub-test 5: numeric counts as json.Unmarshal yields them (#6841)
+	t.Run("NumericXmux", func(t *testing.T) {
+		cases := []struct {
+			name, xmux string
+			want       map[string]any
+		}{
+			{
+				name: "PanelDefaults",
+				xmux: `{"maxConcurrency":"","maxConnections":3,"cMaxReuseTimes":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000","hKeepAlivePeriod":0}`,
+				want: map[string]any{"max-connections": "3", "h-max-request-times": "600-900", "h-max-reusable-secs": "1800-3000"},
+			},
+			{
+				name: "LargeCountNotExponent",
+				xmux: `{"cMaxReuseTimes":1000000}`,
+				want: map[string]any{"c-max-reuse-times": "1000000"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var xmux map[string]any
+				if err := json.Unmarshal([]byte(tc.xmux), &xmux); err != nil {
+					t.Fatal(err)
+				}
+				opts := buildXhttpClashOpts(map[string]any{"path": "/", "xmux": xmux})
+				if got := opts["reuse-settings"]; !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("reuse-settings = %#v, want %#v", got, tc.want)
+				}
+			})
+		}
+	})
 }
 
 func TestBuildXhttpClashOpts_ServerOnlyFieldsExcluded(t *testing.T) {
@@ -997,6 +1156,52 @@ func TestBuildWireguardProxyForClash(t *testing.T) {
 	}
 	if dns, ok := proxy["dns"].([]string); !ok || !reflect.DeepEqual(dns, []string{"1.1.1.1", "8.8.8.8"}) {
 		t.Fatalf("dns = %v, want [1.1.1.1 8.8.8.8]", proxy["dns"])
+	}
+}
+
+func TestBuildWireguardProxyForClashRemoteDNSResolve(t *testing.T) {
+	clientPriv, _, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatalf("client keypair: %v", err)
+	}
+	tests := []struct {
+		name       string
+		dns        string
+		wantDNS    []string
+		wantRemote bool
+	}{
+		{name: "bare ips opt in", dns: "1.1.1.1, 8.8.8.8", wantDNS: []string{"1.1.1.1", "8.8.8.8"}, wantRemote: true},
+		{name: "doh url keeps dns without the flag", dns: "https://1.1.1.1/dns-query", wantDNS: []string{"https://1.1.1.1/dns-query"}},
+		{name: "mixed list is not all bare", dns: "1.1.1.1, dns.example.com", wantDNS: []string{"1.1.1.1", "dns.example.com"}},
+		{name: "no dns", dns: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &SubClashService{SubService: &SubService{}}
+			inbound := &model.Inbound{
+				Listen:   "203.0.113.9",
+				Port:     51820,
+				Protocol: model.WireGuard,
+				Settings: `{"dns":"` + tt.dns + `"}`,
+			}
+			client := model.Client{Email: "user", PrivateKey: clientPriv, AllowedIPs: []string{"10.0.0.2/32"}}
+
+			proxy := svc.buildProxy(svc.SubService, inbound, client, nil, nil)
+			if proxy == nil {
+				t.Fatal("buildProxy returned nil")
+			}
+			dns, _ := proxy["dns"].([]string)
+			if !reflect.DeepEqual(dns, tt.wantDNS) {
+				t.Fatalf("dns = %v, want %v", proxy["dns"], tt.wantDNS)
+			}
+			remote, present := proxy["remote-dns-resolve"]
+			if tt.wantRemote && remote != true {
+				t.Fatalf("remote-dns-resolve = %v, want true", remote)
+			}
+			if !tt.wantRemote && present {
+				t.Fatalf("remote-dns-resolve = %v, want absent", remote)
+			}
+		})
 	}
 }
 
@@ -1503,5 +1708,50 @@ func TestMihomoCertFingerprintUsesFirstValidPin(t *testing.T) {
 				t.Fatalf("mihomoCertFingerprint() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBuildAmneziaWGProxyForClashProjectsKeepAliveRangeToLowerBound(t *testing.T) {
+	keepAlive := model.KeepAliveValue("15-25")
+	client := model.Client{Email: "range@awg", PrivateKey: "client-key", KeepAlive: &keepAlive}
+	inbound := &model.Inbound{Protocol: model.AmneziaWG, Listen: "198.51.100.1", Port: 443, Settings: `{"server":{"privateKey":"server","publicKey":"server-pub","subnetIp":"10.8.1.0","subnetCidr":24},"clients":[]}`}
+	svc := NewSubClashService(false, "", false, &SubService{})
+	proxy := svc.buildProxy(svc.SubService, inbound, client, nil, nil)
+	if proxy == nil || proxy["persistent-keepalive"] != 15 {
+		t.Fatalf("Clash persistent-keepalive = %v, want range lower bound 15", proxy["persistent-keepalive"])
+	}
+	blob, err := marshalClashYAML(proxy)
+	if err != nil {
+		t.Fatalf("marshal Clash proxy: %v", err)
+	}
+	if !strings.Contains(string(blob), "persistent-keepalive: 15") {
+		t.Fatalf("Clash YAML did not preserve lower-bound projection:\n%s", blob)
+	}
+	legacyNegative := model.KeepAliveValue("-1")
+	client.KeepAlive = &legacyNegative
+	proxy = svc.buildProxy(svc.SubService, inbound, client, nil, nil)
+	if _, ok := proxy["persistent-keepalive"]; ok {
+		t.Fatalf("Clash export emitted invalid legacy keepalive: %v", proxy["persistent-keepalive"])
+	}
+}
+
+func TestWrappedXhttpDownloadExports(t *testing.T) {
+	raw := `{"network":"xhttp","xhttpSettings":{"path":"/up","extra":{"path":"/ignored","downloadSettings":{"network":"xhttp","address":"down.test","port":9443,"security":"reality","realitySettings":{"serverName":"download.test","password":"client-key","shortId":"1234"},"xhttpSettings":{"path":"/down","extra":{"xmux":{"maxConnections":2}}}}}}}`
+	stream := unmarshalStreamSettings(raw)
+	xh := stream["xhttpSettings"].(map[string]any)
+	if xh["path"] != "/up" || xh["downloadSettings"] == nil {
+		t.Fatalf("subscription stream: %#v", xh)
+	}
+	ds := buildXhttpClashOpts(xh)["download-settings"].(map[string]any)
+	if ds["server"] != "down.test" || ds["port"] != float64(9443) || ds["path"] != "/down" || ds["tls"] != true || ds["servername"] != "download.test" || ds["reality-opts"].(map[string]any)["public-key"] != "client-key" || ds["reuse-settings"].(map[string]any)["max-connections"] != "2" {
+		t.Fatalf("download-settings: %#v", ds)
+	}
+	listener, _ := model.StripInboundXhttpClientFields(raw)
+	if strings.Contains(listener, "downloadSettings") || strings.Contains(listener, "ignored") {
+		t.Fatal(listener)
+	}
+	null := unmarshalStreamSettings(`{"network":"xhttp","xhttpSettings":{"extra":null,"downloadSettings":{"port":443}}}`)
+	if null["xhttpSettings"].(map[string]any)["downloadSettings"] != nil {
+		t.Fatal(null)
 	}
 }

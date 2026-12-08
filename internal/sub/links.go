@@ -38,10 +38,20 @@ func (p *LinkProvider) SubLinksForSubId(host, subId string) ([]string, error) {
 func (p *LinkProvider) LinksForClient(host string, inbound *model.Inbound, email string) []string {
 	svc := p.build(host)
 	svc.projectThroughFallbackMaster(inbound)
+	baseEps, closed := svc.hostEndpoints(inbound, "raw")
+	if closed {
+		return nil
+	}
 	clientInbound, speedPort := svc.withClientSpeedPort(inbound, email)
-	if endpoints := svc.hostEndpoints(inbound, "raw"); len(endpoints) > 0 {
-		if client, ok := svc.clientForLink(clientInbound, email); ok {
-			return splitLinkLines(svc.linkFromHosts(clientInbound, client, forceEndpointPort(endpoints, speedPort)))
+	if client, ok := svc.clientForLink(clientInbound, email); ok {
+		effectiveEps, bound := svc.selectHostEndpoints(inbound, client, "raw", baseEps)
+		if bound && len(effectiveEps) == 0 {
+			return nil
+		}
+		if len(effectiveEps) > 0 {
+			if link := svc.linkFromHosts(clientInbound, client, forceEndpointPort(effectiveEps, speedPort)); link != "" {
+				return splitLinkLines(link)
+			}
 		}
 	}
 	return splitLinkLines(svc.GetLink(clientInbound, email))

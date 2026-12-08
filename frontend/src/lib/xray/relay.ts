@@ -200,8 +200,11 @@ export function landingOutboundFromManual(input: LandingManualInput, tag: string
 // hysteria2). Returns null when the link can't be parsed. The parsed remark
 // tag is discarded — the caller's unique relay tag is used instead so the
 // routing rule can reference it deterministically.
-export function landingOutboundFromLink(link: string, tag: string): RelayOutbound | null {
-  const parsed = parseOutboundLink(link.trim());
+export async function landingOutboundFromLink(
+  link: string,
+  tag: string,
+): Promise<RelayOutbound | null> {
+  const parsed = await parseOutboundLink(link.trim());
   if (!parsed || typeof parsed.protocol !== 'string') return null;
   const outbound: RelayOutbound = {
     tag,

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Card, Dropdown, Modal, Space, Switch, Table, Tag, Tooltip } from 'antd';
 import type { BadgeProps } from 'antd';
@@ -15,6 +15,7 @@ import {
   InfoCircleOutlined,
   MoreOutlined,
   PlusOutlined,
+  ReloadOutlined,
   RightOutlined,
   SafetyCertificateOutlined,
   TeamOutlined,
@@ -22,6 +23,7 @@ import {
 } from '@ant-design/icons';
 
 import NodeHistoryPanel from './NodeHistoryPanel';
+import NodeNetworkSpeed from './NodeNetworkSpeed';
 import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { isPanelUpdateAvailable } from '@/lib/panel-version';
 import { activateOnKey } from '@/utils/a11y';
@@ -29,6 +31,7 @@ import './NodeList.css';
 
 interface NodeListProps {
   nodes: NodeRecord[];
+  nodesUpdatedAt?: number;
   loading?: boolean;
   isMobile?: boolean;
   latestVersion?: string;
@@ -42,10 +45,23 @@ interface NodeListProps {
   onToggleEnable: (node: NodeRecord, next: boolean) => void;
   onUpdateNode: (node: NodeRecord) => void;
   onUpdateSelected: () => void;
+  onRestart: (node: NodeRecord, target: 'xray' | 'panel') => void;
+  restartingIds?: ReadonlySet<number>;
 }
+
+const noRestarts: ReadonlySet<number> = new Set();
 
 function isUpdateEligible(n: NodeRecord): boolean {
   return !!n.enable && n.status === 'online';
+}
+
+// A node also serves clients on inbounds this panel does not sync; when it reports
+// more online than the synced count, both show as "synced / total".
+function onlineCounts(n: NodeRecord): { label: string; synced: number; total: number } | null {
+  const synced = n.onlineCount || 0;
+  const total = Math.max(n.onlineTotalCount || 0, synced);
+  if (!total) return null;
+  return { label: total > synced ? `${synced} / ${total}` : String(synced), synced, total };
 }
 
 interface NodeRow extends NodeRecord {
@@ -127,15 +143,24 @@ function StatusLabel({ status, xrayState }: HealthProps) {
       </span>
     );
   }
-  return <span>{t(`pages.nodes.statusValues.${status || 'unknown'}`)}</span>;
+  // A sub-node's status is free text from its parent node: show it as unknown, not as a key.
+  return (
+    <span>
+      {t(`pages.nodes.statusValues.${status || 'unknown'}`, {
+        defaultValue: t('pages.nodes.statusValues.unknown'),
+      })}
+    </span>
+  );
 }
 
-function formatPct(p?: number): string {
+function formatPct(p?: number, available = true): string {
+  if (!available) return '—';
   if (typeof p !== 'number' || Number.isNaN(p)) return '-';
   return `${p.toFixed(1)}%`;
 }
 
-function formatUptime(secs?: number): string {
+function formatUptime(secs?: number, available = true): string {
+  if (!available) return '—';
   if (!secs) return '-';
   const days = Math.floor(secs / 86400);
   const hours = Math.floor((secs % 86400) / 3600);
@@ -163,8 +188,30 @@ function useRelativeTime() {
   );
 }
 
+function OnlineTag({ node, compact }: { node: NodeRecord; compact?: boolean }) {
+  const { t } = useTranslation();
+  const counts = onlineCounts(node);
+  if (!counts) return null;
+  const tag = compact ? (
+    <Tag color="blue" className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
+      {counts.label}
+    </Tag>
+  ) : (
+    <Tag color="blue">
+      {counts.label} {t('online')}
+    </Tag>
+  );
+  if (counts.total > counts.synced) {
+    const title = t('pages.nodes.onlineOnNode', { synced: counts.synced, total: counts.total });
+    return <Tooltip title={title}>{tag}</Tooltip>;
+  }
+  // The compact tag is a bare number, so it still needs to say what it counts.
+  return compact ? <Tooltip title={t('online')}>{tag}</Tooltip> : tag;
+}
+
 export default function NodeList({
   nodes,
+  nodesUpdatedAt,
   loading = false,
   isMobile = false,
   latestVersion = '',
@@ -178,19 +225,33 @@ export default function NodeList({
   onToggleEnable,
   onUpdateNode,
   onUpdateSelected,
+  onRestart,
+  restartingIds = noRestarts,
 }: NodeListProps) {
   const { t } = useTranslation();
   const relativeTime = useRelativeTime();
 
   const [showAddress, setShowAddress] = useState(false);
-  const [statsNode, setStatsNode] = useState<NodeRow | null>(null);
+  const [statsNodeId, setStatsNodeId] = useState<number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
 
-  // Map a node GUID to its display name so a transitive sub-node can show which
-  // parent it is reached through (#4983).
+  const restartItems = useCallback(
+    (node: NodeRecord) =>
+      (['xray', 'panel'] as const).map((target) => ({
+        key: `restart-${target}`,
+        icon: <ReloadOutlined aria-hidden />,
+        label: t(`pages.nodes.${target === 'xray' ? 'restartXray' : 'restartPanel'}`),
+        disabled: !node.enable || !!node.transitive || restartingIds.has(node.id),
+        onClick: () => onRestart(node, target),
+      })),
+    [t, onRestart, restartingIds],
+  );
+
+  // Map a direct node's GUID to its display name so a transitive sub-node can show
+  // which parent it is reached through (#4983); the master walks one level only.
   const nameByGuid = useMemo(() => {
     const m = new Map<string, string>();
-    for (const n of nodes) if (n.guid) m.set(n.guid, n.name || n.guid);
+    for (const n of nodes) if (n.guid && !n.transitive) m.set(n.guid, n.name || n.guid);
     return m;
   }, [nodes]);
 
@@ -230,6 +291,11 @@ export default function NodeList({
     return ordered;
   }, [nodes]);
 
+  const statsNode =
+    statsNodeId === null
+      ? undefined
+      : dataSource.find((node) => !node.transitive && node.id === statsNodeId);
+
   function toggleExpanded(id: number) {
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -252,7 +318,7 @@ export default function NodeList({
                 parent: record.parentGuid ? nameByGuid.get(record.parentGuid) || '-' : '-',
               })}
             >
-              <Tag icon={<ApartmentOutlined />} style={{ margin: 0 }}>
+              <Tag icon={<ApartmentOutlined aria-hidden />} style={{ margin: 0 }}>
                 {t('pages.nodes.subNode')}
               </Tag>
             </Tooltip>
@@ -263,7 +329,7 @@ export default function NodeList({
                   type="text"
                   size="small"
                   style={{ fontSize: 16 }}
-                  icon={<ThunderboltOutlined />}
+                  icon={<ThunderboltOutlined aria-hidden />}
                   aria-label={t('pages.nodes.probe')}
                   onClick={() => onProbe(record)}
                 />
@@ -274,7 +340,7 @@ export default function NodeList({
                     type="text"
                     size="small"
                     style={{ fontSize: 16 }}
-                    icon={<CloudDownloadOutlined />}
+                    icon={<CloudDownloadOutlined aria-hidden />}
                     aria-label={t('pages.nodes.updatePanel')}
                     onClick={() => onUpdateNode(record)}
                   />
@@ -285,18 +351,26 @@ export default function NodeList({
                   type="text"
                   size="small"
                   style={{ fontSize: 16 }}
-                  icon={<EditOutlined />}
+                  icon={<EditOutlined aria-hidden />}
                   aria-label={t('edit')}
                   onClick={() => onEdit(record)}
                 />
               </Tooltip>
+              <Dropdown trigger={['click']} menu={{ items: restartItems(record) }}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<MoreOutlined aria-hidden />}
+                  aria-label={t('more')}
+                />
+              </Dropdown>
               <Tooltip title={t('delete')}>
                 <Button
                   type="text"
                   size="small"
                   danger
                   style={{ fontSize: 16 }}
-                  icon={<DeleteOutlined />}
+                  icon={<DeleteOutlined aria-hidden />}
                   aria-label={t('delete')}
                   onClick={() => onDelete(record)}
                 />
@@ -316,6 +390,7 @@ export default function NodeList({
             <Switch
               checked={!!record.enable}
               size="small"
+              aria-label={t('pages.nodes.enable')}
               onChange={(v) => onToggleEnable(record, v)}
             />
           ),
@@ -331,7 +406,7 @@ export default function NodeList({
           >
             <span className="name">
               {record.transitive && (
-                <ApartmentOutlined style={{ marginInlineEnd: 6, opacity: 0.6 }} />
+                <ApartmentOutlined aria-hidden style={{ marginInlineEnd: 6, opacity: 0.6 }} />
               )}
               {record.name}
             </span>
@@ -391,7 +466,7 @@ export default function NodeList({
               <StatusLabel status={record.status} xrayState={record.xrayState} />
               {tip && (
                 <Tooltip title={tip}>
-                  <ExclamationCircleOutlined style={{ color: iconColor }} />
+                  <ExclamationCircleOutlined style={{ color: iconColor }} aria-label={tip} />
                 </Tooltip>
               )}
             </Space>
@@ -403,7 +478,8 @@ export default function NodeList({
         dataIndex: 'cpuPct',
         align: 'center',
         width: 90,
-        render: (_value, record) => formatPct(record.cpuPct),
+        render: (_value, record) =>
+          formatPct(record.cpuPct, !record.unavailableMetrics?.includes('cpu')),
       },
       {
         title: t('pages.nodes.mem'),
@@ -411,6 +487,13 @@ export default function NodeList({
         align: 'center',
         width: 90,
         render: (_value, record) => formatPct(record.memPct),
+      },
+      {
+        title: t('pages.nodes.networkSpeed'),
+        key: 'networkSpeed',
+        align: 'center',
+        width: 125,
+        render: (_value, record) => <NodeNetworkSpeed node={record} receivedAt={nodesUpdatedAt} />,
       },
       {
         title: t('pages.nodes.xrayVersion'),
@@ -451,7 +534,8 @@ export default function NodeList({
         title: t('pages.nodes.uptime'),
         dataIndex: 'uptimeSecs',
         align: 'center',
-        render: (_value, record) => formatUptime(record.uptimeSecs),
+        render: (_value, record) =>
+          formatUptime(record.uptimeSecs, !record.unavailableMetrics?.includes('uptime')),
       },
       {
         title: t('clients'),
@@ -460,7 +544,7 @@ export default function NodeList({
         render: (_value, record) => (
           <Space size={2}>
             <Tag className="client-count-tag" style={{ margin: 0, padding: '0 2px' }}>
-              <TeamOutlined /> {record.clientCount || 0}
+              <TeamOutlined aria-hidden /> {record.clientCount || 0}
             </Tag>
             {record.activeCount ? (
               <Tooltip title={t('subscription.active')}>
@@ -491,17 +575,7 @@ export default function NodeList({
                 </Tag>
               </Tooltip>
             ) : null}
-            {record.onlineCount ? (
-              <Tooltip title={t('online')}>
-                <Tag
-                  color="blue"
-                  className="client-count-tag"
-                  style={{ margin: 0, padding: '0 2px' }}
-                >
-                  {record.onlineCount}
-                </Tag>
-              </Tooltip>
-            ) : null}
+            <OnlineTag node={record} compact />
           </Space>
         ),
       },
@@ -526,11 +600,13 @@ export default function NodeList({
       showAddress,
       relativeTime,
       latestVersion,
+      nodesUpdatedAt,
       onToggleEnable,
       onProbe,
       onEdit,
       onDelete,
       onUpdateNode,
+      restartItems,
       nameByGuid,
     ],
   );
@@ -562,7 +638,7 @@ export default function NodeList({
         locale={{
           emptyText: (
             <div className="card-empty">
-              <ClusterOutlined style={{ fontSize: 32, marginBottom: 8 }} />
+              <ClusterOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
               <div>{t('noData')}</div>
             </div>
           ),
@@ -579,14 +655,14 @@ export default function NodeList({
   return (
     <Card size="small" hoverable>
       <div className="toolbar">
-        <Button type="primary" icon={<PlusOutlined />} onClick={onAdd}>
+        <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={onAdd}>
           {t('pages.nodes.addNode')}
         </Button>
-        <Button icon={<SafetyCertificateOutlined />} onClick={onMtls}>
+        <Button icon={<SafetyCertificateOutlined aria-hidden />} onClick={onMtls}>
           {t('pages.nodes.mtls.title')}
         </Button>
         {selectedIds.length > 0 && (
-          <Button icon={<CloudDownloadOutlined />} onClick={onUpdateSelected}>
+          <Button icon={<CloudDownloadOutlined aria-hidden />} onClick={onUpdateSelected}>
             {t('pages.nodes.updateSelected', { count: selectedIds.length })}
           </Button>
         )}
@@ -597,7 +673,7 @@ export default function NodeList({
           <div className="node-cards">
             {dataSource.length === 0 ? (
               <div className="card-empty">
-                <ClusterOutlined style={{ fontSize: 28, opacity: 0.5 }} />
+                <ClusterOutlined aria-hidden style={{ fontSize: 28, opacity: 0.5 }} />
                 <div>{t('noData')}</div>
               </div>
             ) : (
@@ -609,11 +685,11 @@ export default function NodeList({
                     style={{ paddingInlineStart: 16, opacity: 0.85 }}
                   >
                     <div className="card-head">
-                      <ApartmentOutlined style={{ opacity: 0.6 }} />
+                      <ApartmentOutlined aria-hidden style={{ opacity: 0.6 }} />
                       <StatusDot status={record.status} xrayState={record.xrayState} />
                       <span className="node-name">{record.name}</span>
                       <div className="card-actions">
-                        <Tag icon={<ApartmentOutlined />} style={{ margin: 0 }}>
+                        <Tag icon={<ApartmentOutlined aria-hidden />} style={{ margin: 0 }}>
                           {t('pages.nodes.subNode')}
                         </Tag>
                       </div>
@@ -646,13 +722,14 @@ export default function NodeList({
                             role="button"
                             tabIndex={0}
                             aria-label={t('info')}
-                            onClick={() => setStatsNode(record)}
-                            onKeyDown={activateOnKey(() => setStatsNode(record))}
+                            onClick={() => setStatsNodeId(record.id)}
+                            onKeyDown={activateOnKey(() => setStatsNodeId(record.id))}
                           />
                         </Tooltip>
                         <Switch
                           checked={!!record.enable}
                           size="small"
+                          aria-label={t('pages.nodes.enable')}
                           onChange={(v) => onToggleEnable(record, v)}
                         />
                         <Dropdown
@@ -660,11 +737,12 @@ export default function NodeList({
                           placement="bottomRight"
                           menu={{
                             items: [
+                              ...restartItems(record),
                               {
                                 key: 'probe',
                                 label: (
                                   <>
-                                    <ThunderboltOutlined /> {t('pages.nodes.probe')}
+                                    <ThunderboltOutlined aria-hidden /> {t('pages.nodes.probe')}
                                   </>
                                 ),
                                 onClick: () => onProbe(record),
@@ -675,7 +753,8 @@ export default function NodeList({
                                       key: 'update',
                                       label: (
                                         <>
-                                          <CloudDownloadOutlined /> {t('pages.nodes.updatePanel')}
+                                          <CloudDownloadOutlined aria-hidden />{' '}
+                                          {t('pages.nodes.updatePanel')}
                                         </>
                                       ),
                                       onClick: () => onUpdateNode(record),
@@ -686,7 +765,7 @@ export default function NodeList({
                                 key: 'edit',
                                 label: (
                                   <>
-                                    <EditOutlined /> {t('edit')}
+                                    <EditOutlined aria-hidden /> {t('edit')}
                                   </>
                                 ),
                                 onClick: () => onEdit(record),
@@ -696,7 +775,7 @@ export default function NodeList({
                                 danger: true,
                                 label: (
                                   <>
-                                    <DeleteOutlined /> {t('delete')}
+                                    <DeleteOutlined aria-hidden /> {t('delete')}
                                   </>
                                 ),
                                 onClick: () => onDelete(record),
@@ -708,7 +787,7 @@ export default function NodeList({
                             type="text"
                             size="small"
                             className="row-action-trigger"
-                            icon={<MoreOutlined />}
+                            icon={<MoreOutlined aria-hidden />}
                             aria-label={t('more')}
                           />
                         </Dropdown>
@@ -732,7 +811,7 @@ export default function NodeList({
             width={360}
             centered
             title={statsNode?.name || ''}
-            onCancel={() => setStatsNode(null)}
+            onCancel={() => setStatsNodeId(null)}
           >
             {statsNode && (
               <div className="card-stats">
@@ -782,18 +861,24 @@ export default function NodeList({
                     const { tip, iconColor } = statusIssue(statsNode);
                     return tip ? (
                       <Tooltip title={tip}>
-                        <ExclamationCircleOutlined style={{ color: iconColor }} />
+                        <ExclamationCircleOutlined style={{ color: iconColor }} aria-label={tip} />
                       </Tooltip>
                     ) : null;
                   })()}
                 </div>
                 <div className="stat-row">
                   <span className="stat-label">{t('pages.nodes.cpu')}</span>
-                  <Tag>{formatPct(statsNode.cpuPct)}</Tag>
+                  <Tag>
+                    {formatPct(statsNode.cpuPct, !statsNode.unavailableMetrics?.includes('cpu'))}
+                  </Tag>
                 </div>
                 <div className="stat-row">
                   <span className="stat-label">{t('pages.nodes.mem')}</span>
                   <Tag>{formatPct(statsNode.memPct)}</Tag>
+                </div>
+                <div className="stat-row">
+                  <span className="stat-label">{t('pages.nodes.networkSpeed')}</span>
+                  <NodeNetworkSpeed node={statsNode} receivedAt={nodesUpdatedAt} />
                 </div>
                 <div className="stat-row">
                   <span className="stat-label">{t('pages.nodes.xrayVersion')}</span>
@@ -807,7 +892,12 @@ export default function NodeList({
                 </div>
                 <div className="stat-row">
                   <span className="stat-label">{t('pages.nodes.uptime')}</span>
-                  <Tag>{formatUptime(statsNode.uptimeSecs)}</Tag>
+                  <Tag>
+                    {formatUptime(
+                      statsNode.uptimeSecs,
+                      !statsNode.unavailableMetrics?.includes('uptime'),
+                    )}
+                  </Tag>
                 </div>
                 <div className="stat-row">
                   <span className="stat-label">{t('pages.nodes.latency')}</span>
@@ -820,7 +910,7 @@ export default function NodeList({
                 <div className="stat-row">
                   <span className="stat-label">{t('clients')}</span>
                   <Tag>
-                    <TeamOutlined /> {statsNode.clientCount || 0}
+                    <TeamOutlined aria-hidden /> {statsNode.clientCount || 0}
                   </Tag>
                   {statsNode.activeCount ? (
                     <Tag color="green">
@@ -837,11 +927,7 @@ export default function NodeList({
                       {statsNode.depletedCount} {t('depleted')}
                     </Tag>
                   ) : null}
-                  {statsNode.onlineCount ? (
-                    <Tag color="blue">
-                      {statsNode.onlineCount} {t('online')}
-                    </Tag>
-                  ) : null}
+                  <OnlineTag node={statsNode} />
                 </div>
                 <div className="stat-row">
                   <span className="stat-label">{t('pages.nodes.lastHeartbeat')}</span>

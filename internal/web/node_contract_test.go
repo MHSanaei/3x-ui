@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -43,7 +44,7 @@ func startContractNode(t *testing.T) *nodeUnderContract {
 	t.Cleanup(func() { runtime.SetManager(prevMgr) })
 
 	previous := global.GetWebServer()
-	s := NewServer()
+	s := NewServer(nil)
 	s.cron = cron.New(cron.WithLocation(time.Local), cron.WithSeconds())
 	global.SetWebServer(s)
 	t.Cleanup(func() {
@@ -173,6 +174,9 @@ func TestMasterNodeContract(t *testing.T) {
 			node := startContractNode(t)
 			master := node.masterWithToken(t, scope)
 			ctx := context.Background()
+			restarts := make(chan struct{}, 1)
+			global.SetRestartHook(func() { restarts <- struct{}{} })
+			t.Cleanup(func() { global.SetRestartHook(func() {}) })
 
 			cells := []struct {
 				name   string
@@ -180,6 +184,12 @@ func TestMasterNodeContract(t *testing.T) {
 				run    func() error
 				check  func(t *testing.T)
 			}{
+				{"CheckPreserveClientTraffic reads the node's reset capability", []string{"CheckPreserveClientTraffic"}, func() error {
+					return master.CheckPreserveClientTraffic(ctx)
+				}, nil},
+				{"CheckWireguardDevices reads the node's device capability", []string{"CheckWireguardDevices"}, func() error {
+					return master.CheckWireguardDevices(ctx)
+				}, nil},
 				{"AddInbound creates the inbound with its clients", []string{"AddInbound"}, func() error {
 					return master.AddInbound(ctx, masterInbound("added", true, "c0", "c1"))
 				}, func(t *testing.T) {
@@ -268,8 +278,16 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 				}},
 				{"FetchTrafficSnapshot reads every part of the snapshot", []string{"FetchTrafficSnapshot"}, func() error {
-					_, err := master.FetchTrafficSnapshot(ctx)
-					return err
+					for i := range 3 {
+						snapshot, err := master.FetchTrafficSnapshot(ctx)
+						if err != nil {
+							return err
+						}
+						if i > 0 && snapshot.StructuralRevision == "" {
+							return fmt.Errorf("node did not negotiate compact snapshots")
+						}
+					}
+					return nil
 				}, nil},
 				{"PushGlobalClientTraffics is accepted", []string{"PushGlobalClientTraffics"}, func() error {
 					return master.PushGlobalClientTraffics(ctx, "master-guid", []*xray.ClientTraffic{{Email: "c0", Up: 1, Down: 2}})
@@ -308,6 +326,36 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"RestartPanel respects enrollment authority and schedules a restart", []string{"RestartPanel"}, func() error {
+					err := master.RestartPanel(ctx)
+					if scope == model.ApiScopeNodeSync {
+						if err == nil {
+							return fmt.Errorf("node-sync unexpectedly restarted the panel")
+						}
+						if !strings.Contains(err.Error(), "HTTP 403") {
+							return fmt.Errorf("node-sync restart should return HTTP 403: %w", err)
+						}
+						refused := node.takeRefused()
+						if len(refused) != 1 || refused[0] != "POST /panel/api/setting/restartPanel -> 403" {
+							return fmt.Errorf("refused requests = %v", refused)
+						}
+						return nil
+					}
+					if err != nil {
+						return err
+					}
+					select {
+					case <-restarts:
+						return fmt.Errorf("panel restarted before the response")
+					default:
+					}
+					select {
+					case <-restarts:
+						return nil
+					case <-time.After(6 * time.Second):
+						return fmt.Errorf("panel restart was not scheduled")
+					}
+				}, nil},
 				{"DeleteUser detaches the client from the inbound", []string{"DeleteUser"}, func() error {
 					return master.DeleteUser(ctx, masterInbound("updated", false), "c3")
 				}, func(t *testing.T) {
@@ -327,6 +375,18 @@ func TestMasterNodeContract(t *testing.T) {
 				}, func(t *testing.T) {
 					if _, ok := nodeRow(t, contractTag); ok {
 						t.Fatal("node still has the inbound")
+					}
+				}},
+				{"DelInbound is idempotent after confirmed absence", []string{"DelInbound"}, func() error {
+					return master.DelInbound(ctx, masterInbound("already missing", false))
+				}, nil},
+				{"UpdateInbound reseeds an inbound confirmed missing", []string{"UpdateInbound"}, func() error {
+					inbound := masterInbound("reseeded", false)
+					return master.UpdateInbound(ctx, inbound, inbound)
+				}, func(t *testing.T) {
+					inbound, ok := nodeRow(t, contractTag)
+					if !ok || inbound.Remark != "reseeded" {
+						t.Fatalf("reseeded inbound = %+v", inbound)
 					}
 				}},
 			}
@@ -363,6 +423,7 @@ var remoteMethodsOutsideContract = map[string]string{
 	"AdoptedInboundAliases": "local alias bookkeeping",
 	"AdvancePushedInbound":  "local fingerprint bookkeeping",
 	"ForgetPushedInbound":   "local fingerprint bookkeeping",
+	"ForgetInbound":         "local bookkeeping for an inbound the node no longer has",
 	"UpdatePanel":           "replaces the node binary; node-sync is denied it on purpose (#6201)",
 }
 

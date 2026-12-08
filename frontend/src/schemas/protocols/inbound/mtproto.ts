@@ -53,6 +53,8 @@ export const MtprotoInboundSettingsSchema = z.object({
   // Caps concurrent connections across all users with a fair-share algorithm;
   // 0 or unset disables throttling.
   throttleMaxConnections: z.number().int().min(0).optional(),
+  // mtg's [defense.pending-handshakes] max-per-ip; 0 or unset leaves it off.
+  pendingHandshakesMaxPerIp: z.number().int().min(0).optional(),
   // When set, the mtg sidecar dials Telegram through a loopback SOCKS bridge in
   // the Xray config so the egress obeys routing rules. `outboundTag` optionally
   // forces that traffic out a specific outbound/balancer. `routeXrayPort` is the
@@ -60,8 +62,8 @@ export const MtprotoInboundSettingsSchema = z.object({
   routeThroughXray: z.boolean().optional(),
   outboundTag: z.string().optional(),
   routeXrayPort: z.number().int().min(0).max(65535).optional(),
-  // publicIpv4/publicIpv6 pin this server's reachable address the Telegram
-  // middle proxy needs when clients carry ad-tags; blank = mtg auto-detects.
+  // publicIpv4/publicIpv6: the address Telegram's middle proxy sees for ad-tagged
+  // clients; blank = mtg uses its socket's local address, wrong behind NAT.
   publicIpv4: z.string().optional(),
   publicIpv6: z.string().optional(),
 });
