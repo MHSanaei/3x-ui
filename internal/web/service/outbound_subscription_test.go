@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1060,6 +1061,7 @@ func TestStoredOutboundsUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		stored    string
+		freshRaw  string
 		fresh     []any
 		unchanged bool
 	}{
@@ -1100,9 +1102,33 @@ func TestStoredOutboundsUnchanged(t *testing.T) {
 			name: "stored object instead of array counts as changed", stored: `{"tag":"a"}`,
 			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
 		},
+		{
+			name: "same-value big int survives the comparison", stored: `[{"n":9007199254740992}]`,
+			fresh: []any{map[string]any{"n": 9007199254740992}}, unchanged: true,
+		},
+		{
+			name: "big int precision must not collapse through float64", stored: `[{"n":9007199254740992}]`,
+			fresh: []any{map[string]any{"n": 9007199254740993}}, unchanged: false,
+		},
+		{
+			// "1" vs "1.0": different canonical strings count as changed; self-heals on the rewrite.
+			name: "differently rendered numbers count as changed", stored: `[{"n":1}]`,
+			freshRaw: `[{"n":1.0}]`, unchanged: false,
+		},
+		{
+			name: "re-marshaled same-value numbers stay equal", stored: `[{"n":1}]`,
+			fresh: []any{map[string]any{"n": 1.0}}, unchanged: true,
+		},
 	} {
+		freshJSON := []byte(tc.freshRaw)
+		if tc.freshRaw == "" {
+			var err error
+			if freshJSON, err = json.Marshal(tc.fresh); err != nil {
+				t.Fatalf("marshal fresh payload: %v", err)
+			}
+		}
 		t.Run(tc.name, func(t *testing.T) {
-			if got := storedOutboundsUnchanged(tc.stored, tc.fresh); got != tc.unchanged {
+			if got := storedOutboundsUnchanged(tc.stored, freshJSON); got != tc.unchanged {
 				t.Fatalf("storedOutboundsUnchanged(%q) = %v, want %v", tc.stored, got, tc.unchanged)
 			}
 		})
@@ -1400,6 +1426,11 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 	requests := 0
 	tickBlocked := make(chan struct{})
 	release := make(chan struct{})
+	// A failed assert after tickBlocked must not strand the held handler: the
+	// cleanup release is the only guarantee the suite does not hang on Close.
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(closeRelease)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		switch requests {
@@ -1444,7 +1475,7 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 	if _, err := svc.Refresh(sub.Id); err != nil {
 		t.Fatalf("manual Refresh during the tick's download: %v", err)
 	}
-	close(release)
+	closeRelease()
 	<-tickDone
 	if tickErr != nil {
 		t.Fatalf("racing RefreshAllEnabled returned an unexpected error: %v", tickErr)
@@ -1474,4 +1505,104 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 		}
 	}
 	t.Fatalf("racing tick reported nothing (refreshed=%d changed=%d); the changed-row guard must log its failure", tickedRefreshed, tickedChanged)
+}
+
+// The winning manual refresh can also fail mid-download; a failed assert before
+// close(release) must not freeze the whole suite behind the held handler.
+func TestRefreshAllEnabledConcurrentManualRefreshReleaseOnFailure(t *testing.T) {
+	setupSettingTestDB(t)
+	xuilogger.InitLogger(logging.WARNING)
+	const node = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+	// The held tick still downloads this (identity-only retag); the manual
+	// request that follows is answered 500, so Refresh fails mid-race.
+	const retagged = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp&tracker=#Node"
+
+	requests := 0
+	tickBlocked := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(closeRelease)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch requests {
+		case 1:
+			_, _ = w.Write([]byte(node))
+		case 2:
+			close(tickBlocked)
+			<-release
+			_, _ = w.Write([]byte(retagged))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
+	if err := database.GetDB().Create(sub).Error; err != nil {
+		t.Fatalf("seed subscription: %v", err)
+	}
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
+	}
+	svc := &OutboundSubscriptionService{}
+
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("initial RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+
+	var tickedRefreshed, tickedChanged int
+	var tickErr error
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		tickedRefreshed, tickedChanged, tickErr = svc.RefreshAllEnabled()
+	}()
+	select {
+	case <-tickBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the racing tick's download never started; the race cannot be reproduced")
+	}
+
+	// The failing manual refresh is the scenario, not an error to abort on: its
+	// only write is recordError, and the tick must still be released afterwards.
+	if _, manualErr := svc.Refresh(sub.Id); manualErr == nil || manualErr.Error() != "http 500" {
+		t.Fatalf("manual refresh error = %v, want the fixture's http 500 failure", manualErr)
+	}
+	afterManual, err := svc.Get(sub.Id)
+	if err != nil {
+		t.Fatalf("reload after failed manual refresh: %v", err)
+	}
+	if !strings.Contains(afterManual.LastError, "http 500") {
+		t.Fatalf("failed manual refresh left last_error = %q, want recordError's http 500", afterManual.LastError)
+	}
+
+	closeRelease()
+	<-tickDone
+	if tickErr != nil {
+		t.Fatalf("racing RefreshAllEnabled returned an unexpected error: %v", tickErr)
+	}
+	// The failed manual refresh rewrote nothing the tick's guard checks, so today's
+	// release path lets the tick finish with its identity-only write.
+	if tickedRefreshed != 1 || tickedChanged != 0 {
+		t.Fatalf("racing tick counted %d refreshed/%d changed; want (1, 0) with the failed manual refresh", tickedRefreshed, tickedChanged)
+	}
+	after, err := svc.Get(sub.Id)
+	if err != nil {
+		t.Fatalf("reload after the tick: %v", err)
+	}
+	if strings.Contains(after.LastFetchedOutbounds, "9.9.9.9") {
+		t.Fatalf("row outbounds = %s, want the tick's content, not a manual rewrite it never made", after.LastFetchedOutbounds)
+	}
+	idents := map[string]string{}
+	if err := json.Unmarshal([]byte(after.LinkIdentities), &idents); err != nil {
+		t.Fatalf("row identities %q: %v", after.LinkIdentities, err)
+	}
+	_, tickIdentities, err := link.ParseSubscriptionBody([]byte(retagged))
+	if err != nil || len(tickIdentities) != 1 {
+		t.Fatalf("parse fixture identities: %v (%v)", tickIdentities, err)
+	}
+	if idents[tickIdentities[0]] != "p-node" {
+		t.Fatalf("row identities = %v, want the tick's fresh identity mapped to the stable tag p-node", idents)
+	}
 }

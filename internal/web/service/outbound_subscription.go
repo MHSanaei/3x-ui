@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -458,7 +459,7 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 		s.recordError(sub, err)
 		return nil, false, err
 	}
-	changed := !storedOutboundsUnchanged(sub.LastFetchedOutbounds, fetched.outbounds)
+	changed := !storedOutboundsUnchanged(sub.LastFetchedOutbounds, obsJSON)
 	updates := map[string]any{
 		"url":          fetched.url,
 		"last_updated": time.Now().Unix(),
@@ -490,18 +491,30 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	return fetched.outbounds, changed, nil
 }
 
-// storedOutboundsUnchanged reports whether a fresh parse reproduces the stored
-// column after a JSON round-trip on both sides; "", "null" and "[]" all mean empty.
-func storedOutboundsUnchanged(stored string, fresh []any) bool {
+// storedOutboundsUnchanged reports whether a fresh parse reproduces the stored column:
+// byte-equal canonical output wins; else both sides parse with UseNumber (""/"null"/"[]" empty).
+func storedOutboundsUnchanged(stored string, freshJSON []byte) bool {
+	// Both sides are this code's own deterministic json.Marshal output: equal bytes
+	// are equal documents, and only differing pairs need the canonical compare.
+	trimmed := strings.TrimSpace(stored)
+	if bytes.Equal([]byte(trimmed), freshJSON) {
+		return true
+	}
 	var freshCanonical []any
-	if b, err := json.Marshal(fresh); err != nil || json.Unmarshal(b, &freshCanonical) != nil {
+	freshDecoder := json.NewDecoder(bytes.NewReader(freshJSON))
+	freshDecoder.UseNumber()
+	if err := freshDecoder.Decode(&freshCanonical); err != nil || freshDecoder.More() {
 		return false
 	}
 	var storedCanonical []any
-	if strings.TrimSpace(stored) == "" {
+	if trimmed == "" {
 		storedCanonical = nil
-	} else if json.Unmarshal([]byte(stored), &storedCanonical) != nil {
-		return false
+	} else {
+		storedDecoder := json.NewDecoder(strings.NewReader(trimmed))
+		storedDecoder.UseNumber()
+		if err := storedDecoder.Decode(&storedCanonical); err != nil || storedDecoder.More() {
+			return false
+		}
 	}
 	return slices.EqualFunc(storedCanonical, freshCanonical, func(a, b any) bool {
 		return reflect.DeepEqual(a, b)
