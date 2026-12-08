@@ -54,7 +54,7 @@ An oversized presence report may appear as **source_unavailable** on the master.
 ## Xray rejected a restart
 
 Before a cold restart, the panel runs the installed core's config test. If it refuses the candidate, the panel keeps any running Xray process and shows the rejection on the status page.
-If startup fails after an additive inbound change, the panel can restore the previous listeners when the latest desired configuration still authorizes them unchanged. The rejected change remains pending. If PostgreSQL is busy past the recovery lock deadline, the watchdog keeps the previous configuration in memory and checks its authorization again before retrying.
+If startup fails after an additive inbound change, the panel can restore the previous listeners when the latest desired configuration still authorizes them unchanged. The rejected change remains pending. If a temporary database error leaves recovery pending, the watchdog keeps the previous configuration in memory and checks its authorization again before retrying.
 Correct the affected configuration or files, then apply the pending changes. If the process is down, automatic restarts back off to at most one minute between attempts.
 A config test checks whether the core can load the candidate. The startup check catches early process exits. Full API and listener readiness, persistent recovery across panel restarts, and end-to-end traffic verification are tracked in [#7443](https://github.com/MHSanaei/3x-ui/issues/7443).
 

@@ -229,7 +229,7 @@ func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Co
 		xrayConfig.OutboundConfigs = forceUserspaceWireGuardTun(xrayConfig.OutboundConfigs)
 	}
 
-	inbounds, err := s.inboundService.getAllInbounds(db)
+	inbounds, err := s.inboundService.getAllInbounds(db, requireComplete)
 	if err != nil {
 		return nil, err
 	}

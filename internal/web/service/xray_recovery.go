@@ -2,21 +2,31 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"strings"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-const xrayRecoveryLockWait = 3 * time.Second
+const (
+	xrayRecoveryLockWait = 3 * time.Second
+	xrayRecoveryReadWait = 3 * time.Second
+)
 
 var (
-	errXrayRecoveryStale     = errors.New("Xray recovery skipped because the desired configuration could have changed")
-	errXrayRecoveryDBTimeout = errors.New("Xray recovery is waiting for database access")
+	errXrayRecoveryStale         = errors.New("Xray recovery skipped because the desired configuration could have changed")
+	errXrayRecoveryDBUnavailable = errors.New("Xray recovery is waiting for database access")
 )
 
 const xrayRecoveryPendingReason = "candidate failed to start; Xray recovery is waiting for database access"
@@ -29,14 +39,15 @@ type xrayRecoveryCandidate struct {
 func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, event *xray.LifecycleEvent) (*xray.Process, error) {
 	recovered, err := s.restoreAdditiveXrayConfig(candidate)
 	switch {
-	case errors.Is(err, errXrayRecoveryDBTimeout):
-		xrayState.setPendingRecovery(candidate)
-		event.Event, event.Reason = "recovery_deferred", "database_timeout"
 	case recovered != nil:
 		event.Event, event.Reason = "restored", "candidate_start_failed"
 		event.NewPID, _ = recovered.LifecycleState()
 		xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
 		s.SetToNeedReconcile()
+	case retryableXrayRecoveryDBError(err):
+		err = errors.Join(errXrayRecoveryDBUnavailable, err)
+		xrayState.setPendingRecovery(candidate)
+		event.Event, event.Reason = "recovery_deferred", "database_unavailable"
 	default:
 		xrayState.setPendingRecovery(nil)
 	}
@@ -56,26 +67,33 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	}
 
 	prior := candidate.config
-	desired, err := s.GetXrayConfig()
-	if err != nil || !retainsPriorXrayConfig(desired, prior) {
+	db := database.GetDB()
+	var desired *xray.Config
+	if err := withXrayRecoveryConnection(db, func(conn *gorm.DB) (err error) {
+		desired, err = s.readXrayRecoveryConfig(conn)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if !retainsPriorXrayConfig(desired, prior) {
 		return nil, nil
 	}
 	if err := xray.PreflightConfig(prior); err != nil {
 		return nil, errors.New("Xray refused the recovery config")
 	}
-	db := database.GetDB()
-	acquireCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+
 	var recovery *xray.Process
-	err = db.WithContext(acquireCtx).Connection(func(conn *gorm.DB) error {
-		conn = conn.WithContext(context.Background())
+	err := withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
 		revision, err := xrayRecoveryRevision(conn)
 		if err != nil {
 			return err
 		}
 		// Use the pinned connection for the fresh read, including on a one-slot pool.
-		desired, err := s.getXrayConfig(conn, true)
-		if err != nil || !retainsPriorXrayConfig(desired, prior) {
+		desired, err := s.readXrayRecoveryConfig(conn)
+		if err != nil {
+			return err
+		}
+		if !retainsPriorXrayConfig(desired, prior) {
 			return nil
 		}
 		if s.beforeRecoveryCommit != nil {
@@ -117,8 +135,11 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			// excludes its writers through launch. Traffic and unrelated commits
 			// can advance the token without changing which handlers are authorized.
 			if current != revision {
-				desired, err := s.getXrayConfig(tx, true)
-				if err != nil || !retainsPriorXrayConfig(desired, prior) {
+				desired, err := s.readXrayRecoveryConfig(tx)
+				if err != nil {
+					return err
+				}
+				if !retainsPriorXrayConfig(desired, prior) {
 					return errXrayRecoveryStale
 				}
 			}
@@ -130,9 +151,6 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = errors.Join(errXrayRecoveryDBTimeout, err)
-		}
 		return nil, fmt.Errorf("restore Xray: %w", err)
 	}
 	if recovery == nil {
@@ -145,6 +163,75 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	return recovery, publishTuicRelayReadiness(prior)
 }
 
+func (s *XrayService) readXrayRecoveryConfig(db *gorm.DB) (*xray.Config, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), xrayRecoveryReadWait)
+	defer cancel()
+	config, err := s.getXrayConfig(db.WithContext(ctx), true)
+	if err != nil {
+		return nil, errors.Join(err, ctx.Err())
+	}
+	return config, ctx.Err()
+}
+
+func retryableXrayRecoveryDBError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDatabaseRestoring) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if op, ok := errors.AsType[*net.OpError](err); ok && op != nil {
+		return true
+	}
+	if sqliteErr, ok := errors.AsType[sqlite3.Error](err); ok {
+		return sqliteErr.Code == sqlite3.ErrBusy || sqliteErr.Code == sqlite3.ErrLocked || sqliteErr.Code == sqlite3.ErrInterrupt
+	}
+	if pgErr, ok := errors.AsType[interface {
+		error
+		SQLState() string
+	}](err); ok {
+		code := pgErr.SQLState()
+		switch code {
+		case "40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03", "53300":
+			return true
+		}
+		return strings.HasPrefix(code, "08")
+	}
+	return false
+}
+
+// A shorter SQLite busy timeout bounds BEGIN IMMEDIATE as well as requests
+// that are already waiting in the driver's busy handler.
+func withXrayRecoveryConnection(db *gorm.DB, work func(*gorm.DB) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return db.WithContext(ctx).Connection(func(pinned *gorm.DB) error {
+		conn := pinned.WithContext(context.Background())
+		if conn.Name() != database.DialectSQLite {
+			return work(conn)
+		}
+		var busyMS int
+		if err := conn.Raw("PRAGMA busy_timeout").Row().Scan(&busyMS); err != nil {
+			return err
+		}
+		if int64(busyMS) <= xrayRecoveryLockWait.Milliseconds() {
+			return work(conn)
+		}
+		if err := conn.Exec(fmt.Sprintf("PRAGMA busy_timeout = %d", xrayRecoveryLockWait.Milliseconds())).Error; err != nil {
+			return err
+		}
+		defer func() {
+			if err := conn.Exec(fmt.Sprintf("PRAGMA busy_timeout = %d", busyMS)).Error; err != nil {
+				// Do not return a modified connection to the general pool.
+				if raw, ok := conn.Statement.ConnPool.(*sql.Conn); ok {
+					_ = raw.Raw(func(any) error { return driver.ErrBadConn })
+				}
+				logger.Warning("could not restore the SQLite connection timeout after Xray recovery")
+			}
+		}()
+		return work(conn)
+	})
+}
+
 // Both tokens detect writes even if the original configuration is restored
 // between checks. SQLite's data version must be read on the same connection.
 // PostgreSQL's snapshot also captures transactions that finished since the read.
@@ -153,7 +240,9 @@ func xrayRecoveryRevision(conn *gorm.DB) (string, error) {
 	if conn.Name() == database.DialectPostgres {
 		query = "SELECT pg_current_snapshot()::text"
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), xrayRecoveryReadWait)
+	defer cancel()
 	var revision string
-	err := conn.Raw(query).Row().Scan(&revision)
-	return revision, err
+	err := conn.WithContext(ctx).Raw(query).Row().Scan(&revision)
+	return revision, errors.Join(err, ctx.Err())
 }

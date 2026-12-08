@@ -166,10 +166,10 @@ jobs:
       - name: PostgreSQL Xray traffic retry and recovery
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|Recovery(WaitsForTrafficCommit|RetriesAfterTrafficLockTimeout))Postgres$|^TestXrayRecoveryWithSingleDBConnection$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsForTrafficCommit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
           passed=$(grep -c -- '^--- PASS: TestXray' /tmp/postgres-xray-traffic-retry.log || true)
-          if [ "$passed" -ne 6 ]; then
-            echo "expected 6 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
+          if [ "$passed" -ne 7 ]; then
+            echo "expected 7 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
             exit 1
           fi
 

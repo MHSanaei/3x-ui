@@ -345,7 +345,7 @@ func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testin
 					}
 				}
 			}
-			testRestartXrayRecovery(t, beforeCommit, nil, tc.stale)
+			testRestartXrayRecovery(t, beforeCommit, tc.stale)
 		})
 	}
 }
@@ -415,7 +415,7 @@ func TestXrayRecoveryWaitsForTrafficCommitPostgres(t *testing.T) {
 				t.Errorf("commit traffic counters: %v", err)
 			}
 		})
-	}, nil, false)
+	}, false)
 }
 
 func TestXrayRecoveryWithSingleDBConnection(t *testing.T) {
@@ -423,55 +423,19 @@ func TestXrayRecoveryWithSingleDBConnection(t *testing.T) {
 		t.Skip("fake core is a POSIX shell script")
 	}
 	t.Setenv("XUI_DB_MAX_OPEN_CONNS", "1")
-	testRestartXrayRecovery(t, nil, nil, false)
+	testRestartXrayRecovery(t, nil, false)
 }
 
-func TestXrayRecoveryRetriesAfterTrafficLockTimeoutPostgres(t *testing.T) {
-	if runtime.GOOS == "windows" || !database.IsPostgres() {
-		t.Skip("requires PostgreSQL and a POSIX core fixture")
-	}
-	var writer *gorm.DB
-	defer func() {
-		if writer != nil {
-			_ = writer.Rollback().Error
-		}
-	}()
-	testRestartXrayRecovery(t, func(inboundID int, _ string) {
-		writer = database.GetDB().Begin()
-		if writer.Error != nil {
-			t.Fatal(writer.Error)
-		}
-		if err := writer.Model(&model.Inbound{}).Where("id = ?", inboundID).
-			UpdateColumn("up", gorm.Expr("up + 1")).Error; err != nil {
-			t.Fatal(err)
-		}
-	}, func(err error) {
-		if !errors.Is(err, errXrayRecoveryDBTimeout) || xrayState.pendingRecovery() == nil ||
-			xrayState.heldBackReason() != xrayRecoveryPendingReason {
-			t.Fatalf("lock timeout did not leave a pending recovery: %v", err)
-		}
-		if err := writer.Commit().Error; err != nil {
-			t.Fatal(err)
-		}
-		writer = nil
-		if err := (&XrayService{}).RestartXrayFrom(false, XrayOriginWatchdog); err != nil {
-			t.Fatalf("watchdog could not restore the pending configuration: %v", err)
-		}
-		if xrayState.pendingRecovery() != nil {
-			t.Fatal("successful recovery remained pending")
-		}
-	}, false)
-}
+const recoveryTestEmail = "recovery-existing"
 
-func testRestartXrayRecovery(t *testing.T, beforeCommit func(int, string), afterFailure func(error), wantStale bool) {
+func prepareXrayRecoveryTest(t *testing.T) (*model.Inbound, *xray.Process) {
 	t.Helper()
 	cleanup, err := testpg.IsolatePackage("xray_recovery")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	const email = "recovery-existing"
-	inbound, first := setupDepletionCoreFixture(t, email)
+	inbound, first := setupDepletionCoreFixture(t, recoveryTestEmail)
 	needReconcile := isNeedXrayReconcile.Load()
 	t.Cleanup(func() { isNeedXrayReconcile.Store(needReconcile) })
 	svc := XrayService{}
@@ -498,15 +462,19 @@ func testRestartXrayRecovery(t *testing.T, beforeCommit func(int, string), after
 	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
 		t.Fatal(err)
 	}
+	return inbound, first
+}
+
+func testRestartXrayRecovery(t *testing.T, beforeCommit func(int, string), wantStale bool) {
+	t.Helper()
+	inbound, first := prepareXrayRecoveryTest(t)
+	svc := XrayService{}
 	if beforeCommit != nil {
-		svc.beforeRecoveryCommit = func() { beforeCommit(inbound.Id, email) }
+		svc.beforeRecoveryCommit = func() { beforeCommit(inbound.Id, recoveryTestEmail) }
 	}
-	err = svc.RestartXrayFrom(true, XrayOriginWatchdog)
+	err := svc.RestartXrayFrom(true, XrayOriginWatchdog)
 	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
 		t.Fatalf("candidate restart should still report the failure: %v", err)
-	}
-	if afterFailure != nil {
-		afterFailure(err)
 	}
 	if wantStale {
 		if !errors.Is(err, errXrayRecoveryStale) || svc.IsXrayRunning() {
@@ -518,6 +486,11 @@ func testRestartXrayRecovery(t *testing.T, beforeCommit func(int, string), after
 		}
 		return
 	}
+	requireXrayRecovered(t, first)
+}
+
+func requireXrayRecovered(t *testing.T, first *xray.Process) {
+	t.Helper()
 	recovered := currentXrayProcess()
 	if recovered == first || !recovered.IsRunning() || !recovered.GetConfig().Equals(first.GetConfig()) {
 		t.Fatal("recovery did not restore the still-authorized configuration")
@@ -525,7 +498,7 @@ func testRestartXrayRecovery(t *testing.T, beforeCommit func(int, string), after
 	if !strings.Contains(xrayState.heldBackReason(), "were restored") {
 		t.Fatal("recovery did not retain the candidate's failed status")
 	}
-	desired, err := svc.GetXrayConfig()
+	desired, err := (&XrayService{}).GetXrayConfig()
 	if err != nil || !retainsPriorXrayConfig(desired, recovered.GetConfig()) {
 		t.Fatalf("recovery modified desired configuration: %v", err)
 	}
