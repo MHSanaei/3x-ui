@@ -37,9 +37,10 @@ var (
 )
 
 type xrayLifecycle struct {
-	mu      sync.RWMutex
-	process *xray.Process
-	result  string
+	mu       sync.RWMutex
+	process  *xray.Process
+	result   string
+	recovery *xrayRecoveryCandidate
 	// heldBack is why the running core still serves the previous config.
 	heldBack string
 }
@@ -54,8 +55,26 @@ func (s *xrayLifecycle) replace(process *xray.Process) {
 	s.mu.Lock()
 	s.process = process
 	s.result = ""
+	s.recovery = nil
 	s.heldBack = ""
 	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) pendingRecovery() *xrayRecoveryCandidate {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.recovery
+}
+
+func (s *xrayLifecycle) setPendingRecovery(candidate *xrayRecoveryCandidate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if candidate != nil {
+		s.heldBack = xrayRecoveryPendingReason
+	} else if s.heldBack == xrayRecoveryPendingReason {
+		s.heldBack = ""
+	}
+	s.recovery = candidate
 }
 
 func (s *xrayLifecycle) holdBack(reason string) {
@@ -1635,8 +1654,25 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 		event.Duration = time.Since(start)
 		_, event.Exit = previous.LifecycleState()
-		event.Log(event.Event == "start_failed" || event.Event == "restored" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
+		event.Log(event.Event == "start_failed" || event.Event == "recovery_deferred" || event.Event == "restored" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
 	}()
+
+	generation := database.ConnectionGeneration()
+	recoveryAllowed := !dropSessions && origin != XrayOriginInboundMoveCompleted && origin != XrayOriginDatabaseRestore
+	pending := xrayState.pendingRecovery()
+	if pending != nil && (!recoveryAllowed || pending.generation != generation || s.IsXrayRunning()) {
+		xrayState.setPendingRecovery(nil)
+		pending = nil
+	}
+	if pending != nil && origin == XrayOriginWatchdog {
+		if recovered, err := s.attemptXrayRecovery(pending, &event); recovered != nil || err != nil {
+			if event.Event == "" {
+				event.Event, event.Reason = "start_failed", "recovery_failed"
+			}
+			return err
+		}
+		pending = nil
+	}
 
 	xrayConfig := preConfig
 	var err error
@@ -1790,16 +1826,12 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	event.NewPID, _ = process.LifecycleState()
 	if err != nil {
 		event.Event = "start_failed"
-		if !dropSessions && origin != XrayOriginInboundMoveCompleted && priorConfig != nil {
-			recovered, recoveryErr := s.restoreAdditiveXrayConfig(priorConfig)
-			if recoveryErr != nil {
+		if recoveryAllowed && priorConfig != nil {
+			pending = &xrayRecoveryCandidate{config: priorConfig, generation: generation}
+		}
+		if pending != nil {
+			if _, recoveryErr := s.attemptXrayRecovery(pending, &event); recoveryErr != nil {
 				err = errors.Join(err, recoveryErr)
-			}
-			if recovered != nil {
-				event.Event, event.Reason = "restored", "candidate_start_failed"
-				event.NewPID, _ = recovered.LifecycleState()
-				xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
-				s.SetToNeedReconcile()
 			}
 		}
 		return err
@@ -2120,6 +2152,7 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 	lock.Lock()
 	defer lock.Unlock()
 	isManuallyStopped.Store(true)
+	xrayState.setPendingRecovery(nil)
 	logger.Debug("Attempting to stop Xray...")
 	process := currentXrayProcess()
 	if process == nil || !process.IsRunning() {

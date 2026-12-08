@@ -14,17 +14,48 @@ import (
 
 const xrayRecoveryLockWait = 3 * time.Second
 
-var errXrayRecoveryStale = errors.New("Xray recovery skipped because the desired configuration could have changed")
+var (
+	errXrayRecoveryStale     = errors.New("Xray recovery skipped because the desired configuration could have changed")
+	errXrayRecoveryDBTimeout = errors.New("Xray recovery is waiting for database access")
+)
+
+const xrayRecoveryPendingReason = "candidate failed to start; Xray recovery is waiting for database access"
+
+type xrayRecoveryCandidate struct {
+	config     *xray.Config
+	generation uint64
+}
+
+func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, event *xray.LifecycleEvent) (*xray.Process, error) {
+	recovered, err := s.restoreAdditiveXrayConfig(candidate)
+	switch {
+	case errors.Is(err, errXrayRecoveryDBTimeout):
+		xrayState.setPendingRecovery(candidate)
+		event.Event, event.Reason = "recovery_deferred", "database_timeout"
+	case recovered != nil:
+		event.Event, event.Reason = "restored", "candidate_start_failed"
+		event.NewPID, _ = recovered.LifecycleState()
+		xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
+		s.SetToNeedReconcile()
+	default:
+		xrayState.setPendingRecovery(nil)
+	}
+	return recovered, err
+}
 
 // restoreAdditiveXrayConfig only restores prior handlers still authorized by
 // desired state. Revalidate after preflight and fence the final process launch.
-func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Process, error) {
+func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate) (*xray.Process, error) {
 	end, allowed := BeginDatabaseWork()
 	if !allowed {
 		return nil, ErrDatabaseRestoring
 	}
 	defer end()
+	if candidate.generation != database.ConnectionGeneration() {
+		return nil, nil
+	}
 
+	prior := candidate.config
 	desired, err := s.GetXrayConfig()
 	if err != nil || !retainsPriorXrayConfig(desired, prior) {
 		return nil, nil
@@ -33,15 +64,6 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 		return nil, errors.New("Xray refused the recovery config")
 	}
 	db := database.GetDB()
-	pool, err := db.DB()
-	if err != nil {
-		return nil, err
-	}
-	// The fenced connection and the config builder's reads need separate slots.
-	if pool.Stats().MaxOpenConnections == 1 {
-		return nil, nil
-	}
-	poolGeneration := database.ConnectionGeneration()
 	acquireCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	var recovery *xray.Process
@@ -51,18 +73,16 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 		if err != nil {
 			return err
 		}
-		// The preflight and direct SQL edits can outpace the settings cache.
-		InvalidateSettingKey("xrayTemplateConfig")
-		InvalidateSettingKey("panelOutbound")
-		desired, err := s.getXrayConfig(db, true)
+		// Use the pinned connection for the fresh read, including on a one-slot pool.
+		desired, err := s.getXrayConfig(conn, true)
 		if err != nil || !retainsPriorXrayConfig(desired, prior) {
 			return nil
 		}
 		if s.beforeRecoveryCommit != nil {
 			s.beforeRecoveryCommit()
 		}
-		candidate := xray.NewProcess(prior)
-		if err := candidate.StartFenced(func(launch func() error) error {
+		restored := xray.NewProcess(prior)
+		if err := restored.StartFenced(func(launch func() error) error {
 			tx := conn.Begin()
 			if tx.Error != nil {
 				return tx.Error
@@ -76,8 +96,12 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 				// Let an in-flight accounting tick finish before checking authorization.
 				lockCtx, cancelLock := context.WithTimeout(context.Background(), xrayRecoveryLockWait)
 				err := tx.WithContext(lockCtx).Exec(lockInputs).Error
+				timedOut := errors.Is(lockCtx.Err(), context.DeadlineExceeded)
 				cancelLock()
 				if err != nil {
+					if timedOut && !errors.Is(err, context.DeadlineExceeded) {
+						err = errors.Join(context.DeadlineExceeded, err)
+					}
 					return fmt.Errorf("lock Xray config inputs for recovery: %w", err)
 				}
 			}
@@ -85,7 +109,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 			if err != nil {
 				return err
 			}
-			if poolGeneration != database.ConnectionGeneration() {
+			if candidate.generation != database.ConnectionGeneration() {
 				return errXrayRecoveryStale
 			}
 			// The database token detects writes across the pool. When it changes,
@@ -102,10 +126,13 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 		}); err != nil {
 			return err
 		}
-		recovery = candidate
+		recovery = restored
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errors.Join(errXrayRecoveryDBTimeout, err)
+		}
 		return nil, fmt.Errorf("restore Xray: %w", err)
 	}
 	if recovery == nil {
