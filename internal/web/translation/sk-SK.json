@@ -1376,6 +1376,19 @@
     },
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
+      "configState": {
+        "title": "Konfigurácia",
+        "upToDate": "Aktuálna",
+        "applyFailed": "Aplikácia zlyhala",
+        "upToDateTip": "Master nemá pre tento uzol žiadne čakajúce zmeny konfigurácie a uzol hlási spustený Xray bez chyby aplikácie.",
+        "pendingTip": "Uzol nepotvrdil konfiguráciu, ktorú tento master odoslal.",
+        "applyFailedTip": "Uzol nespúšťa konfiguráciu, ktorú odoslal tento master: {reason}",
+        "applyFailedNoReasonTip": "Uzol nespúšťa konfiguráciu, ktorú odoslal tento master.",
+        "disabledTip": "Stav konfigurácie nie je dostupný, kým je uzol zakázaný.",
+        "offlineTip": "Uzol nie je online, preto nenahlásil stav svojej konfigurácie.",
+        "subNodeTip": "Čakajúca konfigurácia sa pri poduzle iba na čítanie nesleduje; stĺpec Stav zobrazuje nahlásený stav Xray.",
+        "noStateTip": "Uzol nenahlásil stav spusteného Xray."
+      },
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",
       "restartConfirmTitle": "Reštartovať {name}?",

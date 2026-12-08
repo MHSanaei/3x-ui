@@ -1249,6 +1249,19 @@
     },
     "nodes": {
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
+      "configState": {
+        "title": "Konfigurasi",
+        "upToDate": "Terbaru",
+        "applyFailed": "Gagal diterapkan",
+        "upToDateTip": "Master tidak memiliki perubahan konfigurasi yang menunggu untuk node ini, dan node melaporkan Xray berjalan tanpa kesalahan penerapan.",
+        "pendingTip": "Node belum mengonfirmasi konfigurasi yang dikirim master ini.",
+        "applyFailedTip": "Node tidak menjalankan konfigurasi yang dikirim master ini: {reason}",
+        "applyFailedNoReasonTip": "Node tidak menjalankan konfigurasi yang dikirim master ini.",
+        "disabledTip": "Status konfigurasi tidak tersedia selama node dinonaktifkan.",
+        "offlineTip": "Node tidak online, jadi belum melaporkan status konfigurasinya.",
+        "subNodeTip": "Konfigurasi tertunda tidak dilacak untuk sub-node hanya-baca; kolom Status menampilkan status Xray yang dilaporkannya.",
+        "noStateTip": "Node belum melaporkan status Xray yang berjalan."
+      },
       "restartXray": "Mulai ulang Xray",
       "restartPanel": "Mulai ulang panel",
       "restartConfirmTitle": "Mulai ulang {name}?",

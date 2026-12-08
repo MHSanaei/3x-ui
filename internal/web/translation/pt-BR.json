@@ -1249,6 +1249,19 @@
     },
     "nodes": {
       "configSyncPending": "Sincronização da configuração pendente",
+      "configState": {
+        "title": "Configuração",
+        "upToDate": "Atualizada",
+        "applyFailed": "Falha ao aplicar",
+        "upToDateTip": "O mestre não tem alterações de configuração aguardando para este nó, e o nó informa o Xray em execução sem erro de aplicação.",
+        "pendingTip": "O nó ainda não confirmou a configuração que este mestre enviou.",
+        "applyFailedTip": "O nó não está executando a configuração que este mestre enviou: {reason}",
+        "applyFailedNoReasonTip": "O nó não está executando a configuração que este mestre enviou.",
+        "disabledTip": "O status da configuração não está disponível enquanto o nó está desativado.",
+        "offlineTip": "O nó não está online, portanto não informou o status da configuração.",
+        "subNodeTip": "A configuração pendente não é rastreada em um subnó somente leitura; a coluna Status mostra o estado do Xray que ele relata.",
+        "noStateTip": "O nó não informou um estado de Xray em execução."
+      },
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar painel",
       "restartConfirmTitle": "Reiniciar {name}?",

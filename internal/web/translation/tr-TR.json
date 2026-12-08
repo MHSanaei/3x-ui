@@ -1249,6 +1249,19 @@
     },
     "nodes": {
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
+      "configState": {
+        "title": "Yapılandırma",
+        "upToDate": "Güncel",
+        "applyFailed": "Uygulama başarısız",
+        "upToDateTip": "Ana panelin bu düğüm için bekleyen yapılandırma değişikliği yok ve düğüm, uygulama hatası olmadan Xray'in çalıştığını bildiriyor.",
+        "pendingTip": "Düğüm, bu ana panelin gönderdiği yapılandırmayı henüz onaylamadı.",
+        "applyFailedTip": "Düğüm, bu ana panelin gönderdiği yapılandırmayı çalıştırmıyor: {reason}",
+        "applyFailedNoReasonTip": "Düğüm, bu ana panelin gönderdiği yapılandırmayı çalıştırmıyor.",
+        "disabledTip": "Düğüm devre dışıyken yapılandırma durumu kullanılamaz.",
+        "offlineTip": "Düğüm çevrimiçi değil, bu yüzden yapılandırma durumunu bildirmedi.",
+        "subNodeTip": "Salt okunur alt düğüm için bekleyen yapılandırma izlenmez; Durum sütunu bildirdiği Xray durumunu gösterir.",
+        "noStateTip": "Düğüm, çalışan bir Xray durumu bildirmedi."
+      },
       "restartXray": "Xray yeniden başlat",
       "restartPanel": "Paneli yeniden başlat",
       "restartConfirmTitle": "{name} yeniden başlatılsın mı?",
