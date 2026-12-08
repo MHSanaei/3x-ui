@@ -41,11 +41,13 @@ import (
 // Use XUI_SCALE_SIZES=20 for a smoke run.
 // Use XUI_SCALE_SIZES=5836 for 59,884 memberships across 11 inbounds.
 // XUI_SHARED_HTTP_V1_ONLY=1 compares a peer without the structure-cache token.
+// XUI_SHARED_HTTP_TRANSPORT_ONLY=1 isolates cold and changed-revision fetches from accounting.
 func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 	if os.Getenv("XUI_SHARED_HTTP_BENCH") != "1" {
 		t.Skip("set XUI_SHARED_HTTP_BENCH=1 and use a disposable scale database")
 	}
 	v1Only := os.Getenv("XUI_SHARED_HTTP_V1_ONLY") == "1"
+	transportOnly := os.Getenv("XUI_SHARED_HTTP_TRANSPORT_ONLY") == "1"
 	for _, n := range scaleSizes(t, 5400) {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			const nodes = 2
@@ -108,17 +110,27 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 			if err := source.Model(&model.ClientInbound{}).Count(&memberships).Error; err != nil || memberships != int64(membershipTarget) {
 				t.Fatalf("fixture memberships=%d, err=%v", memberships, err)
 			}
-			seedSnapshotMaster(t, source, nodes)
-			startSerializedWriter(t)
+			if !transportOnly {
+				seedSnapshotMaster(t, source, nodes)
+				startSerializedWriter(t)
+			}
 			svc := &InboundService{}
 			var remotes []*noderuntime.Remote
 			var peerNodes []*model.Node
-			var measurements struct {
-				sync.Mutex
+			type httpMeasurements struct {
 				full, wireBytes, rawBytes int64
 				build, encode, compress   []time.Duration
 				rows                      [2][]int64
 				hash, query               [2][]time.Duration
+			}
+			var measurements struct {
+				sync.Mutex
+				httpMeasurements
+			}
+			readMeasurements := func() httpMeasurements {
+				measurements.Lock()
+				defer measurements.Unlock()
+				return measurements.httpMeasurements
 			}
 			for i := 1; i <= nodes; i++ {
 				guid := fmt.Sprintf("bench-guid-%d", i)
@@ -192,6 +204,10 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					}
 					w.Header().Set("Content-Encoding", "gzip")
 					measurements.Lock()
+					if ctx.Err() != nil {
+						measurements.Unlock()
+						return
+					}
 					bucket := 0
 					if full {
 						bucket = 1
@@ -284,6 +300,9 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					body = append(body, diag.Body.Elapsed())
 					decode = append(decode, diag.Decode.Elapsed())
 					expand = append(expand, diag.Expand.Elapsed())
+					if transportOnly {
+						continue
+					}
 					started := time.Now()
 					ctx, diag := snapshotdiag.New(t.Context())
 					_, err := svc.mergeNodeTraffic(ctx, i+1, snaps[i], false, false, nil, nil, time.Now(), nil)
@@ -324,8 +343,26 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				t.Fatal("peers did not recover after five polls")
 			}
 			recoverPeers()
-			t.Logf("SHARED_HTTP_SERVER phase=initial rows=%v hash_p50/p95/p99_ms=%s query_p50/p95/p99_ms=%s", measurements.rows[1], metricPercentiles(measurements.hash[1]), metricPercentiles(measurements.query[1]))
-			t.Logf("SHARED_HTTP_COLD phase=initial v1_only=%t elapsed_ms=%s attempts=%d failed=%d max_streak=%d full_responses=%d raw_bytes=%d gzip_bytes=%d", v1Only, metricPercentiles(cycleTimes), attempts, failed, longestStreak, measurements.full, measurements.rawBytes, measurements.wireBytes)
+			initial := readMeasurements()
+			t.Logf("SHARED_HTTP_SERVER phase=initial rows=%v hash_p50/p95/p99_ms=%s query_p50/p95/p99_ms=%s", initial.rows[1], metricPercentiles(initial.hash[1]), metricPercentiles(initial.query[1]))
+			t.Logf("SHARED_HTTP_COLD phase=initial v1_only=%t elapsed_ms=%s attempts=%d failed=%d max_streak=%d full_responses=%d raw_bytes=%d gzip_bytes=%d", v1Only, metricPercentiles(cycleTimes), attempts, failed, longestStreak, initial.full, initial.rawBytes, initial.wireBytes)
+			if transportOnly {
+				attempts, failed, hits, longestStreak = 0, 0, 0, 0
+				fetchTimes, body, decode, expand = nil, nil, nil, nil
+				if err := source.Model(&xray.ClientTraffic{}).Where("email = ?", clients[0].Email).Update("total", int64(101)<<30).Error; err != nil {
+					t.Fatal(err)
+				}
+				recoverPeers()
+				changed := readMeasurements()
+				full := changed.full - initial.full
+				if v1Only != (full > 0) {
+					t.Fatalf("v1_only=%t yielded %d full responses after the lifecycle change", v1Only, full)
+				}
+				t.Logf("SHARED_HTTP_TRANSPORT v1_only=%t attempts=%d failed=%d cache_hits=%d max_streak=%d full_responses=%d raw_bytes=%d gzip_bytes=%d fetch_p50/p95/p99_ms=%s body_p50/p95/p99_ms=%s decode_p50/p95/p99_ms=%s expand_p50/p95/p99_ms=%s",
+					v1Only, attempts, failed, hits, longestStreak, full, changed.rawBytes-initial.rawBytes, changed.wireBytes-initial.wireBytes,
+					metricPercentiles(fetchTimes), metricPercentiles(body), metricPercentiles(decode), metricPercentiles(expand))
+				return
+			}
 			for range 4 {
 				cycle(false)
 			}
@@ -374,9 +411,7 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 				attempts, failed, hits, longestStreak = 0, 0, 0, 0
 				peakAccountingAge = 0
 				measurements.Lock()
-				measurements.full, measurements.wireBytes, measurements.rawBytes = 0, 0, 0
-				measurements.build, measurements.encode, measurements.compress = nil, nil, nil
-				measurements.rows, measurements.hash, measurements.query = [2][]int64{}, [2][]time.Duration{}, [2][]time.Duration{}
+				measurements.httpMeasurements = httpMeasurements{}
 				body, decode, expand = nil, nil, nil
 				measurements.Unlock()
 				beforeFailures, beforeConflicts, beforeRetries := serializationFailures, conflicts, retries
@@ -400,7 +435,7 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 						}
 						// A stats-only quota edit invalidates the slave revision.
 						if sample%6 == 0 {
-							if err := source.Model(&xray.ClientTraffic{}).Where("email IN ?", emails).Update("total", int64(100+sample/6)<<30).Error; err != nil {
+							if err := source.Model(&xray.ClientTraffic{}).Where("email IN ?", emails).Update("total", int64(101+sample/6)<<30).Error; err != nil {
 								t.Fatal(err)
 							}
 						}
@@ -439,19 +474,20 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 						inexact++
 					}
 				}
-				if (scenario == "idle" || !v1Only) && measurements.full != 0 {
-					t.Fatalf("unchanged warm peers returned %d full responses", measurements.full)
+				server := readMeasurements()
+				if (scenario == "idle" || !v1Only) && server.full != 0 {
+					t.Fatalf("unchanged warm peers returned %d full responses", server.full)
 				}
 				t.Logf("SHARED_HTTP_FETCH scenario=%s v1_only=%t attempts=%d failed=%d cache_hits=%d max_streak=%d peak_accounting_age_ms=%.2f",
 					scenario, v1Only, attempts, failed, hits, longestStreak, float64(peakAccountingAge)/float64(time.Millisecond))
 				for bucket, name := range []string{"warm", "cold"} {
-					t.Logf("SHARED_HTTP_SERVER scenario=%s path=%s rows=%v hash_p50/p95/p99_ms=%s query_p50/p95/p99_ms=%s", scenario, name, measurements.rows[bucket], metricPercentiles(measurements.hash[bucket]), metricPercentiles(measurements.query[bucket]))
+					t.Logf("SHARED_HTTP_SERVER scenario=%s path=%s rows=%v hash_p50/p95/p99_ms=%s query_p50/p95/p99_ms=%s", scenario, name, server.rows[bucket], metricPercentiles(server.hash[bucket]), metricPercentiles(server.query[bucket]))
 				}
 				t.Logf("SHARED_HTTP_CLIENT scenario=%s body_p50/p95/p99_ms=%s decode_p50/p95/p99_ms=%s expand_p50/p95/p99_ms=%s", scenario, metricPercentiles(body), metricPercentiles(decode), metricPercentiles(expand))
 				runtime.ReadMemStats(&after)
 				metrics.Read(cpu)
 				t.Logf("SHARED_HTTP scenario=%s clients=%d memberships_per_peer=%d peers=%d cycles=%d full_responses=%d raw_bytes=%d gzip_bytes=%d build_p50/p95/p99_ms=%s encode_p50/p95/p99_ms=%s compress_p50/p95/p99_ms=%s fetch_p50/p95/p99_ms=%s merge_p50/p95/p99_ms=%s cycle_p50/p95/p99_ms=%s allocated_bytes=%d sampled_peak_heap=%d go_user_plus_gc_cpu_seconds=%.3f subscription_offered=%d admitted=%d persisted=%d coalesced=%d dropped=%d producer_dropped=%d errors=%d max_backlog=%d max_age_ms=%.2f subscription_admit_p50/p95/p99_ms=%s subscription_persist_p50/p95/p99_ms=%s serialization_failures=%d conflicts=%d retries=%d inexact_before_replay=%d writer_wait_p50/p95/p99_ms=%s foreground_http_samples=%d foreground_http_p50/p95/p99_ms=%s",
-					scenario, n, memberships, nodes, samples, measurements.full, measurements.rawBytes, measurements.wireBytes, metricPercentiles(measurements.build), metricPercentiles(measurements.encode), metricPercentiles(measurements.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, probe.offered, probe.admitted, probe.persisted, probe.coalesced, probe.dropped, probe.producerDropped, probe.errors, probe.maxBacklog, float64(probe.maxAge)/float64(time.Millisecond), metricPercentiles(probe.admission), metricPercentiles(probe.persistence), serializationFailures-beforeFailures, conflicts-beforeConflicts, retries-beforeRetries, inexact, metricPercentiles(writerWait), len(foreground), metricPercentiles(foreground))
+					scenario, n, memberships, nodes, samples, server.full, server.rawBytes, server.wireBytes, metricPercentiles(server.build), metricPercentiles(server.encode), metricPercentiles(server.compress), metricPercentiles(fetchTimes), metricPercentiles(mergeTimes), metricPercentiles(cycleTimes), after.TotalAlloc-before.TotalAlloc, peakHeap, cpu[0].Value.Float64()+cpu[1].Value.Float64()-cpuBefore, probe.offered, probe.admitted, probe.persisted, probe.coalesced, probe.dropped, probe.producerDropped, probe.errors, probe.maxBacklog, float64(probe.maxAge)/float64(time.Millisecond), metricPercentiles(probe.admission), metricPercentiles(probe.persistence), serializationFailures-beforeFailures, conflicts-beforeConflicts, retries-beforeRetries, inexact, metricPercentiles(writerWait), len(foreground), metricPercentiles(foreground))
 			}
 			// Stop all competing writes before replaying final counters. The
 			// ordinary next poll must recover any aborted accounting transaction.
@@ -464,11 +500,12 @@ func TestNodeSnapshotSharedHTTPScale(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fullBefore, bytesBefore, rawBefore := measurements.full, measurements.wireBytes, measurements.rawBytes
+			beforeRecovery := readMeasurements()
 			attempts, failed, longestStreak = 0, 0, 0
 			recoveryStart := time.Now()
 			recoverPeers()
-			t.Logf("SHARED_HTTP_COLD phase=recovery elapsed_ms=%.2f attempts=%d failed=%d max_streak=%d full_responses=%d raw_bytes=%d gzip_bytes=%d", float64(time.Since(recoveryStart))/float64(time.Millisecond), attempts, failed, longestStreak, measurements.full-fullBefore, measurements.rawBytes-rawBefore, measurements.wireBytes-bytesBefore)
+			afterRecovery := readMeasurements()
+			t.Logf("SHARED_HTTP_COLD phase=recovery elapsed_ms=%.2f attempts=%d failed=%d max_streak=%d full_responses=%d raw_bytes=%d gzip_bytes=%d", float64(time.Since(recoveryStart))/float64(time.Millisecond), attempts, failed, longestStreak, afterRecovery.full-beforeRecovery.full, afterRecovery.rawBytes-beforeRecovery.rawBytes, afterRecovery.wireBytes-beforeRecovery.wireBytes)
 			recoverPeers()
 			for _, email := range emails {
 				got := readTraffic(t, db, email)
