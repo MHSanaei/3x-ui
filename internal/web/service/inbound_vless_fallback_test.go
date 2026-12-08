@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 func fallbackTestDecryption() string {
@@ -114,7 +116,7 @@ func testVlessManagedFallbackConflict(t *testing.T) {
 	}
 	update := *master
 	update.Settings = `{"clients":[],"decryption":"` + fallbackTestDecryption() + `"}`
-	if _, _, err := (&InboundService{}).UpdateInbound(&update); err == nil || !strings.Contains(strings.ToLower(err.Error()), "fallback") {
+	if _, _, err := (&InboundService{}).UpdateInbound(&update); !errors.Is(err, wirecodec.InboundFallbackInvalid) || !strings.Contains(err.Error(), "remove fallback rules before enabling decryption") {
 		t.Fatalf("UpdateInbound error = %v, want fallback conflict", err)
 	}
 	var stored model.Inbound

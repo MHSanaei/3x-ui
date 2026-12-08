@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -803,15 +804,18 @@ func canonicalizeStreamNetworkKey(streamSettings string) string {
 // bound; certificate paths are checked only where this host is the one opening them.
 func validateInboundBuildInput(inbound *model.Inbound) error {
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
-		return err
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := xray.CheckStreamBuildCost([]byte(inbound.StreamSettings)); err != nil {
-		return err
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if inbound.NodeID != nil {
 		return nil
 	}
-	return xray.CheckConfigCertFiles([]byte(inbound.StreamSettings))
+	if err := xray.CheckConfigCertFiles([]byte(inbound.StreamSettings)); err != nil {
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundTLSInvalid)
+	}
+	return nil
 }
 
 // finalMaskRealityTcpMasks returns the stream's finalmask.tcp masks when the
@@ -1332,7 +1336,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		return nil, false, err
 	}
 	if err := normalizeTuicSettings(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
@@ -1347,7 +1351,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		return inbound, false, err
 	}
 	if err := validateInboundEnvRefs(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := validateInboundBuildInput(inbound); err != nil {
 		return inbound, false, err
@@ -1484,7 +1488,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	}
 
 	if err := validateTuicClientEmails(inbound.Protocol, clients); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 
 	needRestart := false
@@ -1495,7 +1499,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 			return cErr
 		}
 		if conflict != nil {
-			return common.NewError(conflict.String())
+			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
 		}
 		markDirty := false
 		if err := tx.Omit("ClientStats").Save(inbound).Error; err != nil {
@@ -2119,7 +2123,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return nil, false, err
 	}
 	if err := normalizeTuicSettings(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := s.normalizeAmneziaWGSettings(inbound, oldInbound); err != nil {
 		return inbound, false, err
@@ -2127,7 +2131,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	inbound.SubSortIndex = normalizeSubSortIndex(inbound.SubSortIndex)
 
 	if err := validateInboundEnvRefs(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if s.FromNodeSync {
 		if err := validatePushedInbound(inbound, oldInbound); err != nil {
@@ -2210,7 +2214,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			sameProtocolClients = storedClients
 		}
 		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
-			return err
+			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
 		if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
 			return err
@@ -2220,7 +2224,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			return cErr
 		}
 		if conflict != nil {
-			return common.NewError(conflict.String())
+			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
 		}
 		if err := s.updateClientTraffics(tx, inbound.Id, storedClients, newClients); err != nil {
 			return err

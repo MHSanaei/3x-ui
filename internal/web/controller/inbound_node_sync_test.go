@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
@@ -123,5 +125,80 @@ func TestPushClientTrafficsCapsTheListByEntryCount(t *testing.T) {
 	engine.ServeHTTP(w, req)
 	if !strings.Contains(w.Body.String(), `"success":false`) {
 		t.Fatalf("an over-long traffic list was accepted: %.200s", w.Body.String())
+	}
+}
+
+func TestNodeSyncConfigReconcilePortConflictIsSafeAndTyped(t *testing.T) {
+	engine, a := newAPIAuthTestEngine(t)
+	api := engine.Group("/panel/api")
+	api.Use(a.checkAPIAuth, a.enforceTokenScope)
+	controller := &InboundController{}
+	api.POST("/inbounds/add", controller.addInbound)
+	api.POST("/inbounds/update/:id", controller.updateInbound)
+	const token = "typed-conflict-fixture"
+	db := database.GetDB()
+	if err := db.Create(&model.ApiToken{Name: token, Token: crypto.HashTokenSHA256(token), Enabled: true, Scope: model.ApiScopeNodeSync}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const occupiedPort = 45310
+	existing := model.Inbound{UserId: 1, Enable: true, Tag: "owner", Remark: "private-marker", Protocol: model.VLESS, Port: occupiedPort, Settings: `{"clients":[]}`}
+	updating := model.Inbound{UserId: 1, Enable: true, Tag: "updating", Protocol: model.VLESS, Port: occupiedPort + 1, Settings: existing.Settings}
+	for _, ib := range []*model.Inbound{&existing, &updating} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"add", "update/" + strconv.Itoa(updating.Id)} {
+		t.Run(path, func(t *testing.T) {
+			form := url.Values{
+				"protocol": {"vless"}, "port": {strconv.Itoa(occupiedPort)}, "tag": {"updating"},
+				"enable": {"true"}, "settings": {existing.Settings}, "streamSettings": {`{"network":"tcp"}`},
+			}
+			if path == "add" {
+				form.Set("tag", "new")
+			}
+			req := httptest.NewRequest(http.MethodPost, "/panel/api/inbounds/"+path, strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+token)
+			out := httptest.NewRecorder()
+			engine.ServeHTTP(out, req)
+			var response struct {
+				Success bool
+				Code    string
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil || out.Code != http.StatusOK ||
+				response.Success || response.Code != string(wirecodec.InboundPortConflict) ||
+				strings.Contains(out.Body.String(), "private-marker") {
+				t.Fatalf("expected safe typed response, HTTP %d body %s, err %v", out.Code, out.Body.String(), err)
+			}
+		})
+	}
+}
+
+func TestInboundConfigBindingKeepsAdminDetailsAndRedactsNodePushes(t *testing.T) {
+	for _, fromNode := range []bool{false, true} {
+		t.Run(strconv.FormatBool(fromNode), func(t *testing.T) {
+			router := gin.New()
+			router.POST("/", func(c *gin.Context) {
+				if bindInboundConfig(c, &model.Inbound{}, fromNode) {
+					t.Error("accepted a nonnumeric port")
+				}
+			})
+			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("port=private-marker"))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, `"success":false`) {
+				t.Fatalf("expected validation failure, got %d %s", response.Code, body)
+			}
+			if fromNode {
+				if !strings.Contains(body, `"code":"INBOUND_VALIDATION_FAILED"`) || !strings.Contains(body, `"obj":null`) || strings.Contains(body, "private-marker") {
+					t.Fatalf("expected safe node error: %s", body)
+				}
+			} else if !strings.Contains(body, `"issues"`) || !strings.Contains(body, "invalid syntax") {
+				t.Fatalf("expected detailed admin error: %s", body)
+			}
+		})
 	}
 }

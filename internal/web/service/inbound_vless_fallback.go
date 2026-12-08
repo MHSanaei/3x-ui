@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 func vlessDecryptionEnabled(settings string) bool {
@@ -25,7 +26,7 @@ func normalizeVlessFallbacks(inbound *model.Inbound) error {
 	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(inbound.Settings), &settings); err != nil {
-		return fmt.Errorf("inbound %d: invalid VLESS settings: %w", inbound.Id, err)
+		return wirecodec.WithInboundConfigRejection(fmt.Errorf("inbound %d: invalid VLESS settings: %w", inbound.Id, err), wirecodec.InboundValidationFailed)
 	}
 	raw, exists := settings["fallbacks"]
 	if !exists || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -33,7 +34,7 @@ func normalizeVlessFallbacks(inbound *model.Inbound) error {
 	}
 	var fallbacks []*conf.VLessInboundFallback
 	if err := json.Unmarshal(raw, &fallbacks); err != nil {
-		return fmt.Errorf("inbound %d: invalid VLESS fallbacks: %w", inbound.Id, err)
+		return wirecodec.WithInboundConfigRejection(fmt.Errorf("inbound %d: invalid VLESS fallbacks: %w", inbound.Id, err), wirecodec.InboundFallbackInvalid)
 	}
 	if len(fallbacks) == 0 {
 		delete(settings, "fallbacks")
@@ -49,18 +50,19 @@ func normalizeVlessFallbacks(inbound *model.Inbound) error {
 	}
 	for _, fallback := range fallbacks {
 		if fallback == nil {
-			return fmt.Errorf("inbound %d: VLESS fallback entries must be objects", inbound.Id)
+			return wirecodec.WithInboundConfigRejection(fmt.Errorf("inbound %d: VLESS fallback entries must be objects", inbound.Id), wirecodec.InboundFallbackInvalid)
 		}
 	}
 	candidate := conf.VLessInboundConfig{Decryption: "none", Fallbacks: fallbacks}
 	if _, err := candidate.Build(); err != nil {
-		return fmt.Errorf("inbound %d: invalid VLESS fallbacks: %w", inbound.Id, err)
+		return wirecodec.WithInboundConfigRejection(fmt.Errorf("inbound %d: invalid VLESS fallbacks: %w", inbound.Id, err), wirecodec.InboundFallbackInvalid)
 	}
 	return nil
 }
 
 func vlessFallbackConflict(id int) error {
-	return fmt.Errorf("inbound %d: VLESS fallbacks cannot be used with active server decryption; remove fallback rules before enabling decryption", id)
+	err := fmt.Errorf("inbound %d: VLESS fallbacks cannot be used with active server decryption; remove fallback rules before enabling decryption", id)
+	return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundFallbackInvalid)
 }
 
 func validateVlessManagedFallbacks(tx *gorm.DB, inbound *model.Inbound) error {

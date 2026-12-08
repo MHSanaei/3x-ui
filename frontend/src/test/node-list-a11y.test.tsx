@@ -18,10 +18,10 @@ const failing: NodeRecord = {
   lastError: 'dial tcp 10.0.0.2:2053: i/o timeout',
 };
 
-function renderList() {
+function renderList(node: NodeRecord = failing) {
   renderWithProviders(
     <NodeList
-      nodes={[failing]}
+      nodes={[node]}
       selectedIds={[]}
       onSelectionChange={noop}
       onAdd={noop}
@@ -52,5 +52,21 @@ describe('NodeList screen-reader names', () => {
     expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe(
       'true',
     );
+  });
+});
+
+describe('NodeList configuration sync', () => {
+  it('reports a pending configuration independently of an online heartbeat', () => {
+    renderList({ ...failing, status: 'online', lastError: '', configDirty: true });
+
+    expect(screen.getByRole('button', { name: 'Online' })).toBeTruthy();
+    expect(screen.getByText('Config sync pending')).toBeTruthy();
+  });
+
+  it('does not claim that older responses acknowledge the applied configuration', () => {
+    renderList({ ...failing, status: 'online', lastError: '' });
+
+    expect(screen.getByRole('button', { name: 'Online' })).toBeTruthy();
+    expect(screen.queryByText('Config sync pending')).toBeNull();
   });
 });
