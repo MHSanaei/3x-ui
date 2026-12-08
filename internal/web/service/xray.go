@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
@@ -87,7 +91,6 @@ var ErrXrayNotRunning = xray.ErrXrayNotRunning
 type XrayService struct {
 	inboundService       InboundService
 	settingService       SettingService
-	nodeService          NodeService
 	stopCore             func(*xray.Process) error
 	beforeRecoveryCommit func()
 
@@ -175,7 +178,11 @@ func RemoveIndex(s []any, index int) []any {
 
 // GetXrayConfig retrieves and builds the Xray configuration from settings and inbounds.
 func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
-	templateConfig, err := s.settingService.GetXrayConfigTemplate()
+	return s.getXrayConfig(database.GetDB(), false)
+}
+
+func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Config, error) {
+	templateConfig, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
 		return nil, err
 	}
@@ -203,10 +210,12 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		xrayConfig.OutboundConfigs = forceUserspaceWireGuardTun(xrayConfig.OutboundConfigs)
 	}
 
-	inbounds, err := s.inboundService.GetAllInbounds()
+	inbounds, err := s.inboundService.getAllInbounds(db)
 	if err != nil {
 		return nil, err
 	}
+	// A traffic update can move a PostgreSQL row without changing its config.
+	slices.SortFunc(inbounds, func(a, b *model.Inbound) int { return cmp.Compare(a.Id, b.Id) })
 	excludedClients, excludedInbounds := 0, 0
 	for _, inbound := range inbounds {
 		if !inbound.Enable {
@@ -221,7 +230,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		if err := normalizeVlessFallbacks(inbound); err != nil {
 			return nil, err
 		}
-		if err := validateVlessManagedFallbacks(nil, inbound); err != nil {
+		if err := validateVlessManagedFallbacks(db, inbound); err != nil {
 			return nil, err
 		}
 		settings := map[string]any{}
@@ -239,7 +248,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 			}
 		}
 
-		dbClients, listErr := s.inboundService.clientService.ListForInbound(nil, inbound.Id)
+		dbClients, listErr := s.inboundService.clientService.ListForInbound(db, inbound.Id)
 		if listErr != nil {
 			return nil, listErr
 		}
@@ -350,7 +359,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		}
 
 		if inboundCanHostFallbacks(inbound) {
-			fallbacks, fbErr := s.inboundService.fallbackService.BuildFallbacksJSON(nil, inbound.Id)
+			fallbacks, fbErr := s.inboundService.fallbackService.BuildFallbacksJSON(db, inbound.Id)
 			if fbErr != nil {
 				return nil, fbErr
 			}
@@ -440,8 +449,11 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	// outbounds based on its Prepend flag, ordered by Priority. Tags assigned by the
 	// subscription service are kept stable across refreshes so that balancers and
 	// routing rules continue to work.
-	subSvc := &OutboundSubscriptionService{}
-	if prepend, appendList, err := subSvc.activeOutboundsSplit(); err == nil && (len(prepend) > 0 || len(appendList) > 0) {
+	prepend, appendList, err := activeOutboundsSplitOn(db, templateConfig)
+	if err != nil && requireComplete {
+		return nil, err
+	}
+	if err == nil && (len(prepend) > 0 || len(appendList) > 0) {
 		mergeSubscriptionOutbounds(xrayConfig, prepend, appendList)
 		if err := transformAmneziaWGOutbounds(xrayConfig); err != nil {
 			return nil, err
@@ -488,14 +500,20 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 
 	// Wire the panel's own HTTP traffic through the configured outbound, after
 	// the subscription merge so subscription outbound tags are valid targets.
-	if egressTag, err := s.settingService.GetPanelOutbound(); err != nil {
+	if egressTag, err := getStringSetting(db, "panelOutbound"); err != nil {
+		if requireComplete {
+			return nil, err
+		}
 		logger.Warning("read panelOutbound setting failed:", err)
 	} else if egressTag != "" {
 		injectPanelEgress(xrayConfig, egressTag)
 	}
 
-	nodes, err := s.nodeService.ListOperational()
+	nodes, err := listOperationalNodes(db)
 	if err != nil {
+		if requireComplete {
+			return nil, err
+		}
 		logger.Warning("read nodes for egress injection failed:", err)
 	} else {
 		injectNodeEgresses(xrayConfig, nodes)

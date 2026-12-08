@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -292,11 +294,49 @@ func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testin
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
-	t.Run("still authorized", func(t *testing.T) { testRestartXrayRecovery(t, false) })
-	t.Run("revoked before launch", func(t *testing.T) { testRestartXrayRecovery(t, true) })
+	for _, tc := range []struct {
+		name   string
+		change func(db *gorm.DB, inboundID int, email string) error
+		stale  bool
+	}{
+		{name: "still authorized"},
+		{name: "unrelated commits before launch", change: func(db *gorm.DB, inboundID int, _ string) error {
+			for range 4 {
+				if err := db.Model(&model.Inbound{}).Where("id = ?", inboundID).
+					UpdateColumn("up", gorm.Expr("up + 1")).Error; err != nil {
+					return err
+				}
+			}
+			return db.Create(&model.Setting{Key: "fixture-recovery-unrelated", Value: "changed"}).Error
+		}},
+		{name: "revoked before launch", stale: true, change: func(db *gorm.DB, _ int, email string) error {
+			return db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", false).Error
+		}},
+		{name: "inbound disabled before launch", stale: true, change: func(db *gorm.DB, inboundID int, _ string) error {
+			return db.Model(&model.Inbound{}).Where("id = ?", inboundID).Update("enable", false).Error
+		}},
+		{name: "routing changed before launch", stale: true, change: func(db *gorm.DB, _ int, _ string) error {
+			var row model.Setting
+			if err := db.Where("key = ?", "xrayTemplateConfig").Take(&row).Error; err != nil {
+				return err
+			}
+			var template xray.Config
+			if err := json.Unmarshal([]byte(row.Value), &template); err != nil {
+				return err
+			}
+			template.RouterConfig = []byte(`{"domainStrategy":"IPOnDemand","rules":[]}`)
+			updated, err := json.Marshal(&template)
+			if err != nil {
+				return err
+			}
+			return db.Model(&row).UpdateColumn("value", string(updated)).Error
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testRestartXrayRecovery(t, tc.change, tc.stale) })
+	}
 }
 
-func testRestartXrayRecovery(t *testing.T, revokeBeforeLaunch bool) {
+func testRestartXrayRecovery(t *testing.T, change func(*gorm.DB, int, string) error, wantStale bool) {
 	t.Helper()
 	cleanup, err := testpg.IsolatePackage("xray_recovery")
 	if err != nil {
@@ -304,7 +344,7 @@ func testRestartXrayRecovery(t *testing.T, revokeBeforeLaunch bool) {
 	}
 	t.Cleanup(cleanup)
 	const email = "recovery-existing"
-	_, first := setupDepletionCoreFixture(t, email)
+	inbound, first := setupDepletionCoreFixture(t, email)
 	needReconcile := isNeedXrayReconcile.Load()
 	t.Cleanup(func() { isNeedXrayReconcile.Store(needReconcile) })
 	svc := XrayService{}
@@ -331,21 +371,21 @@ func testRestartXrayRecovery(t *testing.T, revokeBeforeLaunch bool) {
 	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
 		t.Fatal(err)
 	}
-	if revokeBeforeLaunch {
-		ready, revoked := make(chan struct{}), make(chan error, 1)
+	if change != nil {
+		ready, committed := make(chan struct{}), make(chan error, 1)
 		ctx := t.Context()
 		db := database.GetDB()
 		go func() {
 			select {
 			case <-ready:
-				revoked <- db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", false).Error
+				committed <- change(db, inbound.Id, email)
 			case <-ctx.Done():
 			}
 		}()
 		svc.beforeRecoveryCommit = func() {
 			close(ready)
-			if err := <-revoked; err != nil {
-				t.Fatalf("revoke client before recovery launch: %v", err)
+			if err := <-committed; err != nil {
+				t.Fatalf("commit concurrent change before recovery launch: %v", err)
 			}
 		}
 	}
@@ -353,7 +393,7 @@ func testRestartXrayRecovery(t *testing.T, revokeBeforeLaunch bool) {
 	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
 		t.Fatalf("candidate restart should still report the failure: %v", err)
 	}
-	if revokeBeforeLaunch {
+	if wantStale {
 		if !errors.Is(err, errXrayRecoveryStale) || svc.IsXrayRunning() {
 			t.Fatalf("recovery admitted a stale launch: %v", err)
 		}

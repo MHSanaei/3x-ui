@@ -132,7 +132,10 @@ func decryptToken(n *model.Node) {
 // ListOperational returns nodes ordered by id with decrypted API tokens,
 // skipping dashboard inbound and client statistics queries.
 func (s *NodeService) ListOperational() ([]*model.Node, error) {
-	db := database.GetDB()
+	return listOperationalNodes(database.GetDB())
+}
+
+func listOperationalNodes(db *gorm.DB) ([]*model.Node, error) {
 	var nodes []*model.Node
 	err := db.Model(model.Node{}).Order("id asc").Find(&nodes).Error
 	if err != nil || len(nodes) == 0 {

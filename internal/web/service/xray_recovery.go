@@ -52,7 +52,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 		// The preflight and direct SQL edits can outpace the settings cache.
 		InvalidateSettingKey("xrayTemplateConfig")
 		InvalidateSettingKey("panelOutbound")
-		desired, err := s.GetXrayConfig()
+		desired, err := s.getXrayConfig(db, true)
 		if err != nil || !retainsPriorXrayConfig(desired, prior) {
 			return nil
 		}
@@ -79,8 +79,18 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 			if err != nil {
 				return err
 			}
-			if current != revision || poolGeneration != database.ConnectionGeneration() {
+			if poolGeneration != database.ConnectionGeneration() {
 				return errXrayRecoveryStale
+			}
+			// The database token detects writes across the pool. When it changes,
+			// check the effective config again using the same transaction that
+			// excludes its writers through launch. Traffic and unrelated commits
+			// can advance the token without changing which handlers are authorized.
+			if current != revision {
+				desired, err := s.getXrayConfig(tx, true)
+				if err != nil || !retainsPriorXrayConfig(desired, prior) {
+					return errXrayRecoveryStale
+				}
 			}
 			return launch()
 		}); err != nil {
