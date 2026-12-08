@@ -921,3 +921,473 @@ func TestOutboundSubscriptionAmneziaWGLinkReachesConfigAsBridge(t *testing.T) {
 	}
 	t.Fatalf("outbound %q missing from generated config", tag)
 }
+
+// Issue #7437: an unchanged parse must not rewrite the content columns. The
+// job-level consequence (no restart/broadcast) is asserted in internal/web/job.
+
+func TestOutboundSubscriptionFetchAndStoreSkipsUnchangedContentColumns(t *testing.T) {
+	setupSettingTestDB(t)
+	subID := serveOutboundSubscription(t, "test-", func(int) string {
+		return "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#node"
+	})
+	svc := &OutboundSubscriptionService{}
+	sub, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("load subscription: %v", err)
+	}
+
+	// A blank row counts as changed: the first successful fetch fills the empty config source.
+	_, changed, err := svc.fetchAndStore(sub)
+	if err != nil {
+		t.Fatalf("first fetchAndStore: %v", err)
+	}
+	if !changed {
+		t.Fatal("changed = false on the first fetch of a blank row, want true")
+	}
+	first, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload after first fetch: %v", err)
+	}
+	storedOutbounds, storedIdentities := first.LastFetchedOutbounds, first.LinkIdentities
+	if !strings.Contains(storedOutbounds, "8.8.8.8") || !strings.Contains(storedIdentities, "test-node") {
+		t.Fatalf("first fetch stored outbounds=%q identities=%q, want the parsed node in both", storedOutbounds, storedIdentities)
+	}
+
+	stale := time.Now().Add(-5 * time.Minute).Unix()
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).
+		Update("last_updated", stale).Error; err != nil {
+		t.Fatalf("age last_updated: %v", err)
+	}
+	reloaded, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload for second fetch: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(reloaded); err != nil || changed {
+		t.Fatalf("unchanged fetchAndStore: changed = %v, err = %v, want false with no error", changed, err)
+	}
+	got, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload after unchanged fetch: %v", err)
+	}
+	if got.LastFetchedOutbounds != storedOutbounds {
+		t.Fatalf("unchanged fetch rewrote last_fetched_outbounds:\n got  %q\n want %q", got.LastFetchedOutbounds, storedOutbounds)
+	}
+	if got.LinkIdentities != storedIdentities {
+		t.Fatalf("unchanged fetch rewrote link_identities:\n got  %q\n want %q", got.LinkIdentities, storedIdentities)
+	}
+	if got.LastUpdated <= stale {
+		t.Fatalf("unchanged fetch left last_updated = %d, want it advanced past the stale %d", got.LastUpdated, stale)
+	}
+	if got.LastError != "" {
+		t.Fatalf("unchanged fetch left last_error = %q, want it rewritten with the fetch state", got.LastError)
+	}
+}
+
+func TestOutboundSubscriptionFetchAndStoreRewritesChangedContent(t *testing.T) {
+	setupSettingTestDB(t)
+	subID := serveOutboundSubscription(t, "chg-", func(n int) string {
+		host := "8.8.8.8"
+		if n > 1 {
+			host = "8.8.8.9"
+		}
+		return fmt.Sprintf("vless://00000000-0000-4000-8000-000000000000@%s:443?security=tls&type=tcp#node", host)
+	})
+	svc := &OutboundSubscriptionService{}
+	sub, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("load subscription: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(sub); err != nil || !changed {
+		t.Fatalf("first fetch: changed = %v, err = %v, want true", changed, err)
+	}
+	rotated, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload for second fetch: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(rotated); err != nil || !changed {
+		t.Fatalf("changed fetch: changed = %v, err = %v, want true", changed, err)
+	}
+	got, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload after changed fetch: %v", err)
+	}
+	if !strings.Contains(got.LastFetchedOutbounds, "8.8.8.9") {
+		t.Fatalf("changed fetch did not rewrite last_fetched_outbounds: %q", got.LastFetchedOutbounds)
+	}
+	if !strings.Contains(got.LinkIdentities, "chg-node") {
+		t.Fatalf("changed fetch did not rewrite link_identities: %q", got.LinkIdentities)
+	}
+}
+
+func TestOutboundSubscriptionFetchAndStoreCorruptStoredContentCountsAsChanged(t *testing.T) {
+	setupSettingTestDB(t)
+	subID := serveOutboundSubscription(t, "cor-", func(int) string {
+		return "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#node"
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+		"last_fetched_outbounds": `[{"protocol":"vless","tag":"cor-trunc`,
+		"link_identities":        `{"half`,
+	}).Error; err != nil {
+		t.Fatalf("corrupt stored columns: %v", err)
+	}
+	svc := &OutboundSubscriptionService{}
+	sub, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("load subscription: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(sub); err != nil || !changed {
+		t.Fatalf("fetch with corrupt stored content: changed = %v, err = %v, want true (rewrite)", changed, err)
+	}
+	got, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	var parsed []any
+	if err := json.Unmarshal([]byte(got.LastFetchedOutbounds), &parsed); err != nil || len(parsed) != 1 {
+		t.Fatalf("corrupt column not rewritten to a valid array: %q (%v)", got.LastFetchedOutbounds, err)
+	}
+	var identities map[string]string
+	if err := json.Unmarshal([]byte(got.LinkIdentities), &identities); err != nil || len(identities) != 1 {
+		t.Fatalf("corrupt identities not rewritten: %q (%v)", got.LinkIdentities, err)
+	}
+}
+
+// The comparison canonicalizes both sides through a JSON round-trip, so a parsed
+// int matches the stored float64, and the never-fetched shapes all mean empty.
+func TestStoredOutboundsUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stored    string
+		fresh     []any
+		unchanged bool
+	}{
+		{name: "nil fresh equals blank stored", stored: "", fresh: nil, unchanged: true},
+		{name: "nil fresh equals stored null", stored: "null", fresh: nil, unchanged: true},
+		{name: "nil fresh equals stored empty array", stored: "[]", fresh: nil, unchanged: true},
+		{name: "empty fresh equals stored empty array", stored: "[]", fresh: []any{}, unchanged: true},
+		{name: "empty fresh equals blank stored", stored: "   ", fresh: []any{}, unchanged: true},
+		{
+			name: "parsed int matches stored float", stored: `[{"protocol":"vless","tag":"a","port":8443}]`,
+			fresh: []any{map[string]any{"protocol": "vless", "tag": "a", "port": 8443}}, unchanged: true,
+		},
+		{
+			name: "identical nested payload", stored: `[{"tag":"a","streamSettings":{"network":"tcp","security":"tls"}}]`,
+			fresh: []any{map[string]any{"tag": "a", "streamSettings": map[string]any{"network": "tcp", "security": "tls"}}}, unchanged: true,
+		},
+		{
+			name: "different tag counts as changed", stored: `[{"tag":"a"}]`,
+			fresh: []any{map[string]any{"tag": "b"}}, unchanged: false,
+		},
+		{
+			name: "reordered entries count as changed", stored: `[{"tag":"a"},{"tag":"b"}]`,
+			fresh: []any{map[string]any{"tag": "b"}, map[string]any{"tag": "a"}}, unchanged: false,
+		},
+		{
+			name: "extra stored entry counts as changed", stored: `[{"tag":"a"},{"tag":"b"}]`,
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
+		},
+		{
+			name: "fresh entry after an empty store counts as changed", stored: "[]",
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
+		},
+		{
+			name: "corrupt stored counts as changed", stored: `[{"tag":"a"`,
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
+		},
+		{
+			name: "stored object instead of array counts as changed", stored: `{"tag":"a"}`,
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := storedOutboundsUnchanged(tc.stored, tc.fresh); got != tc.unchanged {
+				t.Fatalf("storedOutboundsUnchanged(%q) = %v, want %v", tc.stored, got, tc.unchanged)
+			}
+		})
+	}
+}
+
+func TestOutboundSubscriptionRefreshAllEnabledCountsChangedContent(t *testing.T) {
+	setupSettingTestDB(t)
+	db := database.GetDB()
+	stable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("vless://00000000-0000-4000-8000-000000000000@9.9.9.9:443?security=tls&type=tcp#stable"))
+	}))
+	t.Cleanup(stable.Close)
+	fetches := 0
+	rotating := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches++
+		host := "8.8.8.8"
+		if fetches >= 2 {
+			host = "8.8.8.9"
+		}
+		_, _ = w.Write([]byte("vless://00000000-0000-4000-8000-000000000000@" + host + ":443?security=tls&type=tcp#rotates"))
+	}))
+	t.Cleanup(rotating.Close)
+
+	svc := &OutboundSubscriptionService{}
+	for _, url := range []string{stable.URL, rotating.URL} {
+		if err := db.Create(&model.OutboundSubscription{Url: url, AllowPrivate: true, Enabled: true}).Error; err != nil {
+			t.Fatalf("seed subscription for %s: %v", url, err)
+		}
+	}
+	// UpdateInterval falls back to the schema default 600s on a zero insert, so
+	// due-ness is forced instead: last_updated = 0 is due on every run.
+	resetDue := func() {
+		if err := db.Model(&model.OutboundSubscription{}).Where("enabled = ?", true).Update("last_updated", 0).Error; err != nil {
+			t.Fatalf("reset due timestamps: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name                       string
+		wantRefreshed, wantChanged int
+	}{
+		{name: "run 1: both providers changed from a blank row", wantRefreshed: 2, wantChanged: 2},
+		{name: "run 2: only the rotating provider changed", wantRefreshed: 2, wantChanged: 1},
+		{name: "run 3: nothing changed", wantRefreshed: 2, wantChanged: 0},
+	} {
+		resetDue()
+		gotRefreshed, gotChanged, err := svc.RefreshAllEnabled()
+		if err != nil {
+			t.Fatalf("%s: RefreshAllEnabled: %v", tc.name, err)
+		}
+		if gotRefreshed != tc.wantRefreshed || gotChanged != tc.wantChanged {
+			t.Fatalf("%s: (refreshed, changed) = (%d, %d), want (%d, %d)", tc.name, gotRefreshed, gotChanged, tc.wantRefreshed, tc.wantChanged)
+		}
+	}
+}
+
+// vmessSubLink renders a vmess share link; extra fields are ignored by the
+// outbound parser but still part of the identity's canonicalized URI-core.
+func vmessSubLink(t *testing.T, ps, host, sni string, extra map[string]string) string {
+	t.Helper()
+	j := map[string]any{
+		"add": host, "port": 443, "id": "00000000-0000-4000-8000-000000000001",
+		"net": "tcp", "tls": "tls", "sni": sni, "ps": ps,
+	}
+	for k, v := range extra {
+		j[k] = v
+	}
+	raw, err := json.Marshal(j)
+	if err != nil {
+		t.Fatalf("marshal vmess payload: %v", err)
+	}
+	return "vmess://" + base64.StdEncoding.EncodeToString(raw)
+}
+
+// An identity can change while the parsed outbound stays identical; the identity map must
+// still be rewritten so a later real change keeps the tag (scheduling stays outbound-predicated).
+func TestOutboundSubscriptionFetchAndStoreRewritesIdentitiesWhenTheyChangeAlone(t *testing.T) {
+	setupSettingTestDB(t)
+	linkAlpha := vmessSubLink(t, "alpha", "8.8.8.8", "a.example.com", nil)
+	linkAlphaIgnored := vmessSubLink(t, "alpha", "8.8.8.8", "a.example.com", map[string]string{"ignored": "1"})
+	linkGamma := vmessSubLink(t, "gamma", "7.7.7.7", "c.example.com", nil)
+	if _, ids, err := link.ParseSubscriptionBody([]byte(linkAlpha)); err != nil || len(ids) != 1 {
+		t.Fatalf("parse fixture alpha: %v (%v)", ids, err)
+	} else if _, idsIgnored, err := link.ParseSubscriptionBody([]byte(linkAlphaIgnored)); err != nil || idsIgnored[0] == ids[0] {
+		t.Fatalf("fixture must change the identity but not the outbound: ids %q vs %q (%v)", ids, idsIgnored, err)
+	}
+
+	subID := serveOutboundSubscription(t, "idt-", func(n int) string {
+		switch n {
+		case 1:
+			return linkAlpha
+		case 2:
+			return linkAlphaIgnored
+		default:
+			return linkGamma + "\n" + linkAlphaIgnored
+		}
+	})
+	svc := &OutboundSubscriptionService{}
+	sub, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("load subscription: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(sub); err != nil || !changed {
+		t.Fatalf("first fetch: changed = %v, err = %v, want true", changed, err)
+	}
+	stored, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload after first fetch: %v", err)
+	}
+	storedOutbounds, storedIdentities := stored.LastFetchedOutbounds, stored.LinkIdentities
+	if !strings.Contains(storedOutbounds, "a.example.com") || !strings.Contains(storedIdentities, "idt-alpha") {
+		t.Fatalf("first fetch stored outbounds=%q identities=%q, want the alpha link tagged idt-alpha", storedOutbounds, storedIdentities)
+	}
+
+	// Second fetch: same outbound, different identity.
+	reloaded, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload for identity-only fetch: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(reloaded); err != nil || changed {
+		t.Fatalf("identity-only difference: changed = %v, err = %v, want false (scheduling stays outbound-predicated)", changed, err)
+	}
+	afterIdentity, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload after identity-only fetch: %v", err)
+	}
+	if afterIdentity.LastFetchedOutbounds != storedOutbounds {
+		t.Fatalf("identity-only refresh rewrote last_fetched_outbounds:\n got  %q\n want %q", afterIdentity.LastFetchedOutbounds, storedOutbounds)
+	}
+	if afterIdentity.LinkIdentities == storedIdentities {
+		t.Fatalf("identity-only difference kept the old link_identities %q; the fresh identity map must be stored for tag stability", storedIdentities)
+	}
+	_, freshIdentities, err := link.ParseSubscriptionBody([]byte(linkAlphaIgnored))
+	if err != nil || len(freshIdentities) != 1 {
+		t.Fatalf("parse fixture identities: %v (%v)", freshIdentities, err)
+	}
+	var rewritten map[string]string
+	if err := json.Unmarshal([]byte(afterIdentity.LinkIdentities), &rewritten); err != nil {
+		t.Fatalf("rewritten link_identities is not a map: %q (%v)", afterIdentity.LinkIdentities, err)
+	}
+	if rewritten[freshIdentities[0]] != "idt-alpha" {
+		t.Fatalf("rewritten identity map = %v, want the new identity mapped to the preserved tag idt-alpha", rewritten)
+	}
+
+	// Third fetch: a real change, with the identity-changed link moved behind a new link.
+	finalCopy, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload for real change: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(finalCopy); err != nil || !changed {
+		t.Fatalf("real change: changed = %v, err = %v, want true", changed, err)
+	}
+	final, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload after real change: %v", err)
+	}
+	var storedNow []any
+	if err := json.Unmarshal([]byte(final.LastFetchedOutbounds), &storedNow); err != nil || len(storedNow) != 2 {
+		t.Fatalf("stored outbounds after the real change = %q (%v), want two outbounds", final.LastFetchedOutbounds, err)
+	}
+	tags := []string{}
+	for _, ob := range storedNow {
+		m, _ := ob.(map[string]any)
+		tag, _ := m["tag"].(string)
+		tags = append(tags, tag)
+	}
+	if !slices.Equal(tags, []string{"idt-gamma", "idt-alpha"}) {
+		t.Fatalf("tags after the real change = %v, want the identity-changed link to keep idt-alpha via identity reuse instead of a positional fallback", tags)
+	}
+}
+
+func TestOutboundSubscriptionUnchangedFetchWritesOnlyBookkeeping(t *testing.T) {
+	setupSettingTestDB(t)
+	subID := serveOutboundSubscription(t, "ubk-", func(int) string {
+		return "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#node"
+	})
+	svc := &OutboundSubscriptionService{}
+	sub, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("load subscription: %v", err)
+	}
+	if _, _, err := svc.fetchAndStore(sub); err != nil {
+		t.Fatalf("first fetchAndStore: %v", err)
+	}
+
+	var updates []string
+	db := database.GetDB()
+	const capture = "test:capture_unchanged_fetch_update"
+	if err := db.Callback().Update().After("gorm:update").Register(capture, func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "outbound_subscriptions" {
+			return
+		}
+		updates = append(updates, tx.Statement.SQL.String())
+	}); err != nil {
+		t.Fatalf("register update capture: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Callback().Update().Remove(capture); err != nil {
+			t.Errorf("remove update capture: %v", err)
+		}
+	})
+
+	reloaded, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if _, changed, err := svc.fetchAndStore(reloaded); err != nil || changed {
+		t.Fatalf("unchanged fetchAndStore: changed = %v, err = %v, want false with no error", changed, err)
+	}
+	if len(updates) != 1 {
+		t.Fatalf("unchanged fetch issued %d outbound subscription update(s) (%q), want exactly 1", len(updates), updates)
+	}
+	setOffset := strings.Index(updates[0], "SET ")
+	whereOffset := strings.Index(updates[0], " WHERE ")
+	if setOffset < 0 || whereOffset < 0 || whereOffset < setOffset {
+		t.Fatalf("captured update SQL %q is not parseable as UPDATE ... SET ... WHERE", updates[0])
+	}
+	columns := []string{}
+	for _, part := range strings.Split(updates[0][setOffset+4:whereOffset], ",") {
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 {
+			t.Fatalf("captured update SQL %q has an unparseable SET entry %q", updates[0], part)
+		}
+		columns = append(columns, strings.Trim(strings.TrimSpace(kv[0]), "`\""))
+	}
+	for _, written := range []string{"url", "last_updated", "last_error"} {
+		if !slices.Contains(columns, written) {
+			t.Fatalf("unchanged fetch wrote columns %v, want refresh bookkeeping to include %s", columns, written)
+		}
+	}
+	for _, forbidden := range []string{"last_fetched_outbounds", "link_identities"} {
+		if slices.Contains(columns, forbidden) {
+			t.Fatalf("unchanged fetch rewrote %s (columns = %v), want only refresh bookkeeping", forbidden, columns)
+		}
+	}
+}
+
+func TestOutboundSubscriptionRefreshAllEnabledIdentityFlipDoesNotCountAsChanged(t *testing.T) {
+	setupSettingTestDB(t)
+	db := database.GetDB()
+	stable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(vmessSubLink(t, "delta", "9.9.9.9", "d.example.com", nil)))
+	}))
+	t.Cleanup(stable.Close)
+	flipping := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		extra := map[string]string(nil)
+		if r.URL.Path == "/ignored" {
+			extra = map[string]string{"ignored": "1"}
+		}
+		_, _ = w.Write([]byte(vmessSubLink(t, "omega", "8.8.8.8", "o.example.com", extra)))
+	}))
+	t.Cleanup(flipping.Close)
+	if err := db.Create(&model.OutboundSubscription{Url: flipping.URL + "/normal", AllowPrivate: true, Enabled: true}).Error; err != nil {
+		t.Fatalf("seed flipping subscription: %v", err)
+	}
+	if err := db.Create(&model.OutboundSubscription{Url: flipping.URL + "/ignored", AllowPrivate: true, Enabled: true}).Error; err != nil {
+		t.Fatalf("seed identity-flipped subscription: %v", err)
+	}
+
+	svc := &OutboundSubscriptionService{}
+	resetDue := func() {
+		if err := db.Model(&model.OutboundSubscription{}).Where("enabled = ?", true).Update("last_updated", 0).Error; err != nil {
+			t.Fatalf("reset due timestamps: %v", err)
+		}
+	}
+	resetDue()
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 2 || changed != 2 {
+		t.Fatalf("first run: (refreshed, changed) = (%d, %d), err = %v, want (2, 2)", refreshed, changed, err)
+	}
+	resetDue()
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 2 || changed != 0 {
+		t.Fatalf("identity-only run: (refreshed, changed) = (%d, %d), err = %v, want (2, 0) — an identity flip must not count as changed content", refreshed, changed, err)
+	}
+	var flippedRow model.OutboundSubscription
+	if err := db.Where("url = ?", flipping.URL+"/ignored").First(&flippedRow).Error; err != nil {
+		t.Fatalf("reload flipped row: %v", err)
+	}
+	_, freshIdentities, err := link.ParseSubscriptionBody([]byte(
+		vmessSubLink(t, "omega", "8.8.8.8", "o.example.com", map[string]string{"ignored": "1"})))
+	if err != nil || len(freshIdentities) != 1 {
+		t.Fatalf("parse fixture identities: %v (%v)", freshIdentities, err)
+	}
+	var flippedIdentities map[string]string
+	if err := json.Unmarshal([]byte(flippedRow.LinkIdentities), &flippedIdentities); err != nil {
+		t.Fatalf("identity-flipped row's link_identities is not a map: %q (%v)", flippedRow.LinkIdentities, err)
+	}
+	if flippedIdentities[freshIdentities[0]] == "" {
+		t.Fatalf("identity-flipped row kept %q; want the flipped identity %q stored so the next real change keeps the tag", flippedRow.LinkIdentities, freshIdentities[0])
+	}
+}
