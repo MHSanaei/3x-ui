@@ -12,6 +12,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+const xrayRecoveryLockWait = 3 * time.Second
+
 var errXrayRecoveryStale = errors.New("Xray recovery skipped because the desired configuration could have changed")
 
 // restoreAdditiveXrayConfig only restores prior handlers still authorized by
@@ -70,9 +72,13 @@ func (s *XrayService) restoreAdditiveXrayConfig(prior *xray.Config) (*xray.Proce
 			// of the inputs to GetXrayConfig until the child has been launched.
 			if tx.Name() == database.DialectPostgres {
 				const lockInputs = "LOCK TABLE settings, inbounds, clients, client_inbounds, client_traffics, " +
-					"inbound_fallbacks, outbound_subscriptions, nodes IN SHARE MODE NOWAIT"
-				if err := tx.Exec(lockInputs).Error; err != nil {
-					return err
+					"inbound_fallbacks, outbound_subscriptions, nodes IN SHARE MODE"
+				// Let an in-flight accounting tick finish before checking authorization.
+				lockCtx, cancelLock := context.WithTimeout(context.Background(), xrayRecoveryLockWait)
+				err := tx.WithContext(lockCtx).Exec(lockInputs).Error
+				cancelLock()
+				if err != nil {
+					return fmt.Errorf("lock Xray config inputs for recovery: %w", err)
 				}
 			}
 			current, err := xrayRecoveryRevision(tx)

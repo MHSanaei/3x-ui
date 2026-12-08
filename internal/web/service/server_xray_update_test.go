@@ -3,6 +3,7 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -332,11 +334,91 @@ func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testin
 			return db.Model(&row).UpdateColumn("value", string(updated)).Error
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testRestartXrayRecovery(t, tc.change, tc.stale) })
+		t.Run(tc.name, func(t *testing.T) {
+			var beforeCommit func(int, string)
+			if tc.change != nil {
+				beforeCommit = func(inboundID int, email string) {
+					committed := make(chan error, 1)
+					go func() { committed <- tc.change(database.GetDB(), inboundID, email) }()
+					if err := <-committed; err != nil {
+						t.Fatalf("commit concurrent change before recovery launch: %v", err)
+					}
+				}
+			}
+			testRestartXrayRecovery(t, beforeCommit, tc.stale)
+		})
 	}
 }
 
-func testRestartXrayRecovery(t *testing.T, change func(*gorm.DB, int, string) error, wantStale bool) {
+func TestXrayRecoveryWaitsForTrafficCommitPostgres(t *testing.T) {
+	if runtime.GOOS == "windows" || !database.IsPostgres() {
+		t.Skip("requires PostgreSQL and a POSIX core fixture")
+	}
+	testRestartXrayRecovery(t, func(inboundID int, email string) {
+		db := database.GetDB()
+		held, release := make(chan struct{}), make(chan struct{})
+		committed := make(chan error, 1)
+		go func() {
+			committed <- runSerializedTx(func(tx *gorm.DB) error {
+				if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
+					UpdateColumn("up", gorm.Expr("up + 1")).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&xray.ClientTraffic{}).Where("email = ?", email).
+					UpdateColumn("up", gorm.Expr("up + 1")).Error; err != nil {
+					return err
+				}
+				close(held)
+				<-release
+				return nil
+			})
+		}()
+		select {
+		case <-held:
+		case err := <-committed:
+			t.Fatalf("hold traffic writer transaction: %v", err)
+		case <-time.After(xrayRecoveryLockWait):
+			close(release)
+			t.Fatal("traffic writer did not acquire its locks")
+		}
+
+		observed := make(chan error, 1)
+		go func() {
+			defer close(release)
+			ctx, cancel := context.WithTimeout(t.Context(), xrayRecoveryLockWait)
+			defer cancel()
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			const query = `SELECT EXISTS (
+				SELECT 1 FROM pg_locks
+				WHERE relation = 'inbounds'::regclass AND mode = 'ShareLock' AND NOT granted
+			)`
+			for {
+				var waiting bool
+				if err := db.WithContext(ctx).Raw(query).Row().Scan(&waiting); err != nil || waiting {
+					observed <- err
+					return
+				}
+				select {
+				case <-ctx.Done():
+					observed <- ctx.Err()
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		t.Cleanup(func() {
+			if err := <-observed; err != nil {
+				t.Errorf("recovery did not wait for the traffic writer: %v", err)
+			}
+			if err := <-committed; err != nil {
+				t.Errorf("commit traffic counters: %v", err)
+			}
+		})
+	}, false)
+}
+
+func testRestartXrayRecovery(t *testing.T, beforeCommit func(int, string), wantStale bool) {
 	t.Helper()
 	cleanup, err := testpg.IsolatePackage("xray_recovery")
 	if err != nil {
@@ -371,23 +453,8 @@ func testRestartXrayRecovery(t *testing.T, change func(*gorm.DB, int, string) er
 	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
 		t.Fatal(err)
 	}
-	if change != nil {
-		ready, committed := make(chan struct{}), make(chan error, 1)
-		ctx := t.Context()
-		db := database.GetDB()
-		go func() {
-			select {
-			case <-ready:
-				committed <- change(db, inbound.Id, email)
-			case <-ctx.Done():
-			}
-		}()
-		svc.beforeRecoveryCommit = func() {
-			close(ready)
-			if err := <-committed; err != nil {
-				t.Fatalf("commit concurrent change before recovery launch: %v", err)
-			}
-		}
+	if beforeCommit != nil {
+		svc.beforeRecoveryCommit = func() { beforeCommit(inbound.Id, email) }
 	}
 	err = svc.RestartXrayFrom(true, XrayOriginWatchdog)
 	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
