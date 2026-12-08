@@ -18,10 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/op/go-logging"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
@@ -1042,5 +1044,200 @@ func TestRefreshAllEnabledTreatsIdentityOnlyChangesAsUnchanged(t *testing.T) {
 	want := "vless:vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&tracker=&type=tcp"
 	if len(idents) != 1 || idents[want] != "p-node" {
 		t.Fatalf("stored identities = %v, want only the tracker-carrying identity mapped to p-node", idents)
+	}
+}
+
+// A manual refresh finishing while the auto tick still downloads must win: the
+// racing tick otherwise stores identities from its fetch under the manual outbounds.
+func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
+	setupSettingTestDB(t)
+	xuilogger.InitLogger(logging.WARNING)
+	const node = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+	// Unread tracking param: identical outbound bytes, a different identity —
+	// the smallest change the selective write would persist alone.
+	const retagged = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp&tracker=#Node"
+	// What the synchronous manual refresh serves while the tick is held.
+	const moved = "vless://00000000-0000-4000-8000-000000000000@9.9.9.9:443?security=tls&type=tcp#Node"
+
+	requests := 0
+	tickBlocked := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch requests {
+		case 1:
+			_, _ = w.Write([]byte(node))
+		case 2:
+			close(tickBlocked)
+			<-release
+			_, _ = w.Write([]byte(retagged))
+		default:
+			_, _ = w.Write([]byte(moved))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
+	if err := database.GetDB().Create(sub).Error; err != nil {
+		t.Fatalf("seed subscription: %v", err)
+	}
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
+	}
+	svc := &OutboundSubscriptionService{}
+
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("initial RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+
+	var tickedRefreshed, tickedChanged int
+	var tickErr error
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		tickedRefreshed, tickedChanged, tickErr = svc.RefreshAllEnabled()
+	}()
+	select {
+	case <-tickBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the racing tick's download never started; the race cannot be reproduced")
+	}
+
+	if _, err := svc.Refresh(sub.Id); err != nil {
+		t.Fatalf("manual Refresh during the tick's download: %v", err)
+	}
+	close(release)
+	<-tickDone
+	if tickErr != nil {
+		t.Fatalf("racing RefreshAllEnabled returned an unexpected error: %v", tickErr)
+	}
+
+	after, err := svc.Get(sub.Id)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !strings.Contains(after.LastFetchedOutbounds, "9.9.9.9") || strings.Contains(after.LastFetchedOutbounds, "tracker=,") {
+		t.Fatalf("row outbounds = %s, want the manual refresh's moved content kept whole", after.LastFetchedOutbounds)
+	}
+	idents := map[string]string{}
+	if err := json.Unmarshal([]byte(after.LinkIdentities), &idents); err != nil {
+		t.Fatalf("row identities %q: %v", after.LinkIdentities, err)
+	}
+	manualIdentity := "vless:vless://00000000-0000-4000-8000-000000000000@9.9.9.9:443?security=tls&type=tcp"
+	if len(idents) != 1 || idents[manualIdentity] != "p-node" {
+		t.Fatalf("the row mixes two fetches: outbounds=%s identities=%v; want the manual refresh's %q -> p-node", after.LastFetchedOutbounds, idents, manualIdentity)
+	}
+	if tickedRefreshed != 0 || tickedChanged != 0 {
+		t.Fatalf("racing tick counted %d refreshed/%d changed; its stale result must count as a failed refresh", tickedRefreshed, tickedChanged)
+	}
+	for _, line := range xuilogger.GetLogs(200, "warning") {
+		if strings.Contains(line, "refresh failed") && strings.Contains(line, "refreshed concurrently during the fetch") {
+			return
+		}
+	}
+	t.Fatalf("racing tick reported nothing (refreshed=%d changed=%d); the changed-row guard must log its failure", tickedRefreshed, tickedChanged)
+}
+
+// sqlSetColumns names the columns a rendered GORM UPDATE assigns. Every value is
+// a ? placeholder, so splitting the SET segment on ',' is safe.
+func sqlSetColumns(sql string) []string {
+	upper := strings.ToUpper(sql)
+	setStart := strings.Index(upper, " SET ")
+	if setStart < 0 {
+		return nil
+	}
+	start := setStart + len(" SET ")
+	end := len(sql)
+	if whereAt := strings.Index(upper[start:], " WHERE "); whereAt >= 0 {
+		end = start + whereAt
+	}
+	var columns []string
+	for _, assignment := range strings.Split(sql[start:end], ",") {
+		name, _, _ := strings.Cut(strings.TrimSpace(assignment), "=")
+		if name = strings.Trim(strings.TrimSpace(name), "\"`"); name != "" {
+			columns = append(columns, name)
+		}
+	}
+	return columns
+}
+
+// Proof of the #7437 selective write: an unchanged fetch must not merely leave
+// equal values — the executed UPDATE must not list the stored blob columns at all.
+func TestRefreshAllEnabledDoesNotRewriteStoredColumnsOnUnchangedFetch(t *testing.T) {
+	setupSettingTestDB(t)
+	const node = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+	const moved = "vless://00000000-0000-4000-8000-000000000000@9.9.9.9:443?security=tls&type=tcp#Node"
+	subID := serveOutboundSubscription(t, "p-", func(n int) string {
+		if n == 3 {
+			return moved
+		}
+		return node
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
+	}
+
+	// After("gorm:update") runs after the UPDATE statement is built and executed,
+	// so Statement.SQL holds the statement that really hit the database.
+	var captured [][]string
+	db := database.GetDB()
+	const callback = "test:capture_outbound_subscription_updates"
+	if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement == nil || tx.Statement.Table != "outbound_subscriptions" {
+			return
+		}
+		if sql := tx.Statement.SQL.String(); sql == "" {
+			t.Errorf("captured a statement with empty rendered SQL; the instrument cannot prove anything")
+			return
+		} else if cols := sqlSetColumns(sql); len(cols) > 0 {
+			captured = append(captured, cols)
+		}
+	}); err != nil {
+		t.Fatalf("register update callback: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := db.Callback().Update().Remove(callback); err != nil {
+			t.Errorf("remove update callback: %v", err)
+		}
+	})
+
+	svc := &OutboundSubscriptionService{}
+	tickColumns := func(tick string) []string {
+		t.Helper()
+		before := len(captured)
+		if _, _, err := svc.RefreshAllEnabled(); err != nil {
+			t.Fatalf("%s RefreshAllEnabled: %v", tick, err)
+		}
+		if got := len(captured) - before; got != 1 {
+			t.Fatalf("%s tick executed %d UPDATEs on outbound_subscriptions, want exactly one", tick, got)
+		}
+		return captured[len(captured)-1]
+	}
+	containsAll := func(cols []string, names ...string) bool {
+		t.Helper()
+		for _, name := range names {
+			if !slices.Contains(cols, name) {
+				return false
+			}
+		}
+		return true
+	}
+
+	initialCols := tickColumns("initial")
+	if !containsAll(initialCols, "last_fetched_outbounds", "link_identities") {
+		t.Fatalf("initial fetch's UPDATE did not store the fresh content: SET %v", initialCols)
+	}
+
+	unchangedCols := tickColumns("unchanged")
+	if slices.Contains(unchangedCols, "last_fetched_outbounds") || slices.Contains(unchangedCols, "link_identities") {
+		t.Fatalf("unchanged fetch rewrote stored columns in its UPDATE: SET %v", unchangedCols)
+	}
+	if !containsAll(unchangedCols, "last_updated", "url") {
+		t.Fatalf("unchanged tick's UPDATE is missing the always-updated columns: SET %v", unchangedCols)
+	}
+
+	changedCols := tickColumns("changed")
+	if !containsAll(changedCols, "last_fetched_outbounds", "link_identities") {
+		t.Fatalf("changed fetch's UPDATE did not rewrite the stored content: SET %v", changedCols)
 	}
 }

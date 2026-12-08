@@ -457,8 +457,8 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	// outbounds, so an unequal byte string is a real content change.
 	outboundsChanged := string(obsJSON) != sub.LastFetchedOutbounds
 	identitiesChanged := fetched.identities != sub.LinkIdentities
-	// Only the fetch's own columns, and only while the row still points where it was read:
-	// the download takes as long as the provider likes, and the admin may edit or delete meanwhile.
+	// Only the fetch's own columns, and only while the row still holds the pair this
+	// fetch compared against: a delete, re-pointing or concurrent refresh must win.
 	updates := map[string]any{
 		"url":          fetched.url,
 		"last_updated": time.Now().Unix(),
@@ -474,12 +474,14 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	}
 	res := database.GetDB().Model(&model.OutboundSubscription{}).
 		Where("id = ? AND url = ?", sub.Id, readURL).
+		// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
+		Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
 		Updates(updates)
 	if res.Error != nil {
 		return nil, false, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, false, common.NewError("subscription was deleted or pointed at another URL during the fetch")
+		return nil, false, common.NewError("subscription was deleted, pointed at another URL, or refreshed concurrently during the fetch")
 	}
 	return fetched.outbounds, outboundsChanged, nil
 }
