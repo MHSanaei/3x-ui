@@ -221,11 +221,10 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 				continue
 			}
 		}
-		runtimeIb := ib
+		var runtimeIb *model.Inbound
+		var prepErr error
 		if pushCtx.Err() == nil {
-			if built, err := s.buildInboundForNodePush(pushDB, ib); err == nil {
-				runtimeIb = built
-			}
+			runtimeIb, prepErr = s.buildInboundForNodePush(pushDB, ib)
 		}
 		// SQL observes pushCtx. JSON work on a single payload runs synchronously,
 		// so check the budget again before recording an alias or sending it.
@@ -234,6 +233,10 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 				resumeID = ib.Id
 				errs = append(errs, runtime.ErrInboundReconcileCoolingDown)
 			}
+			continue
+		}
+		if prepErr != nil {
+			errs = append(errs, fmt.Errorf("prepare inbound %d: %w", ib.Id, prepErr))
 			continue
 		}
 		if alias != nil {
