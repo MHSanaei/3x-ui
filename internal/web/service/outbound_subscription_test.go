@@ -18,10 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/op/go-logging"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
@@ -1338,56 +1340,138 @@ func TestOutboundSubscriptionUnchangedFetchWritesOnlyBookkeeping(t *testing.T) {
 	}
 }
 
-func TestOutboundSubscriptionRefreshAllEnabledIdentityFlipDoesNotCountAsChanged(t *testing.T) {
+// Issue #7437: link_identities only guide tag stability and never reach the Xray
+// config, so a format rewrite (an unread tracking param) is not a content change.
+func TestRefreshAllEnabledTreatsIdentityOnlyChangesAsUnchanged(t *testing.T) {
 	setupSettingTestDB(t)
-	db := database.GetDB()
-	stable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(vmessSubLink(t, "delta", "9.9.9.9", "d.example.com", nil)))
-	}))
-	t.Cleanup(stable.Close)
-	flipping := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		extra := map[string]string(nil)
-		if r.URL.Path == "/ignored" {
-			extra = map[string]string{"ignored": "1"}
+	const core = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+	subID := serveOutboundSubscription(t, "p-", func(n int) string {
+		if n == 1 {
+			return core
 		}
-		_, _ = w.Write([]byte(vmessSubLink(t, "omega", "8.8.8.8", "o.example.com", extra)))
-	}))
-	t.Cleanup(flipping.Close)
-	if err := db.Create(&model.OutboundSubscription{Url: flipping.URL + "/normal", AllowPrivate: true, Enabled: true}).Error; err != nil {
-		t.Fatalf("seed flipping subscription: %v", err)
+		// The rewritten document carries the tracking parameter inside the query.
+		return strings.Replace(core, "#Node", "&tracker=#Node", 1)
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
 	}
-	if err := db.Create(&model.OutboundSubscription{Url: flipping.URL + "/ignored", AllowPrivate: true, Enabled: true}).Error; err != nil {
-		t.Fatalf("seed identity-flipped subscription: %v", err)
+	svc := &OutboundSubscriptionService{}
+
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("initial RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+	first, err := svc.Get(subID)
+	if err != nil || first.LastFetchedOutbounds == "" {
+		t.Fatalf("row after the first refresh: %+v (%v)", first, err)
 	}
 
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 0 {
+		t.Fatalf("identity-only RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/0", refreshed, changed, err)
+	}
+	second, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if second.LastFetchedOutbounds != first.LastFetchedOutbounds {
+		t.Fatalf("identity-only fetch changed stored outbounds:\n%s\n%s", first.LastFetchedOutbounds, second.LastFetchedOutbounds)
+	}
+	idents := map[string]string{}
+	if err := json.Unmarshal([]byte(second.LinkIdentities), &idents); err != nil {
+		t.Fatalf("stored identities %q: %v", second.LinkIdentities, err)
+	}
+	want := "vless:vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&tracker=&type=tcp"
+	if len(idents) != 1 || idents[want] != "p-node" {
+		t.Fatalf("stored identities = %v, want only the tracker-carrying identity mapped to p-node", idents)
+	}
+}
+
+// A manual refresh finishing while the auto tick still downloads must win: the
+// racing tick otherwise stores identities from its fetch under the manual outbounds.
+func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
+	setupSettingTestDB(t)
+	xuilogger.InitLogger(logging.WARNING)
+	const node = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+	// Unread tracking param: identical outbound bytes, a different identity —
+	// the smallest change the selective write would persist alone.
+	const retagged = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp&tracker=#Node"
+	// What the synchronous manual refresh serves while the tick is held.
+	const moved = "vless://00000000-0000-4000-8000-000000000000@9.9.9.9:443?security=tls&type=tcp#Node"
+
+	requests := 0
+	tickBlocked := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch requests {
+		case 1:
+			_, _ = w.Write([]byte(node))
+		case 2:
+			close(tickBlocked)
+			<-release
+			_, _ = w.Write([]byte(retagged))
+		default:
+			_, _ = w.Write([]byte(moved))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
+	if err := database.GetDB().Create(sub).Error; err != nil {
+		t.Fatalf("seed subscription: %v", err)
+	}
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", sub.Id).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
+	}
 	svc := &OutboundSubscriptionService{}
-	resetDue := func() {
-		if err := db.Model(&model.OutboundSubscription{}).Where("enabled = ?", true).Update("last_updated", 0).Error; err != nil {
-			t.Fatalf("reset due timestamps: %v", err)
+
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("initial RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+
+	var tickedRefreshed, tickedChanged int
+	var tickErr error
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		tickedRefreshed, tickedChanged, tickErr = svc.RefreshAllEnabled()
+	}()
+	select {
+	case <-tickBlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the racing tick's download never started; the race cannot be reproduced")
+	}
+
+	if _, err := svc.Refresh(sub.Id); err != nil {
+		t.Fatalf("manual Refresh during the tick's download: %v", err)
+	}
+	close(release)
+	<-tickDone
+	if tickErr != nil {
+		t.Fatalf("racing RefreshAllEnabled returned an unexpected error: %v", tickErr)
+	}
+
+	after, err := svc.Get(sub.Id)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !strings.Contains(after.LastFetchedOutbounds, "9.9.9.9") || strings.Contains(after.LastFetchedOutbounds, "tracker=,") {
+		t.Fatalf("row outbounds = %s, want the manual refresh's moved content kept whole", after.LastFetchedOutbounds)
+	}
+	idents := map[string]string{}
+	if err := json.Unmarshal([]byte(after.LinkIdentities), &idents); err != nil {
+		t.Fatalf("row identities %q: %v", after.LinkIdentities, err)
+	}
+	manualIdentity := "vless:vless://00000000-0000-4000-8000-000000000000@9.9.9.9:443?security=tls&type=tcp"
+	if len(idents) != 1 || idents[manualIdentity] != "p-node" {
+		t.Fatalf("the row mixes two fetches: outbounds=%s identities=%v; want the manual refresh's %q -> p-node", after.LastFetchedOutbounds, idents, manualIdentity)
+	}
+	if tickedRefreshed != 0 || tickedChanged != 0 {
+		t.Fatalf("racing tick counted %d refreshed/%d changed; its stale result must count as a failed refresh", tickedRefreshed, tickedChanged)
+	}
+	for _, line := range xuilogger.GetLogs(200, "warning") {
+		if strings.Contains(line, "refresh failed") && strings.Contains(line, "refreshed concurrently during the fetch") {
+			return
 		}
 	}
-	resetDue()
-	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 2 || changed != 2 {
-		t.Fatalf("first run: (refreshed, changed) = (%d, %d), err = %v, want (2, 2)", refreshed, changed, err)
-	}
-	resetDue()
-	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 2 || changed != 0 {
-		t.Fatalf("identity-only run: (refreshed, changed) = (%d, %d), err = %v, want (2, 0) — an identity flip must not count as changed content", refreshed, changed, err)
-	}
-	var flippedRow model.OutboundSubscription
-	if err := db.Where("url = ?", flipping.URL+"/ignored").First(&flippedRow).Error; err != nil {
-		t.Fatalf("reload flipped row: %v", err)
-	}
-	_, freshIdentities, err := link.ParseSubscriptionBody([]byte(
-		vmessSubLink(t, "omega", "8.8.8.8", "o.example.com", map[string]string{"ignored": "1"})))
-	if err != nil || len(freshIdentities) != 1 {
-		t.Fatalf("parse fixture identities: %v (%v)", freshIdentities, err)
-	}
-	var flippedIdentities map[string]string
-	if err := json.Unmarshal([]byte(flippedRow.LinkIdentities), &flippedIdentities); err != nil {
-		t.Fatalf("identity-flipped row's link_identities is not a map: %q (%v)", flippedRow.LinkIdentities, err)
-	}
-	if flippedIdentities[freshIdentities[0]] == "" {
-		t.Fatalf("identity-flipped row kept %q; want the flipped identity %q stored so the next real change keeps the tag", flippedRow.LinkIdentities, freshIdentities[0])
-	}
+	t.Fatalf("racing tick reported nothing (refreshed=%d changed=%d); the changed-row guard must log its failure", tickedRefreshed, tickedChanged)
 }
