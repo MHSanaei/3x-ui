@@ -624,6 +624,61 @@ func TestSnapshotBudgetHoldsForSlowSuccessesAndDecaysWithHeadroom(t *testing.T) 
 	}
 }
 
+func TestSnapshotBudgetSurvivesCountersAndCacheInvalidation(t *testing.T) {
+	const full = `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`
+	const counters = `{"success":true,"obj":{"version":1,"revision":"one","clients":[],"inboundTraffic":[]}}`
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		switch calls.Add(1) {
+		case 1:
+			w.Header().Set("Content-Length", "1000")
+			fmt.Fprint(w, `{"success":true`)
+		case 2, 9:
+			if req.URL.Query().Get("revision") != "" {
+				t.Error("cold request carried an old revision")
+			}
+			fmt.Fprint(w, full)
+		case 8:
+			fmt.Fprint(w, `{"success":true,"obj":null}`)
+		default:
+			fmt.Fprint(w, counters)
+		}
+	}))
+	t.Cleanup(server.Close)
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	const normal = time.Second
+	poll := func(wantKind, wantFailure string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), remote.SnapshotFetchBudget(normal))
+		defer cancel()
+		ctx, diag := snapshotdiag.New(ctx)
+		_, err := remote.FetchTrafficSnapshot(ctx)
+		failure := ""
+		if err != nil {
+			failure = SnapshotFetchFailure(err)
+		}
+		if diag.Response != wantKind || failure != wantFailure {
+			t.Fatalf("response=%s failure=%s (%v), want %s/%s", diag.Response, failure, err, wantKind, wantFailure)
+		}
+		if budget := remote.SnapshotFetchBudget(normal); budget != 2*normal {
+			t.Fatalf("lost learned budget: %v", budget)
+		}
+	}
+	poll("unknown", "interrupted")
+	poll("full", "")
+	for range 5 {
+		poll("counters", "")
+	}
+	poll("unknown", "protocol")
+	poll("full", "")
+	remote.invalidateSnapshotIdentity()
+	if budget := remote.SnapshotFetchBudget(normal); budget != normal {
+		t.Fatalf("identity change kept old budget: %v", budget)
+	}
+}
+
 func TestSnapshotTraceAcknowledgementRetainsPartialBodyMetrics(t *testing.T) {
 	for _, selected := range []bool{true, false} {
 		t.Run(strconv.FormatBool(selected), func(t *testing.T) {
@@ -648,7 +703,7 @@ func TestSnapshotTraceAcknowledgementRetainsPartialBodyMetrics(t *testing.T) {
 				want = "admitted"
 			}
 			if SnapshotFetchFailure(err) != "interrupted" || trace.ServerSample() != want || trace.Body == 0 ||
-				trace.Bytes != len(`{"success":true`) || trace.Envelope != 0 {
+				trace.Bytes != len(`{"success":true`) || trace.Envelope != 0 || trace.BodyRead != "partial" || trace.Response != "unknown" {
 				t.Fatalf("truncated body lost its trace or partial metrics: %v, server=%s body=%s bytes=%d envelope=%s",
 					err, trace.ServerSample(), trace.Body, trace.Bytes, trace.Envelope)
 			}

@@ -594,6 +594,10 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	raw, err := readCappedBody(reader, maxRemoteResponseBytes)
 	if diagnostic != nil {
 		diagnostic.Body = snapshotdiag.Measure(time.Since(headersAt))
+		diagnostic.BodyRead = "complete"
+		if err != nil {
+			diagnostic.BodyRead = "partial"
+		}
 	}
 	if err != nil {
 		if errors.Is(err, errRemoteResponseTooLarge) {
