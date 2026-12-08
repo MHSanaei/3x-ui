@@ -195,7 +195,12 @@ func remarkVarValue(token string, ctx remarkContext) string {
 	st := ctx.stats
 	used := st.Up + st.Down
 	switch token {
-	case "EMAIL", "USERNAME":
+	case "USERNAME":
+		if c.Comment != "" {
+			return c.Comment
+		}
+		return c.Email
+	case "EMAIL":
 		return c.Email
 	case "INBOUND":
 		return ctx.configName()
@@ -686,3 +691,4 @@ func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, 
 	}
 	return fallbackRemark(inbound.Remark, hostRemark, client.Email)
 }
+
