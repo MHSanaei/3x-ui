@@ -374,33 +374,35 @@ func (s *OutboundSubscriptionService) Refresh(id int) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	outbounds, err := s.fetchAndStore(sub)
+	outbounds, _, err := s.fetchAndStore(sub)
 	return outbounds, err
 }
 
-// RefreshAllEnabled fetches every enabled subscription whose due time has passed
-// (lastUpdated + updateInterval <= now). It returns the number of subscriptions
-// that were actually refreshed.
-func (s *OutboundSubscriptionService) RefreshAllEnabled() (int, error) {
+// RefreshAllEnabled fetches every enabled subscription due by
+// lastUpdated + updateInterval, returning refreshed and changed-content counts.
+func (s *OutboundSubscriptionService) RefreshAllEnabled() (int, int, error) {
 	db := database.GetDB()
 	var subs []*model.OutboundSubscription
 	if err := db.Where("enabled = ?", true).Find(&subs).Error; err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	now := time.Now().Unix()
-	refreshed := 0
+	refreshed, changed := 0, 0
 	for _, sub := range subs {
 		due := sub.LastUpdated + int64(sub.UpdateInterval)
 		if sub.LastUpdated == 0 || due <= now {
-			if _, err := s.fetchAndStore(sub); err != nil {
+			if _, contentChanged, err := s.fetchAndStore(sub); err != nil {
 				logger.Warningf("outbound sub %d (%s) refresh failed: %v", sub.Id, sub.Remark, err)
 				// continue with others
 			} else {
 				refreshed++
+				if contentChanged {
+					changed++
+				}
 			}
 		}
 	}
-	return refreshed, nil
+	return refreshed, changed, nil
 }
 
 // subscriptionFetchClient builds the HTTP client used to fetch a subscription.
@@ -441,33 +443,45 @@ type subscriptionFetch struct {
 	lastError  string
 }
 
-// fetchAndStore downloads a subscription and stores the result on its row.
-func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscription) ([]any, error) {
+// fetchAndStore downloads a subscription and stores it, rewriting only changed
+// data; the bool reports whether the outbound content changed.
+func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscription) ([]any, bool, error) {
 	readURL := sub.Url
 	fetched, err := s.fetchOutbounds(sub)
 	if err != nil {
 		s.recordError(sub, err)
-		return nil, err
+		return nil, false, err
 	}
 	obsJSON, _ := json.Marshal(fetched.outbounds)
+	// LastFetchedOutbounds is this same deterministic marshal of the parsed
+	// outbounds, so an unequal byte string is a real content change.
+	outboundsChanged := string(obsJSON) != sub.LastFetchedOutbounds
+	identitiesChanged := fetched.identities != sub.LinkIdentities
 	// Only the fetch's own columns, and only while the row still points where it was read:
 	// the download takes as long as the provider likes, and the admin may edit or delete meanwhile.
+	updates := map[string]any{
+		"url":          fetched.url,
+		"last_updated": time.Now().Unix(),
+		"last_error":   common.TruncateStatusText(fetched.lastError),
+	}
+	// Identities never reach the Xray config, so changing them alone must not
+	// touch the stored outbounds either.
+	if outboundsChanged {
+		updates["last_fetched_outbounds"] = string(obsJSON)
+	}
+	if identitiesChanged {
+		updates["link_identities"] = fetched.identities
+	}
 	res := database.GetDB().Model(&model.OutboundSubscription{}).
 		Where("id = ? AND url = ?", sub.Id, readURL).
-		Updates(map[string]any{
-			"url":                    fetched.url,
-			"last_fetched_outbounds": string(obsJSON),
-			"link_identities":        fetched.identities,
-			"last_updated":           time.Now().Unix(),
-			"last_error":             common.TruncateStatusText(fetched.lastError),
-		})
+		Updates(updates)
 	if res.Error != nil {
-		return nil, res.Error
+		return nil, false, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, common.NewError("subscription was deleted or pointed at another URL during the fetch")
+		return nil, false, common.NewError("subscription was deleted or pointed at another URL during the fetch")
 	}
-	return fetched.outbounds, nil
+	return fetched.outbounds, outboundsChanged, nil
 }
 
 // Preview downloads and parses a subscription URL without storing anything.

@@ -32,13 +32,17 @@ func (j *OutboundSubscriptionJob) Run() {
 		j.xraySvc = &service.XrayService{}
 	}
 
-	count, err := j.subService.RefreshAllEnabled()
+	refreshed, changed, err := j.subService.RefreshAllEnabled()
 	if err != nil {
 		logger.Warning("outbound subscription auto-update error:", err)
 		return
 	}
-	if count > 0 {
-		logger.Infof("Refreshed %d outbound subscription(s)", count)
+	if refreshed > 0 {
+		logger.Infof("Refreshed %d outbound subscription(s), %d changed", refreshed, changed)
+	}
+	// A tick that only refreshed timestamps must not restart the core; only
+	// real content changes flow through the existing reload path.
+	if changed > 0 {
 		// Ask the xray manager to restart/reload on the next 30s check.
 		j.xraySvc.SetToNeedRestart()
 		// Also broadcast an invalidate so the UI can refresh the xray setting

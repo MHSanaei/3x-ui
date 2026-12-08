@@ -921,3 +921,126 @@ func TestOutboundSubscriptionAmneziaWGLinkReachesConfigAsBridge(t *testing.T) {
 	}
 	t.Fatalf("outbound %q missing from generated config", tag)
 }
+
+// Issue #7437: a provider serving identical content must not re-arm Xray
+// reconciliation, and unchanged config data must not be rewritten.
+func TestRefreshAllEnabledSkipsUnchangedContent(t *testing.T) {
+	setupSettingTestDB(t)
+	const link = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+	subID := serveOutboundSubscription(t, "p-", func(int) string { return link })
+	// A zero interval is stored as the 600 column default on Create; set it
+	// explicitly so every tick is due (due = lastUpdated + interval <= now).
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
+	}
+	svc := &OutboundSubscriptionService{}
+
+	refreshed, changed, err := svc.RefreshAllEnabled()
+	if err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("first RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+	first, err := svc.Get(subID)
+	if err != nil || first.LastUpdated == 0 || first.LastFetchedOutbounds == "" {
+		t.Fatalf("row after the first refresh: %+v (%v)", first, err)
+	}
+	// Unwind the timestamp so the next tick is due even within its very second,
+	// and an unchanged fetch has to stamp it again to pass the check below.
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Update("last_updated", 1).Error; err != nil {
+		t.Fatalf("rewind last_updated: %v", err)
+	}
+
+	refreshed, changed, err = svc.RefreshAllEnabled()
+	if err != nil || refreshed != 1 || changed != 0 {
+		t.Fatalf("unchanged RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/0", refreshed, changed, err)
+	}
+	second, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if second.LastFetchedOutbounds != first.LastFetchedOutbounds || second.LinkIdentities != first.LinkIdentities {
+		t.Fatalf("unchanged fetch rewrote stored data: outbounds %q -> %q, identities %q -> %q",
+			first.LastFetchedOutbounds, second.LastFetchedOutbounds, first.LinkIdentities, second.LinkIdentities)
+	}
+	if second.LastUpdated <= 1 {
+		t.Fatalf("last_updated = %d after the unchanged refresh; want it advanced past the rewound 1", second.LastUpdated)
+	}
+}
+
+// Issue #7437: real content changes must keep flowing through the existing
+// path — the changed count rises and the stable tag survives the move.
+func TestRefreshAllEnabledReportsChangedContentAndKeepsStableTags(t *testing.T) {
+	setupSettingTestDB(t)
+	subID := serveOutboundSubscription(t, "p-", func(n int) string {
+		address := "8.8.8.8"
+		if n == 2 {
+			address = "9.9.9.9"
+		}
+		return "vless://00000000-0000-4000-8000-000000000000@" + address + ":443?security=tls&type=tcp#Node"
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
+	}
+	svc := &OutboundSubscriptionService{}
+
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("initial RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("changed-content RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+	sub, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !strings.Contains(sub.LastFetchedOutbounds, "9.9.9.9") || strings.Contains(sub.LastFetchedOutbounds, "8.8.8.8") {
+		t.Fatalf("stored outbounds = %s, want the moved address and not the old one", sub.LastFetchedOutbounds)
+	}
+	if !strings.Contains(sub.LastFetchedOutbounds, `"tag":"p-node"`) {
+		t.Fatalf("stored outbounds = %s, want tag p-node preserved across the address change", sub.LastFetchedOutbounds)
+	}
+}
+
+// Issue #7437: link_identities only guide tag stability and never reach the Xray
+// config, so a format rewrite (an unread tracking param) is not a content change.
+func TestRefreshAllEnabledTreatsIdentityOnlyChangesAsUnchanged(t *testing.T) {
+	setupSettingTestDB(t)
+	const core = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+	subID := serveOutboundSubscription(t, "p-", func(n int) string {
+		if n == 1 {
+			return core
+		}
+		// The rewritten document carries the tracking parameter inside the query.
+		return strings.Replace(core, "#Node", "&tracker=#Node", 1)
+	})
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Update("update_interval", 0).Error; err != nil {
+		t.Fatalf("make every tick due: %v", err)
+	}
+	svc := &OutboundSubscriptionService{}
+
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("initial RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/1", refreshed, changed, err)
+	}
+	first, err := svc.Get(subID)
+	if err != nil || first.LastFetchedOutbounds == "" {
+		t.Fatalf("row after the first refresh: %+v (%v)", first, err)
+	}
+
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 0 {
+		t.Fatalf("identity-only RefreshAllEnabled = %d refreshed/%d changed, %v; want 1/0", refreshed, changed, err)
+	}
+	second, err := svc.Get(subID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if second.LastFetchedOutbounds != first.LastFetchedOutbounds {
+		t.Fatalf("identity-only fetch changed stored outbounds:\n%s\n%s", first.LastFetchedOutbounds, second.LastFetchedOutbounds)
+	}
+	idents := map[string]string{}
+	if err := json.Unmarshal([]byte(second.LinkIdentities), &idents); err != nil {
+		t.Fatalf("stored identities %q: %v", second.LinkIdentities, err)
+	}
+	want := "vless:vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&tracker=&type=tcp"
+	if len(idents) != 1 || idents[want] != "p-node" {
+		t.Fatalf("stored identities = %v, want only the tracker-carrying identity mapped to p-node", idents)
+	}
+}
