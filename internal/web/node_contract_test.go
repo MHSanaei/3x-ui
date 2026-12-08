@@ -708,7 +708,6 @@ func TestMasterNodeContract(t *testing.T) {
 var remoteMethodsOutsideContract = map[string]string{
 	"SnapshotFetchBudget":         "local retry budgeting",
 	"BeginInboundReconcile":       "local retry roster and cursor bookkeeping",
-	"ResumeInboundReconcileAt":    "local reconcile cursor bookkeeping",
 	"Name":                        "local label",
 	"RecordAdoptedInbound":        "local fingerprint bookkeeping",
 	"AdoptInboundAlias":           "local alias bookkeeping",

@@ -38,6 +38,7 @@ type InboundConfigRejection string
 const (
 	InboundPortConflict          InboundConfigRejection = "INBOUND_PORT_CONFLICT"
 	InboundValidationFailed      InboundConfigRejection = "INBOUND_VALIDATION_FAILED"
+	InboundFallbackInvalid       InboundConfigRejection = "INBOUND_FALLBACK_INVALID"
 	InboundTLSInvalid            InboundConfigRejection = "INBOUND_TLS_INVALID"
 	InboundCapabilityUnsupported InboundConfigRejection = "INBOUND_CAPABILITY_UNSUPPORTED"
 	InboundApplyFailed           InboundConfigRejection = "INBOUND_APPLY_FAILED"
@@ -49,6 +50,8 @@ func (r InboundConfigRejection) Error() string {
 		return "port already occupied on the receiving node"
 	case InboundValidationFailed:
 		return "receiver rejected inbound validation"
+	case InboundFallbackInvalid:
+		return "receiver rejected VLESS fallback settings"
 	case InboundTLSInvalid:
 		return "receiver rejected inbound TLS settings"
 	case InboundCapabilityUnsupported:
@@ -61,7 +64,7 @@ func (r InboundConfigRejection) Error() string {
 func ParseInboundConfigRejection(code string) (InboundConfigRejection, bool) {
 	r := InboundConfigRejection(code)
 	switch r {
-	case InboundPortConflict, InboundValidationFailed, InboundTLSInvalid, InboundCapabilityUnsupported, InboundApplyFailed:
+	case InboundPortConflict, InboundValidationFailed, InboundFallbackInvalid, InboundTLSInvalid, InboundCapabilityUnsupported, InboundApplyFailed:
 		return r, true
 	default:
 		return "", false

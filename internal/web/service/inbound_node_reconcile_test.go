@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
@@ -591,5 +593,80 @@ func TestReconcileNodeResumesDeferredPushAndReservesDeleteTime(t *testing.T) {
 	second := svc.ReconcileNode(t.Context(), r, node)
 	if !OnlyNodeReconcileCoolingDown(second) || pushes.Load() != 2 || deletes.Load() != 2 {
 		t.Fatalf("second reconcile = %v; pushes=%d deletes=%d", second, pushes.Load(), deletes.Load())
+	}
+}
+
+func TestReconcileNodePreparationDeadlineProtectsUnadoptedAliases(t *testing.T) {
+	setupConflictDB(t)
+	var deletes, writes atomic.Int32
+	catalog := `{"success":true,"obj":[{"id":41,"tag":"deployed-first","port":18443,"protocol":"vless"},{"id":42,"tag":"deployed-next","port":18444,"protocol":"vless"},{"id":43,"tag":"obsolete"}]}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/panel/api/inbounds/catalog":
+			fmt.Fprint(w, catalog)
+		case "/panel/api/inbounds/del/43":
+			deletes.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			writes.Add(1)
+			t.Errorf("unexpected remote mutation: %s", req.URL.Path)
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	node := reconcileTestNode(t, ts, "prep-budget-node", "all", nil)
+	node.Guid = "origin-guid"
+	for i, tag := range []string{"desired-first", "desired-next"} {
+		seedInboundConflictNode(t, tag, "", 18443+i, model.VLESS, `{"network":"tcp","security":"tls"}`, `{"clients":[],"decryption":"none"}`, &node.Id)
+	}
+	db := database.GetDB()
+	if err := db.Model(&model.Inbound{}).Where("node_id = ?", node.Id).Update("origin_node_guid", node.Guid).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	parentDeadline, _ := ctx.Deadline()
+	stall, blocked := true, false
+	const callback = "test:slow_fallback_preparation"
+	if err := db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if !stall || tx.Statement.Schema == nil || tx.Statement.Schema.Table != "inbound_fallbacks" {
+			return
+		}
+		blocked = true
+		prepCtx := tx.Statement.Context
+		if deadline, ok := prepCtx.Deadline(); !ok || !deadline.Before(parentDeadline) {
+			t.Error("fallback query must use the earlier push deadline")
+			return
+		}
+		<-prepCtx.Done()
+		_ = tx.AddError(prepCtx.Err())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Callback().Query().Remove(callback); err != nil {
+			t.Error(err)
+		}
+	})
+
+	r := runtime.NewRemote(node, nil)
+	svc := &InboundService{}
+	err := svc.ReconcileNode(ctx, r, node)
+	if !blocked || !OnlyNodeReconcileCoolingDown(err) || deletes.Load() != 1 || writes.Load() != 0 {
+		t.Fatalf("reconcile = %v; preparation blocked=%t, obsolete deletes=%d, unexpected writes=%d", err, blocked, deletes.Load(), writes.Load())
+	}
+	if aliases := r.AdoptedInboundAliases(); len(aliases) != 0 {
+		t.Fatalf("adopted aliases with expired push budget: %v", aliases)
+	}
+	stall = false
+	if err := svc.ReconcileNode(t.Context(), r, node); err != nil {
+		t.Fatal(err)
+	}
+	aliases := r.AdoptedInboundAliases()
+	slices.Sort(aliases)
+	if !slices.Equal(aliases, []string{"deployed-first", "deployed-next"}) || writes.Load() != 0 {
+		t.Fatalf("recovered aliases = %v, unexpected mutations = %d", aliases, writes.Load())
 	}
 }

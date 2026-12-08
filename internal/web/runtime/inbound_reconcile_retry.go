@@ -97,7 +97,7 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 // BeginInboundReconcile prunes retries to the current desired roster, so memory
 // is bounded by persisted inbounds and no rejected revision loses its delay to
 // cache pressure. The ordered roster is also used to resume a budgeted sweep.
-func (r *Remote) BeginInboundReconcile(inbounds []*model.Inbound) int {
+func (r *Remote) BeginInboundReconcile(inbounds []*model.Inbound) (int, func(int)) {
 	live := make(map[string]int, len(inbounds))
 	for _, ib := range inbounds {
 		live[ib.Tag] = ib.Id
@@ -110,22 +110,17 @@ func (r *Remote) BeginInboundReconcile(inbounds []*model.Inbound) int {
 			delete(r.inboundRetries, tag)
 		}
 	}
-	if r.nextInboundReconcileID == 0 {
-		return 0
-	}
 	index := sort.Search(len(inbounds), func(i int) bool { return inbounds[i].Id >= r.nextInboundReconcileID })
 	if index == len(inbounds) {
-		return 0
+		index = 0
 	}
-	return index
-}
-
-// ResumeInboundReconcileAt takes effect on the next reconcile for this binding.
-func (r *Remote) ResumeInboundReconcileAt(id int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.inboundRetryGeneration == database.ConnectionGeneration() {
-		r.nextInboundReconcileID = id
+	generation, identity := r.inboundRetryGeneration, r.snapshotEpochs.identity
+	return index, func(id int) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if generation == database.ConnectionGeneration() && identity == r.snapshotEpochs.identity {
+			r.nextInboundReconcileID = id
+		}
 	}
 }
 

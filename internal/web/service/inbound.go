@@ -1394,7 +1394,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		return nil, false, err
 	}
 	if err := normalizeTuicSettings(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	legacyShareAddr := legacyMtprotoShareAddr(inbound)
 	inbound.TrafficResetDay = normalizeTrafficResetDay(inbound.TrafficResetDay)
@@ -1408,7 +1408,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		return inbound, false, err
 	}
 	if err := validateInboundEnvRefs(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := validateInboundBuildInput(inbound); err != nil {
 		return inbound, false, err
@@ -1545,7 +1545,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	}
 
 	if err := validateTuicClientEmails(inbound.Protocol, clients); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 
 	needRestart := false
@@ -2173,7 +2173,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return nil, false, err
 	}
 	if err := normalizeTuicSettings(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if err := s.normalizeAmneziaWGSettings(inbound, oldInbound); err != nil {
 		return inbound, false, err
@@ -2184,7 +2184,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return inbound, false, err
 	}
 	if err := validateInboundEnvRefs(inbound); err != nil {
-		return inbound, false, err
+		return inbound, false, wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
 	if s.FromNodeSync {
 		if err := validatePushedInbound(inbound, oldInbound); err != nil {
@@ -2270,7 +2270,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			sameProtocolClients = storedClients
 		}
 		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
-			return err
+			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
 		if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
 			return err

@@ -83,6 +83,7 @@ func TestInboundConfigRPCClassifiesFailuresWithoutEchoingResponse(t *testing.T) 
 	}{
 		{"port conflict", `{"success":false,"code":"INBOUND_PORT_CONFLICT","msg":"private-marker"}`, "port already occupied", 200, wirecodec.InboundPortConflict},
 		{"legacy port conflict", `{"success":false,"msg":"Failed (port 443 (tcpudp) already used by inbound private-marker on *)"}`, "port already occupied", 200, wirecodec.InboundPortConflict},
+		{"typed fallback", `{"success":false,"code":"INBOUND_FALLBACK_INVALID","msg":"private-marker"}`, "VLESS fallback settings", 200, wirecodec.InboundFallbackInvalid},
 		{"typed TLS", `{"success":false,"code":"INBOUND_TLS_INVALID","msg":"private-marker"}`, "TLS settings", 200, wirecodec.InboundTLSInvalid},
 		{"unknown code", `{"success":false,"code":"private-marker","msg":"port already occupied"}`, "could not apply", 200, wirecodec.InboundApplyFailed},
 		{"malformed envelope", `{"msg":"private-marker"`, "malformed inbound config response", 200, ""},
@@ -213,5 +214,21 @@ func TestInboundRetryRecordsAttemptedParentDeadline(t *testing.T) {
 	}
 	if _, err := r.reconcileInboundAt(t.Context(), ib, false, now); !errors.Is(err, ErrInboundReconcileCoolingDown) {
 		t.Fatalf("attempted deadline bypasses retry cooldown: %v", err)
+	}
+}
+
+func TestInboundReconcileCursorCannotSurviveIdentityReset(t *testing.T) {
+	r := NewRemote(&model.Node{}, nil)
+	roster := []*model.Inbound{{Id: 1, Tag: "one"}, {Id: 2, Tag: "two"}}
+	_, saveCursor := r.BeginInboundReconcile(roster)
+	saveCursor(2)
+	start, saveCursor := r.BeginInboundReconcile(roster)
+	if start != 1 {
+		t.Fatalf("start index = %d, want 1", start)
+	}
+	r.invalidateSnapshotIdentity()
+	saveCursor(2)
+	if start, _ := r.BeginInboundReconcile(roster); start != 0 {
+		t.Fatalf("start index after reset = %d, want 0", start)
 	}
 }

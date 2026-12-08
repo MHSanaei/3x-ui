@@ -174,3 +174,31 @@ func TestNodeSyncConfigReconcilePortConflictIsSafeAndTyped(t *testing.T) {
 		})
 	}
 }
+
+func TestInboundConfigBindingKeepsAdminDetailsAndRedactsNodePushes(t *testing.T) {
+	for _, fromNode := range []bool{false, true} {
+		t.Run(strconv.FormatBool(fromNode), func(t *testing.T) {
+			router := gin.New()
+			router.POST("/", func(c *gin.Context) {
+				if bindInboundConfig(c, &model.Inbound{}, fromNode) {
+					t.Error("accepted a nonnumeric port")
+				}
+			})
+			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("port=private-marker"))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, `"success":false`) {
+				t.Fatalf("expected validation failure, got %d %s", response.Code, body)
+			}
+			if fromNode {
+				if !strings.Contains(body, `"code":"INBOUND_VALIDATION_FAILED"`) || !strings.Contains(body, `"obj":null`) || strings.Contains(body, "private-marker") {
+					t.Fatalf("expected safe node error: %s", body)
+				}
+			} else if !strings.Contains(body, `"issues"`) || !strings.Contains(body, "invalid syntax") {
+				t.Fatalf("expected detailed admin error: %s", body)
+			}
+		})
+	}
+}
