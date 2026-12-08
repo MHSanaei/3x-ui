@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -65,6 +67,7 @@ func (c NodeClientTraffic) traffic() xray.ClientTraffic {
 type NodeTrafficSnapshotV1 struct {
 	Version           int                    `json:"version" example:"1"`
 	Revision          string                 `json:"revision" example:"0000000000000000000000000000000000000000000000000000000000000001"`
+	StructureRevision string                 `json:"structureRevision,omitempty"`
 	Structure         *NodeSnapshotStructure `json:"structure,omitempty"`
 	InboundTraffic    []NodeInboundTraffic   `json:"inboundTraffic"`
 	Clients           []NodeClientTraffic    `json:"clients"`
@@ -279,12 +282,17 @@ func (r *Remote) invalidateSnapshotCache() {
 	r.snapshotFastSuccesses = 0
 	r.snapshotGeneration++
 	r.snapshotRevision = ""
+	r.snapshotStructureRevision = ""
 	r.snapshotStructure = nil
 	r.snapshotClients = nil
 }
 
 func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bool, error) {
-	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision) + "&omitLastOnline=1"
+	structureRevision := r.snapshotStructureRevision
+	if structureRevision == "" {
+		structureRevision = "0"
+	}
+	path := "panel/api/inbounds/trafficSnapshot?revision=" + url.QueryEscape(r.snapshotRevision) + "&omitLastOnline=1&structureRevision=" + structureRevision
 	env, err := r.doWithTimeout(ctx, http.MethodGet, path, nil, maxSnapshotFetchTimeout)
 	if err != nil {
 		return nil, false, err
@@ -307,6 +315,15 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 	if wire.Version != 1 || wire.Revision == "" || wire.Clients == nil || wire.InboundTraffic == nil {
 		return nil, false, fmt.Errorf("incomplete or unsupported traffic snapshot")
 	}
+	if wire.StructureRevision != "" {
+		var token [sha256.Size]byte
+		if len(wire.StructureRevision) != hex.EncodedLen(len(token)) {
+			return nil, false, fmt.Errorf("invalid snapshot structure revision")
+		}
+		if _, err := hex.Decode(token[:], []byte(wire.StructureRevision)); err != nil {
+			return nil, false, fmt.Errorf("invalid snapshot structure revision")
+		}
+	}
 	full := wire.Structure != nil
 	if a != nil {
 		a.Response = "counters"
@@ -328,7 +345,11 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 	}()
 	structure := wire.Structure
 	if structure == nil {
-		if wire.Revision != r.snapshotRevision || r.snapshotStructure == nil {
+		matchesBase := wire.Revision == r.snapshotRevision
+		if wire.StructureRevision != "" {
+			matchesBase = wire.StructureRevision == r.snapshotStructureRevision
+		}
+		if !matchesBase || r.snapshotStructure == nil {
 			return nil, full, fmt.Errorf("traffic snapshot has no matching structure")
 		}
 		if len(wire.Clients) != len(r.snapshotClients) {
@@ -369,6 +390,7 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 		return nil, full, err
 	}
 	r.snapshotRevision = wire.Revision
+	r.snapshotStructureRevision = wire.StructureRevision
 	r.snapshotStructure = structure
 	r.snapshotClients = identities
 	return snap, full, nil

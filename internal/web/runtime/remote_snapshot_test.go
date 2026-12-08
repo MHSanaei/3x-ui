@@ -679,6 +679,51 @@ func TestSnapshotBudgetSurvivesCountersAndCacheInvalidation(t *testing.T) {
 	}
 }
 
+func TestSnapshotReusesNegotiatedStructureOnlyForMatchingBase(t *testing.T) {
+	const token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		base := req.URL.Query().Get("structureRevision")
+		tick := calls.Add(1)
+		if tick == 1 || tick == 4 {
+			if base != "0" || req.URL.Query().Get("revision") != "" {
+				t.Error("cold recovery did not clear the old base")
+			}
+			fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"one","structureRevision":%q,"structure":{"inbounds":[{"id":1,"settings":{"clients":[{"email":"one","custom":true}]}}],"attachments":[]},"inboundTraffic":[{"id":1}],"clients":[{"id":1,"inboundId":1,"email":"one","enable":true,"up":10}]}}`, token)
+			return
+		}
+		if base != token {
+			t.Error("warm request did not carry the validated structure token")
+		}
+		next := token
+		if tick == 3 {
+			next = other
+		}
+		fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"two","structureRevision":%q,"inboundTraffic":[{"id":1}],"clients":[{"id":1,"inboundId":1,"email":"one","enable":false,"up":42}]}}`, next)
+	}))
+	t.Cleanup(server.Close)
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	first, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil || warm.StructuralRevision == first.StructuralRevision ||
+		warm.Inbounds[0].Settings != first.Inbounds[0].Settings ||
+		warm.Inbounds[0].ClientStats[0].Enable || warm.Inbounds[0].ClientStats[0].Up != 42 {
+		t.Fatalf("cached structure lost config or lifecycle changes: %v", err)
+	}
+	if bad, err := remote.FetchTrafficSnapshot(t.Context()); bad != nil || SnapshotFetchFailure(err) != "protocol" {
+		t.Fatalf("accepted counters with a different base: %v", err)
+	}
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSnapshotTraceAcknowledgementRetainsPartialBodyMetrics(t *testing.T) {
 	for _, selected := range []bool{true, false} {
 		t.Run(strconv.FormatBool(selected), func(t *testing.T) {

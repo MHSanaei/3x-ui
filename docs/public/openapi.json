@@ -6048,6 +6048,9 @@
             ],
             "nullable": true
           },
+          "structureRevision": {
+            "type": "string"
+          },
           "version": {
             "example": 1,
             "type": "integer"
@@ -8603,6 +8606,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "structureRevision",
+            "in": "query",
+            "required": false,
+            "description": "Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -8660,6 +8672,7 @@
                     "onlineTree": {},
                     "revision": "0000000000000000000000000000000000000000000000000000000000000001",
                     "structure": null,
+                    "structureRevision": "",
                     "version": 1
                   }
                 }

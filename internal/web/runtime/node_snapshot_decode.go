@@ -84,6 +84,7 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 	var fields struct {
 		Version           int             `json:"version"`
 		Revision          string          `json:"revision"`
+		StructureRevision string          `json:"structureRevision"`
 		Structure         json.RawMessage `json:"structure"`
 		InboundTraffic    json.RawMessage `json:"inboundTraffic"`
 		Clients           json.RawMessage `json:"clients"`
@@ -97,6 +98,7 @@ func decodeNodeTrafficSnapshot(raw json.RawMessage) (NodeTrafficSnapshotV1, erro
 		return wire, err
 	}
 	wire.Version, wire.Revision = fields.Version, fields.Revision
+	wire.StructureRevision = fields.StructureRevision
 	if len(fields.Structure) > 0 && !bytes.Equal(bytes.TrimSpace(fields.Structure), []byte("null")) {
 		var structure struct {
 			Inbounds    json.RawMessage `json:"inbounds"`

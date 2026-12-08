@@ -384,6 +384,13 @@ export const sections: readonly Section[] = [
             optional: true,
             desc: 'Opaque revision of the last validated complete catalog. Omit when no catalog is cached.',
           },
+          {
+            name: 'structureRevision',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.',
+          },
         ],
         responseSchema: 'NodeTrafficSnapshotV1',
       },

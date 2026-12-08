@@ -1400,6 +1400,7 @@ export interface NodeTrafficSnapshotV1 {
   onlineTree: Record<string, string[]>;
   revision: string;
   structure?: NodeSnapshotStructure | null;
+  structureRevision?: string;
   version: number;
 }
 

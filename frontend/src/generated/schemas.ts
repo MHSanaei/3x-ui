@@ -6022,6 +6022,9 @@ export const SCHEMAS: Record<string, unknown> = {
         ],
         "nullable": true
       },
+      "structureRevision": {
+        "type": "string"
+      },
       "version": {
         "example": 1,
         "type": "integer"
