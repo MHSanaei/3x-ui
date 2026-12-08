@@ -220,8 +220,10 @@ func TestUpdateInboundRejectsConcurrentActivationAfterRead(t *testing.T) {
 	useTestRuntimeManager(t).SetLocalRuntimeOverride(fake)
 	db := database.GetDB()
 	svc := &InboundService{}
-	ib := model.Inbound{Tag: "activating", Port: 44322, Protocol: model.VLESS,
-		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`}
+	ib := model.Inbound{
+		Tag: "activating", Port: 44322, Protocol: model.VLESS,
+		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
 	if err := db.Create(&ib).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -405,6 +407,51 @@ func TestHostingInboundTLSCredentials(t *testing.T) {
 	}
 }
 
+func TestMasterRejectsOversizedInlineTLSBeforeStorage(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	node := model.Node{Name: "tls-node", Enable: true, Status: "offline"}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	const originalStream = `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"node.pem","keyFile":"node.key"}]}}`
+	stored := model.Inbound{
+		NodeID: &node.Id, Protocol: model.VLESS, Enable: true, Port: 44325,
+		Tag: "node-tls", Settings: `{"clients":[]}`, StreamSettings: originalStream,
+	}
+	if err := db.Create(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &InboundService{}
+	for _, field := range []string{"certificate", "key"} {
+		t.Run(field, func(t *testing.T) {
+			stream := fmt.Sprintf(`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"node.pem","keyFile":"node.key",%q:[%q]}]}}`,
+				field, "private-marker"+strings.Repeat("x", 1<<20))
+			candidate := stored
+			candidate.StreamSettings = stream
+			checkSizeError := func(err error, restart bool) {
+				t.Helper()
+				if restart || err == nil || !strings.Contains(err.Error(), field+": inline TLS credential exceeds the size limit") ||
+					strings.Contains(err.Error(), "private-marker") {
+					t.Fatalf("expected safe %s size error, restart=%t, err=%v", field, restart, err)
+				}
+			}
+			update := candidate
+			_, restart, err := svc.UpdateInbound(&update)
+			checkSizeError(err, restart)
+			candidate.Port++
+			_, restart, err = svc.AddInbound(&candidate)
+			checkSizeError(err, restart)
+			var rows []model.Inbound
+			if err := db.Find(&rows).Error; err != nil || len(rows) != 1 ||
+				rows[0].Id != stored.Id || rows[0].StreamSettings != originalStream {
+				t.Fatalf("oversized credential changed stored config: rows=%d, err=%v", len(rows), err)
+			}
+		})
+	}
+}
+
 func TestEnabledTLSInboundRejectsMissingHostFilesBeforeStorage(t *testing.T) {
 	for _, push := range []bool{false, true} {
 		name := "local"
@@ -493,8 +540,10 @@ func TestInboundTLSHotReplacementUsesPreparedCredentials(t *testing.T) {
 	inbound := func(cert, key string) []byte {
 		t.Helper()
 		stream := fmt.Sprintf(`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`, cert, key)
-		config := (&model.Inbound{Enable: true, Port: port, Tag: tag, Protocol: model.VLESS, Listen: "127.0.0.1",
-			Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: stream}).GenXrayInboundConfig()
+		config := (&model.Inbound{
+			Enable: true, Port: port, Tag: tag, Protocol: model.VLESS, Listen: "127.0.0.1",
+			Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: stream,
+		}).GenXrayInboundConfig()
 		return mustJSON(t, config)
 	}
 	checkListener := func(certFile string) {

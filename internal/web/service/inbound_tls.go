@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -56,40 +57,29 @@ func validateInboundTLSCertificates(streamSettings string, hosting bool) error {
 	hasServerCertificate := false
 	for i, cert := range settings.Certificates {
 		// Match Xray's file-over-inline precedence for each credential.
-		certificate := cert.CertificateFile
-		if certificate == "" {
-			certificate = strings.Join(cert.Certificate, "\n")
-		}
-		if strings.TrimSpace(certificate) == "" {
+		certificate := strings.Join(cert.Certificate, "\n")
+		if strings.TrimSpace(cmp.Or(cert.CertificateFile, certificate)) == "" {
 			return common.NewErrorf("TLS certificate %d is missing. Configure a certificate file path or certificate content before saving the inbound.", i+1)
 		}
 		verify := strings.EqualFold(cert.Usage, "verify")
-		key := cert.KeyFile
-		if key == "" {
-			key = strings.Join(cert.Key, "\n")
-		}
-		if !verify && strings.TrimSpace(key) == "" {
+		key := strings.Join(cert.Key, "\n")
+		if !verify && strings.TrimSpace(cmp.Or(cert.KeyFile, key)) == "" {
 			return common.NewErrorf("TLS certificate %d is missing its private key. Configure a private key file path or private key content before saving the inbound.", i+1)
 		}
 		hasServerCertificate = hasServerCertificate || !verify
-		if !hosting {
-			continue
-		}
-		certPEM, err := readInboundTLSCredential(i+1, "certificateFile", cert.CertificateFile, certificate)
+
+		certPEM, err := readInboundTLSCredential(i+1, "certificate", cert.CertificateFile, certificate, hosting)
 		if err != nil {
 			return err
 		}
-		if !x509.NewCertPool().AppendCertsFromPEM(certPEM) {
+		if hosting && !x509.NewCertPool().AppendCertsFromPEM(certPEM) {
 			return fmt.Errorf("TLS certificate %d certificate has invalid PEM", i+1)
 		}
-		if verify && key == "" {
-			continue
-		}
-		keyPEM, err := readInboundTLSCredential(i+1, "keyFile", cert.KeyFile, key)
+		keyPEM, err := readInboundTLSCredential(i+1, "key", cert.KeyFile, key, hosting)
 		if err != nil {
 			return err
 		}
-		if !verify {
+		if hosting && !verify {
 			if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
 				return fmt.Errorf("TLS certificate %d private key is invalid or does not match the certificate", i+1)
 			}
@@ -101,13 +91,17 @@ func validateInboundTLSCertificates(streamSettings string, hosting bool) error {
 	return nil
 }
 
-func readInboundTLSCredential(index int, field, path, inline string) ([]byte, error) {
-	if path == "" {
-		return xray.BoundedInboundTLSContent(inline)
-	}
-	pem, err := xray.ReadInboundTLSFile(path)
+func readInboundTLSCredential(index int, field, path, inline string, hosting bool) ([]byte, error) {
+	content, err := xray.BoundedInboundTLSContent(inline)
 	if err != nil {
 		return nil, fmt.Errorf("TLS certificate %d %s: %w", index, field, err)
 	}
-	return pem, nil
+	if path == "" || !hosting {
+		return content, nil
+	}
+	content, err = xray.ReadInboundTLSFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("TLS certificate %d %sFile: %w", index, field, err)
+	}
+	return content, nil
 }

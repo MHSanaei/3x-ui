@@ -259,9 +259,7 @@ func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.
 	if conflict != nil {
 		return ErrMoveDestinationConflict
 	}
-	if err := validateInboundTLSCertificates(row.StreamSettings, true); err != nil {
-		return err
-	}
+	// KeepDisabled stages a draft. The hosting panel checks credentials on activation.
 	for _, validate := range []func(string) error{validateFinalMaskRealityCombo, validateFinalMaskXmcProfiles, validateFinalMaskSalamander, validateXDriveStorage} {
 		if err := validate(row.StreamSettings); err != nil {
 			return err
