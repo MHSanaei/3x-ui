@@ -1466,10 +1466,6 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 	t.Cleanup(server.Close)
 	var releaseOnce sync.Once
 	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(func() {
-		closeRelease()
-		<-tickDone
-	})
 
 	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
 	if err := database.GetDB().Create(sub).Error; err != nil {
@@ -1490,6 +1486,12 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 		defer close(tickDone)
 		tickedRefreshed, tickedChanged, tickErr = svc.RefreshAllEnabled()
 	}()
+	// Registered the moment the tick starts: from here on, every failure path
+	// releases the held handler and joins the tick before Server.Close runs.
+	t.Cleanup(func() {
+		closeRelease()
+		<-tickDone
+	})
 	select {
 	case <-tickBlocked:
 	case <-time.After(5 * time.Second):
@@ -1563,10 +1565,6 @@ func TestRefreshAllEnabledConcurrentManualRefreshReleaseOnFailure(t *testing.T) 
 	t.Cleanup(server.Close)
 	var releaseOnce sync.Once
 	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(func() {
-		closeRelease()
-		<-tickDone
-	})
 
 	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
 	if err := database.GetDB().Create(sub).Error; err != nil {
@@ -1587,6 +1585,12 @@ func TestRefreshAllEnabledConcurrentManualRefreshReleaseOnFailure(t *testing.T) 
 		defer close(tickDone)
 		tickedRefreshed, tickedChanged, tickErr = svc.RefreshAllEnabled()
 	}()
+	// Registered the moment the tick starts: from here on, every failure path
+	// releases the held handler and joins the tick before Server.Close runs.
+	t.Cleanup(func() {
+		closeRelease()
+		<-tickDone
+	})
 	select {
 	case <-tickBlocked:
 	case <-time.After(5 * time.Second):
@@ -1660,10 +1664,6 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 	t.Cleanup(server.Close)
 	var releaseOnce sync.Once
 	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(func() {
-		closeRelease()
-		<-tickDone
-	})
 
 	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
 	if err := database.GetDB().Create(sub).Error; err != nil {
@@ -1676,6 +1676,12 @@ func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing
 		defer close(tickDone)
 		tickedRefreshed, tickedChanged, _ = svc.RefreshAllEnabled()
 	}()
+	// Registered the moment the tick starts: from here on, every failure path
+	// releases the held handler and joins the tick before Server.Close runs.
+	t.Cleanup(func() {
+		closeRelease()
+		<-tickDone
+	})
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
