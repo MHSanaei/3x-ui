@@ -1119,6 +1119,18 @@ func TestStoredOutboundsUnchanged(t *testing.T) {
 			name: "re-marshaled same-value numbers stay equal", stored: `[{"n":1}]`,
 			fresh: []any{map[string]any{"n": 1.0}}, unchanged: true,
 		},
+		{
+			name: "trailing closing bracket in stored counts as changed", stored: `[{"tag":"a"}]]`,
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
+		},
+		{
+			name: "trailing closing brace with whitespace in stored counts as changed", stored: `[{"tag":"a"}] }`,
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: false,
+		},
+		{
+			name: "whitespace-tailed stored stays equal", stored: "[{\"tag\":\"a\"}]\n  ",
+			fresh: []any{map[string]any{"tag": "a"}}, unchanged: true,
+		},
 	} {
 		freshJSON := []byte(tc.freshRaw)
 		if tc.freshRaw == "" {
@@ -1500,7 +1512,7 @@ func TestRefreshAllEnabledDoesNotDesyncConcurrentManualRefresh(t *testing.T) {
 		t.Fatalf("racing tick counted %d refreshed/%d changed; its stale result must count as a failed refresh", tickedRefreshed, tickedChanged)
 	}
 	for _, line := range xuilogger.GetLogs(200, "warning") {
-		if strings.Contains(line, "refresh failed") && strings.Contains(line, "refreshed concurrently during the fetch") {
+		if strings.Contains(line, "refresh failed") && strings.Contains(line, "reconfigured, or refreshed concurrently") {
 			return
 		}
 	}
@@ -1604,5 +1616,95 @@ func TestRefreshAllEnabledConcurrentManualRefreshReleaseOnFailure(t *testing.T) 
 	}
 	if idents[tickIdentities[0]] != "p-node" {
 		t.Fatalf("row identities = %v, want the tick's fresh identity mapped to the stable tag p-node", idents)
+	}
+}
+
+// An admin reconfigure mid-fetch must void the in-flight fetch; otherwise it
+// commits tags generated under the old prefix/UA/flags over the edited row.
+func TestRefreshAllEnabledStaleFetchCannotCommitAcrossReconfiguration(t *testing.T) {
+	setupSettingTestDB(t)
+	xuilogger.InitLogger(logging.WARNING)
+	const node = "vless://00000000-0000-4000-8000-000000000000@8.8.8.8:443?security=tls&type=tcp#Node"
+
+	requests := 0
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(closeRelease)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			close(started)
+			<-release
+		}
+		_, _ = w.Write([]byte(node))
+	}))
+	t.Cleanup(server.Close)
+
+	sub := &model.OutboundSubscription{Url: server.URL, AllowPrivate: true, TagPrefix: "p-", Enabled: true}
+	if err := database.GetDB().Create(sub).Error; err != nil {
+		t.Fatalf("seed subscription: %v", err)
+	}
+	svc := &OutboundSubscriptionService{}
+
+	var tickedRefreshed, tickedChanged int
+	tickDone := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		tickedRefreshed, tickedChanged, _ = svc.RefreshAllEnabled()
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tick's download never started; the race cannot be reproduced")
+	}
+
+	// A real admin edit during the download: on a blank pair rewriteStoredPrefix
+	// returns early, so only the fetch inputs change on the row.
+	if err := svc.Update(sub.Id, "new-remark", server.URL, "changed-", "new-agent", true, 600, true, false, false); err != nil {
+		closeRelease()
+		<-tickDone
+		t.Fatalf("admin reconfigure during the fetch: %v", err)
+	}
+	closeRelease()
+	<-tickDone
+
+	// The per-sub failure is warned and dropped: today's observable for a voided
+	// fetch is the (0, 0) count plus the combined error stored on last_error.
+	if tickedRefreshed != 0 || tickedChanged != 0 {
+		t.Fatalf("racing tick counted %d refreshed/%d changed; a voided fetch must not count", tickedRefreshed, tickedChanged)
+	}
+	after, err := svc.Get(sub.Id)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if after.LastFetchedOutbounds != "" || after.LinkIdentities != "" {
+		t.Fatalf("the stale fetch committed content pair %q / %q; want them left blank", after.LastFetchedOutbounds, after.LinkIdentities)
+	}
+	if after.TagPrefix != "changed-" {
+		t.Fatalf("tag_prefix = %q, want the admin's changed- kept", after.TagPrefix)
+	}
+	voidedLogged := false
+	for _, line := range xuilogger.GetLogs(200, "warning") {
+		if strings.Contains(line, "refresh failed") && strings.Contains(line, "reconfigured, or refreshed concurrently") {
+			voidedLogged = true
+			break
+		}
+	}
+	if !voidedLogged {
+		t.Fatalf("the voided fetch reported nothing (%d/%d); the combined error must be logged", tickedRefreshed, tickedChanged)
+	}
+
+	// The next round answers immediately and converges under the new prefix.
+	if refreshed, changed, err := svc.RefreshAllEnabled(); err != nil || refreshed != 1 || changed != 1 {
+		t.Fatalf("converging RefreshAllEnabled = (%d, %d, %v); want (1, 1, nil)", refreshed, changed, err)
+	}
+	after, err = svc.Get(sub.Id)
+	if err != nil {
+		t.Fatalf("reload after convergence: %v", err)
+	}
+	if !strings.Contains(after.LastFetchedOutbounds, "changed-node") {
+		t.Fatalf("row outbounds = %s, want tags committed under the new changed- prefix", after.LastFetchedOutbounds)
 	}
 }

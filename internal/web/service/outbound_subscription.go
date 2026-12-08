@@ -475,18 +475,20 @@ func (s *OutboundSubscriptionService) fetchAndStore(sub *model.OutboundSubscript
 	if changed || strings.TrimSpace(fetched.identities) != strings.TrimSpace(sub.LinkIdentities) {
 		updates["link_identities"] = fetched.identities
 	}
-	// Only the fetch's own columns, and only while the row still holds the pair this
-	// fetch compared against: a delete, re-pointing or concurrent refresh must win.
+	// Only the fetch's own columns, and only while the row still holds the snapshot
+	// and fetch inputs this fetch was built from: an edit, delete or refresh must win.
 	res := database.GetDB().Model(&model.OutboundSubscription{}).
 		Where("id = ? AND url = ?", sub.Id, readURL).
 		// COALESCE: legacy rows hold NULL until the first successful fetch stores them.
 		Where("COALESCE(last_fetched_outbounds,'') = ? AND COALESCE(link_identities,'') = ?", sub.LastFetchedOutbounds, sub.LinkIdentities).
+		Where("COALESCE(tag_prefix,'') = ? AND COALESCE(user_agent,'') = ?", sub.TagPrefix, sub.UserAgent).
+		Where("COALESCE(allow_private,false) = ? AND COALESCE(allow_insecure,false) = ?", sub.AllowPrivate, sub.AllowInsecure).
 		Updates(updates)
 	if res.Error != nil {
 		return nil, false, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, false, common.NewError("subscription was deleted, pointed at another URL, or refreshed concurrently during the fetch")
+		return nil, false, common.NewError("subscription was deleted, pointed at another URL, reconfigured, or refreshed concurrently during the fetch")
 	}
 	return fetched.outbounds, changed, nil
 }
@@ -503,7 +505,13 @@ func storedOutboundsUnchanged(stored string, freshJSON []byte) bool {
 	var freshCanonical []any
 	freshDecoder := json.NewDecoder(bytes.NewReader(freshJSON))
 	freshDecoder.UseNumber()
-	if err := freshDecoder.Decode(&freshCanonical); err != nil || freshDecoder.More() {
+	if err := freshDecoder.Decode(&freshCanonical); err != nil {
+		return false
+	}
+	var trailing any
+	// A second decode must end in io.EOF: a stray ] or } after the document must
+	// not pose as the end and defeat the rewrite self-heal.
+	if err := freshDecoder.Decode(&trailing); err != io.EOF {
 		return false
 	}
 	var storedCanonical []any
@@ -512,7 +520,10 @@ func storedOutboundsUnchanged(stored string, freshJSON []byte) bool {
 	} else {
 		storedDecoder := json.NewDecoder(strings.NewReader(trimmed))
 		storedDecoder.UseNumber()
-		if err := storedDecoder.Decode(&storedCanonical); err != nil || storedDecoder.More() {
+		if err := storedDecoder.Decode(&storedCanonical); err != nil {
+			return false
+		}
+		if err := storedDecoder.Decode(&trailing); err != io.EOF {
 			return false
 		}
 	}
