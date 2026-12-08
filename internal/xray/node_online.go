@@ -60,15 +60,15 @@ func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string,
 	poll.publish(p, tree, active, ownKey, total, observedAt, nil, failure)
 }
 
-func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, hostTimes map[string]time.Time, failure string) {
+func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, hostTimes map[string]time.Time, failure string) NodePresenceOutcome {
 	if p == nil || p != poll.process {
-		return
+		return PresenceProcessChanged
 	}
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	id := poll.nodeID
 	if !poll.current(p) {
-		return
+		return PresenceSuperseded
 	}
 	if poll.presence {
 		if p.nodePresenceCapable == nil {
@@ -95,7 +95,10 @@ func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string,
 		sample.liveAt = liveAt
 		sample.hostTimes = hostTimes
 		p.nodeOnlineSamples[id] = sample
-		return
+		if poll.presence && hostTimes[ownKey].IsZero() {
+			return PresenceUnavailable
+		}
+		return PresencePartial
 	}
 	p.nodeOnlineSamples[id] = nodeOnlineSample{
 		observation: NodeOnlineObservation{ObservedAt: observedAt.UnixMilli(), Synced: len(tree[ownKey]), Total: total},
@@ -103,6 +106,11 @@ func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string,
 		liveAt:      liveAt,
 		hostTimes:   hostTimes,
 	}
+	// Count completeness only if the original sample is still fresh at commit.
+	if poll.presence && time.Since(observedAt) >= nodeOnlineFreshFor {
+		return PresenceExpired
+	}
+	return PresenceComplete
 }
 
 func (poll NodeOnlinePoll) Fail(p *Process, reason string) {

@@ -979,7 +979,13 @@ func (p *process) refreshVersion() {
 }
 
 // Start launches the Xray process with the current configuration.
-func (p *process) Start() (err error) {
+func (p *process) Start() error {
+	return p.StartFenced(nil)
+}
+
+// StartFenced lets recovery authorize config publication and OS process launch
+// together. Preparation and the subsequent version probe stay outside the fence.
+func (p *process) StartFenced(fence func(launch func() error) error) (err error) {
 	if p.IsRunning() {
 		return errors.New("xray is already running")
 	}
@@ -1005,16 +1011,20 @@ func (p *process) Start() (err error) {
 	if p.configPath != "" {
 		configPath = p.configPath
 	}
-	err = writeFileAtomic(configPath, data, 0o600)
-	if err != nil {
-		return common.NewErrorf("Failed to write configuration file: %v", err)
+	launch := func() error {
+		if err := writeFileAtomic(configPath, data, 0o600); err != nil {
+			return common.NewErrorf("Failed to write configuration file: %v", err)
+		}
+		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
+		cmd.Stdout = p.logWriter
+		cmd.Stderr = p.logWriter
+		return p.startCommand(cmd)
 	}
-
-	cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
-	cmd.Stdout = p.logWriter
-	cmd.Stderr = p.logWriter
-
-	err = p.startCommand(cmd)
+	if fence == nil {
+		err = launch()
+	} else {
+		err = fence(launch)
+	}
 	if err != nil {
 		return err
 	}

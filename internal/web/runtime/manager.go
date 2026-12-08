@@ -243,6 +243,8 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.snapshotEpochs.identity++
+	clear(r.inboundRetries)
+	r.nextInboundReconcileID = 0
 	r.snapshotBudgetSteps.Store(0)
 }
 

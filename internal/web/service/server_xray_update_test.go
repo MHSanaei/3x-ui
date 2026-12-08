@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,25 +16,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-// fakeXrayCore handles only the command lines the panel uses to run a core. It exits 99
-// on any other, so a changed invocation fails the test.
 func fakeXrayCore(version string, acceptsConfig bool) string {
-	check := "exit 0"
-	if !acceptsConfig {
-		check = "echo 'Failed to start: fake core refuses this config'; exit 23"
-	}
-	return "#!/bin/sh\n" +
-		"case \"$*\" in\n" +
-		"-version) echo 'Xray " + version + " (fake)' ;;\n" +
-		"'run -test -c '*) [ -s \"$4\" ] || exit 98; " + check + " ;;\n" +
-		"'-c '*) exec sleep 60 ;;\n" +
-		"*) exit 99 ;;\n" +
-		"esac\n"
+	return testxray.CoreScript(version, acceptsConfig)
 }
 
 func xrayReleaseZip(t *testing.T, core string) []byte {
@@ -300,7 +292,19 @@ func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testin
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
-	_, first := setupDepletionCoreFixture(t, "recovery-existing")
+	t.Run("still authorized", func(t *testing.T) { testRestartXrayRecovery(t, false) })
+	t.Run("revoked before launch", func(t *testing.T) { testRestartXrayRecovery(t, true) })
+}
+
+func testRestartXrayRecovery(t *testing.T, revokeBeforeLaunch bool) {
+	t.Helper()
+	cleanup, err := testpg.IsolatePackage("xray_recovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	const email = "recovery-existing"
+	_, first := setupDepletionCoreFixture(t, email)
 	needReconcile := isNeedXrayReconcile.Load()
 	t.Cleanup(func() { isNeedXrayReconcile.Store(needReconcile) })
 	svc := XrayService{}
@@ -327,9 +331,37 @@ func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testin
 	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
 		t.Fatal(err)
 	}
+	if revokeBeforeLaunch {
+		ready, revoked := make(chan struct{}), make(chan error, 1)
+		ctx := t.Context()
+		db := database.GetDB()
+		go func() {
+			select {
+			case <-ready:
+				revoked <- db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", false).Error
+			case <-ctx.Done():
+			}
+		}()
+		svc.beforeRecoveryCommit = func() {
+			close(ready)
+			if err := <-revoked; err != nil {
+				t.Fatalf("revoke client before recovery launch: %v", err)
+			}
+		}
+	}
 	err = svc.RestartXrayFrom(true, XrayOriginWatchdog)
 	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
 		t.Fatalf("candidate restart should still report the failure: %v", err)
+	}
+	if revokeBeforeLaunch {
+		if !errors.Is(err, errXrayRecoveryStale) || svc.IsXrayRunning() {
+			t.Fatalf("recovery admitted a stale launch: %v", err)
+		}
+		config, err := os.ReadFile(xray.GetConfigPath())
+		if err != nil || !bytes.Contains(config, []byte("recovery-added-inbound")) {
+			t.Fatalf("stale recovery published its config: %v", err)
+		}
+		return
 	}
 	recovered := currentXrayProcess()
 	if recovered == first || !recovered.IsRunning() || !recovered.GetConfig().Equals(first.GetConfig()) {

@@ -85,7 +85,7 @@ func TestNodePresenceFencesAndCoverage(t *testing.T) {
 				t.Fatal(err)
 			}
 			legacy := svc.BeginNodeOnlinePoll(node.Id)
-			err = svc.PublishNodePresence(t.Context(), &node, initial, node.Guid, report, time.Now())
+			_, err = svc.PublishNodePresence(t.Context(), &node, initial, node.Guid, report, time.Now())
 			if expectRejected {
 				if !errors.Is(err, errStaleNodePresence) && !errors.Is(err, ErrIneligibleNodeSnapshot) {
 					t.Fatalf("stale observation was not rejected: %v", err)
@@ -156,7 +156,7 @@ FOR EACH ROW EXECUTE FUNCTION test_presence_conflict()`).Error; err != nil {
 			t.Fatal(err)
 		}
 		sent := time.Now().Truncate(time.Millisecond)
-		if err := svc.PublishNodePresence(t.Context(), node, poll, node.Guid, presence, sent); err != nil {
+		if _, err := svc.PublishNodePresence(t.Context(), node, poll, node.Guid, presence, sent); err != nil {
 			t.Fatal(err)
 		}
 		accounting := svc.BeginNodeOnlinePoll(node.Id)
@@ -174,8 +174,8 @@ FOR EACH ROW EXECUTE FUNCTION test_presence_conflict()`).Error; err != nil {
 }
 
 func TestNodePresenceWriterFence(t *testing.T) {
-	for _, editClient := range []bool{false, true} {
-		t.Run(map[bool]string{false: "canceled", true: "client_changed"}[editClient], func(t *testing.T) {
+	for _, scenario := range []string{"canceled", "deadline", "client_changed"} {
+		t.Run(scenario, func(t *testing.T) {
 			db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "writer-presence.db"))
 			p := useOnlineTestProcess(t)
 			startSerializedWriter(t)
@@ -190,8 +190,10 @@ func TestNodePresenceWriterFence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, time.Now()); err != nil {
-				t.Fatal(err)
+			sent := time.Now().Truncate(time.Millisecond)
+			attempt, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, sent)
+			if err != nil || attempt.Outcome != xray.PresenceComplete || !attempt.SampleAt.Equal(sent) {
+				t.Fatalf("initial presence: %+v, err=%v", attempt, err)
 			}
 			before := p.GetNodeOnlineObservations(time.Now())[node.Id]
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -210,29 +212,73 @@ func TestNodePresenceWriterFence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(t.Context())
+			lifetime := t.Context()
+			if scenario == "deadline" {
+				var stop context.CancelFunc
+				lifetime, stop = context.WithTimeout(t.Context(), 1500*time.Millisecond)
+				defer stop()
+			}
+			ctx, cancel := context.WithCancel(lifetime)
 			defer cancel()
-			result := make(chan error, 1)
-			go func() { result <- svc.PublishNodePresence(ctx, &node, poll, node.Guid, report, time.Now()) }()
+			type publishResult struct {
+				attempt NodePresenceAttempt
+				err     error
+			}
+			result := make(chan publishResult, 1)
+			go func() {
+				attempt, err := svc.PublishNodePresence(ctx, &node, poll, node.Guid, report, time.Now())
+				result <- publishResult{attempt, err}
+			}()
 			waitTrafficWriterQueued(t)
-			if editClient {
+			receive := func() publishResult {
+				t.Helper()
+				select {
+				case got := <-result:
+					return got
+				case <-time.After(5 * time.Second):
+					t.Fatal("presence did not complete")
+					return publishResult{}
+				}
+			}
+			if scenario == "client_changed" {
 				if err := db.Model(&model.ClientRecord{}).Where("email = ?", "present").Update("email", "renamed").Error; err != nil {
 					t.Fatal(err)
 				}
 				unblock()
-				if err := waitTrafficWriterErr(t, result); !errors.Is(err, errStaleNodePresence) {
-					t.Fatalf("changed client revision accepted: %v", err)
+				got := receive()
+				if !errors.Is(got.err, errStaleNodePresence) || got.attempt.Phase != "recheck" || got.attempt.Outcome != "scope_changed" {
+					t.Fatalf("changed client revision: %+v", got)
 				}
 				if online := p.GetOnlineClients(); len(online) != 0 {
 					t.Fatalf("stale identity remained live: %+v", online)
 				}
 			} else {
-				cancel()
-				if err := waitTrafficWriterErr(t, result); !errors.Is(err, context.Canceled) {
-					t.Fatalf("queued publication returned %v", err)
+				admin := &trafficWriteRequest{apply: func() error { return nil }, done: make(chan error, 1)}
+				if queued, err := enqueueTrafficWrite(t.Context(), admin, false); err != nil || !queued {
+					t.Fatalf("queue admin write: %t, %v", queued, err)
 				}
+				expected := context.Canceled
+				if scenario == "deadline" {
+					expected = context.DeadlineExceeded
+				} else {
+					cancel()
+				}
+				got := receive()
+				if !errors.Is(got.err, expected) || got.attempt.Phase != "writer_wait" || string(got.attempt.Outcome) != scenario ||
+					got.attempt.Matched != 1 || got.attempt.WriterWait <= 0 || got.attempt.Recheck != 0 {
+					t.Fatalf("fresh report was not classified as a queue omission: %+v", got)
+				}
+				t.Logf("outcome=%s writer_wait_ms=%d matched=%d", got.attempt.Outcome, got.attempt.WriterWait.Milliseconds(), got.attempt.Matched)
 				if after := p.GetNodeOnlineObservations(time.Now())[node.Id]; after != before || after.Synced != 1 {
 					t.Fatalf("blocked writer discarded or refreshed the committed observation: before=%+v after=%+v", before, after)
+				}
+				stale := p.GetNodeOnlineObservations(sent.Add(xray.NodeOnlineMaxAge))[node.Id]
+				if stale.Status != "stale" || stale.ObservedAt != before.ObservedAt {
+					t.Fatalf("unchanged sample failed to age into stale: %+v", stale)
+				}
+				unblock()
+				if err := waitTrafficWriterErr(t, admin.done); err != nil {
+					t.Fatal(err)
 				}
 			}
 			unblock()
