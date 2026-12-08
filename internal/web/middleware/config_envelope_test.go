@@ -56,13 +56,13 @@ func TestConfigEnvelope_DecompressesAndVerifies(t *testing.T) {
 func TestConfigEnvelope_RejectsInvalidEnvelope(t *testing.T) {
 	raw := []byte("the-real-config")
 	for _, tc := range []struct {
-		name           string
+		name, code     string
 		body           []byte
 		encoding, hash string
 	}{
-		{"raw wrong hash", raw, "", wirecodec.Sha256Hex([]byte("different"))},
-		{"zstd wrong hash", wirecodec.Compress(raw), wirecodec.EncodingZstd, wirecodec.Sha256Hex([]byte("different"))},
-		{"malformed frame", raw, wirecodec.EncodingZstd, wirecodec.Sha256Hex(raw)},
+		{"raw wrong hash", "CONFIG_HASH_MISMATCH", raw, "", wirecodec.Sha256Hex([]byte("different"))},
+		{"zstd wrong hash", "CONFIG_HASH_MISMATCH", wirecodec.Compress(raw), wirecodec.EncodingZstd, wirecodec.Sha256Hex([]byte("different"))},
+		{"malformed frame", "CONFIG_DECODE_FAILED", raw, wirecodec.EncodingZstd, wirecodec.Sha256Hex(raw)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
@@ -72,8 +72,8 @@ func TestConfigEnvelope_RejectsInvalidEnvelope(t *testing.T) {
 			req.Header.Set(wirecodec.HashHeader, tc.hash)
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
-			if w.Code != http.StatusBadRequest || called {
-				t.Fatalf("invalid envelope status=%d called=%t", w.Code, called)
+			if w.Code != http.StatusBadRequest || called || !strings.Contains(w.Body.String(), tc.code) {
+				t.Fatalf("invalid envelope status=%d called=%t body=%s", w.Code, called, w.Body)
 			}
 		})
 	}

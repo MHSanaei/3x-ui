@@ -1375,6 +1375,7 @@
       "dragToReorder": "Presunutím zmeníte poradie {name}"
     },
     "nodes": {
+      "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",
       "restartConfirmTitle": "Reštartovať {name}?",

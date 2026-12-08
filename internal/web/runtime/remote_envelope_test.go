@@ -1,11 +1,13 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -226,6 +229,21 @@ func TestInboundEnvelopeCompactsOnlyWireJSON(t *testing.T) {
 	}
 }
 
+func TestInboundEnvelopeKeepsIncompressibleBodyWithinWireLimit(t *testing.T) {
+	raw := make([]byte, wirecodec.MaxDecodedConfigBytes)
+	entropy := rand.NewChaCha8([32]byte{1})
+	if _, err := entropy.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	if compressed := wirecodec.Compress(raw); len(compressed) <= len(raw) {
+		t.Fatalf("fixture did not expand under zstd: %d <= %d", len(compressed), len(raw))
+	}
+	body, compressed, err := compressConfigIfSmaller(t.Context(), raw)
+	if err != nil || compressed || !bytes.Equal(body, raw) {
+		t.Fatalf("exact-limit request did not keep the original body: compressed=%t bytes=%d err=%v", compressed, len(body), err)
+	}
+}
+
 func TestInboundEnvelopeRejectsOversizeBeforeSending(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -247,13 +265,13 @@ func TestInboundEnvelopeRejectsOversizeBeforeSending(t *testing.T) {
 		t.Fatalf("exact 64-byte request: %v", err)
 	}
 	_, err := r.do(ctx, http.MethodPost, path, url.Values{"settings": {strings.Repeat("+", 18) + "aa"}})
-	requireConfigSizeError(t, err, 65, 64, InboundConfigLimitPreflight)
+	requireConfigSizeError(t, err, 65, 64, inboundConfigLimitPreflight)
 	if requests.Load() != 1 {
 		t.Fatalf("server received %d requests, want 1", requests.Load())
 	}
 }
 
-func requireConfigSizeError(t *testing.T, err error, size, limit int, origin InboundConfigLimitOrigin) {
+func requireConfigSizeError(t *testing.T, err error, size, limit int, origin string) {
 	t.Helper()
 	var outcome *InboundConfigTooLargeError
 	want := InboundConfigTooLargeError{EncodedBytes: size, LimitBytes: limit, Origin: origin}
@@ -281,9 +299,16 @@ func TestInboundEnvelopeRefreshesAdvertisement(t *testing.T) {
 		header string
 		want   int
 	}{
-		{"2048", 2048}, {"1024", 1024}, {"4096", 4096}, {"", ceiling},
-		{"1024", 1024}, {"invalid", ceiling}, {"-5", ceiling}, {"0", ceiling},
-		{strconv.Itoa(ceiling + 1), ceiling}, {"9999999999999999999999999999", ceiling},
+		{"2048", 2048},
+		{"1024", 1024},
+		{"4096", 4096},
+		{"", ceiling},
+		{"1024", 1024},
+		{"invalid", ceiling},
+		{"-5", ceiling},
+		{"0", ceiling},
+		{strconv.Itoa(ceiling + 1), ceiling},
+		{"9999999999999999999999999999", ceiling},
 	} {
 		advertised.Store(&tc.header)
 		if _, err := r.do(t.Context(), http.MethodGet, "ping", nil); err != nil {
@@ -320,7 +345,7 @@ func TestInboundEnvelopeOnlyLearnsConfirmedRejection(t *testing.T) {
 			payload := url.Values{"settings": {strings.Repeat("x", 100)}}
 			_, err := r.do(t.Context(), http.MethodPost, "panel/api/inbounds/add", payload)
 			if tc.confirmed {
-				requireConfigSizeError(t, err, len(payload.Encode()), 64, InboundConfigLimitReceiver)
+				requireConfigSizeError(t, err, len(payload.Encode()), 64, inboundConfigLimitReceiver)
 				if r.inboundConfigLimit() != 64 {
 					t.Fatal("confirmed limit was not learned")
 				}
@@ -364,13 +389,26 @@ func TestInboundEnvelopeRejectedUpdateDoesNotAdvanceFingerprint(t *testing.T) {
 	}
 	original := r.pushedFP[old.Tag].fingerprint
 	maxSize.Store(int32(limit))
-	for i, origin := range []InboundConfigLimitOrigin{InboundConfigLimitReceiver, InboundConfigLimitPreflight} {
-		pushed, err := r.ReconcileInbound(ctx, &desired, true)
+	clock := time.Unix(123, 0)
+	reconcile := func() (bool, error) {
+		return r.reconcileInboundAt(ctx, &desired, true, func() time.Time { return clock })
+	}
+	for i, origin := range []string{inboundConfigLimitReceiver, inboundConfigLimitPreflight} {
+		pushed, err := reconcile()
 		requireConfigSizeError(t, err, len(wireInbound(&desired, r.node.Id).Encode()), limit, origin)
 		if pushed || strings.Contains(err.Error(), "untrusted peer text") || updates.Load() != 1 ||
 			original == "" || r.pushedFP[old.Tag].fingerprint != original {
 			t.Fatalf("attempt %d changed successful state or retried over the network: %v", i, err)
 		}
+		retry := r.inboundRetries[desired.Tag]
+		wantDelay := 15 * time.Second << i
+		if delay := retry.next.Sub(clock); retry.attempt != i+1 || delay < wantDelay || delay >= wantDelay+2*time.Second {
+			t.Fatalf("size rejection %s got retry %d after %s, want attempt %d and %s plus jitter", origin, retry.attempt, delay, i+1, wantDelay)
+		}
+		if pushed, err := reconcile(); pushed || !errors.Is(err, ErrInboundReconcileCoolingDown) || updates.Load() != 1 {
+			t.Fatalf("size rejection %s bypassed cooldown: pushed=%t, err=%v, updates=%d", origin, pushed, err, updates.Load())
+		}
+		clock = retry.next
 	}
 	old.Remark = "smaller edit"
 	if pushed, err := r.ReconcileInbound(ctx, &old, true); err != nil || !pushed || updates.Load() != 2 {
