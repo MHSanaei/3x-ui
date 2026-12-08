@@ -9,6 +9,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -16,7 +17,10 @@ func validateEnabledInboundTLS(inbound *model.Inbound) error {
 	if !inbound.Enable {
 		return nil
 	}
-	return validateInboundTLSCertificates(inbound.StreamSettings, inbound.NodeID == nil)
+	if err := validateInboundTLSCertificates(inbound.StreamSettings, inbound.NodeID == nil); err != nil {
+		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundTLSInvalid)
+	}
+	return nil
 }
 
 // validateInboundTLSCertificates checks effective TLS credentials. Only the host
@@ -99,7 +103,7 @@ func validateInboundTLSCertificates(streamSettings string, hosting bool) error {
 
 func readInboundTLSCredential(index int, field, path, inline string) ([]byte, error) {
 	if path == "" {
-		return []byte(inline), nil
+		return xray.BoundedInboundTLSContent(inline)
 	}
 	pem, err := xray.ReadInboundTLSFile(path)
 	if err != nil {

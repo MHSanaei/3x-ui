@@ -1643,7 +1643,13 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 
 	// Recheck node-local certificate files before either mutating the running
 	// handlers or replacing the core. They may have changed since admission.
+	hasTLSInbound := false
 	for _, inbound := range xrayConfig.InboundConfigs {
+		if !hasTLSInbound {
+			var stream struct{ Security string }
+			_ = json.Unmarshal(inbound.StreamSettings, &stream)
+			hasTLSInbound = strings.EqualFold(stream.Security, "tls")
+		}
 		if err := validateInboundTLSCertificates(string(inbound.StreamSettings), true); err != nil {
 			refused := fmt.Errorf("inbound on port %d: %w", inbound.Port, err)
 			if previous != nil && previous.IsRunning() {
@@ -1700,6 +1706,12 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			if origin == XrayOriginInboundMoveCompleted {
 				event.Reason = string(origin)
 			}
+		}
+		if hasTLSInbound && xray.CheckConfig(xray.GetBinaryPath(), xrayConfig) != nil {
+			const refused = "Xray rejected the candidate configuration with TLS inbounds during preflight"
+			xrayState.holdBack(refused)
+			event.Event, event.Reason = "config_rejected", "tls_config_preflight"
+			return errors.New(refused)
 		}
 		invalidateTuicRelayReadiness(process.GetConfig())
 		invalidateTuicRelayReadiness(xrayConfig)
@@ -1867,6 +1879,9 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		intermediate.InboundConfigs = oldCfg.InboundConfigs
 		process.SetConfig(&intermediate)
 		persistHotConfig(process)
+		if failure.step == "prepare_inbound" && !errors.Is(failure.err, xray.ErrAPIRequestTooLarge) {
+			return hotFailed, errors.Join(failure.err, relayErr)
+		}
 		if relayErr != nil {
 			return hotFailed, relayErr
 		}
@@ -1887,6 +1902,14 @@ func applyXrayHotDiff(hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure 
 }
 
 func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, diff *xray.HotDiff) hotApplyFailure {
+	inboundAdds := make([]func(*xray.XrayAPI) error, len(diff.AddedInbounds))
+	for i, inbound := range diff.AddedInbounds {
+		add, err := xray.PrepareAddInbound(inbound)
+		if err != nil {
+			return hotApplyFailure{step: "prepare_inbound", err: err}
+		}
+		inboundAdds[i] = add
+	}
 	// Removals first so changed handlers and port swaps never collide with
 	// the additions that follow.
 	for _, u := range diff.RemovedUsers {
@@ -1920,8 +1943,8 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 			return hotApplyFailure{step: "add_outbound", err: err}
 		}
 	}
-	for _, ib := range diff.AddedInbounds {
-		if err := addInboundReconciling(process, hotAPI, ib); err != nil {
+	for i, ib := range diff.AddedInbounds {
+		if err := addInboundReconciling(process, hotAPI, ib, inboundAdds[i]); err != nil {
 			return hotApplyFailure{step: "add_inbound", err: err}
 		}
 	}
@@ -1966,9 +1989,9 @@ func addUserReconciling(api *xray.XrayAPI, u xray.UserOp) error {
 // addInboundReconciling adds an inbound, and on a tag conflict (the handler
 // was already created through the runtime API while the stored snapshot was
 // stale) replaces the existing handler instead.
-func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound []byte) error {
+func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound []byte, send func(*xray.XrayAPI) error) error {
 	add := func() error {
-		err := api.AddInbound(inbound)
+		err := send(api)
 		if process != nil && xray.InboundAddMayHaveApplied(err) {
 			var config xray.InboundConfig
 			if json.Unmarshal(inbound, &config) == nil {

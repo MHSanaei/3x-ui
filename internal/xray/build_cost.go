@@ -126,32 +126,52 @@ func walkStreams(stream *conf.StreamConfig, visit func(*conf.StreamConfig, *conf
 // CheckConfigCertFiles refuses a certificateFile or keyFile, at any depth and in any key
 // case, that is not a bounded regular file: the core reads it whole inside the panel.
 func CheckConfigCertFiles(raw []byte) error {
+	return scanCertFiles(raw, func(path string) error {
+		if !filepath.IsAbs(path) {
+			path = platform.GetCertLocation(path)
+		}
+		return CheckCertFile(path)
+	})
+}
+
+// CheckInboundCertFiles retains the recursive guard while using the hosting core's paths.
+func CheckInboundCertFiles(raw []byte) error {
+	return scanCertFiles(raw, func(path string) error {
+		path, err := inboundTLSFilePath(path)
+		if err != nil {
+			return errors.New("inbound TLS path cannot be resolved on this host")
+		}
+		if err := CheckCertFile(path); err != nil {
+			return errors.New("inbound TLS credential must be a nonempty, bounded regular file")
+		}
+		return nil
+	})
+}
+
+func scanCertFiles(raw []byte, check func(string) error) error {
 	var decoded any
 	if len(raw) == 0 || json.Unmarshal(raw, &decoded) != nil {
 		return nil
 	}
-	return checkCertFileKeys(decoded)
+	return checkCertFileKeys(decoded, check)
 }
 
-func checkCertFileKeys(v any) error {
+func checkCertFileKeys(v any, check func(string) error) error {
 	switch v := v.(type) {
 	case map[string]any:
 		for key, child := range v {
 			if path, ok := child.(string); ok && path != "" && (strings.EqualFold(key, "certificateFile") || strings.EqualFold(key, "keyFile")) {
-				if !filepath.IsAbs(path) {
-					path = platform.GetCertLocation(path)
-				}
-				if err := CheckCertFile(path); err != nil {
+				if err := check(path); err != nil {
 					return err
 				}
 			}
-			if err := checkCertFileKeys(child); err != nil {
+			if err := checkCertFileKeys(child, check); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for _, child := range v {
-			if err := checkCertFileKeys(child); err != nil {
+			if err := checkCertFileKeys(child, check); err != nil {
 				return err
 			}
 		}
@@ -182,6 +202,10 @@ func ReadInboundTLSFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("file path cannot be resolved on this host")
 	}
+	return readInboundTLSFile(path)
+}
+
+func readInboundTLSFile(path string) ([]byte, error) {
 	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -191,7 +215,10 @@ func ReadInboundTLSFile(path string) ([]byte, error) {
 	case !boundedCertFile(info):
 		return nil, errors.New("expected a nonempty, bounded regular file")
 	}
-	file, err := os.Open(path)
+	file, err := openInboundTLSFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New("file is missing on this host")
+	}
 	if err != nil {
 		return nil, errors.New("file is unreadable on this host")
 	}
@@ -211,6 +238,14 @@ func ReadInboundTLSFile(path string) ([]byte, error) {
 	return pem, nil
 }
 
+// BoundedInboundTLSContent applies the same per-credential limit to inline PEM.
+func BoundedInboundTLSContent(content string) ([]byte, error) {
+	if len(content) > maxCertFileBytes {
+		return nil, errors.New("inline TLS credential exceeds the size limit")
+	}
+	return []byte(content), nil
+}
+
 // inboundTLSFilePath matches the executable and environment used by the
 // spawned Xray process, including installs that symlink the executable.
 func inboundTLSFilePath(path string) (string, error) {
@@ -225,30 +260,6 @@ func inboundTLSFilePath(path string) (string, error) {
 		return filepath.Dir(bin)
 	})
 	return filepath.Abs(filepath.Join(dir, path))
-}
-
-// localizeInboundTLSFiles gives the in-process gRPC builder the same paths as
-// the spawned core. Keep raw settings and other certificate users unchanged.
-func localizeInboundTLSFiles(stream *conf.StreamConfig) error {
-	if stream == nil || !strings.EqualFold(stream.Security, "tls") || stream.TLSSettings == nil {
-		return nil
-	}
-	for _, cert := range stream.TLSSettings.Certs {
-		if cert == nil {
-			return errors.New("inbound TLS certificate entry is empty")
-		}
-		for _, field := range []*string{&cert.CertFile, &cert.KeyFile} {
-			path, err := inboundTLSFilePath(*field)
-			if err != nil {
-				return errors.New("inbound TLS path cannot be resolved on this host")
-			}
-			if err := CheckCertFile(path); err != nil {
-				return errors.New("inbound TLS credential must be a nonempty, bounded regular file")
-			}
-			*field = path
-		}
-	}
-	return nil
 }
 
 func boundedCertFile(info fs.FileInfo) bool {

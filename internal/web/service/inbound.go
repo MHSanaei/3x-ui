@@ -812,7 +812,7 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 	if inbound.NodeID != nil {
 		return nil
 	}
-	if err := xray.CheckConfigCertFiles([]byte(inbound.StreamSettings)); err != nil {
+	if err := xray.CheckInboundCertFiles([]byte(inbound.StreamSettings)); err != nil {
 		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundTLSInvalid)
 	}
 	return nil
@@ -2116,6 +2116,10 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	// Restore the stored NodeID before any host-scoped check so a node inbound
 	// stays scoped to its own node (the payload's nodeId is unreliable, often absent).
 	inbound.NodeID = oldInbound.NodeID
+	// Operator edits keep the persisted enable flag. Node pushes carry the desired flag.
+	if !s.FromNodeSync {
+		inbound.Enable = oldInbound.Enable
+	}
 	if err := s.validateNodeTrafficReset(inbound, oldInbound); err != nil {
 		return inbound, false, err
 	}
@@ -2181,6 +2185,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if differentInboundHosts(oldInbound.NodeID, stored.NodeID) {
 			return inboundmove.ErrIdentityMismatch
 		}
+		if !s.FromNodeSync && stored.Enable != oldInbound.Enable {
+			return common.NewError("Inbound enable state changed during the edit. Reload the inbound and try again.")
+		}
 		running := *stored
 		oldInbound = stored
 		storedFields, storedOK := settingsObject(stored.Settings)
@@ -2198,7 +2205,6 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				}
 				inbound.Settings, encoded = kept, true
 			}
-			inbound.Enable = stored.Enable
 		}
 		newClients, err := ParseInboundSettingsClients(inbound.Settings)
 		if err != nil {
@@ -2364,11 +2370,15 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					if runningInbound != nil && applyInboundUserOps(rt, runningInbound, runtimeInbound) {
 						return
 					}
-					// Removed first, a handler whose replacement the core's API cannot
-					// take would leave the inbound down until the restart.
-					if checker, ok := rt.(interface{ CheckAddInbound(*model.Inbound) error }); ok && runtimeInbound != nil {
-						if err2 := checker.CheckAddInbound(runtimeInbound); err2 != nil {
-							logger.Warning("Inbound", oldInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err2)
+					if inbound.Enable && runtimeInbound == nil {
+						return
+					}
+					add := func() error { return rt.AddInbound(context.Background(), runtimeInbound) }
+					if local, ok := rt.(*runtime.Local); ok && runtimeInbound != nil {
+						var err error
+						add, err = local.PrepareAddInbound(runtimeInbound)
+						if err != nil {
+							logger.Warning("Inbound", oldInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err)
 							needRestart = true
 							return
 						}
@@ -2379,7 +2389,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					if runtimeInbound == nil {
 						return
 					}
-					if err2 := rt.AddInbound(context.Background(), runtimeInbound); err2 == nil {
+					if err2 := add(); err2 == nil {
 						logger.Debug("Updated inbound added on", rt.Name(), ":", oldInbound.Tag)
 					} else {
 						logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
