@@ -72,3 +72,20 @@ Check the master's reconcile log for the inbound ID, desired wire revision, fail
 Fix the desired revision or the receiver-side cause. A changed inbound revision is eligible on the next reconcile tick. The master keeps retry delays for failed revisions in the current desired roster and resumes deferred work on the next tick, with time reserved for deleting obsolete inbounds. Traffic collection and reset delivery continue independently.
 
 Inbound add and update errors preserve the status and known failure category. Updated receivers can report port conflicts, validation, TLS and unsupported configuration in the existing failure envelope. The master displays a fixed message for each category and omits arbitrary response text.
+
+## An inbound config push exceeds the request limit
+
+The sender checks the full form-encoded inbound before compression. It uses
+an 8 MiB default for older peers and can learn a smaller limit from
+`X-3x-Config-Max-Decoded`. On the receiver, the 8 MiB limit applies to
+hashed or Zstd envelopes. Headerless legacy requests pass through this
+middleware unchanged. The sender sends the hashed form body as-is when Zstd would make it larger.
+
+A receiver that supports the size contract returns HTTP 413 with
+`CONFIG_TOO_LARGE` and `limitBytes`. Sender preflight and a verified receiver
+rejection report the encoded size and the limit. JSON is compacted only for
+transport, and a rejected push leaves the previous applied config in place.
+If a compact payload still exceeds the limit, review its membership and
+accounting requirements before changing the inbound. Size failures use the
+same revision-scoped retry delay as other configuration rejections. Staged
+transfers remain tracked in #7445.

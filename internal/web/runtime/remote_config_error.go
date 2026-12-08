@@ -14,6 +14,41 @@ func isInboundConfigPush(method, path string) bool {
 	return method == http.MethodPost && (path == "panel/api/inbounds/add" || strings.HasPrefix(path, "panel/api/inbounds/update/"))
 }
 
+const (
+	inboundConfigLimitPreflight = "preflight"
+	inboundConfigLimitReceiver  = "receiver"
+)
+
+// InboundConfigTooLargeError reports the full form size before compression.
+// It contains no inbound settings or peer response text.
+type InboundConfigTooLargeError struct {
+	EncodedBytes int
+	LimitBytes   int
+	Origin       string
+}
+
+func (e *InboundConfigTooLargeError) Error() string {
+	return fmt.Sprintf("%s: %s rejected inbound config of %d encoded bytes (limit %d bytes)",
+		wirecodec.ConfigTooLargeCode, e.Origin, e.EncodedBytes, e.LimitBytes)
+}
+
+func parseInboundConfigRejection(body []byte, header string, encodedBytes int) *InboundConfigTooLargeError {
+	var response struct {
+		Success *bool  `json:"success"`
+		Code    string `json:"code"`
+		Limit   int    `json:"limitBytes"`
+	}
+	if json.Unmarshal(body, &response) != nil || response.Success == nil || *response.Success ||
+		response.Code != wirecodec.ConfigTooLargeCode || response.Limit <= 0 || response.Limit >= encodedBytes {
+		return nil
+	}
+	// The JSON limit can stand on its own if a proxy stripped the header.
+	if header != "" && advertisedConfigLimit(header) != response.Limit {
+		return nil
+	}
+	return &InboundConfigTooLargeError{EncodedBytes: encodedBytes, LimitBytes: response.Limit, Origin: inboundConfigLimitReceiver}
+}
+
 type inboundConfigTransportError struct {
 	method, path string
 	cause        error

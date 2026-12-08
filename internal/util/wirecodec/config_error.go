@@ -16,7 +16,7 @@ var configErrors = [...]ConfigError{
 	{"CONFIG_UNSUPPORTED_ENCODING", http.StatusUnsupportedMediaType, "config envelope uses an unsupported encoding"},
 	{"CONFIG_UNSUPPORTED_METHOD", http.StatusBadRequest, "config envelope is not supported for this method"},
 	{"CONFIG_READ_FAILED", http.StatusBadRequest, "config envelope body could not be read"},
-	{"CONFIG_TOO_LARGE", http.StatusRequestEntityTooLarge, "config envelope exceeds the size limit"},
+	{ConfigTooLargeCode, http.StatusRequestEntityTooLarge, "config envelope exceeds the size limit"},
 	{"CONFIG_DECODE_FAILED", http.StatusBadRequest, "config envelope could not be decompressed"},
 	{"CONFIG_HASH_MISMATCH", http.StatusBadRequest, "config envelope integrity check failed"},
 }

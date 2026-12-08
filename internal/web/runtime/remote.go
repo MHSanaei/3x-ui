@@ -87,11 +87,12 @@ func readCappedBody(r io.Reader, limit int64) ([]byte, error) {
 }
 
 type envelope struct {
-	Success bool            `json:"success"`
-	Msg     string          `json:"msg"`
-	Code    string          `json:"code"`
-	Obj     json.RawMessage `json:"obj"`
-	caps    []string
+	Success     bool            `json:"success"`
+	Msg         string          `json:"msg"`
+	Code        string          `json:"code"`
+	Obj         json.RawMessage `json:"obj"`
+	caps        []string
+	configLimit int
 }
 
 type remoteHTTPError struct {
@@ -130,7 +131,8 @@ func remoteIOError(err error) error {
 }
 
 type Remote struct {
-	node *model.Node
+	node        *model.Node
+	configLimit int // protected by mu
 
 	mu             sync.RWMutex
 	remoteIDByTag  map[string]int
@@ -144,9 +146,7 @@ type Remote struct {
 	inboundRetries         map[string]inboundReconcileRetry
 	inboundRetryGeneration uint64
 	nextInboundReconcileID int
-	// supportsZstd is learned from the node's X-3x-Node-Caps response header; once
-	// seen, config pushes to this node are zstd-compressed. Old nodes never set
-	// it, so they keep receiving plain bodies (mixed-version safe).
+	// supportsZstd follows the latest validated capability response.
 	supportsZstd             bool
 	snapshotGate             chan struct{}
 	snapshotEpochs           snapshotEpochs
@@ -204,18 +204,35 @@ func (r *Remote) nodeSupportsZstd() bool {
 func (r *Remote) recordCaps(h http.Header) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recordCapsLocked(strings.Split(h.Get(wirecodec.CapsHeader), ","))
+	r.recordCapsLocked(strings.Split(h.Get(wirecodec.CapsHeader), ","), advertisedConfigLimit(h.Get(wirecodec.ConfigLimitHeader)))
 }
 
-func (r *Remote) recordCapsLocked(caps []string) {
+// Missing or invalid values restore the default; larger values cannot raise
+// the sender ceiling past its codec limit.
+func advertisedConfigLimit(raw string) int {
+	if limit, err := strconv.Atoi(raw); err == nil && limit > 0 {
+		return min(limit, wirecodec.MaxDecodedConfigBytes)
+	}
+	return 0
+}
+
+func (r *Remote) inboundConfigLimit() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.configLimit > 0 {
+		return r.configLimit
+	}
+	return wirecodec.MaxDecodedConfigBytes
+}
+
+func (r *Remote) recordCapsLocked(caps []string, configLimit int) {
 	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) {
 		r.snapshotEpochs.capability++
 		r.snapshotBudgetSteps.Store(0)
 	}
 	r.nodeCaps = caps
-	if slices.Contains(caps, wirecodec.CapZstd) {
-		r.supportsZstd = true
-	}
+	r.supportsZstd = slices.Contains(caps, wirecodec.CapZstd)
+	r.configLimit = configLimit
 }
 
 // requireAmneziaWGKernel refuses to push a kernel-mode AmneziaWG inbound to a
@@ -377,6 +394,19 @@ func (r *Remote) doRequest(ctx context.Context, method, path string, body any, r
 	return r.doScopedRequest(ctx, method, path, body, remoteHTTPTimeout, refuseRedirects)
 }
 
+// compressConfigIfSmaller keeps the wire body within the same cap as the
+// decoded body, even when a zstd frame expands an incompressible request.
+func compressConfigIfSmaller(ctx context.Context, raw []byte) ([]byte, bool, error) {
+	compressed, err := wirecodec.CompressContext(ctx, raw)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(compressed) >= len(raw) {
+		return raw, false, nil
+	}
+	return compressed, true, nil
+}
+
 func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body any, timeout time.Duration, refuseRedirects bool) (*envelope, error) {
 	// mtls nodes authenticate via the client certificate, so a bearer token is
 	// optional for them; every other mode still requires one.
@@ -390,14 +420,23 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	}
 	target := base + strings.TrimPrefix(path, "/")
 
+	inboundPush := isInboundConfigPush(method, path)
 	var (
-		bodyBytes   []byte
-		contentType string
+		bodyBytes          []byte
+		contentType        string
+		encodedConfigBytes int
 	)
 	switch b := body.(type) {
 	case nil:
 	case url.Values:
-		bodyBytes = []byte(b.Encode())
+		encoded := b.Encode()
+		if inboundPush {
+			encodedConfigBytes = len(encoded)
+			if limit := r.inboundConfigLimit(); encodedConfigBytes > limit {
+				return nil, &InboundConfigTooLargeError{EncodedBytes: encodedConfigBytes, LimitBytes: limit, Origin: inboundConfigLimitPreflight}
+			}
+		}
+		bodyBytes = []byte(encoded)
 		contentType = "application/x-www-form-urlencoded"
 	default:
 		buf, jerr := json.Marshal(b)
@@ -419,11 +458,10 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	if bodyBytes != nil {
 		hashHex = wirecodec.Sha256Hex(bodyBytes)
 		if len(bodyBytes) >= zstdMinBodyBytes && r.nodeSupportsZstd() {
-			bodyBytes, err = wirecodec.CompressContext(ctx, bodyBytes)
+			bodyBytes, zstdEncoded, err = compressConfigIfSmaller(ctx, bodyBytes)
 			if err != nil {
 				return nil, err
 			}
-			zstdEncoded = true
 		}
 		reqBody = bytes.NewReader(bodyBytes)
 	}
@@ -486,7 +524,6 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 			GotFirstResponseByte: func() { diagnostic.FirstByte.Store(int64(snapshotdiag.Measure(time.Since(started)))) },
 		}))
 	}
-	inboundPush := isInboundConfigPush(method, path)
 	if inboundPush {
 		if err := cctx.Err(); err != nil {
 			return nil, err
@@ -510,12 +547,6 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	if diagnostic != nil && diagnostic.Requested {
 		diagnostic.Acknowledged = resp.Header.Get(snapshotdiag.Header) == diagnostic.Traceparent()
 	}
-	// Only a validated compact response may replace its capability evidence.
-	// A proxy's interrupted 200 can omit the header while the peer remains warm.
-	if resp.StatusCode == http.StatusOK && !compactSnapshot {
-		r.recordCaps(resp.Header)
-	}
-
 	// Validate status before reading a success payload: a non-OK response's
 	// body is never used beyond a short diagnostic, so don't let a node force us
 	// to buffer a large body just to return an HTTP error.
@@ -524,7 +555,19 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 			diagnostic.Stage = "status"
 		}
 		if inboundPush {
-			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			const maxInboundErrorBytes = 512
+			snippet, readErr := io.ReadAll(io.LimitReader(resp.Body, maxInboundErrorBytes+1))
+			if readErr != nil || len(snippet) > maxInboundErrorBytes {
+				snippet = nil
+			}
+			if resp.StatusCode == http.StatusRequestEntityTooLarge && encodedConfigBytes > 0 {
+				if rejection := parseInboundConfigRejection(snippet, resp.Header.Get(wirecodec.ConfigLimitHeader), encodedConfigBytes); rejection != nil {
+					r.mu.Lock()
+					r.configLimit = rejection.LimitBytes
+					r.mu.Unlock()
+					return nil, rejection
+				}
+			}
 			return nil, inboundConfigHTTPError(method, path, resp.StatusCode, snippet)
 		}
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errBodyDiagBytes))
@@ -587,6 +630,13 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		}
 		env.Msg = truncateNodeMessage(env.Msg)
 		return &env, &remoteAPIError{msg: env.Msg}
+	}
+	// The compact snapshot caller publishes capabilities after validating
+	// the structure and counters for the current peer.
+	if compactSnapshot {
+		env.configLimit = advertisedConfigLimit(resp.Header.Get(wirecodec.ConfigLimitHeader))
+	} else {
+		r.recordCaps(resp.Header)
 	}
 	return &env, nil
 }
@@ -1440,14 +1490,14 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	v.Set("listen", ib.Listen)
 	v.Set("port", strconv.Itoa(ib.Port))
 	v.Set("protocol", string(ib.Protocol))
-	v.Set("settings", ib.Settings)
-	v.Set("streamSettings", sanitizeStreamSettingsForRemote(ib.StreamSettings))
+	v.Set("settings", compactConfigJSON(ib.Settings))
+	v.Set("streamSettings", compactConfigJSON(sanitizeStreamSettingsForRemote(ib.StreamSettings)))
 	tag := ib.Tag
 	if remoteNodeID > 0 {
 		tag = stripNodeInboundTagPrefix(remoteNodeID, tag)
 	}
 	v.Set("tag", tag)
-	v.Set("sniffing", ib.Sniffing)
+	v.Set("sniffing", compactConfigJSON(ib.Sniffing))
 	shareAddrStrategy := strings.TrimSpace(ib.ShareAddrStrategy)
 	switch shareAddrStrategy {
 	case "listen", "custom":
@@ -1467,6 +1517,15 @@ func wireInbound(ib *model.Inbound, remoteNodeID int) url.Values {
 	return v
 }
 
+// compactConfigJSON removes wire-only whitespace while retaining the original tokens.
+func compactConfigJSON(raw string) string {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(raw)); err != nil {
+		return raw
+	}
+	return compact.String()
+}
+
 // sanitizeStreamSettingsForRemote strips file-based TLS certificate paths
 // from the StreamSettings before sending to a remote node, but ONLY when
 // inline certificate content (certificate / key) is also present in the same
@@ -1482,8 +1541,10 @@ func sanitizeStreamSettingsForRemote(streamSettings string) string {
 		return streamSettings
 	}
 
+	decoder := json.NewDecoder(strings.NewReader(streamSettings))
+	decoder.UseNumber()
 	var stream map[string]any
-	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
+	if err := decoder.Decode(&stream); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return streamSettings
 	}
 

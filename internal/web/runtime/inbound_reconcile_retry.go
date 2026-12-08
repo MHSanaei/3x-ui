@@ -70,7 +70,10 @@ func (r *Remote) reconcileInboundAt(ctx context.Context, ib *model.Inbound, exis
 	base := 5 * time.Second
 	var statusErr *remoteHTTPError
 	var rejection wirecodec.InboundConfigRejection
+	var sizeError *InboundConfigTooLargeError
 	switch {
+	case errors.As(err, &sizeError):
+		base = 15 * time.Second
 	case errors.As(err, &rejection) && rejection != wirecodec.InboundApplyFailed:
 		base = 15 * time.Second
 	case errors.As(err, &statusErr):
