@@ -622,7 +622,7 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		c.Header(snapshotdiag.Header, traceparent)
 	}
 	user := session.GetLoginUser(c)
-	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(ctx, user.Id, c.Query("revision"), c.Query("omitLastOnline") == "1")
+	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(ctx, user.Id, c.Query("revision"), c.Query("structureRevision"), c.Query("omitLastOnline") == "1")
 	if err != nil {
 		if diagnostic != nil {
 			logSnapshotResponse(diagnostic, "build", snapshotServerOutcome(ctx, "database"), false, false, nil, 0)

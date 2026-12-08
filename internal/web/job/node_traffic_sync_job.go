@@ -851,10 +851,10 @@ func logNodeSnapshotAttempt(nodeID int, outcome, sqlState string, a *snapshotdia
 	if warn {
 		log = logger.Warningf
 	}
-	log("node snapshot phases: node_id=%d trace=%s mode=%s phase=%s result=%s sqlstate=%s server_sample=%s failure_streak=%d budget_ms=%s worker_wait_ms=%s move_stamp_ms=%s gate_wait_ms=%s fetch_total_ms=%s prepare_ms=%s conn_acquire_ms=%s ttfb_elapsed_ms=%s headers_wait_ms=%s body_read_ms=%s decoded_body_bytes=%s envelope_ms=%s decode_ms=%s expand_ms=%s legacy_ms=%s writer_wait_ms=%s merge_ms=%s accounting_conflicts=%d accounting_retries=%d",
-		nodeID, a.ID, a.Mode, a.Stage, outcome, sqlState, a.ServerSample(), failures, a.Budget, a.Worker, a.MoveStamp, a.Gate, a.Fetch, a.Prepare,
+	log("node snapshot phases: node_id=%d trace=%s mode=%s response=%s phase=%s result=%s sqlstate=%s server_sample=%s failure_streak=%d budget_ms=%s worker_wait_ms=%s move_stamp_ms=%s gate_wait_ms=%s fetch_total_ms=%s prepare_ms=%s conn_acquire_ms=%s ttfb_elapsed_ms=%s headers_wait_ms=%s body_read_ms=%s body_read=%s decoded_body_bytes=%s envelope_ms=%s decode_ms=%s expand_ms=%s legacy_ms=%s writer_wait_ms=%s merge_ms=%s accounting_conflicts=%d accounting_retries=%d",
+		nodeID, a.ID, a.Mode, a.Response, a.Stage, outcome, sqlState, a.ServerSample(), failures, a.Budget, a.Worker, a.MoveStamp, a.Gate, a.Fetch, a.Prepare,
 		snapshotdiag.Duration(a.Connection.Load()), snapshotdiag.Duration(a.FirstByte.Load()), a.Headers, a.Body,
-		snapshotdiag.Count(a.Bytes, a.Body != 0), a.Envelope, a.Decode, a.Expand, a.Legacy, a.WriterWait, a.Merge, a.AccountingConflicts, a.AccountingRetries)
+		a.BodyRead, snapshotdiag.Count(a.Bytes, a.Body != 0), a.Envelope, a.Decode, a.Expand, a.Legacy, a.WriterWait, a.Merge, a.AccountingConflicts, a.AccountingRetries)
 }
 
 // Whether this sync can perform the "first clean adoption" that
