@@ -1,11 +1,14 @@
+import { useId } from 'react';
 import { NativeSelect } from '@/components/form/NativeSelect';
 import { useTranslation } from 'react-i18next';
-import { AutoComplete, Input, InputNumber, Switch } from 'antd';
+import { AutoComplete, Button, Form, Input, InputNumber, Space, Switch } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
 import { useFormContext, useWatch } from 'react-hook-form';
 
 import { XhttpDownloadForm } from '@/lib/xray/forms/transport/XhttpDownloadForm';
 import { HeaderMapEditor } from '@/components/form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
+import { RandomUtil } from '@/utils';
 import {
   XHttpChunkSizeSchema,
   xhttpUplinkMethods,
@@ -28,6 +31,7 @@ function antdValidatorToRhf(fn: (rule: unknown, value: unknown) => Promise<void>
 
 export default function XhttpForm() {
   const { t } = useTranslation();
+  const uid = useId();
   const { control, getValues, setValue } = useFormContext();
   const xhttpMode = useWatch({ control, name: 'streamSettings.xhttpSettings.mode' }) as
     | string
@@ -86,9 +90,22 @@ export default function XhttpForm() {
       <FormField name={['streamSettings', 'xhttpSettings', 'host']} label={t('host')}>
         <Input />
       </FormField>
-      <FormField name={['streamSettings', 'xhttpSettings', 'path']} label={t('path')}>
-        <Input />
-      </FormField>
+      <Form.Item htmlFor={`${uid}-path`} label={t('path')}>
+        <Space.Compact block style={{ display: 'flex' }}>
+          <FormField name={['streamSettings', 'xhttpSettings', 'path']} noStyle>
+            <Input id={`${uid}-path`} style={{ flex: 1 }} />
+          </FormField>
+          <Button
+            aria-label={t('regenerate')}
+            icon={<ReloadOutlined aria-hidden />}
+            onClick={() =>
+              setValue('streamSettings.xhttpSettings.path', RandomUtil.randomURLPath(), {
+                shouldDirty: true,
+              })
+            }
+          />
+        </Space.Compact>
+      </Form.Item>
       <FormField
         name={['streamSettings', 'xhttpSettings', 'mode']}
         label={t('pages.inbounds.info.mode')}
