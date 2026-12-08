@@ -344,7 +344,13 @@ jobs:
       - name: PostgreSQL serving snapshot and independent presence regressions
         run: |
           set -o pipefail
-          tests=(TestServingSnapshotMembershipTokensAndFallback TestNodePresenceFencesAndCoverage TestNodePresenceSurvivesPostgresAccountingFailure)
+          tests=(
+            TestServingSnapshotMembershipTokensAndFallback
+            TestServingSnapshotReusesStructureAcrossLifecycleChanges
+            TestServingSnapshotNegotiatedLifecycleAccounting
+            TestNodePresenceFencesAndCoverage
+            TestNodePresenceSurvivesPostgresAccountingFailure
+          )
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-serving-presence.log
           for test in "${tests[@]}"; do
