@@ -61,8 +61,9 @@ func TestBlockedNodeConfigAllowsRepeatedDurableAccounting(t *testing.T) {
 		case "/panel/api/inbounds/trafficSnapshot":
 			wire := runtime.NodeTrafficSnapshotV1{
 				Version: 1, Revision: "blocked-config",
-				InboundTraffic: []runtime.NodeInboundTraffic{{ID: 41}},
-				Clients:        []runtime.NodeClientTraffic{{ID: 1, InboundID: 41, Email: email, Up: usage.Load(), Enable: false}},
+				InboundTraffic: []runtime.NodeInboundTraffic{{ID: 41, Up: usage.Load()}},
+				Clients:        []runtime.NodeClientTraffic{{ID: 1, InboundID: 41, Email: email, Up: usage.Load(), LastOnline: usage.Load(), Enable: false}},
+				OnlineEmails:   []string{email, "unverified"},
 			}
 			if r.URL.Query().Get("revision") == "" {
 				wire.Structure = &runtime.NodeSnapshotStructure{
@@ -126,30 +127,33 @@ func TestBlockedNodeConfigAllowsRepeatedDurableAccounting(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("configuration update did not reach the peer")
 	}
+	waitForAccounting := func() {
+		t.Helper()
+		for until := time.Now().Add(4 * time.Second); ; {
+			job.dispatch.Lock()
+			polling := job.polls[node.Id].busy
+			job.dispatch.Unlock()
+			if !polling {
+				return
+			}
+			if time.Now().After(until) {
+				t.Fatal("accounting publication did not finish")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	waitForAccounting()
 	for _, want := range []int64{100, 175} {
 		usage.Store(want)
-		deadline := time.NewTimer(4 * time.Second)
-		ticker := time.NewTicker(10 * time.Millisecond)
-		for {
-			job.Run()
-			var got xray.ClientTraffic
-			if err := db.Where("email = ?", email).Take(&got).Error; err != nil {
-				t.Fatal(err)
-			}
-			if got.Up == want {
-				if got.Total != 500 || !got.Enable {
-					t.Fatalf("snapshot regained lifecycle authority: %+v", got)
-				}
-				break
-			}
-			select {
-			case <-deadline.C:
-				t.Fatalf("accounting stalled behind config: got %d, want %d", got.Up, want)
-			case <-ticker.C:
-			}
+		job.Run()
+		waitForAccounting()
+		var got xray.ClientTraffic
+		if err := db.Where("email = ?", email).Take(&got).Error; err != nil {
+			t.Fatal(err)
 		}
-		ticker.Stop()
-		deadline.Stop()
+		if got.Up != want || got.Total != 500 || !got.Enable {
+			t.Fatalf("unexpected accounting while config is blocked: got %+v, want %d bytes and unchanged lifecycle", got, want)
+		}
 	}
 	var baseline model.NodeClientTraffic
 	if err := db.Where("node_id = ? AND email = ?", node.Id, email).Take(&baseline).Error; err != nil || baseline.Up != 175 {
@@ -157,6 +161,17 @@ func TestBlockedNodeConfigAllowsRepeatedDurableAccounting(t *testing.T) {
 	}
 	if got := updates.Load(); got != 1 {
 		t.Fatalf("concurrent config requests: %d", got)
+	}
+	active, speed := job.clientSpeedSnapshot(time.Now())
+	if len(active) != 1 || active[0] != email || len(speed) != 1 || speed[0].Email != email || speed[0].Up <= 0 {
+		t.Fatalf("delta publication during blocked config: active=%v speed=%+v", active, speed)
+	}
+	rows, err := job.inboundService.GetActiveClientTraffics(active)
+	if err != nil || len(rows) != 1 || rows[0].LastOnline != 175 || rows[0].Up != 175 {
+		t.Fatalf("active-client metrics during blocked config: rows=%+v err=%v", rows, err)
+	}
+	if err := db.Take(inbound, inbound.Id).Error; err != nil || inbound.Up != 175 {
+		t.Fatalf("inbound counters stalled: inbound=%+v err=%v", inbound, err)
 	}
 }
 

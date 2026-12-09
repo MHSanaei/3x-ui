@@ -559,7 +559,7 @@ func (s *InboundService) mergeNodeTraffic(ctx context.Context, nodeID int, snap 
 	return s.mergeNodeTrafficWithAuthority(ctx, nodeID, snap, dirty, justPushed, sampledNode, poll, observedAt, stamp, nil, nil)
 }
 
-func (s *InboundService) mergeNodeTrafficWithAuthority(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time, stamp *NodeMovePollStamp, authority *NodeSnapshotAuthority, publish func()) (bool, error) {
+func (s *InboundService) mergeNodeTrafficWithAuthority(ctx context.Context, nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool, sampledNode *model.Node, poll *xray.NodeOnlinePoll, observedAt time.Time, stamp *NodeMovePollStamp, authority *NodeSnapshotAuthority, publish func(*runtime.TrafficSnapshot)) (bool, error) {
 	var structuralChange bool
 	generation := database.ConnectionGeneration()
 	diagnostic := snapshotdiag.From(ctx)
@@ -595,12 +595,13 @@ func (s *InboundService) mergeNodeTrafficWithAuthority(ctx context.Context, node
 			}
 			var mergeErr error
 			attemptSnapshot := cloneNodeAccountingInput(snap)
+			replay.retrying = attempt != 0
 			structuralChange, mergeErr = s.setRemoteTrafficObserved(ctx, nodeID, attemptSnapshot, dirty, justPushed, sampledNode, poll, observedAt, &replay, authority)
 			if mergeErr == nil && snap != nil {
 				publishNodeAccountingInput(snap, attemptSnapshot)
 			}
-			if mergeErr == nil && authority != nil && authority.applied && publish != nil && ctx.Err() == nil {
-				publish()
+			if mergeErr == nil && authority != nil && authority.metrics != nil && publish != nil && ctx.Err() == nil {
+				publish(authority.metrics)
 			}
 			return mergeErr
 		}, true)
@@ -827,7 +828,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		authority = stamps[0]
 	}
 	if authority != nil {
-		authority.applied = false
+		authority.metrics = nil
 		reset, err := authority.lockReset()
 		if err != nil {
 			return false, err
@@ -837,13 +838,15 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			return false, ErrIneligibleNodeSnapshot
 		}
 		if !authority.permitsConfig(nodeRow) {
-			if err := mergeFencedNodeUsage(ctx, db, sampledNode, snap, authority); err != nil {
+			if replay != nil && replay.retrying {
+				return false, ErrStaleNodeAccountingSnapshot
+			}
+			metrics, err := mergeFencedNodeUsage(ctx, db, sampledNode, nodeRow, snap, authority.configured, poll, observedAt)
+			if err != nil {
 				return false, err
 			}
+			authority.metrics = metrics
 			authority.observedFresh(nodeRow)
-			if poll != nil {
-				s.FailNodeOnlinePoll(*poll, "skipped")
-			}
 			return false, nil
 		}
 	}
@@ -856,13 +859,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	nodeRow.Id = nodeID
 	unmanagedTag := unmanagedTagPredicate(&nodeRow)
 	selfKey := effectiveNodeKey(&model.Node{Id: nodeID, Guid: nodeRow.Guid})
-	guidShared := nodeRow.Guid != "" && selfKey != nodeRow.Guid
-	originGuidFor := func(snapIb *model.Inbound) string {
-		if snapIb.OriginNodeGuid != "" && snapIb.OriginNodeGuid != nodeRow.Guid && len(snapIb.OriginNodeGuid) <= maxPanelGuidLen {
-			return snapIb.OriginNodeGuid
-		}
-		return selfKey
-	}
+	originGuidFor := func(ib *model.Inbound) string { return nodeSnapshotOriginKey(ib, nodeRow.Guid, selfKey) }
 
 	var tx *gorm.DB
 	var txStarted time.Time
@@ -2005,7 +2002,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			}
 			return structuralChange, nil
 		}
-		authority.applied = true
 	}
 	if len(adoptedInbounds) > 0 || len(sweptTags) > 0 {
 		if mgr := runtime.GetManager(); mgr != nil {
@@ -2030,12 +2026,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 
 	ownOnlineTotal := reportedOwnOnlineTotal(snap, nodeRow.Guid)
-	_, ownOnlineReported := snap.OnlineTree[nodeRow.Guid]
-	available := ownOnlineReported || len(snap.OnlineTree) == 0 && snap.OnlineEmails != nil
 	var missingOnlineReason string
-	if !available || slices.Contains(snap.ActiveInboundTree[nodeRow.Guid], xray.PartialInboundActivityTag) {
-		missingOnlineReason = "unavailable"
-	}
 
 	// The online report outlives this merge, so it is cut first to the node's own clients.
 	if len(snap.OnlineTree) > 0 || len(snap.OnlineEmails) > 0 {
@@ -2050,6 +2041,32 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
+	publishNodeSnapshotOnline(ctx, poll, snap, nodeRow, tagToCentral, observedAt, ownOnlineTotal, missingOnlineReason)
+	if authority != nil {
+		authority.metrics = snap
+	}
+	return structuralChange, nil
+}
+
+func nodeSnapshotOriginKey(ib *model.Inbound, nodeGuid, selfKey string) string {
+	if ib.OriginNodeGuid != "" && ib.OriginNodeGuid != nodeGuid && len(ib.OriginNodeGuid) <= maxPanelGuidLen {
+		return ib.OriginNodeGuid
+	}
+	return selfKey
+}
+
+func publishNodeSnapshotOnline(ctx context.Context, poll *xray.NodeOnlinePoll, snap *runtime.TrafficSnapshot, nodeRow model.Node,
+	tagToCentral map[string]*model.Inbound, observedAt time.Time, ownOnlineTotal int, missingOnlineReason string,
+) {
+	nodeID := nodeRow.Id
+	selfKey := effectiveNodeKey(&nodeRow)
+	guidShared := nodeRow.Guid != "" && selfKey != nodeRow.Guid
+	originGuidFor := func(ib *model.Inbound) string { return nodeSnapshotOriginKey(ib, nodeRow.Guid, selfKey) }
+	_, ownOnlineReported := snap.OnlineTree[nodeRow.Guid]
+	available := ownOnlineReported || len(snap.OnlineTree) == 0 && snap.OnlineEmails != nil
+	if missingOnlineReason == "" && (!available || slices.Contains(snap.ActiveInboundTree[nodeRow.Guid], xray.PartialInboundActivityTag)) {
+		missingOnlineReason = "unavailable"
+	}
 	if process := currentXrayProcess(); process != nil {
 		hostedGuids := activeInboundGuidKeys(snap.Inbounds, tagToCentral, originGuidFor)
 		tree := snap.OnlineTree
@@ -2094,8 +2111,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			poll.Publish(process, tree, activeTree, selfKey, ownOnlineTotal, observedAt, missingOnlineReason)
 		}
 	}
-
-	return structuralChange, nil
 }
 
 func (*InboundService) BeginNodeOnlinePoll(nodeID int) xray.NodeOnlinePoll {

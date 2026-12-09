@@ -437,6 +437,23 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL scheduled Node accounting and configuration
+        run: |
+          set -o pipefail
+          required=(
+            TestBlockedNodeConfigAllowsRepeatedDurableAccounting
+            TestNodeConfigCapacityLeavesAccountingAdmissionAvailable
+            TestScheduledReconcileQueuesBehindForeground
+            TestScheduledSnapshotKeepsUsageWhenDirtyClearsDuringFetch
+            TestScheduledSnapshotKeepsCanonicalSharedCounter
+            TestScheduledSnapshotPostgresDoesNotReplayFencedUsage
+          )
+          pattern=$(IFS='|'; echo "${required[*]}")
+          go test -p=1 ./internal/web/service ./internal/web/job -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-scheduled.log
+          for test in "${required[@]}"; do
+            grep -q "^--- PASS: $test " /tmp/postgres-node-scheduled.log
+          done
+
       - name: PostgreSQL inbound move reservations
         run: |
           set -o pipefail

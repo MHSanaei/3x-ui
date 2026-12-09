@@ -82,7 +82,7 @@ func (j *NodeTrafficSyncJob) syncConfig(ctx context.Context, mgr *runtime.Manage
 		j.structural.set()
 		logger.Debugf("node configuration applied: node_id=%d generation=%d elapsed_ms=%d", node.Id, node.ConfigDirtyAt, time.Since(started).Milliseconds())
 	case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, service.ErrNodeReconcileSuperseded) &&
-		!errors.Is(err, service.ErrNodeReconcileTurnBusy) && !service.OnlyNodeReconcileCoolingDown(err):
+		!service.OnlyNodeReconcileCoolingDown(err):
 		logger.Warningf("node configuration reconcile: node_id=%d generation=%d elapsed_ms=%d: %v", node.Id, node.ConfigDirtyAt, time.Since(started).Milliseconds(), err)
 	}
 }

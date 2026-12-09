@@ -57,20 +57,6 @@ const (
 func reserveNodeConfigTurn(nodeID, inboundID int, work nodeConfigWork) *nodeConfigTurn {
 	nodeConfigDispatchMu.Lock()
 	defer nodeConfigDispatchMu.Unlock()
-	return reserveNodeConfigTurnLocked(nodeID, inboundID, work)
-}
-
-// Background reconciliation leaves already-admitted foreground work in place.
-func tryNodeReconcileTurn(nodeID int) *nodeConfigTurn {
-	nodeConfigDispatchMu.Lock()
-	defer nodeConfigDispatchMu.Unlock()
-	if nodeConfigDispatch[nodeID] != nil {
-		return nil
-	}
-	return reserveNodeConfigTurnLocked(nodeID, 0, nodeFullReconcile)
-}
-
-func reserveNodeConfigTurnLocked(nodeID, inboundID int, work nodeConfigWork) *nodeConfigTurn {
 	q := nodeConfigDispatch[nodeID]
 	if q == nil {
 		q = &nodeConfigQueue{}

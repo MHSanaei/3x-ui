@@ -16,10 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-var (
-	ErrNodeReconcileSuperseded = errors.New("node configuration changed during reconciliation")
-	ErrNodeReconcileTurnBusy   = errors.New("node configuration turn is busy")
-)
+var ErrNodeReconcileSuperseded = errors.New("node configuration changed during reconciliation")
 
 // NodeConfigFence is shared by a peer's two scheduled workers. Transitions
 // run on the traffic writer, with all remote I/O between the transitions.
@@ -42,7 +39,8 @@ type NodeSnapshotAuthority struct {
 	reset      *nodeResetDelivery
 	resetEpoch uint64
 	adopt      bool
-	applied    bool
+	metrics    *runtime.TrafficSnapshot
+	configured [][]model.Client
 }
 
 func loadCurrentNodeScope(ctx context.Context, node *model.Node) (model.Node, error) {
@@ -128,21 +126,26 @@ func loadLockedNodeScope(tx *gorm.DB, sampled *model.Node) (model.Node, error) {
 	return row, err
 }
 
-// MergeScheduledNodeTraffic publishes speeds only for an authoritative commit.
-// The initial adoption marker is committed with the same authority check.
+// MergeScheduledNodeTraffic publishes verified metrics after accounting commits.
+// Adoption requires separate configuration authority.
 func (s *InboundService) MergeScheduledNodeTraffic(ctx context.Context, node *model.Node, snap *runtime.TrafficSnapshot,
-	poll xray.NodeOnlinePoll, observedAt time.Time, move NodeMovePollStamp, authority NodeSnapshotAuthority, adopt bool, publish func(),
+	poll xray.NodeOnlinePoll, observedAt time.Time, move NodeMovePollStamp, authority NodeSnapshotAuthority, adopt bool, publish func(*runtime.TrafficSnapshot),
 ) (bool, error) {
 	authority.adopt = adopt
+	if !authority.MayAdopt() {
+		authority.configured = parseFencedUsageClients(snap)
+	}
 	return s.mergeNodeTrafficWithAuthority(ctx, node.Id, snap, false, false, node, &poll, observedAt, &move, &authority, publish)
 }
 
 func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtime.Manager, sampled *model.Node, fence *NodeConfigFence) (bool, error) {
-	turn := tryNodeReconcileTurn(sampled.Id)
-	if turn == nil {
-		return false, ErrNodeReconcileTurnBusy
-	}
+	// Reserve only after receiving a configuration worker. Earlier foreground
+	// work keeps its order, while later deltas can converge through this turn.
+	turn := reserveNodeConfigTurn(sampled.Id, 0, nodeFullReconcile)
 	defer turn.release()
+	if !turn.wait(ctx) {
+		return false, ctx.Err()
+	}
 	node, err := loadCurrentNodeScope(ctx, sampled)
 	if err != nil {
 		return false, err

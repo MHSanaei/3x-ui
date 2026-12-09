@@ -649,8 +649,9 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		if !prepareStarted.IsZero() && diagnostic.Prepare == 0 {
 			diagnostic.Prepare = snapshotdiag.Measure(time.Since(prepareStarted))
 		}
-		actionable := outcome != "success" && outcome != "canceled" && outcome != "ineligible" && outcome != "stale_move"
-		warn := state.snapshotSampling.Finish(outcome == "success", actionable)
+		acquired := outcome == "success" || outcome == "partial_accounting"
+		actionable := !acquired && outcome != "canceled" && outcome != "ineligible" && outcome != "stale_move"
+		warn := state.snapshotSampling.Finish(acquired, actionable)
 		if warn || diagnostic.Selected {
 			logNodeSnapshotAttempt(n.Id, outcome, sqlState, diagnostic, state.snapshotSampling.Failures(), warn)
 		}
@@ -721,8 +722,8 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 	}
 	diagnostic.Prepare = snapshotdiag.Measure(time.Since(prepareStarted))
 	diagnostic.Stage = "writer_wait"
-	changed, err := j.inboundService.MergeScheduledNodeTraffic(pollCtx, n, snap, onlinePoll, fetchedAt, stamp, authority, syncCanAdopt, func() {
-		j.recordNodeClientSpeed(pollCtx, n.Id, snap, time.Now())
+	changed, err := j.inboundService.MergeScheduledNodeTraffic(pollCtx, n, snap, onlinePoll, fetchedAt, stamp, authority, syncCanAdopt, func(metrics *runtime.TrafficSnapshot) {
+		j.recordNodeClientSpeed(pollCtx, n.Id, metrics, time.Now())
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrStaleInboundMovePoll) {
@@ -739,9 +740,14 @@ func (j *NodeTrafficSyncJob) syncOne(pollCtx context.Context, mgr *runtime.Manag
 		fail("merge")
 		return
 	}
+	if diagnostic.AccountingFenced && (diagnostic.AccountingVerified == 0 || diagnostic.AccountingDeferred > 0) {
+		outcome = "partial_accounting"
+	}
 	report()
-	state.lastAccounting = time.Now()
-	if state.consecutiveSnapshotFailures > 0 {
+	if !diagnostic.AccountingFenced || diagnostic.AccountingVerified > 0 {
+		state.lastAccounting = time.Now()
+	}
+	if state.consecutiveSnapshotFailures > 0 && outcome == "success" {
 		logger.Infof("node traffic sync recovered: node_id=%d failed_fetches=%d accounting_at=%s",
 			n.Id, state.consecutiveSnapshotFailures, state.lastAccounting.Format(time.RFC3339))
 		state.consecutiveSnapshotFailures = 0
@@ -838,10 +844,10 @@ func logNodeSnapshotAttempt(nodeID int, outcome, sqlState string, a *snapshotdia
 	if warn {
 		log = logger.Warningf
 	}
-	log("node snapshot phases: node_id=%d trace=%s mode=%s response=%s phase=%s result=%s sqlstate=%s server_sample=%s failure_streak=%d budget_ms=%s worker_wait_ms=%s move_stamp_ms=%s gate_wait_ms=%s fetch_total_ms=%s prepare_ms=%s conn_acquire_ms=%s ttfb_elapsed_ms=%s headers_wait_ms=%s body_read_ms=%s body_read=%s decoded_body_bytes=%s envelope_ms=%s decode_ms=%s expand_ms=%s legacy_ms=%s writer_wait_ms=%s merge_ms=%s accounting_conflicts=%d accounting_retries=%d",
+	log("node snapshot phases: node_id=%d trace=%s mode=%s response=%s phase=%s result=%s sqlstate=%s server_sample=%s failure_streak=%d budget_ms=%s worker_wait_ms=%s move_stamp_ms=%s gate_wait_ms=%s fetch_total_ms=%s prepare_ms=%s conn_acquire_ms=%s ttfb_elapsed_ms=%s headers_wait_ms=%s body_read_ms=%s body_read=%s decoded_body_bytes=%s envelope_ms=%s decode_ms=%s expand_ms=%s legacy_ms=%s writer_wait_ms=%s merge_ms=%s accounting_conflicts=%d accounting_retries=%d accounting_fenced=%t accounting_verified=%d accounting_deferred=%d",
 		nodeID, a.ID, a.Mode, a.Response, a.Stage, outcome, sqlState, a.ServerSample(), failures, a.Budget, a.Worker, a.MoveStamp, a.Gate, a.Fetch, a.Prepare,
 		snapshotdiag.Duration(a.Connection.Load()), snapshotdiag.Duration(a.FirstByte.Load()), a.Headers, a.Body,
-		a.BodyRead, snapshotdiag.Count(a.Bytes, a.Body != 0), a.Envelope, a.Decode, a.Expand, a.Legacy, a.WriterWait, a.Merge, a.AccountingConflicts, a.AccountingRetries)
+		a.BodyRead, snapshotdiag.Count(a.Bytes, a.Body != 0), a.Envelope, a.Decode, a.Expand, a.Legacy, a.WriterWait, a.Merge, a.AccountingConflicts, a.AccountingRetries, a.AccountingFenced, a.AccountingVerified, a.AccountingDeferred)
 }
 
 // Whether this sync can perform the "first clean adoption" that
