@@ -323,6 +323,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappLocalProxyAuth": {
         "type": "string"
       },
+      "subHappNewDomain": {
+        "type": "string"
+      },
       "subHappNewUrl": {
         "type": "string"
       },
@@ -769,6 +772,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappExcludeRoutes",
       "subHappFallbackUrl",
       "subHappLocalProxyAuth",
+      "subHappNewDomain",
       "subHappNewUrl",
       "subHappNoLimit",
       "subHappNotificationExpire",
@@ -1235,6 +1239,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappLocalProxyAuth": {
         "type": "string"
       },
+      "subHappNewDomain": {
+        "type": "string"
+      },
       "subHappNewUrl": {
         "type": "string"
       },
@@ -1691,6 +1698,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappExcludeRoutes",
       "subHappFallbackUrl",
       "subHappLocalProxyAuth",
+      "subHappNewDomain",
       "subHappNewUrl",
       "subHappNoLimit",
       "subHappNotificationExpire",

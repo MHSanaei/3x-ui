@@ -26,6 +26,7 @@ func TestApplyCommonHeaders_HappClientHeaders(t *testing.T) {
 	cfg := HappConfig{
 		AutoDetect:          true,
 		ProviderId:          "pid-test-123",
+		NewDomain:           "new.example.com:2096",
 		NewUrl:              "https://new.example.com/sub",
 		FallbackUrl:         "https://backup.example.com/sub",
 		SubInfoColor:        "primary",
@@ -69,6 +70,9 @@ func TestApplyCommonHeaders_HappClientHeaders(t *testing.T) {
 	}
 	if h.Get("ProviderID") != "pid-test-123" {
 		t.Fatalf("ProviderID = %q, want pid-test-123", h.Get("ProviderID"))
+	}
+	if h.Get("New-Domain") != "new.example.com:2096" {
+		t.Fatalf("New-Domain = %q, want new.example.com:2096", h.Get("New-Domain"))
 	}
 	if h.Get("New-Url") != "https://new.example.com/sub" {
 		t.Fatalf("New-Url = %q", h.Get("New-Url"))
@@ -142,6 +146,9 @@ func TestApplyHappHeaders_Gating(t *testing.T) {
 	cfg := HappConfig{
 		AutoDetect:  true,
 		ProviderId:  "pid-secret",
+		NewDomain:   "new.example.com",
+		NewUrl:      "https://new.example.com/sub/abc",
+		FallbackUrl: "https://backup.example.com/sub/abc",
 		SubInfoText: "Banner",
 		TunMode:     "system",
 	}
@@ -157,6 +164,11 @@ func TestApplyHappHeaders_Gating(t *testing.T) {
 
 		if got := recorder.Header().Get("ProviderID"); got != "" {
 			t.Fatalf("ProviderID emitted to non-Happ client: %q", got)
+		}
+		for _, hdr := range []string{"New-Domain", "New-Url", "Fallback-Url"} {
+			if got := recorder.Header().Get(hdr); got != "" {
+				t.Fatalf("%s emitted to non-Happ client: %q", hdr, got)
+			}
 		}
 		if got := recorder.Header().Get("Sub-Info-Text"); got != "" {
 			t.Fatalf("Sub-Info-Text emitted to non-Happ client: %q", got)
@@ -180,6 +192,11 @@ func TestApplyHappHeaders_Gating(t *testing.T) {
 
 		if got := recorder.Header().Get("ProviderID"); got != "" {
 			t.Fatalf("ProviderID emitted when AutoDetect is false: %q", got)
+		}
+		for _, hdr := range []string{"New-Domain", "New-Url", "Fallback-Url"} {
+			if got := recorder.Header().Get(hdr); got != "" {
+				t.Fatalf("%s emitted when AutoDetect is false: %q", hdr, got)
+			}
 		}
 		if got := recorder.Header().Get("Sub-Info-Text"); got != "" {
 			t.Fatalf("Sub-Info-Text emitted when AutoDetect is false: %q", got)
@@ -381,4 +398,47 @@ func TestApplyHappHeaders_LocalProxyAuth(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyHappHeaders_SanitizesMigrationHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("strips CR/LF and outer whitespace", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ApplyHappHeaders(ctx, HappConfig{
+			AutoDetect:  true,
+			NewDomain:   " new.example.com\r\nX-Injected: 1 ",
+			NewUrl:      " https://new.example.com/sub/abc\r\n ",
+			FallbackUrl: " https://backup.example.com/sub/abc\n ",
+		}, true)
+
+		h := recorder.Header()
+		if got := h.Get("New-Domain"); got != "new.example.comX-Injected: 1" {
+			t.Fatalf("New-Domain = %q", got)
+		}
+		if got := h.Get("New-Url"); got != "https://new.example.com/sub/abc" {
+			t.Fatalf("New-Url = %q", got)
+		}
+		if got := h.Get("Fallback-Url"); got != "https://backup.example.com/sub/abc" {
+			t.Fatalf("Fallback-Url = %q", got)
+		}
+	})
+
+	t.Run("whitespace-only values omit headers", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ApplyHappHeaders(ctx, HappConfig{
+			AutoDetect:  true,
+			NewDomain:   "   \r\n ",
+			NewUrl:      "   ",
+			FallbackUrl: "\t\n",
+		}, true)
+
+		for _, hdr := range []string{"New-Domain", "New-Url", "Fallback-Url"} {
+			if _, present := recorder.Header()[hdr]; present {
+				t.Fatalf("%s must be omitted for whitespace-only value", hdr)
+			}
+		}
+	})
 }

@@ -9,6 +9,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import type { AllSetting } from '@/models/setting';
+import { RemarkTemplateField } from '@/components/form';
 import { SettingListItem } from '@/components/ui';
 import { buildHappPresetDeeplink } from './happPresets';
 import HappRoutingEditorModal from './HappRoutingEditorModal';
@@ -514,13 +515,26 @@ export default function HappSettingsContent({
 
                 <SettingListItem
                   paddings="small"
+                  title={t('pages.settings.subHappNewDomain')}
+                  description={t('pages.settings.subHappNewDomainDesc')}
+                >
+                  <Input
+                    value={allSetting.subHappNewDomain}
+                    placeholder="new-domain.com"
+                    onChange={(e) => updateSetting({ subHappNewDomain: e.target.value })}
+                  />
+                </SettingListItem>
+
+                <SettingListItem
+                  paddings="small"
                   title={t('pages.settings.subHappNewUrl')}
                   description={t('pages.settings.subHappNewUrlDesc')}
                 >
-                  <Input
+                  <RemarkTemplateField
                     value={allSetting.subHappNewUrl}
-                    placeholder="https://new-domain.com/sub/..."
-                    onChange={(e) => updateSetting({ subHappNewUrl: e.target.value })}
+                    placeholder="https://new-domain.com/sub/{{SUB_ID}}"
+                    onChange={(v) => updateSetting({ subHappNewUrl: v })}
+                    metadataOnly
                   />
                 </SettingListItem>
 
@@ -529,10 +543,11 @@ export default function HappSettingsContent({
                   title={t('pages.settings.subHappFallbackUrl')}
                   description={t('pages.settings.subHappFallbackUrlDesc')}
                 >
-                  <Input
+                  <RemarkTemplateField
                     value={allSetting.subHappFallbackUrl}
-                    placeholder="https://backup-domain.com/sub/..."
-                    onChange={(e) => updateSetting({ subHappFallbackUrl: e.target.value })}
+                    placeholder="https://backup-domain.com/sub/{{SUB_ID}}"
+                    onChange={(v) => updateSetting({ subHappFallbackUrl: v })}
+                    metadataOnly
                   />
                 </SettingListItem>
 

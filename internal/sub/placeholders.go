@@ -21,10 +21,12 @@ type subPlaceholderData struct {
 }
 
 type renderedSubMetadata struct {
-	Title      string
-	SupportURL string
-	ProfileURL string
-	Announce   string
+	Title           string
+	SupportURL      string
+	ProfileURL      string
+	Announce        string
+	HappNewURL      string
+	HappFallbackURL string
 }
 
 func renderSubPlaceholders(value string, data subPlaceholderData) string {
@@ -85,9 +87,14 @@ func (a *SUBController) metadataForSubRequest(getSubReq func() *SubService, subI
 	case service.SubProfileModeCustom:
 		profileURL = strings.TrimSpace(a.subProfileUrl)
 	}
+	var happNewURL, happFallbackURL string
+	if a.happConfig.AutoDetect {
+		happNewURL = a.happConfig.NewUrl
+		happFallbackURL = a.happConfig.FallbackUrl
+	}
 	var context remarkContext
 	var hasContext bool
-	if subMetadataUsesPlaceholders(a.subTitle, a.subSupportUrl, profileURL, a.subAnnounce) {
+	if subMetadataUsesPlaceholders(a.subTitle, a.subSupportUrl, profileURL, a.subAnnounce, happNewURL, happFallbackURL) {
 		var err error
 		subReq := getSubReq()
 		context, hasContext, err = subReq.subscriptionTemplateContextBySubID(subID)
@@ -95,14 +102,17 @@ func (a *SUBController) metadataForSubRequest(getSubReq func() *SubService, subI
 			logger.Warning("sub: load template contexts for subscription metadata:", err)
 		}
 	}
+	escapedData := subPlaceholderData{SubID: subID, Context: context, HasCtx: hasContext, Escape: true}
 	// Disabled modes ignore the retained custom URL and never fall back to the request URL.
-	profileURL = renderSubPlaceholders(profileURL, subPlaceholderData{SubID: subID, Context: context, HasCtx: hasContext, Escape: true})
+	profileURL = renderSubPlaceholders(profileURL, escapedData)
 	data := subPlaceholderData{SubID: subID, Context: context, HasCtx: hasContext}
 	return renderedSubMetadata{
-		Title:      renderSubPlaceholders(a.subTitle, data),
-		SupportURL: renderSubPlaceholders(a.subSupportUrl, subPlaceholderData{SubID: subID, Context: context, HasCtx: hasContext, Escape: true}),
-		ProfileURL: profileURL,
-		Announce:   renderSubPlaceholders(a.subAnnounce, data),
+		Title:           renderSubPlaceholders(a.subTitle, data),
+		SupportURL:      renderSubPlaceholders(a.subSupportUrl, escapedData),
+		ProfileURL:      profileURL,
+		Announce:        renderSubPlaceholders(a.subAnnounce, data),
+		HappNewURL:      renderSubPlaceholders(happNewURL, escapedData),
+		HappFallbackURL: renderSubPlaceholders(happFallbackURL, escapedData),
 	}
 }
 

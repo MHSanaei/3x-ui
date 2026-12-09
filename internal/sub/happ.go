@@ -13,6 +13,7 @@ var happUserAgentRegex = regexp.MustCompile(`(?i)\bhapp\b`)
 type HappConfig struct {
 	AutoDetect          bool
 	ProviderId          string
+	NewDomain           string
 	NewUrl              string
 	FallbackUrl         string
 	SubInfoColor        string
@@ -54,11 +55,14 @@ func ApplyHappHeaders(c *gin.Context, cfg HappConfig, isHapp bool) {
 	if cfg.ProviderId != "" {
 		c.Writer.Header().Set("ProviderID", strings.TrimSpace(cfg.ProviderId))
 	}
-	if cfg.NewUrl != "" {
-		c.Writer.Header().Set("New-Url", strings.TrimSpace(cfg.NewUrl))
+	if newDomain := sanitizeHeaderValue(cfg.NewDomain); newDomain != "" {
+		c.Writer.Header().Set("New-Domain", newDomain)
 	}
-	if cfg.FallbackUrl != "" {
-		c.Writer.Header().Set("Fallback-Url", strings.TrimSpace(cfg.FallbackUrl))
+	if newUrl := sanitizeHeaderValue(cfg.NewUrl); newUrl != "" {
+		c.Writer.Header().Set("New-Url", newUrl)
+	}
+	if fallbackUrl := sanitizeHeaderValue(cfg.FallbackUrl); fallbackUrl != "" {
+		c.Writer.Header().Set("Fallback-Url", fallbackUrl)
 	}
 	if text := sanitizeHeaderValue(cfg.SubInfoText); text != "" {
 		color := strings.TrimSpace(cfg.SubInfoColor)

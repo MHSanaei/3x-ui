@@ -139,6 +139,7 @@ var defaultValueMap = map[string]string{
 	"subHideSettings":             "false",
 	"subHappAutoDetect":           "false",
 	"subHappProviderId":           "",
+	"subHappNewDomain":            "",
 	"subHappNewUrl":               "",
 	"subHappFallbackUrl":          "",
 	"subHappSubInfoColor":         "blue",
@@ -1084,6 +1085,10 @@ func (s *SettingService) GetSubHappAutoDetect() (bool, error) {
 
 func (s *SettingService) GetSubHappProviderId() (string, error) {
 	return s.getString("subHappProviderId")
+}
+
+func (s *SettingService) GetSubHappNewDomain() (string, error) {
+	return s.getString("subHappNewDomain")
 }
 
 func (s *SettingService) GetSubHappNewUrl() (string, error) {

@@ -192,6 +192,25 @@ consider the subscription expired one second early. Apps format it in their own
 timezone; matching the panel timezone is needed to display the same month-end
 date. Cached subscription information changes only after the app refreshes it.
 
+### Happ migration and failover headers
+
+In **Settings → Subscription → Happ → Migration & App Management** (with
+`subHappAutoDetect` enabled and a Happ `Provider ID` configured), the panel can
+emit Happ's domain/URL migration and fallback headers for Happ clients across
+Raw, JSON, and Clash responses:
+
+- **`New-Domain`** (`subHappNewDomain`) — a bare `host` or `host:port` (without
+  scheme or path, e.g. `new.example.com` or `new.example.com:2096`). Happ
+  replaces only the host/port of the stored subscription URL while keeping each
+  client's path and Sub ID intact.
+- **`New-Url`** (`subHappNewUrl`) — a full replacement subscription URL.
+  Supports URL-escaped client identity tokens (`{{EMAIL}}`, `{{ID}}`,
+  `{{SHORT_ID}}`, `{{SUB_ID}}`, `{{TELEGRAM_ID}}`), for example
+  `https://new.example.com/sub/{{SUB_ID}}`.
+- **`Fallback-Url`** (`subHappFallbackUrl`) — a backup subscription URL used by
+  Happ when the primary URL is unreachable. Supports the same client identity
+  tokens as `New-Url`.
+
 ## Custom page templates
 
 Point `subThemeDir` at a folder containing a custom info-page template to brand

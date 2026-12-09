@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/mail"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -174,6 +175,7 @@ type AllSetting struct {
 	// Happ client customization settings (app-management / routing / UX).
 	SubHappAutoDetect          bool   `json:"subHappAutoDetect" form:"subHappAutoDetect"`
 	SubHappProviderId          string `json:"subHappProviderId" form:"subHappProviderId"`
+	SubHappNewDomain           string `json:"subHappNewDomain" form:"subHappNewDomain"`
 	SubHappNewUrl              string `json:"subHappNewUrl" form:"subHappNewUrl"`
 	SubHappFallbackUrl         string `json:"subHappFallbackUrl" form:"subHappFallbackUrl"`
 	SubHappSubInfoColor        string `json:"subHappSubInfoColor" form:"subHappSubInfoColor"`
@@ -326,6 +328,67 @@ func normalizeDomain(name, value string) (string, error) {
 	return domain, nil
 }
 
+// normalizeHostOrPort validates a bare host or host:port authority (such as Happ's New-Domain)
+// with no scheme, path, credentials, whitespace or control characters.
+func normalizeHostOrPort(name, value string) (string, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return "", nil
+	}
+	invalid := func() error {
+		return common.NewErrorf("%s must be a host or host:port without scheme or path: %s", name, value)
+	}
+	if strings.ContainsAny(raw, "/@?#\\") ||
+		strings.IndexFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return "", invalid()
+	}
+	if strings.HasPrefix(raw, "[") {
+		if strings.HasSuffix(raw, "]") {
+			ipStr := strings.ToLower(raw[1 : len(raw)-1])
+			if ip := net.ParseIP(ipStr); ip != nil && strings.Contains(ipStr, ":") {
+				return "[" + ipStr + "]", nil
+			}
+			return "", invalid()
+		}
+		host, port, err := net.SplitHostPort(raw)
+		if err != nil || !validDecimalPort(port) {
+			return "", invalid()
+		}
+		host = strings.ToLower(host)
+		if ip := net.ParseIP(host); ip == nil || !strings.Contains(host, ":") {
+			return "", invalid()
+		}
+		return net.JoinHostPort(host, port), nil
+	}
+	if ip := net.ParseIP(raw); ip != nil {
+		if strings.Contains(raw, ":") {
+			return "[" + strings.ToLower(raw) + "]", nil
+		}
+		return raw, nil
+	}
+	if strings.Contains(raw, ":") {
+		host, port, err := net.SplitHostPort(raw)
+		if err != nil || !validDecimalPort(port) {
+			return "", invalid()
+		}
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		if host == "" || strings.ContainsAny(host, ":[]") {
+			return "", invalid()
+		}
+		return host + ":" + port, nil
+	}
+	host := strings.TrimSuffix(strings.ToLower(raw), ".")
+	if host == "" || strings.ContainsAny(host, "[]") {
+		return "", invalid()
+	}
+	return host, nil
+}
+
+func validDecimalPort(port string) bool {
+	p, err := strconv.Atoi(port)
+	return err == nil && p >= 1 && p <= math.MaxUint16 && strconv.Itoa(p) == port
+}
+
 func (s *AllSetting) CheckValid() error {
 	for _, d := range []struct {
 		name  string
@@ -339,6 +402,12 @@ func (s *AllSetting) CheckValid() error {
 			return err
 		}
 		*d.value = domain
+	}
+
+	if happNewDomain, err := normalizeHostOrPort("Happ new domain", s.SubHappNewDomain); err != nil {
+		return err
+	} else {
+		s.SubHappNewDomain = happNewDomain
 	}
 
 	if s.WebListen != "" {
