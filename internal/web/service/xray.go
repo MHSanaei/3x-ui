@@ -1726,6 +1726,12 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		priorConfig = process.GetConfig()
 	}
 	configUnchanged := wasRunning && !unconfirmed && priorConfig.Equals(xrayConfig)
+	// A credential or peer the live runtime still grants but the desired config
+	// no longer does is a fresh-auth revoke. Confirmed API removals are excluded.
+	authLost := false
+	if wasRunning && !configUnchanged && !unconfirmed {
+		authLost = xray.AuthorizationLost(priorConfig, xrayConfig, process.AuthorizationRevoked)
+	}
 	// A refused candidate must not keep a client the operator revoked served.
 	if wasRunning && !requiresCutoff && !configUnchanged && !unconfirmed {
 		if s.restartDropsClients(xray.DropsServedClients(priorConfig, xrayConfig)) {
@@ -1753,7 +1759,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 	}()
 	refuse := func(err error) error {
-		if !wasRunning || (!unconfirmed && !requiresCutoff) {
+		if !wasRunning || (!unconfirmed && !requiresCutoff && !authLost) {
 			return err
 		}
 		// An RPC may already have changed the live handlers. A rejected cold

@@ -33,6 +33,9 @@ type LocalDeps struct {
 	InboundRemoved          func(tag string)
 	InboundMayHaveBeenAdded func(*xray.InboundConfig)
 	UserMayHaveBeenAdded    func(email string)
+	// UserRemoved reports a confirmed API removal, so authorization admission
+	// does not treat the removed credential as still granted.
+	UserRemoved func(tag, email string)
 }
 
 type Local struct {
@@ -510,10 +513,16 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 		return nil
 	}
 	return l.withUserAPI(func(api *xray.XrayAPI) error {
+		var err error
 		if ib.Protocol == model.WireGuard {
-			return api.RemoveWireguardUsers(ib.Tag, email)
+			err = api.RemoveWireguardUsers(ib.Tag, email)
+		} else {
+			err = api.RemoveUser(ib.Tag, email)
 		}
-		return api.RemoveUser(ib.Tag, email)
+		if err == nil && l.deps.UserRemoved != nil {
+			l.deps.UserRemoved(ib.Tag, email)
+		}
+		return err
 	})
 }
 
@@ -538,7 +547,15 @@ func (l *Local) RemoveUsers(ctx context.Context, ib *model.Inbound, emails []str
 		return errs
 	}
 	return l.withUserAPIBatch(len(emails), func(api *xray.XrayAPI) []error {
-		return api.RemoveUsers(ib.Tag, emails, localUserBatchConcurrency)
+		errs := api.RemoveUsers(ib.Tag, emails, localUserBatchConcurrency)
+		if l.deps.UserRemoved != nil {
+			for i, err := range errs {
+				if err == nil {
+					l.deps.UserRemoved(ib.Tag, emails[i])
+				}
+			}
+		}
+		return errs
 	})
 }
 

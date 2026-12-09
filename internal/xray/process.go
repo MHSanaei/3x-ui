@@ -210,10 +210,13 @@ type process struct {
 	servedEmails           map[string]struct{}
 	servedEmailLimit       int
 	servedEmailsIncomplete bool
-	configPath             string // if set, use this path instead of GetConfigPath() and remove on Stop
-	logWriter              *LogWriter
-	exitErr                error
-	startTime              time.Time
+	// revokedAuthorization records credentials a confirmed API removal took
+	// out of this core, so admission does not fail closed on them again.
+	revokedAuthorization map[string]struct{}
+	configPath           string // if set, use this path instead of GetConfigPath() and remove on Stop
+	logWriter            *LogWriter
+	exitErr              error
+	startTime            time.Time
 
 	intentionalStop atomic.Bool
 }
@@ -254,16 +257,20 @@ var (
 // Keep the initial roster plus a bounded number of dynamically served emails.
 const maxAdditionalServedEmails = 65_536
 
+// Bound the confirmed-revocation ledger; forgetting only fails closed again.
+const maxRevokedAuthorizations = 4_096
+
 // newProcess creates a new internal process struct for Xray.
 func newProcess(config *Config) *process {
 	emails := ClientEmails(config)
 	return &process{
-		version:          "Unknown",
-		config:           config,
-		servedEmails:     emails,
-		servedEmailLimit: len(emails) + maxAdditionalServedEmails,
-		logWriter:        NewLogWriter(),
-		startTime:        time.Now(),
+		version:              "Unknown",
+		config:               config,
+		servedEmails:         emails,
+		servedEmailLimit:     len(emails) + maxAdditionalServedEmails,
+		revokedAuthorization: make(map[string]struct{}),
+		logWriter:            NewLogWriter(),
+		startTime:            time.Now(),
 	}
 }
 
@@ -392,6 +399,36 @@ func (p *Process) RecordServedInbound(inbound *InboundConfig) {
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
 	}
+}
+
+// MarkInboundAuthorizationRevoked records a confirmed per-user API removal so
+// admission does not treat the removed credentials as still authorized.
+func (p *Process) MarkInboundAuthorizationRevoked(tag, email string) {
+	if p == nil || tag == "" || email == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.config.InboundConfigs {
+		inbound := &p.config.InboundConfigs[i]
+		if inbound.Tag != tag {
+			continue
+		}
+		for _, key := range authorizationKeysForEmail(inbound, email) {
+			if len(p.revokedAuthorization) >= maxRevokedAuthorizations {
+				clear(p.revokedAuthorization)
+			}
+			p.revokedAuthorization[key] = struct{}{}
+		}
+	}
+}
+
+// AuthorizationRevoked reports whether a confirmed removal already took the key out.
+func (p *Process) AuthorizationRevoked(key string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, revoked := p.revokedAuthorization[key]
+	return revoked
 }
 
 // HasServedInactiveEmail reports whether an email excluded from the desired

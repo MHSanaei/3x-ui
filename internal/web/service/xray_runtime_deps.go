@@ -29,5 +29,10 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 				process.RecordServedEmail(email)
 			}
 		},
+		UserRemoved: func(tag, email string) {
+			if process := currentXrayProcess(); process != nil {
+				process.MarkInboundAuthorizationRevoked(tag, email)
+			}
+		},
 	}
 }
