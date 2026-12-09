@@ -34,6 +34,7 @@ import {
   DeleteOutlined,
   DisconnectOutlined,
   DownloadOutlined,
+  CopyOutlined,
   EditOutlined,
   FilterOutlined,
   InfoCircleOutlined,
@@ -398,6 +399,7 @@ export default function ClientsPage() {
   const [togglingEmail, setTogglingEmail] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'add' | 'edit'>('add');
+  const [cloning, setCloning] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
   const [editingAttachedIds, setEditingAttachedIds] = useState<number[]>([]);
   const [editingExternalLinks, setEditingExternalLinks] = useState<ExternalLink[]>([]);
@@ -704,6 +706,7 @@ export default function ClientsPage() {
   }
 
   function onAdd() {
+    setCloning(false);
     setFormMode('add');
     setEditingClient(null);
     setEditingAttachedIds([]);
@@ -716,6 +719,7 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      setCloning(false);
       setFormMode('edit');
       // Paged list omits per-client secrets to keep the row payload tiny;
       // edit needs them, so fetch the full record first.
@@ -726,6 +730,25 @@ export default function ClientsPage() {
       setEditingAttachedIds([...ids]);
       setEditingExternalLinks(Array.isArray(full?.externalLinks) ? [...full.externalLinks] : []);
       setEditingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
+      setFormOpen(true);
+    },
+    [hydrate],
+  );
+
+  // Opens the add form seeded from an existing client's limits, expiry, group and
+  // attachments. Identity and credentials are generated fresh by the form.
+  const onClone = useCallback(
+    async (email: string) => {
+      const row = rowsByEmail.current.get(email);
+      if (!row) return;
+      const full = await hydrate(row.email);
+      setCloning(true);
+      setFormMode('add');
+      setEditingClient(full ? { ...row, ...full.client } : { ...row });
+      const ids = full?.inboundIds ?? (Array.isArray(row.inboundIds) ? row.inboundIds : []);
+      setEditingAttachedIds([...ids]);
+      setEditingExternalLinks(Array.isArray(full?.externalLinks) ? [...full.externalLinks] : []);
+      setEditingTunnelAllowedIPs({});
       setFormOpen(true);
     },
     [hydrate],
@@ -1082,7 +1105,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.actions'),
         key: 'actions',
-        width: 152,
+        width: 184,
         render: (_v, record) => (
           <ClientRowActions
             email={record.email}
@@ -1090,6 +1113,7 @@ export default function ClientsPage() {
             onShowInfo={onShowInfo}
             onResetTraffic={onResetTraffic}
             onEdit={onEdit}
+            onClone={onClone}
             onDelete={onDelete}
           />
         ),
@@ -1899,6 +1923,16 @@ export default function ClientsPage() {
                                               onClick: () => onEdit(row.email),
                                             },
                                             {
+                                              key: 'clone',
+                                              label: (
+                                                <>
+                                                  <CopyOutlined aria-hidden />{' '}
+                                                  {t('pages.inbounds.clone')}
+                                                </>
+                                              ),
+                                              onClick: () => onClone(row.email),
+                                            },
+                                            {
                                               key: 'delete',
                                               danger: true,
                                               label: (
@@ -1957,7 +1991,8 @@ export default function ClientsPage() {
           <ClientFormModal
             open={formOpen}
             mode={formMode}
-            client={editingClient}
+            cloneOf={cloning ? editingClient : null}
+            client={cloning ? null : editingClient}
             attachedIds={editingAttachedIds}
             attachedExternalLinks={editingExternalLinks}
             tunnelAllowedIPs={editingTunnelAllowedIPs}
