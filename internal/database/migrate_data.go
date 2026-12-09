@@ -186,6 +186,9 @@ func copyMigrationData(src, dst *gorm.DB) error {
 			totalRows += n
 			log.Printf("  %-32s %d rows", reflect.TypeOf(m).Elem().Name(), n)
 		}
+		if err := installAndBackfillClientInboundIncarnations(tx); err != nil {
+			return err
+		}
 		return restartInboundMoveSequence(tx)
 	})
 	if txErr != nil {
@@ -276,7 +279,7 @@ func copyAllModels(src, dst *gorm.DB) error {
 			return fmt.Errorf("copy %T: %w", m, err)
 		}
 	}
-	return nil
+	return initializeClientInboundIncarnations(dst)
 }
 
 func copyTable(src, dst *gorm.DB, mdl any) (int, error) {

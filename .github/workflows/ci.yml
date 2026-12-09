@@ -122,6 +122,15 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL legacy membership upgrade and admission
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestClientInboundIncarnation(Upgrade|FailureBlocksPublication)$' -count=1 -v | tee /tmp/postgres-membership-incarnations.log
+          grep -q '^--- PASS: TestClientInboundIncarnationFailureBlocksPublication ' /tmp/postgres-membership-incarnations.log
+          for fixture in pre-column mixed; do
+            grep -q "^    --- PASS: TestClientInboundIncarnationUpgrade/$fixture " /tmp/postgres-membership-incarnations.log
+          done
+
       - name: PostgreSQL maintenance fencing and recovery
         run: |
           set -o pipefail
@@ -871,7 +880,7 @@ jobs:
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
-              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
+              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations"],
               "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
@@ -881,7 +890,7 @@ jobs:
               ],
           }
           postgres = {
-              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
+              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations"],
               "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
@@ -891,6 +900,7 @@ jobs:
           required_postgres = [
               "TestNodeSnapshotVersionCompatibility/new-master-new-node",
               "TestPersistedMasterDeleteQueueAcrossUpgrade",
+              "TestNodeUpgradeBackfillsMembershipIncarnations",
               "TestNodeMixedCreateConverges",
               "TestNodeMixedOrphanCleanupPreservesDeferredAttach",
               "TestNodeMixedBulkDeleteRecreationAccounting",

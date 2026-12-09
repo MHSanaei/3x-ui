@@ -70,9 +70,19 @@ func TestBulkDeleteFinalAccounting(t *testing.T) {
 				}
 				svc, inbounds := &ClientService{}, &InboundService{}
 				client := *linked.ToClient()
-				linkBulkDeleteFixture(t, 41301, client)
-				nodeInbound(t, nodeID, 41302, []model.Client{client})
+				legacyLocal := linkBulkDeleteFixture(t, 41301, client)
+				legacyPeer := nodeInbound(t, nodeID, 41302, []model.Client{client})
 				nodeInbound(t, nodeID, 41303, []model.Client{client})
+				// Reproduce mixed identities left by a prior version. Keep a new
+				// membership on the same peer so shared accounting is exercised.
+				if err := db.Model(&model.ClientInbound{}).Where("inbound_id IN ?", []int{legacyLocal.Id, legacyPeer.Id}).
+					UpdateColumn("incarnation", "").Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := database.InitDB(filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")); err != nil {
+					t.Fatal(err)
+				}
+				db = database.GetDB()
 				for _, row := range []any{
 					&model.NodePendingReset{NodeId: nodeID, Email: linked.Email},
 					&model.NodePendingDepletion{NodeID: nodeID, Email: linked.Email},
