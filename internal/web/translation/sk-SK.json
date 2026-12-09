@@ -1376,6 +1376,7 @@
     },
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
+      "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",
       "restartConfirmTitle": "Reštartovať {name}?",

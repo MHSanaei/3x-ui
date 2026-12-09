@@ -63,6 +63,13 @@ describe('NodeList configuration sync', () => {
     expect(screen.getByText('Config sync pending')).toBeTruthy();
   });
 
+  it('shows a paused tag instead of a pending warning for a disabled node', () => {
+    renderList({ ...failing, enable: false, status: 'offline', lastError: '', configDirty: true });
+
+    expect(screen.getByText('Config sync paused')).toBeTruthy();
+    expect(screen.queryByText('Config sync pending')).toBeNull();
+  });
+
   it('does not claim that older responses acknowledge the applied configuration', () => {
     renderList({ ...failing, status: 'online', lastError: '' });
 
