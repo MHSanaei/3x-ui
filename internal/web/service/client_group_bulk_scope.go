@@ -12,14 +12,17 @@ import (
 )
 
 type groupClientIdentity struct {
-	ID    int
-	Email string
+	ID               int
+	Email            string
+	SnapshotRevision string
 }
 
 type GroupBulkScope struct {
-	group  string
-	emails []string
-	ids    map[string]int
+	group            string
+	emails           []string
+	ids              map[string]int
+	deleteGeneration uint64
+	deleteRevisions  map[string]string
 	// Only the adjustment's serialized writer publishes completed inbound mutations.
 	committedAdjustments map[string]bool
 }
@@ -33,6 +36,12 @@ func groupClientEmails(rows []groupClientIdentity) []string {
 }
 
 func ResolveGroupBulkScope(ctx context.Context, group, token string) (*GroupBulkScope, error) {
+	end, ok := BeginDatabaseWork()
+	if !ok {
+		return nil, ErrDatabaseRestoring
+	}
+	defer end()
+	generation := database.ConnectionGeneration()
 	db := database.GetDB().WithContext(ctx)
 	scope, err := findGroupClientScope(db, group, "remove")
 	if err != nil {
@@ -43,14 +52,18 @@ func ResolveGroupBulkScope(ctx context.Context, group, token string) (*GroupBulk
 	if token != "" {
 		rows, err = scope.frozenClients(q, GroupClientSelection{ScopeToken: token})
 	} else {
-		err = q.Select("c.id, c.email").Order("c.id").Scan(&rows).Error
+		err = q.Select("c.id, c.email, c.snapshot_revision").Order("c.id").Scan(&rows).Error
 	}
 	if err != nil {
 		return nil, err
 	}
-	targets := &GroupBulkScope{group: scope.name, emails: groupClientEmails(rows), ids: make(map[string]int, len(rows))}
+	targets := &GroupBulkScope{
+		group: scope.name, emails: groupClientEmails(rows), ids: make(map[string]int, len(rows)),
+		deleteGeneration: generation, deleteRevisions: make(map[string]string, len(rows)),
+	}
 	for _, row := range rows {
 		targets.ids[row.Email] = row.ID
+		targets.deleteRevisions[row.Email] = row.SnapshotRevision
 	}
 	return targets, nil
 }
@@ -129,7 +142,7 @@ func (scope *GroupBulkScope) skipReason() string {
 	return errGroupSelectionStale.Error()
 }
 
-func linkedGroupBulkClients(tx *gorm.DB, ids []int) (map[int]bool, error) {
+func linkedBulkDeleteClients(tx *gorm.DB, ids []int) (map[int]bool, error) {
 	matches := make(map[int]bool)
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		var linked []int

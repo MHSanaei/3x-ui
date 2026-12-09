@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -105,7 +106,7 @@ func TestPostgresNodeIPReporterClientLockOrder(t *testing.T) {
 	if config.GetDBKind() != database.DialectPostgres {
 		t.Skip("requires PostgreSQL row locks")
 	}
-	for _, operation := range []string{"delete", "rename", "bulk_delete"} {
+	for _, operation := range []string{"delete", "rename", "bulk_delete", "bulk_after_detach", "bulk_report_first"} {
 		t.Run(operation, func(t *testing.T) { testNodeIPReporterClientLockOrder(t, operation) })
 	}
 }
@@ -121,7 +122,7 @@ func testNodeIPReporterClientLockOrder(t *testing.T, operation string) {
 	const healthyEmail = "healthy@example.test"
 	nodeEmails := []string{target, survivor}
 	removed := []string{target}
-	if operation == "bulk_delete" {
+	if strings.HasPrefix(operation, "bulk_") {
 		nodeEmails = append(nodeEmails, secondTarget)
 		removed = append(removed, secondTarget)
 	}
@@ -148,7 +149,11 @@ func testNodeIPReporterClientLockOrder(t *testing.T, operation string) {
 	defer cancel()
 	reportCtx := context.WithValue(ctx, nodeIPLockReportKey{}, true)
 	mutationLocked := make(chan nodeIPLockEvent, 1)
+	mutationWriting := make(chan nodeIPLockEvent, 1)
 	reportWriting := make(chan nodeIPLockEvent, 1)
+	reportLocked := make(chan struct{})
+	resumeReport := make(chan struct{})
+	releaseReport := sync.OnceFunc(func() { close(resumeReport) })
 	resumeMutation := make(chan struct{})
 	releaseMutation := sync.OnceFunc(func() { close(resumeMutation) })
 	var mutationStarted, reportStarted bool
@@ -156,6 +161,7 @@ func testNodeIPReporterClientLockOrder(t *testing.T, operation string) {
 	var mutationErr, reportErr error
 	defer func() {
 		releaseMutation()
+		releaseReport()
 		if mutationStarted {
 			<-mutationDone
 		}
@@ -193,54 +199,106 @@ func testNodeIPReporterClientLockOrder(t *testing.T, operation string) {
 		}
 		t.Cleanup(func() { _ = db.Callback().Delete().Remove(cb + "-mutation") })
 	}
-	if err := db.Callback().Update().Before("gorm:update").Register(cb+"-report", func(tx *gorm.DB) {
-		if tx.Statement.Table == "inbound_client_ips" && tx.Statement.Context.Value(nodeIPLockReportKey{}) != nil {
+	parkCandidate := sync.OnceFunc(func() {
+		if operation == "bulk_delete" {
+			<-resumeReport
+		}
+	})
+	if err := db.Callback().Query().Before("gorm:query").Register(cb+"-lock", func(tx *gorm.DB) {
+		if _, locking := tx.Statement.Clauses["FOR"]; tx.Statement.Table != "inbound_client_ips" || !locking {
+			return
+		}
+		if tx.Statement.Context.Value(nodeIPLockReportKey{}) != nil {
 			select {
 			case reportWriting <- nodeIPTestBackend(tx):
+			default:
+			}
+			parkCandidate()
+		} else if operation == "bulk_report_first" {
+			select {
+			case mutationWriting <- nodeIPTestBackend(tx):
 			default:
 			}
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(cb + "-lock") })
+	holdReport := sync.OnceFunc(func() { close(reportLocked); <-resumeReport })
+	if err := db.Callback().Update().After("gorm:update").Register(cb+"-report", func(tx *gorm.DB) {
+		if operation == "bulk_report_first" && tx.Statement.Table == "inbound_client_ips" && tx.RowsAffected == 1 &&
+			tx.Statement.Context.Value(nodeIPLockReportKey{}) != nil {
+			holdReport()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = db.Callback().Update().Remove(cb + "-report") })
 
-	mutationStarted = true
-	go func() {
-		defer close(mutationDone)
-		switch operation {
-		case "delete":
-			_, mutationErr = clientService.Delete(inbounds, record.Id, false)
-		case "rename":
-			updated := clients[0]
-			updated.Email = "renamed@example.test"
-			_, mutationErr = clientService.Update(inbounds, record.Id, updated, 0)
-		case "bulk_delete":
-			result, _, err := clientService.BulkDelete(inbounds, []string{secondTarget, target}, false)
-			mutationErr = err
-			if err == nil && (result.Deleted != len(removed) || len(result.Skipped) != 0) {
-				mutationErr = fmt.Errorf("bulk delete did not commit: %+v", result)
+	startMutation := func() {
+		mutationStarted = true
+		go func() {
+			defer close(mutationDone)
+			switch operation {
+			case "delete":
+				_, mutationErr = clientService.Delete(inbounds, record.Id, false)
+			case "rename":
+				updated := clients[0]
+				updated.Email = "renamed@example.test"
+				_, mutationErr = clientService.Update(inbounds, record.Id, updated, 0)
+			default:
+				result, _, err := clientService.BulkDelete(inbounds, []string{secondTarget, target}, false)
+				mutationErr = err
+				if err == nil && (result.Deleted != len(removed) || len(result.Skipped) != 0) {
+					mutationErr = fmt.Errorf("bulk delete did not commit: %+v", result)
+				}
 			}
-		}
-	}()
-	mutation := waitNodeIPTestValue(t, ctx, mutationLocked, "mutation holds flat IP row")
-	if mutation.Err != nil {
-		t.Fatal(mutation.Err)
+		}()
 	}
-	reportStarted = true
 	payloadRows := make([]model.InboundClientIps, 0, len(nodeEmails))
 	for _, email := range nodeEmails {
 		payloadRows = append(payloadRows, model.InboundClientIps{ClientEmail: email, Ips: payload})
 	}
-	go func() {
-		defer close(reportDone)
-		reportErr = inbounds.MergePolledNodeClientIps(reportCtx, &node, payloadRows)
-	}()
-	report := waitNodeIPTestValue(t, ctx, reportWriting, "report attempts flat IP write")
-	if report.Err != nil {
-		t.Fatal(report.Err)
+	startReport := func() {
+		reportStarted = true
+		go func() {
+			defer close(reportDone)
+			reportErr = inbounds.MergePolledNodeClientIps(reportCtx, &node, payloadRows)
+		}()
 	}
-	waitNodeIPBlocked(t, ctx, db, report.PID, mutation.PID)
+	var mutation, report nodeIPLockEvent
+	switch operation {
+	case "bulk_report_first":
+		startReport()
+		report = waitNodeIPTestValue(t, ctx, reportWriting, "report begins locking flat IP rows")
+		waitNodeIPTestValue(t, ctx, reportLocked, "report holds obsolete flat IP row")
+		startMutation()
+		mutation = waitNodeIPTestValue(t, ctx, mutationWriting, "bulk delete attempts to lock flat IP rows")
+		if report.Err != nil || mutation.Err != nil {
+			t.Fatalf("lock probes: report=%v mutation=%v", report.Err, mutation.Err)
+		}
+		waitNodeIPBlocked(t, ctx, db, mutation.PID, report.PID)
+	default:
+		if operation == "bulk_delete" {
+			startReport()
+			report = waitNodeIPTestValue(t, ctx, reportWriting, "report preselected live memberships")
+		}
+		startMutation()
+		mutation = waitNodeIPTestValue(t, ctx, mutationLocked, "mutation holds flat IP row")
+		if operation != "bulk_delete" {
+			startReport()
+			report = waitNodeIPTestValue(t, ctx, reportWriting, "report attempts flat IP write")
+		}
+		if report.Err != nil || mutation.Err != nil {
+			t.Fatalf("lock probes: report=%v mutation=%v", report.Err, mutation.Err)
+		}
+		releaseReport()
+		if operation == "bulk_after_detach" {
+			waitNodeIPTestValue(t, ctx, reportDone, "post-detach report must complete while obsolete rows stay locked")
+		} else {
+			waitNodeIPBlocked(t, ctx, db, report.PID, mutation.PID)
+		}
+	}
 
 	healthyCtx, stopHealthy := context.WithTimeout(ctx, 2*time.Second)
 	err = inbounds.MergePolledNodeClientIps(healthyCtx, &healthy, []model.InboundClientIps{{ClientEmail: healthyEmail, Ips: payload}})
@@ -249,6 +307,7 @@ func testNodeIPReporterClientLockOrder(t *testing.T, operation string) {
 		t.Fatalf("independent reporter stalled: %v", err)
 	}
 	releaseMutation()
+	releaseReport()
 	logNodeIPWaitCycle(t, ctx, db, mutation, report, mutationDone, reportDone)
 
 	for name, err := range map[string]error{"mutation": mutationErr, "report": reportErr} {
@@ -355,6 +414,81 @@ func TestPostgresFlatIPReporterLifecycleCommit(t *testing.T) {
 	}
 	for _, change := range []string{"disable", "delete", "endpoint", "guid"} {
 		t.Run(change, func(t *testing.T) { testFlatIPReporterLifecycleCommit(t, change) })
+	}
+}
+
+func TestPostgresFlatIPReportFencesRecreatedMembership(t *testing.T) {
+	if config.GetDBKind() != database.DialectPostgres {
+		t.Skip("requires PostgreSQL row locks")
+	}
+	setupClientIpTestDB(t)
+	startSerializedWriter(t)
+	db := database.GetDB()
+	const target, survivor = "ip-reused@example.test", "ip-survivor@example.test"
+	node, _ := seedNodeIPLockFixture(t, "ip-reuse-edge", 23085, target, survivor)
+	useTestRuntimeManager(t).SetRuntimeOverride(node.Id, &fakeNodeRuntime{})
+	svc, inbounds := &ClientService{}, &InboundService{}
+	old, err := svc.GetRecordByEmail(nil, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inbound model.Inbound
+	if err := db.Where("node_id = ?", node.Id).Take(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	entry := model.ClientIpEntry{IP: "192.0.2.60", Timestamp: time.Now().Unix()}
+	payload := marshalIps(t, entry)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	preselected, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	park := sync.OnceFunc(func() { close(preselected); <-resume })
+	const hook = "test:preselected_flat_ip_incarnation"
+	callback := db.Callback().Query()
+	if err := callback.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(nodeIPLockReportKey{}) != nil && strings.Contains(tx.Statement.SQL.String(), "ci.incarnation") {
+			park()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = callback.Remove(hook) })
+	rows := []model.InboundClientIps{{ClientEmail: target, Ips: payload}, {ClientEmail: survivor, Ips: payload}}
+	done := make(chan struct{})
+	var reportErr error
+	go func() {
+		defer close(done)
+		reportErr = inbounds.MergePolledNodeClientIps(context.WithValue(ctx, nodeIPLockReportKey{}, true), &node, rows)
+	}()
+	defer func() { unblock(); <-done }()
+	waitNodeIPTestValue(t, ctx, preselected, "report bound old identities without a flat IP row")
+	if result, _, err := svc.BulkDelete(inbounds, []string{target}, false); err != nil || result.Deleted != 1 {
+		t.Fatalf("bulk delete = %+v, %v", result, err)
+	}
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := tx.Create(old).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.ClientInbound{ClientId: old.Id, InboundId: inbound.Id}).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	waitNodeIPTestValue(t, ctx, done, "stale report completes")
+	if reportErr != nil {
+		t.Fatal(reportErr)
+	}
+	if got, exists := readClientIps(t, target); exists {
+		t.Fatalf("stale report created a flat IP row for the replacement: %v", got)
+	}
+	if got, _ := readClientIps(t, survivor); !maps.Equal(got, map[string]int64{entry.IP: entry.Timestamp}) {
+		t.Fatalf("valid missing row was lost: %v", got)
+	}
+	if err := inbounds.MergePolledNodeClientIps(ctx, &node, rows); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := readClientIps(t, target); !maps.Equal(got, map[string]int64{entry.IP: entry.Timestamp}) {
+		t.Fatalf("fresh report did not create replacement's IP row: %v", got)
 	}
 }
 

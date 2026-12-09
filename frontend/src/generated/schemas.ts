@@ -2241,7 +2241,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "BulkDeleteResult": {
-    "description": "BulkDeleteResult mirrors BulkAdjustResult: total deleted plus per-email\nskip reasons when an email could not be processed.",
+    "description": "BulkDeleteResult counts committed final deletions. A skipped client can have\nhad some of its original inbound links detached successfully.",
     "properties": {
       "deleteOutcome": {
         "type": "string"

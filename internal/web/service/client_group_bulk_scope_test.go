@@ -98,7 +98,11 @@ func TestFrozenGroupBulkRejectsIdentityAndMembershipChanges(t *testing.T) {
 					if err != nil || res.Deleted != 0 || len(res.Skipped) != 1 || res.Skipped[0].Reason != scope.skipReason() {
 						t.Fatalf("delete: %+v, %v", res, err)
 					}
-					part := svc.bulkDelInboundClients(inboundSvc, ib.Id, []string{client.Email}, map[string]*model.ClientRecord{client.Email: before}, scope, false)
+					plan := bulkDeletePlan{
+						generation: database.ConnectionGeneration(), scope: scope,
+						targets: map[string]clientRecordVersion{client.Email: bulkDeleteVersion(before)},
+					}
+					part := svc.bulkDelInboundClients(inboundSvc, ib.Id, []string{client.Email}, &plan)
 					if part.perEmailSkipped[client.Email] != scope.skipReason() || isClientEmailTombstoned(client.Email) {
 						t.Fatalf("stale inbound delete: %+v", part)
 					}
@@ -142,6 +146,10 @@ func TestFrozenGroupBulkAppliesLinkedTargets(t *testing.T) {
 	}
 	if got := trafficOf(t, client.Email); got.Total != 2048 {
 		t.Fatalf("adjusted traffic: %+v", got)
+	}
+	scope, err = ResolveGroupBulkScope(t.Context(), "staff", page.ScopeToken)
+	if err != nil {
+		t.Fatal(err)
 	}
 	del, _, err := svc.BulkDeleteGroup(inboundSvc, scope, false)
 	if err != nil || del.Deleted != 1 || len(del.Skipped) != 0 {
