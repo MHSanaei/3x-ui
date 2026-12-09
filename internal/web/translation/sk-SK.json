@@ -108,7 +108,8 @@
     "support": "Podpora",
     "qrTitle": "Naskenovať. Importovať. Pripojiť sa.",
     "qrHint": "Naskenujte kód v klientskej aplikácii. Nikomu ho nesprístupňujte.",
-    "saveQr": "Uložiť QR kód"
+    "saveQr": "Uložiť QR kód",
+    "devices": "Zariadenia"
   },
   "menu": {
     "theme": "Vzhľad",

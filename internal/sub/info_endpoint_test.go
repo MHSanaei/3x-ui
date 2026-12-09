@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,6 +127,96 @@ func TestSubInfoEndpoint_HTMLPageStillWinsWithoutFormatParam(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `"isOnline":false`) {
 		t.Fatalf("injected page data must carry isOnline; body=%s", w.Body.String())
+	}
+}
+
+// The sub page's device card lists the addresses the account recently
+// connected from, newest first, from the IP-limit tracker's InboundClientIps
+// rows. Empty addresses are skipped and the list is capped at 20 entries.
+func TestSubInfoEndpoint_ListsRecentDevicesNewestFirst(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	seedInfoEndpointSub(t, "dev-sub", "dev@x")
+	ips, err := model.MarshalClientIpEntries([]model.ClientIpEntry{
+		{IP: "203.0.113.9", Timestamp: 1_700_000_100},
+		{IP: "", Timestamp: 1_700_000_300},
+		{IP: "198.51.100.7", Timestamp: 1_700_000_200},
+	})
+	if err != nil {
+		t.Fatalf("marshal entries: %v", err)
+	}
+	if err := database.GetDB().Create(&model.InboundClientIps{ClientEmail: "dev@x", Ips: ips}).Error; err != nil {
+		t.Fatalf("seed ip row: %v", err)
+	}
+
+	router := gin.New()
+	NewSUBController(router.Group("/"))
+
+	req := httptest.NewRequest(http.MethodGet, "/sub/dev-sub?format=info", nil)
+	req.Host = "sub.example.com"
+	req.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var info map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+		t.Fatalf("body is not valid JSON: %v; body=%s", err, w.Body.String())
+	}
+	devices, ok := info["devices"].([]any)
+	if !ok || len(devices) != 2 {
+		t.Fatalf("devices = %v, want the two seeded addresses newest-first", info["devices"])
+	}
+	first, _ := devices[0].(map[string]any)
+	second, _ := devices[1].(map[string]any)
+	if first["ip"] != "198.51.100.7" || first["lastSeen"] != float64(1_700_000_200) {
+		t.Fatalf("first device = %v, want 198.51.100.7 seen at 1700000200", devices[0])
+	}
+	if second["ip"] != "203.0.113.9" || second["lastSeen"] != float64(1_700_000_100) {
+		t.Fatalf("second device = %v, want 203.0.113.9 seen at 1700000100", devices[1])
+	}
+}
+
+func TestSubInfoEndpoint_CapsDeviceListAtTwenty(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	seedInfoEndpointSub(t, "cap-sub", "cap@x")
+	entries := make([]model.ClientIpEntry, 0, 25)
+	for i := 0; i < 25; i++ {
+		entries = append(entries, model.ClientIpEntry{
+			IP:        "198.51.100." + strconv.Itoa(i+1),
+			Timestamp: int64(1_700_000_000 + i),
+		})
+	}
+	ips, err := model.MarshalClientIpEntries(entries)
+	if err != nil {
+		t.Fatalf("marshal entries: %v", err)
+	}
+	if err := database.GetDB().Create(&model.InboundClientIps{ClientEmail: "cap@x", Ips: ips}).Error; err != nil {
+		t.Fatalf("seed ip row: %v", err)
+	}
+
+	router := gin.New()
+	NewSUBController(router.Group("/"))
+
+	req := httptest.NewRequest(http.MethodGet, "/sub/cap-sub?format=info", nil)
+	req.Host = "sub.example.com"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	var info map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+		t.Fatalf("body is not valid JSON: %v", err)
+	}
+	devices, _ := info["devices"].([]any)
+	if len(devices) != 20 {
+		t.Fatalf("devices length = %d, want the 20 newest", len(devices))
+	}
+	newest, _ := devices[0].(map[string]any)
+	if newest["ip"] != "198.51.100.25" {
+		t.Fatalf("newest device = %v, want 198.51.100.25", devices[0])
 	}
 }
 

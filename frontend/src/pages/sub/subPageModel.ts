@@ -91,3 +91,46 @@ export function buildSubApps({
     ],
   };
 }
+
+export interface SubDevice {
+  ip: string;
+  lastSeenMs: number;
+}
+
+const MAX_DEVICES = 20;
+
+/**
+ * Parses the __SUB_PAGE_DATA__ devices payload — the Go side emits
+ * {ip, lastSeen(unix seconds)} entries newest-first; older panel images and
+ * malformed rows must degrade to an empty list, and duplicate addresses
+ * (one per inbound) keep only their newest sighting.
+ */
+export function devicesFromPayload(raw: unknown): SubDevice[] {
+  if (!Array.isArray(raw)) return [];
+  const byIp = new Map<string, number>();
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { ip, lastSeen } = entry as Record<string, unknown>;
+    if (typeof ip !== 'string' || ip === '') continue;
+    if (typeof lastSeen !== 'number' || !Number.isFinite(lastSeen) || lastSeen <= 0) continue;
+    const prev = byIp.get(ip);
+    if (prev === undefined || lastSeen > prev) byIp.set(ip, lastSeen);
+  }
+  return [...byIp.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, MAX_DEVICES)
+    .map(([ip, lastSeen]) => ({ ip, lastSeenMs: lastSeen * 1000 }));
+}
+
+/** Renders a last-seen timestamp as the page language's relative time. */
+export function formatRelative(lastSeenMs: number, now: number, lang: string): string {
+  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'auto' });
+  const diffMs = lastSeenMs - now;
+  const minute = 60_000;
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  if (Math.abs(diffMs) < minute) return rtf.format(Math.round(diffMs / 1000), 'second');
+  if (Math.abs(diffMs) < hour) return rtf.format(Math.round(diffMs / minute), 'minute');
+  if (Math.abs(diffMs) < day) return rtf.format(Math.round(diffMs / hour), 'hour');
+  return rtf.format(Math.round(diffMs / day), 'day');
+}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -33,7 +36,17 @@ const (
 	subPageFormatRaw   = "raw"
 	subPageFormatJSON  = "json"
 	subPageFormatClash = "clash"
+
+	// The sub page device card never lists more than this many addresses.
+	maxSubPageDevices = 20
 )
+
+// subDevice is one address on the sub page's device card; lastSeen is unix
+// seconds, matching the payload's `expire` field.
+type subDevice struct {
+	IP       string `json:"ip"`
+	LastSeen int64  `json:"lastSeen"`
+}
 
 // writeSubError translates a service-layer result into an HTTP response.
 // A nil error with no rows means the subId doesn't match anything (deleted
@@ -764,7 +777,52 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"linkRemarks":   page.LinkRemarks,
 		"datepicker":    datepicker,
 		"announce":      page.SubAnnounce,
+		"devices":       a.recentDevices(page.Emails),
 	}
+}
+
+// recentDevices merges the IP-limit tracker's InboundClientIps rows for the
+// subscription's emails into the newest-first address list the sub page's
+// device card renders. A read or parse failure degrades to no list.
+func (a *SUBController) recentDevices(emails []string) []subDevice {
+	if len(emails) == 0 {
+		return nil
+	}
+	var rows []model.InboundClientIps
+	if err := database.GetDB().
+		Where("client_email IN ?", emails).
+		Find(&rows).Error; err != nil {
+		return nil
+	}
+	seen := make(map[string]int64)
+	for _, row := range rows {
+		var entries []model.ClientIpEntry
+		if json.Unmarshal([]byte(row.Ips), &entries) != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IP == "" {
+				continue
+			}
+			if prev, ok := seen[entry.IP]; !ok || entry.Timestamp > prev {
+				seen[entry.IP] = entry.Timestamp
+			}
+		}
+	}
+	out := make([]subDevice, 0, len(seen))
+	for ip, ts := range seen {
+		out = append(out, subDevice{IP: ip, LastSeen: ts})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LastSeen != out[j].LastSeen {
+			return out[i].LastSeen > out[j].LastSeen
+		}
+		return out[i].IP < out[j].IP
+	})
+	if len(out) > maxSubPageDevices {
+		out = out[:maxSubPageDevices]
+	}
+	return out
 }
 
 func (a *SUBController) enforceHwid(c *gin.Context, format hwidResponseFormat) bool {
