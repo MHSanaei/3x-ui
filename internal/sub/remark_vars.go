@@ -80,6 +80,7 @@ var unlimitedDropTokens = map[string]bool{
 // not present in this map are left untouched.
 var uiTokenMap = map[string]string{
 	"EMAIL":              "EMAIL",
+	"USERNAME":           "EMAIL",
 	"DATA_USAGE":         "TRAFFIC_USED",
 	"DATA_LEFT":          "TRAFFIC_LEFT",
 	"DATA_LIMIT":         "TRAFFIC_TOTAL",
@@ -196,10 +197,11 @@ func remarkVarValue(token string, ctx remarkContext) string {
 	used := st.Up + st.Down
 	switch token {
 	case "USERNAME":
-		if c.Comment != "" {
-			return c.Comment
-		}
+		// USERNAME is an alias for EMAIL for backwards compatibility.
+		// The client's comment is available via the COMMENT token.
 		return c.Email
+	case "COMMENT":
+		return c.Comment
 	case "EMAIL":
 		return c.Email
 	case "INBOUND":
@@ -220,8 +222,6 @@ func remarkVarValue(token string, ctx remarkContext) string {
 		return ""
 	case "SUB_ID":
 		return c.SubID
-	case "COMMENT":
-		return c.Comment
 	case "STATUS":
 		return clientStatus(st)
 	case "DAYS_LEFT":
@@ -552,6 +552,7 @@ var displayRemoveTokens = mergeTokenSets(usageInfoTokens, connectionTokens)
 var firstLinkOnlyBodyTokens = mergeTokenSets(usageInfoTokens, map[string]bool{
 	"EMAIL":    true,
 	"USERNAME": true,
+	"COMMENT":  true,
 })
 
 func mergeTokenSets(sets ...map[string]bool) map[string]bool {

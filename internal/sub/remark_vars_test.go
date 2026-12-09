@@ -779,3 +779,189 @@ func TestGenTemplatedRemarkPreservesConfiguredOuterWhitespace(t *testing.T) {
 		t.Fatalf("remark = %q, want configured outer whitespace preserved", got)
 	}
 }
+
+func TestUSERNAMETokenSingleBraceAndDoubleBrace(t *testing.T) {
+	inbound := &model.Inbound{Remark: "DE", Protocol: "vless"}
+	stats := xray.ClientTraffic{Enable: true, Total: 100 * gb, Up: 50 * gb, Down: 0}
+	ctx := remarkContext{
+		client:    model.Client{Email: "alice@test.com", Comment: "vip user"},
+		stats:     stats,
+		inbound:   inbound,
+		transport: "ws",
+		security:  "tls",
+	}
+
+	cases := []struct {
+		name  string
+		tmpl  string
+		want  string
+		desc  string
+	}{
+		{
+			name:  "single_brace_USERNAME_translates_to_email",
+			tmpl:  "{USERNAME}",
+			want:  "alice@test.com",
+			desc:  "single-brace {USERNAME} translates to email via uiTokenMap",
+		},
+		{
+			name:  "double_brace_USERNAME_resolves_to_email",
+			tmpl:  "{{USERNAME}}",
+			want:  "alice@test.com",
+			desc:  "double-brace {{USERNAME}} resolves to email (backwards compatible)",
+		},
+		{
+			name:  "single_brace_USERNAME_with_comment_does_not_fallback",
+			tmpl:  "{USERNAME}",
+			want:  "alice@test.com",
+			desc:  "USERNAME never falls back to comment, always email",
+		},
+		{
+			name:  "EMAIL_token_unchanged",
+			tmpl:  "{EMAIL}",
+			want:  "alice@test.com",
+			desc:  "EMAIL token unchanged",
+		},
+		{
+			name:  "double_brace_EMAIL_unchanged",
+			tmpl:  "{{EMAIL}}",
+			want:  "alice@test.com",
+			desc:  "EMAIL double-brace unchanged",
+		},
+		{
+			name:  "COMMENT_token_returns_comment",
+			tmpl:  "{{COMMENT}}",
+			want:  "vip user",
+			desc:  "COMMENT token returns client comment",
+		},
+		{
+			name:  "single_brace_COMMENT_not_in_uiTokenMap",
+			tmpl:  "{COMMENT}",
+			want:  "{COMMENT}",
+			desc:  "single-brace COMMENT not in uiTokenMap, stays literal",
+		},
+		{
+			name:  "unicode_whitespace_punctuation_in_comment",
+			tmpl:  "{{COMMENT}}",
+			want:  "用户 ١۲۳ - vip! @#$%^&*()",
+			desc:  "COMMENT handles unicode, whitespace, punctuation",
+		},
+		{
+			name:  "empty_comment_returns_empty",
+			tmpl:  "{{COMMENT}}",
+			want:  "",
+			desc:  "empty comment returns empty string",
+		},
+		{
+			name:  "USERNAME_does_not_fallback_to_comment_when_empty",
+			tmpl:  "{{USERNAME}}",
+			want:  "alice@test.com",
+			desc:  "USERNAME never falls back to comment even when comment is empty",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var tmpl string
+			if strings.HasPrefix(c.tmpl, "{") && !strings.HasPrefix(c.tmpl, "{{") {
+				// single-brace input goes through translateUISingleBrackets
+				tmpl = c.tmpl
+			} else {
+				tmpl = c.tmpl
+			}
+
+			var got string
+			if c.name == "unicode_whitespace_punctuation_in_comment" {
+				// Special client with unicode comment
+				client := model.Client{Email: "alice@test.com", Comment: "用户 ١۲۳ - vip! @#$%^&*()"}
+				ctx := remarkContext{
+					client:    client,
+					stats:     stats,
+					inbound:   inbound,
+					transport: "ws",
+					security:  "tls",
+				}
+				got = expandRemarkVars(tmpl, ctx)
+			} else if c.name == "empty_comment_returns_empty" {
+				client := model.Client{Email: "alice@test.com", Comment: ""}
+				ctx := remarkContext{
+					client:    client,
+					stats:     stats,
+					inbound:   inbound,
+					transport: "ws",
+					security:  "tls",
+				}
+				got = expandRemarkVars(tmpl, ctx)
+			} else if c.name == "USERNAME_does_not_fallback_to_comment_when_empty" {
+				client := model.Client{Email: "alice@test.com", Comment: ""}
+				ctx := remarkContext{
+					client:    client,
+					stats:     stats,
+					inbound:   inbound,
+					transport: "ws",
+					security:  "tls",
+				}
+				got = expandRemarkVars(tmpl, ctx)
+			} else {
+				got = expandRemarkVars(tmpl, ctx)
+			}
+
+			if got != c.want {
+				t.Errorf("%s: expandRemarkVars(%q) = %q, want %q (%s)", c.name, tmpl, got, c.want, c.desc)
+			}
+		})
+	}
+}
+
+func TestTranslateUISingleBrackets_USERNAME(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		desc string
+	}{
+		{"{USERNAME}", "{{EMAIL}}", "single-brace USERNAME translates to {{EMAIL}}"},
+		{"{USERNAME} of {DATA_LIMIT}", "{{EMAIL}} of {{TRAFFIC_TOTAL}}", "USERNAME with other tokens"},
+		{"{username}", "{username}", "lowercase username not in map stays literal"},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			if got := translateUISingleBrackets(c.in); got != c.want {
+				t.Errorf("translateUISingleBrackets(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestUITranslationNoDoubleExpansion(t *testing.T) {
+	// Ensure {{USERNAME}} is not double-translated
+	ctx := remarkContext{
+		client:    model.Client{Email: "alice@test.com"},
+		stats:     xray.ClientTraffic{Enable: true, Total: 100 * gb},
+		inbound:   &model.Inbound{Remark: "DE"},
+		transport: "ws",
+		security:  "tls",
+	}
+	// Double-brace input should not be touched by translateUISingleBrackets
+	if got := expandRemarkVars("{{USERNAME}}", remarkContext{
+		client:    model.Client{Email: "alice@test.com"},
+		stats:     xray.ClientTraffic{Enable: true, Total: 100 * gb},
+		inbound:   &model.Inbound{Remark: "DE"},
+		transport: "ws",
+		security:  "tls",
+	}); got != "alice@test.com" {
+		t.Errorf("{{USERNAME}} double-brace = %q, want alice@test.com", got)
+	}
+}
+
+func TestUITranslationUnknownTokenStaysLiteral(t *testing.T) {
+	// Unknown single-brace tokens stay as-is
+	ctx := remarkContext{
+		client:    model.Client{Email: "alice@test.com"},
+		stats:     xray.ClientTraffic{Enable: true, Total: 100 * gb},
+		inbound:   &model.Inbound{Remark: "DE"},
+		transport: "ws",
+		security:  "tls",
+	}
+	if got := expandRemarkVars("{UNKNOWN_TOKEN}", ctx); got != "{UNKNOWN_TOKEN}" {
+		t.Errorf("unknown token = %q, want {UNKNOWN_TOKEN}", got)
+	}
+}
