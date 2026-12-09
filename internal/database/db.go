@@ -199,6 +199,9 @@ func ensureClientInboundIncarnationTrigger() error {
 }
 
 func initModels() error {
+	if err := dropSQLiteClientInboundOwnerGuard(); err != nil {
+		return err
+	}
 	if err := dropSnapshotRevisionTriggers(db); err != nil {
 		return err
 	}
@@ -313,6 +316,9 @@ func initModels() error {
 		}
 	}
 	if err := ensureClientInboundIncarnationTrigger(); err != nil {
+		return err
+	}
+	if err := ensureClientInboundOwnerGuard(); err != nil {
 		return err
 	}
 	return migrateSnapshotRevisions(db)
@@ -493,8 +499,8 @@ func migrateClientResetWeekdayColumns() error {
 	return nil
 }
 
-// AutoMigrate adds the column; this only backfills the NULLs an older SQLite
-// ALTER TABLE leaves behind, so the reaper's predicate never compares to NULL.
+// Backfill the NULLs an older SQLite ALTER TABLE leaves behind. The partial
+// index lets maintenance page marked clients without scanning active clients.
 func migrateSyncOrphanColumns() error {
 	if !db.Migrator().HasColumn(&model.ClientRecord{}, "sync_orphaned_at") {
 		return nil
@@ -502,7 +508,10 @@ func migrateSyncOrphanColumns() error {
 	if err := db.Exec("UPDATE clients SET sync_orphaned_at = 0 WHERE sync_orphaned_at IS NULL").Error; err != nil {
 		return err
 	}
-	return db.Exec("UPDATE clients SET sync_orphaned_by = 0 WHERE sync_orphaned_by IS NULL").Error
+	if err := db.Exec("UPDATE clients SET sync_orphaned_by = 0 WHERE sync_orphaned_by IS NULL").Error; err != nil {
+		return err
+	}
+	return db.Exec("CREATE INDEX IF NOT EXISTS idx_clients_sync_orphan_marked ON clients (id) WHERE sync_orphaned_at > 0").Error
 }
 
 // The client identity checks match emails case-insensitively; without an

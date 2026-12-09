@@ -3,7 +3,6 @@ package job
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/op/go-logging"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -28,7 +26,7 @@ func TestNodeTrafficSyncReplaysOwedResetBeforeSnapshot(t *testing.T) {
 		rejected bool
 	}{
 		{"without reconcile", false},
-		{"after rejected inbound", true},
+		{"alongside rejected inbound", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) { testNodeSyncResetBeforeSnapshot(t, tc.rejected) })
 	}
@@ -37,7 +35,7 @@ func TestNodeTrafficSyncReplaysOwedResetBeforeSnapshot(t *testing.T) {
 func testNodeSyncResetBeforeSnapshot(t *testing.T, reject bool) {
 	t.Helper()
 	xuilogger.InitLogger(logging.ERROR)
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	initNodeConfigSyncTestDB(t)
 	service.StartTrafficWriter()
 	t.Cleanup(service.StopTrafficWriter)
 	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
@@ -99,11 +97,19 @@ func testNodeSyncResetBeforeSnapshot(t *testing.T, reject bool) {
 	got := slices.Clone(calls)
 	mu.Unlock()
 	want := []string{"reset:owed@node", "snapshot"}
-	if reject {
-		want = append([]string{"rejected"}, want...)
+	// Reconciliation has its own lane. Only reset and snapshot calls must
+	// be ordered relative to each other.
+	var accountingCalls []string
+	rejected := 0
+	for _, call := range got {
+		if call == "rejected" {
+			rejected++
+		} else {
+			accountingCalls = append(accountingCalls, call)
+		}
 	}
-	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
-		t.Fatalf("node calls %v, want prefix %v", got, want)
+	if !slices.Equal(accountingCalls, want) || (rejected == 1) != reject || rejected > 1 {
+		t.Fatalf("node calls %v, want accounting order %v and rejected=%t", got, want, reject)
 	}
 	if reject {
 		if _, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(node.Id); err != nil || !dirty {

@@ -1677,6 +1677,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "onlineTree": {},
     "revision": "0000000000000000000000000000000000000000000000000000000000000001",
     "structure": null,
+    "structureRevision": "",
     "version": 1
   },
   "NodeView": {

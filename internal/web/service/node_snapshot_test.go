@@ -334,7 +334,7 @@ func TestNodeSnapshotReopenInvalidatesCatalog(t *testing.T) {
 	}
 }
 
-func initNodeSnapshotDB(t *testing.T, path string) *gorm.DB {
+func initNodeSnapshotDB(t testing.TB, path string) *gorm.DB {
 	t.Helper()
 	cleanup, err := testpg.IsolatePackage("node_snapshot")
 	if err != nil {

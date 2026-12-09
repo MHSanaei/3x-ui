@@ -13,6 +13,72 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+func TestServingSnapshotReusesStructureAcrossLifecycleChanges(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "serving-lifecycle.db"))
+	ib := model.Inbound{UserId: 1, Tag: "lifecycle", Protocol: model.VLESS, Settings: `{"clients":[{"email":"shared","id":"uuid","custom":{"preserved":true}}]}`}
+	if err := db.Create(&ib).Error; err != nil {
+		t.Fatal(err)
+	}
+	client := model.ClientRecord{Email: "shared", UUID: "uuid", Enable: true}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{InboundId: ib.Id, ClientId: client.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	stats := xray.ClientTraffic{InboundId: ib.Id, Email: client.Email, Enable: true, Up: 12}
+	if err := db.Create(&stats).Error; err != nil {
+		t.Fatal(err)
+	}
+	opts := nodeSnapshotOptions{knownStructureRevision: "0", omitLastOnline: true}
+	first, err := nodeTrafficSnapshot(db, 1, "", "serving", opts)
+	if err != nil || first.Structure == nil || first.StructureRevision == "" || first.Structure.Inbounds[0].Settings != ib.Settings {
+		t.Fatalf("cold snapshot: %v", err)
+	}
+	opts.knownStructureRevision = first.StructureRevision
+	if err := db.Model(&stats).Updates(map[string]any{"enable": false, "reset_count": 2, "up": 31}).Error; err != nil {
+		t.Fatal(err)
+	}
+	log := &snapshotReadLog{Interface: logger.Discard}
+	measured := db.Session(&gorm.Session{Logger: log})
+	warm, err := nodeTrafficSnapshot(measured, 1, first.Revision, "serving", opts)
+	if err != nil || warm.Structure != nil || warm.Revision == first.Revision || warm.StructureRevision != first.StructureRevision ||
+		len(warm.Clients) != 1 || warm.Clients[0].Enable || warm.Clients[0].ResetCount != 2 || warm.Clients[0].Up != 31 {
+		t.Fatalf("lifecycle snapshot: %+v, %v", warm, err)
+	}
+	for _, q := range log.statements {
+		if strings.Contains(strings.ToLower(q), "settings") || strings.Contains(q, "SELECT ci.inbound_id, c.email") {
+			t.Fatal("lifecycle-only poll materialized structure")
+		}
+	}
+	legacy, err := nodeTrafficSnapshot(db, 1, first.Revision, "serving")
+	if err != nil || legacy.Structure == nil || legacy.StructureRevision != "" || legacy.Revision != warm.Revision ||
+		!reflect.DeepEqual(legacy.Clients, warm.Clients) {
+		t.Fatalf("legacy snapshot: %v", err)
+	}
+	// A change in the counter roster, the peer or the configured membership
+	// requires the full structure even when the caller has a valid old token.
+	if err := db.Model(&stats).Update("email", "reassigned").Error; err != nil {
+		t.Fatal(err)
+	}
+	roster, err := nodeTrafficSnapshot(db, 1, warm.Revision, "serving", opts)
+	if err != nil || roster.Structure == nil || roster.StructureRevision == opts.knownStructureRevision {
+		t.Fatalf("counter roster change: %v", err)
+	}
+	opts.knownStructureRevision = roster.StructureRevision
+	other, err := nodeTrafficSnapshot(db, 1, roster.Revision, "other", opts)
+	if err != nil || other.Structure == nil || other.StructureRevision == opts.knownStructureRevision {
+		t.Fatalf("peer identity change: %v", err)
+	}
+	if err := db.Where("inbound_id = ? AND client_id = ?", ib.Id, client.Id).Delete(&model.ClientInbound{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	detached, err := nodeTrafficSnapshot(db, 1, roster.Revision, "serving", opts)
+	if err != nil || detached.Structure == nil || len(detached.Structure.Attachments) != 0 {
+		t.Fatalf("membership removal: %v", err)
+	}
+}
+
 func TestServingSnapshotMembershipTokensAndFallback(t *testing.T) {
 	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "serving-membership.db"))
 	ib := model.Inbound{UserId: 1, Tag: "serving-token", Protocol: model.VLESS, Port: 443, Settings: `{"clients":[{"email":"serving-client","id":"uuid","enable":true}]}`}
@@ -46,7 +112,7 @@ func TestServingSnapshotMembershipTokensAndFallback(t *testing.T) {
 		}
 	}
 	log.statements = nil
-	compact, err := nodeTrafficSnapshot(measured, 1, first.Revision, "serving", true)
+	compact, err := nodeTrafficSnapshot(measured, 1, first.Revision, "serving", nodeSnapshotOptions{omitLastOnline: true})
 	if err != nil || compact.Structure != nil || compact.Revision != first.Revision ||
 		!reflect.DeepEqual(compact.Clients, warm.Clients) ||
 		!reflect.DeepEqual(compact.InboundTraffic, warm.InboundTraffic) ||

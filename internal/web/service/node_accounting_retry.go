@@ -15,6 +15,7 @@ const nodeAccountingAttempts = 3
 var ErrStaleNodeAccountingSnapshot = errors.New("node accounting authority changed during retry")
 
 type nodeAccountingReplay struct {
+	retrying          bool
 	checked           bool
 	master, lifecycle string
 	dirty             bool

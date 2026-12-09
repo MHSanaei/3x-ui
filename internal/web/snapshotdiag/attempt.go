@@ -70,13 +70,15 @@ func (s *Sampling) Failures() uint64 { return s.failures }
 
 // Attempt belongs to one poll. The HTTP trace callbacks only write atomic fields.
 type Attempt struct {
-	ID, Stage, Mode                                 string
+	ID, Stage, Mode, Response, BodyRead             string
 	Selected, Requested, Acknowledged               bool
 	Worker, MoveStamp, Gate, Budget, Fetch, Prepare Duration
 	Connection, FirstByte                           atomic.Int64
 	Headers, Body, Envelope, Decode, Expand         Duration
 	Legacy, WriterWait, Merge                       Duration
 	AccountingConflicts, AccountingRetries          int
+	AccountingVerified, AccountingDeferred          int
+	AccountingFenced                                bool
 	Bytes                                           int
 }
 
@@ -95,7 +97,7 @@ func (a *Attempt) ServerSample() string {
 
 func New(ctx context.Context) (context.Context, *Attempt) {
 	id := uuid.New()
-	a := &Attempt{ID: hex.EncodeToString(id[:])}
+	a := &Attempt{ID: hex.EncodeToString(id[:]), Response: "unknown", BodyRead: "unknown"}
 	return context.WithValue(ctx, contextKey{}, a), a
 }
 

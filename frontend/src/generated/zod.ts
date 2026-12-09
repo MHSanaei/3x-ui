@@ -1512,6 +1512,7 @@ export const NodeTrafficSnapshotV1Schema = z.object({
   onlineTree: z.record(z.string(), z.array(z.string())),
   revision: z.string(),
   structure: z.lazy(() => NodeSnapshotStructureSchema).nullable().optional(),
+  structureRevision: z.string().optional(),
   version: z.number().int(),
 });
 export type NodeTrafficSnapshotV1 = z.infer<typeof NodeTrafficSnapshotV1Schema>;
