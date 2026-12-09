@@ -355,6 +355,10 @@ type ConfigStatusFields = Pick<
   'status' | 'enable' | 'transitive' | 'xrayState' | 'xrayError' | 'configDirty'
 >;
 
+// holdBack's seeded "config apply failed: …"-style prefixes stutter inside the pinned reason
+// template; strip at composition only — the Status icon and notifications keep the raw string.
+const SEEDED_APPLY_REASON_PREFIX = /^(?:config (?:appl(?:y|ied) failed|refused):\s*)+/i;
+
 // Apply failed wins over pending: a node that rejected the config still has
 // a dirty revision waiting, and both facts matter to the operator.
 function ConfigStatus({ node }: { node: ConfigStatusFields }) {
@@ -369,7 +373,15 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   const notOnlineTip =
     status === 'disabled'
       ? t('pages.nodes.configState.disabledTip')
-      : t('pages.nodes.configState.offlineTip');
+      : status === 'offline'
+        ? t('pages.nodes.configState.offlineTip')
+        : t('pages.nodes.configState.noStateTip');
+  // A stopped core did report its state ("stop"), so the reason names it, in both ladders.
+  const stoppedTip = xs === 'stop' ? `${t('pages.nodes.statusValues.xrayStopped')}.` : null;
+  const cleanReason = reason.replace(SEEDED_APPLY_REASON_PREFIX, '');
+  const failedDetail = cleanReason
+    ? t('pages.nodes.configState.applyFailedTip', { reason: cleanReason })
+    : t('pages.nodes.configState.applyFailedNoReasonTip');
 
   let label: string;
   let color: string | undefined;
@@ -379,27 +391,18 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
     if (applyFailed) {
       label = t('pages.nodes.configState.applyFailed');
       color = 'error';
-      details = [
-        reason
-          ? t('pages.nodes.configState.applyFailedTip', { reason })
-          : t('pages.nodes.configState.applyFailedNoReasonTip'),
-        subNodeTip,
-      ];
+      details = [failedDetail, subNodeTip];
     } else if (status !== 'online') {
       label = t('pages.nodes.statusValues.unknown');
       details = [notOnlineTip];
     } else {
       label = t('pages.nodes.statusValues.unknown');
-      details = [subNodeTip];
+      details = [stoppedTip ?? subNodeTip];
     }
   } else if (applyFailed) {
     label = t('pages.nodes.configState.applyFailed');
     color = 'error';
-    details = [
-      reason
-        ? t('pages.nodes.configState.applyFailedTip', { reason })
-        : t('pages.nodes.configState.applyFailedNoReasonTip'),
-    ];
+    details = [failedDetail];
     if (node.configDirty) details.push(t('pages.nodes.configState.pendingTip'));
   } else if (node.configDirty) {
     label = t('pages.nodes.configSyncPending');
@@ -414,7 +417,7 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
     details = [t('pages.nodes.configState.upToDateTip')];
   } else {
     label = t('pages.nodes.statusValues.unknown');
-    details = [t('pages.nodes.configState.noStateTip')];
+    details = [stoppedTip ?? t('pages.nodes.configState.noStateTip')];
   }
 
   const ariaLabel = `${label}. ${details.join(' ')}`;

@@ -151,8 +151,10 @@ describe('NodeList configuration status', () => {
     expect(status?.className).not.toContain('node-status-healthy');
     expect(status?.querySelector('.xray-error-dot')).not.toBeNull();
     expect(screen.getByRole('img', { name: reason })).toBeTruthy();
+    // The composed tag drops the seeded "config refused:" prefix (it stutters inside the
+    // template) while the health icon above keeps the full raw string.
     expect(configTag('Apply failed').getAttribute('aria-label')).toBe(
-      `Apply failed. Configuration apply failed: ${reason} Configuration is waiting to sync.`,
+      'Apply failed. Configuration apply failed: address already in use Configuration is waiting to sync.',
     );
   });
 
@@ -175,6 +177,20 @@ describe('NodeList configuration status', () => {
     );
   });
 
+  // xrayError is seeded as "config apply failed: <err>"; the pinned template already says
+  // "Configuration apply failed:", so the composed tag must not repeat the prefix.
+  it('composes a held-back apply-failed reason without repeating its seeded prefix', () => {
+    renderList({
+      ...onlineNode,
+      xrayState: 'error',
+      xrayError: 'config apply failed: stop timed out',
+    });
+
+    expect(configTag('Apply failed').getAttribute('aria-label')).toBe(
+      'Apply failed. Configuration apply failed: stop timed out',
+    );
+  });
+
   it('keeps the held-back reason when a probe error is also present', () => {
     const reason = 'config refused: address already in use';
     renderList({
@@ -187,13 +203,13 @@ describe('NodeList configuration status', () => {
     expect(screen.getByRole('img', { name: `probe timed out · ${reason}` })).toBeTruthy();
   });
 
+  // Sanctioned behavior change (review F1): the core reported "stop", so the reason names
+  // it ("Stopped.") instead of claiming that no Xray state was reported.
   it('keeps the stopped status label and treats the configuration as unknown', () => {
     renderList({ ...onlineNode, xrayState: 'stop' });
 
     expect(screen.getByText('Online (Stopped)')).toBeTruthy();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe(
-      'Unknown. No Xray state reported.',
-    );
+    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Stopped.');
   });
 
   it('opens the apply-failed reason on keyboard focus', async () => {
@@ -204,13 +220,27 @@ describe('NodeList configuration status', () => {
     expect(tag.getAttribute('tabindex')).toBe('0');
     fireEvent.focus(tag);
 
-    expect((await screen.findByRole('tooltip')).textContent).toContain(reason);
+    // Clean composed reason (F2): the seeded "config refused:" prefix is dropped here,
+    // while the Status-cell icon keeps the full raw string.
+    expect((await screen.findByRole('tooltip')).textContent).toBe(
+      'Configuration apply failed: address already in use',
+    );
   });
 
   it('marks an offline node as unknown and explains why', () => {
     renderList({ ...failing, lastError: '' });
 
     expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node offline.');
+  });
+
+  // "unknown" is the GORM default and the unavailableDescendant fallback: the row shows
+  // Unknown, so the reason must not claim "Node offline." next to it.
+  it('does not explain a row showing Unknown with the offline reason', () => {
+    renderList({ ...onlineNode, status: 'unknown' });
+
+    expect(
+      screen.getByText('Unknown', { selector: '[aria-label]' }).getAttribute('aria-label'),
+    ).toBe('Unknown. No Xray state reported.');
   });
 
   it('keeps the master pending fact for an offline node', () => {
@@ -255,9 +285,18 @@ describe('NodeList configuration status', () => {
       configDirty: false,
     });
 
+    // Clean composed reason (F2), same as the direct-node ladder; the sub-node note stays.
     expect(configTag('Apply failed').getAttribute('aria-label')).toBe(
-      `Apply failed. Configuration apply failed: ${reason} Read-only sub-node.`,
+      'Apply failed. Configuration apply failed: address already in use Read-only sub-node.',
     );
+  });
+
+  // F1 parity: the stopped reason must resolve identically in the transitive ladder.
+  it('names the stopped core for a transitive sub-node exactly like for a direct node', () => {
+    renderList({ ...onlineNode, transitive: true, xrayState: 'stop' });
+
+    expect(screen.getByText('Online (Stopped)')).toBeTruthy();
+    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Stopped.');
   });
 
   it('marks a transitive sub-node without a reported Xray error as unknown', () => {
