@@ -18,6 +18,7 @@ export const REMARK_VAR_GROUPS: RemarkVarGroup[] = ['client', 'traffic', 'time',
 export const REMARK_VARIABLES: RemarkVar[] = [
   // Client identity
   { token: 'EMAIL', group: 'client', sample: 'john' },
+  { token: 'USERNAME', group: 'client', sample: 'john' },
   { token: 'INBOUND', group: 'client', sample: 'Germany' },
   { token: 'HOST', group: 'client', sample: 'CDN' },
   { token: 'ID', group: 'client', sample: '3f2a9c1b-aaaa-bbbb-cccc-1234567890ab' },
@@ -55,6 +56,7 @@ export const REMARK_VARIABLES: RemarkVar[] = [
 export const SUBSCRIPTION_METADATA_VARIABLES: RemarkVar[] = REMARK_VARIABLES.filter(
   (v) =>
     v.token === 'EMAIL' ||
+    v.token === 'USERNAME' ||
     v.token === 'ID' ||
     v.token === 'SHORT_ID' ||
     v.token === 'TELEGRAM_ID' ||

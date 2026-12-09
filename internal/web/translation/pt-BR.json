@@ -2723,6 +2723,7 @@
         "descSHORT_ID": "Primeiros 8 caracteres do UUID",
         "descTELEGRAM_ID": "ID do Telegram do cliente (vazio se não definido)",
         "descSUB_ID": "ID da assinatura",
+        "descUSERNAME": "Email do cliente (alias para EMAIL)",
         "descCOMMENT": "Comentário do cliente",
         "descTRAFFIC_USED": "Tráfego usado (legível por humanos)",
         "descTRAFFIC_LEFT": "Tráfego restante (oculto se ilimitado)",

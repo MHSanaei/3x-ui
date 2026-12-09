@@ -2723,6 +2723,7 @@
         "descSHORT_ID": "UUID の最初の 8 文字",
         "descTELEGRAM_ID": "クライアントの Telegram ID（未設定の場合は空）",
         "descSUB_ID": "サブスクリプション ID",
+        "descUSERNAME": "クライアントメール (EMAILのエイリアス)",
         "descCOMMENT": "クライアントのコメント",
         "descTRAFFIC_USED": "使用済みトラフィック（人間が読みやすい形式）",
         "descTRAFFIC_LEFT": "残りトラフィック（無制限の場合は非表示）",

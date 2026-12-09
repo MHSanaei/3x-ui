@@ -2723,6 +2723,7 @@
         "descSHORT_ID": "UUID 的前 8 个字符",
         "descTELEGRAM_ID": "客户端的 Telegram ID（未设置则为空）",
         "descSUB_ID": "订阅 ID",
+        "descUSERNAME": "客户邮箱 (EMAIL 的别名)",
         "descCOMMENT": "客户端备注",
         "descTRAFFIC_USED": "已用流量（易读格式）",
         "descTRAFFIC_LEFT": "剩余流量（无限制时隐藏）",

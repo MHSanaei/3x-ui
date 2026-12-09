@@ -1339,6 +1339,7 @@
         "descSHORT_ID": "First 8 characters of the UUID",
         "descTELEGRAM_ID": "Client's Telegram ID (empty if unset)",
         "descSUB_ID": "Subscription ID",
+        "descUSERNAME": "Client email (alias for EMAIL)",
         "descCOMMENT": "Client comment",
         "descTRAFFIC_USED": "Used traffic (human readable)",
         "descTRAFFIC_LEFT": "Remaining traffic (hidden if unlimited)",
