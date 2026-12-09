@@ -2723,7 +2723,6 @@
         "descSHORT_ID": "8 karakter pertama dari UUID",
         "descTELEGRAM_ID": "ID Telegram klien (kosong jika tidak diatur)",
         "descSUB_ID": "ID langganan",
-        "descUSERNAME": "Email klien (alias untuk EMAIL)",
         "descCOMMENT": "Komentar klien",
         "descTRAFFIC_USED": "Trafik terpakai (mudah dibaca)",
         "descTRAFFIC_LEFT": "Trafik tersisa (disembunyikan jika tanpa batas)",

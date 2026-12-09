@@ -1339,7 +1339,6 @@
         "descSHORT_ID": "Prvých 8 znakov UUID",
         "descTELEGRAM_ID": "Telegram ID klienta (prázdne, ak nie je nastavené)",
         "descSUB_ID": "ID odberu",
-        "descUSERNAME": "Email klienta (alias pre EMAIL)",
         "descCOMMENT": "Poznámka ku klientovi",
         "descTRAFFIC_USED": "Spotrebované dáta v čitateľnom tvare",
         "descTRAFFIC_LEFT": "Zostávajúce dáta (skryté pri neobmedzenom limite)",

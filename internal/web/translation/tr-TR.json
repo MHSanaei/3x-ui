@@ -2723,7 +2723,6 @@
         "descSHORT_ID": "UUID'nin ilk 8 karakteri",
         "descTELEGRAM_ID": "Kullanıcının Telegram ID'si (ayarlı değilse boş)",
         "descSUB_ID": "Abonelik kimliği",
-        "descUSERNAME": "Müşteri e-postası (EMAIL için takma ad)",
         "descCOMMENT": "Kullanıcı yorumu",
         "descTRAFFIC_USED": "Kullanılan trafik (okunabilir biçim)",
         "descTRAFFIC_LEFT": "Kalan trafik (sınırsızsa gizlenir)",

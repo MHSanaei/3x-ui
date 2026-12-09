@@ -2723,7 +2723,6 @@
         "descSHORT_ID": "8 ký tự đầu của UUID",
         "descTELEGRAM_ID": "ID Telegram của khách hàng (rỗng nếu chưa đặt)",
         "descSUB_ID": "ID đăng ký",
-        "descUSERNAME": "Email khách hàng (bí danh cho EMAIL)",
         "descCOMMENT": "Bình luận khách hàng",
         "descTRAFFIC_USED": "Lưu lượng đã dùng (dễ đọc)",
         "descTRAFFIC_LEFT": "Lưu lượng còn lại (ẩn nếu không giới hạn)",

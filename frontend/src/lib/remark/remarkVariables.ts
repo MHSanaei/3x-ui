@@ -16,9 +16,8 @@ export interface RemarkVar {
 export const REMARK_VAR_GROUPS: RemarkVarGroup[] = ['client', 'traffic', 'time', 'connection'];
 
 export const REMARK_VARIABLES: RemarkVar[] = [
-  // Client identity
+  // Client identity — EMAIL is the username shown to the client
   { token: 'EMAIL', group: 'client', sample: 'john' },
-  { token: 'USERNAME', group: 'client', sample: 'john' },
   { token: 'INBOUND', group: 'client', sample: 'Germany' },
   { token: 'HOST', group: 'client', sample: 'CDN' },
   { token: 'ID', group: 'client', sample: '3f2a9c1b-aaaa-bbbb-cccc-1234567890ab' },
@@ -26,16 +25,7 @@ export const REMARK_VARIABLES: RemarkVar[] = [
   { token: 'TELEGRAM_ID', group: 'client', sample: '123456789' },
   { token: 'SUB_ID', group: 'client', sample: 'subABC' },
   { token: 'COMMENT', group: 'client', sample: 'vip' },
-  // Traffic (Persian-friendly aliases)
-  { token: 'DATA_USAGE', group: 'traffic', sample: '8.40GB' },
-  { token: 'DATA_LEFT', group: 'traffic', sample: '41.60GB' },
-  { token: 'DATA_LIMIT', group: 'traffic', sample: '50.00GB' },
-  { token: 'DATA_USAGE_BYTES', group: 'traffic', sample: '9019431321' },
-  { token: 'DATA_LEFT_BYTES', group: 'traffic', sample: '44667656679' },
-  { token: 'DATA_LIMIT_BYTES', group: 'traffic', sample: '53687091200' },
-  { token: 'UPLOAD', group: 'traffic', sample: '5.20GB' },
-  { token: 'DOWNLOAD', group: 'traffic', sample: '3.20GB' },
-  // Traffic (original tokens for backwards compatibility)
+  // Traffic
   { token: 'TRAFFIC_USED', group: 'traffic', sample: '8.40GB' },
   { token: 'TRAFFIC_LEFT', group: 'traffic', sample: '41.60GB' },
   { token: 'TRAFFIC_TOTAL', group: 'traffic', sample: '50.00GB' },
@@ -65,7 +55,6 @@ export const REMARK_VARIABLES: RemarkVar[] = [
 export const SUBSCRIPTION_METADATA_VARIABLES: RemarkVar[] = REMARK_VARIABLES.filter(
   (v) =>
     v.token === 'EMAIL' ||
-    v.token === 'USERNAME' ||
     v.token === 'ID' ||
     v.token === 'SHORT_ID' ||
     v.token === 'TELEGRAM_ID' ||

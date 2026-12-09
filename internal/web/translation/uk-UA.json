@@ -2723,7 +2723,6 @@
         "descSHORT_ID": "Перші 8 символів UUID",
         "descTELEGRAM_ID": "Telegram ID клієнта (порожньо, якщо не задано)",
         "descSUB_ID": "ID підписки",
-        "descUSERNAME": "Email клієнта (псевдонім для EMAIL)",
         "descCOMMENT": "Коментар клієнта",
         "descTRAFFIC_USED": "Використаний трафік (у зручному форматі)",
         "descTRAFFIC_LEFT": "Залишок трафіку (прихований, якщо безлімітний)",
