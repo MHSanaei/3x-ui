@@ -131,7 +131,8 @@ func loadLockedNodeScope(tx *gorm.DB, sampled *model.Node) (model.Node, error) {
 // MergeScheduledNodeTraffic publishes speeds only for an authoritative commit.
 // The initial adoption marker is committed with the same authority check.
 func (s *InboundService) MergeScheduledNodeTraffic(ctx context.Context, node *model.Node, snap *runtime.TrafficSnapshot,
-	poll xray.NodeOnlinePoll, observedAt time.Time, move NodeMovePollStamp, authority NodeSnapshotAuthority, adopt bool, publish func()) (bool, error) {
+	poll xray.NodeOnlinePoll, observedAt time.Time, move NodeMovePollStamp, authority NodeSnapshotAuthority, adopt bool, publish func(),
+) (bool, error) {
 	authority.adopt = adopt
 	return s.mergeNodeTrafficWithAuthority(ctx, node.Id, snap, false, false, node, &poll, observedAt, &move, &authority, publish)
 }

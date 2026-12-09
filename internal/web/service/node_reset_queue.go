@@ -131,12 +131,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 		// chance to commit even if the request context just expired.
 		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		for i := range rows {
-			if err := settleNodeReset(db.WithContext(commitCtx), &rows[i]); err != nil {
-				return err
-			}
-		}
-		return nil
+		return settleNodeResets(db.WithContext(commitCtx), rows)
 	}
 	var failed error
 	bulk, canBulk := rt.(nodeBulkResetter)
@@ -176,9 +171,17 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 	return failed
 }
 
-// settleNodeReset drops a delivered row unless it was re-queued while it was being sent.
-func settleNodeReset(db *gorm.DB, row *model.NodePendingReset) error {
-	return db.Where("id = ? AND queued_at = ?", row.Id, row.QueuedAt).Delete(&model.NodePendingReset{}).Error
+// settleNodeResets drops a bounded batch of delivered rows with one conditional
+// delete. A reset re-queued during delivery has a new queued_at and stays queued.
+func settleNodeResets(db *gorm.DB, rows []model.NodePendingReset) error {
+	matches := make([]clause.Expression, 0, len(rows))
+	for _, row := range rows {
+		matches = append(matches, clause.And(
+			clause.Eq{Column: "id", Value: row.Id},
+			clause.Eq{Column: "queued_at", Value: row.QueuedAt},
+		))
+	}
+	return db.Where(clause.Or(matches...)).Delete(&model.NodePendingReset{}).Error
 }
 
 // deliverNodeResetsNow tries each node once right after a reset commits; what

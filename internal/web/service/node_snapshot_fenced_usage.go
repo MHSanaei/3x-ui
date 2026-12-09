@@ -30,8 +30,8 @@ func (m fencedUsageMembership) matches(client model.Client) bool {
 }
 
 // mergeFencedNodeUsage applies only the cumulative counters of clients whose
-// binding is still present on both sides. It does not create traffic rows,
-// change lifecycle, sweep baselines or publish the snapshot's online state.
+// binding is still present on both sides. It leaves the client roster,
+// lifecycle, baseline cleanup and online state to authoritative snapshots.
 func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, snap *runtime.TrafficSnapshot, authority *NodeSnapshotAuthority) error {
 	var options []*sql.TxOptions
 	if db.Name() == database.DialectPostgres {
@@ -106,7 +106,11 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 		now := time.Now().UnixMilli()
 		for _, base := range baselines {
 			counter, ok := counters[base.Email]
-			if !ok || (base.Up == counter.Up && base.Down == counter.Down) {
+			if !ok {
+				continue
+			}
+			delete(counters, base.Email)
+			if base.Up == counter.Up && base.Down == counter.Down {
 				continue
 			}
 			write := nodeClientTrafficWrite{
@@ -119,6 +123,11 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sn
 			base.DippedWhileFrozen = base.DippedWhileFrozen || counter.Up < base.Up || counter.Down < base.Down
 			base.Up, base.Down = counter.Up, counter.Down
 			changes[base.Email] = base
+		}
+		// A reset clears the baseline. Restore it for clients whose binding
+		// was verified on both panels, without charging the first sample.
+		for email, counter := range counters {
+			changes[email] = model.NodeClientTraffic{NodeId: node.Id, Email: email, Up: counter.Up, Down: counter.Down}
 		}
 		if err := upsertNodeBaselines(tx, changes); err != nil {
 			return err
