@@ -413,4 +413,28 @@ describe('PIA modal', () => {
     );
     expect(onAddOutbound).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { autoRenew: true, status: 'Enabled (encrypted credentials)' },
+    { autoRenew: false, status: 'Sign in again with server credential encryption enabled' },
+  ])(
+    'shows automatic renewal as "$status" when autoRenew is $autoRenew',
+    async ({ autoRenew, status }) => {
+      vi.mocked(HttpUtil.post).mockImplementation(async (url: string) => {
+        if (url === '/panel/api/xray/pia/data') return new Msg(true, '', { ...ACCOUNT, autoRenew });
+        if (url === '/panel/api/xray/pia/countries') return new Msg(true, '', []);
+        return new Msg(false, `Unexpected POST ${url}`, null);
+      });
+      renderWithProviders(
+        <PiaModal
+          open
+          templateSettings={{ outbounds: [] }}
+          onClose={vi.fn()}
+          onAddOutbound={vi.fn()}
+          onResetOutbound={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(screen.getByTestId('pia-auto-renew').textContent).toBe(status));
+    },
+  );
 });

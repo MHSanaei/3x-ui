@@ -2375,7 +2375,11 @@
         "outboundUpdated": "已更新 PIA 出站",
         "addedServers": "已新增的伺服器",
         "alreadyAdded": "此伺服器已在出站清單中。若要換新金鑰請按 {reset}。",
-        "provisionFailed": "無法產生 PIA 出站，請重試。"
+        "provisionFailed": "無法產生 PIA 出站，請重試。",
+        "renewalNotice": "啟用伺服器憑證加密後，PIA 密碼會加密儲存，以便自動續期即將到期的 token。",
+        "automaticRenewal": "自動續期",
+        "renewalEnabled": "已啟用（憑證已加密）",
+        "renewalSignIn": "請啟用伺服器憑證加密後重新登入"
       },
       "tabBalancerSettings": "負載平衡設定",
       "tabObservatory": "觀測器",

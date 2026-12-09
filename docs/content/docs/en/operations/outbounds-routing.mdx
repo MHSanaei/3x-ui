@@ -101,14 +101,23 @@ from the signed PIA server list, and build a WireGuard outbound. Open
 You can add several servers (one outbound per hostname). The tag is
 `pia-<region>-<server>` (for example `pia-us-east-useast1`). Adding or using
 **Reset** on a row registers a WireGuard key with PIA `/addKey` for that server.
-The same hostname cannot be added twice. Logout clears the stored token only;
+The same hostname cannot be added twice. Logout clears the stored credentials;
 delete unused PIA outbounds from the Outbounds list. Reset and delete do not
 revoke the WireGuard peer on the PIA account.
 
-The password is not stored. The PIA API token is stored with the same
-`NODE_TOKEN_ENCRYPTION` setting as node API tokens. If you retire an old
-`XUI_NODE_TOKEN_KEY` without signing into PIA again, Add/Reset fail until you
-re-login. Peer `allowedIPs` is IPv4-only (`0.0.0.0/0`).
+With `NODE_TOKEN_ENCRYPTION=migration` or `required` and a configured key,
+signing in stores the PIA API token and the password, both encrypted with the
+same key as node API tokens. Opening PIA or adding/resetting a server renews a
+token that is about to expire; a token PIA rejects is renewed and retried once.
+Accounts saved by an older version hold only a token and need one new sign-in.
+A failed renewal shows the sign-in form and leaves saved outbounds and routes
+untouched. With encryption off the password is never stored, and an expired
+token needs a manual sign-in. Renewal does not re-register or restart existing
+WireGuard outbounds.
+
+Back up `XUI_NODE_TOKEN_KEY` separately from the database. If you retire a key
+that still encrypts the PIA credentials, Add/Reset fail until you sign in again.
+Peer `allowedIPs` is IPv4-only (`0.0.0.0/0`).
 
 ## Outbound subscriptions (server pools)
 

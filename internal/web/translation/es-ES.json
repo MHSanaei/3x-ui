@@ -2375,7 +2375,11 @@
         "outboundUpdated": "Salida PIA actualizada",
         "addedServers": "Servidores añadidos",
         "alreadyAdded": "Este servidor ya está en la lista de salidas. Usa {reset} para renovar la clave.",
-        "provisionFailed": "No se pudo crear la salida PIA. Inténtalo de nuevo."
+        "provisionFailed": "No se pudo crear la salida PIA. Inténtalo de nuevo.",
+        "renewalNotice": "Con el cifrado de credenciales del servidor activado, tu contraseña de PIA se guarda cifrada para que los tokens que caducan se renueven automáticamente.",
+        "automaticRenewal": "Renovación automática",
+        "renewalEnabled": "Activada (credenciales cifradas)",
+        "renewalSignIn": "Vuelve a iniciar sesión con el cifrado de credenciales del servidor activado"
       },
       "tabBalancerSettings": "Ajustes del balanceador",
       "tabObservatory": "Observatorio",

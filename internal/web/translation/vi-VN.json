@@ -2375,7 +2375,11 @@
         "outboundUpdated": "Đã cập nhật outbound PIA",
         "addedServers": "Máy chủ đã thêm",
         "alreadyAdded": "Máy chủ này đã có trong danh sách outbound. Dùng {reset} để gia hạn khóa.",
-        "provisionFailed": "Không tạo được outbound PIA. Hãy thử lại."
+        "provisionFailed": "Không tạo được outbound PIA. Hãy thử lại.",
+        "renewalNotice": "Khi bật mã hóa thông tin xác thực máy chủ, mật khẩu PIA được lưu dưới dạng mã hóa để token hết hạn được gia hạn tự động.",
+        "automaticRenewal": "Gia hạn tự động",
+        "renewalEnabled": "Đã bật (thông tin xác thực được mã hóa)",
+        "renewalSignIn": "Đăng nhập lại khi đã bật mã hóa thông tin xác thực máy chủ"
       },
       "tabBalancerSettings": "Cài đặt Balancer",
       "tabObservatory": "Observatory",

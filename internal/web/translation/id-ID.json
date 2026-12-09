@@ -2375,7 +2375,11 @@
         "outboundUpdated": "Outbound PIA diperbarui",
         "addedServers": "Server yang ditambahkan",
         "alreadyAdded": "Server ini sudah ada di daftar outbound. Gunakan {reset} untuk memperbarui kuncinya.",
-        "provisionFailed": "Gagal membuat outbound PIA. Coba lagi."
+        "provisionFailed": "Gagal membuat outbound PIA. Coba lagi.",
+        "renewalNotice": "Saat enkripsi kredensial server aktif, kata sandi PIA disimpan terenkripsi agar token yang kedaluwarsa diperbarui otomatis.",
+        "automaticRenewal": "Pembaruan otomatis",
+        "renewalEnabled": "Aktif (kredensial terenkripsi)",
+        "renewalSignIn": "Masuk lagi dengan enkripsi kredensial server aktif"
       },
       "tabBalancerSettings": "Pengaturan Balancer",
       "tabObservatory": "Observatory",

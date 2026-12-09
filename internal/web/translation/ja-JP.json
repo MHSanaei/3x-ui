@@ -2375,7 +2375,11 @@
         "outboundUpdated": "PIA アウトバウンドを更新しました",
         "addedServers": "追加済みサーバー",
         "alreadyAdded": "このサーバーは既にアウトバウンド一覧にあります。鍵を更新するには {reset} を使ってください。",
-        "provisionFailed": "PIA アウトバウンドを作成できませんでした。もう一度お試しください。"
+        "provisionFailed": "PIA アウトバウンドを作成できませんでした。もう一度お試しください。",
+        "renewalNotice": "サーバー認証情報の暗号化が有効な場合、PIA のパスワードは暗号化して保存され、期限切れのトークンは自動的に更新されます。",
+        "automaticRenewal": "自動更新",
+        "renewalEnabled": "有効（暗号化された認証情報）",
+        "renewalSignIn": "サーバー認証情報の暗号化を有効にして再度サインインしてください"
       },
       "tabBalancerSettings": "バランサー設定",
       "tabObservatory": "オブザーバトリ",
