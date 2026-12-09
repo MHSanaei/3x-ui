@@ -279,7 +279,7 @@ func TestRestartXray_SkipsUnchangedConfigEvenWhenPendingRestartArmed(t *testing.
 			t.Fatal("unchanged config restarted the running core because pendingXrayRestart was set")
 		}
 		if reason := (&XrayService{}).GetHeldBackConfig(); reason != "" {
-			t.Fatalf("held-back reason %q survived the unchanged-config path of restartXrayFrom", stale)
+			t.Fatalf("held-back reason %q survived the unchanged-config path of restartXrayFrom", reason)
 		}
 		if trigger := pendingXrayRestart.Load(); trigger == nil || *trigger != XrayOriginConfigChange {
 			t.Fatalf("pendingXrayRestart = %v, want %q preserved for next tick", trigger, XrayOriginConfigChange)
