@@ -21,7 +21,8 @@ var ErrNodeReconcileSuperseded = errors.New("node configuration changed during r
 // NodeConfigFence is shared by a peer's two scheduled workers. Transitions
 // run on the traffic writer, with all remote I/O between the transitions.
 type NodeConfigFence struct {
-	phase atomic.Pointer[nodeConfigPhase]
+	phase  atomic.Pointer[nodeConfigPhase]
+	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
 }
 
 type nodeConfigPhase struct {
@@ -41,6 +42,8 @@ type NodeSnapshotAuthority struct {
 	adopt      bool
 	metrics    *runtime.TrafficSnapshot
 	configured [][]model.Client
+	move       NodeMovePollStamp
+	domains    map[string]legacyCounterDomain
 }
 
 func loadCurrentNodeScope(ctx context.Context, node *model.Node) (model.Node, error) {
@@ -132,34 +135,40 @@ func (s *InboundService) MergeScheduledNodeTraffic(ctx context.Context, node *mo
 	poll xray.NodeOnlinePoll, observedAt time.Time, move NodeMovePollStamp, authority NodeSnapshotAuthority, adopt bool, publish func(*runtime.TrafficSnapshot),
 ) (bool, error) {
 	authority.adopt = adopt
-	if !authority.MayAdopt() {
+	authority.move = move
+	if snap != nil && (snap.StructuralRevision == "" || !authority.MayAdopt()) {
 		authority.configured = parseFencedUsageClients(snap)
+		if snap.StructuralRevision == "" {
+			authority.domains = legacyCounterDomains(snap, authority.configured)
+		}
 	}
 	return s.mergeNodeTrafficWithAuthority(ctx, node.Id, snap, false, false, node, &poll, observedAt, &move, &authority, publish)
 }
 
-func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtime.Manager, sampled *model.Node, fence *NodeConfigFence) (bool, error) {
+func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtime.Manager, sampled *model.Node, fence *NodeConfigFence) (cleared bool, dirtyAt int64, err error) {
 	// Reserve only after receiving a configuration worker. Earlier foreground
 	// work keeps its order, while later deltas can converge through this turn.
 	turn := reserveNodeConfigTurn(sampled.Id, 0, nodeFullReconcile)
 	defer turn.release()
 	if !turn.wait(ctx) {
-		return false, ctx.Err()
+		return false, 0, ctx.Err()
 	}
+	// Client mutations that folded into this turn may have advanced dirtyAt.
 	node, err := loadCurrentNodeScope(ctx, sampled)
 	if err != nil {
-		return false, err
+		return false, dirtyAt, err
 	}
-	if !node.ConfigDirty || node.ConfigDirtyAt != sampled.ConfigDirtyAt || node.InboundsAdoptedAt != sampled.InboundsAdoptedAt {
-		return false, ErrNodeReconcileSuperseded
+	if !node.ConfigDirty || node.InboundsAdoptedAt != sampled.InboundsAdoptedAt {
+		return false, 0, ErrNodeReconcileSuperseded
 	}
+	dirtyAt = node.ConfigDirtyAt
 	rt, err := ScheduledRemote(ctx, mgr, &node)
 	if err != nil {
-		return false, err
+		return false, dirtyAt, err
 	}
 	move, err := ReadNodeMovePollStamp(ctx, node.Id)
 	if err != nil {
-		return false, err
+		return false, dirtyAt, err
 	}
 	recheck := func() error {
 		current, err := loadCurrentNodeScope(ctx, &node)
@@ -188,16 +197,15 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 		fence.phase.Store(active)
 		return nil
 	}, true); err != nil {
-		return false, err
+		return false, dirtyAt, err
 	}
 	defer fence.phase.CompareAndSwap(active, &nodeConfigPhase{awaitingObservation: true})
 	if err := s.reconcileNode(ctx, rt, &node, recheck); err != nil {
-		return false, err
+		return false, dirtyAt, err
 	}
 	if err := recheck(); err != nil {
-		return false, err
+		return false, dirtyAt, err
 	}
-	var cleared bool
 	err = submitTrafficWriteContext(ctx, func() error {
 		nodeSnapshotMergeMu.Lock()
 		defer nodeSnapshotMergeMu.Unlock()
@@ -229,5 +237,5 @@ func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtim
 	if err == nil && !cleared {
 		err = ErrNodeReconcileSuperseded
 	}
-	return cleared && err == nil, err
+	return cleared && err == nil, dirtyAt, err
 }

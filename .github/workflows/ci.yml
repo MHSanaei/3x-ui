@@ -446,6 +446,7 @@ jobs:
             TestScheduledReconcileQueuesBehindForeground
             TestScheduledSnapshotKeepsUsageWhenDirtyClearsDuringFetch
             TestScheduledSnapshotKeepsCanonicalSharedCounter
+            TestScheduledSnapshotPreservesLegacyCounterEpoch
             TestScheduledSnapshotPostgresDoesNotReplayFencedUsage
           )
           pattern=$(IFS='|'; echo "${required[*]}")

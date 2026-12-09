@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -256,8 +260,8 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 			merge(scheduledSharedSnapshot(inbounds, revision, low, 100), nil)
 			assertCounters(100, 100, false)
 
-			// The negotiated same-email accumulator can prove a dip across all
-			// bindings. Legacy dips wait for an authoritative observation.
+			// The negotiated accumulator can prove this dip. The preceding
+			// divergent legacy copies did not establish a stable domain.
 			setDirty(true)
 			merge(scheduledSharedSnapshot(inbounds, revision, 20, 20), nil)
 			if revision != "" {
@@ -358,18 +362,134 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 	}
 }
 
+func TestScheduledSnapshotPreservesLegacyCounterEpoch(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared_%t", shared), func(t *testing.T) {
+			db, node, inbounds := scheduledSharedFixture(t)
+			if !shared {
+				if err := db.Where("inbound_id = ?", inbounds[1].Id).Delete(&model.ClientInbound{}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Delete(inbounds[1]).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc, fence := &InboundService{}, &NodeConfigFence{}
+			merge := func(counter, usage int64, dipped bool) {
+				t.Helper()
+				snap := scheduledSharedSnapshot(inbounds, "", counter, counter)
+				if !shared {
+					snap.Inbounds = snap.Inbounds[:1]
+				}
+				if err := runScheduledAccounting(t, svc, fence, node, snap, nil); err != nil {
+					t.Fatal(err)
+				}
+				assertUpDown(t, readTraffic(t, db, scheduledSharedEmail), usage, usage, "legacy counter epoch")
+				var row model.NodeClientTraffic
+				if err := db.Where("node_id = ? AND email = ?", node.Id, scheduledSharedEmail).Take(&row).Error; err != nil ||
+					row.Up != counter || row.Down != counter || row.DippedWhileFrozen != dipped {
+					t.Fatalf("baseline=%+v err=%v, want %d dipped=%t", row, err, counter, dipped)
+				}
+			}
+			merge(100, 100, false)
+			if err := (&NodeService{}).MarkNodeDirty(node.Id); err != nil {
+				t.Fatal(err)
+			}
+			if shared {
+				// Shrinking both rosters leaves a complete current observation,
+				// but its source differs from the one that set the baseline.
+				var link model.ClientInbound
+				if err := db.Where("inbound_id = ?", inbounds[1].Id).Take(&link).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Delete(&link).Error; err != nil {
+					t.Fatal(err)
+				}
+				smaller := scheduledSharedSnapshot(inbounds, "", 20, 100)
+				smaller.Inbounds = smaller.Inbounds[:1]
+				if err := runScheduledAccounting(t, svc, fence, node, smaller, nil); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&link).Error; err != nil {
+					t.Fatal(err)
+				}
+				merge(100, 100, false)
+				// Reattaching the same credentials creates a new local
+				// membership even if the peer reports the same roster.
+				if err := db.Delete(&link).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&link).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := runScheduledAccounting(t, svc, fence, node, scheduledSharedSnapshot(inbounds, "", 20, 20), nil); err != nil {
+					t.Fatal(err)
+				}
+				merge(100, 100, false)
+			}
+			merge(20, 100, true)
+			merge(80, 160, true)
+			merge(120, 200, true)
+			if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("config_dirty", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			merge(120, 200, false)
+		})
+	}
+}
+
 func TestScheduledReconcileQueuesBehindForeground(t *testing.T) {
-	_, node, _ := scheduledSharedFixture(t)
+	db, node, inbounds := scheduledSharedFixture(t)
+	StartTrafficWriter()
+	t.Cleanup(StopTrafficWriter)
+	type push struct{ path, settings string }
+	pushed := make(chan push, len(inbounds))
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var obj any
+		switch r.URL.Path {
+		case "/panel/api/inbounds/catalog", "/panel/api/inbounds/list":
+			obj = []runtime.RemoteInboundOption{
+				{Id: 41, Tag: inbounds[0].Tag, Port: inbounds[0].Port, Protocol: model.VLESS},
+				{Id: 42, Tag: inbounds[1].Tag, Port: inbounds[1].Port, Protocol: model.VLESS},
+			}
+		case "/panel/api/inbounds/update/41", "/panel/api/inbounds/update/42":
+			select {
+			case pushed <- push{path: r.URL.Path, settings: r.FormValue("settings")}:
+			default:
+				t.Error("duplicate reconcile push")
+			}
+		default:
+			t.Errorf("unexpected node request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": obj})
+	}))
+	t.Cleanup(peer.Close)
+	addr := peer.Listener.Addr().(*net.TCPAddr)
+	if err := db.Model(node).Updates(map[string]any{
+		"scheme": "http", "address": addr.IP.String(), "port": addr.Port, "base_path": "/", "api_token": "fixture",
+		"allow_private_address": true, "config_dirty": true, "config_dirty_at": 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	mgr := runtime.NewManager(runtime.LocalDeps{})
 	foreground := reserveNodeConfigTurn(node.Id, 1, nodeClientDelta)
 	defer foreground.release()
 	laterInbound := reserveNodeConfigTurn(node.Id, 2, nodeClientDelta)
 	defer laterInbound.release()
-	waiting := make(chan error, 1)
+	type result struct {
+		cleared bool
+		dirtyAt int64
+		err     error
+	}
+	waiting := make(chan result, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
-		_, err := (&InboundService{}).ReconcileScheduledNode(ctx, nil, node, &NodeConfigFence{})
-		waiting <- err
+		cleared, dirtyAt, err := (&InboundService{}).ReconcileScheduledNode(ctx, mgr, node, &NodeConfigFence{})
+		waiting <- result{cleared: cleared, dirtyAt: dirtyAt, err: err}
 	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -384,36 +504,72 @@ func TestScheduledReconcileQueuesBehindForeground(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	for range 8 {
-		if turn := reserveNodeConfigTurn(node.Id, 1, nodeClientDelta); turn != nil {
-			turn.release()
-			t.Fatal("a later delta overtook the scheduled reconcile")
+	var latestComment string
+	for i := range 3 {
+		latestComment = fmt.Sprintf("queued-client-%d", i)
+		settings := strings.Replace(scheduledSharedSettings, `"enable":true`, fmt.Sprintf(`"enable":true,"comment":%q`, latestComment), 1)
+		mutation := beginInboundClientMutation(inbounds[0].Id)
+		err := mutation.commit(inbounds[0], nodeClientDelta, func(tx *gorm.DB) error {
+			if err := tx.Model(&model.ClientRecord{}).Where("email = ?", scheduledSharedEmail).Update("comment", latestComment).Error; err != nil {
+				return err
+			}
+			return tx.Model(&model.Inbound{}).Where("id = ?", inbounds[0].Id).Update("settings", settings).Error
+		})
+		suppressed := mutation.turn == nil
+		mutation.close()
+		if err != nil || !suppressed {
+			t.Fatalf("queued client commit did not fold into reconcile: suppressed=%t err=%v", suppressed, err)
 		}
+	}
+	var queued model.Node
+	if err := db.Take(&queued, node.Id).Error; err != nil || queued.ConfigDirtyAt <= node.ConfigDirtyAt {
+		t.Fatalf("dirty generation did not advance from %d: node=%+v err=%v", node.ConfigDirtyAt, queued, err)
 	}
 	deleteTurn := reserveNodeConfigTurn(node.Id, 0, nodeFullClientDelete)
 	defer deleteTurn.release()
 	foreground.release()
 	select {
-	case err := <-waiting:
-		t.Fatalf("reconcile overtook the other admitted inbound: %v", err)
+	case got := <-waiting:
+		t.Fatalf("reconcile overtook the other admitted inbound: %+v", got)
 	default:
 	}
 	laterInbound.release()
 	select {
-	case err := <-waiting:
-		if !errors.Is(err, ErrNodeReconcileSuperseded) {
-			t.Fatalf("reconcile did not get its turn: %v", err)
+	case got := <-waiting:
+		if !got.cleared || got.dirtyAt != queued.ConfigDirtyAt || got.err != nil {
+			t.Fatalf("reconcile did not apply the queued generation %d: %+v", queued.ConfigDirtyAt, got)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(4 * time.Second):
 		t.Fatal("reconcile was starved by foreground deltas")
 	}
-	if !deleteTurn.wait(ctx) {
+	if err := db.Take(&queued, node.Id).Error; err != nil || queued.ConfigDirty {
+		t.Fatalf("reconcile left the node dirty: %+v err=%v", queued, err)
+	}
+	if len(pushed) != 2 {
+		t.Fatalf("expected both inbounds to be pushed, got %d", len(pushed))
+	}
+	gotChangedInbound := false
+	for range inbounds {
+		got := <-pushed
+		if strings.HasSuffix(got.path, "/41") {
+			gotChangedInbound = true
+			if !strings.Contains(got.settings, latestComment) {
+				t.Fatalf("queued mutation was not on the wire: %s", got.settings)
+			}
+		}
+	}
+	if !gotChangedInbound {
+		t.Fatal("reconciliation did not push the changed inbound")
+	}
+	deleteCtx, cancelDelete := context.WithTimeout(ctx, time.Second)
+	defer cancelDelete()
+	if !deleteTurn.wait(deleteCtx) {
 		t.Fatal("the queued delete did not follow reconciliation")
 	}
 
 	canceled, stop := context.WithCancel(ctx)
 	stop()
-	if _, err := (&InboundService{}).ReconcileScheduledNode(canceled, nil, node, &NodeConfigFence{}); !errors.Is(err, context.Canceled) {
+	if _, _, err := (&InboundService{}).ReconcileScheduledNode(canceled, mgr, node, &NodeConfigFence{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceling a queued reconcile: %v", err)
 	}
 	deleteTurn.release()

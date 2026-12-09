@@ -19,7 +19,7 @@ import (
 )
 
 type fencedUsageMembership struct {
-	InboundID                                                           int
+	Membership                                                          legacyCounterMembership `gorm:"embedded"`
 	CreatedAt, LastOnline                                               int64
 	Email, UUID, Password, Auth, Secret, PublicKey, PreSharedKey, SubID string
 	Devices                                                             []model.WireguardDevice `gorm:"serializer:json;column:wg_devices"`
@@ -35,6 +35,7 @@ func (m fencedUsageMembership) matches(client model.Client) bool {
 
 type fencedUsageCounter struct {
 	all                          nodeTrafficCounter
+	membership                   uint64
 	lastOnline, storedLastOnline int64
 	reported, matched            int
 	divergent                    bool
@@ -56,7 +57,8 @@ func parseFencedUsageClients(snap *runtime.TrafficSnapshot) [][]model.Client {
 // mergeFencedNodeUsage commits metrics for existing verified bindings only.
 // A serialization conflict requires a new acquisition so a stale sample
 // cannot be replayed against changed bindings or a newly acknowledged reset.
-func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, scope model.Node, snap *runtime.TrafficSnapshot, configured [][]model.Client, poll *xray.NodeOnlinePoll, observedAt time.Time) (*runtime.TrafficSnapshot, error) {
+func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, scope model.Node, snap *runtime.TrafficSnapshot, authority *NodeSnapshotAuthority, poll *xray.NodeOnlinePoll, observedAt time.Time) (*runtime.TrafficSnapshot, error) {
+	configured := authority.configured
 	if configured == nil {
 		configured = parseFencedUsageClients(snap)
 	}
@@ -68,6 +70,11 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sc
 	clients := make(map[string]fencedUsageCounter)
 	speedEmails := make(map[string]struct{})
 	verifiedByHost := make(map[string]map[string]struct{})
+	previousLegacy := authority.previousLegacyCounters(scope)
+	var nextLegacy map[string]legacyCounterDomain
+	if len(authority.domains) != 0 {
+		nextLegacy = make(map[string]legacyCounterDomain, len(authority.domains))
+	}
 	now := time.Now().UnixMilli()
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := database.LockPostgresWriter(tx); err != nil {
@@ -87,7 +94,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sc
 		}
 		var rows []fencedUsageMembership
 		if err := tx.Table("client_inbounds ci").
-			Select("ci.inbound_id, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online").
+			Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online").
 			Joins("JOIN clients c ON c.id = ci.client_id").
 			Joins("JOIN client_traffics ct ON ct.email = c.email").
 			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
@@ -108,10 +115,11 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sc
 			if _, protected := moving[strings.ToLower(row.Email)]; protected {
 				continue
 			}
-			if members[row.InboundID] == nil {
-				members[row.InboundID] = make(map[string]fencedUsageMembership)
+			inboundID := row.Membership.InboundID
+			if members[inboundID] == nil {
+				members[inboundID] = make(map[string]fencedUsageMembership)
 			}
-			members[row.InboundID][row.Email] = row
+			members[inboundID][row.Email] = row
 		}
 		for i, remote := range snap.Inbounds {
 			if remote == nil {
@@ -147,9 +155,13 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sc
 				cur.reported++
 				cur.all.Up, cur.all.Down = max(cur.all.Up, stat.Up), max(cur.all.Down, stat.Down)
 				if accepted[stat.Email] && stat.Up >= 0 && stat.Down >= 0 {
+					member := members[local.Id][stat.Email]
 					cur.matched++
 					cur.lastOnline = max(cur.lastOnline, stat.LastOnline)
-					cur.storedLastOnline = members[local.Id][stat.Email].LastOnline
+					cur.storedLastOnline = member.LastOnline
+					if snap.StructuralRevision == "" {
+						cur.membership ^= member.Membership.fingerprint()
+					}
 				}
 				clients[stat.Email] = cur
 			}
@@ -179,12 +191,18 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sc
 			}
 			base, seen := prior[email]
 			dip := sample.all.Up < base.Up || sample.all.Down < base.Down
-			// Compact snapshots have one accumulator per email. Legacy copies
-			// can diverge, so a lower maximum during config work is ambiguous.
-			provenDip := snap.StructuralRevision != "" && !sample.divergent && sample.matched == expected[email]
+			complete := !sample.divergent && sample.matched == sample.reported && sample.matched == expected[email]
+			domain := authority.domains[email]
+			domain.membership = sample.membership
+			// Compact snapshots have one accumulator per email. Legacy snapshots
+			// must also agree with the domain that supplied the prior baseline.
+			provenDip := complete && (snap.StructuralRevision != "" || sameLegacyCounterDomain(previousLegacy[email], domain, base))
 			canonical := sample.matched == sample.reported && (!dip || provenDip)
 			var up, down int64
 			if canonical {
+				if complete && domain.copies != 0 {
+					nextLegacy[email] = domain
+				}
 				speedEmails[email] = struct{}{}
 				if seen {
 					up, down = max(0, sample.all.Up-base.Up), max(0, sample.all.Down-base.Down)
@@ -217,6 +235,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sc
 	if _, err := loadCurrentNodeScope(ctx, node); err != nil {
 		return nil, err
 	}
+	authority.rememberLegacyCounters(scope, nextLegacy)
 	if diag := snapshotdiag.From(ctx); diag != nil {
 		diag.AccountingFenced = true
 		diag.AccountingVerified = len(speedEmails)

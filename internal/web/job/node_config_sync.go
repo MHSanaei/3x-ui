@@ -72,17 +72,17 @@ func (j *NodeTrafficSyncJob) syncConfig(ctx context.Context, mgr *runtime.Manage
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, nodeReconcileTimeout)
 	defer cancel()
-	cleared, err := j.inboundService.ReconcileScheduledNode(ctx, mgr, node, fence)
+	cleared, dirtyAt, err := j.inboundService.ReconcileScheduledNode(ctx, mgr, node, fence)
 	j.dispatch.Lock()
 	config.deleteCooldownUntil = service.NodeClientDeleteRetryAt(err)
-	config.deleteCooldownGeneration = node.ConfigDirtyAt
+	config.deleteCooldownGeneration = dirtyAt
 	j.dispatch.Unlock()
 	switch {
 	case cleared:
 		j.structural.set()
-		logger.Debugf("node configuration applied: node_id=%d generation=%d elapsed_ms=%d", node.Id, node.ConfigDirtyAt, time.Since(started).Milliseconds())
+		logger.Debugf("node configuration applied: node_id=%d generation=%d elapsed_ms=%d", node.Id, dirtyAt, time.Since(started).Milliseconds())
 	case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, service.ErrNodeReconcileSuperseded) &&
 		!service.OnlyNodeReconcileCoolingDown(err):
-		logger.Warningf("node configuration reconcile: node_id=%d generation=%d elapsed_ms=%d: %v", node.Id, node.ConfigDirtyAt, time.Since(started).Milliseconds(), err)
+		logger.Warningf("node configuration reconcile: node_id=%d generation=%d elapsed_ms=%d: %v", node.Id, dirtyAt, time.Since(started).Milliseconds(), err)
 	}
 }

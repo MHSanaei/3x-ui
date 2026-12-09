@@ -841,7 +841,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if replay != nil && replay.retrying {
 				return false, ErrStaleNodeAccountingSnapshot
 			}
-			metrics, err := mergeFencedNodeUsage(ctx, db, sampledNode, nodeRow, snap, authority.configured, poll, observedAt)
+			metrics, err := mergeFencedNodeUsage(ctx, db, sampledNode, nodeRow, snap, authority, poll, observedAt)
 			if err != nil {
 				return false, err
 			}
@@ -1880,6 +1880,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 	}
 
+	var legacyDomains map[string]legacyCounterDomain
 	if authority != nil {
 		locked, err := loadLockedNodeScope(tx, sampledNode)
 		if err != nil {
@@ -1887,6 +1888,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 		if !authority.permitsConfig(locked) {
 			return false, ErrStaleNodeAccountingSnapshot
+		}
+		legacyDomains, err = bindLegacyCounterDomains(tx, nodeID, authority.domains)
+		if err != nil {
+			return false, err
 		}
 		if authority.adopt && locked.InboundsAdoptedAt == 0 && len(fences.inbounds) == 0 {
 			if err := tx.Model(&model.Node{}).Where("id = ? AND inbounds_adopted_at = 0", nodeID).
@@ -2044,6 +2049,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	publishNodeSnapshotOnline(ctx, poll, snap, nodeRow, tagToCentral, observedAt, ownOnlineTotal, missingOnlineReason)
 	if authority != nil {
 		authority.metrics = snap
+		authority.rememberLegacyCounters(nodeRow, legacyDomains)
 	}
 	return structuralChange, nil
 }
