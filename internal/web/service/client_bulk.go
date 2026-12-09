@@ -52,6 +52,7 @@ type BulkAttachResult struct {
 // all clients to a target in a single AddInboundClient call, and reports clients already
 // present on a target as skipped.
 func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, inboundIds []int) (*BulkAttachResult, bool, error) {
+	generation := database.ConnectionGeneration()
 	inboundIds = uniqueInts(inboundIds)
 	result := &BulkAttachResult{}
 	if len(emails) == 0 || len(inboundIds) == 0 {
@@ -94,7 +95,7 @@ func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, 
 		records = append(records, rec)
 	}
 
-	return s.bulkAttachRecords(inboundSvc, records, inboundIds, result)
+	return s.bulkAttachRecords(inboundSvc, records, inboundIds, result, generation)
 }
 
 func logAttachError(result *BulkAttachResult, format string, args ...any) {
@@ -103,7 +104,8 @@ func logAttachError(result *BulkAttachResult, format string, args ...any) {
 	logger.Warningf("[BulkAttach] %s", msg)
 }
 
-func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []*model.ClientRecord, inboundIds []int, result *BulkAttachResult) (*BulkAttachResult, bool, error) {
+func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []*model.ClientRecord, inboundIds []int, result *BulkAttachResult, generation uint64) (*BulkAttachResult, bool, error) {
+	bindings := newClientAttachBindings(generation, records)
 	// Same rule as Attach (#4834): clients.flow is unreliable when a non-flow
 	// inbound synced last, so seed from EffectiveFlow before clientWithInboundFlow.
 	emailsForFlow := make([]string, 0, len(records))
@@ -117,7 +119,7 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 
 	uniqueIDs := uniqueInts(inboundIds)
 	if len(records) > 0 && allLocalNonTunnelInbounds(uniqueIDs) {
-		batchedResult, restart, err := s.bulkAttachBatchedNonTunnel(inboundSvc, records, emailsForFlow, flowsByEmail, uniqueIDs, result)
+		batchedResult, restart, err := s.bulkAttachBatchedNonTunnel(inboundSvc, records, emailsForFlow, flowsByEmail, uniqueIDs, result, bindings)
 		if !errors.Is(err, errFallbackSlowPath) {
 			return batchedResult, restart, err
 		}
@@ -210,7 +212,7 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 	}
 
 	attachResults, attachPanics := fanoutClientInboundResults(attachIds, addFanoutLimit(attachAnyTunnel), func(i int) inboundApplyOutcome {
-		nr, err := s.AddInboundClient(inboundSvc, &model.Inbound{Id: attachIds[i], Settings: attachPayloads[i]})
+		nr, err := s.addInboundClient(inboundSvc, &model.Inbound{Id: attachIds[i], Settings: attachPayloads[i]}, false, nil, bindings)
 		return inboundApplyOutcome{needRestart: nr, err: err}
 	})
 	for i, out := range attachResults {
@@ -243,8 +245,8 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 	flowsByEmail map[string]string,
 	targetIDs []int,
 	result *BulkAttachResult,
+	bindings *clientAttachBindings,
 ) (*BulkAttachResult, bool, error) {
-	defer InvalidateSubData()
 	locks, unlock := lockInboundsSortedWithLocks(targetIDs)
 	defer unlock()
 
@@ -261,6 +263,9 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 	nowMs := time.Now().UnixMilli()
 
 	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+		if err := bindings.check(tx, emailsForFlow); err != nil {
+			return err
+		}
 		inboundsByID, idxByID, loadErr := loadInboundsForClientWrite(tx, targetIDs)
 		if loadErr != nil {
 			return loadErr
@@ -512,6 +517,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 	}); txErr != nil {
 		return result, false, txErr
 	}
+	defer InvalidateSubData()
 	for ibId, next := range nextOrphanOffsets {
 		if lk := locks[ibId]; lk != nil {
 			lk.orphanOffset = next

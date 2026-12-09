@@ -53,6 +53,13 @@ jobs:
           go list ./... | grep -v '/frontend/node_modules/' > /tmp/go-packages.txt
           mapfile -t go_packages < /tmp/go-packages.txt
           go test -shuffle=on -count=1 "${go_packages[@]}"
+      - name: SQLite explicit orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestDeleteOrphans' -count=1 -v | tee /tmp/sqlite-orphan-cleanup.log
+          for name in LinearizesWithAttach TransactionalEffects RejectsAttachFromPreviousDatabaseGeneration Scale; do
+            grep -q "^--- PASS: TestDeleteOrphans$name " /tmp/sqlite-orphan-cleanup.log
+          done
 
   postgres-durable-first:
     runs-on: ubuntu-latest
@@ -81,6 +88,14 @@ jobs:
           cache: true
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: PostgreSQL explicit orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestDeleteOrphans' -count=1 -v | tee /tmp/postgres-orphan-cleanup.log
+          for name in LinearizesWithAttach TransactionalEffects RejectsAttachFromPreviousDatabaseGeneration LocksAgainstDirectMembershipInsert Scale; do
+            grep -q "^--- PASS: TestDeleteOrphans$name " /tmp/postgres-orphan-cleanup.log
+          done
+
       - name: PostgreSQL durable-first tests
         run: |
           set -o pipefail
@@ -828,7 +843,7 @@ jobs:
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
-              "crud-recovery": ["TestNodeMixedCreateConverges", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
                   "TestNodePanelRestartPreservesNodeAndMaster",
@@ -838,7 +853,7 @@ jobs:
           }
           postgres = {
               "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
-              "crud-accounting": ["TestNodeMixedCreateConverges", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
@@ -848,6 +863,7 @@ jobs:
               "TestNodeSnapshotVersionCompatibility/new-master-new-node",
               "TestPersistedMasterDeleteQueueAcrossUpgrade",
               "TestNodeMixedCreateConverges",
+              "TestNodeMixedOrphanCleanupPreservesDeferredAttach",
               "TestEnabledAliasDeleteRemovesLiveVLESSUser",
               "TestNodeMixedCRUDAndAccountingAfterRestart",
           ]

@@ -199,6 +199,9 @@ func ensureClientInboundIncarnationTrigger() error {
 }
 
 func initModels() error {
+	if err := dropSQLiteClientInboundOwnerGuard(); err != nil {
+		return err
+	}
 	if err := dropSnapshotRevisionTriggers(db); err != nil {
 		return err
 	}
@@ -313,6 +316,9 @@ func initModels() error {
 		}
 	}
 	if err := ensureClientInboundIncarnationTrigger(); err != nil {
+		return err
+	}
+	if err := ensureClientInboundOwnerGuard(); err != nil {
 		return err
 	}
 	return migrateSnapshotRevisions(db)

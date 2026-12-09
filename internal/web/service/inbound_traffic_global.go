@@ -52,40 +52,42 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 	}
 
 	return submitTrafficWriteBackground(func() error {
-		db := database.GetDB()
-		known := make([]string, 0, len(emails))
-		for _, batch := range chunkStrings(emails, sqlInChunk) {
-			var page []string
-			if err := db.Model(xray.ClientTraffic{}).
-				Where("email IN ?", batch).
-				Pluck("email", &page).Error; err != nil {
+		return database.GetDB().Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
-			known = append(known, page...)
-		}
-		if len(known) == 0 {
-			return nil
-		}
-
-		now := db.NowFunc()
-		updatedAt := now.UnixMilli()
-		heartbeatCutoff := now.Add(-globalTrafficHeartbeatInterval).UnixMilli()
-		rows := make([]model.ClientGlobalTraffic, 0, len(known))
-		for _, email := range known {
-			t := byEmail[email]
-			if t == nil {
-				continue
+			known := make([]string, 0, len(emails))
+			for _, batch := range chunkStrings(emails, sqlInChunk) {
+				var page []string
+				if err := tx.Model(xray.ClientTraffic{}).
+					Where("email IN ?", batch).
+					Pluck("email", &page).Error; err != nil {
+					return err
+				}
+				known = append(known, page...)
 			}
-			rows = append(rows, model.ClientGlobalTraffic{
-				MasterGuid: masterGuid,
-				Email:      email,
-				Up:         t.Up,
-				Down:       t.Down,
-				UpdatedAt:  updatedAt,
-			})
-		}
+			if len(known) == 0 {
+				return nil
+			}
 
-		return db.Transaction(func(tx *gorm.DB) error {
+			now := tx.NowFunc()
+			updatedAt := now.UnixMilli()
+			heartbeatCutoff := now.Add(-globalTrafficHeartbeatInterval).UnixMilli()
+			rows := make([]model.ClientGlobalTraffic, 0, len(known))
+			for _, email := range known {
+				t := byEmail[email]
+				if t == nil {
+					continue
+				}
+				rows = append(rows, model.ClientGlobalTraffic{
+					MasterGuid: masterGuid,
+					Email:      email,
+					Up:         t.Up,
+					Down:       t.Down,
+					UpdatedAt:  updatedAt,
+				})
+			}
+
 			for _, batch := range chunkGlobalRows(rows, 200) {
 				if err := tx.Clauses(clause.OnConflict{
 					Columns:   []clause.Column{{Name: "master_guid"}, {Name: "email"}},

@@ -520,11 +520,13 @@ func (s *ClientService) checkEmailsExistForClients(inboundSvc *InboundService, c
 }
 
 func (s *ClientService) AddInboundClient(inboundSvc *InboundService, data *model.Inbound) (restartNeeded bool, saveErr error) {
-	return s.addInboundClient(inboundSvc, data, false, nil)
+	return s.addInboundClient(inboundSvc, data, false, nil, nil)
 }
 
-func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate) (restartNeeded bool, saveErr error) {
-	defer InvalidateSubData()
+func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model.Inbound, gateFlow bool, queued *queuedClientCreate, bindings *clientAttachBindings) (restartNeeded bool, saveErr error) {
+	if bindings == nil {
+		defer InvalidateSubData()
+	}
 	mutation := beginInboundClientMutation(data.Id)
 	defer mutation.close()
 
@@ -703,7 +705,7 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := mutation.commit(oldInbound, nodeClientDelta, func(tx *gorm.DB) error {
+	write := func(tx *gorm.DB) error {
 		// lockInbound is per-inbound, so the pre-tx cross-inbound checks race
 		// concurrent writers on other inbounds — re-run them in here (#6225).
 		if oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG {
@@ -762,8 +764,18 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			return err
 		}
 		return nil
-	}); txErr != nil {
+	}
+	var txErr error
+	if bindings == nil {
+		txErr = mutation.commit(oldInbound, nodeClientDelta, write)
+	} else {
+		txErr = bindings.commit(mutation, oldInbound, addedClients, write)
+	}
+	if txErr != nil {
 		return false, txErr
+	}
+	if bindings != nil {
+		defer InvalidateSubData()
 	}
 	mutation.lock.orphanOffset = nextOrphanOffset
 
