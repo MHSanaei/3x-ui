@@ -60,6 +60,13 @@ jobs:
           for name in TestDeleteOrphans{LinearizesWithAttach,TransactionalEffects,RejectsAttachFromPreviousDatabaseGeneration,Scale,FencesQueuedGlobalTraffic,FencesStaleBulkAttachment} TestClientMembershipOwnerGuardReopen TestBulkAttachFanout{BindsLegacyIdentity,PreservesTunnelOwnership}; do
             grep -q "^--- PASS: $name " /tmp/sqlite-orphan-cleanup.log
           done
+      - name: SQLite sync orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestReapSyncOrphans(ClearsGlobalTraffic|CommitsBatchesIndependently|FencesQueuedTraffic|FencesStaleAttachment|RejectsPreviousDatabaseGeneration)$' -count=1 -v | tee /tmp/sqlite-sync-orphans.log
+          for name in ClearsGlobalTraffic CommitsBatchesIndependently FencesQueuedTraffic FencesStaleAttachment RejectsPreviousDatabaseGeneration; do
+            grep -q "^--- PASS: TestReapSyncOrphans$name " /tmp/sqlite-sync-orphans.log
+          done
 
   postgres-durable-first:
     runs-on: ubuntu-latest
@@ -131,12 +138,13 @@ jobs:
       - name: PostgreSQL sync orphan recovery
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(SyncOrphanRecoveryScope|LegacySyncOrphanMarksAcrossLinkChanges)Postgres$' -count=1 -v | tee /tmp/postgres-sync-orphans.log
-          passed=$(grep -c -- '^--- PASS' /tmp/postgres-sync-orphans.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected both PostgreSQL sync orphan recovery tests to pass, got $passed" >&2
-            exit 1
-          fi
+          go test ./internal/web/service -run '^(Test(SyncOrphanRecoveryScope|LegacySyncOrphanMarksAcrossLinkChanges)Postgres|TestReapSyncOrphans(ClearsGlobalTraffic|CommitsBatchesIndependently|FencesQueuedTraffic|FencesStaleAttachment|DirectMembershipPostgres))$' -count=1 -v | tee /tmp/postgres-sync-orphans.log
+          for name in TestSyncOrphanRecoveryScopePostgres TestLegacySyncOrphanMarksAcrossLinkChangesPostgres TestReapSyncOrphans{ClearsGlobalTraffic,CommitsBatchesIndependently,FencesQueuedTraffic,FencesStaleAttachment,DirectMembershipPostgres}; do
+            grep -q "^--- PASS: $name " /tmp/postgres-sync-orphans.log
+          done
+          for order in true false; do
+            grep -q "^    --- PASS: TestReapSyncOrphansDirectMembershipPostgres/insert_first_$order " /tmp/postgres-sync-orphans.log
+          done
 
       - name: PostgreSQL client traffic lifecycle edits
         run: |
