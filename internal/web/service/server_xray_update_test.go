@@ -317,6 +317,16 @@ func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testin
 		{name: "inbound disabled before launch", stale: true, change: func(db *gorm.DB, inboundID int, _ string) error {
 			return db.Model(&model.Inbound{}).Where("id = ?", inboundID).Update("enable", false).Error
 		}},
+		{name: "expired before disable is committed", stale: true, change: func(db *gorm.DB, inboundID int, email string) error {
+			var stat xray.ClientTraffic
+			return db.Where("email = ?", email).Assign(xray.ClientTraffic{
+				Email: email, InboundId: inboundID, Enable: true, ExpiryTime: time.Now().Add(-time.Second).UnixMilli(),
+			}).FirstOrCreate(&stat).Error
+		}},
+		{name: "session cutoff requested before launch", stale: true, change: func(_ *gorm.DB, _ int, _ string) error {
+			markSessionDropPending()
+			return nil
+		}},
 		{name: "routing changed before launch", stale: true, change: func(db *gorm.DB, _ int, _ string) error {
 			var row model.Setting
 			if err := db.Where("key = ?", "xrayTemplateConfig").Take(&row).Error; err != nil {

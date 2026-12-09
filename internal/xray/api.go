@@ -441,30 +441,41 @@ func (x *XrayAPI) AddOutbound(outbound []byte) error {
 	if x.HandlerServiceClient == nil {
 		return common.NewError("xray HandlerServiceClient is not initialized")
 	}
-	client := *x.HandlerServiceClient
+	send, err := PrepareAddOutbound(outbound)
+	if err != nil {
+		return err
+	}
+	return send(x)
+}
 
+// PrepareAddOutbound builds the request before a hot apply removes old handlers.
+func PrepareAddOutbound(outbound []byte) (func(*XrayAPI) error, error) {
 	ensureXrayAssetLocation()
 
 	conf := new(conf.OutboundDetourConfig)
 	if err := json.Unmarshal(outbound, conf); err != nil {
 		logger.Debug("Failed to unmarshal outbound:", err)
-		return err
+		return nil, err
 	}
 	if err := checkUntrustedBuildInput(conf.StreamSetting, outbound); err != nil {
-		return err
+		return nil, err
 	}
 	localizeNoiseScripts(conf.StreamSetting)
 	config, err := conf.Build()
 	if err != nil {
 		logger.Debug("Failed to build outbound detour:", err)
-		return err
+		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	_, err = client.AddOutbound(ctx, &command.AddOutboundRequest{Outbound: config})
-	return err
+	request := &command.AddOutboundRequest{Outbound: config}
+	return func(x *XrayAPI) error {
+		if x.HandlerServiceClient == nil {
+			return common.NewError("xray HandlerServiceClient is not initialized")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := (*x.HandlerServiceClient).AddOutbound(ctx, request)
+		return err
+	}, nil
 }
 
 // DelOutbound removes an outbound configuration from the Xray core by tag.
@@ -490,20 +501,33 @@ func (x *XrayAPI) ApplyRoutingConfig(routing []byte) error {
 		return common.NewError("xray RoutingServiceClient is not initialized")
 	}
 
+	send, err := PrepareApplyRoutingConfig(routing)
+	if err != nil {
+		return err
+	}
+	return send(x)
+}
+
+// PrepareApplyRoutingConfig stages rule and balancer validation before hot writes.
+func PrepareApplyRoutingConfig(routing []byte) (func(*XrayAPI) error, error) {
 	config, err := buildReloadableRouting(routing)
 	if err != nil {
 		logger.Debug("Failed to build routing config:", err)
-		return err
+		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	_, err = (*x.RoutingServiceClient).AddRule(ctx, &routerService.AddRuleRequest{
+	request := &routerService.AddRuleRequest{
 		ShouldAppend: false,
 		Config:       serial.ToTypedMessage(config),
-	})
-	return err
+	}
+	return func(x *XrayAPI) error {
+		if x.RoutingServiceClient == nil {
+			return common.NewError("xray RoutingServiceClient is not initialized")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, err := (*x.RoutingServiceClient).AddRule(ctx, request)
+		return err
+	}, nil
 }
 
 // buildReloadableRouting builds the rules and balancers RoutingService.AddRule swaps in.

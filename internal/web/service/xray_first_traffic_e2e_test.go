@@ -142,6 +142,73 @@ func TestManagedXrayFirstTrafficAfterStartAndReplacement(t *testing.T) {
 	}
 }
 
+func TestManagedXrayKeepsTrafficWhenColdReplacementIsRejected(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to run real-core recovery")
+	}
+	dir := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	if err := os.Symlink(bin, filepath.Join(dir, xray.GetBinaryName())); err != nil {
+		t.Fatal(err)
+	}
+	restore := SetXrayProcessForTest(nil)
+	t.Cleanup(func() {
+		if current := currentXrayProcess(); current != nil {
+			_ = current.Stop()
+		}
+		restore()
+	})
+	stopped := isManuallyStopped.Swap(false)
+	t.Cleanup(func() { isManuallyStopped.Store(stopped) })
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "traffic fixture")
+	}))
+	t.Cleanup(origin.Close)
+	originPort := origin.Listener.Addr().(*net.TCPAddr).Port
+	clientID := uuid.New()
+	port := freeLoopbackPort(t)
+	working := &xray.Config{
+		LogConfig:       []byte(`{"loglevel":"warning"}`),
+		RouterConfig:    []byte(`{"rules":[]}`),
+		OutboundConfigs: []byte(`[{"protocol":"freedom","tag":"direct","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}]`),
+		InboundConfigs: []xray.InboundConfig{{
+			Listen: []byte(`"127.0.0.1"`), Port: port, Tag: "live-proxy", Protocol: "vless",
+			Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"recovery-probe@example.test"}]}`, clientID.String()),
+		}},
+	}
+	svc := &XrayService{}
+	restart := func(cfg *xray.Config) error {
+		lock.Lock()
+		defer lock.Unlock()
+		return svc.restartXrayFromLocked(true, XrayOriginManual, "", false, 0, cfg)
+	}
+	if err := restart(working); err != nil {
+		t.Fatal(err)
+	}
+	first := currentXrayProcess()
+	sendManagedTrafficProbe(t, clientID, port, originPort)
+	invalidCore := *working
+	invalidCore.OutboundConfigs = []byte(`[{"protocol":"missing-protocol","tag":"direct"}]`)
+	invalidTLS := *working
+	invalidTLS.InboundConfigs = append([]xray.InboundConfig(nil), working.InboundConfigs...)
+	invalidTLS.InboundConfigs[0].StreamSettings = fmt.Appendf(nil, `{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`,
+		filepath.Join(dir, "absent.pem"), filepath.Join(dir, "absent.key"))
+	for _, candidate := range []*xray.Config{&invalidTLS, &invalidCore} {
+		if err := restart(candidate); err == nil || currentXrayProcess() != first || !first.IsRunning() {
+			t.Fatalf("bad candidate replaced the live Xray: %v", err)
+		}
+		sendManagedTrafficProbe(t, clientID, port, originPort)
+	}
+	corrected := *working
+	corrected.LogConfig = []byte(`{"loglevel":"error"}`)
+	if err := restart(&corrected); err != nil || currentXrayProcess() == first || first.IsRunning() {
+		t.Fatalf("corrected candidate did not replace the old process: %v", err)
+	}
+	sendManagedTrafficProbe(t, clientID, port, originPort)
+}
+
 func sendManagedTrafficProbe(t *testing.T, clientID uuid.UUID, proxyPort, originPort int) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(proxyPort)), 3*time.Second)

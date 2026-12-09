@@ -1069,6 +1069,7 @@ jobs:
           set -o pipefail
           make xray-e2e 2>&1 | tee /tmp/xray-e2e.log
           if grep -q -- '_test.go:[0-9]*: .*XRAY_E2E_BINARY' /tmp/xray-e2e.log; then echo "a real-core test skipped"; exit 1; fi
+          grep -q '^--- PASS: TestManagedXrayKeepsTrafficWhenColdReplacementIsRejected ' /tmp/xray-e2e.log
 
   # Brief native-fuzz smoke on the security-/parser-critical decoders. Each runs the
   # generated corpus plus 30s of exploration; a crash here is a real input-handling bug.

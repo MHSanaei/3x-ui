@@ -7,12 +7,19 @@ import "github.com/mhsanaei/3x-ui/v3/internal/xray"
 func SetXrayProcessForTest(p *xray.Process) (restore func()) {
 	previousProcess, previousResult := xrayState.snapshot()
 	previousRecovery := xrayState.pendingRecovery()
+	xrayState.mu.Lock()
+	previousRejection, previousUnconfirmed, previousHeldBack := xrayState.rejection, xrayState.unconfirmed, xrayState.heldBack
+	xrayState.rejection = nil
+	xrayState.mu.Unlock()
 	xrayState.replace(p)
 	return func() {
 		xrayState.mu.Lock()
 		xrayState.process = previousProcess
 		xrayState.result = previousResult
 		xrayState.recovery = previousRecovery
+		xrayState.rejection = previousRejection
+		xrayState.unconfirmed = previousUnconfirmed
+		xrayState.heldBack = previousHeldBack
 		xrayState.mu.Unlock()
 	}
 }

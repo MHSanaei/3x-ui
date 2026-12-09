@@ -43,6 +43,7 @@ func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, even
 		event.Event, event.Reason = "restored", "candidate_start_failed"
 		event.NewPID, _ = recovered.LifecycleState()
 		xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
+		xrayState.protectRecoveredCore(candidate.generation)
 		s.SetToNeedReconcile()
 	case retryableXrayRecoveryDBError(err):
 		err = errors.Join(errXrayRecoveryDBUnavailable, err)
@@ -109,7 +110,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			// SQLite uses BEGIN IMMEDIATE. PostgreSQL excludes concurrent writers
 			// of the inputs to GetXrayConfig until the child has been launched.
 			if tx.Name() == database.DialectPostgres {
-				const lockInputs = "LOCK TABLE settings, inbounds, clients, client_inbounds, client_traffics, " +
+				const lockInputs = "LOCK TABLE settings, inbounds, clients, client_inbounds, client_traffics, client_global_traffics, " +
 					"inbound_fallbacks, outbound_subscriptions, nodes IN SHARE MODE"
 				// Let an in-flight accounting tick finish before checking authorization.
 				lockCtx, cancelLock := context.WithTimeout(context.Background(), xrayRecoveryLockWait)
@@ -130,6 +131,10 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			if candidate.generation != database.ConnectionGeneration() {
 				return errXrayRecoveryStale
 			}
+			dropGen := sessionDropRequestedGen.Load()
+			if pendingXraySessionDrop.Load() || (dropGen != 0 && sessionDropStillUncovered(dropGen)) {
+				return errXrayRecoveryStale
+			}
 			// The database token detects writes across the pool. When it changes,
 			// check the effective config again using the same transaction that
 			// excludes its writers through launch. Traffic and unrelated commits
@@ -142,6 +147,12 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 				if !retainsPriorXrayConfig(desired, prior) {
 					return errXrayRecoveryStale
 				}
+			}
+			// Time can cross an expiry without changing a database revision.
+			// Until the accounting worker commits the cutoff, even a matching
+			// effective config is insufficient evidence for recovery.
+			if err := checkXrayRecoveryCutoffs(tx); err != nil {
+				return err
 			}
 			return launch()
 		}); err != nil {
@@ -161,6 +172,29 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	}
 	xrayState.replace(recovery)
 	return recovery, publishTuicRelayReadiness(prior)
+}
+
+func checkXrayRecoveryCutoffs(tx *gorm.DB) error {
+	ctx, cancel := context.WithTimeout(tx.Statement.Context, xrayRecoveryReadWait)
+	defer cancel()
+	now := tx.NowFunc()
+	var due []int
+	err := tx.WithContext(ctx).Model(&xray.ClientTraffic{}).
+		Where("client_traffics.enable = ?", true).
+		Where(depletedClientsScanCond, now.UnixMilli(), globalTrafficFreshSince(now)).
+		Where(`EXISTS (
+			SELECT 1 FROM clients c JOIN client_inbounds ci ON ci.client_id = c.id
+			JOIN inbounds i ON i.id = ci.inbound_id
+			WHERE c.email = client_traffics.email AND c.enable AND i.enable AND i.node_id IS NULL
+		)`).
+		Limit(1).Pluck("client_traffics.id", &due).Error
+	if err != nil {
+		return errors.Join(err, ctx.Err())
+	}
+	if len(due) != 0 {
+		return errXrayRecoveryStale
+	}
+	return nil
 }
 
 func (s *XrayService) readXrayRecoveryConfig(db *gorm.DB) (*xray.Config, error) {
