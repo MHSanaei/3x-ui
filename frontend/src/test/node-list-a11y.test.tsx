@@ -228,6 +228,62 @@ describe('NodeList configuration status', () => {
     );
   });
 
+  // Heartbeat only probes enabled nodes, so a disabled sub-node keeps its last
+  // forwarded xrayError frozen even though that state no longer describes it.
+  it('marks a disabled transitive sub-node as unknown despite a stale forwarded error', () => {
+    renderList({
+      ...onlineNode,
+      enable: false,
+      transitive: true,
+      xrayState: 'running',
+      xrayError: 'config refused: address already in use',
+      configDirty: false,
+    });
+
+    expect(screen.getByText('Disabled')).toBeTruthy();
+    expect(screen.queryByText('Apply failed')).toBeNull();
+    expect(configTag('Unknown').getAttribute('aria-label')).toBe(
+      'Unknown. Configuration status is unavailable while the node is disabled.',
+    );
+  });
+
+  it('does not advertise the reported Xray state while a sub-node is disabled', async () => {
+    renderList({
+      ...onlineNode,
+      enable: false,
+      transitive: true,
+      xrayState: 'running',
+      xrayError: '',
+      configDirty: false,
+    });
+
+    expect(screen.getByText('Disabled')).toBeTruthy();
+    const tag = configTag('Unknown');
+    expect(tag.getAttribute('aria-label')).toBe(
+      'Unknown. Configuration status is unavailable while the node is disabled.',
+    );
+    fireEvent.focus(tag);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(
+      'Configuration status is unavailable while the node is disabled.',
+    );
+  });
+
+  it('explains a stale forwarded error on an offline sub-node with the offline reason', () => {
+    renderList({
+      ...onlineNode,
+      status: 'offline',
+      transitive: true,
+      xrayState: 'running',
+      xrayError: 'config refused: address already in use',
+      configDirty: false,
+    });
+
+    expect(screen.getByRole('button', { name: 'Offline' })).toBeTruthy();
+    expect(configTag('Unknown').getAttribute('aria-label')).toBe(
+      'Unknown. The node is not online, so it has not reported its configuration status.',
+    );
+  });
+
   it('marks a node without a running Xray state as unknown', () => {
     renderList({ ...onlineNode, configDirty: false });
 

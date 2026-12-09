@@ -365,9 +365,7 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   let details: string[];
   if (node.transitive) {
     const subNodeTip = t('pages.nodes.configState.subNodeTip');
-    const forwardedFailure =
-      node.status === 'online' && (xs === 'error' || (xs === 'running' && !!reason));
-    if (forwardedFailure) {
+    if (applyFailed) {
       label = t('pages.nodes.configState.applyFailed');
       color = 'error';
       details = [
@@ -376,6 +374,12 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
           : t('pages.nodes.configState.applyFailedNoReasonTip'),
         subNodeTip,
       ];
+    } else if (node.enable === false) {
+      label = t('pages.nodes.statusValues.unknown');
+      details = [t('pages.nodes.configState.disabledTip')];
+    } else if (status !== 'online') {
+      label = t('pages.nodes.statusValues.unknown');
+      details = [t('pages.nodes.configState.offlineTip')];
     } else {
       label = t('pages.nodes.statusValues.unknown');
       details = [subNodeTip];
