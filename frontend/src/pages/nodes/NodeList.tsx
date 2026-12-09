@@ -113,10 +113,14 @@ function hasXrayProblem(status?: string, xrayState?: string, xrayError?: string)
   return xs === 'error' || xs === 'stop' || (xs === 'running' && !!xrayError?.trim());
 }
 
-// Tooltip text + icon color for the status cell. A real probe error (lastError)
-// is a warning and takes precedence; otherwise an Xray-core problem shows purple.
-function statusIssue(record: Pick<NodeRecord, 'status' | 'xrayState' | 'xrayError' | 'lastError'>) {
-  const xrayTip = hasXrayProblem(record.status, record.xrayState, record.xrayError)
+// Frozen errors of a disabled row are excluded from problem display: heartbeat stops
+// probing it. Otherwise both errors join with " · "; icon color prefers the probe error.
+function statusIssue(
+  status: string | undefined,
+  record: Pick<NodeRecord, 'xrayState' | 'xrayError' | 'lastError'>,
+) {
+  if (status === 'disabled') return { tip: '', iconColor: 'var(--ant-color-warning)' };
+  const xrayTip = hasXrayProblem(status, record.xrayState, record.xrayError)
     ? record.xrayError || ''
     : '';
   const tip = [record.lastError, xrayTip].filter(Boolean).join(' · ');
@@ -292,7 +296,7 @@ function HealthStatus({
 }) {
   const { t } = useTranslation();
   const status = effectiveStatus(node);
-  const { tip, iconColor } = statusIssue(node);
+  const { tip, iconColor } = statusIssue(status, node);
   return (
     <Tooltip
       trigger={['hover', 'focus', 'click']}
@@ -360,6 +364,13 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   const reason = (node.xrayError || '').trim();
   const applyFailed = status === 'online' && (xs === 'error' || (xs === 'running' && !!reason));
 
+  // The Unknown reason names the state the row shows: one rule feeds both ladders
+  // so the disabled and offline explanations cannot diverge again.
+  const notOnlineTip =
+    status === 'disabled'
+      ? t('pages.nodes.configState.disabledTip')
+      : t('pages.nodes.configState.offlineTip');
+
   let label: string;
   let color: string | undefined;
   let details: string[];
@@ -374,12 +385,9 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
           : t('pages.nodes.configState.applyFailedNoReasonTip'),
         subNodeTip,
       ];
-    } else if (node.enable === false) {
-      label = t('pages.nodes.statusValues.unknown');
-      details = [t('pages.nodes.configState.disabledTip')];
     } else if (status !== 'online') {
       label = t('pages.nodes.statusValues.unknown');
-      details = [t('pages.nodes.configState.offlineTip')];
+      details = [notOnlineTip];
     } else {
       label = t('pages.nodes.statusValues.unknown');
       details = [subNodeTip];
@@ -397,12 +405,9 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
     label = t('pages.nodes.configSyncPending');
     color = 'warning';
     details = [t('pages.nodes.configState.pendingTip')];
-  } else if (node.enable === false) {
-    label = t('pages.nodes.statusValues.unknown');
-    details = [t('pages.nodes.configState.disabledTip')];
   } else if (status !== 'online') {
     label = t('pages.nodes.statusValues.unknown');
-    details = [t('pages.nodes.configState.offlineTip')];
+    details = [notOnlineTip];
   } else if (xs === 'running') {
     label = t('pages.nodes.configState.upToDate');
     color = 'success';
