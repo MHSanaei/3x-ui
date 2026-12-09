@@ -261,10 +261,11 @@ func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 		t.Fatalf("host remark single-brace = %q, want %q", got, "john@example.com/80.00GB")
 	}
 
-	// Fallback path (no template): the host remark is expanded as well.
+	// Fallback path (no template): the host remark is expanded as well, and a
+	// host remark carrying variables is the full config name on its own.
 	s2, inbound2, client2 := hostRemarkService("")
-	if got := s2.genHostRemark(inbound2, client2, "{{USERNAME}}-{{DAYS_LEFT}}d", ""); got != "DE-john@example.com-10d-john@example.com" {
-		t.Fatalf("host remark variables (fallback) = %q, want %q", got, "DE-john@example.com-10d-john@example.com")
+	if got := s2.genHostRemark(inbound2, client2, "{{USERNAME}}-{{DAYS_LEFT}}d", ""); got != "john@example.com-10d" {
+		t.Fatalf("host remark variables (fallback) = %q, want %q", got, "john@example.com-10d")
 	}
 
 	// {{HOST}} inside the host remark is a self-reference: it resolves to ""
@@ -273,7 +274,6 @@ func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 	if got := s3.genHostRemark(inbound3, client3, "A{{HOST}}B", ""); got != "AB" {
 		t.Fatalf("{{HOST}} self-reference = %q, want %q", got, "AB")
 	}
-
 	// Braces naming no known token stay as written.
 	s4, inbound4, client4 := hostRemarkService("{{HOST}}")
 	if got := s4.genHostRemark(inbound4, client4, "a{b} c {NOPE}", ""); got != "a{b} c {NOPE}" {
@@ -284,6 +284,22 @@ func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 	s5, inbound5, _ := hostRemarkService("{{HOST}}")
 	if got := s5.genRemark(inbound5, "john@example.com", "{USERNAME}", ""); got != "john@example.com" {
 		t.Fatalf("genRemark extra variables = %q, want %q", got, "john@example.com")
+	}
+}
+
+// With no template configured, a host remark that carries variables becomes the
+// full config name by itself — inbound remark and email are not appended. Plain
+// labels and tokens that resolve to nothing keep the joined fallback.
+func TestGenHostRemark_VariableHostRemarkIsTheName(t *testing.T) {
+	s, inbound, client := hostRemarkService("")
+	if got := s.genHostRemark(inbound, client, "✅ {{USERNAME}} | ⏳ {{DAYS_LEFT}}d", ""); got != "✅ john@example.com | ⏳ 10d" {
+		t.Fatalf("variable host remark = %q, want %q", got, "✅ john@example.com | ⏳ 10d")
+	}
+	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "DE-Relay-john@example.com" {
+		t.Fatalf("plain host remark = %q, want %q", got, "DE-Relay-john@example.com")
+	}
+	if got := s.genHostRemark(inbound, client, "{{TELEGRAM_ID}}", ""); got != "DE-john@example.com" {
+		t.Fatalf("empty expansion = %q, want %q", got, "DE-john@example.com")
 	}
 }
 
