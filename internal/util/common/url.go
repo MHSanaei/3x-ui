@@ -129,6 +129,8 @@ func ValidateHappMigrationURL(raw string) (string, error) {
 		if err != nil || !ip.Is6() || ip.Zone() != "" {
 			return "", errors.New("must include a valid IPv6 host")
 		}
+	} else if strings.Contains(host, ":") {
+		return "", errors.New("must enclose IPv6 host in brackets")
 	}
 	if port := u.Port(); port != "" && !validDecimalPort(port) {
 		return "", errors.New("must include a valid port")

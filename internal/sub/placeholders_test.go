@@ -307,6 +307,17 @@ func TestRenderHappMigrationURLContextualEscapingAndValidation(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:   "bracketed IPv6 with port renders validly",
+			tmpl:   "https://[2001:db8::1]:443/sub/{{SUB_ID}}",
+			want:   "https://[2001:db8::1]:443/sub/sub%2F1",
+			wantOK: true,
+		},
+		{
+			name:   "unbracketed IPv6 with port fails closed",
+			tmpl:   "https://2001:db8::1:443/sub/{{SUB_ID}}",
+			wantOK: false,
+		},
+		{
 			name:   "bracketed non-IPv6 host fails closed",
 			tmpl:   "https://[next.example.com]/sub/{{SUB_ID}}",
 			wantOK: false,
