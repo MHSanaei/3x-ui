@@ -2433,6 +2433,8 @@
         "targetStrategy": "Spôsob výberu cieľa",
         "modeRealDelay": "Skutočná odozva",
         "testModeTooltip": "TCP: rýchly test nadviazania spojenia. HTTP: celá požiadavka cez Xray. Skutočná odozva: celkový čas vrátane nadviazania spojenia.",
+        "bulkDelete": "Odstrániť vybrané",
+        "bulkDeleteTitle": "Odstrániť {count} odchádzajúcich pripojení?",
         "testAll": "Otestovať všetko",
         "httpStatus": "Stav HTTP",
         "breakdownConnect": "Pripojenie proxy",

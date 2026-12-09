@@ -2306,6 +2306,8 @@
         "targetStrategy": "ターゲット解決戦略",
         "modeRealDelay": "実際の遅延",
         "testModeTooltip": "TCP: 高速 dial-only プローブ。HTTP: xray を経由した完全リクエスト。実際の遅延: 接続確立を含む合計時間。",
+        "bulkDelete": "選択を削除",
+        "bulkDeleteTitle": "{count} 件のアウトバウンドを削除しますか？",
         "testAll": "すべてテスト",
         "httpStatus": "HTTPステータス",
         "breakdownConnect": "プロキシ接続",

@@ -2306,6 +2306,8 @@
         "targetStrategy": "استراتژی مقصد",
         "modeRealDelay": "تأخیر واقعی",
         "testModeTooltip": "TCP: فقط dial سریع. HTTP: درخواست کامل از طریق xray. تأخیر واقعی: کل زمان همراه با برقراری اتصال.",
+        "bulkDelete": "حذف انتخاب‌شده‌ها",
+        "bulkDeleteTitle": "{count} خروجی حذف شود؟",
         "testAll": "تست همه",
         "httpStatus": "وضعیت HTTP",
         "breakdownConnect": "اتصال پروکسی",

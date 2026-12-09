@@ -2306,6 +2306,8 @@
         "targetStrategy": "Стратегія призначення",
         "modeRealDelay": "Реальна затримка",
         "testModeTooltip": "TCP: швидкий dial-only probe. HTTP: повний запит через xray. Реальна затримка: повний час із встановленням з'єднання.",
+        "bulkDelete": "Видалити вибране",
+        "bulkDeleteTitle": "Видалити вихідні підключення: {count}?",
         "testAll": "Тестувати всі",
         "httpStatus": "HTTP-статус",
         "breakdownConnect": "Підключення до проксі",

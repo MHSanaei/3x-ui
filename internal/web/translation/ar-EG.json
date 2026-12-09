@@ -2306,6 +2306,8 @@
         "targetStrategy": "استراتيجية الوجهة",
         "modeRealDelay": "التأخير الفعلي",
         "testModeTooltip": "TCP: فحص dial سريع. HTTP: طلب كامل عبر xray. التأخير الفعلي: الوقت الكامل شاملاً إنشاء الاتصال.",
+        "bulkDelete": "حذف المحدد",
+        "bulkDeleteTitle": "حذف {count} من المخرجات؟",
         "testAll": "اختبار الكل",
         "httpStatus": "حالة HTTP",
         "breakdownConnect": "اتصال البروكسي",
