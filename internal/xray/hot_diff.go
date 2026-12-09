@@ -76,8 +76,19 @@ func DropsServedClients(oldCfg, newCfg *Config) bool {
 	if newByTag, tagged := inboundsByTag(newCfg.InboundConfigs); tagged {
 		for i := range oldCfg.InboundConfigs {
 			oldIb := &oldCfg.InboundConfigs[i]
+			if oldIb.TuicRelay {
+				continue
+			}
 			newIb, exists := newByTag[oldIb.Tag]
-			if !exists || inboundEqualNormalized(oldIb, newIb) || oldIb.TuicRelay {
+			if !exists {
+				// A removed handler ends its clients' sessions even when another
+				// handler still serves the email; an equivalent handler is a rename.
+				if len(InboundClientEmails(oldIb)) > 0 && !hasEquivalentHandler(oldIb, newCfg.InboundConfigs) {
+					return true
+				}
+				continue
+			}
+			if inboundEqualNormalized(oldIb, newIb) {
 				continue
 			}
 			if len(droppedClients(oldIb, newIb)) > 0 {
@@ -88,6 +99,20 @@ func DropsServedClients(oldCfg, newCfg *Config) bool {
 	newEmails := ClientEmails(newCfg)
 	for email := range ClientEmails(oldCfg) {
 		if _, served := newEmails[email]; !served {
+			return true
+		}
+	}
+	return false
+}
+
+// hasEquivalentHandler recognizes a renamed inbound: same listener and clients under another tag.
+func hasEquivalentHandler(old *InboundConfig, inbounds []InboundConfig) bool {
+	candidate := *old
+	candidate.Tag = ""
+	for i := range inbounds {
+		other := inbounds[i]
+		other.Tag = ""
+		if inboundEqualNormalized(&candidate, &other) {
 			return true
 		}
 	}

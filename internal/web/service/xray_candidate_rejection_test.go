@@ -155,6 +155,62 @@ func TestConfigBuildFailureStopsTheCoreForAPendingCutoff(t *testing.T) {
 	}
 }
 
+// A quarantine must not outlive the restored core: once the child exits, the
+// watchdog admits the candidate again after its cooldown.
+func TestRestoredCoreExitLiftsCandidateQuarantine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	for _, tc := range []struct {
+		name          string
+		environmental bool
+		attempts      int
+	}{
+		{name: "deterministic rejection", attempts: 1},
+		{name: "spent environmental budget", environmental: true, attempts: xrayRestoredCandidateRetries + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, first := setupDepletionCoreFixture(t, "quarantine-exit@fixture")
+			marker := filepath.Join(t.TempDir(), "blocked")
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
+				fmt.Sprintf(`if grep -q 'quarantine-added' "$2" && [ -e %q ]; then exit 23; fi; exec sleep 60`, marker), 1)
+			replaceFixtureXray(t, core)
+			seedInboundConflict(t, "quarantine-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+				`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+			svc := &XrayService{}
+			if err := svc.RestartXrayFrom(true, XrayOriginManual); err == nil || !strings.Contains(err.Error(), "exited during startup") {
+				t.Fatalf("the candidate did not fail at startup: %v", err)
+			}
+			requireXrayRecovered(t, first)
+			xrayState.mu.Lock()
+			xrayState.rejection.environmental = tc.environmental
+			xrayState.rejection.attempts = tc.attempts
+			xrayState.mu.Unlock()
+
+			recovered := currentXrayProcess()
+			if err := recovered.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			if recovered.IsRunning() {
+				t.Fatal("the restored core did not exit")
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+			expireCandidateRejection(t)
+			if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err != nil || !svc.IsXrayRunning() {
+				t.Fatalf("the watchdog did not start after the restored core exited: %v", err)
+			}
+			if currentXrayProcess() == recovered {
+				t.Fatal("the watchdog reused the exited process")
+			}
+		})
+	}
+}
+
 func TestRestoredCandidateRetriesAfterAnEnvironmentalFailureClears(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")

@@ -1734,11 +1734,11 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 	}
 	// A running core with a required cutoff is admitted even while a rejected
-	// candidate cools down; a down core only retries on that cooldown.
+	// candidate cools down; a down core keeps its cooldown so crash recovery runs.
 	liveCutoff := wasRunning && requiresCutoff
 	candidateStartFailed := false
 	if !isForce && !unconfirmed && !liveCutoff &&
-		xrayState.deferCandidate(xrayConfig, generation, !requiresCutoff, time.Now()) {
+		xrayState.deferCandidate(xrayConfig, generation, wasRunning && !requiresCutoff, time.Now()) {
 		return errXrayCandidateDeferred
 	}
 	defer func() {

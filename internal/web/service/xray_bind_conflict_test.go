@@ -10,6 +10,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -492,8 +493,9 @@ func TestLiveCutoffIsAdmittedDuringRejectionCooldown(t *testing.T) {
 	xrayState.rejection.retryAt = time.Now().Add(time.Hour)
 	xrayState.mu.Unlock()
 
-	if _, gen := consumePendingSessionDrop(); gen != 0 {
-		t.Fatalf("consumed a cutoff that was never requested: %d", gen)
+	first := markSessionDropPending()
+	if ok, gen := consumePendingSessionDrop(); !ok || gen != first {
+		t.Fatalf("consume = %t, %d; want the first request %d", ok, gen, first)
 	}
 	gen := markSessionDropPending()
 
@@ -562,6 +564,150 @@ func expireCandidateRejection(t *testing.T) {
 	defer xrayState.mu.Unlock()
 	if xrayState.rejection != nil {
 		xrayState.rejection.retryAt = time.Now().Add(-time.Second)
+	}
+}
+
+// A newer cutoff that arrives after one was consumed still stops the core, even
+// while a restart waits for the lock behind an active rejection cooldown.
+func TestNewerCutoffWhileRestartWaitsForLockIsLive(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	before, _, port := startBindConflictFixture(t)
+	desired, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	xrayState.rejectCandidate(desired, database.ConnectionGeneration(), false, false, time.Now())
+	xrayState.mu.Lock()
+	xrayState.rejection.retryAt = time.Now().Add(time.Hour)
+	xrayState.mu.Unlock()
+	first := markSessionDropPending()
+
+	atLock := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	hook := func() {
+		once.Do(func() {
+			close(atLock)
+			<-release
+		})
+	}
+	beforeRestartLockAcquire.Store(&hook)
+	t.Cleanup(func() {
+		beforeRestartLockAcquire.Store(nil)
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+
+	done := make(chan error, 1)
+	go func() { done <- new(XrayService).RestartXray(false) }()
+	select {
+	case <-atLock:
+	case <-time.After(3 * time.Second):
+		t.Fatal("restart did not reach the pre-lock wait")
+	}
+	// Another worker consumes the in-flight request; a newer one arrives meanwhile.
+	if ok, gen := consumePendingSessionDrop(); !ok || gen != first {
+		t.Fatalf("consume = %t, %d; want the in-flight request %d", ok, gen, first)
+	}
+	newGen := markSessionDropPending()
+	close(release)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if before.IsRunning() {
+		t.Fatal("a newer live cutoff was deferred behind the cooldown")
+	}
+	if !pendingXraySessionDrop.Load() || !sessionDropStillUncovered(newGen) {
+		t.Fatal("the newer cutoff was reported as covered")
+	}
+}
+
+// A shared client still served by another inbound does not hide a removed handler.
+func TestRestartStopsARemovedSharedHandlerWhenTheCandidateCannotBind(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	setupConflictDB(t)
+	stopped := isManuallyStopped.Swap(false)
+	pending := pendingXraySessionDrop.Swap(false)
+	requested := sessionDropRequestedGen.Load()
+	covered := sessionDropCoveredGen.Load()
+	sessionDropCoveredGen.Store(requested)
+	ordinaryPending := pendingXrayRestart.Swap(nil)
+	t.Cleanup(func() {
+		isManuallyStopped.Store(stopped)
+		pendingXraySessionDrop.Store(pending)
+		sessionDropRequestedGen.Store(requested)
+		sessionDropCoveredGen.Store(covered)
+		pendingXrayRestart.Store(ordinaryPending)
+	})
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	useFreeXrayAPIPort(t)
+	const email = "shared-handler@fixture"
+	client := model.Client{Email: email, Enable: true, ID: "00000000-0000-4000-8000-000000000031"}
+	makeInbound := func(tag string) *model.Inbound {
+		return &model.Inbound{
+			UserId: 1, Tag: tag, Port: freeLoopbackPort(t), Enable: true, Protocol: model.VLESS,
+			Settings: clientsSettings(t, []model.Client{client}), StreamSettings: `{"network":"tcp"}`,
+		}
+	}
+	sharedA, sharedB := makeInbound("shared-a"), makeInbound("shared-b")
+	db := database.GetDB()
+	for _, inbound := range []*model.Inbound{sharedA, sharedB} {
+		if err := db.Create(inbound).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := (&ClientService{}).SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := startFakeCore(t)
+	held, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	seedInboundConflict(t, "busy", "0.0.0.0", port, model.VLESS, `{"network":"tcp"}`,
+		`{"clients":[],"decryption":"none"}`)
+
+	// Removing one handler leaves the shared email authorized on the other.
+	if err := db.Model(&model.Inbound{}).Where("id = ?", sharedA.Id).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := new(XrayService)
+	err = svc.RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if before.IsRunning() || svc.IsXrayRunning() {
+		t.Fatal("the removed handler stayed served because another inbound kept the email")
+	}
+
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(false); err != nil {
+		t.Fatalf("restart with the port free: %v", err)
+	}
+	if !svc.IsXrayRunning() {
+		t.Fatal("the replacement core did not start")
+	}
+	tags := make(map[string]bool)
+	for _, inbound := range currentXrayProcess().GetConfig().InboundConfigs {
+		tags[inbound.Tag] = true
+	}
+	if tags["shared-a"] || !tags["shared-b"] {
+		t.Fatalf("restarted handlers = %v", tags)
 	}
 }
 
