@@ -271,35 +271,10 @@ func TestRestartKeepsTheCoreWhenAnotherProcessHoldsANewInboundsPort(t *testing.T
 	if goruntime.GOOS == "windows" {
 		t.Skip("the fake core is a shell script")
 	}
-	setupConflictDB(t)
-	stopped := isManuallyStopped.Swap(false)
-	pending := pendingXrayRestart.Swap(nil)
-	queued := pendingXraySessionDrop.Swap(false)
-	t.Cleanup(func() {
-		isManuallyStopped.Store(stopped)
-		pendingXrayRestart.Store(pending)
-		pendingXraySessionDrop.Store(queued)
-	})
-	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
-	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
-	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	useFreeXrayAPIPort(t)
-	before := startFakeCore(t)
-
-	// Held the way the core listens on an empty or 0.0.0.0 listen, so every OS refuses a second bind.
-	held, err := net.Listen("tcp", "0.0.0.0:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = held.Close() })
-	port := held.Addr().(*net.TCPAddr).Port
-	seedInboundConflict(t, "busy", "0.0.0.0", port, model.VLESS, `{"network":"tcp"}`,
-		`{"clients":[{"email":"busy@example.com","id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a666","enable":true}],"decryption":"none"}`)
+	before, held, port := startBindConflictFixture(t)
 
 	svc := new(XrayService)
-	err = svc.RestartXray(false)
+	err := svc.RestartXray(false)
 	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
 		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
 	}
@@ -316,6 +291,155 @@ func TestRestartKeepsTheCoreWhenAnotherProcessHoldsANewInboundsPort(t *testing.T
 	if after := XrayProcess(); after == before || after == nil || !after.IsRunning() {
 		t.Fatal("the core did not take the inbound once its port was free")
 	}
+}
+
+// A cutoff the running core asked for must not report success behind a refused
+// config: the old process stops, and the next start still covers the request.
+func TestRestartStopsTheCoreForAGenuineCutoffWhenTheCandidateCannotBind(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	before, held, port := startBindConflictFixture(t)
+	gen := markSessionDropPending()
+
+	svc := new(XrayService)
+	err := svc.RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if before.IsRunning() || svc.IsXrayRunning() {
+		t.Fatal("a requested cutoff kept the refused core serving")
+	}
+	if !pendingXraySessionDrop.Load() || !sessionDropStillUncovered(gen) {
+		t.Fatal("a refused cutoff was reported as covered")
+	}
+
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(false); err != nil {
+		t.Fatalf("restart with the port free: %v", err)
+	}
+	if !svc.IsXrayRunning() || sessionDropStillUncovered(gen) {
+		t.Fatal("the restarted core did not cover the pending cutoff")
+	}
+}
+
+// A hot apply that may already have changed live handlers cannot be kept: the
+// refusal stops it and restores the still-authorized previous listeners.
+func TestRestartStopsAnUnconfirmedCoreWhenTheCandidateCannotBind(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	before, _, port := startBindConflictFixture(t)
+	xrayState.markHotStateUnconfirmed()
+
+	svc := new(XrayService)
+	err := svc.RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if before.IsRunning() {
+		t.Fatal("an unconfirmed runtime was kept after its candidate was refused")
+	}
+	requireXrayRecovered(t, before)
+	if xrayState.hotStateUnconfirmed() {
+		t.Fatal("recovery did not clear the unconfirmed state")
+	}
+}
+
+// A committed disable asks for the credential's sessions to end; a refused
+// unrelated additive change must not leave the revoked client served.
+func TestRestartStopsTheCoreForARevokedClientWhenTheCandidateCannotBind(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	inbound, before := setupDepletionCoreFixture(t, "bind-revoked@fixture")
+	setRestartOnClientDisable(t, true)
+	held, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	seedInboundConflict(t, "busy", "0.0.0.0", port, model.VLESS, `{"network":"tcp"}`,
+		`{"clients":[{"email":"busy@example.com","id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a666","enable":true}],"decryption":"none"}`)
+	disableClientInInbound(t, inbound, "bind-revoked@fixture")
+
+	svc := new(XrayService)
+	err = svc.RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if before.IsRunning() || svc.IsXrayRunning() {
+		t.Fatal("a revoked client was kept served behind the refused config")
+	}
+}
+
+// A cutoff requested for a core that has since been replaced is stale: the
+// sessions it named are gone, so it must not stop the replacement.
+func TestRestartIgnoresACutoffRequestedForAReplacedCore(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	startBindConflictFixture(t)
+	gen := markSessionDropPending()
+	restarted := startFakeCore(t)
+	held, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	seedInboundConflict(t, "busy-after-restart", "0.0.0.0", port, model.VLESS, `{"network":"tcp"}`,
+		`{"clients":[{"email":"busy@example.com","id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a666","enable":true}],"decryption":"none"}`)
+
+	err = new(XrayService).RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if XrayProcess() != restarted || !restarted.IsRunning() {
+		t.Fatal("a cutoff for a replaced core stopped the healthy replacement")
+	}
+	if !sessionDropStillUncovered(gen) {
+		t.Fatal("an ignored stale cutoff was reported as covered")
+	}
+}
+
+// startBindConflictFixture runs a healthy fake core and holds a port a new inbound wants.
+func startBindConflictFixture(t *testing.T) (*xray.Process, net.Listener, int) {
+	t.Helper()
+	setupConflictDB(t)
+	stopped := isManuallyStopped.Swap(false)
+	pending := pendingXraySessionDrop.Swap(false)
+	requested := sessionDropRequestedGen.Load()
+	covered := sessionDropCoveredGen.Load()
+	sessionDropCoveredGen.Store(requested)
+	ordinaryPending := pendingXrayRestart.Swap(nil)
+	t.Cleanup(func() {
+		isManuallyStopped.Store(stopped)
+		pendingXraySessionDrop.Store(pending)
+		sessionDropRequestedGen.Store(requested)
+		sessionDropCoveredGen.Store(covered)
+		pendingXrayRestart.Store(ordinaryPending)
+	})
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	useFreeXrayAPIPort(t)
+	before := startFakeCore(t)
+	// Held the way the core listens on an empty or 0.0.0.0 listen, so every OS refuses a second bind.
+	held, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	port := held.Addr().(*net.TCPAddr).Port
+	seedInboundConflict(t, "busy", "0.0.0.0", port, model.VLESS, `{"network":"tcp"}`,
+		`{"clients":[{"email":"busy@example.com","id":"5f2eb9d6-3a2f-4a55-9812-6ea1e2f7a666","enable":true}],"decryption":"none"}`)
+	return before, held, port
 }
 
 // openSocket binds network on address and returns its port with the call that releases it.

@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -131,21 +132,79 @@ func TestRestartXrayDefersRestoredCandidateAcrossAutomaticEntrypoints(t *testing
 	}
 }
 
+func TestRestoredCandidateRetriesAfterAnEnvironmentalFailureClears(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "env-retry@fixture")
+	marker := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
+		fmt.Sprintf(`if grep -q 'env-retry-added' "$2" && [ -e %q ]; then exit 23; fi; exec sleep 60`, marker), 1)
+	replaceFixtureXray(t, core)
+	seedInboundConflict(t, "env-retry-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+	svc := &XrayService{}
+	if err := svc.RestartXrayFrom(true, XrayOriginManual); err == nil || !strings.Contains(err.Error(), "exited during startup") {
+		t.Fatalf("the candidate did not fail at startup: %v", err)
+	}
+	requireXrayRecovered(t, first)
+	recovered := currentXrayProcess()
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	// The external blocker cleared without touching the config or its tracked
+	// dependencies, so only the cooldown stands between the restored core and a retry.
+	xrayState.mu.Lock()
+	if xrayState.rejection == nil || !xrayState.rejection.restored || !xrayState.rejection.environmental {
+		xrayState.mu.Unlock()
+		t.Fatal("an environmental startup failure was not recorded behind the restored core")
+	}
+	xrayState.rejection.retryAt = time.Now().Add(-time.Second)
+	xrayState.mu.Unlock()
+
+	if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err != nil {
+		t.Fatalf("the watchdog did not retry the cleared candidate: %v", err)
+	}
+	after := currentXrayProcess()
+	if after == recovered || after == nil || !after.IsRunning() {
+		t.Fatal("the retried candidate did not replace the restored core")
+	}
+	if xrayState.pendingRecovery() != nil || xrayState.rejection != nil {
+		t.Fatal("a successful retry kept recovery or rejection state")
+	}
+	if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err != nil || currentXrayProcess() != after {
+		t.Fatalf("an unchanged healthy core was replaced: %v", err)
+	}
+}
+
 func TestXrayCandidateRetryIsBoundedAndIsolatedByRevision(t *testing.T) {
 	lifecycle := &xrayLifecycle{}
 	now := time.Unix(1000, 0)
 	config := &xray.Config{}
 	for range 10 {
-		lifecycle.rejectCandidate(config, 5, false, now)
+		lifecycle.rejectCandidate(config, 5, false, false, now)
 	}
 	if !lifecycle.deferCandidate(config, 5, false, now.Add(59*time.Second)) ||
 		lifecycle.deferCandidate(config, 5, false, now.Add(time.Minute)) {
 		t.Fatal("retries should be limited by a capped cooldown")
 	}
-	lifecycle.rejectCandidate(config, 5, true, now)
+	// A deterministic rejection stays quarantined behind a restored core until
+	// the config, its dependencies or an operator restart admits it again.
+	lifecycle.rejectCandidate(config, 5, true, false, now)
 	if !lifecycle.deferCandidate(config, 5, true, now.Add(time.Hour)) ||
 		lifecycle.deferCandidate(config, 6, true, now) ||
 		lifecycle.deferCandidate(&xray.Config{DNSConfig: []byte(`{}`)}, 5, true, now) {
 		t.Fatal("only an unchanged rejected candidate should be held behind a restored core")
+	}
+	// An environmental start failure is retried after its cooldown so a port or
+	// other external dependency that recovered can be picked up automatically.
+	lifecycle.rejectCandidate(config, 5, true, true, now)
+	if !lifecycle.deferCandidate(config, 5, true, now.Add(time.Second)) ||
+		lifecycle.deferCandidate(config, 5, true, now.Add(time.Minute)) {
+		t.Fatal("an environmental failure behind a restored core should retry after its cooldown")
 	}
 }

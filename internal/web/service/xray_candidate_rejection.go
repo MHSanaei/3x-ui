@@ -16,25 +16,31 @@ import (
 var errXrayCandidateDeferred = errors.New("Xray candidate is still deferred after a failed apply")
 
 type xrayCandidateRejection struct {
-	config       *xray.Config
-	generation   uint64
-	dependencies [32]byte
-	attempts     int
-	retryAt      time.Time
-	restored     bool
+	config        *xray.Config
+	generation    uint64
+	dependencies  [32]byte
+	attempts      int
+	retryAt       time.Time
+	restored      bool
+	environmental bool
 }
 
-func (s *xrayLifecycle) deferCandidate(config *xray.Config, generation uint64, running bool, now time.Time) bool {
+func (s *xrayLifecycle) deferCandidate(config *xray.Config, generation uint64, keepServing bool, now time.Time) bool {
 	s.mu.RLock()
 	rejected := s.rejection
 	s.mu.RUnlock()
 	if !rejected.matches(config, generation) {
 		return false
 	}
-	return (rejected.restored && running) || now.Before(rejected.retryAt)
+	if now.Before(rejected.retryAt) {
+		return true
+	}
+	// A restored core keeps serving: retry a start that failed for an
+	// environmental reason, but never a candidate the core itself rejects.
+	return rejected.restored && keepServing && !rejected.environmental
 }
 
-func (s *xrayLifecycle) rejectCandidate(config *xray.Config, generation uint64, restored bool, now time.Time) {
+func (s *xrayLifecycle) rejectCandidate(config *xray.Config, generation uint64, restored, environmental bool, now time.Time) {
 	dependencies := xrayCandidateDependencies(config)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -50,7 +56,7 @@ func (s *xrayLifecycle) rejectCandidate(config *xray.Config, generation uint64, 
 	delay := min((time.Second<<attempts)+rand.N(time.Second), time.Minute)
 	s.rejection = &xrayCandidateRejection{
 		config: &snapshot, generation: generation, dependencies: dependencies,
-		attempts: attempts, retryAt: now.Add(delay), restored: restored,
+		attempts: attempts, retryAt: now.Add(delay), restored: restored, environmental: environmental,
 	}
 }
 

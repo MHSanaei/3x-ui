@@ -1674,7 +1674,10 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	}()
 
 	generation := database.ConnectionGeneration()
-	requiresCutoff := dropSessions || (preDropGen != 0 && sessionDropStillUncovered(preDropGen)) ||
+	// Only a live request counts: a bare generation gap belongs to a restart
+	// that already consumed it, so acting on it would stop an unrelated core.
+	cutoffRequired := dropSessions || sessionCutoffFor(previous)
+	requiresCutoff := cutoffRequired ||
 		origin == XrayOriginInboundMoveCompleted || origin == XrayOriginDatabaseRestore
 	recoveryAllowed := !requiresCutoff
 	pending := xrayState.pendingRecovery()
@@ -1723,8 +1726,19 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		priorConfig = process.GetConfig()
 	}
 	configUnchanged := wasRunning && !unconfirmed && priorConfig.Equals(xrayConfig)
-	if !isForce && !(wasRunning && (requiresCutoff || unconfirmed)) &&
-		xrayState.deferCandidate(xrayConfig, generation, wasRunning, time.Now()) {
+	// A refused candidate must not keep a client the operator revoked served.
+	if wasRunning && !requiresCutoff && !configUnchanged && !unconfirmed {
+		if diff, ok := xray.ComputeHotDiff(priorConfig, xrayConfig); ok && s.restartToDropClients(diff) {
+			cutoffRequired, requiresCutoff, recoveryAllowed = true, true, false
+			event.HotApply = string(hotClientsRemoved)
+		}
+	}
+	// A candidate the core keeps refusing backs off; an unconfirmed runtime and
+	// a requested cutoff are resolved on the next attempt instead of that cooldown.
+	keepServing := wasRunning && !requiresCutoff
+	candidateStartFailed := false
+	if !isForce && !unconfirmed && !dropSessions &&
+		xrayState.deferCandidate(xrayConfig, generation, keepServing, time.Now()) {
 		return errXrayCandidateDeferred
 	}
 	defer func() {
@@ -1733,7 +1747,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			// The bind guard already preserves the core. An external listener
 			// can release the port without changing any config or tracked file.
 		case retErr != nil:
-			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", time.Now())
+			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", candidateStartFailed, time.Now())
 		case event.Event == "started" || event.Event == "restarted" || event.Event == "hot_applied" || configUnchanged:
 			xrayState.clearCandidateRejection()
 		}
@@ -1753,7 +1767,11 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			return errors.Join(err, stopErr)
 		}
 		event.NewPID, event.StopResult = 0, "stopped"
-		xrayState.holdBack("candidate rejected; previous Xray handlers could not be kept safely")
+		reason := "candidate rejected; previous Xray handlers could not be kept safely"
+		if !unconfirmed {
+			reason = "candidate rejected; a required session cutoff stopped the previous Xray process"
+		}
+		xrayState.holdBack(reason)
 		if unconfirmed && !requiresCutoff {
 			_, recoveryErr := s.attemptXrayRecovery(&xrayRecoveryCandidate{config: priorConfig, generation: generation}, &event)
 			err = errors.Join(err, recoveryErr)
@@ -1771,7 +1789,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	}
 	// A pending restart stays armed for the next tick: the config built here
 	// can predate the write behind it, so restarting an unchanged core gains nothing.
-	if !isForce && !dropSessions && configUnchanged {
+	if !isForce && !requiresCutoff && configUnchanged {
 		logger.Debug("It does not need to restart Xray")
 		return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
 	}
@@ -1809,7 +1827,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			event.Event, event.Reason = "config_rejected", "bind_conflict"
 			return refuse(fmt.Errorf("xray %s", refused))
 		}
-		if !isForce && !dropSessions && !configUnchanged && !unconfirmed {
+		if !isForce && !requiresCutoff && !configUnchanged && !unconfirmed {
 			var failure hotApplyFailure
 			outcome, err := s.applyHotConfig(process, xrayConfig, &failure)
 			if failure.step != "" {
@@ -1835,14 +1853,13 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			}
 			event.Reason = string(outcome)
 			if outcome == hotClientsRemoved {
-				requiresCutoff = true
-				recoveryAllowed = false
+				cutoffRequired, requiresCutoff, recoveryAllowed = true, true, false
 			}
 			if outcome == hotFailed {
 				event.Reason = "hot_apply_failed"
 			}
 		}
-		if dropSessions && !isForce {
+		if cutoffRequired && !isForce {
 			event.Reason = string(hotClientsRemoved)
 			if origin == XrayOriginInboundMoveCompleted {
 				event.Reason = string(origin)
@@ -1899,6 +1916,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	event.NewPID, _ = process.LifecycleState()
 	if err != nil {
 		event.Event = "start_failed"
+		candidateStartFailed = true
 		if recoveryAllowed && priorConfig != nil {
 			pending = &xrayRecoveryCandidate{config: priorConfig, generation: generation}
 		}
