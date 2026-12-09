@@ -95,6 +95,10 @@ Every release asset is published with a `.sha256` sum next to it. Both `install.
 
 For full documentation — installation, configuration, operations, and the complete API reference — visit **[docs.sanaei.dev](https://docs.sanaei.dev)**.
 
+You can also deploy it on a VPS with NodeRings:
+
+[![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/3x-ui)
+
 ### Unattended install
 
 The installer also runs **non-interactively** for cloud-init.
