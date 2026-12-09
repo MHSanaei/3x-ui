@@ -1891,6 +1891,7 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 		}
 		byKey := make(map[string]*model.Setting, len(existing))
 		currentTraffic := networkTrafficConfig{}
+		var currentHappNewUrl, currentHappFallbackUrl string
 		for _, st := range existing {
 			byKey[st.Key] = st
 			switch st.Key {
@@ -1898,9 +1899,16 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				currentTraffic.mode = st.Value
 			case "networkTrafficInterface":
 				currentTraffic.iface = st.Value
+			case "subHappNewUrl":
+				currentHappNewUrl = st.Value
+			case "subHappFallbackUrl":
+				currentHappFallbackUrl = st.Value
 			}
 		}
 		if err := validateNetworkTrafficInterfaceChange(allSetting, currentTraffic); err != nil {
+			return err
+		}
+		if err := validateHappMigrationURLs(allSetting, currentHappNewUrl, currentHappFallbackUrl); err != nil {
 			return err
 		}
 		for _, field := range fields {
@@ -2059,19 +2067,6 @@ func validateSettingsURLs(allSetting *entity.AllSetting) error {
 	// the scheme instead of forcing SanitizeHTTPURL's http(s)-only rule.
 	allSetting.SubSupportUrl = common.EnsureURLScheme(allSetting.SubSupportUrl)
 	allSetting.SubProfileUrl = common.EnsureURLScheme(allSetting.SubProfileUrl)
-	for _, field := range []struct {
-		name  string
-		value *string
-	}{
-		{"Happ New-Url", &allSetting.SubHappNewUrl},
-		{"Happ Fallback-Url", &allSetting.SubHappFallbackUrl},
-	} {
-		normalized, err := common.ValidateHappMigrationURLTemplate(*field.value)
-		if err != nil {
-			return common.NewError(field.name+" is invalid:", err)
-		}
-		*field.value = normalized
-	}
 	for _, ptr := range []*string{
 		&allSetting.SubHappSubInfoButtonLink,
 		&allSetting.SubHappSubExpireButtonLink,
@@ -2093,6 +2088,29 @@ func validateSettingsURLs(allSetting *entity.AllSetting) error {
 		if err := validateRemoteRoutingURLSetting(name, value); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateHappMigrationURLs enforces template validation when a Happ URL changes while
+// allowing unrelated settings saves when an upgraded DB still holds a legacy value.
+func validateHappMigrationURLs(allSetting *entity.AllSetting, prevNewUrl, prevFallbackUrl string) error {
+	for _, field := range []struct {
+		name  string
+		value *string
+		prev  string
+	}{
+		{"Happ New-Url", &allSetting.SubHappNewUrl, prevNewUrl},
+		{"Happ Fallback-Url", &allSetting.SubHappFallbackUrl, prevFallbackUrl},
+	} {
+		if *field.value == field.prev {
+			continue
+		}
+		normalized, err := common.ValidateHappMigrationURLTemplate(*field.value)
+		if err != nil {
+			return common.NewError(field.name+" is invalid:", err)
+		}
+		*field.value = normalized
 	}
 	return nil
 }

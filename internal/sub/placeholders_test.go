@@ -306,6 +306,16 @@ func TestRenderHappMigrationURLContextualEscapingAndValidation(t *testing.T) {
 			tmpl:   "https://next.example.com/sub/{{SUB_ID}}\r\nX-Evil: 1",
 			wantOK: false,
 		},
+		{
+			name:   "bracketed non-IPv6 host fails closed",
+			tmpl:   "https://[next.example.com]/sub/{{SUB_ID}}",
+			wantOK: false,
+		},
+		{
+			name:   "malformed percent-encoding in query fails closed",
+			tmpl:   "https://next.example.com/sub/{{SUB_ID}}?a=%ZZ",
+			wantOK: false,
+		},
 	}
 
 	for _, tc := range tests {
@@ -494,7 +504,7 @@ func TestHappMigrationHeadersConcurrentRequests(t *testing.T) {
 	}
 
 	const workers = 24
-	errCh := make(chan string, workers)
+	errCh := make(chan string, workers*2)
 	var wg sync.WaitGroup
 	for i := range workers {
 		p := probes[i%len(probes)]

@@ -106,6 +106,9 @@ func ValidateHappMigrationURL(raw string) (string, error) {
 	if strings.ContainsAny(trimmed, "{}") {
 		return "", errors.New("contains unresolved or invalid template braces")
 	}
+	if hasMalformedPercentEncoding(trimmed) {
+		return "", errors.New("contains malformed percent-encoding")
+	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
 		return "", errors.New("must be a valid absolute http(s) URL")
@@ -120,6 +123,12 @@ func ValidateHappMigrationURL(raw string) (string, error) {
 	host := u.Hostname()
 	if u.Host == "" || host == "" || strings.HasSuffix(u.Host, ":") {
 		return "", errors.New("must include a valid host")
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return "", errors.New("must include a valid IPv6 host")
+		}
 	}
 	if port := u.Port(); port != "" && !validDecimalPort(port) {
 		return "", errors.New("must include a valid port")
@@ -166,6 +175,23 @@ func ValidateHappMigrationURLTemplate(raw string) (string, error) {
 
 func hasControlChar(s string) bool {
 	return strings.IndexFunc(s, unicode.IsControl) >= 0
+}
+
+func hasMalformedPercentEncoding(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+			return true
+		}
+		i += 2
+	}
+	return false
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 func validDecimalPort(port string) bool {

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 )
 
@@ -104,16 +106,66 @@ func TestValidateHappMigrationURLSettingsRejectsInvalidTemplates(t *testing.T) {
 			mutate:    func(s *entity.AllSetting) { s.SubHappFallbackUrl = "https://backup.example.com/sub\r\nX-Evil: 1" },
 			wantError: "Happ Fallback-Url",
 		},
+		{
+			name:      "bracketed non-IPv6 host in New-Url",
+			mutate:    func(s *entity.AllSetting) { s.SubHappNewUrl = "https://[new.example.com]/sub/{{SUB_ID}}" },
+			wantError: "Happ New-Url",
+		},
+		{
+			name:      "malformed percent-encoding in Fallback-Url",
+			mutate:    func(s *entity.AllSetting) { s.SubHappFallbackUrl = "https://backup.example.com/sub/{{SUB_ID}}?a=%ZZ" },
+			wantError: "Happ Fallback-Url",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &entity.AllSetting{}
 			tc.mutate(s)
-			err := validateSettingsURLs(s)
+			err := validateHappMigrationURLs(s, "", "")
 			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("validateSettingsURLs() err = %v, want substring %q", err, tc.wantError)
+				t.Fatalf("validateHappMigrationURLs() err = %v, want substring %q", err, tc.wantError)
 			}
 		})
+	}
+}
+
+// Upgraded panels may already hold legacy Happ URL values that stricter rules now reject;
+// saving unrelated settings must still succeed while editing the URL enforces validation.
+func TestHappMigrationSettingsPreservesUnchangedLegacyURLs(t *testing.T) {
+	initHappTestDB(t)
+	db := database.GetDB()
+	s := &SettingService{}
+
+	legacyNew := "https://legacy.example.com/sub/{subId}"
+	legacyFallback := "https://legacy.example.com/sub/my sub"
+	for _, row := range []model.Setting{
+		{Key: "subHappNewUrl", Value: legacyNew},
+		{Key: "subHappFallbackUrl", Value: legacyFallback},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatalf("seed %s: %v", row.Key, err)
+		}
+	}
+	InvalidateSettingsCache()
+
+	settings, err := s.GetAllSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.SubUpdates = 24
+	if err := s.UpdateAllSetting(settings, SecretClears{}); err != nil {
+		t.Fatalf("unrelated save blocked by unchanged legacy Happ URLs: %v", err)
+	}
+
+	settings.SubHappNewUrl = "https://[bad.example.com]/sub/{{SUB_ID}}"
+	if err := s.UpdateAllSetting(settings, SecretClears{}); err == nil || !strings.Contains(err.Error(), "Happ New-Url") {
+		t.Fatalf("modified invalid SubHappNewUrl err = %v, want Happ New-Url error", err)
+	}
+
+	settings.SubHappNewUrl = "https://next.example.com/sub/{{SUB_ID}}"
+	settings.SubHappFallbackUrl = ""
+	if err := s.UpdateAllSetting(settings, SecretClears{}); err != nil {
+		t.Fatalf("saving fixed Happ URLs failed: %v", err)
 	}
 }
