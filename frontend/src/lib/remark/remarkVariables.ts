@@ -26,7 +26,16 @@ export const REMARK_VARIABLES: RemarkVar[] = [
   { token: 'TELEGRAM_ID', group: 'client', sample: '123456789' },
   { token: 'SUB_ID', group: 'client', sample: 'subABC' },
   { token: 'COMMENT', group: 'client', sample: 'vip' },
-  // Traffic
+  // Traffic (Persian-friendly aliases)
+  { token: 'DATA_USAGE', group: 'traffic', sample: '8.40GB' },
+  { token: 'DATA_LEFT', group: 'traffic', sample: '41.60GB' },
+  { token: 'DATA_LIMIT', group: 'traffic', sample: '50.00GB' },
+  { token: 'DATA_USAGE_BYTES', group: 'traffic', sample: '9019431321' },
+  { token: 'DATA_LEFT_BYTES', group: 'traffic', sample: '44667656679' },
+  { token: 'DATA_LIMIT_BYTES', group: 'traffic', sample: '53687091200' },
+  { token: 'UPLOAD', group: 'traffic', sample: '5.20GB' },
+  { token: 'DOWNLOAD', group: 'traffic', sample: '3.20GB' },
+  // Traffic (original tokens for backwards compatibility)
   { token: 'TRAFFIC_USED', group: 'traffic', sample: '8.40GB' },
   { token: 'TRAFFIC_LEFT', group: 'traffic', sample: '41.60GB' },
   { token: 'TRAFFIC_TOTAL', group: 'traffic', sample: '50.00GB' },

@@ -79,20 +79,30 @@ var unlimitedDropTokens = map[string]bool{
 // Remark/Host Name fields) to their internal double-brace equivalents. Tokens
 // not present in this map are left untouched.
 var uiTokenMap = map[string]string{
-	"EMAIL":              "EMAIL",
-	"USERNAME":           "EMAIL",
-	"DATA_USAGE":         "TRAFFIC_USED",
-	"DATA_LEFT":          "TRAFFIC_LEFT",
-	"DATA_LIMIT":         "TRAFFIC_TOTAL",
-	"DAYS_LEFT":          "DAYS_LEFT",
-	"EXPIRE_DATE":        "EXPIRE_DATE",
-	"JALALI_EXPIRE_DATE": "JALALI_EXPIRE_DATE",
-	"TIME_LEFT":          "TIME_LEFT",
-	"STATUS_EMOJI":       "STATUS_EMOJI",
-	"USAGE_PERCENTAGE":   "USAGE_PERCENTAGE",
-	"PROTOCOL":           "PROTOCOL",
-	"TRANSPORT":          "TRANSPORT",
-	"SECURITY":           "SECURITY",
+	"EMAIL":               "EMAIL",
+	"USERNAME":            "EMAIL",
+	// Persian-friendly aliases for traffic
+	"DATA_USAGE":          "TRAFFIC_USED",
+	"DATA_LEFT":           "TRAFFIC_LEFT",
+	"DATA_LIMIT":          "TRAFFIC_TOTAL",
+	"DATA_USAGE_BYTES":    "TRAFFIC_USED_BYTES",
+	"DATA_LEFT_BYTES":     "TRAFFIC_LEFT_BYTES",
+	"DATA_LIMIT_BYTES":    "TRAFFIC_TOTAL_BYTES",
+	"UPLOAD":              "UP",
+	"DOWNLOAD":            "DOWN",
+	// Original tokens (for backwards compatibility)
+	"DATA_USAGE":          "TRAFFIC_USED",
+	"DATA_LEFT":           "TRAFFIC_LEFT",
+	"DATA_LIMIT":          "TRAFFIC_TOTAL",
+	"DAYS_LEFT":           "DAYS_LEFT",
+	"EXPIRE_DATE":         "EXPIRE_DATE",
+	"JALALI_EXPIRE_DATE":  "JALALI_EXPIRE_DATE",
+	"TIME_LEFT":           "TIME_LEFT",
+	"STATUS_EMOJI":        "STATUS_EMOJI",
+	"USAGE_PERCENTAGE":    "USAGE_PERCENTAGE",
+	"PROTOCOL":            "PROTOCOL",
+	"TRANSPORT":           "TRANSPORT",
+	"SECURITY":            "SECURITY",
 }
 
 // translateUISingleBrackets converts user-friendly single-brace tokens to the
@@ -238,30 +248,30 @@ func remarkVarValue(token string, ctx remarkContext) string {
 			return ""
 		}
 		return strconv.FormatInt(c.CreatedAt/1000, 10)
-	case "TRAFFIC_USED":
+	case "TRAFFIC_USED", "DATA_USAGE":
 		return common.FormatTraffic(used)
-	case "TRAFFIC_LEFT":
+	case "TRAFFIC_LEFT", "DATA_LEFT":
 		if st.Total <= 0 {
 			return unlimitedMark
 		}
 		return common.FormatTraffic(max64(st.Total-used, 0))
-	case "TRAFFIC_TOTAL":
+	case "TRAFFIC_TOTAL", "DATA_LIMIT":
 		if st.Total <= 0 {
 			return unlimitedMark
 		}
 		return common.FormatTraffic(st.Total)
-	case "TRAFFIC_USED_BYTES":
+	case "TRAFFIC_USED_BYTES", "DATA_USAGE_BYTES":
 		return strconv.FormatInt(used, 10)
-	case "TRAFFIC_LEFT_BYTES":
+	case "TRAFFIC_LEFT_BYTES", "DATA_LEFT_BYTES":
 		if st.Total <= 0 {
 			return "0"
 		}
 		return strconv.FormatInt(max64(st.Total-used, 0), 10)
-	case "TRAFFIC_TOTAL_BYTES":
+	case "TRAFFIC_TOTAL_BYTES", "DATA_LIMIT_BYTES":
 		return strconv.FormatInt(st.Total, 10)
-	case "UP":
+	case "UP", "UPLOAD":
 		return common.FormatTraffic(st.Up)
-	case "DOWN":
+	case "DOWN", "DOWNLOAD":
 		return common.FormatTraffic(st.Down)
 	case "RESET_DAYS":
 		if c.Reset > 0 {
