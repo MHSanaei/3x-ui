@@ -27,25 +27,106 @@
   display: inline-block;
 }
 
-/* Auto layout widens the table to fit an unbreakable ID, so the ellipsis
-   above never applied and long values pushed the modal off narrow screens. */
-.client-info-table {
-  table-layout: fixed;
-}
-
-/* Fixed layout no longer widens the label column, so a long translation wraps in it. */
-.client-info-table td:first-child {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-/* Antd tags never wrap, so a long email, group or inbound name ran past its cell;
-   the copyable IDs keep their single-line ellipsis and full-value title instead. */
-.client-info-table .ant-tag:not(.info-large-tag),
+/* Antd tags never wrap, so a long group, ID or inbound name ran past the modal;
+   here every value wraps and stays readable in full instead of being cut off. */
+.client-info-header .ant-tag,
+.client-info-ids .ant-tag,
 .chips-stack .ant-tag {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.client-info-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.client-info-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.client-info-tags .ant-tag,
+.client-info-box .ant-tag,
+.client-info-ids .ant-tag {
+  margin: 0;
+}
+
+.client-info-comment {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.client-info-header .hint,
+.client-info-box .hint {
+  margin: 0;
+}
+
+.client-info-section.ant-divider {
+  margin: 16px 0 8px;
+}
+
+.client-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.client-info-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--ant-color-border);
+  border-radius: 8px;
+}
+
+.client-info-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-height: 24px;
+}
+
+.client-info-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.client-info-label,
+.client-info-ids dt {
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+/* The label column takes the longest label in any locale, capped so values keep room. */
+.client-info-ids {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.client-info-ids > div {
+  display: contents;
+}
+
+.client-info-ids dt {
+  font-weight: normal;
+  overflow-wrap: anywhere;
+}
+
+.client-info-ids dd {
+  min-width: 0;
+  margin: 0;
 }
 
 .info-copy-value {
@@ -73,36 +154,12 @@
 
 /* Keyed to the modal's own width, which shrinks below 640px on phones. */
 @container (max-width: 480px) {
-  /* A grid sizes the label column to the longest label in any locale and caps it,
-     where a fixed table needs one guessed width that either wraps or wastes room. */
-  .client-info-table {
+  .client-info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .client-info-header .last-seen {
     display: block;
-  }
-
-  .client-info-table > tbody {
-    display: grid;
-    grid-template-columns: fit-content(40%) minmax(0, 1fr);
-    column-gap: 10px;
-  }
-
-  .client-info-table tr {
-    display: contents;
-  }
-
-  .info-table.client-info-table td {
-    padding-inline: 0;
-  }
-
-  .info-table.client-info-table td:first-child {
-    width: auto;
-    font-size: 12px;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .client-info-table .last-seen {
-    display: block;
-    margin: 4px 0 0;
   }
 
   .last-seen-item {
@@ -130,12 +187,6 @@
     white-space: normal;
     overflow-wrap: anywhere;
   }
-}
-
-.info-comment-tag {
-  max-width: 100%;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .hint {
