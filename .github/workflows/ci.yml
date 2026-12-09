@@ -56,9 +56,9 @@ jobs:
       - name: SQLite explicit orphan cleanup regressions
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestDeleteOrphans' -count=1 -v | tee /tmp/sqlite-orphan-cleanup.log
-          for name in LinearizesWithAttach TransactionalEffects RejectsAttachFromPreviousDatabaseGeneration Scale; do
-            grep -q "^--- PASS: TestDeleteOrphans$name " /tmp/sqlite-orphan-cleanup.log
+          go test ./internal/web/service -run '^(TestDeleteOrphans|TestClientMembershipOwnerGuardReopen$|TestBulkAttachFanout)' -count=1 -v | tee /tmp/sqlite-orphan-cleanup.log
+          for name in TestDeleteOrphans{LinearizesWithAttach,TransactionalEffects,RejectsAttachFromPreviousDatabaseGeneration,Scale,FencesQueuedGlobalTraffic,FencesStaleBulkAttachment} TestClientMembershipOwnerGuardReopen TestBulkAttachFanout{BindsLegacyIdentity,PreservesTunnelOwnership}; do
+            grep -q "^--- PASS: $name " /tmp/sqlite-orphan-cleanup.log
           done
 
   postgres-durable-first:
@@ -91,9 +91,9 @@ jobs:
       - name: PostgreSQL explicit orphan cleanup regressions
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestDeleteOrphans' -count=1 -v | tee /tmp/postgres-orphan-cleanup.log
-          for name in LinearizesWithAttach TransactionalEffects RejectsAttachFromPreviousDatabaseGeneration LocksAgainstDirectMembershipInsert Scale; do
-            grep -q "^--- PASS: TestDeleteOrphans$name " /tmp/postgres-orphan-cleanup.log
+          go test ./internal/web/service -run '^(TestDeleteOrphans|TestClientMembershipOwnerGuardReopen$|TestBulkAttachFanout)' -count=1 -v | tee /tmp/postgres-orphan-cleanup.log
+          for name in TestDeleteOrphans{LinearizesWithAttach,TransactionalEffects,RejectsAttachFromPreviousDatabaseGeneration,Scale,FencesQueuedGlobalTraffic,FencesStaleBulkAttachment,LocksAgainstDirectMembershipInsert,RejectsDirectInsertAfterCleanupWins} TestClientMembershipOwnerGuardReopen TestBulkAttachFanout{BindsLegacyIdentity,PreservesTunnelOwnership}; do
+            grep -q "^--- PASS: $name " /tmp/postgres-orphan-cleanup.log
           done
 
       - name: PostgreSQL durable-first tests

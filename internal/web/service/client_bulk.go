@@ -37,6 +37,8 @@ func propagateMintedRecordCredentials(rec *model.ClientRecord, src model.Client)
 	if rec.Secret == "" {
 		rec.Secret = src.Secret
 	}
+	rec.PrivateKey, rec.PublicKey = src.PrivateKey, src.PublicKey
+	propagateMintedDeviceCredentials(rec.WireguardDevices, src.WireguardDevices)
 }
 
 // BulkAttachResult reports the outcome of a bulk attach across target inbounds.
@@ -179,6 +181,7 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 				continue
 			}
 			client := *rec.ToClient()
+			bindings.prepare(&client)
 			// Forwards are set per inbound; see Attach.
 			client.ForwardedPorts = nil
 			prepareWireguardDeviceAddresses(&client, inbound)
@@ -186,7 +189,7 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 				client.Flow = flow
 			}
 			client.UpdatedAt = time.Now().UnixMilli()
-			if err := s.fillProtocolDefaults(&client, inbound); err != nil {
+			if err := s.fillAttachProtocolDefaults(&client, inbound); err != nil {
 				logAttachError(result, "%s -> inbound %d: %v", rec.Email, ibId, err)
 				continue
 			}
@@ -314,6 +317,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 						continue
 					}
 					client := *rec.ToClient()
+					bindings.prepare(&client)
 					client.ForwardedPorts = nil
 					if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
 						client.Flow = flow
@@ -423,6 +427,7 @@ func (s *ClientService) bulkAttachBatchedNonTunnel(
 					continue
 				}
 				client := *rec.ToClient()
+				bindings.prepare(&client)
 				client.ForwardedPorts = nil
 				if flow, hasFlow := flowsByEmail[rec.Email]; hasFlow && flow != "" {
 					client.Flow = flow

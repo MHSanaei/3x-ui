@@ -2242,20 +2242,25 @@ func propagateMintedCredentials(dst *model.Client, src model.Client) {
 	if dst.Secret == "" {
 		dst.Secret = src.Secret
 	}
-	if len(dst.WireguardDevices) > 0 && len(dst.WireguardDevices) == len(src.WireguardDevices) {
-		for i := range dst.WireguardDevices {
-			if dst.WireguardDevices[i].Id == "" {
-				dst.WireguardDevices[i].Id = src.WireguardDevices[i].Id
-			}
-			if dst.WireguardDevices[i].PrivateKey == "" {
-				dst.WireguardDevices[i].PrivateKey = src.WireguardDevices[i].PrivateKey
-			}
-			if dst.WireguardDevices[i].PublicKey == "" {
-				dst.WireguardDevices[i].PublicKey = src.WireguardDevices[i].PublicKey
-			}
-			if dst.WireguardDevices[i].PreSharedKey == "" {
-				dst.WireguardDevices[i].PreSharedKey = src.WireguardDevices[i].PreSharedKey
-			}
+	propagateMintedDeviceCredentials(dst.WireguardDevices, src.WireguardDevices)
+}
+
+func propagateMintedDeviceCredentials(dst, src []model.WireguardDevice) {
+	if len(dst) != len(src) {
+		return
+	}
+	for i := range dst {
+		if dst[i].Id == "" {
+			dst[i].Id = src[i].Id
+		}
+		if dst[i].PrivateKey == "" {
+			dst[i].PrivateKey = src[i].PrivateKey
+		}
+		if dst[i].PublicKey == "" {
+			dst[i].PublicKey = src[i].PublicKey
+		}
+		if dst[i].PreSharedKey == "" {
+			dst[i].PreSharedKey = src[i].PreSharedKey
 		}
 	}
 }
@@ -2300,6 +2305,7 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 	clientWire.UpdatedAt = time.Now().UnixMilli()
 	clientWire.ForwardedPorts = nil
 	bindings := newClientAttachBindings(generation, []*model.ClientRecord{existing})
+	bindings.prepare(clientWire)
 
 	if nr, handled, bErr := s.attachBatchedNonTunnel(inboundSvc, *clientWire, targetIDs, bindings); handled {
 		return nr, bErr
@@ -2328,10 +2334,11 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 		if !addressesFitAmneziaWGInbound(copyClient.AllowedIPs, inbound) {
 			copyClient.AllowedIPs = nil
 		}
-		if err := s.fillProtocolDefaults(&copyClient, inbound); err != nil {
+		if err := s.fillAttachProtocolDefaults(&copyClient, inbound); err != nil {
 			return false, fmt.Errorf("inbound %d: %w", ibId, err)
 		}
 		propagateMintedCredentials(clientWire, copyClient)
+		clientWire.PrivateKey, clientWire.PublicKey = copyClient.PrivateKey, copyClient.PublicKey
 		if trafficDisabled {
 			copyClient.Enable = false
 		}

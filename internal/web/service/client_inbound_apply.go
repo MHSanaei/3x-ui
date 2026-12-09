@@ -575,12 +575,16 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			interfaceClients[i] = cm
 		}
 	}
-	existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
-	if err != nil {
-		return false, err
-	}
-	if existEmail != "" {
-		return false, common.NewError("Duplicate email:", existEmail)
+	// Explicit attachment binds each existing row in its write transaction.
+	// The add-by-email preflight cannot recognize that row's missing legacy SubID.
+	if bindings == nil {
+		existEmail, err := s.checkEmailsExistForClients(inboundSvc, clients)
+		if err != nil {
+			return false, err
+		}
+		if existEmail != "" {
+			return false, common.NewError("Duplicate email:", existEmail)
+		}
 	}
 
 	defer s.recordClientNodeFailure(oldInbound.NodeID, &saveErr)

@@ -4,13 +4,16 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
 )
 
 var errClientAttachChanged = errors.New("client changed while attachment was in progress; reload it and retry")
@@ -28,14 +31,47 @@ type clientAttachBindings struct {
 	mu         sync.Mutex
 	generation uint64
 	versions   map[string]clientAttachVersion
+	legacySubs map[string]string
+	createdAt  int64
 }
 
 func newClientAttachBindings(generation uint64, records []*model.ClientRecord) *clientAttachBindings {
-	b := &clientAttachBindings{generation: generation, versions: make(map[string]clientAttachVersion, len(records))}
+	b := &clientAttachBindings{
+		generation: generation, versions: make(map[string]clientAttachVersion, len(records)),
+		createdAt: time.Now().UnixMilli(),
+	}
 	for _, row := range records {
 		b.versions[row.Email] = clientAttachVersion{ID: row.Id, Email: row.Email, SnapshotRevision: row.SnapshotRevision}
+		if strings.TrimSpace(row.SubID) == "" {
+			if b.legacySubs == nil {
+				b.legacySubs = make(map[string]string)
+			}
+			b.legacySubs[row.Email] = random.NumLower(16)
+		}
 	}
 	return b
+}
+
+// Fill missing legacy identity fields once for all targets in this request.
+func (b *clientAttachBindings) prepare(client *model.Client) {
+	if subID := b.legacySubs[client.Email]; subID != "" {
+		client.SubID = subID
+	}
+	if client.CreatedAt == 0 {
+		client.CreatedAt = b.createdAt
+	}
+}
+
+// Fill shared credentials during attachment planning. Address allocation still
+// runs in each tunnel's apply path against its own subnet and used addresses.
+func (s *ClientService) fillAttachProtocolDefaults(client *model.Client, inbound *model.Inbound) error {
+	if (inbound.Protocol == model.WireGuard || inbound.Protocol == model.AmneziaWG) &&
+		client.PrivateKey == "" && client.PublicKey == "" {
+		if err := defaultTunnelPeerKeypair(client); err != nil {
+			return err
+		}
+	}
+	return s.fillProtocolDefaults(client, inbound)
 }
 
 func (b *clientAttachBindings) load(tx *gorm.DB, emails []string) ([]clientAttachVersion, error) {
@@ -45,7 +81,7 @@ func (b *clientAttachBindings) load(tx *gorm.DB, emails []string) ([]clientAttac
 	ids := make([]int, 0, len(emails))
 	for _, email := range emails {
 		version := b.versions[email]
-		if version.ID == 0 || version.SnapshotRevision == "" {
+		if version.ID == 0 || version.SnapshotRevision == "" || strings.TrimSpace(email) != email {
 			return nil, fmt.Errorf("client %q: %w", email, errClientAttachChanged)
 		}
 		ids = append(ids, version.ID)

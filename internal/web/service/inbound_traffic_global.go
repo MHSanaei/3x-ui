@@ -51,34 +51,40 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 		return nil
 	}
 
+	end, allowed := BeginDatabaseWork()
+	if !allowed {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	generation := database.ConnectionGeneration()
+	observed, err := loadGlobalTrafficBindings(database.GetDB(), emails)
+	if err != nil || len(observed) == 0 {
+		return err
+	}
+
 	return submitTrafficWriteBackground(func() error {
+		if generation != database.ConnectionGeneration() {
+			return ErrDatabaseRestoring
+		}
 		return database.GetDB().Transaction(func(tx *gorm.DB) error {
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
-			known := make([]string, 0, len(emails))
-			for _, batch := range chunkStrings(emails, sqlInChunk) {
-				var page []string
-				if err := tx.Model(xray.ClientTraffic{}).
-					Where("email IN ?", batch).
-					Pluck("email", &page).Error; err != nil {
-					return err
-				}
-				known = append(known, page...)
-			}
-			if len(known) == 0 {
-				return nil
+			current, err := loadGlobalTrafficBindings(tx, emails)
+			if err != nil {
+				return err
 			}
 
 			now := tx.NowFunc()
 			updatedAt := now.UnixMilli()
 			heartbeatCutoff := now.Add(-globalTrafficHeartbeatInterval).UnixMilli()
-			rows := make([]model.ClientGlobalTraffic, 0, len(known))
-			for _, email := range known {
-				t := byEmail[email]
-				if t == nil {
+			rows := make([]model.ClientGlobalTraffic, 0, len(observed))
+			for _, email := range emails {
+				original, ok := observed[email]
+				if !ok || current[email] != original {
 					continue
 				}
+				t := byEmail[email]
 				rows = append(rows, model.ClientGlobalTraffic{
 					MasterGuid: masterGuid,
 					Email:      email,
@@ -108,6 +114,32 @@ func (s *InboundService) AcceptGlobalTraffic(masterGuid string, traffics []*xray
 			return nil
 		})
 	})
+}
+
+type globalTrafficBinding struct {
+	ID               int
+	Email            string
+	SnapshotRevision string
+}
+
+// The receive-side binding protects work delayed in this process's writer
+// queue. The legacy wire payload carries no client incarnation, so a message
+// first received after same-email recreation is indistinguishable (#7463, #7464).
+func loadGlobalTrafficBindings(db *gorm.DB, emails []string) (map[string]globalTrafficBinding, error) {
+	bindings := make(map[string]globalTrafficBinding, len(emails))
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []globalTrafficBinding
+		if err := db.Table("client_traffics AS ct").
+			Select("ct.id, ct.email, COALESCE(c.snapshot_revision, '') AS snapshot_revision").
+			Joins("LEFT JOIN clients AS c ON c.email = ct.email").
+			Where("ct.email IN ?", batch).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			bindings[row.Email] = row
+		}
+	}
+	return bindings, nil
 }
 
 func chunkGlobalRows(rows []model.ClientGlobalTraffic, size int) [][]model.ClientGlobalTraffic {

@@ -18,7 +18,8 @@ func dropSQLiteClientInboundOwnerGuard() error {
 
 // Protect new memberships, including direct SQL inserts. On PostgreSQL the
 // parent key lock conflicts with the lock held by explicit orphan cleanup.
-// Keep this independent of historical links and schema migration ordering.
+// This guards inserts and re-keys only. It leaves existing dangling client
+// links and client-row deletes to the separate repair and deletion paths.
 func ensureClientInboundOwnerGuard() error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var statements []string
