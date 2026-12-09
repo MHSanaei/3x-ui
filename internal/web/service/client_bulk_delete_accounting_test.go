@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -309,6 +311,127 @@ func TestBulkDeleteRejectsStaleFanout(t *testing.T) {
 				t.Fatalf("stale fanout changed settings: %v", err)
 			}
 		})
+	}
+}
+
+func TestBulkDeleteRejectsPreviousDatabaseGeneration(t *testing.T) {
+	db := setupDeleteOrphans(t)
+	if db.Name() != database.DialectSQLite {
+		t.Skip("reopens the SQLite fixture")
+	}
+	rec := seedExplicitOrphan(t, db, "bulk-old-generation@fixture", "bulk-old-generation")
+	inbound := linkBulkDeleteFixture(t, 41308, *rec.ToClient())
+	locked := lockInbound(inbound.Id)
+	unlock := sync.OnceFunc(locked.Unlock)
+	defer unlock()
+	planned := make(chan struct{})
+	signal := sync.OnceFunc(func() { close(planned) })
+	const hook = "test:bulk_delete_before_reopen"
+	callback := db.Callback().Query()
+	if err := callback.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "client_inbounds" && strings.Contains(tx.Statement.SQL.String(), "incarnation") {
+			signal()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = callback.Remove(hook) })
+	done := make(chan bulkDeleteOutcome, 1)
+	go func() {
+		res, _, err := (&ClientService{}).BulkDelete(&InboundService{}, []string{rec.Email}, false)
+		done <- bulkDeleteOutcome{res, err}
+	}()
+	awaitOrphanResult(t, planned)
+	if err := database.InitDB(filepath.Join(os.Getenv("XUI_DB_FOLDER"), "x-ui.db")); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	got := awaitOrphanResult(t, done)
+	if got.err != nil || got.result.Deleted != 0 || got.result.SkippedCount != 1 ||
+		got.result.Skipped[0].Reason != ErrDatabaseRestoring.Error() {
+		t.Fatalf("stale generation delete = %+v", got)
+	}
+	expectBulkDeleteLinks(t, database.GetDB(), rec.Id, 1)
+	assertExplicitOrphanRows(t, database.GetDB(), rec, 1)
+}
+
+func TestBulkDeleteRejectsSnapshotCapturedBeforeDetach(t *testing.T) {
+	db := setupDeleteOrphans(t)
+	fastID, fast := setupNodeRuntime(t)
+	slow := &model.Node{Name: "blocked-bulk-node", Address: "127.0.0.1", Port: 2097, ApiToken: "tok", Enable: true, Status: "online"}
+	if err := db.Create(slow).Error; err != nil {
+		t.Fatal(err)
+	}
+	barrier := &bulkDeleteBarrierRuntime{entered: make(chan struct{}), release: make(chan struct{})}
+	runtime.GetManager().SetRuntimeOverride(slow.Id, barrier)
+	target := seedExplicitOrphan(t, db, "stale-snapshot-target@fixture", "target")
+	delayed := seedExplicitOrphan(t, db, "stale-snapshot-other@fixture", "delayed")
+	survivor := seedExplicitOrphan(t, db, "stale-snapshot-survivor@fixture", "survivor")
+	inbound := nodeInbound(t, fastID, 41309, []model.Client{*target.ToClient(), *survivor.ToClient()})
+	sibling := nodeInbound(t, fastID, 41310, []model.Client{*survivor.ToClient()})
+	nodeInbound(t, slow.Id, 41311, []model.Client{*delayed.ToClient()})
+	var fastNode model.Node
+	if err := db.First(&fastNode, fastID).Error; err != nil {
+		t.Fatal(err)
+	}
+	fence := &NodeConfigFence{}
+	authority, err := fence.Capture(t.Context(), &fastNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move, err := ReadNodeMovePollStamp(t.Context(), fastID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := time.Now()
+	oldInbound := *inbound
+	oldInbound.ClientStats = []xray.ClientTraffic{
+		{Email: target.Email, Up: 900, Enable: true},
+		{Email: survivor.Email, Up: 70, Down: 80, Enable: true},
+	}
+	stale := &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{&oldInbound, sibling}}
+	inbounds, svc := &InboundService{}, &ClientService{}
+	poll := inbounds.BeginNodeOnlinePoll(fastID)
+	unblock := sync.OnceFunc(func() { close(barrier.release) })
+	done := make(chan struct{})
+	var outcome bulkDeleteOutcome
+	go func() {
+		defer close(done)
+		outcome.result, _, outcome.err = svc.BulkDelete(inbounds, []string{target.Email, delayed.Email}, false)
+	}()
+	defer func() { unblock(); <-done }()
+	awaitOrphanResult(t, barrier.entered)
+	waitForMaintenanceTest(t, func() bool {
+		var count int64
+		err := db.Model(&model.NodePendingClientDelete{}).Where("node_id = ? AND email = ?", fastID, target.Email).Count(&count).Error
+		return err == nil && fast.deleteClient.Load() == 1 && count == 0
+	})
+	_, _, dirty, generation, err := (&NodeService{}).NodeSyncState(fastID)
+	if err != nil || !dirty || generation == fastNode.ConfigDirtyAt {
+		t.Fatalf("node generation after acknowledged detach: dirty=%t generation=%d err=%v", dirty, generation, err)
+	}
+	if err := (&NodeService{}).ClearNodeDirty(fastID, generation); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := inbounds.MergeScheduledNodeTraffic(t.Context(), &fastNode, stale, poll, observed, move, authority, true, nil); err != nil || changed {
+		t.Fatalf("pre-detach snapshot merged structure: changed=%t err=%v", changed, err)
+	}
+	expectBulkDeleteLinks(t, db, target.Id, 0)
+	expectBulkDeleteLinks(t, db, survivor.Id, 2)
+	if row := readTraffic(t, db, survivor.Email); row.Up != 70 || row.Down != 80 {
+		t.Fatalf("survivor accounting = %+v", row)
+	}
+	unblock()
+	awaitOrphanResult(t, done)
+	if outcome.err != nil || outcome.result.Deleted != 2 || outcome.result.SkippedCount != 0 {
+		t.Fatalf("bulk finalization after stale snapshot = %+v", outcome)
+	}
+	assertExplicitOrphanRows(t, db, target, 0)
+	expectBulkDeleteLinks(t, db, survivor.Id, 2)
+	var baseline model.NodeClientTraffic
+	if err := db.Where("node_id = ? AND email = ?", fastID, survivor.Email).Take(&baseline).Error; err != nil ||
+		baseline.Up != 70 || baseline.Down != 80 {
+		t.Fatalf("surviving peer baseline = %+v, err=%v", baseline, err)
 	}
 }
 

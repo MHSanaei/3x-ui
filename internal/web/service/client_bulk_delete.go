@@ -20,9 +20,10 @@ import (
 // had some of its original inbound links detached successfully.
 type BulkDeleteResult struct {
 	ClientNodeApplyResponse
-	SkippedCount int                `json:"skippedCount,omitempty" example:"0"`
-	Deleted      int                `json:"deleted"`
-	Skipped      []BulkDeleteReport `json:"skipped,omitempty"`
+	SkippedCount    int                `json:"skippedCount,omitempty" example:"0"`
+	Deleted         int                `json:"deleted"`
+	Skipped         []BulkDeleteReport `json:"skipped,omitempty"`
+	CommittedDetach bool               `json:"-"`
 }
 
 type BulkDeleteReport struct {
@@ -107,7 +108,8 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 		if plan.generation != database.ConnectionGeneration() || scope != nil && scope.deleteGeneration != plan.generation {
 			return ErrDatabaseRestoring
 		}
-		records, err := scope.records(tx, emails, false)
+		identity := tx.Select("id", "email", "snapshot_revision", "group_name").Session(&gorm.Session{})
+		records, err := scope.records(identity, emails, false)
 		if err != nil {
 			return err
 		}
@@ -162,6 +164,7 @@ func (s *ClientService) bulkDelete(inboundSvc *InboundService, emails []string, 
 			continue
 		}
 		needRestart = needRestart || part.needRestart
+		result.CommittedDetach = result.CommittedDetach || part.committed
 		for email, reason := range part.perEmailSkipped {
 			if _, exists := skipped[email]; !exists {
 				skipped[email] = reason
@@ -272,6 +275,7 @@ func (p *bulkDeletePlan) finalize(candidates []string, keepTraffic bool, skipped
 type bulkInboundDeleteResult struct {
 	perEmailSkipped map[string]string
 	needRestart     bool
+	committed       bool
 }
 
 func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboundID int, emails []string, plan *bulkDeletePlan) bulkInboundDeleteResult {
@@ -375,6 +379,7 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 		}
 		return fail(err)
 	}
+	res.committed = true
 	InvalidateSubData()
 
 	// The per-node dirty generation and pending-delete ticket protect the

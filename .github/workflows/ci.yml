@@ -70,8 +70,8 @@ jobs:
       - name: SQLite bulk delete accounting
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout)$' -count=1 -v | tee /tmp/sqlite-bulk-delete.log
-          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout; do
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|RejectsPreviousDatabaseGeneration|RejectsSnapshotCapturedBeforeDetach)$' -count=1 -v | tee /tmp/sqlite-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsPreviousDatabaseGeneration RejectsSnapshotCapturedBeforeDetach; do
             grep -q "^--- PASS: TestBulkDelete$name " /tmp/sqlite-bulk-delete.log
           done
 
@@ -165,8 +165,8 @@ jobs:
       - name: PostgreSQL bulk delete accounting
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|DirectMembershipPostgres)$' -count=1 -v | tee /tmp/postgres-bulk-delete.log
-          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout DirectMembershipPostgres; do
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|RejectsSnapshotCapturedBeforeDetach|DirectMembershipPostgres)$' -count=1 -v | tee /tmp/postgres-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsSnapshotCapturedBeforeDetach DirectMembershipPostgres; do
             grep -q "^--- PASS: TestBulkDelete$name " /tmp/postgres-bulk-delete.log
           done
           for order in true false; do
@@ -196,12 +196,15 @@ jobs:
       - name: PostgreSQL IP reporter lock order and lifecycle
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestPostgres(NodeIPReporterClientLockOrder|FlatIPReporterLifecycleCommit|PolledAttributionSurvivesConcurrentPrune)$' -count=1 -v | tee /tmp/postgres-ip-reporter-locks.log
-          for test in NodeIPReporterClientLockOrder FlatIPReporterLifecycleCommit PolledAttributionSurvivesConcurrentPrune; do
+          go test ./internal/web/service -run '^TestPostgres(NodeIPReporterClientLockOrder|FlatIPReporterLifecycleCommit|FlatIPReportFencesRecreatedMembership|PolledAttributionSurvivesConcurrentPrune)$' -count=1 -v | tee /tmp/postgres-ip-reporter-locks.log
+          for test in NodeIPReporterClientLockOrder FlatIPReporterLifecycleCommit FlatIPReportFencesRecreatedMembership PolledAttributionSurvivesConcurrentPrune; do
             if ! grep -q -- "^--- PASS: TestPostgres${test} " /tmp/postgres-ip-reporter-locks.log; then
               echo "expected PostgreSQL reporter test TestPostgres${test} to pass" >&2
               exit 1
             fi
+          done
+          for order in delete rename bulk_delete bulk_after_detach bulk_report_first; do
+            grep -q "^    --- PASS: TestPostgresNodeIPReporterClientLockOrder/$order " /tmp/postgres-ip-reporter-locks.log
           done
 
       - name: PostgreSQL Xray traffic retry
