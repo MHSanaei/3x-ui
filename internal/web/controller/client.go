@@ -763,13 +763,15 @@ func (a *ClientController) importClients(c *gin.Context) {
 }
 
 func (a *ClientController) delOrphans(c *gin.Context) {
-	deleted, err := a.clientService.DeleteOrphans()
+	deleted, err := a.clientService.DeleteOrphansContext(c.Request.Context())
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonObj(c, gin.H{"deleted": deleted}, nil)
-	notifyClientsChanged()
+	if deleted != 0 {
+		notifyClientsChanged()
+	}
 }
 
 func (a *ClientController) resetTrafficByEmail(c *gin.Context) {
