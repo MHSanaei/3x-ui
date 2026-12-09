@@ -91,9 +91,6 @@ var uiTokenMap = map[string]string{
 	"UPLOAD":              "UP",
 	"DOWNLOAD":            "DOWN",
 	// Original tokens (for backwards compatibility)
-	"DATA_USAGE":          "TRAFFIC_USED",
-	"DATA_LEFT":           "TRAFFIC_LEFT",
-	"DATA_LIMIT":          "TRAFFIC_TOTAL",
 	"DAYS_LEFT":           "DAYS_LEFT",
 	"EXPIRE_DATE":         "EXPIRE_DATE",
 	"JALALI_EXPIRE_DATE":  "JALALI_EXPIRE_DATE",
@@ -668,18 +665,13 @@ func inboundSecurity(inbound *model.Inbound) string {
 	return security
 }
 
-// genTemplatedRemark expands the remark template for one client. hostRemark is
-// the host endpoint's remark (empty for a plain inbound); it backs the {{HOST}}
-// token only and never substitutes the inbound remark as the config name.
+// genTemplatedRemark expands the remark template for one client. hostRemark
+// backs the {{HOST}} token and never substitutes the inbound remark as the
+// name. Variables typed in hostRemark itself expand first, so {{HOST}} carries
+// the filled-in label.
 func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
-	ctx := remarkContext{
-		client:     client,
-		stats:      s.statsForClient(inbound, client),
-		inbound:    inbound,
-		hostRemark: hostRemark,
-		transport:  transport,
-		security:   inboundSecurity(inbound),
-	}
+	ctx := s.newRemarkContext(inbound, client, transport)
+	ctx.hostRemark = expandHostRemark(hostRemark, ctx)
 	var tmpl string
 	if s.subscriptionBody {
 		tmpl = s.effectiveTemplate(client)
@@ -692,14 +684,49 @@ func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Cli
 	return ctx.configName()
 }
 
+// newRemarkContext builds the per-client expansion context shared by the host
+// and non-host remark paths.
+func (s *SubService) newRemarkContext(inbound *model.Inbound, client model.Client, transport string) remarkContext {
+	return remarkContext{
+		client:    client,
+		stats:     s.statsForClient(inbound, client),
+		inbound:   inbound,
+		transport: transport,
+		security:  inboundSecurity(inbound),
+	}
+}
+
+// expandHostRemark expands template variables inside a host endpoint's own
+// remark per client. {{HOST}} there is a self-reference and resolves to "".
+func expandHostRemark(hostRemark string, ctx remarkContext) string {
+	translated := translateUISingleBrackets(hostRemark)
+	tokens := remarkTokens(translated)
+	if len(tokens) == 0 {
+		return translated
+	}
+	nested := ctx
+	nested.hostRemark = ""
+	var result strings.Builder
+	last := 0
+	for _, tok := range tokens {
+		result.WriteString(translated[last:tok.start])
+		result.WriteString(remarkVarValue(tok.name, nested))
+		last = tok.end
+	}
+	result.WriteString(translated[last:])
+	return result.String()
+}
+
 // genHostRemark builds one host endpoint's remark for a specific client. With a
 // remark template set it is template-driven (body shows the full template on the
 // first link and the name-only part thereafter; displays render the name-only
 // part). With no template it falls back to inbound, host and email joined by "-".
+// Variables typed in the host remark expand per client on both paths.
 func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
 	if s.remarkTemplate != "" {
 		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
 	}
-	return fallbackRemark(inbound.Remark, hostRemark, client.Email)
+	ctx := s.newRemarkContext(inbound, client, transport)
+	return fallbackRemark(inbound.Remark, expandHostRemark(hostRemark, ctx), client.Email)
 }
 

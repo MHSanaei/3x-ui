@@ -246,6 +246,47 @@ func TestGenHostRemark_GlobalTemplate(t *testing.T) {
 	}
 }
 
+// Variables typed inside a host's own remark expand per client — on the
+// template path ({{HOST}} carries the expanded label) and on the no-template
+// fallback path alike.
+func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
+	// Template path: {{HOST}} yields the host remark with variables expanded.
+	s, inbound, client := hostRemarkService("{{HOST}}")
+	if got := s.genHostRemark(inbound, client, "{{USERNAME}} - {{DAYS_LEFT}}d", ""); got != "john@example.com - 10d" {
+		t.Fatalf("host remark variables (template) = %q, want %q", got, "john@example.com - 10d")
+	}
+
+	// Single-brace UI tokens work in the host remark too.
+	if got := s.genHostRemark(inbound, client, "{USERNAME}/{DATA_LEFT}", ""); got != "john@example.com/80.00GB" {
+		t.Fatalf("host remark single-brace = %q, want %q", got, "john@example.com/80.00GB")
+	}
+
+	// Fallback path (no template): the host remark is expanded as well.
+	s2, inbound2, client2 := hostRemarkService("")
+	if got := s2.genHostRemark(inbound2, client2, "{{USERNAME}}-{{DAYS_LEFT}}d", ""); got != "DE-john@example.com-10d-john@example.com" {
+		t.Fatalf("host remark variables (fallback) = %q, want %q", got, "DE-john@example.com-10d-john@example.com")
+	}
+
+	// {{HOST}} inside the host remark is a self-reference: it resolves to ""
+	// rather than recursing.
+	s3, inbound3, client3 := hostRemarkService("{{HOST}}")
+	if got := s3.genHostRemark(inbound3, client3, "A{{HOST}}B", ""); got != "AB" {
+		t.Fatalf("{{HOST}} self-reference = %q, want %q", got, "AB")
+	}
+
+	// Braces naming no known token stay as written.
+	s4, inbound4, client4 := hostRemarkService("{{HOST}}")
+	if got := s4.genHostRemark(inbound4, client4, "a{b} c {NOPE}", ""); got != "a{b} c {NOPE}" {
+		t.Fatalf("unknown tokens = %q, want untouched", got)
+	}
+
+	// The legacy non-host path (genRemark) expands its extra remark too.
+	s5, inbound5, _ := hostRemarkService("{{HOST}}")
+	if got := s5.genRemark(inbound5, "john@example.com", "{USERNAME}", ""); got != "john@example.com" {
+		t.Fatalf("genRemark extra variables = %q, want %q", got, "john@example.com")
+	}
+}
+
 // A global template also drives non-host links via genRemark; {{HOST}} = the
 // legacy externalProxy remark passed as extra.
 func TestGenRemark_GlobalTemplate(t *testing.T) {
@@ -941,13 +982,7 @@ func TestUITranslationNoDoubleExpansion(t *testing.T) {
 		security:  "tls",
 	}
 	// Double-brace input should not be touched by translateUISingleBrackets
-	if got := expandRemarkVars("{{USERNAME}}", remarkContext{
-		client:    model.Client{Email: "alice@test.com"},
-		stats:     xray.ClientTraffic{Enable: true, Total: 100 * gb},
-		inbound:   &model.Inbound{Remark: "DE"},
-		transport: "ws",
-		security:  "tls",
-	}); got != "alice@test.com" {
+	if got := expandRemarkVars("{{USERNAME}}", ctx); got != "alice@test.com" {
 		t.Errorf("{{USERNAME}} double-brace = %q, want alice@test.com", got)
 	}
 }
