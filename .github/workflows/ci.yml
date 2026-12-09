@@ -437,6 +437,24 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL scheduled Node accounting and configuration
+        run: |
+          set -o pipefail
+          required=(
+            TestBlockedNodeConfigAllowsRepeatedDurableAccounting
+            TestNodeConfigCapacityLeavesAccountingAdmissionAvailable
+            TestScheduledReconcileQueuesBehindForeground
+            TestScheduledSnapshotKeepsUsageWhenDirtyClearsDuringFetch
+            TestScheduledSnapshotKeepsCanonicalSharedCounter
+            TestScheduledSnapshotPreservesLegacyCounterEpoch
+            TestScheduledSnapshotPostgresDoesNotReplayFencedUsage
+          )
+          pattern=$(IFS='|'; echo "${required[*]}")
+          go test -p=1 ./internal/web/service ./internal/web/job -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-scheduled.log
+          for test in "${required[@]}"; do
+            grep -q "^--- PASS: $test " /tmp/postgres-node-scheduled.log
+          done
+
       - name: PostgreSQL inbound move reservations
         run: |
           set -o pipefail
@@ -739,16 +757,27 @@ jobs:
             echo "Required job results: $DEPENDENCY_RESULTS" >&2
             exit 1
           fi
-          # Keep successful jobs from earlier attempts on a partial rerun.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
-            jq -e --argjson required "$REQUIRED_JOBS" '
-              [.[] | .jobs[]] as $jobs
-              | [$required[] as $name
-                 | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
-                 | select($latest.status != "completed" or $latest.conclusion != "success")
-                 | "\($name): \($latest.conclusion // $latest.status // "missing")"]
-              | if length == 0 then true else error(join("\n")) end
-            '
+          # The jobs API can still show a queued or running shard after needs succeeds.
+          for delay in 0 2 4 8 16; do
+            sleep "$delay"
+            # Keep successful jobs from earlier attempts on a partial rerun.
+            unresolved=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+              jq -c --argjson required "$REQUIRED_JOBS" '
+                [.[] | .jobs[]] as $jobs
+                | [$required[] as $name
+                   | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
+                   | select($latest.status != "completed" or $latest.conclusion != "success")
+                   | {name: $name, status: ($latest.status // "missing"), conclusion: $latest.conclusion}]
+              ')
+            if [[ "$unresolved" == '[]' ]]; then
+              exit 0
+            fi
+            if jq -e 'any(.[]; .conclusion != null or (.status != "queued" and .status != "in_progress"))' <<< "$unresolved" > /dev/null; then
+              break
+            fi
+          done
+          jq -r '.[] | "\(.name): \(.conclusion // .status)"' <<< "$unresolved" >&2
+          exit 1
 
   # Build the panels, core and test runner once for all Node E2E shards.
   node-e2e-build:

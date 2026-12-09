@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -113,8 +114,18 @@ waiting:
 	}
 	unblock()
 	wait(slowRequests, "recovered node snapshot")
-	if _, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID); err != nil || dirty {
-		t.Fatalf("reconcile did not clear the recovered node's dirty flag: dirty=%t err=%v", dirty, err)
+	for {
+		if _, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID); err != nil || !dirty {
+			if err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("reconcile did not clear the recovered node's dirty flag")
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -552,7 +563,7 @@ func TestNodeTrafficSyncRecoversSlowWarmPeerWithoutBlockingAccounting(t *testing
 }
 
 func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T) {
-	for _, stage := range []string{"move_stamp", "prepare_scope"} {
+	for _, stage := range []string{"move_stamp", "authority"} {
 		t.Run(stage, func(t *testing.T) {
 			dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
 			db := database.GetDB()
@@ -603,10 +614,11 @@ func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T)
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = row.Remove(callback) })
-			case "prepare_scope":
+			case "authority":
 				query := db.Callback().Query()
 				if err := query.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "config_dirty_at") {
+					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "config_dirty_at") &&
+						snapshotdiag.From(tx.Statement.Context) != nil {
 						_ = tx.AddError(failure)
 					}
 				}); err != nil {
@@ -629,15 +641,11 @@ func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T)
 				}
 				warnings++
 				if strings.Contains(entry, failure.Error()) || strings.Contains(entry, node.Name) ||
-					strings.Contains(entry, "fetch_total_ms=missing") || (stage == "prepare_scope" && strings.Contains(entry, "prepare_ms=missing")) {
+					strings.Contains(entry, "fetch_total_ms=missing") {
 					t.Fatalf("unsafe or incomplete warning: %s", entry)
 				}
 			}
-			wantFetches := int32(0)
-			if stage == "prepare_scope" {
-				wantFetches = 5
-			}
-			if warnings != 3 || fetched.Load() != wantFetches || !state.lastAccounting.IsZero() || state.consecutiveSnapshotFailures != 0 {
+			if warnings != 3 || fetched.Load() != 0 || !state.lastAccounting.IsZero() || state.consecutiveSnapshotFailures != 0 {
 				t.Fatalf("warnings=%d fetches=%d accounting=%v transport_failures=%d", warnings, fetched.Load(), state.lastAccounting, state.consecutiveSnapshotFailures)
 			}
 		})
@@ -859,10 +867,11 @@ func TestNodeTrafficSyncKeepsConfigDirtyAfterInboundPreparationFailure(t *testin
 
 	job := NewNodeTrafficSyncJob()
 	t.Cleanup(job.Close)
-	state := &nodePollState{}
+	state := &nodeConfigPollState{}
+	fence := &service.NodeConfigFence{}
 	sync := func() {
 		t.Helper()
-		job.syncOne(t.Context(), mgr, node, false, false, time.Second, xray.NodeOnlinePoll{}, state, 0)
+		job.syncConfig(t.Context(), mgr, node, state, fence)
 		if err := db.First(node, node.Id).Error; err != nil {
 			t.Fatal(err)
 		}

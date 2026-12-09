@@ -77,6 +77,8 @@ type Attempt struct {
 	Headers, Body, Envelope, Decode, Expand         Duration
 	Legacy, WriterWait, Merge                       Duration
 	AccountingConflicts, AccountingRetries          int
+	AccountingVerified, AccountingDeferred          int
+	AccountingFenced                                bool
 	Bytes                                           int
 }
 

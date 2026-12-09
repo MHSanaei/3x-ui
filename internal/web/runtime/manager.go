@@ -113,12 +113,25 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 func (m *Manager) Local() Runtime { return m.local }
 
 func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
+	return m.remoteFor(node, nil)
+}
+
+// RemoteForVerified checks local binding state before installing a remote.
+// The verifier must not call Manager.
+func (m *Manager) RemoteForVerified(node *model.Node, verify func() error) (*Remote, error) {
+	return m.remoteFor(node, verify)
+}
+
+func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, error) {
 	if node == nil {
 		return nil, errors.New("node is nil")
 	}
+	matches := func(rt *Remote) bool {
+		return sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
+	}
 	m.mu.RLock()
 	if rt, ok := m.remotes[node.Id]; ok {
-		if sameRemoteIdentity(rt.node, node) {
+		if matches(rt) {
 			m.mu.RUnlock()
 			return rt, nil
 		}
@@ -130,14 +143,17 @@ func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if rt, ok := m.remotes[node.Id]; ok {
-		if sameRemoteIdentity(rt.node, node) {
+		if matches(rt) {
 			return rt, nil
 		}
-		rt.invalidateSnapshotIdentity()
-	} else {
-		rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
-		m.remotes[node.Id] = rt
-		return rt, nil
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			return nil, err
+		}
+	}
+	if previous := m.remotes[node.Id]; previous != nil {
+		previous.invalidateSnapshotIdentity()
 	}
 	rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
 	m.remotes[node.Id] = rt
