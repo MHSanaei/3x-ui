@@ -35,7 +35,7 @@ func legacyMembershipFixture(t *testing.T, columnExists bool) (string, *gorm.DB)
 	dir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dir)
 	path := filepath.Join(dir, "x-ui.db")
-	var dialect gorm.Dialector = sqlite.Open(path)
+	dialect := sqlite.Open(path)
 	if config.GetDBKind() == DialectPostgres {
 		dialect = postgres.Open(config.GetDBDSN())
 	}
