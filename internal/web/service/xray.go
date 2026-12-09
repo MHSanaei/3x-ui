@@ -1725,6 +1725,11 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		invalidateTuicRelayReadiness(xrayConfig)
 		exited, stopErr := s.stopAndCheckCoreExit(process)
 		if !exited {
+			// Only a stale desired config is held back: an unchanged-config restart
+			// failure is a stop failure, not an apply failure.
+			if !configUnchanged {
+				xrayState.holdBack(fmt.Sprintf("config apply failed: %v", stopErr))
+			}
 			event.StopResult = "failed"
 			event.Event, event.Reason = "restart_failed", "stop_failed"
 			return stopErr
