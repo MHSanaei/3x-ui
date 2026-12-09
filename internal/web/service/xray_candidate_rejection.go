@@ -15,6 +15,9 @@ import (
 
 var errXrayCandidateDeferred = errors.New("Xray candidate is still deferred after a failed apply")
 
+// xrayRestoredCandidateRetries bounds how often a failed start may interrupt a recovered core.
+const xrayRestoredCandidateRetries = 2
+
 type xrayCandidateRejection struct {
 	config        *xray.Config
 	generation    uint64
@@ -35,9 +38,15 @@ func (s *xrayLifecycle) deferCandidate(config *xray.Config, generation uint64, k
 	if now.Before(rejected.retryAt) {
 		return true
 	}
-	// A restored core keeps serving: retry a start that failed for an
-	// environmental reason, but never a candidate the core itself rejects.
-	return rejected.restored && keepServing && !rejected.environmental
+	// A restored core only spends a small retry budget on an environmental
+	// start failure; a rejected candidate waits for remediation instead.
+	if !rejected.restored || !keepServing {
+		return false
+	}
+	if !rejected.environmental {
+		return true
+	}
+	return rejected.attempts > xrayRestoredCandidateRetries
 }
 
 func (s *xrayLifecycle) rejectCandidate(config *xray.Config, generation uint64, restored, environmental bool, now time.Time) {

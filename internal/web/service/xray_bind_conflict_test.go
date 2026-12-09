@@ -3,13 +3,16 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -403,6 +406,162 @@ func TestRestartIgnoresACutoffRequestedForAReplacedCore(t *testing.T) {
 	}
 	if !sessionDropStillUncovered(gen) {
 		t.Fatal("an ignored stale cutoff was reported as covered")
+	}
+}
+
+// A required revocation must be enforced even when an unrelated change has no
+// hot-apply path and the cold candidate itself is refused.
+func TestRestartStopsARevokedClientBehindAnUnapplicableChange(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "unapplicable-revoke@fixture"
+	absent := t.TempDir()
+	for _, tc := range []struct {
+		name   string
+		mutate func(*xray.Config)
+		binary bool
+		want   string
+	}{
+		{name: "static dns change", mutate: func(cfg *xray.Config) {
+			cfg.DNSConfig = []byte(`{"servers":["192.0.2.53"]}`)
+		}, want: "config refused"},
+		{name: "restart-only routing change", mutate: func(cfg *xray.Config) {
+			cfg.RouterConfig = []byte(`{"domainStrategy":"IPOnDemand","rules":[]}`)
+		}, want: "config refused"},
+		{name: "invalid tls certificate", mutate: func(cfg *xray.Config) {
+			for i := range cfg.InboundConfigs {
+				if cfg.InboundConfigs[i].Tag == "coalesce-vless" {
+					cfg.InboundConfigs[i].StreamSettings = fmt.Appendf(nil,
+						`{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`,
+						filepath.Join(absent, "absent.pem"), filepath.Join(absent, "absent.key"))
+				}
+			}
+		}, want: "inbound on port"},
+		{name: "rejected config test", binary: true, want: "config test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound, before := setupDepletionCoreFixture(t, email)
+			setRestartOnClientDisable(t, true)
+			if tc.binary {
+				replaceFixtureXray(t, fakeXrayCore("26.10.21", false))
+			} else {
+				held, err := net.Listen("tcp", "0.0.0.0:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = held.Close() })
+				seedInboundConflict(t, "busy", "0.0.0.0", held.Addr().(*net.TCPAddr).Port, model.VLESS,
+					`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+			}
+			disableClientInInbound(t, inbound, email)
+			desired, err := (&XrayService{}).GetXrayConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.mutate != nil {
+				tc.mutate(desired)
+			}
+			svc := new(XrayService)
+			lock.Lock()
+			err = svc.restartXrayFromLocked(false, XrayOriginConfigChange, "", false, 0, desired)
+			lock.Unlock()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("restart error = %v, want %q", err, tc.want)
+			}
+			if before.IsRunning() || svc.IsXrayRunning() {
+				t.Fatal("a revoked client stayed served behind the refused config")
+			}
+		})
+	}
+}
+
+// A live cutoff must not wait behind a rejected candidate's cooldown, even when
+// an earlier request was already consumed and a newer one arrived.
+func TestLiveCutoffIsAdmittedDuringRejectionCooldown(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	before, _, port := startBindConflictFixture(t)
+	desired, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	xrayState.rejectCandidate(desired, database.ConnectionGeneration(), false, false, time.Now())
+	xrayState.mu.Lock()
+	xrayState.rejection.retryAt = time.Now().Add(time.Hour)
+	xrayState.mu.Unlock()
+
+	if _, gen := consumePendingSessionDrop(); gen != 0 {
+		t.Fatalf("consumed a cutoff that was never requested: %d", gen)
+	}
+	gen := markSessionDropPending()
+
+	err = new(XrayService).RestartXray(false)
+	if err == nil || !strings.Contains(err.Error(), "config refused") || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+		t.Fatalf("restart error = %v, want a refusal naming port %d", err, port)
+	}
+	if before.IsRunning() {
+		t.Fatal("a live cutoff was deferred behind a rejection cooldown")
+	}
+	if !pendingXraySessionDrop.Load() || !sessionDropStillUncovered(gen) {
+		t.Fatal("the refused cutoff was reported as covered")
+	}
+}
+
+// A persistent start failure may interrupt a recovered core only for its small
+// retry budget; after that the recovered core keeps serving until remediation.
+func TestPersistentStartFailureKeepsTheRestoredCore(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "env-persistent@fixture")
+	core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
+		`if grep -q 'env-persistent-added' "$2"; then exit 23; fi; exec sleep 60`, 1)
+	replaceFixtureXray(t, core)
+	seedInboundConflict(t, "env-persistent-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+	svc := &XrayService{}
+	if err := svc.RestartXrayFrom(true, XrayOriginManual); err == nil || !strings.Contains(err.Error(), "exited during startup") {
+		t.Fatalf("the candidate did not fail at startup: %v", err)
+	}
+	requireXrayRecovered(t, first)
+
+	for attempt := 1; attempt <= xrayRestoredCandidateRetries; attempt++ {
+		recovered := currentXrayProcess()
+		expireCandidateRejection(t)
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err == nil || !strings.Contains(err.Error(), "exited during startup") {
+			t.Fatalf("retry %d did not exercise the startup failure: %v", attempt, err)
+		}
+		if currentXrayProcess() == recovered {
+			t.Fatalf("retry %d did not attempt the candidate", attempt)
+		}
+		requireXrayRecovered(t, first)
+	}
+	stable := currentXrayProcess()
+	for range 3 {
+		expireCandidateRejection(t)
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); !errors.Is(err, errXrayCandidateDeferred) {
+			t.Fatalf("a spent retry budget admitted the candidate again: %v", err)
+		}
+		if currentXrayProcess() != stable || !stable.IsRunning() {
+			t.Fatal("a persistent start failure kept disconnecting the restored core")
+		}
+	}
+	if err := database.GetDB().Where("tag = ?", "env-persistent-added").Delete(&model.Inbound{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err != nil || currentXrayProcess() != stable {
+		t.Fatalf("a corrected config did not settle on the running core: %v", err)
+	}
+}
+
+func expireCandidateRejection(t *testing.T) {
+	t.Helper()
+	xrayState.mu.Lock()
+	defer xrayState.mu.Unlock()
+	if xrayState.rejection != nil {
+		xrayState.rejection.retryAt = time.Now().Add(-time.Second)
 	}
 }
 

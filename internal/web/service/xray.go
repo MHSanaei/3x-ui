@@ -1728,17 +1728,17 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	configUnchanged := wasRunning && !unconfirmed && priorConfig.Equals(xrayConfig)
 	// A refused candidate must not keep a client the operator revoked served.
 	if wasRunning && !requiresCutoff && !configUnchanged && !unconfirmed {
-		if diff, ok := xray.ComputeHotDiff(priorConfig, xrayConfig); ok && s.restartToDropClients(diff) {
+		if s.restartDropsClients(xray.DropsServedClients(priorConfig, xrayConfig)) {
 			cutoffRequired, requiresCutoff, recoveryAllowed = true, true, false
 			event.HotApply = string(hotClientsRemoved)
 		}
 	}
-	// A candidate the core keeps refusing backs off; an unconfirmed runtime and
-	// a requested cutoff are resolved on the next attempt instead of that cooldown.
-	keepServing := wasRunning && !requiresCutoff
+	// A running core with a required cutoff is admitted even while a rejected
+	// candidate cools down; a down core only retries on that cooldown.
+	liveCutoff := wasRunning && requiresCutoff
 	candidateStartFailed := false
-	if !isForce && !unconfirmed && !dropSessions &&
-		xrayState.deferCandidate(xrayConfig, generation, keepServing, time.Now()) {
+	if !isForce && !unconfirmed && !liveCutoff &&
+		xrayState.deferCandidate(xrayConfig, generation, !requiresCutoff, time.Now()) {
 		return errXrayCandidateDeferred
 	}
 	defer func() {
@@ -1985,7 +1985,13 @@ func (s *XrayService) stopAndCheckCoreExit(process *xray.Process) (bool, error) 
 // restartToDropClients reports whether a diff that strands clients must be
 // applied by restarting instead of through the API.
 func (s *XrayService) restartToDropClients(diff *xray.HotDiff) bool {
-	if diff == nil || !diff.DropsUsers() {
+	return diff != nil && s.restartDropsClients(diff.DropsUsers())
+}
+
+// restartDropsClients reports whether the operator asked a restart to end the
+// sessions of clients the new config stopped authorizing.
+func (s *XrayService) restartDropsClients(drops bool) bool {
+	if !drops {
 		return false
 	}
 	restart, err := s.settingService.GetRestartXrayOnClientDisable()

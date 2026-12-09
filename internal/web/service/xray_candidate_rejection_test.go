@@ -132,6 +132,29 @@ func TestRestartXrayDefersRestoredCandidateAcrossAutomaticEntrypoints(t *testing
 	}
 }
 
+// A committed cutoff must fail closed even when the config builder itself
+// cannot produce a candidate.
+func TestConfigBuildFailureStopsTheCoreForAPendingCutoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, before := setupDepletionCoreFixture(t, "builder-cutoff@fixture")
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", `{"log":`); err != nil {
+		t.Fatal(err)
+	}
+	gen := markSessionDropPending()
+	svc := &XrayService{}
+	if err := svc.RestartXray(false); err == nil {
+		t.Fatal("an invalid template did not fail the config build")
+	}
+	if before.IsRunning() || svc.IsXrayRunning() {
+		t.Fatal("a pending cutoff kept the core serving after the config builder failed")
+	}
+	if !pendingXraySessionDrop.Load() || !sessionDropStillUncovered(gen) {
+		t.Fatal("the failed build reported the cutoff as covered")
+	}
+}
+
 func TestRestoredCandidateRetriesAfterAnEnvironmentalFailureClears(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
@@ -200,11 +223,26 @@ func TestXrayCandidateRetryIsBoundedAndIsolatedByRevision(t *testing.T) {
 		lifecycle.deferCandidate(&xray.Config{DNSConfig: []byte(`{}`)}, 5, true, now) {
 		t.Fatal("only an unchanged rejected candidate should be held behind a restored core")
 	}
-	// An environmental start failure is retried after its cooldown so a port or
-	// other external dependency that recovered can be picked up automatically.
-	lifecycle.rejectCandidate(config, 5, true, true, now)
-	if !lifecycle.deferCandidate(config, 5, true, now.Add(time.Second)) ||
-		lifecycle.deferCandidate(config, 5, true, now.Add(time.Minute)) {
+	// An environmental start failure is retried within a bounded budget so a
+	// released port can heal, then a persistent failure is quarantined.
+	environmental := &xrayLifecycle{}
+	environmental.rejectCandidate(config, 5, true, true, now)
+	environmental.mu.Lock()
+	environmental.rejection.retryAt = now.Add(time.Minute)
+	environmental.mu.Unlock()
+	if !environmental.deferCandidate(config, 5, true, now) {
+		t.Fatal("an environmental failure should stay deferred during its cooldown")
+	}
+	environmental.mu.Lock()
+	environmental.rejection.retryAt = now.Add(-time.Second)
+	environmental.mu.Unlock()
+	if environmental.deferCandidate(config, 5, true, now) {
 		t.Fatal("an environmental failure behind a restored core should retry after its cooldown")
+	}
+	environmental.mu.Lock()
+	environmental.rejection.attempts = xrayRestoredCandidateRetries + 1
+	environmental.mu.Unlock()
+	if !environmental.deferCandidate(config, 5, true, now) {
+		t.Fatal("a spent retry budget must quarantine a persistent start failure")
 	}
 }
