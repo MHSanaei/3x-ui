@@ -1862,7 +1862,7 @@
       "subHappProviderId": "提供者 ID",
       "subHappProviderIdDesc": "用於 Happ 用戶端管理、遠端設定綁定與遷移的唯一提供者識別碼。",
       "subHappNewDomain": "新訂閱網域",
-      "subHappNewDomainDesc": "用於自動網域遷移的新主機或 host:port（不含通訊協定與路徑），保留每個用戶端原有的訂閱路徑與 Sub ID。需要設定 Provider ID。",
+      "subHappNewDomainDesc": "用於自動網域遷移的新網域（不含通訊協定、連接埠與路徑），保留每個用戶端訂閱位址的其餘部分；當同時傳送 New-Url 時不會傳送此標頭。需要設定 Provider ID。",
       "subHappNewUrl": "新訂閱 URL",
       "subHappNewUrlDesc": "用戶端自動遷移的目標 URL。設定後，Happ 用戶端將遷移至此訂閱連結。支援用戶端身分權杖：{{EMAIL}}、{{ID}}、{{SHORT_ID}}、{{SUB_ID}}、{{TELEGRAM_ID}}。",
       "subHappFallbackUrl": "備用訂閱 URL",

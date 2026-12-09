@@ -1989,7 +1989,7 @@
       "subHappProviderId": "Provider ID",
       "subHappProviderIdDesc": "Unique provider identifier for Happ client management, remote configuration binding, and migration.",
       "subHappNewDomain": "New Subscription Domain",
-      "subHappNewDomainDesc": "Replacement host or host:port (without scheme or path) for automatic domain migration. Keeps each client’s existing subscription path and Sub ID. Requires Provider ID.",
+      "subHappNewDomainDesc": "Replacement domain name (without scheme, port, or path) for automatic domain migration. Keeps the rest of each client’s subscription URL intact; omitted when New-Url is emitted. Requires Provider ID.",
       "subHappNewUrl": "New Subscription URL",
       "subHappNewUrlDesc": "Target URL for automatic client migration. When set, Happ clients will migrate to this subscription link. Supports client identity tokens: {{EMAIL}}, {{ID}}, {{SHORT_ID}}, {{SUB_ID}}, {{TELEGRAM_ID}}.",
       "subHappFallbackUrl": "Fallback Subscription URL",

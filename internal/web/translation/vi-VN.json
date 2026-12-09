@@ -1862,7 +1862,7 @@
       "subHappProviderId": "ID nhà cung cấp (Provider ID)",
       "subHappProviderIdDesc": "Mã định danh duy nhất của nhà cung cấp, dùng để quản lý ứng dụng khách Happ, liên kết cấu hình từ xa và di chuyển.",
       "subHappNewDomain": "Tên miền đăng ký mới",
-      "subHappNewDomainDesc": "Tên máy chủ hoặc host:port thay thế (không kèm giao thức hay đường dẫn) để tự động chuyển tên miền, giữ nguyên đường dẫn đăng ký và Sub ID của từng khách hàng. Yêu cầu Provider ID.",
+      "subHappNewDomainDesc": "Tên miền thay thế (không kèm giao thức, cổng hay đường dẫn) để tự động chuyển tên miền, giữ nguyên phần còn lại của URL đăng ký từng khách hàng; bỏ qua khi New-Url được gửi. Yêu cầu Provider ID.",
       "subHappNewUrl": "URL đăng ký mới",
       "subHappNewUrlDesc": "URL đích để tự động di chuyển ứng dụng khách. Khi được đặt, ứng dụng Happ sẽ chuyển sang liên kết đăng ký này. Hỗ trợ token định danh khách hàng: {{EMAIL}}, {{ID}}, {{SHORT_ID}}, {{SUB_ID}}, {{TELEGRAM_ID}}.",
       "subHappFallbackUrl": "URL đăng ký dự phòng",

@@ -1862,7 +1862,7 @@
       "subHappProviderId": "プロバイダー ID",
       "subHappProviderIdDesc": "Happ クライアントの管理、リモート設定の紐付け、移行に使用する一意のプロバイダー識別子。",
       "subHappNewDomain": "新しいサブスクリプションドメイン",
-      "subHappNewDomainDesc": "自動ドメイン移行用のホストまたは host:port（スキームやパスは含めません）。各クライアントのパスと Sub ID を維持します。Provider ID が必要です。",
+      "subHappNewDomainDesc": "自動ドメイン移行用の新しいドメイン名（スキーム・ポート・パスは含めません）。各クライアントの URL の残りの部分を維持します。New-Url が送信される場合は省略されます。Provider ID が必要です。",
       "subHappNewUrl": "新しいサブスクリプション URL",
       "subHappNewUrlDesc": "クライアントの自動移行先 URL。設定すると、Happ クライアントはこのサブスクリプションリンクへ移行します。クライアント識別トークンをサポートします: {{EMAIL}}, {{ID}}, {{SHORT_ID}}, {{SUB_ID}}, {{TELEGRAM_ID}}。",
       "subHappFallbackUrl": "フォールバック用サブスクリプション URL",

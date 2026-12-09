@@ -1862,7 +1862,7 @@
       "subHappProviderId": "服务提供商标识 (Provider ID)",
       "subHappProviderIdDesc": "Happ 客户端管理、远程配置绑定与订阅迁移所需的唯一标识符。",
       "subHappNewDomain": "新订阅域名 (迁移)",
-      "subHappNewDomainDesc": "用于自动域名迁移的新主机或 host:port（不含协议和路径），保留每个客户端原有的订阅路径和 Sub ID。需要设置 Provider ID。",
+      "subHappNewDomainDesc": "用于自动域名迁移的新域名（不含协议、端口和路径），保留每个客户端订阅地址的其余部分；当同时下发 New-Url 时不会发送此响应头。需要设置 Provider ID。",
       "subHappNewUrl": "新订阅地址 (迁移)",
       "subHappNewUrlDesc": "自动迁移的新订阅 URL。客户端收到后会自动将订阅地址切换为此链接。支持客户端身份令牌：{{EMAIL}}、{{ID}}、{{SHORT_ID}}、{{SUB_ID}}、{{TELEGRAM_ID}}。",
       "subHappFallbackUrl": "备用订阅地址 (Fallback)",

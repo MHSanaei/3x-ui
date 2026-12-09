@@ -1862,7 +1862,7 @@
       "subHappProviderId": "ID Penyedia (Provider ID)",
       "subHappProviderIdDesc": "Pengenal unik penyedia untuk manajemen klien Happ, pengikatan konfigurasi jarak jauh, dan migrasi.",
       "subHappNewDomain": "Domain Langganan Baru",
-      "subHappNewDomainDesc": "Host atau host:port pengganti (tanpa skema atau path) untuk migrasi domain otomatis. Mempertahankan path langganan dan Sub ID tiap klien. Memerlukan Provider ID.",
+      "subHappNewDomainDesc": "Nama domain pengganti (tanpa skema, port, atau path) untuk migrasi domain otomatis. Mempertahankan sisa URL langganan tiap klien; diabaikan saat New-Url dikirim. Memerlukan Provider ID.",
       "subHappNewUrl": "URL Langganan Baru",
       "subHappNewUrlDesc": "URL tujuan untuk migrasi klien otomatis. Jika diisi, klien Happ akan bermigrasi ke tautan langganan ini. Mendukung token identitas klien: {{EMAIL}}, {{ID}}, {{SHORT_ID}}, {{SUB_ID}}, {{TELEGRAM_ID}}.",
       "subHappFallbackUrl": "URL Langganan Cadangan",

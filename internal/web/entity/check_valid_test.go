@@ -175,46 +175,35 @@ func TestCheckValidPublicIPOverride(t *testing.T) {
 	}
 }
 
-// Happ's New-Domain header replaces only the subscription authority (host or host:port),
-// so a scheme, path, bad port or control character must be refused before save.
+// Happ's New-Domain header is documented as a bare domain name, so schemes, ports,
+// paths, invalid DNS labels and control characters must be refused before save.
 func TestCheckValidNormalizesHappNewDomain(t *testing.T) {
+	const wantPrefix = "Happ new domain must be a bare domain name without scheme, port or path: "
 	tests := []struct {
-		name, in, want, wantErr string
+		name, in, want string
+		wantErr        bool
 	}{
-		{"empty", "", "", ""},
-		{"whitespace only", "   ", "", ""},
-		{"capitals, spaces and root dot", " New.Example.COM. ", "new.example.com", ""},
-		{"host with port", " New.Example.COM.:2096 ", "new.example.com:2096", ""},
-		{"IPv4", "1.2.3.4", "1.2.3.4", ""},
-		{"IPv4 with port", "1.2.3.4:8080", "1.2.3.4:8080", ""},
-		{"bracketed IPv6", "[2001:DB8::1]", "[2001:db8::1]", ""},
-		{"bracketed IPv6 with port", "[2001:DB8::1]:2096", "[2001:db8::1]:2096", ""},
-		{"bare IPv6 normalized to brackets", "2001:DB8::1", "[2001:db8::1]", ""},
-		{"scheme rejected", "https://new.example.com", "", "Happ new domain must be a host or host:port without scheme or path: https://new.example.com"},
-		{"path rejected", "new.example.com/sub", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com/sub"},
-		{"query rejected", "new.example.com?a=1", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com?a=1"},
-		{"fragment rejected", "new.example.com#frag", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com#frag"},
-		{"userinfo rejected", "user@new.example.com", "", "Happ new domain must be a host or host:port without scheme or path: user@new.example.com"},
-		{"inner space rejected", "new example.com", "", "Happ new domain must be a host or host:port without scheme or path: new example.com"},
-		{"CRLF rejected", "new.example.com\r\nX-Evil: 1", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com\r\nX-Evil: 1"},
-		{"port zero rejected", "new.example.com:0", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com:0"},
-		{"port over 65535 rejected", "new.example.com:65536", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com:65536"},
-		{"non-numeric port rejected", "new.example.com:abc", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com:abc"},
-		{"leading-zero port rejected", "new.example.com:080", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com:080"},
-		{"empty port rejected", "new.example.com:", "", "Happ new domain must be a host or host:port without scheme or path: new.example.com:"},
-		{"missing host rejected", ":8080", "", "Happ new domain must be a host or host:port without scheme or path: :8080"},
-		{"root dot only rejected", ".", "", "Happ new domain must be a host or host:port without scheme or path: ."},
-		{"bracketed non-IPv6 rejected", "[1.2.3.4]:8080", "", "Happ new domain must be a host or host:port without scheme or path: [1.2.3.4]:8080"},
-		{"bracketed hostname rejected", "[example.com]", "", "Happ new domain must be a host or host:port without scheme or path: [example.com]"},
+		{"empty", "", "", false},
+		{"spaces only", "   ", "", false},
+		{"capitals, spaces and root dot", " New.Example.COM. ", "new.example.com", false},
+		{"IPv4", "203.0.113.10", "203.0.113.10", false},
+		{"scheme rejected", "https://new.example.com", "", true},
+		{"port rejected", "new.example.com:2096", "", true},
+		{"IPv6 rejected", "[2001:db8::1]", "", true},
+		{"path rejected", "new.example.com/sub", "", true},
+		{"empty label rejected", "new..example.com", "", true},
+		{"leading hyphen rejected", "-bad.example.com", "", true},
+		{"single label rejected", "localhost", "", true},
+		{"CRLF rejected", "new.example.com\r\nX-Evil: 1", "", true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &AllSetting{WebPort: 2053, SubPort: 2096, SubHappNewDomain: tc.in}
 			err := s.CheckValid()
-			if tc.wantErr != "" {
-				if err == nil || err.Error() != tc.wantErr {
-					t.Fatalf("CheckValid(%q) error = %v, want %q", tc.in, err, tc.wantErr)
+			if tc.wantErr {
+				if err == nil || err.Error() != wantPrefix+tc.in {
+					t.Fatalf("CheckValid(%q) error = %v, want %q", tc.in, err, wantPrefix+tc.in)
 				}
 				return
 			}

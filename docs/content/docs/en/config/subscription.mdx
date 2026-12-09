@@ -199,17 +199,21 @@ In **Settings → Subscription → Happ → Migration & App Management** (with
 emit Happ's domain/URL migration and fallback headers for Happ clients across
 Raw, JSON, and Clash responses:
 
-- **`New-Domain`** (`subHappNewDomain`) — a bare `host` or `host:port` (without
-  scheme or path, e.g. `new.example.com` or `new.example.com:2096`). Happ
-  replaces only the host/port of the stored subscription URL while keeping each
-  client's path and Sub ID intact.
-- **`New-Url`** (`subHappNewUrl`) — a full replacement subscription URL.
-  Supports URL-escaped client identity tokens (`{{EMAIL}}`, `{{ID}}`,
-  `{{SHORT_ID}}`, `{{SUB_ID}}`, `{{TELEGRAM_ID}}`), for example
-  `https://new.example.com/sub/{{SUB_ID}}`.
-- **`Fallback-Url`** (`subHappFallbackUrl`) — a backup subscription URL used by
-  Happ when the primary URL is unreachable. Supports the same client identity
-  tokens as `New-Url`.
+- **`New-Domain`** (`subHappNewDomain`) — a bare domain name (without scheme,
+  port, or path, e.g. `new.example.com`), matching Happ's `new-domain: [domain]`
+  header. Happ replaces the domain while preserving the rest of the address. Use
+  `New-Url` if you also need to change the port, scheme, or path. Because Happ's
+  documentation does not define precedence when both headers are returned,
+  3x-ui omits `New-Domain` whenever `New-Url` is emitted for a request.
+- **`New-Url`** (`subHappNewUrl`) — a full `http://` or `https://` replacement
+  subscription URL. Supports client identity tokens (`{{EMAIL}}`, `{{ID}}`,
+  `{{SHORT_ID}}`, `{{SUB_ID}}`, `{{TELEGRAM_ID}}`) with path- and query-aware
+  URL escaping, for example `https://new.example.com/sub/{{SUB_ID}}`. If a
+  referenced token resolves to an empty value for a client or yields an invalid
+  URL, the header is omitted rather than sending a broken link.
+- **`Fallback-Url`** (`subHappFallbackUrl`) — a backup `http://` or `https://`
+  subscription URL used by Happ when the primary URL is unreachable. Supports
+  the same tokens, escaping, and fail-closed validation as `New-Url`.
 
 ## Custom page templates
 

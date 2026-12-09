@@ -1862,7 +1862,7 @@
       "subHappProviderId": "معرّف المزوّد (Provider ID)",
       "subHappProviderIdDesc": "معرّف فريد للمزوّد يُستخدم لإدارة عملاء Happ وربط الإعدادات عن بُعد والترحيل.",
       "subHappNewDomain": "نطاق الاشتراك الجديد",
-      "subHappNewDomainDesc": "اسم مضيف بديل أو host:port (بدون بروتوكول أو مسار) للترحيل التلقائي للنطاق مع الحفاظ على مسار الاشتراك ومعرّف Sub ID لكل عميل. يتطلب Provider ID.",
+      "subHappNewDomainDesc": "اسم نطاق بديل (بدون بروتوكول أو منفذ أو مسار) للترحيل التلقائي للنطاق مع الحفاظ على بقية عنوان اشتراك كل عميل؛ لا يُرسل عند إرسال New-Url. يتطلب Provider ID.",
       "subHappNewUrl": "رابط الاشتراك الجديد",
       "subHappNewUrlDesc": "عنوان URL الهدف للترحيل التلقائي للعملاء. عند تعيينه، ينتقل عملاء Happ إلى رابط الاشتراك هذا. يدعم رموز هوية العميل: {{EMAIL}}, {{ID}}, {{SHORT_ID}}, {{SUB_ID}}, {{TELEGRAM_ID}}.",
       "subHappFallbackUrl": "رابط الاشتراك الاحتياطي",

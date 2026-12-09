@@ -1989,7 +1989,7 @@
       "subHappProviderId": "ID poskytovateľa",
       "subHappProviderIdDesc": "Jedinečný identifikátor poskytovateľa pre správu klientov Happ, priradenie vzdialenej konfigurácie a migráciu.",
       "subHappNewDomain": "Nová doména odberu",
-      "subHappNewDomainDesc": "Náhradný host alebo host:port (bez schémy a cesty) na automatickú migráciu domény. Zachová cestu odberu aj Sub ID každého klienta. Vyžaduje Provider ID.",
+      "subHappNewDomainDesc": "Náhradná doména (bez schémy, portu a cesty) na automatickú migráciu domény. Zachová zvyšok URL odberu každého klienta; pri odoslaní New-Url sa vynechá. Vyžaduje Provider ID.",
       "subHappNewUrl": "Nová URL odberu",
       "subHappNewUrlDesc": "Cieľová URL na automatickú migráciu klientov. Po nastavení klienti Happ prejdú na tento odkaz na odber. Podporuje premenné identity klienta: {{EMAIL}}, {{ID}}, {{SHORT_ID}}, {{SUB_ID}}, {{TELEGRAM_ID}}.",
       "subHappFallbackUrl": "Záložná URL odberu",

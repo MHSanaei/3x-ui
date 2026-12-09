@@ -1862,7 +1862,7 @@
       "subHappProviderId": "ID do provedor (Provider ID)",
       "subHappProviderIdDesc": "Identificador único do provedor para gerenciamento de clientes Happ, vinculação de configuração remota e migração.",
       "subHappNewDomain": "Novo domínio de assinatura",
-      "subHappNewDomainDesc": "Host ou host:port substituto (sem esquema nem caminho) para migração automática de domínio. Mantém o caminho da assinatura e o Sub ID de cada cliente. Requer Provider ID.",
+      "subHappNewDomainDesc": "Domínio substituto (sem esquema, porta ou caminho) para migração automática de domínio. Mantém o restante da URL de assinatura de cada cliente; é omitido quando New-Url é enviado. Requer Provider ID.",
       "subHappNewUrl": "Nova URL de assinatura",
       "subHappNewUrlDesc": "URL de destino para a migração automática de clientes. Quando definida, os clientes Happ migrarão para este link de assinatura. Suporta tokens de identidade do cliente: {{EMAIL}}, {{ID}}, {{SHORT_ID}}, {{SUB_ID}}, {{TELEGRAM_ID}}.",
       "subHappFallbackUrl": "URL de assinatura de reserva",

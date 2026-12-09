@@ -2059,9 +2059,20 @@ func validateSettingsURLs(allSetting *entity.AllSetting) error {
 	// the scheme instead of forcing SanitizeHTTPURL's http(s)-only rule.
 	allSetting.SubSupportUrl = common.EnsureURLScheme(allSetting.SubSupportUrl)
 	allSetting.SubProfileUrl = common.EnsureURLScheme(allSetting.SubProfileUrl)
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"Happ New-Url", &allSetting.SubHappNewUrl},
+		{"Happ Fallback-Url", &allSetting.SubHappFallbackUrl},
+	} {
+		normalized, err := common.ValidateHappMigrationURLTemplate(*field.value)
+		if err != nil {
+			return common.NewError(field.name+" is invalid:", err)
+		}
+		*field.value = normalized
+	}
 	for _, ptr := range []*string{
-		&allSetting.SubHappNewUrl,
-		&allSetting.SubHappFallbackUrl,
 		&allSetting.SubHappSubInfoButtonLink,
 		&allSetting.SubHappSubExpireButtonLink,
 		&allSetting.SubIncyAnnounceUrl,

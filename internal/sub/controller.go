@@ -482,7 +482,7 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 		basePath = "/"
 	}
 	basePathStr := basePath.(string)
-	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
+	metadata := a.metadataForSubRequestForClient(func() *SubService { return subReq }, subId, "", false)
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
 	return page, true
@@ -565,7 +565,7 @@ func (a *SUBController) subs(c *gin.Context) {
 
 		// Add headers
 		header := subReq.subscriptionUserinfo(traffic)
-		metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, builtinProfileURL(c, scheme, hostWithPort))
+		metadata := a.metadataForSubRequestForClient(func() *SubService { return subReq }, subId, builtinProfileURL(c, scheme, hostWithPort), a.isHappManaged(c))
 		a.applySubscriptionHeaders(c, header, metadata)
 
 		// Incy's profile rides the raw body; other clients must not see that line (#6062).
@@ -907,12 +907,12 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 		return false
 	}
 	var subReq *SubService
-	metadata := a.metadataForSubRequest(func() *SubService {
+	metadata := a.metadataForSubRequestForClient(func() *SubService {
 		if subReq == nil {
 			subReq = a.subService.ForRequest(host)
 		}
 		return subReq
-	}, subId, builtinProfileURL(c, scheme, hostWithPort))
+	}, subId, builtinProfileURL(c, scheme, hostWithPort), a.isHappManaged(c))
 	a.applySubscriptionHeaders(c, header, metadata)
 	if rawDownload {
 		c.Writer.Header().Set("Content-Disposition", `attachment; filename="subscription.json"`)
@@ -971,12 +971,12 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 		return false
 	}
 	var subReq *SubService
-	metadata := a.metadataForSubRequest(func() *SubService {
+	metadata := a.metadataForSubRequestForClient(func() *SubService {
 		if subReq == nil {
 			subReq = a.subService.ForRequest(host)
 		}
 		return subReq
-	}, subId, builtinProfileURL(c, scheme, hostWithPort))
+	}, subId, builtinProfileURL(c, scheme, hostWithPort), a.isHappManaged(c))
 	a.applySubscriptionHeaders(c, header, metadata)
 	if rawDownload {
 		c.Writer.Header().Set("Content-Disposition", `attachment; filename="subscription.yaml"`)
@@ -996,6 +996,10 @@ func builtinProfileURL(c *gin.Context, scheme, hostWithPort string) string {
 		profileURL += "&wgDevice=" + url.QueryEscape(device)
 	}
 	return profileURL
+}
+
+func (a *SUBController) isHappManaged(c *gin.Context) bool {
+	return a.happConfig.AutoDetect && c != nil && c.Request != nil && IsHappClient(c.GetHeader("User-Agent"))
 }
 
 // happConfigForRequest derives a per-request HappConfig without mutating a.happConfig,

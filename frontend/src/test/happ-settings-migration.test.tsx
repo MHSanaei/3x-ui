@@ -31,9 +31,9 @@ describe('Happ migration settings', () => {
 
     openTab('Migration');
     const domainInput = screen.getByDisplayValue('old.example.com');
-    fireEvent.change(domainInput, { target: { value: 'next.example.com:2096' } });
+    fireEvent.change(domainInput, { target: { value: 'next.example.com' } });
 
-    expect(updateSetting).toHaveBeenCalledWith({ subHappNewDomain: 'next.example.com:2096' });
+    expect(updateSetting).toHaveBeenCalledWith({ subHappNewDomain: 'next.example.com' });
   });
 
   it('inserts metadata template variables and previews New-Url and Fallback-Url', async () => {
