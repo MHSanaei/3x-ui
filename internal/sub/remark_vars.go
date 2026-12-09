@@ -240,6 +240,18 @@ func remarkVarValue(token string, ctx remarkContext) string {
 			return "0"
 		}
 		return strconv.FormatInt(st.ExpiryTime/1000, 10)
+	case "VALID_THROUGH_DATE":
+		// #6516: expiry counted inclusive of the last day; delayed-start and
+		// unlimited clients have no fixed through-date.
+		if st.ExpiryTime <= 0 {
+			return ""
+		}
+		return expireDateLabel(st.ExpiryTime + 86_400_000)
+	case "VALID_THROUGH_UNIX":
+		if st.ExpiryTime <= 0 {
+			return ""
+		}
+		return strconv.FormatInt((st.ExpiryTime + 86_400_000)/1000, 10)
 	case "CREATED_UNIX":
 		if c.CreatedAt == 0 {
 			return ""

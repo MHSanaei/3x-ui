@@ -2,6 +2,7 @@ package sub
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -300,6 +301,33 @@ func TestGenHostRemark_VariableHostRemarkIsTheName(t *testing.T) {
 	}
 	if got := s.genHostRemark(inbound, client, "{{TELEGRAM_ID}}", ""); got != "DE-john@example.com" {
 		t.Fatalf("empty expansion = %q, want %q", got, "DE-john@example.com")
+	}
+}
+
+// #6516: VALID_THROUGH_* render the expiry counted inclusive of the last day —
+// the last calendar day the client can still connect. Delayed-start and
+// unlimited expiries have no fixed through-date.
+func TestRemarkVarValue_ValidThrough(t *testing.T) {
+	s, inbound, client := hostRemarkService("")
+	st := inbound.ClientStats[0]
+	st.ExpiryTime = time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC).UnixMilli()
+	inbound.ClientStats[0] = st
+	ctx := s.newRemarkContext(inbound, client, "")
+	wantDate := time.Date(2027, 1, 16, 12, 0, 0, 0, time.UTC).In(time.Local).Format("2006-01-02")
+	wantUnix := strconv.FormatInt(time.Date(2027, 1, 16, 12, 0, 0, 0, time.UTC).Unix(), 10)
+	if got := remarkVarValue("VALID_THROUGH_DATE", ctx); got != wantDate {
+		t.Errorf("VALID_THROUGH_DATE = %q, want %q", got, wantDate)
+	}
+	if got := remarkVarValue("VALID_THROUGH_UNIX", ctx); got != wantUnix {
+		t.Errorf("VALID_THROUGH_UNIX = %q, want %q", got, wantUnix)
+	}
+	_, in2, cl2 := hostRemarkService("")
+	ctx2 := s.newRemarkContext(in2, cl2, "")
+	if got := remarkVarValue("VALID_THROUGH_DATE", ctx2); got != "" {
+		t.Errorf("delayed-start VALID_THROUGH_DATE = %q, want empty", got)
+	}
+	if got := remarkVarValue("VALID_THROUGH_UNIX", ctx2); got != "" {
+		t.Errorf("delayed-start VALID_THROUGH_UNIX = %q, want empty", got)
 	}
 }
 

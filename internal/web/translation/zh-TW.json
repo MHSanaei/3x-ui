@@ -2741,6 +2741,8 @@
         "descJALALI_EXPIRE_DATE": "Jalali 曆的到期日期（YYYY/MM/DD）",
         "descEXPIRE_UNIX": "到期時間（Unix 時間戳記，秒）",
         "descCREATED_UNIX": "建立時間（Unix 時間戳記，秒）",
+        "descVALID_THROUGH_DATE": "Last day the client can connect (expiry counted inclusive)",
+        "descVALID_THROUGH_UNIX": "Last connectable moment as a Unix timestamp (seconds)",
         "descRESET_DAYS": "流量重置週期（天）",
         "descRESET_DAY": "按月續期的日期",
         "descPROTOCOL": "入站協定（VLESS、VMess、Trojan…）",

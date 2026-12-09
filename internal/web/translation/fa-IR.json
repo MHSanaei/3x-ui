@@ -2741,6 +2741,8 @@
         "descJALALI_EXPIRE_DATE": "تاریخ انقضا در تقویم جلالی (YYYY/MM/DD)",
         "descEXPIRE_UNIX": "انقضا به‌صورت مهر زمانی Unix (ثانیه)",
         "descCREATED_UNIX": "زمان ایجاد به‌صورت مهر زمانی Unix (ثانیه)",
+        "descVALID_THROUGH_DATE": "آخرین روزی که مشتری می‌تواند وصل بماند (انقضا شامل روز آخر)",
+        "descVALID_THROUGH_UNIX": "آخرین لحظهٔ قابل اتصال به‌صورت تایم‌استمپ یونیکس (ثانیه)",
         "descRESET_DAYS": "دورهٔ بازنشانی ترافیک به روز",
         "descRESET_DAY": "روز ماه برای تمدید تقویمی",
         "descPROTOCOL": "پروتکل اینباند (VLESS، VMess، Trojan، …)",
