@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -87,18 +88,54 @@ func pendingNodeResetEmails(tx *gorm.DB, nodeID int) (map[string]struct{}, error
 
 var nodeResetDeliveryLocks sync.Map
 
+type nodeResetDelivery struct {
+	gate  chan struct{}
+	epoch atomic.Uint64
+}
+
+func resetDeliveryFor(nodeID int) *nodeResetDelivery {
+	if lock, ok := nodeResetDeliveryLocks.Load(nodeID); ok {
+		return lock.(*nodeResetDelivery)
+	}
+	lock, _ := nodeResetDeliveryLocks.LoadOrStore(nodeID, &nodeResetDelivery{gate: make(chan struct{}, 1)})
+	return lock.(*nodeResetDelivery)
+}
+
 // DeliverNodeResets sends the node every reset it has not confirmed. A row is
 // dropped only after the node accepted it and only if nothing re-queued it since.
 func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt runtime.Runtime) error {
-	lock, _ := nodeResetDeliveryLocks.LoadOrStore(nodeID, &sync.Mutex{})
-	lock.(*sync.Mutex).Lock()
-	defer lock.(*sync.Mutex).Unlock()
-	db := database.GetDB()
+	end, allowed := BeginDatabaseWork()
+	if !allowed {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	delivery := resetDeliveryFor(nodeID)
+	select {
+	case delivery.gate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-delivery.gate }()
+	db := database.GetDB().WithContext(ctx)
 	var rows []model.NodePendingReset
 	if err := db.Where("node_id = ?", nodeID).Order("queued_at, id").Find(&rows).Error; err != nil {
 		return err
 	}
 	if len(rows) == 0 {
+		return nil
+	}
+	delivery.epoch.Add(1)
+	defer delivery.epoch.Add(1)
+	settle := func(rows []model.NodePendingReset) error {
+		// Once the peer has accepted a reset, give its local CAS a bounded
+		// chance to commit even if the request context just expired.
+		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		for i := range rows {
+			if err := settleNodeReset(db.WithContext(commitCtx), &rows[i]); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	var failed error
@@ -113,10 +150,8 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 			if err := bulk.ResetClientTraffics(ctx, emails); err != nil {
 				return err
 			}
-			for i := range batch {
-				if err := settleNodeReset(db, &batch[i]); err != nil {
-					return err
-				}
+			if err := settle(batch); err != nil {
+				return err
 			}
 			continue
 		}
@@ -133,7 +168,7 @@ func (s *InboundService) DeliverNodeResets(ctx context.Context, nodeID int, rt r
 				}
 				continue
 			}
-			if err := settleNodeReset(db, &batch[i]); err != nil {
+			if err := settle(batch[i : i+1]); err != nil {
 				return err
 			}
 		}
