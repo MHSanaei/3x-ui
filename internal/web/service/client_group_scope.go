@@ -224,7 +224,7 @@ func (scope groupClientScope) frozenClients(q *gorm.DB, selection GroupClientSel
 		excluded[id] = struct{}{}
 	}
 	rows, err := groupClientSearch(q, selection.Search).Where("c.id <= ?", maxID).
-		Select("c.id, c.email").Order("c.id").Rows()
+		Select("c.id, c.email, c.snapshot_revision").Order("c.id").Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -232,16 +232,15 @@ func (scope groupClientScope) frozenClients(q *gorm.DB, selection GroupClientSel
 	h := scope.digest(selection.Search)
 	var clients []groupClientIdentity
 	for rows.Next() {
-		var id int
-		var email string
-		if err := rows.Scan(&id, &email); err != nil {
+		var client groupClientIdentity
+		if err := rows.Scan(&client.ID, &client.Email, &client.SnapshotRevision); err != nil {
 			return nil, err
 		}
-		writeClientScopeID(h, id)
-		if _, skip := excluded[id]; skip {
-			delete(excluded, id)
+		writeClientScopeID(h, client.ID)
+		if _, skip := excluded[client.ID]; skip {
+			delete(excluded, client.ID)
 		} else {
-			clients = append(clients, groupClientIdentity{ID: id, Email: email})
+			clients = append(clients, client)
 		}
 	}
 	if err := rows.Err(); err != nil {

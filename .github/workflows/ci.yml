@@ -67,6 +67,13 @@ jobs:
           for name in ClearsGlobalTraffic CommitsBatchesIndependently FencesQueuedTraffic FencesStaleAttachment RejectsPreviousDatabaseGeneration; do
             grep -q "^--- PASS: TestReapSyncOrphans$name " /tmp/sqlite-sync-orphans.log
           done
+      - name: SQLite bulk delete accounting
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout)$' -count=1 -v | tee /tmp/sqlite-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout; do
+            grep -q "^--- PASS: TestBulkDelete$name " /tmp/sqlite-bulk-delete.log
+          done
 
   postgres-durable-first:
     runs-on: ubuntu-latest
@@ -154,6 +161,17 @@ jobs:
             echo "expected the PostgreSQL client traffic lifecycle suite to pass" >&2
             exit 1
           fi
+
+      - name: PostgreSQL bulk delete accounting
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|DirectMembershipPostgres)$' -count=1 -v | tee /tmp/postgres-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout DirectMembershipPostgres; do
+            grep -q "^--- PASS: TestBulkDelete$name " /tmp/postgres-bulk-delete.log
+          done
+          for order in true false; do
+            grep -q "^    --- PASS: TestBulkDeleteDirectMembershipPostgres/insert_first_$order " /tmp/postgres-bulk-delete.log
+          done
 
       - name: PostgreSQL batched stats identities
         run: |
@@ -851,7 +869,7 @@ jobs:
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
-              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
                   "TestNodePanelRestartPreservesNodeAndMaster",
@@ -861,7 +879,7 @@ jobs:
           }
           postgres = {
               "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
-              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
@@ -872,6 +890,7 @@ jobs:
               "TestPersistedMasterDeleteQueueAcrossUpgrade",
               "TestNodeMixedCreateConverges",
               "TestNodeMixedOrphanCleanupPreservesDeferredAttach",
+              "TestNodeMixedBulkDeleteRecreationAccounting",
               "TestEnabledAliasDeleteRemovesLiveVLESSUser",
               "TestNodeMixedCRUDAndAccountingAfterRestart",
           ]
