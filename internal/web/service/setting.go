@@ -64,6 +64,7 @@ var defaultValueMap = map[string]string{
 	"webKeyFile":              "",
 	"secret":                  random.Seq(32),
 	"panelGuid":               uuid.NewString(),
+	"xrayCheckpointEpoch":     "",
 	"apiToken":                "",
 	// Node mTLS material (opt-in). All default empty: the CA + master client
 	// cert are minted lazily on first use, and the node-side trust CA is pasted

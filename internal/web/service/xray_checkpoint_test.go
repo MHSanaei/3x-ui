@@ -111,6 +111,20 @@ func TestCheckpointDoesNotRestoreAcrossARequiredCutoff(t *testing.T) {
 	}
 }
 
+// addUnbuildableCheckpointInbound adds a new enabled inbound the desired builder
+// refuses, while the checkpoint's own handlers stay authorized.
+func addUnbuildableCheckpointInbound(t *testing.T) {
+	t.Helper()
+	inbound := &model.Inbound{
+		UserId: 1, Tag: "checkpoint-unbuildable", Port: freeLoopbackPort(t), Enable: true,
+		Protocol: model.VLESS, StreamSettings: `{"network":"tcp"}`,
+		Settings: `{"clients":[],"decryption":"` + fallbackTestDecryption() + `","fallbacks":[{"dest":8080}]}`,
+	}
+	if err := database.GetDB().Create(inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckpointRestoresPriorCoreWhenTheDesiredConfigCannotBuild(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
@@ -122,9 +136,7 @@ func TestCheckpointRestoresPriorCoreWhenTheDesiredConfigCannotBuild(t *testing.T
 	if _, err := svc.loadXrayCheckpoint(); err != nil {
 		t.Fatalf("checkpoint load before restore: %v", err)
 	}
-	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", `{"log":`); err != nil {
-		t.Fatal(err)
-	}
+	addUnbuildableCheckpointInbound(t)
 	if err := first.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +161,29 @@ func TestCheckpointRestoresPriorCoreWhenTheDesiredConfigCannotBuild(t *testing.T
 	}
 }
 
+// Global template authority that cannot be established must fail closed rather
+// than restoring the last configuration over an unknown route or outbound set.
+func TestCheckpointDoesNotRestoreBehindAnInvalidTemplate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "checkpoint-template@fixture")
+	svc := &XrayService{}
+	svc.saveXrayCheckpoint(first.GetConfig())
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", `{"log":`); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(false); err == nil {
+		t.Fatal("an invalid template did not report a build failure")
+	}
+	if svc.IsXrayRunning() {
+		t.Fatal("a checkpoint was restored over an unbuildable global authority")
+	}
+}
+
 func TestCheckpointRefusesCanonicalCredentialRotation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
@@ -162,9 +197,7 @@ func TestCheckpointRefusesCanonicalCredentialRotation(t *testing.T) {
 		Update("uuid", "99999999-9999-4999-8999-999999999999").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", `{"log":`); err != nil {
-		t.Fatal(err)
-	}
+	addUnbuildableCheckpointInbound(t)
 	if err := first.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -330,34 +363,50 @@ func TestCheckpointAuthorizationRejectsAChangedFallback(t *testing.T) {
 	}
 }
 
-func TestCheckpointPanelEgressMatchesTheStoredRoutingAuthority(t *testing.T) {
-	isolateCheckpointDB(t)
-	setupConflictDB(t)
-	db := database.GetDB()
-	if err := (&SettingService{}).saveSetting("panelOutbound", "direct"); err != nil {
+// A changed global outbound, routing or panel egress target must reject the
+// stored checkpoint instead of rolling the runtime authority back.
+func TestCheckpointRejectsChangedGlobalAuthority(t *testing.T) {
+	client := model.Client{Email: "checkpoint-global@fixture", Enable: true, ID: "11111111-1111-4111-8111-111111111111"}
+	svc, _, cfg := newCheckpointAuthorizationFixture(t, client)
+	var outbounds []struct {
+		Tag string `json:"tag"`
+	}
+	if err := json.Unmarshal(cfg.OutboundConfigs, &outbounds); err != nil || len(outbounds) == 0 {
+		t.Fatalf("template outbounds = %v, %v", outbounds, err)
+	}
+	if err := (&SettingService{}).saveSetting("panelOutbound", outbounds[0].Tag); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &xray.Config{
-		RouterConfig:    []byte(`{"rules":[]}`),
-		OutboundConfigs: []byte(`[{"protocol":"freedom","tag":"direct"}]`),
-		InboundConfigs:  []xray.InboundConfig{{Tag: "ordinary", Port: 12345, Protocol: "vless"}},
+	withEgress, err := svc.GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
 	}
-	injectPanelEgress(cfg, "direct")
-	stored := cfg.InboundConfigs[len(cfg.InboundConfigs)-1]
-	ok, err := checkpointPanelEgressAuthorized(db, cfg, &stored)
-	if err != nil || !ok {
-		t.Fatalf("panel egress authorization = %v, %v", ok, err)
-	}
-	changedPort := stored
-	changedPort.Port++
-	if ok, err := checkpointPanelEgressAuthorized(db, cfg, &changedPort); err != nil || ok {
-		t.Fatalf("changed panel egress port accepted: ok=%t err=%v", ok, err)
+	if err := svc.checkpointAuthorized(database.GetDB(), withEgress); err != nil {
+		t.Fatalf("baseline with panel egress: %v", err)
 	}
 	if err := (&SettingService{}).saveSetting("panelOutbound", "removed-target"); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := checkpointPanelEgressAuthorized(db, cfg, &stored); err != nil || ok {
-		t.Fatalf("removed panel egress target accepted: ok=%t err=%v", ok, err)
+	if err := svc.checkpointAuthorized(database.GetDB(), withEgress); !errors.Is(err, errXrayRecoveryStale) {
+		t.Fatalf("removed panel egress target error = %v", err)
+	}
+	if err := (&SettingService{}).saveSetting("panelOutbound", outbounds[0].Tag); err != nil {
+		t.Fatal(err)
+	}
+	var template xray.Config
+	templateText, err := (&SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(templateText), &template); err != nil {
+		t.Fatal(err)
+	}
+	template.RouterConfig = []byte(`{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"` + outbounds[0].Tag + `"}]}`)
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", string(mustJSON(t, template))); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.checkpointAuthorized(database.GetDB(), withEgress); !errors.Is(err, errXrayRecoveryStale) {
+		t.Fatalf("changed routing authority error = %v", err)
 	}
 }
 
@@ -422,18 +471,28 @@ func TestCheckpointAuthorizesTuicRelayFromCanonicalMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &xray.Config{InboundConfigs: []xray.InboundConfig{{
-		Listen: []byte(`"127.0.0.1"`), Port: tuic.SOCKSPortForInbound(created.Id), Protocol: "socks",
-		Settings: settings, Sniffing: []byte(tuicEgressSniffingSettings), Tag: created.Tag,
-	}}}
 	svc := &XrayService{}
+	cfg, err := svc.GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := -1
+	for i := range cfg.InboundConfigs {
+		if cfg.InboundConfigs[i].Tag == created.Tag {
+			relay = i
+			cfg.InboundConfigs[i].Settings = settings
+		}
+	}
+	if relay < 0 {
+		t.Fatal("the generated config has no TUIC relay handler")
+	}
 	if err := svc.checkpointAuthorized(database.GetDB(), cfg); err != nil {
 		t.Fatalf("authorize TUIC relay checkpoint: %v", err)
 	}
-	if !cfg.InboundConfigs[0].TuicRelay || cfg.InboundConfigs[0].TuicInboundID != created.Id {
+	if !cfg.InboundConfigs[relay].TuicRelay || cfg.InboundConfigs[relay].TuicInboundID != created.Id {
 		t.Fatal("checkpoint restore lost the TUIC relay metadata")
 	}
-	if bytes.Contains(cfg.InboundConfigs[0].Settings, []byte("old-process-password")) {
+	if bytes.Contains(cfg.InboundConfigs[relay].Settings, []byte("old-process-password")) {
 		t.Fatal("checkpoint restore kept a process-scoped relay password")
 	}
 

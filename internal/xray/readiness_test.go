@@ -45,8 +45,10 @@ func TestCheckReadyAcceptsTheConfiguredHandlerRoster(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
-	apiPort := testxray.StartHandlerAPI(t, 0, readinessTestEmail)
-	process := startReadinessTestProcess(t, readinessTestConfig(t, apiPort))
+	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
+		"users": {{Email: readinessTestEmail, Secret: "11111111-1111-4111-8111-111111111111"}},
+	})
+	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port))
 	if err := process.CheckReady(context.Background(), 2*time.Second); err != nil {
 		t.Fatalf("configured control API was not accepted: %v", err)
 	}
@@ -56,8 +58,10 @@ func TestCheckReadyRejectsAHandlerWithAnotherRoster(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
-	apiPort := testxray.StartHandlerAPI(t, 0, "foreign@test")
-	process := startReadinessTestProcess(t, readinessTestConfig(t, apiPort))
+	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
+		"users": {{Email: "foreign@test", Secret: "11111111-1111-4111-8111-111111111111"}},
+	})
+	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port))
 	err := process.CheckReady(context.Background(), 2*time.Second)
 	if !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("wrong roster error = %v, want a foreign control API", err)
@@ -98,16 +102,64 @@ func TestCheckReadyRejectsForeignControlAPI(t *testing.T) {
 	}
 }
 
-func TestReadinessProbeUsesACredentialedHandler(t *testing.T) {
+func TestReadinessTargetsCoverEveryHandlerAndCredential(t *testing.T) {
 	cfg := &Config{InboundConfigs: []InboundConfig{
 		{Tag: "relay", Protocol: "socks", Settings: []byte(`{"auth":"password"}`)},
-		{Tag: "users", Protocol: "vless", Settings: []byte(`{"clients":[{"email":"user@test","id":"11111111-1111-4111-8111-111111111111"}]}`)},
+		{Tag: "first", Protocol: "vless", Settings: []byte(`{"clients":[{"email":"a@test","id":"11111111-1111-4111-8111-111111111111"}]}`)},
+		{Tag: "second", Protocol: "trojan", Settings: []byte(`{"clients":[{"email":"b@test","password":"secret"}]}`)},
+		{Tag: "api", Protocol: "tunnel"},
 	}}
-	tag, emails := readinessProbe(cfg)
-	if tag != "users" {
-		t.Fatalf("readiness handler = %q, want a handler whose users the API can report", tag)
+	targets := readinessTargets(cfg)
+	if len(targets) != 2 || targets[0].tag != "first" || targets[1].tag != "second" {
+		t.Fatalf("readiness targets = %+v", targets)
 	}
-	if _, ok := emails["user@test"]; !ok || len(emails) != 1 {
-		t.Fatalf("readiness emails = %v", emails)
+	if targets[0].users["a@test"] != "11111111-1111-4111-8111-111111111111" || targets[1].users["b@test"] != "secret" {
+		t.Fatalf("readiness credentials = %+v", targets)
+	}
+}
+
+func TestCheckReadyRequiresEveryHandlerRoster(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
+		"first":  {{Email: "a@test", Secret: "11111111-1111-4111-8111-111111111111"}},
+		"second": {{Email: "b@test", Secret: "22222222-2222-4222-8222-222222222222"}, {Email: "extra@test"}},
+	})
+	cfg := &Config{InboundConfigs: []InboundConfig{
+		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
+		{Tag: "first", Port: 12345, Protocol: "vless", Settings: []byte(`{"clients":[{"email":"a@test","id":"11111111-1111-4111-8111-111111111111"}]}`)},
+		{Tag: "second", Port: 12346, Protocol: "vless", Settings: []byte(`{"clients":[{"email":"b@test","id":"22222222-2222-4222-8222-222222222222"}]}`)},
+	}}
+	process := startReadinessTestProcess(t, cfg)
+	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
+		t.Fatalf("extra roster error = %v, want a foreign control API", err)
+	}
+}
+
+func TestCheckReadyRejectsRotatedCredential(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
+		"users": {{Email: readinessTestEmail, Secret: "99999999-9999-4999-8999-999999999999"}},
+	})
+	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port))
+	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
+		t.Fatalf("rotated credential error = %v, want a foreign control API", err)
+	}
+}
+
+func TestCheckReadyUsesGeneralControlAPIForNoUserHandlers(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	server := testxray.StartHandlerAPI(t, 0, nil)
+	process := startReadinessTestProcess(t, &Config{InboundConfigs: []InboundConfig{
+		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
+		{Tag: "relay", Port: 12347, Protocol: "socks", Settings: []byte(`{"auth":"noauth"}`)},
+	}})
+	if err := process.CheckReady(context.Background(), time.Second); err != nil {
+		t.Fatalf("general control API probe failed: %v", err)
 	}
 }

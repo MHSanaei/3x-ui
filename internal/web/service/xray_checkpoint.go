@@ -11,13 +11,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
-	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -28,8 +29,10 @@ import (
 )
 
 const (
-	xrayCheckpointVersion  = 2
+	xrayCheckpointVersion  = 3
 	xrayCheckpointName     = "xray-checkpoint.json"
+	xrayCheckpointEpochKey = "xrayCheckpointEpoch"
+	xrayCheckpointEpochMax = 64
 	xrayCheckpointMaxBytes = 16 << 20
 )
 
@@ -42,6 +45,7 @@ type xrayCheckpointFile struct {
 	Version            int       `json:"version"`
 	PanelGuid          string    `json:"panelGuid"`
 	DatabaseGeneration uint64    `json:"databaseGeneration"`
+	Epoch              uint64    `json:"epoch"`
 	Dependencies       [32]byte  `json:"dependencies"`
 	ConfigHash         [32]byte  `json:"configHash"`
 	Config             string    `json:"config"`
@@ -52,11 +56,89 @@ func xrayCheckpointPath() string {
 	return filepath.Join(config.GetBinFolderPath(), xrayCheckpointName)
 }
 
+func xrayCheckpointEpochPath() string {
+	return filepath.Join(config.GetBinFolderPath(), "xray-checkpoint.epoch")
+}
+
+// checkpointEpoch keeps a durable anti-rollback counter outside the database.
+// A same-GUID backup restore rolls the database value back while the local file
+// keeps the newer value, so the old checkpoint is invalidated.
+var checkpointEpochMu sync.Mutex
+
+func (s *XrayService) checkpointEpoch() (uint64, error) {
+	checkpointEpochMu.Lock()
+	defer checkpointEpochMu.Unlock()
+	local, err := readCheckpointEpoch()
+	if err != nil {
+		return 0, err
+	}
+	stored, err := getStringSetting(database.GetDB(), xrayCheckpointEpochKey)
+	if err != nil {
+		return 0, err
+	}
+	var databaseEpoch uint64
+	if stored != "" {
+		databaseEpoch, err = strconv.ParseUint(strings.TrimSpace(stored), 10, 64)
+		if err != nil {
+			return 0, errXrayCheckpointCorrupt
+		}
+	}
+	if databaseEpoch < local {
+		invalidateXrayCheckpoint()
+		databaseEpoch = local + 1
+		if err := s.settingService.saveSetting(xrayCheckpointEpochKey, strconv.FormatUint(databaseEpoch, 10)); err != nil {
+			return 0, err
+		}
+		if err := writeCheckpointEpoch(databaseEpoch); err != nil {
+			return 0, err
+		}
+		return databaseEpoch, nil
+	}
+	if databaseEpoch > local {
+		if err := writeCheckpointEpoch(databaseEpoch); err != nil {
+			return 0, err
+		}
+	}
+	return databaseEpoch, nil
+}
+
+func readCheckpointEpoch() (uint64, error) {
+	raw, err := os.ReadFile(xrayCheckpointEpochPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) == 0 || len(raw) > xrayCheckpointEpochMax {
+		return 0, errXrayCheckpointCorrupt
+	}
+	epoch, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return 0, errXrayCheckpointCorrupt
+	}
+	return epoch, nil
+}
+
+func writeCheckpointEpoch(epoch uint64) error {
+	dir := filepath.Dir(xrayCheckpointEpochPath())
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(xrayCheckpointEpochPath(), []byte(strconv.FormatUint(epoch, 10)+"\n"), 0o600)
+}
+
 // saveXrayCheckpoint records only a verified effective runtime. A failed write
 // costs recovery evidence; it never changes serving state.
 func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 	if cfg == nil || len(cfg.InboundConfigs) == 0 {
 		invalidateXrayCheckpoint()
+		return
+	}
+	epoch, err := s.checkpointEpoch()
+	if err != nil {
+		invalidateXrayCheckpoint()
+		logger.Warning("xray checkpoint: epoch unavailable:", err)
 		return
 	}
 	guid, err := getStringSetting(database.GetDB(), "panelGuid")
@@ -76,8 +158,8 @@ func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 	}
 	file := xrayCheckpointFile{
 		Version: xrayCheckpointVersion, PanelGuid: guid,
-		DatabaseGeneration: database.ConnectionGeneration(),
-		Dependencies:       xrayCandidateDependencies(cfg), ConfigHash: sha256.Sum256(encoded),
+		DatabaseGeneration: database.ConnectionGeneration(), Epoch: epoch,
+		Dependencies: xrayCandidateDependencies(cfg), ConfigHash: sha256.Sum256(encoded),
 		Config: string(encoded), SavedAt: time.Now().UTC(),
 	}
 	raw, err := json.Marshal(&file)
@@ -138,6 +220,10 @@ func writeXrayCheckpoint(path string, raw []byte) error {
 // readXrayCheckpoint verifies integrity, panel identity and the database
 // incarnation before any stored configuration is considered for a launch.
 func (s *XrayService) readXrayCheckpoint() (*xray.Config, *xrayCheckpointFile, error) {
+	epoch, err := s.checkpointEpoch()
+	if err != nil {
+		return nil, nil, err
+	}
 	path := xrayCheckpointPath()
 	file, err := os.Open(path)
 	if err != nil {
@@ -177,6 +263,9 @@ func (s *XrayService) readXrayCheckpoint() (*xray.Config, *xrayCheckpointFile, e
 		return nil, nil, errXrayCheckpointForeign
 	}
 	if stored.DatabaseGeneration != database.ConnectionGeneration() {
+		return nil, nil, errXrayCheckpointForeign
+	}
+	if stored.Epoch != epoch {
 		return nil, nil, errXrayCheckpointForeign
 	}
 	var cfg xray.Config
@@ -223,7 +312,12 @@ func (s *XrayService) restoreCheckpointConfig(cfg *xray.Config, file *xrayCheckp
 	}
 	defer end()
 	db := database.GetDB()
-	var recovery *xray.Process
+	var recovery, launching *xray.Process
+	defer func() {
+		if launching != nil && (recovery == nil || !launching.IsRunning()) {
+			xrayState.clearLaunching(launching)
+		}
+	}()
 	err := withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
 		restored := xray.NewProcess(cfg)
 		if err := restored.StartFenced(func(launch func() error) error {
@@ -263,6 +357,8 @@ func (s *XrayService) restoreCheckpointConfig(cfg *xray.Config, file *xrayCheckp
 			if s.beforeRecoveryCommit != nil {
 				s.beforeRecoveryCommit()
 			}
+			launching = restored
+			xrayState.setLaunching(launching)
 			return launch()
 		}); err != nil {
 			return err
@@ -286,245 +382,96 @@ func (s *XrayService) restoreCheckpointConfig(cfg *xray.Config, file *xrayCheckp
 	return recovery, nil
 }
 
-// checkpointAuthorized rebuilds every handler from current authority, independent
-// of the possibly unbuildable template, and rejects anything it cannot recreate.
+// checkpointAuthorized rebuilds exactly the stored handlers from current
+// authority, so a changed template, routing, outbound or node target cannot be
+// rolled back by a checkpoint.
 func (s *XrayService) checkpointAuthorized(tx *gorm.DB, cfg *xray.Config) error {
+	stored := make(map[string]*xray.InboundConfig, len(cfg.InboundConfigs))
+	for i := range cfg.InboundConfigs {
+		inbound := &cfg.InboundConfigs[i]
+		if inbound.Tag == "" {
+			return errXrayRecoveryStale
+		}
+		if _, duplicate := stored[inbound.Tag]; duplicate {
+			return errXrayRecoveryStale
+		}
+		stored[inbound.Tag] = inbound
+	}
+	authority, err := s.buildXrayConfigFrom(tx, true, func(inbound *model.Inbound) bool {
+		_, needed := stored[inbound.Tag]
+		return needed
+	})
+	if err != nil {
+		return fmt.Errorf("%w: current authority cannot be rebuilt: %w", errXrayRecoveryStale, err)
+	}
+	if !checkpointSameGlobals(cfg, authority) {
+		return fmt.Errorf("%w: global authority changed", errXrayRecoveryStale)
+	}
+	current := make(map[string]*xray.InboundConfig, len(authority.InboundConfigs))
+	for i := range authority.InboundConfigs {
+		current[authority.InboundConfigs[i].Tag] = &authority.InboundConfigs[i]
+	}
 	inbounds, err := s.inboundService.getAllInbounds(tx, false)
 	if err != nil {
 		return err
 	}
 	rows := make(map[string]*model.Inbound, len(inbounds))
 	for _, row := range inbounds {
-		if row.Tag == "" {
-			continue
+		if row.Tag != "" {
+			rows[row.Tag] = row
 		}
-		if _, duplicate := rows[row.Tag]; duplicate {
-			return errXrayRecoveryStale
-		}
-		rows[row.Tag] = row
 	}
-	storedByTag := make(map[string]*xray.InboundConfig, len(cfg.InboundConfigs))
 	for i := range cfg.InboundConfigs {
-		stored := &cfg.InboundConfigs[i]
-		if _, duplicate := storedByTag[stored.Tag]; duplicate {
-			return errXrayRecoveryStale
-		}
-		storedByTag[stored.Tag] = stored
-	}
-	current := make(map[string]*xray.InboundConfig, len(inbounds))
-	for _, row := range inbounds {
-		if !row.Enable || row.NodeID != nil || servedOutsideXray(row.Protocol) {
-			continue
-		}
-		handler, _, err := s.buildXrayInbound(tx, row)
-		if err != nil {
-			return err
-		}
-		if validateXDriveInbound(handler.Protocol, string(handler.Settings), string(handler.StreamSettings)) != nil {
-			continue
-		}
-		current[handler.Tag] = handler
-	}
-	if err := s.addCheckpointSidecarHandlers(tx, cfg, inbounds, storedByTag, current); err != nil {
-		return err
-	}
-
-	for i := range cfg.InboundConfigs {
-		stored := &cfg.InboundConfigs[i]
-		if stored.Tag == PanelEgressInboundTag {
-			ok, err := checkpointPanelEgressAuthorized(tx, cfg, stored)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return errXrayRecoveryStale
-			}
-			continue
-		}
-		row := rows[stored.Tag]
-		if row == nil {
-			if err := checkpointTemplateHandlerAuthorized(tx, stored); err != nil {
-				return err
-			}
-			continue
-		}
-		if !row.Enable || row.NodeID != nil {
-			return fmt.Errorf("%w: handler %q is no longer local and enabled", errXrayRecoveryStale, stored.Tag)
-		}
-		expected := current[stored.Tag]
+		storedInbound := &cfg.InboundConfigs[i]
+		expected := current[storedInbound.Tag]
 		if expected == nil {
-			return fmt.Errorf("%w: handler %q cannot be rebuilt", errXrayRecoveryStale, stored.Tag)
+			return fmt.Errorf("%w: handler %q cannot be rebuilt from current authority", errXrayRecoveryStale, storedInbound.Tag)
 		}
-		if row.Protocol == model.TUIC || row.Protocol == model.AmneziaWG {
-			if err := mergeCheckpointSidecarHandler(stored, expected); err != nil {
+		if row := rows[storedInbound.Tag]; row != nil && (row.Protocol == model.TUIC || row.Protocol == model.AmneziaWG) {
+			if err := mergeCheckpointSidecarHandler(storedInbound, expected); err != nil {
+				return err
+			}
+			if err := s.checkpointSidecarCanonical(tx, row, storedInbound); err != nil {
 				return err
 			}
 			continue
 		}
-		if !checkpointSameHandler(expected, stored) {
-			return fmt.Errorf("%w: handler %q changed", errXrayRecoveryStale, stored.Tag)
+		if !checkpointSameHandler(expected, storedInbound) {
+			return fmt.Errorf("%w: handler %q changed", errXrayRecoveryStale, storedInbound.Tag)
 		}
 	}
 	return nil
 }
 
-// addCheckpointSidecarHandlers rebuilds TUIC/AWG/MTProto bridges from the stored
-// account set, which must still be a subset of current authority.
-func (s *XrayService) addCheckpointSidecarHandlers(tx *gorm.DB, cfg *xray.Config, inbounds []*model.Inbound, stored map[string]*xray.InboundConfig, current map[string]*xray.InboundConfig) error {
-	for _, row := range inbounds {
-		if !row.Enable || row.NodeID != nil {
-			continue
-		}
-		switch row.Protocol {
-		case model.TUIC:
-			handler, err := s.checkpointTuicHandler(tx, cfg, row, stored[row.Tag])
-			if err != nil {
-				return err
-			}
-			if handler != nil {
-				current[row.Tag] = handler
-			}
-		case model.AmneziaWG:
-			handler, err := checkpointAmneziawgHandler(tx, row, stored[row.Tag])
-			if err != nil {
-				return err
-			}
-			if handler != nil {
-				current[row.Tag] = handler
-			}
-		case model.MTProto:
-			if handler := checkpointMtprotoHandler(row); handler != nil {
-				current[row.Tag] = handler
-			}
+// checkpointSameGlobals compares every non-inbound section, including the
+// current routing and outbound authority a restore must not roll back.
+func checkpointSameGlobals(stored, current *xray.Config) bool {
+	if stored == nil || current == nil {
+		return false
+	}
+	sections := [][2]json_util.RawMessage{
+		{stored.LogConfig, current.LogConfig},
+		{stored.RouterConfig, current.RouterConfig},
+		{stored.DNSConfig, current.DNSConfig},
+		{stored.OutboundConfigs, current.OutboundConfigs},
+		{stored.Transport, current.Transport},
+		{stored.Policy, current.Policy},
+		{stored.API, current.API},
+		{stored.Stats, current.Stats},
+		{stored.Reverse, current.Reverse},
+		{stored.FakeDNS, current.FakeDNS},
+		{stored.Observatory, current.Observatory},
+		{stored.BurstObservatory, current.BurstObservatory},
+		{stored.Metrics, current.Metrics},
+		{stored.Geodata, current.Geodata},
+		{stored.Env, current.Env},
+	}
+	for _, section := range sections {
+		if normalizedJSON(section[0]) != normalizedJSON(section[1]) {
+			return false
 		}
 	}
-	return nil
-}
-
-func checkpointMtprotoHandler(row *model.Inbound) *xray.InboundConfig {
-	var parsed struct {
-		RouteThroughXray bool `json:"routeThroughXray"`
-		RouteXrayPort    int  `json:"routeXrayPort"`
-	}
-	if json.Unmarshal([]byte(row.Settings), &parsed) != nil || !parsed.RouteThroughXray || parsed.RouteXrayPort <= 0 || row.Tag == "" {
-		return nil
-	}
-	return &xray.InboundConfig{
-		Listen: json_util.RawMessage(`"127.0.0.1"`), Port: parsed.RouteXrayPort,
-		Protocol: "socks", Settings: json_util.RawMessage(mtprotoEgressSocksSettings), Tag: row.Tag,
-	}
-}
-
-func checkpointRelayIdentity(stored *xray.InboundConfig, tag string, port int, sniffing string) bool {
-	return stored.Protocol == "socks" && stored.Tag == tag && stored.Port == port &&
-		normalizedJSON(stored.Listen) == "\"127.0.0.1\"" &&
-		normalizedJSON(stored.Sniffing) == normalizedJSON(json_util.RawMessage(sniffing)) &&
-		len(nonNull(stored.StreamSettings)) == 0
-}
-
-func (s *XrayService) checkpointTuicHandler(tx *gorm.DB, cfg *xray.Config, row *model.Inbound, stored *xray.InboundConfig) (*xray.InboundConfig, error) {
-	if stored == nil || !checkpointRelayIdentity(stored, row.Tag, tuic.SOCKSPortForInbound(row.Id), tuicEgressSniffingSettings) {
-		return nil, nil
-	}
-	users, err := socksAccountUsers(stored.Settings)
-	if err != nil {
-		return nil, errXrayRecoveryStale
-	}
-	if len(users) == 0 {
-		return nil, nil
-	}
-	clients, err := s.inboundService.clientService.ListForInbound(tx, row.Id)
-	if err != nil {
-		return nil, err
-	}
-	allowed := make(map[string]struct{}, len(clients))
-	for _, client := range clients {
-		if client.Enable && tuic.ValidateRelayEmail(client.Email) == nil {
-			allowed[client.Email] = struct{}{}
-		}
-	}
-	declared := make([]string, 0, len(users))
-	for email := range users {
-		declared = append(declared, email)
-	}
-	disabled, err := trafficDisabledEmails(tx, declared)
-	if err != nil {
-		return nil, err
-	}
-	emails := make([]string, 0, len(users))
-	for email := range users {
-		if _, off := disabled[email]; off {
-			return nil, errXrayRecoveryStale
-		}
-		if _, ok := allowed[email]; !ok {
-			return nil, errXrayRecoveryStale
-		}
-		emails = append(emails, email)
-	}
-	slices.Sort(emails)
-	level, err := tuicRelayPolicyLevel(&xray.Config{Policy: cfg.Policy})
-	if err != nil {
-		return nil, err
-	}
-	settings, err := tuic.SocksInboundSettings(emails, tuic.SocksPassword(), level)
-	if err != nil {
-		return nil, err
-	}
-	return &xray.InboundConfig{
-		Listen: json_util.RawMessage("\"127.0.0.1\""), Port: tuic.SOCKSPortForInbound(row.Id),
-		Protocol: "socks", Settings: settings, Sniffing: json_util.RawMessage(tuicEgressSniffingSettings),
-		Tag: row.Tag, TuicRelay: true, TuicInboundID: row.Id,
-	}, nil
-}
-
-func checkpointAmneziawgHandler(tx *gorm.DB, row *model.Inbound, stored *xray.InboundConfig) (*xray.InboundConfig, error) {
-	if stored == nil || !checkpointRelayIdentity(stored, row.Tag, amneziawgnet.SOCKSPortForInbound(row.Id), amneziawgEgressSniffingSettings) {
-		return nil, nil
-	}
-	instance, ok := amneziawg.InstanceFromInbound(row)
-	if !ok || instance.KernelMode {
-		return nil, nil
-	}
-	users, err := socksAccountUsers(stored.Settings)
-	if err != nil {
-		return nil, errXrayRecoveryStale
-	}
-	if len(users) == 0 {
-		return nil, nil
-	}
-	allowed := make(map[string]struct{}, len(instance.Peers))
-	for _, peer := range instance.Peers {
-		if peer.Email != "" {
-			allowed[peer.Email] = struct{}{}
-		}
-	}
-	declared := make([]string, 0, len(users))
-	for email := range users {
-		declared = append(declared, email)
-	}
-	disabled, err := trafficDisabledEmails(tx, declared)
-	if err != nil {
-		return nil, err
-	}
-	emails := make([]string, 0, len(users))
-	for email := range users {
-		if _, off := disabled[email]; off {
-			return nil, errXrayRecoveryStale
-		}
-		if _, ok := allowed[email]; !ok {
-			return nil, errXrayRecoveryStale
-		}
-		emails = append(emails, email)
-	}
-	slices.Sort(emails)
-	settings, err := amneziawgnet.SocksInboundSettings(emails, amneziawgnet.SocksPassword())
-	if err != nil {
-		return nil, err
-	}
-	return &xray.InboundConfig{
-		Listen: json_util.RawMessage("\"127.0.0.1\""), Port: amneziawgnet.SOCKSPortForInbound(row.Id),
-		Protocol: "socks", Settings: settings, Sniffing: json_util.RawMessage(amneziawgEgressSniffingSettings), Tag: row.Tag,
-	}, nil
+	return true
 }
 
 // mergeCheckpointSidecarHandler keeps the stored bridge identity but replaces
@@ -550,6 +497,55 @@ func mergeCheckpointSidecarHandler(stored, expected *xray.InboundConfig) error {
 	stored.Settings = expected.Settings
 	stored.TuicRelay = expected.TuicRelay
 	stored.TuicInboundID = expected.TuicInboundID
+	return nil
+}
+
+// checkpointSidecarCanonical keeps relay accounts inside the canonical enabled
+// roster; the inbound settings blob can outlive a disabled client.
+func (s *XrayService) checkpointSidecarCanonical(tx *gorm.DB, row *model.Inbound, handler *xray.InboundConfig) error {
+	users, err := socksAccountUsers(handler.Settings)
+	if err != nil {
+		return errXrayRecoveryStale
+	}
+	allowed := make(map[string]struct{})
+	switch row.Protocol {
+	case model.TUIC:
+		clients, err := s.inboundService.clientService.ListForInbound(tx, row.Id)
+		if err != nil {
+			return err
+		}
+		for _, client := range clients {
+			if client.Enable && tuic.ValidateRelayEmail(client.Email) == nil {
+				allowed[client.Email] = struct{}{}
+			}
+		}
+	case model.AmneziaWG:
+		instance, ok := amneziawg.InstanceFromInbound(row)
+		if !ok {
+			return errXrayRecoveryStale
+		}
+		for _, peer := range instance.Peers {
+			if peer.Email != "" {
+				allowed[peer.Email] = struct{}{}
+			}
+		}
+	}
+	declared := make([]string, 0, len(users))
+	for email := range users {
+		declared = append(declared, email)
+	}
+	disabled, err := trafficDisabledEmails(tx, declared)
+	if err != nil {
+		return err
+	}
+	for email := range users {
+		if _, off := disabled[email]; off {
+			return errXrayRecoveryStale
+		}
+		if _, ok := allowed[email]; !ok {
+			return errXrayRecoveryStale
+		}
+	}
 	return nil
 }
 
@@ -591,58 +587,6 @@ func checkpointSameHandler(left, right *xray.InboundConfig) bool {
 		normalizedJSON(left.Sniffing) == normalizedJSON(right.Sniffing)
 }
 
-func checkpointPanelEgressAuthorized(tx *gorm.DB, cfg *xray.Config, inbound *xray.InboundConfig) (bool, error) {
-	egress, err := getStringSetting(tx, "panelOutbound")
-	if err != nil {
-		return false, err
-	}
-	if egress == "" {
-		return false, nil
-	}
-	// Rebuild the bridge from the stored outbound/routing authority. A changed
-	// panel target or a removed routing rule must reject the old bridge.
-	current := *cfg
-	current.InboundConfigs = make([]xray.InboundConfig, 0, len(cfg.InboundConfigs))
-	for i := range cfg.InboundConfigs {
-		if cfg.InboundConfigs[i].Tag != PanelEgressInboundTag {
-			current.InboundConfigs = append(current.InboundConfigs, cfg.InboundConfigs[i])
-		}
-	}
-	injectPanelEgress(&current, egress)
-	for i := range current.InboundConfigs {
-		if current.InboundConfigs[i].Tag == PanelEgressInboundTag {
-			return checkpointSameHandler(&current.InboundConfigs[i], inbound), nil
-		}
-	}
-	return false, nil
-}
-
-// checkpointTemplateHandlerAuthorized trusts the current template when it parses.
-// A fixed-shape API inbound remains recoverable while the template is broken.
-func checkpointTemplateHandlerAuthorized(tx *gorm.DB, stored *xray.InboundConfig) error {
-	raw, err := getStringSetting(tx, "xrayTemplateConfig")
-	if err != nil {
-		return err
-	}
-	var template xray.Config
-	if json.Unmarshal([]byte(raw), &template) == nil {
-		for i := range template.InboundConfigs {
-			if template.InboundConfigs[i].Tag == stored.Tag {
-				if !checkpointSameHandler(&template.InboundConfigs[i], stored) {
-					return errXrayRecoveryStale
-				}
-				return nil
-			}
-		}
-		return errXrayRecoveryStale
-	}
-	if stored.Tag != "api" || stored.Protocol != "tunnel" || stored.Port <= 0 ||
-		normalizedJSON(stored.Listen) != `"127.0.0.1"` {
-		return errXrayRecoveryStale
-	}
-	return nil
-}
-
 func normalizedJSON(raw json_util.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -656,13 +600,6 @@ func normalizedJSON(raw json_util.RawMessage) string {
 		return string(raw)
 	}
 	return string(encoded)
-}
-
-func nonNull(raw json_util.RawMessage) []byte {
-	if bytes.Equal(raw, []byte("null")) {
-		return nil
-	}
-	return raw
 }
 
 // normalizeCheckpointConfig maps JSON null back to an absent section, so a

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -44,6 +45,8 @@ func TestImportDBSchedulesPanelRestart(t *testing.T) {
 	binDir := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", binDir)
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	restoreReadiness := service.SetXrayReadinessForTest(func(context.Context, *xray.Process) error { return nil })
+	t.Cleanup(restoreReadiness)
 	restoreCore := service.SetXrayProcessForTest(nil)
 	t.Cleanup(func() {
 		if process := service.XrayProcess(); process != nil {

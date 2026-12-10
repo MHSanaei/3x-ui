@@ -59,11 +59,42 @@ func (s *xrayLifecycle) snapshot() (*xray.Process, string) {
 func (s *xrayLifecycle) replace(process *xray.Process) {
 	s.mu.Lock()
 	s.process = process
+	s.launching = nil
 	s.result = ""
 	s.recovery = nil
 	s.unconfirmed = false
 	s.heldBack = ""
 	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) setLaunching(process *xray.Process) {
+	s.mu.Lock()
+	s.launching = process
+	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) clearLaunching(process *xray.Process) {
+	s.mu.Lock()
+	if s.launching == process {
+		s.launching = nil
+	}
+	s.mu.Unlock()
+}
+
+// unreapedLaunch reports an unconfirmed child that is still alive, so a release
+// that failed to reap it can never be shadowed by a second process.
+func (s *xrayLifecycle) unreapedLaunch() *xray.Process {
+	s.mu.RLock()
+	launching := s.launching
+	s.mu.RUnlock()
+	if launching == nil {
+		return nil
+	}
+	if launching.IsRunning() {
+		return launching
+	}
+	s.clearLaunching(launching)
+	return nil
 }
 
 func (s *xrayLifecycle) hotStateUnconfirmed() bool {
@@ -220,6 +251,12 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 }
 
 func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Config, error) {
+	return s.buildXrayConfigFrom(db, requireComplete, nil)
+}
+
+// buildXrayConfigFrom builds the config from a chosen inbound subset, so
+// checkpoint authorization sees the same template, injections and sidecars.
+func (s *XrayService) buildXrayConfigFrom(db *gorm.DB, requireComplete bool, include func(*model.Inbound) bool) (*xray.Config, error) {
 	templateConfig, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
 		return nil, err
@@ -254,6 +291,15 @@ func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Co
 	}
 	// A traffic update can move a PostgreSQL row without changing its config.
 	slices.SortFunc(inbounds, func(a, b *model.Inbound) int { return cmp.Compare(a.Id, b.Id) })
+	if include != nil {
+		kept := inbounds[:0]
+		for _, inbound := range inbounds {
+			if include(inbound) {
+				kept = append(kept, inbound)
+			}
+		}
+		inbounds = kept
+	}
 	excludedClients, excludedInbounds := 0, 0
 	for _, inbound := range inbounds {
 		if !inbound.Enable {
@@ -1486,6 +1532,11 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	if !isForce && isManuallyStopped.Load() {
 		return nil
 	}
+	if launching := xrayState.unreapedLaunch(); launching != nil {
+		pid, _ := launching.LifecycleState()
+		xrayState.holdBack("a previous Xray launch was not confirmed stopped")
+		return fmt.Errorf("%w: pid %d is still running", errXrayCandidateNotReaped, pid)
+	}
 	isManuallyStopped.Store(false)
 	start := time.Now()
 	previous := currentXrayProcess()
@@ -2139,6 +2190,22 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 	logger.Debug("Attempting to stop Xray...")
 	process := currentXrayProcess()
 	if process == nil || !process.IsRunning() {
+		if launching := xrayState.unreapedLaunch(); launching != nil {
+			_, err := s.stopAndCheckCoreExit(launching)
+			if !launching.IsRunning() {
+				xrayState.clearLaunching(launching)
+			}
+			pid, exit := launching.LifecycleState()
+			event := xray.LifecycleEvent{
+				Event: "stopped", Origin: string(origin), Reason: "stop_requested",
+				OldPID: pid, Exit: exit, HotApply: "not_attempted",
+			}
+			if err != nil {
+				event.Event, event.NewPID = "stop_failed", pid
+			}
+			event.Log(err != nil)
+			return err
+		}
 		return ErrXrayNotRunning
 	}
 	start := time.Now()

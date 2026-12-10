@@ -48,6 +48,9 @@ func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, even
 		xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
 		xrayState.protectRecoveredCore(candidate.generation)
 		s.SetToNeedReconcile()
+	case errors.Is(err, errXrayCandidateNotReaped):
+		xrayState.setPendingRecovery(candidate)
+		event.Event, event.Reason = "recovery_deferred", "candidate_not_reaped"
 	case retryableXrayRecoveryDBError(err):
 		err = errors.Join(errXrayRecoveryDBUnavailable, err)
 		xrayState.setPendingRecovery(candidate)
@@ -88,12 +91,8 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 
 	var recovery, launching *xray.Process
 	defer func() {
-		if launching != nil {
-			xrayState.mu.Lock()
-			if xrayState.launching == launching {
-				xrayState.launching = nil
-			}
-			xrayState.mu.Unlock()
+		if launching != nil && (recovery == nil || !launching.IsRunning()) {
+			xrayState.clearLaunching(launching)
 		}
 	}()
 	err := withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
@@ -165,9 +164,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 				return err
 			}
 			launching = restored
-			xrayState.mu.Lock()
-			xrayState.launching = launching
-			xrayState.mu.Unlock()
+			xrayState.setLaunching(launching)
 			return launch()
 		}); err != nil {
 			return err

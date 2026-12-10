@@ -159,11 +159,13 @@ func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Pro
 		t.Fatal(err)
 	}
 	// Serve a control API with the client roster the fake core is expected to expose.
-	apiPort := testxray.StartHandlerAPI(t, 0, servedEmail)
+	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
+		"ctrl-depletion-vless": {{Email: servedEmail, Secret: client.ID}},
+	})
 	if err := db.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	tpl := fmt.Sprintf(`{"api":{"services":["HandlerService","LoggerService","StatsService"],"tag":"api"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1"},"tag":"api"}],"outbounds":[{"protocol":"freedom","tag":"direct"}],"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}},"routing":{"rules":[{"inboundTag":["api"],"outboundTag":"api","type":"field"}]},"stats":{}}`, apiPort)
+	tpl := fmt.Sprintf(`{"api":{"services":["HandlerService","LoggerService","StatsService"],"tag":"api"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1"},"tag":"api"}],"outbounds":[{"protocol":"freedom","tag":"direct"}],"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}},"routing":{"rules":[{"inboundTag":["api"],"outboundTag":"api","type":"field"}]},"stats":{}}`, server.Port)
 	if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: tpl}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +194,7 @@ func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Pro
 	if err := db.Model(&model.ClientRecord{}).Where("email = ?", servedEmail).Update("enable", false).Error; err != nil {
 		t.Fatal(err)
 	}
+	server.Set("ctrl-depletion-vless")
 	return proc
 }
 
