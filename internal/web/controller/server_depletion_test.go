@@ -162,6 +162,9 @@ func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Pro
 	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
 		"ctrl-depletion-vless": {{Email: servedEmail, Secret: client.ID}},
 	})
+	t.Cleanup(service.SetXrayReadinessForTest(func(ctx context.Context, process *xray.Process) error {
+		return process.CheckEffectiveReady(ctx, 5*time.Second, process.GetConfig())
+	}))
 	server.UseLaunchConfig(xray.GetConfigPath())
 	if err := db.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
 		t.Fatal(err)

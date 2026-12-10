@@ -320,6 +320,18 @@ Restart is debounced via an atomic "need restart" flag (`SetToNeedRestart` /
 **Key files:** `service/xray.go` (orchestration), `xray/hot_diff.go` (the diff algorithm),
 `xray/process.go` (process lifecycle), `xray/api.go` (gRPC calls), `xray/config.go` (config model).
 
+With the Xray control API enabled, the panel exposes the child to local runtime
+mutations after readiness succeeds. Startup checks combine control API process
+attribution, handler and user readback, and listener checks. On Linux the listener
+check verifies the child's socket ownership for supported transports. Application
+traffic and device-backed listeners require their own checks.
+
+Direct credential changes schedule a coalesced checkpoint refresh. A failed
+refresh preserves the last verified checkpoint for a later retry. Recovery checks
+current authorization and cutoffs before applying it, so a child exit before the
+refresh completes can leave the previous checkpoint usable for only part of the
+live configuration.
+
 Inbound-list statistics read only UUID, email and subscription ID from `clients`, joined
 through `client_inbounds` in batches of up to 400 distinct inbound IDs. Full client records
 remain the source for Xray and subscriptions. Missing shared-client traffic is fetched by

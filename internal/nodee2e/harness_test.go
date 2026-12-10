@@ -229,6 +229,17 @@ func (p *panel) start(readyPorts ...int) {
 		if !env.Success {
 			return false, env.Msg
 		}
+		if len(readyPorts) > 0 {
+			var status struct {
+				Xray struct{ State, ErrorMsg string }
+			}
+			if err := json.Unmarshal(env.Obj, &status); err != nil {
+				return false, err.Error()
+			}
+			if status.Xray.State != "running" {
+				return false, fmt.Sprintf("Xray state=%q detail=%s", status.Xray.State, status.Xray.ErrorMsg)
+			}
+		}
 		// The panel serves HTTP before it starts Xray. When the fixture needs
 		// live inbounds, check their listeners without sending counted traffic.
 		for _, port := range readyPorts {

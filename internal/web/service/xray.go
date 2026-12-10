@@ -170,8 +170,17 @@ type XrayService struct {
 
 // IsXrayRunning checks if the Xray process is currently running.
 func (s *XrayService) IsXrayRunning() bool {
-	process := currentXrayProcess()
-	return process != nil && process.IsRunning()
+	return xrayState.servingProcess() != nil
+}
+
+func (s *xrayLifecycle) servingProcess() *xray.Process {
+	s.mu.RLock()
+	process, launching := s.process, s.launching
+	s.mu.RUnlock()
+	if process == nil || process == launching || !process.IsRunning() {
+		return nil
+	}
+	return process
 }
 
 // XrayProcess returns the current Xray process instance (may be nil when Xray
@@ -1813,6 +1822,13 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	savedCheckpoint.Store(nil)
 	checkpointReadyCore.Store(nil)
 	xrayState.replace(process)
+	xrayState.setLaunching(process)
+	launched := process
+	defer func() {
+		if !launched.IsRunning() {
+			xrayState.clearLaunching(launched)
+		}
+	}()
 	checkpointSample := sampleCheckpointStamp(process)
 	err = process.Start()
 	if err == nil {
@@ -1842,6 +1858,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 		return err
 	}
+	xrayState.clearLaunching(process)
 	event.Event = "started"
 	if event.StopResult == "stopped" {
 		event.Event = "restarted"
@@ -2259,8 +2276,8 @@ func (s *XrayService) ReconcileNow() {
 // Exposed for the runtime package's LocalRuntime adapter without a
 // service-package import cycle.
 func (s *XrayService) GetXrayAPIPort() int {
-	process := currentXrayProcess()
-	if process == nil || !process.IsRunning() {
+	process := xrayState.servingProcess()
+	if process == nil {
 		return 0
 	}
 	return process.GetAPIPort()

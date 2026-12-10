@@ -34,6 +34,7 @@ type readinessTarget struct {
 	tag, protocol string
 	users         map[readinessIdentity]int
 	listener      readinessListener
+	network       string
 	staticProxy   proto.Message
 }
 
@@ -181,14 +182,18 @@ func verifyLaunchWitness(ctx context.Context, api command.HandlerServiceClient, 
 // CheckReady verifies registered handlers and user identities through the Xray
 // control API. With no API configured, callers only have startup survival.
 func (p *Process) CheckReady(ctx context.Context, window time.Duration) error {
-	return p.CheckEffectiveReady(ctx, window, p.GetConfig())
+	return p.checkReady(ctx, window, p.GetConfig(), true)
 }
 
 // CheckEffectiveReady also verifies a candidate credential snapshot against a
 // running child, without changing its last reconciled configuration.
 func (p *Process) CheckEffectiveReady(ctx context.Context, window time.Duration, config *Config) error {
+	return p.checkReady(ctx, window, config, false)
+}
+
+func (p *Process) checkReady(ctx context.Context, window time.Duration, config *Config, checkSockets bool) error {
 	p.mu.RLock()
-	port, witness, done := p.apiPort, p.readinessWitness, p.done
+	port, witness, done, pid := p.apiPort, p.readinessWitness, p.done, p.pid
 	p.mu.RUnlock()
 	if port <= 0 {
 		return ctx.Err()
@@ -213,6 +218,9 @@ func (p *Process) CheckEffectiveReady(ctx context.Context, window time.Duration,
 		err := verifyLaunchWitness(ctx, client, witness)
 		if err == nil {
 			err = probeReady(ctx, client, targets)
+		}
+		if err == nil && checkSockets {
+			err = checkLaunchSockets(ctx, pid, targets)
 		}
 		if err == nil {
 			err = verifyLaunchWitness(ctx, client, witness)
@@ -251,7 +259,7 @@ func readinessTargets(cfg *Config) ([]readinessTarget, error) {
 		if err != nil {
 			return nil, fmt.Errorf("build Xray listener %q: %w", inbound.Tag, err)
 		}
-		target := readinessTarget{tag: inbound.Tag, protocol: inbound.Protocol, listener: listener}
+		target := readinessTarget{tag: inbound.Tag, protocol: inbound.Protocol, listener: listener, network: readinessSocketNetwork(inbound, listener)}
 		if readinessCredentialField(inbound.Protocol) != "" || inbound.Protocol == "wireguard" {
 			users, err := readinessUsers(inbound)
 			if err != nil {

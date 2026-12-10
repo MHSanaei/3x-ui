@@ -1,10 +1,15 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -51,10 +56,7 @@ func TestXrayCheckpointE2EDirectUserMutationsSurviveChildExit(t *testing.T) {
 	if err := svc.inboundService.clientService.SyncInbound(nil, inbound.Id, []model.Client{stable, removed}); err != nil {
 		t.Fatal(err)
 	}
-	deps := svc.LocalRuntimeDeps()
-	var wakeups int
-	deps.CredentialMutated = func() { wakeups++ }
-	manager := noderuntime.NewManager(deps)
+	manager := noderuntime.NewManager(svc.LocalRuntimeDeps())
 	oldManager := noderuntime.GetManager()
 	noderuntime.SetManager(manager)
 	t.Cleanup(func() { noderuntime.SetManager(oldManager) })
@@ -92,11 +94,18 @@ func TestXrayCheckpointE2EDirectUserMutationsSurviveChildExit(t *testing.T) {
 	if err := local.AddUser(t.Context(), inbound, map[string]any{"email": addedEmail, "id": added.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if wakeups != 4 {
-		t.Fatalf("credential operations notified checkpoint refresh %d times, want 4", wakeups)
-	}
 	addUnbuildableCheckpointInbound(t)
-	svc.refreshVerifiedCheckpoint()
+	wait, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for saved := savedCheckpoint.Load(); saved == nil || *saved != sampleCheckpointStamp(first) || checkpointRefreshing.Load(); saved = savedCheckpoint.Load() {
+		select {
+		case <-wait.Done():
+			t.Fatal("scheduled refresh did not save the coalesced user mutations")
+		case <-tick.C:
+		}
+	}
 	checkpoint, err := svc.loadXrayCheckpoint()
 	if err != nil {
 		t.Fatalf("load refreshed checkpoint: %v", err)
@@ -117,6 +126,44 @@ func TestXrayCheckpointE2EDirectUserMutationsSurviveChildExit(t *testing.T) {
 	if err := recovered.CheckEffectiveReady(t.Context(), time.Second, checkpoint); err != nil {
 		t.Fatalf("recovered child does not match the confirmed active roster: %v", err)
 	}
+	// A recovered child already has verified evidence. Even a forced retry
+	// with a transient database error must leave that evidence on disk.
+	if saved := savedCheckpoint.Load(); saved == nil || saved.process != recovered {
+		t.Fatal("checkpoint recovery did not initialize its verified stamp")
+	}
+	savedCheckpoint.Store(nil)
+	const faultName = "fixture:transient-checkpoint-read"
+	injected := false
+	if err := db.Callback().Query().Before("gorm:query").Register(faultName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			injected = true
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.refreshVerifiedCheckpoint()
+	if err := db.Callback().Query().Remove(faultName); err != nil {
+		t.Fatal(err)
+	}
+	if !injected || savedCheckpoint.Load() != nil {
+		t.Fatal("transient refresh did not leave the checkpoint dirty")
+	}
+	if _, err := svc.loadXrayCheckpoint(); err != nil {
+		t.Fatalf("transient read discarded the verified checkpoint: %v", err)
+	}
+	if err := recovered.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(false); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unexpected second recovery result: %v", err)
+	}
+	second := currentXrayProcess()
+	if second == nil || second == recovered || !second.IsRunning() {
+		t.Fatal("transient refresh failure prevented a subsequent recovery")
+	}
+	recovered = second
+
 	for _, entry := range recovered.GetConfig().InboundConfigs {
 		if entry.Tag != inbound.Tag {
 			continue
@@ -133,4 +180,39 @@ func TestXrayCheckpointE2EDirectUserMutationsSurviveChildExit(t *testing.T) {
 		return
 	}
 	t.Fatal("recovery omitted the live handler")
+}
+
+func TestColdLaunchKeepsRuntimeAPIGatedUntilReady(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, old := setupDepletionCoreFixture(t, "cold-ready@test")
+	entered := make(chan *xray.Process, 1)
+	resume := make(chan struct{})
+	t.Cleanup(SetXrayReadinessForTest(func(_ context.Context, process *xray.Process) error {
+		entered <- process
+		<-resume
+		return nil
+	}))
+	service := &XrayService{}
+	done := make(chan error, 1)
+	go func() { done <- service.RestartXray(true) }()
+	defer func() {
+		close(resume)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case candidate := <-entered:
+		port := candidate.GetAPIPort()
+		if candidate == old || port == 0 || XrayCredentialEndpoint(port) != candidate {
+			t.Error("launching child lost attribution")
+		}
+		if service.GetXrayAPIPort() != 0 || service.IsXrayRunning() {
+			t.Error("runtime clients could mutate the candidate during readiness")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Xray did not enter readiness")
+	}
 }

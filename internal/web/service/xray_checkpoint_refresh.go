@@ -119,20 +119,27 @@ func (s *XrayService) refreshVerifiedCheckpoint() {
 		_, ok := tags[inbound.Tag]
 		return ok
 	})
-
 	// Only credentials on existing handlers can be materialized by this
 	// path. Changes to listeners, sidecars, routing or other global sections
 	// still require the ordinary reconcile and checkpoint publication.
-	verified := err == nil && checkpointSameGlobals(sample.config, current)
-	if verified {
-		diff, ok := xray.ComputeHotDiff(sample.config, current)
-		verified = ok && len(diff.AddedInbounds) == 0 && len(diff.RemovedInboundTags) == 0 &&
-			len(diff.TuicRelayChanges) == 0 && len(diff.AddedOutbounds) == 0 &&
-			len(diff.RemovedOutboundTags) == 0 && diff.RoutingConfig == nil
+	// Failed readback is not evidence against the existing checkpoint. Each
+	// recovery still independently rechecks current authority and cutoffs.
+	if err != nil {
+		logger.Debug("xray checkpoint: deferring refresh after configuration read error")
+		return
 	}
-	if verified && sample.stillCurrent() {
-		err = sample.process.CheckEffectiveReady(ctx, xrayReadinessWindow, current)
-		verified = err == nil
+	if !checkpointSameGlobals(sample.config, current) {
+		return
+	}
+	diff, ok := xray.ComputeHotDiff(sample.config, current)
+	if !ok || len(diff.AddedInbounds) != 0 || len(diff.RemovedInboundTags) != 0 ||
+		len(diff.TuicRelayChanges) != 0 || len(diff.AddedOutbounds) != 0 ||
+		len(diff.RemovedOutboundTags) != 0 || diff.RoutingConfig != nil || !sample.stillCurrent() {
+		return
+	}
+	if err := sample.process.CheckEffectiveReady(ctx, xrayReadinessWindow, current); err != nil {
+		logger.Debug("xray checkpoint: deferring refresh until the effective roster is confirmed")
+		return
 	}
 	if !lock.TryLock() {
 		return
@@ -141,12 +148,7 @@ func (s *XrayService) refreshVerifiedCheckpoint() {
 	if !sample.stillCurrent() || sample.process != checkpointReadyCore.Load() {
 		return
 	}
-	if !verified {
-		invalidateXrayCheckpoint()
-		savedCheckpoint.Store(nil)
-		logger.Debug("xray checkpoint: waiting for a confirmed effective configuration")
-		return
-	}
+
 	// Relay account changes use the normal reconcile. The checkpoint worker
 	// must not pause a healthy relay just to save unrelated Xray user edits.
 	for _, inbound := range current.InboundConfigs {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func TestCheckReadyAcceptsTheConfiguredHandlerRoster(t *testing.T) {
 		"users": {{Email: readinessTestEmail, Secret: "11111111-1111-4111-8111-111111111111"}},
 	})
 	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port), server)
-	if err := process.CheckReady(context.Background(), 2*time.Second); err != nil {
+	if err := process.CheckEffectiveReady(context.Background(), 2*time.Second, process.GetConfig()); err != nil {
 		t.Fatalf("configured control API was not accepted: %v", err)
 	}
 }
@@ -69,7 +70,7 @@ func TestCheckReadyRejectsAHandlerWithAnotherRoster(t *testing.T) {
 		"users": {{Email: "foreign@test", Secret: "11111111-1111-4111-8111-111111111111"}},
 	})
 	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port), server)
-	err := process.CheckReady(context.Background(), 2*time.Second)
+	err := process.CheckEffectiveReady(context.Background(), 2*time.Second, process.GetConfig())
 	if !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("wrong roster error = %v, want a foreign control API", err)
 	}
@@ -103,7 +104,7 @@ func TestCheckReadyRejectsForeignControlAPI(t *testing.T) {
 		{Tag: "users", Port: 12345, Protocol: "vless", Settings: []byte(`{"clients":[{"email":"user@test","id":"11111111-1111-4111-8111-111111111111"}]}`)},
 	}}
 	process := NewProcess(cfg)
-	err = process.CheckReady(context.Background(), 2*time.Second)
+	err = process.CheckEffectiveReady(context.Background(), 2*time.Second, process.GetConfig())
 	if err == nil {
 		t.Fatal("a foreign gRPC service satisfied Xray readiness")
 	}
@@ -140,7 +141,7 @@ func TestCheckReadyRequiresEveryHandlerRoster(t *testing.T) {
 		{Tag: "second", Port: 12346, Protocol: "vless", Settings: []byte(`{"clients":[{"email":"b@test","id":"22222222-2222-4222-8222-222222222222"}]}`)},
 	}}
 	process := startReadinessTestProcess(t, cfg, server)
-	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
+	if err := process.CheckEffectiveReady(context.Background(), time.Second, process.GetConfig()); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("extra roster error = %v, want a foreign control API", err)
 	}
 }
@@ -153,7 +154,7 @@ func TestCheckReadyRejectsRotatedCredential(t *testing.T) {
 		"users": {{Email: readinessTestEmail, Secret: "99999999-9999-4999-8999-999999999999"}},
 	})
 	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port), server)
-	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
+	if err := process.CheckEffectiveReady(context.Background(), time.Second, process.GetConfig()); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("rotated credential error = %v, want a foreign control API", err)
 	}
 }
@@ -167,11 +168,11 @@ func TestCheckReadyRequiresNonUserHandlers(t *testing.T) {
 		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
 		{Tag: "relay", Port: 12347, Protocol: "socks", Settings: []byte(`{"auth":"noauth"}`)},
 	}}, server)
-	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
+	if err := process.CheckEffectiveReady(context.Background(), time.Second, process.GetConfig()); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("missing SOCKS handler: %v", err)
 	}
 	server.Set("relay")
-	if err := process.CheckReady(context.Background(), time.Second); err != nil {
+	if err := process.CheckEffectiveReady(context.Background(), time.Second, process.GetConfig()); err != nil {
 		t.Fatalf("registered SOCKS handler: %v", err)
 	}
 }
@@ -196,7 +197,7 @@ func TestCheckReadyRequiresMasqueAccount(t *testing.T) {
 			}
 		}
 		server.Set("masque", user)
-		err := process.CheckReady(t.Context(), time.Second)
+		err := process.CheckEffectiveReady(t.Context(), time.Second, process.GetConfig())
 		if password == "fresh" && err != nil || password != "fresh" && !errors.Is(err, errForeignControlAPI) {
 			t.Fatalf("unexpected MASQUE readiness: %v", err)
 		}
@@ -230,12 +231,12 @@ func TestCheckReadyRequiresEveryWireGuardDevice(t *testing.T) {
 		{a, asUser(second, "10.0.0.2/32", "", "25")},
 	} {
 		server.Set("wg", roster...)
-		if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+		if err := process.CheckEffectiveReady(t.Context(), time.Second, process.GetConfig()); !errors.Is(err, errForeignControlAPI) {
 			t.Fatalf("incorrect device roster accepted: %v", err)
 		}
 	}
 	server.Set("wg", b, a)
-	if err := process.CheckReady(t.Context(), time.Second); err != nil {
+	if err := process.CheckEffectiveReady(t.Context(), time.Second, process.GetConfig()); err != nil {
 		t.Fatalf("valid device roster rejected: %v", err)
 	}
 }
@@ -251,20 +252,27 @@ func TestCheckReadyRejectsForeignGenerationAndListenerDrift(t *testing.T) {
 	cfg := readinessTestConfig(t, server.Port)
 	cfg.InboundConfigs = append(cfg.InboundConfigs, InboundConfig{Tag: "relay", Port: 12347, Protocol: "socks", Settings: []byte(`{"auth":"noauth"}`)})
 	process := startReadinessTestProcess(t, cfg, nil)
-	if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+	if err := process.CheckEffectiveReady(t.Context(), time.Second, process.GetConfig()); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("foreign generation: %v", err)
 	}
 	server.UseLaunchConfig(GetConfigPath())
-	if err := process.CheckReady(t.Context(), time.Second); err != nil {
+	if err := process.CheckEffectiveReady(t.Context(), time.Second, process.GetConfig()); err != nil {
 		t.Fatalf("expected ready child: %v", err)
 	}
+	if goruntime.GOOS == "linux" {
+		err := process.CheckReady(t.Context(), 300*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "no matching live socket") {
+			t.Fatalf("a live shell with metadata but no owned socket satisfied readiness: %v", err)
+		}
+	}
+
 	server.Set("revoked")
-	if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+	if err := process.CheckEffectiveReady(t.Context(), time.Second, process.GetConfig()); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("unexpected listener: %v", err)
 	}
 	server.Remove("revoked")
 	server.OverrideListenerPort("relay", 12348)
-	if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+	if err := process.CheckEffectiveReady(t.Context(), time.Second, process.GetConfig()); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("wrong relay port: %v", err)
 	}
 }

@@ -419,6 +419,7 @@ func (s *XrayService) restoreCheckpointConfig(cfg *xray.Config, file *xrayCheckp
 	if recovery == nil {
 		return nil, nil
 	}
+	sample := sampleCheckpointStamp(recovery)
 	if err := s.verifyStartedXray(recovery); err != nil {
 		return nil, fmt.Errorf("restore Xray checkpoint: %w", err)
 	}
@@ -427,6 +428,9 @@ func (s *XrayService) restoreCheckpointConfig(cfg *xray.Config, file *xrayCheckp
 		return recovery, err
 	}
 	checkpointReadyCore.Store(recovery)
+	if sample.stillCurrent() {
+		savedCheckpoint.Store(&sample)
+	}
 	return recovery, nil
 }
 
