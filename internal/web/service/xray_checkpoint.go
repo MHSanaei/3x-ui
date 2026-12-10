@@ -203,6 +203,7 @@ func (s *XrayService) restoreXrayCheckpoint(event *xray.LifecycleEvent) (*xray.P
 		return nil, err
 	}
 	if err := xray.PreflightConfig(cfg); err != nil {
+		invalidateXrayCheckpoint()
 		return nil, fmt.Errorf("%w: core refused the checkpoint", errXrayCheckpointForeign)
 	}
 	restored, err := s.restoreCheckpointConfig(cfg, file, event)
