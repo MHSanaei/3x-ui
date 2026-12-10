@@ -19,6 +19,7 @@ import (
 var (
 	sessionDropMu           sync.Mutex
 	pendingXraySessionDrop  atomic.Bool
+	pendingDropProcess      atomic.Pointer[xray.Process]
 	sessionDropRequestedGen atomic.Uint64
 	sessionDropCoveredGen   atomic.Uint64
 
@@ -36,8 +37,18 @@ func markSessionDropPending() uint64 {
 	sessionDropMu.Lock()
 	defer sessionDropMu.Unlock()
 	gen := sessionDropRequestedGen.Add(1)
+	pendingDropProcess.Store(currentXrayProcess())
 	pendingXraySessionDrop.Store(true)
 	return gen
+}
+
+// sessionCutoffFor reports a requested drop that this core still serves.
+// A request made for a replaced core is stale: its sessions ended with it.
+func sessionCutoffFor(process *xray.Process) bool {
+	if process == nil || !pendingXraySessionDrop.Load() {
+		return false
+	}
+	return pendingDropProcess.Load() == process
 }
 
 // consumePendingSessionDrop atomically consumes pendingXraySessionDrop and returns the
@@ -67,6 +78,7 @@ func markSessionDropCovered(preRestartGen uint64) {
 	}
 	if sessionDropRequestedGen.Load() <= sessionDropCoveredGen.Load() {
 		pendingXraySessionDrop.Store(false)
+		pendingDropProcess.Store(nil)
 	}
 }
 

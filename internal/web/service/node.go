@@ -132,7 +132,10 @@ func decryptToken(n *model.Node) {
 // ListOperational returns nodes ordered by id with decrypted API tokens,
 // skipping dashboard inbound and client statistics queries.
 func (s *NodeService) ListOperational() ([]*model.Node, error) {
-	db := database.GetDB()
+	return listOperationalNodes(database.GetDB())
+}
+
+func listOperationalNodes(db *gorm.DB) ([]*model.Node, error) {
 	var nodes []*model.Node
 	err := db.Model(model.Node{}).Order("id asc").Find(&nodes).Error
 	if err != nil || len(nodes) == 0 {
@@ -760,6 +763,12 @@ func (s *NodeService) Delete(id int) error {
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingClientDelete{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientReplica{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodePendingReplicaRetirement{}).Error; err != nil {
+			return err
+		}
 		guids := []string{synthNodeGuid(id)}
 		if n.Guid != "" {
 			guids = append(guids, n.Guid)
@@ -771,6 +780,7 @@ func (s *NodeService) Delete(id int) error {
 	}); err != nil {
 		return err
 	}
+	clearNodeReplicaRetirementHint(id)
 	invalidateNodeHealthEnrollment(id)
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
@@ -898,8 +908,8 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	db := database.GetDB()
 	var old model.Node
-	if p.Guid != "" {
-		if err := db.Select("guid", "uptime_secs").First(&old, id).Error; err != nil {
+	if p.Guid != "" || p.Status == "online" {
+		if err := db.Select("guid", "uptime_secs", "status", "panel_version").First(&old, id).Error; err != nil {
 			return err
 		}
 	}
@@ -945,6 +955,9 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	}
 	if mgr := runtime.GetManager(); mgr != nil && peerChanged {
 		mgr.InvalidateNodeSnapshot(id)
+	}
+	if p.Status == "online" && (old.Status != "online" || peerChanged || (p.PanelVersion != "" && p.PanelVersion != old.PanelVersion)) {
+		RearmNodeReplicaRetirements(id)
 	}
 	if p.Status == "online" {
 		now := time.Unix(p.LastHeartbeat, 0)

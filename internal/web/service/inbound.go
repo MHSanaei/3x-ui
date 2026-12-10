@@ -42,6 +42,18 @@ type InboundService struct {
 	// FromNodeSync marks a master push: the row was validated where the operator
 	// acted, and a node that refuses it only falls out of sync.
 	FromNodeSync bool
+	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
+	MasterGuid string
+	// WriteOrigin specifies who initiated an inbound write for provenance transitions.
+	WriteOrigin ClientWriteOrigin
+}
+
+func (s *InboundService) clientSyncService() *ClientService {
+	cs := s.clientService
+	cs.FromNodeSync = s.FromNodeSync
+	cs.MasterGuid = s.MasterGuid
+	cs.WriteOrigin = s.WriteOrigin
+	return &cs
 }
 
 func normalizeTrafficResetDay(day int) int {
@@ -447,41 +459,86 @@ func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundO
 	return catalog, err
 }
 
+type inboundOptionRow struct {
+	Id                int    `gorm:"column:id"`
+	Remark            string `gorm:"column:remark"`
+	Tag               string `gorm:"column:tag"`
+	Protocol          string `gorm:"column:protocol"`
+	Port              int    `gorm:"column:port"`
+	Enable            bool   `gorm:"column:enable"`
+	Listen            string `gorm:"column:listen"`
+	ShareAddr         string `gorm:"column:share_addr"`
+	ShareAddrStrategy string `gorm:"column:share_addr_strategy"`
+	NodeId            *int   `gorm:"column:node_id"`
+	NodeAddress       string `gorm:"column:node_address"`
+	DisableFlow       bool   `gorm:"column:disable_flow"`
+	SnapshotRevision  string `gorm:"column:snapshot_revision"`
+	StreamSettings    string `gorm:"column:stream_settings"`
+	Settings          string `gorm:"column:settings"`
+}
+
+const inboundOptionColumns = "inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow, inbounds.snapshot_revision"
+
+// GetInboundOptions reads the settings blobs only for inbounds whose structural
+// revision it has not derived hints for yet; row metadata is read on every call.
 func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) {
 	db := database.GetDB()
-	var rows []struct {
-		Id                int    `gorm:"column:id"`
-		Remark            string `gorm:"column:remark"`
-		Tag               string `gorm:"column:tag"`
-		Protocol          string `gorm:"column:protocol"`
-		Port              int    `gorm:"column:port"`
-		Enable            bool   `gorm:"column:enable"`
-		StreamSettings    string `gorm:"column:stream_settings"`
-		Settings          string `gorm:"column:settings"`
-		Listen            string `gorm:"column:listen"`
-		ShareAddr         string `gorm:"column:share_addr"`
-		ShareAddrStrategy string `gorm:"column:share_addr_strategy"`
-		NodeId            *int   `gorm:"column:node_id"`
-		NodeAddress       string `gorm:"column:node_address"`
-		DisableFlow       bool   `gorm:"column:disable_flow"`
+	userRows := func(columns string) *gorm.DB {
+		return db.Table("inbounds").
+			Select(columns).
+			Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id").
+			Where("inbounds.user_id = ?", userId)
 	}
-	err := db.Table("inbounds").
-		Select("inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.stream_settings, inbounds.settings, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.node_id, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow").
-		Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id").
-		Where("inbounds.user_id = ?", userId).
+	var rows []inboundOptionRow
+	err := userRows(inboundOptionColumns).
 		Order(inboundListOrderSQL(s.listOrder(), "inbounds")).
 		Scan(&rows).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+
+	hints := make(map[int]inboundOptionHints, len(rows))
+	var missing []int
+	for _, r := range rows {
+		if cached, ok := cachedInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}); ok {
+			hints[r.Id] = cached
+		} else {
+			missing = append(missing, r.Id)
+		}
+	}
+	// A miss takes the whole row from the later read, so its metadata and hints
+	// share a revision; a row removed between the reads drops out of the list.
+	reread := make(map[int]inboundOptionRow, len(missing))
+	for _, ids := range chunkInts(missing, sqlInChunk) {
+		var full []inboundOptionRow
+		if err := userRows(inboundOptionColumns+", inbounds.stream_settings, inbounds.settings").
+			Where("inbounds.id IN ?", ids).
+			Scan(&full).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range full {
+			derived := deriveInboundOptionHints(r.Protocol, r.StreamSettings, r.Settings)
+			rememberInboundOptionHints(inboundOptionHintsKey{db, r.Id, r.SnapshotRevision}, derived)
+			hints[r.Id] = derived
+			r.StreamSettings, r.Settings = "", ""
+			reread[r.Id] = r
+		}
+	}
+
 	out := make([]InboundOption, 0, len(rows))
 	for _, r := range rows {
-		wg := inboundWireguardHints(r.Protocol, r.Settings)
-		netHint, secHint := inboundStreamHints(r.Protocol, r.StreamSettings, r.Settings)
+		h, ok := hints[r.Id]
+		if !ok {
+			continue
+		}
+		if fresh, missed := reread[r.Id]; missed {
+			r = fresh
+		}
 		shareAddrStrategy := r.ShareAddrStrategy
 		if shareAddrStrategy == "node" {
 			shareAddrStrategy = ""
 		}
+		awgServer, tuicServer := h.serverBlocks()
 		out = append(out, InboundOption{
 			Id:                 r.Id,
 			Remark:             r.Remark,
@@ -489,17 +546,17 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			Protocol:           r.Protocol,
 			Port:               r.Port,
 			Enable:             r.Enable,
-			Network:            netHint,
-			Security:           secHint,
-			TlsFlowCapable:     !r.DisableFlow && inboundCanEnableTlsFlow(r.Protocol, r.StreamSettings, r.Settings),
-			SsMethod:           inboundShadowsocksMethod(r.Protocol, r.Settings),
-			WgPublicKey:        wg.PublicKey,
-			WgMtu:              wg.MTU,
-			WgDns:              wg.DNS,
-			WgClientAllowedIPs: wg.ClientAllowedIPs,
-			MtprotoDomain:      inboundMtprotoDomain(r.Protocol, r.Settings),
-			AwgServer:          inboundAmneziaWGServer(r.Protocol, r.Settings),
-			TuicServer:         inboundTuicServer(r.Protocol, r.Settings),
+			Network:            h.network,
+			Security:           h.security,
+			TlsFlowCapable:     !r.DisableFlow && h.tlsFlowCapable,
+			SsMethod:           h.ssMethod,
+			WgPublicKey:        h.wireguard.PublicKey,
+			WgMtu:              h.wireguard.MTU,
+			WgDns:              h.wireguard.DNS,
+			WgClientAllowedIPs: h.wireguard.ClientAllowedIPs,
+			MtprotoDomain:      h.mtprotoDomain,
+			AwgServer:          awgServer,
+			TuicServer:         tuicServer,
 			NodeId:             r.NodeId,
 			NodeAddress:        r.NodeAddress,
 			Listen:             r.Listen,
@@ -642,14 +699,20 @@ func inboundMtprotoDomain(protocol string, settings string) string {
 
 // GetAllInbounds retrieves all inbounds with client stats.
 func (s *InboundService) GetAllInbounds() ([]*model.Inbound, error) {
-	db := database.GetDB()
+	return s.getAllInbounds(database.GetDB(), false)
+}
+
+func (s *InboundService) getAllInbounds(db *gorm.DB, requireComplete bool) ([]*model.Inbound, error) {
 	var inbounds []*model.Inbound
 	err := db.Model(model.Inbound{}).Find(&inbounds).Error
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err != nil && (requireComplete || !errors.Is(err, gorm.ErrRecordNotFound)) {
 		return nil, err
+	}
+	if requireComplete {
+		return inbounds, s.enrichClientStatsComplete(db, inbounds)
 	}
 	s.enrichClientStats(db, inbounds)
 	return inbounds, nil
@@ -1577,7 +1640,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 				return err
 			}
 		}
-		if err := s.clientService.SyncInbound(tx, inbound.Id, clients); err != nil {
+		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, clients); err != nil {
 			return err
 		}
 		if _, err := database.CreateHostsFromExternalProxy(tx, inbound.Id, inbound.StreamSettings); err != nil {
@@ -2418,7 +2481,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				needRestart = true
 			}
 		}
-		if err := s.clientService.SyncInbound(tx, oldInbound.Id, newClients); err != nil {
+		if err := s.clientSyncService().SyncInbound(tx, oldInbound.Id, newClients); err != nil {
 			return err
 		}
 		if oldInbound.NodeID != nil {

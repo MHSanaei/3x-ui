@@ -210,10 +210,17 @@ type process struct {
 	servedEmails           map[string]struct{}
 	servedEmailLimit       int
 	servedEmailsIncomplete bool
-	configPath             string // if set, use this path instead of GetConfigPath() and remove on Stop
-	logWriter              *LogWriter
-	exitErr                error
-	startTime              time.Time
+	// liveAuthorization is initialized on the first runtime credential edit
+	// and thereafter follows API results independently of the config snapshot.
+	liveAuthorization     runtimeAuthorization
+	authorizationRevision uint64
+	authorizationGrants   int
+	authorizationLimit    int
+	authorizationUnknown  bool
+	configPath            string // if set, use this path instead of GetConfigPath() and remove on Stop
+	logWriter             *LogWriter
+	exitErr               error
+	startTime             time.Time
 
 	intentionalStop atomic.Bool
 }
@@ -260,6 +267,7 @@ func newProcess(config *Config) *process {
 	return &process{
 		version:          "Unknown",
 		config:           config,
+		apiPort:          configAPIPort(config),
 		servedEmails:     emails,
 		servedEmailLimit: len(emails) + maxAdditionalServedEmails,
 		logWriter:        NewLogWriter(),
@@ -296,6 +304,28 @@ func (p *process) IsRunning() bool {
 		}
 	}
 	return true
+}
+
+// CheckStartup observes the child for a short startup window. It detects early
+// exits independently of whether starting the OS process succeeded.
+func (p *process) CheckStartup(window time.Duration) error {
+	p.mu.RLock()
+	done := p.done
+	p.mu.RUnlock()
+	if done == nil {
+		return errors.New("Xray process did not start")
+	}
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return errors.New("Xray exited during startup")
+	case <-timer.C:
+		if !p.IsRunning() {
+			return errors.New("Xray exited during startup")
+		}
+		return nil
+	}
 }
 
 // GetErr returns the last error encountered by the Xray process.
@@ -344,6 +374,7 @@ func (p *Process) GetConfig() *Config {
 func (p *Process) SetConfig(config *Config) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// A hot diff can leave users added outside its snapshot untouched.
 	p.config = config
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(ClientEmails(config))
@@ -369,6 +400,11 @@ func (p *Process) RecordServedInbound(inbound *InboundConfig) {
 	defer p.mu.Unlock()
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+	}
+	for email, user := range handlerAuthorization(inbound) {
+		for _, key := range user.keys {
+			p.noteAuthorizationGrantLocked(inbound.Tag, email, key)
+		}
 	}
 }
 
@@ -428,6 +464,18 @@ func (p *process) recordServedEmailLocked(email string) {
 // reconcile compares against it instead of adding the tag a second time.
 func (p *Process) PutInbound(inbound *InboundConfig) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		if p.liveAuthorization != nil {
+			users := handlerAuthorization(inbound)
+			for email := range users {
+				p.bumpAuthorizationRevision(users, email)
+			}
+			prior := grantCount(p.liveAuthorization[inbound.Tag])
+			p.liveAuthorization[inbound.Tag] = users
+			p.adjustAuthorizationGrantsLocked(grantCount(users) - prior)
+		}
+		if !p.servedEmailsIncomplete {
+			p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+		}
 		for i := range inbounds {
 			if inbounds[i].Tag == inbound.Tag {
 				inbounds[i] = *inbound
@@ -436,12 +484,12 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 		}
 		return append(inbounds, *inbound)
 	})
-	p.RecordServedInbound(inbound)
 }
 
 // DropInbound records that a runtime op removed the tag's inbound from the running core.
 func (p *Process) DropInbound(tag string) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		p.forgetInboundAuthorizationLocked(tag)
 		return slices.DeleteFunc(inbounds, func(inbound InboundConfig) bool { return inbound.Tag == tag })
 	})
 }
@@ -877,16 +925,20 @@ func (p *Process) GetUptime() uint64 {
 
 // refreshAPIPort updates the API port from the inbound configs.
 func (p *process) refreshAPIPort() {
-	port := 0
-	for _, inbound := range p.config.InboundConfigs {
-		if inbound.Tag == "api" {
-			port = inbound.Port
-			break
+	p.mu.Lock()
+	p.apiPort = configAPIPort(p.config)
+	p.mu.Unlock()
+}
+
+func configAPIPort(config *Config) int {
+	if config != nil {
+		for _, inbound := range config.InboundConfigs {
+			if inbound.Tag == "api" {
+				return inbound.Port
+			}
 		}
 	}
-	p.mu.Lock()
-	p.apiPort = port
-	p.mu.Unlock()
+	return 0
 }
 
 // xrayCheckTimeout bounds `run -test`, which loads the config and its geo files but opens
@@ -896,6 +948,16 @@ const xrayCheckTimeout = 30 * time.Second
 // CheckConfig runs the core at binaryPath in test mode against cfg. Updates call it first,
 // so a core that rejects cfg never replaces the running one.
 func CheckConfig(binaryPath string, cfg *Config) error {
+	return checkConfig(binaryPath, cfg, true)
+}
+
+// PreflightConfig runs the installed core's config test without retaining
+// process diagnostics, which can include configuration or credential details.
+func PreflightConfig(cfg *Config) error {
+	return checkConfig(GetBinaryPath(), cfg, false)
+}
+
+func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	// The test run builds every outbound. A kernel-TUN WireGuard one would add a second wg
 	// device and IPv6 policy rules to the host, and the run exits without removing the rules.
 	checked := *cfg
@@ -919,7 +981,11 @@ func CheckConfig(binaryPath string, cfg *Config) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name()).CombinedOutput()
+	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
+	if !diagnostics {
+		return cmd.Run()
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}
@@ -943,10 +1009,22 @@ func (p *process) refreshVersion() {
 }
 
 // Start launches the Xray process with the current configuration.
-func (p *process) Start() (err error) {
+func (p *process) Start() error {
+	return p.StartFenced(nil)
+}
+
+// StartFenced lets recovery authorize config publication and OS process launch
+// together. Preparation and the subsequent version probe stay outside the fence.
+func (p *process) StartFenced(fence func(launch func() error) error) (err error) {
 	if p.IsRunning() {
 		return errors.New("xray is already running")
 	}
+	p.mu.Lock()
+	p.liveAuthorization = nil
+	p.authorizationGrants = 0
+	p.authorizationLimit = 0
+	p.authorizationUnknown = false
+	p.mu.Unlock()
 
 	defer func() {
 		if err != nil {
@@ -969,16 +1047,20 @@ func (p *process) Start() (err error) {
 	if p.configPath != "" {
 		configPath = p.configPath
 	}
-	err = writeFileAtomic(configPath, data, 0o600)
-	if err != nil {
-		return common.NewErrorf("Failed to write configuration file: %v", err)
+	launch := func() error {
+		if err := writeFileAtomic(configPath, data, 0o600); err != nil {
+			return common.NewErrorf("Failed to write configuration file: %v", err)
+		}
+		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
+		cmd.Stdout = p.logWriter
+		cmd.Stderr = p.logWriter
+		return p.startCommand(cmd)
 	}
-
-	cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
-	cmd.Stdout = p.logWriter
-	cmd.Stderr = p.logWriter
-
-	err = p.startCommand(cmd)
+	if fence == nil {
+		err = launch()
+	} else {
+		err = fence(launch)
+	}
 	if err != nil {
 		return err
 	}

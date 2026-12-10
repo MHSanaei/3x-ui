@@ -81,6 +81,7 @@ func TestTuicNewAccountWaitsForItsRoutingPolicy(t *testing.T) {
 	router["rules"] = append(router["rules"].([]any), map[string]any{"type": "field", "user": []string{"new@test"}, "outboundTag": "blocked"})
 	after.RouterConfig = mustJSON(t, router)
 	process := xray.NewTestProcess(&snapshot, filepath.Join(t.TempDir(), "config.json"))
+	_ = process.ConfirmUserRemoval("api", "unmatched")
 	done := make(chan error, 1)
 	completed := make(chan struct{})
 	go func() { defer close(completed); _, err := (&XrayService{}).tryHotApply(process, &after); done <- err }()
@@ -121,6 +122,12 @@ func TestTuicNewAccountWaitsForItsRoutingPolicy(t *testing.T) {
 	}
 	if !process.GetConfig().Equals(&after) {
 		t.Fatal("failed routing reload advanced the running snapshot")
+	}
+	if lost, outside := process.AuthorizationLoss(&after, true); lost || outside {
+		t.Fatal("verified rollback left the rejected relay grant in memory")
+	}
+	if lost, _ := process.AuthorizationLoss(&failed, false); !lost {
+		t.Fatal("rollback failed to restore evidence of the previous relay account")
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()

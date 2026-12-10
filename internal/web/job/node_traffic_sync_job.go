@@ -76,6 +76,8 @@ type NodeTrafficSyncJob struct {
 	inFlight, nextNode         int
 	configs                    map[int]*nodeConfigPollState
 	configInFlight, nextConfig int
+	retirements                map[int]*nodeReplicaRetireState
+	retireInFlight, nextRetire int
 	fences                     map[int]*service.NodeConfigFence
 	maintaining, publishing    bool
 	hadNodes                   bool
@@ -112,7 +114,8 @@ func NewNodeTrafficSyncJob() *NodeTrafficSyncJob {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &NodeTrafficSyncJob{
 		ctx: ctx, cancel: cancel, polls: make(map[int]*nodePollState),
-		configs: make(map[int]*nodeConfigPollState), fences: make(map[int]*service.NodeConfigFence),
+		configs: make(map[int]*nodeConfigPollState), retirements: make(map[int]*nodeReplicaRetireState),
+		fences: make(map[int]*service.NodeConfigFence),
 	}
 }
 
@@ -169,8 +172,17 @@ func (j *NodeTrafficSyncJob) Run() {
 			delete(j.configs, id)
 		}
 	}
+	for id, retire := range j.retirements {
+		node := present[id]
+		if retire.busy && !sameActiveNode(retire.node, node) {
+			retire.cancel()
+		}
+		if !retire.busy && node == nil {
+			delete(j.retirements, id)
+		}
+	}
 	for id := range j.fences {
-		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil {
+		if present[id] == nil && j.polls[id] == nil && j.configs[id] == nil && j.retirements[id] == nil {
 			delete(j.fences, id)
 		}
 	}
@@ -206,6 +218,7 @@ func (j *NodeTrafficSyncJob) Run() {
 
 	now := time.Now()
 	j.dispatchConfig(mgr, nodes, now)
+	j.dispatchReplicaRetirements(mgr, nodes, now)
 	for remaining := len(nodes); remaining > 0 && j.inFlight < nodeTrafficSyncConcurrency; remaining-- {
 		j.nextNode %= len(nodes)
 		node := nodes[j.nextNode]

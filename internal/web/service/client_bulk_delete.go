@@ -201,6 +201,7 @@ func (p *bulkDeletePlan) finalize(candidates []string, keepTraffic bool, skipped
 		return 0, nil
 	}
 	var deletedEmails []string
+	var promotedReplicaNodes []int
 	err := runSerializedTxThen(func(tx *gorm.DB) error {
 		records, err := p.load(tx, candidates)
 		if err != nil {
@@ -240,6 +241,10 @@ func (p *bulkDeletePlan) finalize(candidates []string, keepTraffic bool, skipped
 		if len(ids) == 0 {
 			return nil
 		}
+		promotedReplicaNodes, err = promoteClientReplicaRetirementsTx(tx, ids)
+		if err != nil {
+			return err
+		}
 		if err := adjustGroupBaselinesForRemovedTraffic(tx, deletedEmails); err != nil {
 			return err
 		}
@@ -262,7 +267,10 @@ func (p *bulkDeletePlan) finalize(candidates []string, keepTraffic bool, skipped
 			return nil
 		}
 		return deleteFinalOrphanTraffic(tx, deletedEmails)
-	}, func() { tombstoneClientEmails(deletedEmails) })
+	}, func() {
+		tombstoneClientEmails(deletedEmails)
+		NotifyReplicaRetirementsPending(promotedReplicaNodes...)
+	})
 	if err != nil {
 		return 0, err
 	}

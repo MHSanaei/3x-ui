@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -115,7 +116,10 @@ func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) er
 			}
 		}
 	}
-	return tx.Model(&inbound).Updates(map[string]any{"node_id": nodeID, "origin_node_guid": destination.Guid}).Error
+	if err := tx.Model(&inbound).Updates(map[string]any{"node_id": nodeID, "origin_node_guid": destination.Guid}).Error; err != nil {
+		return err
+	}
+	return database.RecordInboundMoveReplicaChangeTx(tx, job.InboundID, job.SourceNodeID, job.DestinationNodeID)
 }
 
 func inboundNodeID(id *int) int {

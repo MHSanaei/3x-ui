@@ -67,6 +67,58 @@ func (d *HotDiff) DropsUsers() bool {
 	return false
 }
 
+// DropsServedClients reports whether newCfg stops authorizing a client oldCfg
+// served, even when the rest of the change has no hot-apply path.
+func DropsServedClients(oldCfg, newCfg *Config) bool {
+	if oldCfg == nil || newCfg == nil {
+		return false
+	}
+	if newByTag, tagged := inboundsByTag(newCfg.InboundConfigs); tagged {
+		for i := range oldCfg.InboundConfigs {
+			oldIb := &oldCfg.InboundConfigs[i]
+			if oldIb.TuicRelay {
+				continue
+			}
+			newIb, exists := newByTag[oldIb.Tag]
+			if !exists {
+				// A removed handler ends its clients' sessions even when another
+				// handler still serves the email; an equivalent handler is a rename.
+				if len(InboundClientEmails(oldIb)) > 0 && !hasEquivalentHandler(oldIb, newCfg.InboundConfigs) {
+					return true
+				}
+				continue
+			}
+			if inboundEqualNormalized(oldIb, newIb) {
+				continue
+			}
+			if len(droppedClients(oldIb, newIb)) > 0 {
+				return true
+			}
+		}
+	}
+	newEmails := ClientEmails(newCfg)
+	for email := range ClientEmails(oldCfg) {
+		if _, served := newEmails[email]; !served {
+			return true
+		}
+	}
+	return false
+}
+
+// hasEquivalentHandler recognizes a renamed inbound: same listener and clients under another tag.
+func hasEquivalentHandler(old *InboundConfig, inbounds []InboundConfig) bool {
+	candidate := *old
+	candidate.Tag = ""
+	for i := range inbounds {
+		other := inbounds[i]
+		other.Tag = ""
+		if inboundEqualNormalized(&candidate, &other) {
+			return true
+		}
+	}
+	return false
+}
+
 // Empty reports whether the diff contains no operations.
 func (d *HotDiff) Empty() bool {
 	return len(d.TuicRelayChanges) == 0 && len(d.RemovedInboundTags) == 0 &&
