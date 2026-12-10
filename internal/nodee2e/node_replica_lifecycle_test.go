@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -121,9 +122,9 @@ func TestNodeReplicaLifecycleRetiresDetachedManagedClients(t *testing.T) {
 		t.Fatalf("delOrphans = %+v err=%v, want deleted=1", orphanRes, err)
 	}
 
-	// Verify slave conditionally retires all four explicitly deleted managed replicas
-	// while retaining standalone, imported, reattached, and still-alive detached clients.
-	eventually(t, settleTimeout, "slave retires explicitly deleted managed replicas", func() (bool, string) {
+	// Verify slave conditionally retires all four explicitly deleted managed replicas.
+	// Allow headroom for slave's 30s coalesced post-detach Xray restart cadence.
+	eventually(t, 60*time.Second, "slave retires explicitly deleted managed replicas", func() (bool, string) {
 		for _, gone := range []string{singleDel, orphanDel, bulkDel, inboundDel} {
 			res, err := slave.try(http.MethodGet, "/panel/api/clients/get/"+gone, nil)
 			if err != nil || res.Success {

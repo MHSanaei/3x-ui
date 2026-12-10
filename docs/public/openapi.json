@@ -14552,7 +14552,7 @@
             "name": "includeSummary",
             "in": "query",
             "required": false,
-            "description": "Include aggregate classification counts and retirement diagnostics (default true).",
+            "description": "Include aggregate classification counts and retirement diagnostics (defaults to true when afterId is 0, false on subsequent pages).",
             "schema": {
               "type": "boolean"
             }

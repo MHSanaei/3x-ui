@@ -48,6 +48,8 @@ type ClientService struct {
 	FromNodeSync bool
 	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
 	MasterGuid string
+	// LocalOperator marks an explicit local operator mutation that may claim a replica.
+	LocalOperator bool
 }
 
 // ErrClientNotInInbound is returned (wrapped) when a client cannot be located

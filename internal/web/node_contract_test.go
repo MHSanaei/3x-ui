@@ -661,7 +661,7 @@ func TestMasterNodeContract(t *testing.T) {
 				}, nil},
 				{"Conditional replica retirement advertises capability and verifies absent targets without treating unavailable runtime as complete", []string{"SupportsConditionalReplicaRetire", "RetireManagedReplica"}, func() error {
 					if supported, err := master.SupportsConditionalReplicaRetire(ctx, false); err != nil || !supported {
-						return fmt.Errorf("receiver did not advertise conditional replica retirement: supported=%t err=%v", supported, err)
+						return fmt.Errorf("receiver did not advertise conditional replica retirement: supported=%t err=%w", supported, err)
 					}
 					result, err := master.RetireManagedReplica(ctx, runtime.RetireReplicaRequest{
 						Email:      "c2",

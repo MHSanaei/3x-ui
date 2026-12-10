@@ -14,9 +14,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
-// RetireManagedReplica conditionally retires an unattached receiver client row
-// only when durable upstream ownership, frozen original identity, and zero
-// surviving memberships all hold under the serialized writer and parent lock.
+// RetireManagedReplica retires an unattached receiver client only when master
+// ownership, frozen original identity, and zero memberships hold under lock.
 func (s *ClientService) RetireManagedReplica(ctx context.Context, req runtime.RetireReplicaRequest) (downstreamPending bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err

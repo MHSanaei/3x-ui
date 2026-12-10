@@ -14,9 +14,8 @@ const (
 	NodeClientReplicaStateDetached = "detached"
 )
 
-// NodeClientReplica tracks a master-managed client replica assigned to a peer node
-// so detaching the last desired link preserves the former-peer association and
-// original portable identity until explicit master deletion.
+// NodeClientReplica tracks a master-managed client replica on a peer node so
+// detaching its last desired link preserves peer identity until final delete.
 type NodeClientReplica struct {
 	NodeId        int    `gorm:"primaryKey;autoIncrement:false;index:idx_node_client_replica_node_state,priority:1;index:idx_node_client_replica_node_email,priority:1"`
 	ClientId      int    `gorm:"primaryKey;autoIncrement:false;index:idx_node_client_replica_client"`
@@ -32,9 +31,8 @@ type NodeClientReplica struct {
 
 func (NodeClientReplica) TableName() string { return "node_client_replicas" }
 
-// NodePendingReplicaRetirement tracks a scoped conditional replica retirement queued
-// on explicit final master deletion for a former peer. Unlike NodePendingClientDelete,
-// it runs after detach/reconcile convergence and never blocks config reconciliation.
+// NodePendingReplicaRetirement tracks scoped conditional replica cleanup queued
+// on final master delete; it runs after convergence without blocking config sync.
 type NodePendingReplicaRetirement struct {
 	NodeId        int    `gorm:"primaryKey;autoIncrement:false;index:idx_node_replica_retire_due,priority:1;index:idx_node_replica_retire_state_node,priority:2"`
 	Email         string `gorm:"primaryKey;index:idx_node_replica_retire_due,priority:4;index:idx_node_replica_retire_email"`

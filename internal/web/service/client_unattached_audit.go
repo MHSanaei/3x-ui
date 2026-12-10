@@ -73,10 +73,8 @@ type unattachedAuditScanRow struct {
 	HasPendingReplicaRetirement bool
 }
 
-// AuditUnattachedClients performs a strictly read-only, bounded keyset-paginated
-// classification of unattached client records. Historical rows lacking explicit
-// provenance are always separated as unknown_historical and never assumed eligible
-// for deletion from age, enable flag, or traffic absence.
+// AuditUnattachedClients returns a read-only, keyset-paginated classification
+// of unattached clients, keeping unmarked historical rows separate.
 func (s *ClientService) AuditUnattachedClients(ctx context.Context, p UnattachedClientAuditParams) (*UnattachedClientAuditReport, error) {
 	if p.AfterID < 0 {
 		return nil, errors.New("afterId must be non-negative")
@@ -190,11 +188,10 @@ func buildUnattachedAuditSummary(ctx context.Context, db *gorm.DB) (*UnattachedC
 		}
 		var batch []unattachedAuditScanRow
 		if err := db.Table("clients").
-			Select("clients.id, clients.created_at, clients.enable, clients.sync_orphaned_at, "+
+			Select("clients.id, clients.enable, clients.sync_orphaned_at, "+
 				"clients.replica_owner_guid, clients.replica_provenance, "+
 				"EXISTS (SELECT 1 FROM client_traffics ct WHERE ct.email = clients.email) AS has_traffic, "+
-				"EXISTS (SELECT 1 FROM node_pending_client_deletes npd WHERE npd.email = clients.email) AS has_pending_delete, "+
-				"EXISTS (SELECT 1 FROM node_pending_replica_retirements npr WHERE npr.email = clients.email) AS has_pending_replica_retirement").
+				"(clients.replica_owner_guid <> '' AND EXISTS (SELECT 1 FROM node_pending_replica_retirements npr WHERE npr.email = clients.email)) AS has_pending_replica_retirement").
 			Where("clients.id > ? AND clients.id <= ?", cursor, highWater).
 			Where(noClientMembership).
 			Order("clients.id").

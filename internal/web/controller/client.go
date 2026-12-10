@@ -283,6 +283,7 @@ func (a *ClientController) create(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.LocalOperator = !clientSvc.FromNodeSync
 	needRestart, err := clientSvc.CreateWithContext(c.Request.Context(), &a.inboundService, &payload)
 	// Flagged before the error check: a partly-applied create leaves clients
 	// committed on the inbounds that succeeded, and those still need the restart.
@@ -315,6 +316,7 @@ func (a *ClientController) update(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.LocalOperator = !clientSvc.FromNodeSync
 	needRestart, err := clientSvc.UpdateByEmailJSON(&a.inboundService, email, body, inboundFilter...)
 	// Flagged before the error check: a partly-applied edit leaves the change
 	// committed on the inbounds that succeeded, and those still need the restart.
@@ -502,6 +504,7 @@ func (a *ClientController) attach(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
+	clientSvc.LocalOperator = !clientSvc.FromNodeSync
 	needRestart, err := clientSvc.AttachByEmail(&a.inboundService, email, body.InboundIds)
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
@@ -643,6 +646,7 @@ func (a *ClientController) bulkAttach(c *gin.Context) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
+	clientSvc.LocalOperator = !isMasterPush(c)
 	result, needRestart, err := clientSvc.BulkAttach(&a.inboundService, req.Emails, req.InboundIds)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -749,6 +753,7 @@ func (a *ClientController) bulkSetEnable(c *gin.Context, enable bool) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
+	clientSvc.LocalOperator = !isMasterPush(c)
 	result, needRestart, err := clientSvc.BulkSetEnable(&a.inboundService, req.Emails, enable)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -771,6 +776,7 @@ func (a *ClientController) bulkCreate(c *gin.Context) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
+	clientSvc.LocalOperator = !isMasterPush(c)
 	result, needRestart, err := clientSvc.BulkCreate(&a.inboundService, payloads)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -858,10 +864,13 @@ func (a *ClientController) delOrphans(c *gin.Context) {
 }
 
 func (a *ClientController) unattachedAudit(c *gin.Context) {
-	params := service.UnattachedClientAuditParams{IncludeSummary: true}
+	var params service.UnattachedClientAuditParams
 	if err := c.ShouldBindQuery(&params); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
+	}
+	if _, explicit := c.GetQuery("includeSummary"); !explicit {
+		params.IncludeSummary = params.AfterID == 0
 	}
 	report, err := a.clientService.AuditUnattachedClients(c.Request.Context(), params)
 	if err != nil {

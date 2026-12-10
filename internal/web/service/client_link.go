@@ -342,7 +342,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 					row.ReplicaOwnerGuid = ""
 					row.ReplicaProvenance = model.ClientReplicaProvenanceShared
 				}
-			} else if !s.FromNodeSync && node == nil && row.ReplicaOwnerGuid != "" {
+			} else if s.LocalOperator && !s.FromNodeSync && node == nil && row.ReplicaOwnerGuid != "" {
 				row.ReplicaOwnerGuid = ""
 				row.ReplicaProvenance = model.ClientReplicaProvenanceLocalClaimed
 			}

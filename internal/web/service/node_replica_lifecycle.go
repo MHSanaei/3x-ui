@@ -20,7 +20,7 @@ import (
 
 const (
 	nodeReplicaRetirePage       = 100
-	nodeReplicaRetireRetryDelay = 30 * time.Second
+	nodeReplicaRetireRetryDelay = 5 * time.Second
 	nodeReplicaRetireProbeDelay = 5 * time.Minute
 
 	replicaRetireStateUnsupported = "unsupported_peer"
@@ -182,9 +182,8 @@ func setNodeReplicaRetirementNextAt(nodeID int, nextAt time.Time) {
 	}
 }
 
-// NodeHasDueReplicaRetirements returns true when nodeID has pending or probeable
-// replica retirement work whose backoff window has elapsed. Steady-state ticks
-// perform zero SQL queries when no retirements exist.
+// NodeHasDueReplicaRetirements reports whether nodeID has due retirement work;
+// steady-state ticks perform zero SQL queries when no retirements exist.
 func NodeHasDueReplicaRetirements(nodeID int, now time.Time) bool {
 	if nodeID <= 0 {
 		return false
@@ -343,9 +342,8 @@ func refreshActiveNodeReplicasTx(tx *gorm.DB, records []*model.ClientRecord) err
 	return nil
 }
 
-// captureDetachedNodeReplicasTx transitions tracked replicas on nodeID from active
-// to detached once the client no longer holds any desired link on nodeID.
-// Un-dispatched/unconfirmed rows (never pushed while offline) are dropped cleanly.
+// captureDetachedNodeReplicasTx marks tracked peer replicas detached once the
+// last desired link on nodeID is removed, dropping never-dispatched rows.
 func captureDetachedNodeReplicasTx(tx *gorm.DB, nodeID int, clientIDs []int) error {
 	if nodeID <= 0 || len(clientIDs) == 0 {
 		return nil
@@ -607,9 +605,8 @@ func confirmObservedNodeReplicasTx(tx *gorm.DB, nodeID int, emails []string) err
 	return nil
 }
 
-// promoteClientReplicaRetirementsTx promotes verified/dispatched former-peer
-// associations for explicitly deleted master clients into scoped conditional
-// retirement work in the same final-delete transaction.
+// promoteClientReplicaRetirementsTx queues scoped conditional retirements for
+// dispatched or confirmed former-peer replicas in the final-delete transaction.
 func promoteClientReplicaRetirementsTx(tx *gorm.DB, clientIDs []int) ([]int, error) {
 	if len(clientIDs) == 0 {
 		return nil, nil
@@ -742,9 +739,8 @@ func sameNodeReplicaRetirement(db *gorm.DB, row model.NodePendingReplicaRetireme
 			row.NodeId, row.Email, row.Generation)
 }
 
-// DeliverNodeReplicaRetirements processes one bounded page of post-detach conditional
-// replica retirements for a clean peer under an exclusive node turn. Failures or
-// conflicts are recorded on the retirement rows and never mark the node config-dirty.
+// DeliverNodeReplicaRetirements processes one bounded retirement page on a clean
+// peer under an exclusive node turn without ever marking the node config-dirty.
 func (s *InboundService) DeliverNodeReplicaRetirements(ctx context.Context, rt *runtime.Remote, n *model.Node) error {
 	if rt == nil || n == nil || n.Id <= 0 {
 		return nil

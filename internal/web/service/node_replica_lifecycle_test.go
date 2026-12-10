@@ -369,19 +369,28 @@ func TestRetireManagedReplica_GuardsAndPolicies(t *testing.T) {
 		t.Fatalf("pre-existing local row err = %v, want ReplicaConflictNotOwned", err)
 	}
 
-	// 4. Master replica later locally claimed by operator (!FromNodeSync) MUST be retained.
+	// 4. Internal maintenance SyncInbound (LocalOperator=false, e.g. delayed-start
+	// activation or auto-renew) MUST preserve master replica ownership.
 	claimed := model.Client{Email: "claimed@example.test", Password: "pw", SubID: "sub-claimed", Enable: true, CreatedAt: now - 6000}
 	if err := masterSvcA.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{claimed}, nil); err != nil {
 		t.Fatalf("master create claimed: %v", err)
 	}
+	if err := localSvc.SyncInbound(nil, localInbound.Id, []model.Client{claimed}); err != nil {
+		t.Fatalf("maintenance SyncInbound: %v", err)
+	}
+	maintRec, _ := localSvc.GetRecordByEmail(db, claimed.Email)
+	if maintRec.ReplicaOwnerGuid != masterA || maintRec.ReplicaProvenance != model.ClientReplicaProvenanceMaster {
+		t.Fatalf("maintenance SyncInbound stripped provenance = (%q, %q), want (%q, master_replica)", maintRec.ReplicaOwnerGuid, maintRec.ReplicaProvenance, masterA)
+	}
 	if err := masterSvcA.ApplyInboundClientDelta(nil, localInbound.Id, nil, []string{claimed.Email}); err != nil {
 		t.Fatalf("master detach claimed: %v", err)
 	}
-	// Local operator attaches and detaches it -> local_claimed.
-	if err := localSvc.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{claimed}, nil); err != nil {
+	// Explicit local operator attach/edit (LocalOperator=true) claims the replica.
+	operatorSvc := &ClientService{LocalOperator: true}
+	if err := operatorSvc.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{claimed}, nil); err != nil {
 		t.Fatalf("local claim: %v", err)
 	}
-	if err := localSvc.ApplyInboundClientDelta(nil, localInbound.Id, nil, []string{claimed.Email}); err != nil {
+	if err := operatorSvc.ApplyInboundClientDelta(nil, localInbound.Id, nil, []string{claimed.Email}); err != nil {
 		t.Fatalf("local detach claimed: %v", err)
 	}
 	claimedRec, _ := localSvc.GetRecordByEmail(db, claimed.Email)
@@ -661,9 +670,8 @@ func TestAuditUnattachedClients_5031HistoricalCohort(t *testing.T) {
 	db := setupDeleteOrphans(t)
 	svc := &ClientService{}
 
-	// Seed a disposable 5,031-row unattached cohort matching production evidence
-	// (mixed unknown historical, explicit local, imported, local_claimed,
-	// sync_orphan_marked, and confirmed_managed_replica) plus attached rows.
+	// Seed a disposable 5,031-row unattached cohort with mixed provenance classes
+	// plus attached rows to verify keyset pagination and redacted summary counts.
 	const (
 		totalUnattached = 5031
 		nManaged        = 20

@@ -1785,8 +1785,7 @@ export const sections: readonly Section[] = [
           'Conditionally retire an unattached master-owned replica matching the frozen original identity and master GUID.',
         description:
           'Internal node-sync endpoint. Requires the authenticated node push header and verifies durable upstream ownership, frozen client identity, zero surviving memberships, and runtime absence before retiring the replica row. Independently owned, imported, locally claimed, changed, or attached clients are retained with a typed conflict outcome.',
-        body:
-          '{\n  "email": "alice@example.com",\n  "identity": "<sha256-hex>",\n  "masterGuid": "<master-panel-guid>"\n}',
+        body: '{\n  "email": "alice@example.com",\n  "identity": "<sha256-hex>",\n  "masterGuid": "<master-panel-guid>"\n}',
         response:
           '{\n  "success": true,\n  "obj": {\n    "retireOutcome": "applied",\n    "nodePending": false\n  }\n}',
       },
@@ -1982,7 +1981,7 @@ export const sections: readonly Section[] = [
             name: 'includeSummary',
             in: 'query',
             type: 'boolean',
-            desc: 'Include aggregate classification counts and retirement diagnostics (default true).',
+            desc: 'Include aggregate classification counts and retirement diagnostics (defaults to true when afterId is 0, false on subsequent pages).',
             optional: true,
           },
         ],

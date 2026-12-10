@@ -95,9 +95,8 @@ type nodeReplicaRetireState struct {
 	node   *model.Node
 }
 
-// dispatchReplicaRetirements runs bounded conditional replica cleanup only on
-// online, clean nodes whose post-detach observation has already settled.
-// It uses its own concurrency cap so replica cleanup never starves config sync.
+// dispatchReplicaRetirements runs bounded conditional cleanup on clean, observed
+// peers using its own concurrency cap so it never starves config reconciliation.
 func (j *NodeTrafficSyncJob) dispatchReplicaRetirements(mgr *runtime.Manager, nodes []*model.Node, now time.Time) {
 	if j.retirements == nil {
 		j.retirements = make(map[int]*nodeReplicaRetireState)
