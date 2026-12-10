@@ -11,9 +11,19 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
+
+func isolateCheckpointDB(t *testing.T) {
+	t.Helper()
+	cleanup, err := testpg.IsolatePackage("checkpoint_auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+}
 
 func TestXrayCheckpointRoundTripAndIntegrity(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -221,6 +231,7 @@ func TestCheckpointSidecarMetadataUsesCurrentRelayCredentials(t *testing.T) {
 
 func newCheckpointAuthorizationFixture(t *testing.T, client model.Client) (*XrayService, *model.Inbound, *xray.Config) {
 	t.Helper()
+	isolateCheckpointDB(t)
 	setupConflictDB(t)
 	inbound := &model.Inbound{
 		UserId: 1, Tag: "checkpoint-auth", Port: freeLoopbackPort(t), Enable: true,
@@ -296,6 +307,7 @@ func TestCheckpointAuthorizationRejectsAChangedFallback(t *testing.T) {
 
 func TestCheckpointAuthorizesAHandlerSharedByTwoInbounds(t *testing.T) {
 	client := model.Client{Email: "checkpoint-shared@fixture", Enable: true, ID: "11111111-1111-4111-8111-111111111111"}
+	isolateCheckpointDB(t)
 	setupConflictDB(t)
 	first := &model.Inbound{
 		UserId: 1, Tag: "checkpoint-shared-one", Port: freeLoopbackPort(t), Enable: true,
@@ -335,6 +347,7 @@ func TestCheckpointAuthorizesAHandlerSharedByTwoInbounds(t *testing.T) {
 }
 
 func TestCheckpointAuthorizesTuicRelayFromCanonicalMembership(t *testing.T) {
+	isolateCheckpointDB(t)
 	setupConflictDB(t)
 	const email = "tuic-checkpoint@fixture"
 	inbound := &model.Inbound{
