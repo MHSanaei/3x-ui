@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { type BlockerFunction, useBlocker } from 'react-router';
 import { Modal } from 'antd';
 
+import { PANEL_SESSION_END_EVENT } from '@/api/inboundInvalidation';
+
 export type NavigationPredicate = BlockerFunction;
 
 export interface UnsavedChangesGuardOptions {
@@ -32,8 +34,15 @@ export function useUnsavedChangesGuard({
       event.preventDefault();
       event.returnValue = '';
     };
+    const onSessionEnd = () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener(PANEL_SESSION_END_EVENT, onSessionEnd);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener(PANEL_SESSION_END_EVENT, onSessionEnd);
+    };
   }, [dirty]);
 
   useEffect(() => {

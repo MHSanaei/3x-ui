@@ -22,6 +22,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useUnsavedChangesGuard, type NavigationPredicate } from '@/hooks/useUnsavedChangesGuard';
 import { useXraySetting } from '@/hooks/useXraySetting';
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
+import { XRAY_ROUTE_PATHS } from '@/routes/panelRoutes';
 import AppSidebar from '@/layouts/AppSidebar';
 import { JsonEditor } from '@/components/form';
 import { setMessageInstance } from '@/utils/messageBus';
@@ -41,8 +42,6 @@ import { WarpModal, NordModal, PiaModal } from './overrides';
 import './XrayPage.css';
 
 const SECTION_SLUGS = ['basic', 'routing', 'outbound', 'balancer', 'dns', 'advanced'];
-// Sibling Xray routes share the same mounted XrayPage instance and draft state.
-const XRAY_PATHS = new Set(['/outbound', '/routing', '/xray']);
 
 type AdvKey = 'xraySetting' | 'inboundSettings' | 'outboundSettings' | 'routingRuleSettings';
 
@@ -92,7 +91,10 @@ export default function XrayPage() {
   const shouldBlockNavigation = useCallback<NavigationPredicate>(
     ({ currentLocation, nextLocation }) =>
       currentLocation.pathname !== nextLocation.pathname &&
-      !(XRAY_PATHS.has(currentLocation.pathname) && XRAY_PATHS.has(nextLocation.pathname)),
+      !(
+        XRAY_ROUTE_PATHS.has(currentLocation.pathname) &&
+        XRAY_ROUTE_PATHS.has(nextLocation.pathname)
+      ),
     [],
   );
   const unsavedModalHolder = useUnsavedChangesGuard({

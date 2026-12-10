@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { ConfigProvider } from 'antd';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { endPanelSession } from '@/api/inboundInvalidation';
 import { useUnsavedChangesGuard, type NavigationPredicate } from '@/hooks/useUnsavedChangesGuard';
 import SettingsPage from '@/pages/settings/SettingsPage';
 import XrayPage from '@/pages/xray/XrayPage';
@@ -197,6 +198,28 @@ describe('useUnsavedChangesGuard', () => {
     const clearedEvent = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(clearedEvent);
     expect(clearedEvent.defaultPrevented).toBe(false);
+  });
+
+  it('drops the beforeunload listener when the panel session ends', () => {
+    const router = createMemoryRouter(
+      [{ path: '/current', element: <GuardHarness initialDirty={true} /> }],
+      { initialEntries: ['/current'] },
+    );
+
+    renderWithProviders(<RouterProvider router={router} />);
+
+    const dirtyEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyEvent);
+    expect(dirtyEvent.defaultPrevented).toBe(true);
+
+    // Avoid a post-logout "leave site?" prompt after endPanelSession() destroys the session.
+    act(() => {
+      endPanelSession();
+    });
+
+    const afterLogoutEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(afterLogoutEvent);
+    expect(afterLogoutEvent.defaultPrevented).toBe(false);
   });
 
   it('shows a single confirmation dialog under React StrictMode', async () => {
