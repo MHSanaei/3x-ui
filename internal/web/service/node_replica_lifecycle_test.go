@@ -1024,3 +1024,206 @@ func TestPanelGuidInTx_RollbackAndDatabaseReplacement(t *testing.T) {
 		t.Fatalf("GetPanelGuid after DB replacement = (%q, %v), want %q", guid2, err, wantGuid2)
 	}
 }
+
+func TestReplicaRetirementHint_ConcurrentNotifyAndGenerationRaces(t *testing.T) {
+	t.Run("clear-race", func(t *testing.T) {
+		db := setupDeleteOrphans(t)
+		node, _ := seedTestNodeAndInbound(t, "hint-clear", "ib-hint-clear", 14601)
+		// Seed hint state for this DB generation so NodeHasDueReplicaRetirements uses cache.
+		if NodeHasDueReplicaRetirements(node.Id, time.Now()) {
+			t.Fatalf("expected no due work initially")
+		}
+		NotifyReplicaRetirementsPending(node.Id)
+		t.Cleanup(func() { testAfterReplicaHintQuery = nil })
+		testAfterReplicaHintQuery = func(id int) {
+			if id != node.Id {
+				return
+			}
+			// Concurrent final-delete commits and notifies while refresh saw remaining=0.
+			if err := db.Create(&model.NodePendingReplicaRetirement{
+				NodeId: node.Id, Email: "raced-clear@example.test", ClientId: 1, Generation: "gen-clear",
+				Identity: strings.Repeat("c", 64), MasterGuid: "m", NodeGuid: node.Guid, NodeCreatedAt: node.CreatedAt,
+			}).Error; err != nil {
+				t.Errorf("seed raced retirement: %v", err)
+			}
+			NotifyReplicaRetirementsPending(node.Id)
+		}
+		if err := refreshNodeReplicaRetirementHint(db, node.Id); err != nil {
+			t.Fatalf("refreshNodeReplicaRetirementHint: %v", err)
+		}
+		if !NodeHasDueReplicaRetirements(node.Id, time.Now()) {
+			t.Fatalf("concurrent NotifyReplicaRetirementsPending was erased by zero-count refresh")
+		}
+	})
+
+	t.Run("future-deadline-race", func(t *testing.T) {
+		db := setupDeleteOrphans(t)
+		node, _ := seedTestNodeAndInbound(t, "hint-future", "ib-hint-future", 14602)
+		now := time.Now()
+		// Existing row has a recent attempt, so aggregate computes a future deadline (now + 5s).
+		if err := db.Create(&model.NodePendingReplicaRetirement{
+			NodeId: node.Id, Email: "future-row@example.test", ClientId: 1, Generation: "gen-future",
+			Identity: strings.Repeat("d", 64), MasterGuid: "m", NodeGuid: node.Guid, NodeCreatedAt: node.CreatedAt,
+			LastAttemptAt: now.UnixNano(),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !NodeHasDueReplicaRetirements(node.Id, now) {
+			t.Fatalf("expected seeded due hint before refresh")
+		}
+		t.Cleanup(func() { testAfterReplicaHintQuery = nil })
+		testAfterReplicaHintQuery = func(id int) {
+			if id != node.Id {
+				return
+			}
+			if err := db.Create(&model.NodePendingReplicaRetirement{
+				NodeId: node.Id, Email: "urgent-row@example.test", ClientId: 2, Generation: "gen-urgent",
+				Identity: strings.Repeat("e", 64), MasterGuid: "m", NodeGuid: node.Guid, NodeCreatedAt: node.CreatedAt,
+				LastAttemptAt: 0,
+			}).Error; err != nil {
+				t.Errorf("seed urgent retirement: %v", err)
+			}
+			NotifyReplicaRetirementsPending(node.Id)
+		}
+		if err := refreshNodeReplicaRetirementHint(db, node.Id); err != nil {
+			t.Fatalf("refreshNodeReplicaRetirementHint: %v", err)
+		}
+		if !NodeHasDueReplicaRetirements(node.Id, now) {
+			t.Fatalf("newly notified work was overwritten with an older future deadline")
+		}
+	})
+
+	t.Run("generation-replacement-race", func(t *testing.T) {
+		db1 := setupDeleteOrphans(t)
+		node1, _ := seedTestNodeAndInbound(t, "hint-gen1", "ib-hint-gen1", 14603)
+		if NodeHasDueReplicaRetirements(node1.Id, time.Now()) {
+			t.Fatalf("expected empty db1 hint")
+		}
+		var node2ID int
+		t.Cleanup(func() { testAfterReplicaHintQuery = nil })
+		testAfterReplicaHintQuery = func(int) {
+			// Replace active database mid-refresh and seed due work on the new generation.
+			db2 := setupDeleteOrphans(t)
+			node2, _ := seedTestNodeAndInbound(t, "hint-gen2", "ib-hint-gen2", 14604)
+			node2ID = node2.Id
+			if err := db2.Create(&model.NodePendingReplicaRetirement{
+				NodeId: node2.Id, Email: "gen2-row@example.test", ClientId: 1, Generation: "gen-2",
+				Identity: strings.Repeat("f", 64), MasterGuid: "m", NodeGuid: node2.Guid, NodeCreatedAt: node2.CreatedAt,
+			}).Error; err != nil {
+				t.Errorf("seed db2 retirement: %v", err)
+			}
+		}
+		if err := refreshNodeReplicaRetirementHint(db1, node1.Id); err != nil {
+			t.Fatalf("refreshNodeReplicaRetirementHint: %v", err)
+		}
+		if node2ID == 0 || !NodeHasDueReplicaRetirements(node2ID, time.Now()) {
+			t.Fatalf("stale generation refresh disrupted new database generation hint (node2ID=%d)", node2ID)
+		}
+	})
+}
+
+func TestReplicaLifecycle_NoOpDetachOfflineSubIDAndReattachRebind(t *testing.T) {
+	db := setupDeleteOrphans(t)
+	useTestRuntimeManager(t)
+	svc := &ClientService{}
+	inboundSvc := &InboundService{}
+
+	node1, ib1 := seedTestNodeAndInbound(t, "noop-n1", "ib-noop-1", 14611)
+	node2, ib2 := seedTestNodeAndInbound(t, "noop-n2", "ib-noop-2", 14612)
+	now := time.Now().UnixMilli()
+
+	c := model.Client{Email: "freeze@example.test", ID: "aaaaaaaa-1111-1111-1111-111111111111", SubID: "sub-orig", Enable: true, CreatedAt: now - 5000}
+	if err := svc.ApplyInboundClientDelta(nil, ib1.Id, []model.Client{c}, nil); err != nil {
+		t.Fatalf("attach c to ib1: %v", err)
+	}
+	rec, err := svc.GetRecordByEmail(db, c.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origIdentity := rec.ClientDeleteIdentity()
+
+	if err := svc.ApplyInboundClientDelta(nil, ib1.Id, nil, []string{c.Email}); err != nil {
+		t.Fatalf("first detach from ib1: %v", err)
+	}
+	// Mutate SubID while detached from node1, then issue repeated/no-op detaches on
+	// both ib1 (same peer) and ib2 (unrelated peer where c was never attached).
+	if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Update("sub_id", "sub-mutated").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ApplyInboundClientDelta(nil, ib1.Id, nil, []string{c.Email}); err != nil {
+		t.Fatalf("duplicate no-op detach on ib1: %v", err)
+	}
+	if err := svc.ApplyInboundClientDelta(nil, ib2.Id, nil, []string{c.Email}); err != nil {
+		t.Fatalf("no-op detach on unrelated ib2: %v", err)
+	}
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		return database.CaptureFormerPeerReplicasTx(tx, node1.Id, []int{rec.Id})
+	}); err != nil {
+		t.Fatalf("redundant CaptureFormerPeerReplicasTx: %v", err)
+	}
+
+	var rep1 model.NodeClientReplica
+	if err := db.Where("node_id = ? AND client_id = ?", node1.Id, rec.Id).Take(&rep1).Error; err != nil {
+		t.Fatalf("load rep1: %v", err)
+	}
+	if rep1.Identity != origIdentity {
+		t.Fatalf("no-op/repeated detach overwrote frozen identity: got %q, want %q", rep1.Identity, origIdentity)
+	}
+	var node2Rows int64
+	if err := db.Model(&model.NodeClientReplica{}).Where("node_id = ?", node2.Id).Count(&node2Rows).Error; err != nil || node2Rows != 0 {
+		t.Fatalf("unrelated peer received false former-peer evidence: count=%d err=%v", node2Rows, err)
+	}
+
+	// Only a proven new assignment on node1 clears the frozen row so a later detach rebinds.
+	cReattached := c
+	cReattached.SubID = "sub-mutated"
+	if err := svc.ApplyInboundClientDelta(nil, ib1.Id, []model.Client{cReattached}, nil); err != nil {
+		t.Fatalf("reattach c to ib1: %v", err)
+	}
+	var afterReattach int64
+	if err := db.Model(&model.NodeClientReplica{}).Where("node_id = ? AND client_id = ?", node1.Id, rec.Id).Count(&afterReattach).Error; err != nil || afterReattach != 0 {
+		t.Fatalf("reattach did not clear old frozen row: count=%d err=%v", afterReattach, err)
+	}
+	if err := svc.ApplyInboundClientDelta(nil, ib1.Id, nil, []string{c.Email}); err != nil {
+		t.Fatalf("detach after reattach: %v", err)
+	}
+	updatedRec, _ := svc.GetRecordByEmail(db, c.Email)
+	if err := db.Where("node_id = ? AND client_id = ?", node1.Id, rec.Id).Take(&rep1).Error; err != nil || rep1.Identity != updatedRec.ClientDeleteIdentity() {
+		t.Fatalf("detach after reattach did not rebind new identity: got %q, want %q (err=%v)", rep1.Identity, updatedRec.ClientDeleteIdentity(), err)
+	}
+
+	// Offline SubID edit before detach: master promotes latest canonical identity,
+	// while receiver still holds the pre-edit replica and safely fails closed.
+	const masterGuid = "master-offline-subid"
+	offlineLocalIb := &model.Inbound{
+		UserId: 1, Remark: "offline-subid-local", Enable: true, Listen: "127.0.0.1",
+		Port: 14613, Protocol: model.Trojan, Settings: `{"clients":[]}`, Tag: "offline-subid-local",
+	}
+	if err := db.Create(offlineLocalIb).Error; err != nil {
+		t.Fatal(err)
+	}
+	receiverSvc := &ClientService{FromNodeSync: true, MasterGuid: masterGuid}
+	offlineClient := model.Client{Email: "offline-sub@example.test", Password: "pw", SubID: "sub-v1", Enable: true, CreatedAt: now - 4000}
+	if err := receiverSvc.ApplyInboundClientDelta(nil, offlineLocalIb.Id, []model.Client{offlineClient}, nil); err != nil {
+		t.Fatalf("seed receiver replica: %v", err)
+	}
+	if err := receiverSvc.ApplyInboundClientDelta(nil, offlineLocalIb.Id, nil, []string{offlineClient.Email}); err != nil {
+		t.Fatalf("detach receiver replica: %v", err)
+	}
+	// Master changed SubID to sub-v2 while peer was offline, then detached and deleted.
+	staleV2 := offlineClient
+	staleV2.SubID = "sub-v2"
+	staleV2Identity := staleV2.ToRecord().ClientDeleteIdentity()
+	if _, err := svc.RetireManagedReplica(t.Context(), runtime.RetireReplicaRequest{
+		Email: offlineClient.Email, Identity: staleV2Identity, MasterGuid: masterGuid,
+	}); !errors.Is(err, runtime.ReplicaConflictIdentityMismatch) {
+		t.Fatalf("offline SubID mismatch err = %v, want ReplicaConflictIdentityMismatch", err)
+	}
+	if _, err := svc.GetRecordByEmail(db, offlineClient.Email); err != nil {
+		t.Fatalf("receiver should retain client on offline SubID mismatch: %v", err)
+	}
+	// Clean up unused inboundSvc check via final delete on c so no compiler warning.
+	if _, err := svc.Delete(inboundSvc, rec.Id, false); err != nil {
+		t.Fatalf("final delete c: %v", err)
+	}
+}

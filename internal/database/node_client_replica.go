@@ -78,11 +78,11 @@ func CaptureFormerPeerReplicasTx(tx *gorm.DB, nodeID int, clientIDs []int) error
 	if len(rows) == 0 {
 		return nil
 	}
+	// Preserve frozen evidence on duplicate capture until a new assignment clears it;
+	// offline SubID edits before detach freeze current identity and fail closed remotely.
 	return tx.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "node_id"}, {Name: "client_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{
-			"email", "identity", "node_guid", "node_created_at", "updated_at",
-		}),
+		Columns:   []clause.Column{{Name: "node_id"}, {Name: "client_id"}},
+		DoNothing: true,
 	}).CreateInBatches(rows, 200).Error
 }
 

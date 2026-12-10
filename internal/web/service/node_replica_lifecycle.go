@@ -31,11 +31,23 @@ type replicaRetirementHintState struct {
 	seeded     bool
 	generation uint64
 	nodes      map[int]time.Time
+	revisions  map[int]uint64
 }
 
-var replicaRetirementHints = &replicaRetirementHintState{
-	nodes: make(map[int]time.Time),
+func (h *replicaRetirementHintState) resetLocked(gen uint64) {
+	h.generation = gen
+	h.seeded = false
+	clear(h.nodes)
+	clear(h.revisions)
 }
+
+var (
+	replicaRetirementHints = &replicaRetirementHintState{
+		nodes:     make(map[int]time.Time),
+		revisions: make(map[int]uint64),
+	}
+	testAfterReplicaHintQuery func(nodeID int)
+)
 
 // NotifyReplicaRetirementsPending marks nodes as having due replica retirements
 // so steady-state ticks avoid polling an empty table.
@@ -47,12 +59,11 @@ func NotifyReplicaRetirementsPending(nodeIDs ...int) {
 	defer replicaRetirementHints.mu.Unlock()
 	gen := database.ConnectionGeneration()
 	if replicaRetirementHints.generation != gen {
-		replicaRetirementHints.generation = gen
-		replicaRetirementHints.seeded = false
-		clear(replicaRetirementHints.nodes)
+		replicaRetirementHints.resetLocked(gen)
 	}
 	for _, id := range nodeIDs {
 		if id > 0 {
+			replicaRetirementHints.revisions[id]++
 			replicaRetirementHints.nodes[id] = time.Time{}
 		}
 	}
@@ -68,6 +79,7 @@ func RearmNodeReplicaRetirements(nodeID int) {
 	defer replicaRetirementHints.mu.Unlock()
 	if replicaRetirementHints.generation == database.ConnectionGeneration() {
 		if _, tracked := replicaRetirementHints.nodes[nodeID]; tracked {
+			replicaRetirementHints.revisions[nodeID]++
 			replicaRetirementHints.nodes[nodeID] = time.Time{}
 		}
 	}
@@ -76,15 +88,33 @@ func RearmNodeReplicaRetirements(nodeID int) {
 func clearNodeReplicaRetirementHint(nodeID int) {
 	replicaRetirementHints.mu.Lock()
 	defer replicaRetirementHints.mu.Unlock()
+	replicaRetirementHints.revisions[nodeID]++
 	delete(replicaRetirementHints.nodes, nodeID)
 }
 
-func setNodeReplicaRetirementNextAt(nodeID int, nextAt time.Time) {
+func snapshotNodeReplicaRetirementRevision(nodeID int) (uint64, uint64) {
 	replicaRetirementHints.mu.Lock()
 	defer replicaRetirementHints.mu.Unlock()
-	if replicaRetirementHints.generation == database.ConnectionGeneration() {
-		replicaRetirementHints.nodes[nodeID] = nextAt
+	gen := database.ConnectionGeneration()
+	if replicaRetirementHints.generation != gen {
+		replicaRetirementHints.resetLocked(gen)
 	}
+	return gen, replicaRetirementHints.revisions[nodeID]
+}
+
+func publishNodeReplicaRetirementHint(nodeID int, expectedGen, expectedRev uint64, remaining int, nextAt time.Time) {
+	replicaRetirementHints.mu.Lock()
+	defer replicaRetirementHints.mu.Unlock()
+	if database.ConnectionGeneration() != expectedGen ||
+		replicaRetirementHints.generation != expectedGen ||
+		replicaRetirementHints.revisions[nodeID] != expectedRev {
+		return
+	}
+	if remaining == 0 {
+		delete(replicaRetirementHints.nodes, nodeID)
+		return
+	}
+	replicaRetirementHints.nodes[nodeID] = nextAt
 }
 
 // NodeHasDueReplicaRetirements reports whether nodeID has due retirement work;
@@ -120,8 +150,10 @@ func NodeHasDueReplicaRetirements(nodeID int, now time.Time) bool {
 	if database.ConnectionGeneration() != gen {
 		return false
 	}
-	if !replicaRetirementHints.seeded || replicaRetirementHints.generation != gen {
-		replicaRetirementHints.generation = gen
+	if replicaRetirementHints.generation != gen {
+		replicaRetirementHints.resetLocked(gen)
+	}
+	if !replicaRetirementHints.seeded {
 		replicaRetirementHints.seeded = true
 		for _, id := range pendingIDs {
 			if _, exists := replicaRetirementHints.nodes[id]; !exists {
@@ -399,6 +431,7 @@ func quarantineNodeReplicaRetirement(ctx context.Context, row model.NodePendingR
 }
 
 func refreshNodeReplicaRetirementHint(db *gorm.DB, nodeID int) error {
+	expectedGen, expectedRev := snapshotNodeReplicaRetirementRevision(nodeID)
 	var backlog struct {
 		Remaining int
 		NextTurn  int64
@@ -410,15 +443,14 @@ func refreshNodeReplicaRetirementHint(db *gorm.DB, nodeID int) error {
 		Scan(&backlog).Error; err != nil {
 		return err
 	}
-	if backlog.Remaining == 0 {
-		clearNodeReplicaRetirementHint(nodeID)
-		return nil
+	if hook := testAfterReplicaHintQuery; hook != nil {
+		hook(nodeID)
 	}
-	if backlog.NextTurn <= 0 {
-		setNodeReplicaRetirementNextAt(nodeID, time.Time{})
-	} else {
-		setNodeReplicaRetirementNextAt(nodeID, time.Unix(0, backlog.NextTurn))
+	var nextAt time.Time
+	if backlog.NextTurn > 0 {
+		nextAt = time.Unix(0, backlog.NextTurn)
 	}
+	publishNodeReplicaRetirementHint(nodeID, expectedGen, expectedRev, backlog.Remaining, nextAt)
 	return nil
 }
 

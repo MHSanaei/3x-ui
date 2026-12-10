@@ -583,7 +583,13 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 	}
 
 	detachIDByEmail := make(map[string]int, len(detachEmailsAll))
+	type detachLinkKey struct {
+		inboundID int
+		clientID  int
+	}
+	linkedForDetach := make(map[detachLinkKey]struct{})
 	if len(detachEmailsAll) > 0 {
+		detachIDs := make([]int, 0, len(detachEmailsAll))
 		for _, batch := range chunkStrings(detachEmailsAll, sqlInChunk) {
 			var rows []struct {
 				Id    int
@@ -594,6 +600,26 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 			}
 			for _, r := range rows {
 				detachIDByEmail[r.Email] = r.Id
+				detachIDs = append(detachIDs, r.Id)
+			}
+		}
+		if !prune && len(detachIDs) > 0 {
+			for _, ibBatch := range chunkInts(uniqueIbIDs, sqlInChunk) {
+				for _, cidBatch := range chunkInts(uniqueInts(detachIDs), sqlInChunk) {
+					var existingLinks []struct {
+						InboundId int
+						ClientId  int
+					}
+					if err := tx.Model(&model.ClientInbound{}).
+						Select("inbound_id, client_id").
+						Where("inbound_id IN ? AND client_id IN ?", ibBatch, cidBatch).
+						Find(&existingLinks).Error; err != nil {
+						return nil, nil, err
+					}
+					for _, link := range existingLinks {
+						linkedForDetach[detachLinkKey{inboundID: link.InboundId, clientID: link.ClientId}] = struct{}{}
+					}
+				}
 			}
 		}
 	}
@@ -637,7 +663,15 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 		for _, em := range sp.detachEmails {
 			if id, ok := detachIDByEmail[em]; ok {
 				if _, keep := sp.wantedFlow[id]; !keep {
-					delIDs = append(delIDs, id)
+					linked := false
+					if prune {
+						_, linked = have[id]
+					} else {
+						_, linked = linkedForDetach[detachLinkKey{inboundID: sp.inboundId, clientID: id}]
+					}
+					if linked {
+						delIDs = append(delIDs, id)
+					}
 				}
 			}
 		}
