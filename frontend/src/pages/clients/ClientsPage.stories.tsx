@@ -610,6 +610,43 @@ export const DesktopConfirmationsDropAPendingDetail: Story = {
   },
 };
 
+export const DesktopToolbarDialogsDropAPendingDetail: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const screen = within(document.body);
+    const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
+    await canvas.findByText(ACTIVE);
+    const toolbar = within(canvasElement.querySelector<HTMLElement>('.card-toolbar')!);
+    // The info modal mounts lazily; opening it once keeps a late open inside settle().
+    await userEvent.click(canvas.getByText(ACTIVE));
+    releaseDetail(ACTIVE);
+    await expectOnlyDialog(infoTitle(ACTIVE));
+    await closeDialogs();
+    await userEvent.click(within(rowOf(ACTIVE)).getByRole('checkbox'));
+
+    await userEvent.click(canvas.getByText(EXPIRING));
+    await userEvent.click(toolbar.getByRole('button', { name: /^more$/i }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /attach/i }));
+    await expectOnlyDialog('Attach 1 client(s) to inbound(s)');
+    releaseDetail(EXPIRING);
+    await settle();
+    await expect(dialogTitles()).toEqual(['Attach 1 client(s) to inbound(s)']);
+    await closeDialogs();
+
+    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(toolbar.getByRole('button', { name: 'Delete' }));
+    await expectOnlyDialog('Delete 1 clients?');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(dialogTitles()).toEqual([]));
+    releaseDetail(DEPLETED);
+    await settle();
+    await expect(dialogTitles()).toEqual([]);
+  },
+};
+
 export const DesktopInfoStaysKeyboardReachableWithActionsHidden: Story = {
   parameters: { a11y: { disable: true } },
   render: () => <Fixture width={1920} />,

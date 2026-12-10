@@ -704,12 +704,15 @@ export default function ClientsPage() {
     }
   }
 
-  // Info, QR and edit wait for the full record; any newer dialog (add, delete,
-  // reset) bumps this, so a slow answer never opens over or after it.
+  // Info, QR and edit wait for the full record; every other dialog the page opens
+  // drops that wait first, so a slow answer never opens over or after it.
   const detailIntent = useRef(0);
+  const dropPendingDetail = () => {
+    detailIntent.current++;
+  };
 
   function onAdd() {
-    detailIntent.current++;
+    dropPendingDetail();
     setFormMode('add');
     setEditingClient(null);
     setEditingAttachedIds([]);
@@ -743,7 +746,7 @@ export default function ClientsPage() {
     (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      detailIntent.current++;
+      dropPendingDetail();
       modal.confirm({
         title: t('pages.clients.deleteConfirmTitle', { email: row.email }),
         content: t('pages.clients.deleteConfirmContent'),
@@ -768,7 +771,7 @@ export default function ClientsPage() {
         messageApi.warning(t('pages.clients.resetNotPossible'));
         return;
       }
-      detailIntent.current++;
+      dropPendingDetail();
       modal.confirm({
         title: `${t('pages.inbounds.resetTraffic')} — ${row.email}`,
         content: t('pages.inbounds.resetTrafficContent'),
@@ -1010,6 +1013,7 @@ export default function ClientsPage() {
   function onBulkDelete() {
     const emails = [...selectedRowKeys];
     if (emails.length === 0) return;
+    dropPendingDetail();
     modal.confirm({
       title: t('pages.clients.bulkDeleteConfirmTitle', { count: emails.length }),
       content: t('pages.clients.bulkDeleteConfirmContent'),
@@ -1500,6 +1504,7 @@ export default function ClientsPage() {
                             trigger={['click']}
                             placement="bottomRight"
                             menu={{
+                              onClick: dropPendingDetail,
                               items:
                                 selectedRowKeys.length > 0
                                   ? [
