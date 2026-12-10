@@ -401,18 +401,31 @@ func (s *InboundService) PruneStaleClientIps() error {
 
 // nodeAttachedEmails is every client linked to one of the node's inbounds here: what a
 // node reports about any other client (online state, source IPs) is not its to report.
-func nodeAttachedEmails(db *gorm.DB, nodeID int) (map[string]struct{}, error) {
-	var emails []string
-	err := db.Table("clients").
-		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
-		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
-		Where("inbounds.node_id = ?", nodeID).
-		Distinct().Pluck("clients.email", &emails).Error
-	attached := make(map[string]struct{}, len(emails))
-	for _, email := range emails {
-		attached[email] = struct{}{}
+// nodeAttachedEmailSubset reports which candidates belong to the node, so a
+// report with a few emails never materializes every row the node owns.
+func nodeAttachedEmailSubset(db *gorm.DB, nodeID int, candidates []string) (map[string]struct{}, error) {
+	attached := make(map[string]struct{})
+	if len(candidates) == 0 {
+		return attached, nil
 	}
-	return attached, err
+	sorted := append([]string(nil), candidates...)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	for _, batch := range chunkStrings(sorted, sqlInChunk) {
+		var emails []string
+		if err := db.Table("clients").
+			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+			Where("inbounds.node_id = ?", nodeID).
+			Where("clients.email IN ?", batch).
+			Distinct().Pluck("clients.email", &emails).Error; err != nil {
+			return nil, err
+		}
+		for _, email := range emails {
+			attached[email] = struct{}{}
+		}
+	}
+	return attached, nil
 }
 
 // MergeNodeClientIps merges one node's flat client-IP report, cut to the node's clients.
