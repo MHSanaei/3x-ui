@@ -94,7 +94,8 @@ func TestNodeTrafficSyncPushesOnlyHostedClientIps(t *testing.T) {
 func TestNodeTrafficSyncMergesFourOverlappingIPReports(t *testing.T) {
 	loggerInitOnce.Do(func() { xuilogger.InitLogger(logging.ERROR) })
 	isolateIPPollDatabase(t)
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	dbPath := filepath.Join(t.TempDir(), "x-ui.db")
+	dbtest.InitDB(t, dbPath)
 	service.StartTrafficWriter()
 	t.Cleanup(service.StopTrafficWriter)
 	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
@@ -166,6 +167,13 @@ func TestNodeTrafficSyncMergesFourOverlappingIPReports(t *testing.T) {
 		}
 	}
 
+	if err := db.Model(&model.ClientInbound{}).Where("incarnation <> ''").UpdateColumn("incarnation", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitDB(dbPath); err != nil {
+		t.Fatal(err)
+	}
+	db = database.GetDB()
 	job := NewNodeTrafficSyncJob()
 	t.Cleanup(func() { unblock(); job.Close() })
 	job.Run()
@@ -214,6 +222,33 @@ func TestNodeTrafficSyncMergesFourOverlappingIPReports(t *testing.T) {
 		if len(entries) != 2 || !slices.Contains(entries, model.ClientIpEntry{IP: want, Timestamp: now - int64(i)}) {
 			t.Fatalf("wrong attribution for edge %d: %+v", i, entries)
 		}
+	}
+	scanner := NewCheckClientIpJob()
+	inbound, err := scanner.getInboundByEmail(email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	single := []model.ClientIpEntry{{IP: common, Timestamp: now}}
+	bans, kept := scanner.updateInboundClientIps(db, &flat, inbound, email, size, single, true, true)
+	oldest := model.ClientIpEntry{IP: "192.0.2.4", Timestamp: now - 3}
+	if kept != size || !slices.Equal(bans, []model.ClientIpEntry{oldest}) {
+		t.Fatalf("recent remote IPs after membership upgrade: kept=%d, bans=%v", kept, bans)
+	}
+
+	for i := range flatEntries {
+		flatEntries[i].Timestamp -= 240
+	}
+	history, err := model.MarshalClientIpEntries(flatEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&flat).UpdateColumn("ips", history).Error; err != nil {
+		t.Fatal(err)
+	}
+	flat.Ips = history
+	bans, kept = scanner.updateInboundClientIps(db, &flat, inbound, email, 1, single, true, true)
+	if len(bans) != 0 || kept != 1 {
+		t.Fatalf("persisted peer history counted as live: kept=%d, bans=%v", kept, bans)
 	}
 }
 

@@ -158,17 +158,31 @@ func TestDeleteOrphansFencesQueuedGlobalTraffic(t *testing.T) {
 }
 
 func TestDeleteOrphansFencesStaleBulkAttachment(t *testing.T) {
-	for _, selection := range []bool{false, true} {
-		t.Run(fmt.Sprintf("selection_%t", selection), func(t *testing.T) {
+	testOrphanCleanupFencesStaleAttachment(t, func(ctx context.Context) <-chan orphanCleanupResult {
+		return startOrphanCleanup(ctx, &ClientService{})
+	}, false, "bulk", "selection")
+}
+
+func TestReapSyncOrphansFencesStaleAttachment(t *testing.T) {
+	testOrphanCleanupFencesStaleAttachment(t, startSyncOrphanReaper, true, "single", "bulk", "selection")
+}
+
+func testOrphanCleanupFencesStaleAttachment(t *testing.T, startCleanup func(context.Context) <-chan orphanCleanupResult, marked bool, modes ...string) {
+	t.Helper()
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
 			db := setupDeleteOrphans(t)
 			rt := &recordingBatchRuntime{}
 			useTestRuntimeManager(t).SetLocalRuntimeOverride(rt)
 			inbound := orphanFixtureInbound(t, db, nil)
 			rec := seedExplicitOrphan(t, db, "stale-bulk@fixture", "fixture")
+			if marked {
+				backdateOrphanMark(t, db, rec.Email)
+			}
 			svc := &ClientService{}
 			inbounds := &InboundService{}
 			release := pauseOrphanWriter(t)
-			cleanup := startOrphanCleanup(t.Context(), svc)
+			cleanup := startCleanup(t.Context())
 			awaitOrphanQueue(t, 1)
 			recreate := make(chan error, 1)
 			go func() {
@@ -182,11 +196,14 @@ func TestDeleteOrphansFencesStaleBulkAttachment(t *testing.T) {
 			attached := make(chan error, 1)
 			go func() {
 				var err error
-				if selection {
+				switch mode {
+				case "single":
+					_, err = svc.Attach(inbounds, rec.Id, []int{inbound.Id})
+				case "selection":
 					_, _, err = svc.BulkAttachSelection(t.Context(), inbounds, []int{inbound.Id}, AttachSelection{
 						Mode: "explicit", ClientIDs: []int{rec.Id},
 					})
-				} else {
+				case "bulk":
 					_, _, err = svc.BulkAttach(inbounds, []string{rec.Email}, []int{inbound.Id})
 				}
 				attached <- err
@@ -200,13 +217,13 @@ func TestDeleteOrphansFencesStaleBulkAttachment(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := awaitOrphanResult(t, attached); !errors.Is(err, errClientAttachChanged) {
-				t.Fatalf("bulk stale attach = %v", err)
+				t.Fatalf("stale attach = %v", err)
 			}
 			if got, err := svc.GetByID(rec.Id); err != nil || got.Comment != "replacement" {
 				t.Fatalf("replacement overwritten: %+v %v", got, err)
 			}
 			if ids, err := svc.GetInboundIdsForRecord(rec.Id); err != nil || len(ids) != 0 || len(rt.addedEmails) != 0 {
-				t.Fatalf("bulk stale attach reached the inbound: %v %v %v", ids, rt.addedEmails, err)
+				t.Fatalf("stale attach reached the inbound: %v %v %v", ids, rt.addedEmails, err)
 			}
 		})
 	}

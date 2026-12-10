@@ -54,17 +54,7 @@ func (s *ClientService) DeleteOrphansContext(ctx context.Context) (int, error) {
 		// Delivery obligations are intentionally left for their existing workers.
 		// An unattached master record does not prove that a node has applied a reset,
 		// depletion, or permanent delete.
-		for _, batch := range chunkStrings(emails, sqlInChunk) {
-			for _, row := range []any{&xray.ClientTraffic{}, &model.NodeClientTraffic{}, &model.NodeClientIp{}} {
-				if err := tx.Where("email IN ?", batch).Delete(row).Error; err != nil {
-					return err
-				}
-			}
-		}
-		if err := (&InboundService{}).delClientIPsByEmails(tx, emails); err != nil {
-			return err
-		}
-		return clearGlobalTraffic(tx, emails...)
+		return deleteFinalOrphanTraffic(tx, emails)
 	}, func() { tombstoneClientEmails(emails) })
 	if err != nil {
 		return 0, err
@@ -73,6 +63,22 @@ func (s *ClientService) DeleteOrphansContext(ctx context.Context) (int, error) {
 		InvalidateSubData()
 	}
 	return deleted, nil
+}
+
+// deleteFinalOrphanTraffic is only for final deletion. Callers establish
+// eligibility and adjust group baselines before removing the traffic rows.
+func deleteFinalOrphanTraffic(tx *gorm.DB, emails []string) error {
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		for _, row := range []any{&xray.ClientTraffic{}, &model.NodeClientTraffic{}, &model.NodeClientIp{}} {
+			if err := tx.Where("email IN ?", batch).Delete(row).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if err := (&InboundService{}).delClientIPsByEmails(tx, emails); err != nil {
+		return err
+	}
+	return clearGlobalTraffic(tx, emails...)
 }
 
 func lockOrphanClients(tx *gorm.DB) (ids []int, emails, subIDs []string, err error) {

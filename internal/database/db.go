@@ -169,33 +169,8 @@ func migrateClientInboundIncarnationColumn() error {
 	if !migrator.HasTable(&model.ClientInbound{}) || migrator.HasColumn(&model.ClientInbound{}, "incarnation") {
 		return nil
 	}
-	// Existing links can retain the empty identity. Every later insert receives a new one.
+	// Repair legacy rows after the final model schema is in place.
 	return migrator.AddColumn(&model.ClientInbound{}, "Incarnation")
-}
-
-func ensureClientInboundIncarnationTrigger() error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		if tx.Name() == DialectSQLite {
-			return tx.Exec(`CREATE TRIGGER IF NOT EXISTS client_inbounds_incarnation_insert
-				AFTER INSERT ON client_inbounds BEGIN
-					UPDATE client_inbounds SET incarnation = lower(hex(randomblob(16)))
-					WHERE client_id = NEW.client_id AND inbound_id = NEW.inbound_id;
-				END`).Error
-		}
-		if err := tx.Exec(`CREATE OR REPLACE FUNCTION set_client_inbound_incarnation()
-			RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN
-				NEW.incarnation := md5(random()::text || random()::text || random()::text || clock_timestamp()::text);
-				RETURN NEW;
-			END $$`).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("DROP TRIGGER IF EXISTS client_inbounds_incarnation_insert ON client_inbounds").Error; err != nil {
-			return err
-		}
-		return tx.Exec(`CREATE TRIGGER client_inbounds_incarnation_insert
-			BEFORE INSERT ON client_inbounds FOR EACH ROW EXECUTE FUNCTION set_client_inbound_incarnation()`).Error
-	})
 }
 
 func initModels() error {
@@ -206,9 +181,6 @@ func initModels() error {
 		return err
 	}
 	if err := migrateClientKeepAliveRangeColumn(); err != nil {
-		return err
-	}
-	if err := migrateClientInboundIncarnationColumn(); err != nil {
 		return err
 	}
 	if err := migrateClientTrafficLastSubFetchColumn(); err != nil {
@@ -315,7 +287,10 @@ func initModels() error {
 			return err
 		}
 	}
-	if err := ensureClientInboundIncarnationTrigger(); err != nil {
+	if err := migrateClientInboundIncarnationColumn(); err != nil {
+		return err
+	}
+	if err := initializeClientInboundIncarnations(db); err != nil {
 		return err
 	}
 	if err := ensureClientInboundOwnerGuard(); err != nil {
@@ -499,8 +474,8 @@ func migrateClientResetWeekdayColumns() error {
 	return nil
 }
 
-// AutoMigrate adds the column; this only backfills the NULLs an older SQLite
-// ALTER TABLE leaves behind, so the reaper's predicate never compares to NULL.
+// Backfill the NULLs an older SQLite ALTER TABLE leaves behind. The partial
+// index lets maintenance page marked clients without scanning active clients.
 func migrateSyncOrphanColumns() error {
 	if !db.Migrator().HasColumn(&model.ClientRecord{}, "sync_orphaned_at") {
 		return nil
@@ -508,7 +483,10 @@ func migrateSyncOrphanColumns() error {
 	if err := db.Exec("UPDATE clients SET sync_orphaned_at = 0 WHERE sync_orphaned_at IS NULL").Error; err != nil {
 		return err
 	}
-	return db.Exec("UPDATE clients SET sync_orphaned_by = 0 WHERE sync_orphaned_by IS NULL").Error
+	if err := db.Exec("UPDATE clients SET sync_orphaned_by = 0 WHERE sync_orphaned_by IS NULL").Error; err != nil {
+		return err
+	}
+	return db.Exec("CREATE INDEX IF NOT EXISTS idx_clients_sync_orphan_marked ON clients (id) WHERE sync_orphaned_at > 0").Error
 }
 
 // The client identity checks match emails case-insensitively; without an
