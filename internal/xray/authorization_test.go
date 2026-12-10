@@ -49,7 +49,7 @@ func TestAuthorizationLostTracksCredentialsNotEmails(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := AuthorizationLost(old, &Config{InboundConfigs: tc.next}, nil); got != tc.want {
+			if got, _ := NewProcess(old).AuthorizationLoss(&Config{InboundConfigs: tc.next}, false); got != tc.want {
 				t.Fatalf("AuthorizationLost = %t, want %t", got, tc.want)
 			}
 		})
@@ -73,7 +73,7 @@ func TestAuthorizationLostCoversWireGuardPeers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			next := &Config{InboundConfigs: []InboundConfig{authHandler("wg", "wireguard", tc.settings)}}
-			if got := AuthorizationLost(old, next, nil); got != tc.want {
+			if got, _ := NewProcess(old).AuthorizationLoss(next, false); got != tc.want {
 				t.Fatalf("AuthorizationLost = %t, want %t", got, tc.want)
 			}
 		})
@@ -87,18 +87,55 @@ func TestAuthorizationLostAcceptsConfirmedRevocations(t *testing.T) {
 	next := &Config{InboundConfigs: []InboundConfig{
 		authHandler("vless", "vless", `{"clients":[{"email":"a@x","id":"22222222-2222-4222-8222-222222222222"}]}`),
 	}}
-	revoked := map[string]struct{}{}
 	process := NewProcess(old)
 	process.SetConfig(old)
-	process.MarkInboundAuthorizationRevoked("vless", "a@x")
-	if !process.AuthorizationRevoked(accessKey(&old.InboundConfigs[0], "id", "11111111-1111-4111-8111-111111111111")) {
-		t.Fatal("a confirmed removal was not recorded")
-	}
-	if AuthorizationLost(old, next, process.AuthorizationRevoked) {
+	process.ConfirmUserRemoval("vless", "a@x")()
+	if lost, _ := process.AuthorizationLoss(next, false); lost {
 		t.Fatal("a confirmed removal still counted as an unconfirmed loss")
 	}
-	if !AuthorizationLost(old, next, func(string) bool { return false }) {
+	if lost, _ := NewProcess(old).AuthorizationLoss(next, false); !lost {
 		t.Fatal("an unconfirmed rotation was not reported")
 	}
-	_ = revoked
+}
+
+func TestAuthorizationInventoryRetainsAPICredentialsAcrossSnapshotChanges(t *testing.T) {
+	const first = "11111111-1111-4111-8111-111111111111"
+	const next = "22222222-2222-4222-8222-222222222222"
+	prior := &Config{InboundConfigs: []InboundConfig{
+		authHandler("vless", "vless", `{"clients":[{"email":"a@x","id":"`+first+`"}]}`),
+	}}
+	process := NewProcess(prior)
+	process.ConfirmUserRemoval("vless", "a@x")()
+	process.RecordServedUser("vless", "vless", map[string]any{"email": "a@x", "id": next})
+	// A hot routing edit can advance the snapshot without touching this user.
+	updated := *prior
+	updated.RouterConfig = []byte(`{"rules":[]}`)
+	process.SetConfig(&updated)
+	if lost, outside := process.AuthorizationLoss(&updated, true); !lost || !outside {
+		t.Fatal("a dynamic credential absent from an unchanged snapshot must require reconciliation")
+	}
+	process.ConfirmUserRemoval("vless", "a@x")()
+	if lost, _ := process.AuthorizationLoss(&updated, true); lost {
+		t.Fatal("a confirmed removal must clear dynamic authorization")
+	}
+}
+
+func TestAuthorizationInventoryDoesNotTrustAnOverlappingRemoval(t *testing.T) {
+	const email = "a@x"
+	for _, proto := range []string{"vless", "wireguard"} {
+		t.Run(proto, func(t *testing.T) {
+			user := map[string]any{"email": email, "id": "11111111-1111-4111-8111-111111111111", "publicKey": "peer1"}
+			process := NewProcess(&Config{})
+			process.RecordServedUser("tag", proto, user)
+			confirm := process.ConfirmUserRemoval("tag", email)
+			if proto == "wireguard" {
+				confirm = process.ConfirmPeerRemoval("tag", "peer1")
+			}
+			process.RecordServedUser("tag", proto, user)
+			confirm()
+			if lost, _ := process.AuthorizationLoss(&Config{}, true); !lost {
+				t.Fatal("the removal reply discarded newer possible authorization")
+			}
+		})
+	}
 }

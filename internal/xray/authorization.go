@@ -1,144 +1,273 @@
 package xray
 
-import "encoding/json"
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"slices"
 
-// authorizationKeys lists the access identities a handler grants. A credential
-// rotation or peer rekey replaces the key, so the old one must not survive.
-func authorizationKeys(inbound *InboundConfig) []string {
-	if inbound == nil || inbound.Tag == "" {
-		return nil
+	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+)
+
+// A credential is scoped to a handler. Email is the runtime removal selector,
+// but is not part of the authentication identity.
+type authorizationKey struct {
+	protocol, kind string
+	digest, peer   [32]byte
+}
+
+type authorizationUser struct {
+	keys     []authorizationKey
+	revision uint64
+}
+
+type (
+	inboundAuthorization map[string]authorizationUser    // email -> possible grants
+	runtimeAuthorization map[string]inboundAuthorization // handler tag -> users
+)
+
+func credentialKey(protocol, kind, value string) authorizationKey {
+	return authorizationKey{protocol: protocol, kind: kind, digest: sha256.Sum256([]byte(value))}
+}
+
+func userAuthorizationKey(protocol string, user map[string]any) (authorizationKey, bool) {
+	field := ""
+	switch protocol {
+	case "vmess", "vless":
+		field = "id"
+	case "trojan", "shadowsocks":
+		field = "password"
+	case "hysteria":
+		field = "auth"
+	case "masque":
+		if password, err := masqueUserPassword(user); err == nil && password != "" {
+			return credentialKey(protocol, "password", password), true
+		}
+	case "wireguard":
+		public, _ := user["publicKey"].(string)
+		if public == "" {
+			return authorizationKey{}, false
+		}
+		psk, _ := user["preSharedKey"].(string)
+		key := credentialKey(protocol, "peer", normalizedPeerKey(public)+"\x00"+normalizedPeerKey(psk))
+		key.peer = peerSelector(public)
+		return key, true
+	}
+	value, _ := user[field].(string)
+	if field == "" || value == "" {
+		return authorizationKey{}, false
+	}
+	return credentialKey(protocol, field, value), true
+}
+
+func normalizedPeerKey(value string) string {
+	if hex, err := wgutil.KeyToHex(value); err == nil {
+		return hex
+	}
+	return value
+}
+
+func peerSelector(public string) [32]byte {
+	return sha256.Sum256([]byte(normalizedPeerKey(public)))
+}
+
+func handlerAuthorization(inbound *InboundConfig) inboundAuthorization {
+	users := make(inboundAuthorization)
+	if inbound.Tag == "" {
+		return users
 	}
 	var settings struct {
-		Clients  []map[string]any `json:"clients"`
-		Peers    []map[string]any `json:"peers"`
-		Accounts []map[string]any `json:"accounts"`
+		Clients  []map[string]any
+		Peers    []map[string]any
+		Accounts []map[string]any
 	}
 	if json.Unmarshal(inbound.Settings, &settings) != nil {
-		return nil
+		return users
 	}
-	keys := make([]string, 0, len(settings.Clients)+len(settings.Peers))
-	for _, client := range settings.Clients {
-		keys = append(keys, clientAuthorizationKeys(inbound, client)...)
-	}
-	for _, peer := range settings.Peers {
-		keys = append(keys, peerAuthorizationKeys(inbound, peer)...)
+	for _, entries := range [][]map[string]any{settings.Clients, settings.Peers} {
+		for _, entry := range entries {
+			if key, ok := userAuthorizationKey(inbound.Protocol, entry); ok {
+				email, _ := entry["email"].(string)
+				users.add(email, key)
+			}
+		}
 	}
 	for _, account := range settings.Accounts {
-		if key := accountAuthorizationKey(inbound, account); key != "" {
-			keys = append(keys, key)
+		user, _ := account["user"].(string)
+		pass, _ := account["pass"].(string)
+		if user != "" || pass != "" {
+			email, _ := account["email"].(string)
+			users.add(email, credentialKey(inbound.Protocol, "account", user+"\x00"+pass))
 		}
 	}
-	return keys
+	return users
 }
 
-// authorizationKeysForEmail returns only the keys an email owns on one handler.
-func authorizationKeysForEmail(inbound *InboundConfig, email string) []string {
-	if inbound == nil || email == "" {
-		return nil
+func (users inboundAuthorization) add(email string, key authorizationKey) {
+	entry := users[email]
+	if !slices.Contains(entry.keys, key) {
+		entry.keys = append(entry.keys, key)
 	}
-	var settings struct {
-		Clients  []map[string]any `json:"clients"`
-		Peers    []map[string]any `json:"peers"`
-		Accounts []map[string]any `json:"accounts"`
-	}
-	if json.Unmarshal(inbound.Settings, &settings) != nil {
-		return nil
-	}
-	var keys []string
-	for _, client := range settings.Clients {
-		if clientEmail(client) != email {
-			continue
-		}
-		keys = append(keys, clientAuthorizationKeys(inbound, client)...)
-	}
-	for _, peer := range settings.Peers {
-		if clientEmail(peer) != email {
-			continue
-		}
-		keys = append(keys, peerAuthorizationKeys(inbound, peer)...)
-	}
-	for _, account := range settings.Accounts {
-		if clientEmail(account) != email {
-			continue
-		}
-		if key := accountAuthorizationKey(inbound, account); key != "" {
-			keys = append(keys, key)
+	users[email] = entry
+}
+
+func configAuthorization(config *Config) runtimeAuthorization {
+	authorization := make(runtimeAuthorization)
+	if config != nil {
+		for i := range config.InboundConfigs {
+			inbound := &config.InboundConfigs[i]
+			authorization[inbound.Tag] = handlerAuthorization(inbound)
 		}
 	}
-	return keys
+	return authorization
 }
 
-func clientAuthorizationKeys(inbound *InboundConfig, client map[string]any) []string {
-	// Every protocol authenticates with one of these fields, not with the email.
-	var keys []string
-	for _, field := range []string{"id", "password", "auth", "uuid"} {
-		value, _ := client[field].(string)
-		if value == "" {
-			continue
-		}
-		keys = append(keys, accessKey(inbound, field, value))
-	}
-	return keys
-}
-
-func peerAuthorizationKeys(inbound *InboundConfig, peer map[string]any) []string {
-	publicKey, _ := peer["publicKey"].(string)
-	if publicKey == "" {
-		return nil
-	}
-	// A changed pre-shared key makes the old key plus PSK pair unusable.
-	preSharedKey, _ := peer["preSharedKey"].(string)
-	return []string{accessKey(inbound, "peer", publicKey+"\x00"+preSharedKey)}
-}
-
-func accountAuthorizationKey(inbound *InboundConfig, account map[string]any) string {
-	user, _ := account["user"].(string)
-	pass, _ := account["pass"].(string)
-	if user == "" && pass == "" {
-		return ""
-	}
-	return accessKey(inbound, "account", user+"\x00"+pass)
-}
-
-func clientEmail(entry map[string]any) string {
-	email, _ := entry["email"].(string)
-	return email
-}
-
-func accessKey(inbound *InboundConfig, kind, value string) string {
-	return inbound.Tag + "\x00" + inbound.Protocol + "\x00" + kind + "\x00" + value
-}
-
-func configAuthorizationKeys(cfg *Config) map[string]struct{} {
-	keys := make(map[string]struct{})
-	if cfg == nil {
-		return keys
-	}
-	for i := range cfg.InboundConfigs {
-		for _, key := range authorizationKeys(&cfg.InboundConfigs[i]) {
-			keys[key] = struct{}{}
+func grantSet(users inboundAuthorization) map[authorizationKey]struct{} {
+	grants := make(map[authorizationKey]struct{}, len(users))
+	for _, user := range users {
+		for _, key := range user.keys {
+			grants[key] = struct{}{}
 		}
 	}
-	return keys
+	return grants
 }
 
-// AuthorizationLost reports credentials oldCfg granted that newCfg no longer
-// grants, excluding keys the process already confirmed it removed. An email
-// that keeps its label but changes its credential is still a loss.
-func AuthorizationLost(oldCfg, newCfg *Config, revoked func(string) bool) bool {
-	if oldCfg == nil || newCfg == nil {
-		return false
+// AuthorizationLoss compares possible live grants to the desired handler
+// roster. An extra live grant absent from the config snapshot cannot be
+// reliably removed by a hot diff computed from that snapshot.
+func (p *Process) AuthorizationLoss(desired *Config, configUnchanged bool) (lost, outsideSnapshot bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.config == nil || desired == nil || configUnchanged && p.liveAuthorization == nil {
+		return false, false
 	}
-	desired := configAuthorizationKeys(newCfg)
-	for i := range oldCfg.InboundConfigs {
-		for _, key := range authorizationKeys(&oldCfg.InboundConfigs[i]) {
-			if _, still := desired[key]; still {
+	live := p.liveAuthorization
+	if live == nil {
+		live = configAuthorization(p.config)
+	}
+	next := configAuthorization(desired)
+	prior := make(map[string]*InboundConfig, len(p.config.InboundConfigs))
+	for i := range p.config.InboundConfigs {
+		inbound := &p.config.InboundConfigs[i]
+		prior[inbound.Tag] = inbound
+	}
+	for tag, users := range live {
+		inbound := prior[tag]
+		wanted, exists := next[tag]
+		if !exists && inbound != nil && hasEquivalentHandler(inbound, desired.InboundConfigs) {
+			// An equivalent renamed handler grants exactly the old configured
+			// roster. Dynamically added credentials still have to match it.
+			wanted = handlerAuthorization(inbound)
+		}
+		desiredKeys := grantSet(wanted)
+		var snapshot inboundAuthorization
+		for email, user := range users {
+			for _, key := range user.keys {
+				if _, allowed := desiredKeys[key]; allowed {
+					continue
+				}
+				lost = true
+				if p.liveAuthorization == nil {
+					return true, false
+				}
+				if snapshot == nil && inbound != nil {
+					snapshot = handlerAuthorization(inbound)
+				}
+				if !slices.Contains(snapshot[email].keys, key) {
+					return true, true
+				}
+			}
+		}
+	}
+	return lost, false
+}
+
+func (p *Process) authorizationLocked() runtimeAuthorization {
+	if p.liveAuthorization == nil {
+		p.liveAuthorization = configAuthorization(p.config)
+	}
+	return p.liveAuthorization
+}
+
+// RecordServedUser retains successful and possibly applied additions. Only
+// confirmed removal can take a grant out of the live inventory.
+func (p *Process) RecordServedUser(tag, protocol string, user map[string]any) {
+	email, _ := user["email"].(string)
+	if p == nil || tag == "" || email == "" {
+		return
+	}
+	key, ok := userAuthorizationKey(protocol, user)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.recordServedEmailLocked(email)
+	if ok {
+		inbounds := p.authorizationLocked()
+		if inbounds[tag] == nil {
+			inbounds[tag] = make(inboundAuthorization)
+		}
+		inbounds[tag].add(email, key)
+		p.bumpAuthorizationRevision(inbounds[tag], email)
+	}
+}
+
+func (p *Process) bumpAuthorizationRevision(users inboundAuthorization, email string) {
+	entry := users[email]
+	p.authorizationRevision++
+	entry.revision = p.authorizationRevision
+	users[email] = entry
+}
+
+// ConfirmUserRemoval returns a completion callback for a successful RPC.
+// Keep a grant if an overlapping add produced newer evidence for the email.
+func (p *Process) ConfirmUserRemoval(tag, email string) func() {
+	if p == nil || tag == "" || email == "" {
+		return func() {}
+	}
+	p.mu.Lock()
+	revision := p.authorizationLocked()[tag][email].revision
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		users := p.authorizationLocked()[tag]
+		if users[email].revision == revision {
+			delete(users, email)
+		}
+	}
+}
+
+// ConfirmPeerRemoval tracks removal by public key, keeping other devices
+// under the same email and additions that may have overlapped the removal.
+func (p *Process) ConfirmPeerRemoval(tag, public string) func() {
+	if p == nil {
+		return func() {}
+	}
+	p.mu.RLock()
+	revision := p.authorizationRevision
+	p.mu.RUnlock()
+	selector := peerSelector(public)
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		users := p.authorizationLocked()[tag]
+		for email, user := range users {
+			if user.revision > revision {
 				continue
 			}
-			if revoked == nil || !revoked(key) {
-				return true
+			user.keys = slices.DeleteFunc(user.keys, func(key authorizationKey) bool { return key.peer == selector })
+			if len(user.keys) == 0 {
+				delete(users, email)
+			} else {
+				users[email] = user
 			}
 		}
 	}
-	return false
+}
+
+func (p *Process) ForgetInboundAuthorization(tag string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.authorizationLocked(), tag)
 }

@@ -5,10 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/xtls/xray-core/common/platform"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -89,11 +96,36 @@ func (r *xrayCandidateRejection) matches(config *xray.Config, generation uint64)
 // File installation and TLS renewal can fix an unchanged database config.
 // Hash only file metadata, without reading certificate keys or logging paths.
 func xrayCandidateDependencies(config *xray.Config) [32]byte {
-	sum := sha256.New()
-	file := func(path string) {
-		if path == "" {
-			return
+	binary := xray.GetBinaryPath()
+	paths := map[string]struct{}{binary: {}}
+	assetDir := platform.NewEnvFlag(platform.AssetLocation).GetValue(func() string { return filepath.Dir(binary) })
+	assetDirs := []string{assetDir}
+	if runtime.GOOS != "windows" {
+		assetDirs = append(assetDirs, "/usr/local/share/xray", "/usr/share/xray", "/opt/share/xray")
+	}
+	asset := func(name string) {
+		if name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:") {
+			for _, directory := range assetDirs {
+				paths[filepath.Join(directory, name)] = struct{}{}
+			}
 		}
+	}
+	asset("geoip.dat")
+	asset("geosite.dat")
+	scan := func(raw []byte) {
+		var value any
+		if json.Unmarshal(raw, &value) == nil {
+			collectXrayCandidateFiles(value, paths, asset)
+		}
+	}
+	for _, raw := range [][]byte{config.RouterConfig, config.DNSConfig, config.Transport, config.OutboundConfigs} {
+		scan(raw)
+	}
+	for _, inbound := range config.InboundConfigs {
+		scan(inbound.StreamSettings)
+	}
+	sum := sha256.New()
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		info, err := os.Stat(path)
 		if err != nil {
 			_, _ = fmt.Fprintf(sum, "%q unavailable\n", path)
@@ -101,27 +133,40 @@ func xrayCandidateDependencies(config *xray.Config) [32]byte {
 			_, _ = fmt.Fprintf(sum, "%q %d %d %d\n", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 		}
 	}
-	file(xray.GetBinaryPath())
-	for _, ib := range config.InboundConfigs {
-		var stream struct {
-			TLSSettings struct {
-				Certificates []struct {
-					CertificateFile string
-					KeyFile         string
-				}
-			}
-		}
-		if json.Unmarshal(ib.StreamSettings, &stream) != nil {
-			continue
-		}
-		for _, cert := range stream.TLSSettings.Certificates {
-			file(cert.CertificateFile)
-			file(cert.KeyFile)
-		}
-	}
 	var digest [32]byte
 	sum.Sum(digest[:0])
 	return digest
+}
+
+func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(string)) {
+	switch value := value.(type) {
+	case map[string]any:
+		for name, field := range value {
+			switch strings.ToLower(name) {
+			case "certificatefile", "keyfile":
+				if path, ok := field.(string); ok && path != "" {
+					paths[path] = struct{}{}
+				}
+			default:
+				collectXrayCandidateFiles(field, paths, asset)
+			}
+		}
+	case []any:
+		for _, entry := range value {
+			collectXrayCandidateFiles(entry, paths, asset)
+		}
+	case string:
+		prefix, rule, found := strings.Cut(value, ":")
+		if !found {
+			return
+		}
+		switch strings.ToLower(prefix) {
+		case "ext", "ext-ip", "ext-domain", "ext-site":
+			if name, _, ok := strings.Cut(rule, ":"); ok {
+				asset(name)
+			}
+		}
+	}
 }
 
 func (s *xrayLifecycle) protectRecoveredCore(generation uint64) {

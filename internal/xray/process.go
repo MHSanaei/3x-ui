@@ -210,13 +210,14 @@ type process struct {
 	servedEmails           map[string]struct{}
 	servedEmailLimit       int
 	servedEmailsIncomplete bool
-	// revokedAuthorization records credentials a confirmed API removal took
-	// out of this core, so admission does not fail closed on them again.
-	revokedAuthorization map[string]struct{}
-	configPath           string // if set, use this path instead of GetConfigPath() and remove on Stop
-	logWriter            *LogWriter
-	exitErr              error
-	startTime            time.Time
+	// liveAuthorization is initialized on the first runtime credential edit
+	// and thereafter follows API results independently of the config snapshot.
+	liveAuthorization     runtimeAuthorization
+	authorizationRevision uint64
+	configPath            string // if set, use this path instead of GetConfigPath() and remove on Stop
+	logWriter             *LogWriter
+	exitErr               error
+	startTime             time.Time
 
 	intentionalStop atomic.Bool
 }
@@ -258,19 +259,17 @@ var (
 const maxAdditionalServedEmails = 65_536
 
 // Bound the confirmed-revocation ledger; forgetting only fails closed again.
-const maxRevokedAuthorizations = 4_096
 
 // newProcess creates a new internal process struct for Xray.
 func newProcess(config *Config) *process {
 	emails := ClientEmails(config)
 	return &process{
-		version:              "Unknown",
-		config:               config,
-		servedEmails:         emails,
-		servedEmailLimit:     len(emails) + maxAdditionalServedEmails,
-		revokedAuthorization: make(map[string]struct{}),
-		logWriter:            NewLogWriter(),
-		startTime:            time.Now(),
+		version:          "Unknown",
+		config:           config,
+		servedEmails:     emails,
+		servedEmailLimit: len(emails) + maxAdditionalServedEmails,
+		logWriter:        NewLogWriter(),
+		startTime:        time.Now(),
 	}
 }
 
@@ -373,6 +372,7 @@ func (p *Process) GetConfig() *Config {
 func (p *Process) SetConfig(config *Config) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// A hot diff can leave users added outside its snapshot untouched.
 	p.config = config
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(ClientEmails(config))
@@ -399,36 +399,16 @@ func (p *Process) RecordServedInbound(inbound *InboundConfig) {
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
 	}
-}
-
-// MarkInboundAuthorizationRevoked records a confirmed per-user API removal so
-// admission does not treat the removed credentials as still authorized.
-func (p *Process) MarkInboundAuthorizationRevoked(tag, email string) {
-	if p == nil || tag == "" || email == "" {
-		return
+	authorization := p.authorizationLocked()
+	if authorization[inbound.Tag] == nil {
+		authorization[inbound.Tag] = make(inboundAuthorization)
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for i := range p.config.InboundConfigs {
-		inbound := &p.config.InboundConfigs[i]
-		if inbound.Tag != tag {
-			continue
+	for email, user := range handlerAuthorization(inbound) {
+		for _, key := range user.keys {
+			authorization[inbound.Tag].add(email, key)
 		}
-		for _, key := range authorizationKeysForEmail(inbound, email) {
-			if len(p.revokedAuthorization) >= maxRevokedAuthorizations {
-				clear(p.revokedAuthorization)
-			}
-			p.revokedAuthorization[key] = struct{}{}
-		}
+		p.bumpAuthorizationRevision(authorization[inbound.Tag], email)
 	}
-}
-
-// AuthorizationRevoked reports whether a confirmed removal already took the key out.
-func (p *Process) AuthorizationRevoked(key string) bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	_, revoked := p.revokedAuthorization[key]
-	return revoked
 }
 
 // HasServedInactiveEmail reports whether an email excluded from the desired
@@ -487,6 +467,16 @@ func (p *process) recordServedEmailLocked(email string) {
 // reconcile compares against it instead of adding the tag a second time.
 func (p *Process) PutInbound(inbound *InboundConfig) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		if p.liveAuthorization != nil {
+			users := handlerAuthorization(inbound)
+			for email := range users {
+				p.bumpAuthorizationRevision(users, email)
+			}
+			p.liveAuthorization[inbound.Tag] = users
+		}
+		if !p.servedEmailsIncomplete {
+			p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+		}
 		for i := range inbounds {
 			if inbounds[i].Tag == inbound.Tag {
 				inbounds[i] = *inbound
@@ -495,12 +485,12 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 		}
 		return append(inbounds, *inbound)
 	})
-	p.RecordServedInbound(inbound)
 }
 
 // DropInbound records that a runtime op removed the tag's inbound from the running core.
 func (p *Process) DropInbound(tag string) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		delete(p.liveAuthorization, tag)
 		return slices.DeleteFunc(inbounds, func(inbound InboundConfig) bool { return inbound.Tag == tag })
 	})
 }
@@ -1131,6 +1121,7 @@ func (p *process) startCommand(cmd *exec.Cmd) error {
 	p.cmd = cmd
 	p.done = done
 	p.pid = cmd.Process.Pid
+	p.liveAuthorization = nil
 	p.processState = nil
 	p.exitErr = nil
 	p.intentionalStop.Store(false)

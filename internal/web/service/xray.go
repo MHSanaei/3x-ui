@@ -1728,9 +1728,9 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	configUnchanged := wasRunning && !unconfirmed && priorConfig.Equals(xrayConfig)
 	// A credential or peer the live runtime still grants but the desired config
 	// no longer does is a fresh-auth revoke. Confirmed API removals are excluded.
-	authLost := false
-	if wasRunning && !configUnchanged && !unconfirmed {
-		authLost = xray.AuthorizationLost(priorConfig, xrayConfig, process.AuthorizationRevoked)
+	authLost, outsideSnapshot := false, false
+	if wasRunning && !unconfirmed {
+		authLost, outsideSnapshot = process.AuthorizationLoss(xrayConfig, configUnchanged)
 	}
 	// A refused candidate must not keep a client the operator revoked served.
 	if wasRunning && !requiresCutoff && !configUnchanged && !unconfirmed {
@@ -1743,7 +1743,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	// candidate cools down; a down core keeps its cooldown so crash recovery runs.
 	liveCutoff := wasRunning && requiresCutoff
 	candidateStartFailed := false
-	if !isForce && !unconfirmed && !liveCutoff &&
+	if !isForce && !unconfirmed && !liveCutoff && !authLost &&
 		xrayState.deferCandidate(xrayConfig, generation, wasRunning && !requiresCutoff, time.Now()) {
 		return errXrayCandidateDeferred
 	}
@@ -1759,8 +1759,15 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 	}()
 	refuse := func(err error) error {
-		if !wasRunning || (!unconfirmed && !requiresCutoff && !authLost) {
+		if !wasRunning {
 			return err
+		}
+		if !unconfirmed && !requiresCutoff && !authLost {
+			// The preflight can outlast a direct credential mutation.
+			lost, _ := process.AuthorizationLoss(xrayConfig, configUnchanged)
+			if !lost {
+				return err
+			}
 		}
 		// An RPC may already have changed the live handlers. A rejected cold
 		// candidate cannot turn the old config pointer into a confirmed runtime.
@@ -1774,7 +1781,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 		event.NewPID, event.StopResult = 0, "stopped"
 		reason := "candidate rejected; previous Xray handlers could not be kept safely"
-		if !unconfirmed {
+		if !unconfirmed && requiresCutoff {
 			reason = "candidate rejected; a required session cutoff stopped the previous Xray process"
 		}
 		xrayState.holdBack(reason)
@@ -1795,7 +1802,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	}
 	// A pending restart stays armed for the next tick: the config built here
 	// can predate the write behind it, so restarting an unchanged core gains nothing.
-	if !isForce && !requiresCutoff && configUnchanged {
+	if !isForce && !requiresCutoff && !authLost && configUnchanged {
 		logger.Debug("It does not need to restart Xray")
 		return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
 	}
@@ -1833,7 +1840,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			event.Event, event.Reason = "config_rejected", "bind_conflict"
 			return refuse(fmt.Errorf("xray %s", refused))
 		}
-		if !isForce && !requiresCutoff && !configUnchanged && !unconfirmed {
+		if !isForce && !requiresCutoff && !configUnchanged && !unconfirmed && !outsideSnapshot {
 			var failure hotApplyFailure
 			outcome, err := s.applyHotConfig(process, xrayConfig, &failure)
 			if failure.step != "" {
@@ -2137,24 +2144,32 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 	// the additions that follow.
 	for _, u := range diff.RemovedUsers {
 		var err error
-		if key, _ := u.User["publicKey"].(string); u.Protocol == string(model.WireGuard) && key != "" {
+		var confirmRemoval func()
+		key, _ := u.User["publicKey"].(string)
+		if u.Protocol == string(model.WireGuard) && key != "" {
+			confirmRemoval = process.ConfirmPeerRemoval(u.Tag, key)
 			err = hotAPI.RemoveWireguardPeer(u.Tag, key)
-		} else if u.Protocol == string(model.WireGuard) {
-			err = hotAPI.RemoveWireguardUsers(u.Tag, u.Email)
 		} else {
-			err = hotAPI.RemoveUser(u.Tag, u.Email)
-			if xray.IsMissingHandlerErr(err) {
-				continue
+			confirmRemoval = process.ConfirmUserRemoval(u.Tag, u.Email)
+			if u.Protocol == string(model.WireGuard) {
+				err = hotAPI.RemoveWireguardUsers(u.Tag, u.Email)
+			} else {
+				err = hotAPI.RemoveUser(u.Tag, u.Email)
+				if xray.IsMissingHandlerErr(err) {
+					err = nil
+				}
 			}
 		}
 		if err != nil {
 			return hotApplyFailure{step: "remove_user", subject: "[" + u.Email + "] from [" + u.Tag + "]", err: err, uncertain: true}
 		}
+		confirmRemoval()
 	}
 	for _, tag := range diff.RemovedInboundTags {
 		if err := hotAPI.DelInbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
 			return hotApplyFailure{step: "remove_inbound", subject: "[" + tag + "]", err: err, uncertain: true}
 		}
+		process.ForgetInboundAuthorization(tag)
 	}
 	for _, tag := range diff.RemovedOutboundTags {
 		if err := hotAPI.DelOutbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
@@ -2172,9 +2187,9 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 		}
 	}
 	for _, u := range diff.AddedUsers {
-		err := addUserReconciling(hotAPI, u)
-		if process != nil && xray.UserAddMayHaveApplied(err) {
-			process.RecordServedEmail(u.Email)
+		err := addUserReconciling(process, hotAPI, u)
+		if xray.UserAddMayHaveApplied(err) {
+			process.RecordServedUser(u.Tag, u.Protocol, u.User)
 		}
 		if err != nil {
 			return hotApplyFailure{step: "add_user", subject: "[" + u.Email + "] to [" + u.Tag + "]", err: err, uncertain: true}
@@ -2198,14 +2213,16 @@ func persistHotConfig(process *xray.Process) {
 
 // addUserReconciling adds a user, and on an email conflict (the user was
 // already applied through the runtime API) replaces the existing user instead.
-func addUserReconciling(api *xray.XrayAPI, u xray.UserOp) error {
+func addUserReconciling(process *xray.Process, api *xray.XrayAPI, u xray.UserOp) error {
 	err := api.AddUser(u.Protocol, u.Tag, u.User)
 	if err == nil || u.Protocol == string(model.WireGuard) || !xray.IsUserExistsErr(err) {
 		return err
 	}
+	confirmRemoval := process.ConfirmUserRemoval(u.Tag, u.Email)
 	if delErr := api.RemoveUser(u.Tag, u.Email); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
 		return delErr
 	}
+	confirmRemoval()
 	return api.AddUser(u.Protocol, u.Tag, u.User)
 }
 
@@ -2236,6 +2253,7 @@ func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound []b
 	if delErr := api.DelInbound(meta.Tag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
 		return delErr
 	}
+	process.ForgetInboundAuthorization(meta.Tag)
 	return add()
 }
 

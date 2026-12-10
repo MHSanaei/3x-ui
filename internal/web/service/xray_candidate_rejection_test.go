@@ -302,3 +302,30 @@ func TestXrayCandidateRetryIsBoundedAndIsolatedByRevision(t *testing.T) {
 		t.Fatal("a spent retry budget must quarantine a persistent start failure")
 	}
 }
+
+func TestXrayCandidateRejectionNoticesRepairedExternalFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("xray.location.asset", dir)
+	cert := filepath.Join(dir, "outbound-cert.pem")
+	key := filepath.Join(dir, "outbound-key.pem")
+	cfg := &xray.Config{
+		RouterConfig:    []byte(`{"rules":[{"ip":["geoip:private"],"domain":["ext-domain:custom.dat:test"]}]}`),
+		OutboundConfigs: fmt.Appendf(nil, `[{"streamSettings":{"tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}}]`, cert, key),
+	}
+	for _, path := range []string{filepath.Join(dir, "geoip.dat"), filepath.Join(dir, "geosite.dat"), filepath.Join(dir, "custom.dat"), cert, key} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			var lifecycle xrayLifecycle
+			now := time.Unix(1000, 0)
+			lifecycle.rejectCandidate(cfg, 5, true, false, now)
+			if !lifecycle.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+				t.Fatal("an unchanged deterministic rejection was admitted")
+			}
+			if err := os.WriteFile(path, []byte("replacement fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if lifecycle.deferCandidate(cfg, 5, true, now.Add(time.Hour)) {
+				t.Fatal("repairing a preflight dependency did not lift quarantine")
+			}
+		})
+	}
+}

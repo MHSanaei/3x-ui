@@ -1,13 +1,25 @@
 package service
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/xtls/xray-core/app/proxyman/command"
+	"github.com/xtls/xray-core/common/protocol"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -122,7 +134,7 @@ func TestRejectedCandidateStopsTheCoreForAnUnconfirmedCredentialRotation(t *test
 func TestRejectedCandidateKeepsTheCoreForAConfirmedCredentialRotation(t *testing.T) {
 	prior := vlessRotationConfig(t)
 	before := startAuthorizationCore(t, prior)
-	before.MarkInboundAuthorizationRevoked("rot", rotationEmail)
+	before.ConfirmUserRemoval("rot", rotationEmail)()
 	candidate := rotationCandidate(t, prior, func(inbound *xray.InboundConfig) {
 		inbound.Settings = fmt.Appendf(nil, `{"clients":[{"email":%q,"id":%q}],"decryption":"none"}`, rotationEmail, rotationNewID)
 	})
@@ -168,7 +180,7 @@ func TestRejectedCandidateKeepsTheCoreForAConfirmedPeerRemoval(t *testing.T) {
 		}},
 	}
 	before := startAuthorizationCore(t, prior)
-	before.MarkInboundAuthorizationRevoked("wg", rotationEmail)
+	before.ConfirmUserRemoval("wg", rotationEmail)()
 	candidate := rotationCandidate(t, prior, func(inbound *xray.InboundConfig) {
 		inbound.Settings = []byte(`{"peers":[]}`)
 	})
@@ -188,5 +200,108 @@ func TestRefuseCandidateNamesTheHeldPort(t *testing.T) {
 	err := refuseCandidate(t, candidate)
 	if !strings.Contains(err.Error(), strconv.Itoa(port)) {
 		t.Fatalf("refusal %q does not name port %d", err, port)
+	}
+}
+
+func TestRejectedCandidateStopsCoreWithReaddedAuthorization(t *testing.T) {
+	for _, proto := range []model.Protocol{model.VLESS, model.WireGuard} {
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/changed_%t", proto, changed), func(t *testing.T) {
+				prior := vlessRotationConfig(t)
+				inbound := &prior.InboundConfigs[0]
+				inbound.Protocol = string(proto)
+				user := map[string]any{"email": rotationEmail, "id": rotationOldID}
+				empty := []byte(`{"clients":[],"decryption":"none"}`)
+				if proto == model.WireGuard {
+					key := func(seed byte) string {
+						return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{seed}, 32))
+					}
+					inbound.Settings = fmt.Appendf(nil, `{"peers":[{"email":%q,"publicKey":%q}]}`, rotationEmail, key(1))
+					seed := byte(1)
+					if changed {
+						seed++
+					}
+					user = map[string]any{"email": rotationEmail, "publicKey": key(seed), "allowedIPs": []string{"10.0.0.2/32"}}
+					empty = []byte(`{"peers":[]}`)
+				} else if changed {
+					user["id"] = rotationNewID
+				}
+				ib := &model.Inbound{Tag: inbound.Tag, Protocol: proto}
+				prior.InboundConfigs = append(prior.InboundConfigs, xray.InboundConfig{Tag: "api", Port: startAuthorizationHandler(t, changed)})
+				before := startAuthorizationCore(t, prior)
+				if err := (&SettingService{}).SetRestartXrayOnClientDisable(false); err != nil {
+					t.Fatal(err)
+				}
+				local := runtime.NewLocal((&XrayService{}).LocalRuntimeDeps())
+				if err := local.RemoveUser(t.Context(), ib, rotationEmail); err != nil {
+					t.Fatalf("initial confirmed removal: %v", err)
+				}
+				if changed {
+					errs := local.AddUsers(t.Context(), ib, []runtime.UserAddOp{{User: user}})
+					if status.Code(errs[0]) != codes.Unavailable {
+						t.Fatalf("expected indeterminate add, got %v", errs[0])
+					}
+				} else if err := local.AddUser(t.Context(), ib, user); err != nil {
+					t.Fatalf("confirmed re-add: %v", err)
+				}
+				if err := local.RemoveUser(t.Context(), ib, rotationEmail); status.Code(err) != codes.Unavailable {
+					t.Fatalf("expected indeterminate second removal, got %v", err)
+				}
+				refuseCandidate(t, rotationCandidate(t, prior, func(inbound *xray.InboundConfig) {
+					inbound.Settings = empty
+				}))
+				if before.IsRunning() {
+					t.Fatal("the refused candidate left re-added authorization live")
+				}
+			})
+		}
+	}
+}
+
+func startAuthorizationHandler(t *testing.T, ambiguousAdd bool) int {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var removals atomic.Int32
+	core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		switch request := req.(type) {
+		case *command.GetInboundUserRequest:
+			return &command.GetInboundUserResponse{Users: []*protocol.User{{Email: rotationEmail}}}, nil
+		case *command.AlterInboundRequest:
+			mutation, err := request.Operation.GetInstance()
+			if err != nil {
+				return nil, err
+			}
+			switch mutation.(type) {
+			case *command.RemoveUserOperation:
+				if removals.Add(1) == 1 {
+					return &command.AlterInboundResponse{}, nil
+				}
+			case *command.AddUserOperation:
+				if !ambiguousAdd {
+					return &command.AlterInboundResponse{}, nil
+				}
+			}
+			return nil, status.Error(codes.Unavailable, "fixture did not confirm mutation")
+		default:
+			return nil, fmt.Errorf("unexpected request %T", req)
+		}
+	}))
+	command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+	go func() { _ = core.Serve(listener) }()
+	t.Cleanup(core.Stop)
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func TestRejectedCandidateKeepsCoreForAnEquivalentHandlerRename(t *testing.T) {
+	prior := vlessRotationConfig(t)
+	before := startAuthorizationCore(t, prior)
+	refuseCandidate(t, rotationCandidate(t, prior, func(inbound *xray.InboundConfig) {
+		inbound.Tag = "renamed"
+	}))
+	if currentXrayProcess() != before || !before.IsRunning() {
+		t.Fatal("an equivalent rename stopped the healthy core")
 	}
 }

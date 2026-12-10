@@ -24,15 +24,11 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 		InboundMayHaveBeenAdded: func(inbound *xray.InboundConfig) {
 			currentXrayProcess().RecordServedInbound(inbound)
 		},
-		UserMayHaveBeenAdded: func(email string) {
-			if process := currentXrayProcess(); process != nil {
-				process.RecordServedEmail(email)
+		UserMutationProcess: func(port int) *xray.Process {
+			if process := currentXrayProcess(); process != nil && process.GetAPIPort() == port {
+				return process
 			}
-		},
-		UserRemoved: func(tag, email string) {
-			if process := currentXrayProcess(); process != nil {
-				process.MarkInboundAuthorizationRevoked(tag, email)
-			}
+			return nil
 		},
 	}
 }
