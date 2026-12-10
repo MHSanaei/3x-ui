@@ -6,8 +6,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 )
 
-const kernelWireGuard = `{"protocol":"wireguard","tag":"wg","settings":{"secretKey":"k","address":["10.0.0.2/32"],"peers":[{"publicKey":"p","endpoint":"203.0.113.1:51820"}]}}`
-const userspaceWireGuard = `{"protocol":"wireguard","tag":"wg","settings":{"secretKey":"k","address":["10.0.0.2/32"],"peers":[{"publicKey":"p","endpoint":"203.0.113.1:51820"}],"noKernelTun":true}}`
+const (
+	kernelWireGuard    = `{"protocol":"wireguard","tag":"wg","settings":{"secretKey":"k","address":["10.0.0.2/32"],"peers":[{"publicKey":"p","endpoint":"203.0.113.1:51820"}]}}`
+	userspaceWireGuard = `{"protocol":"wireguard","tag":"wg","settings":{"secretKey":"k","address":["10.0.0.2/32"],"peers":[{"publicKey":"p","endpoint":"203.0.113.1:51820"}],"noKernelTun":true}}`
+)
 
 func outboundConfig(outbounds string) *Config {
 	cfg := makeHotConfig()
@@ -107,8 +109,14 @@ func TestComputeHotDiffRoutesKernelWireGuardThroughRestart(t *testing.T) {
 		},
 		{
 			name: "unchanged kernel wireguard with another change",
-			old:  `[{"protocol":"freedom","tag":"direct"},` + kernelWireGuard + `]`,
-			new:  `[{"protocol":"freedom","settings":{"domainStrategy":"AsIs"},"tag":"direct"},` + kernelWireGuard + `]`,
+			old:  `[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"},` + kernelWireGuard + `]`,
+			new:  `[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked","settings":{"response":{"type":"http"}}},` + kernelWireGuard + `]`,
+			want: true,
+		},
+		{
+			name: "add a non-wireguard outbound beside an unchanged kernel wireguard",
+			old:  `[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"},` + kernelWireGuard + `]`,
+			new:  `[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"},{"protocol":"freedom","tag":"direct2"},` + kernelWireGuard + `]`,
 			want: true,
 		},
 		{
