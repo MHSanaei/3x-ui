@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -838,73 +839,129 @@ func TestAuditUnattachedClients_5031HistoricalCohort(t *testing.T) {
 }
 
 func TestRetireManagedReplica_DirectMembershipInsertPostgres(t *testing.T) {
-	db := setupDeleteOrphans(t)
-	if db.Name() != database.DialectPostgres {
-		t.Skip("requires concurrent PostgreSQL key and row locking")
-	}
-	localInbound := &model.Inbound{
-		UserId: 1, Remark: "pg-local", Enable: true, Listen: "127.0.0.1",
-		Port: 14401, Protocol: model.VLESS, Settings: `{"clients":[]}`, Tag: "pg-local",
-	}
-	if err := db.Create(localInbound).Error; err != nil {
-		t.Fatal(err)
-	}
-	const masterGuid = "pg-master-guid"
-	masterSvc := &ClientService{FromNodeSync: true, MasterGuid: masterGuid}
-	client := model.Client{Email: "pg-race@example.test", Password: "pw", SubID: "sub-pg-race", Enable: true, CreatedAt: time.Now().UnixMilli() - 1000}
-	if err := masterSvc.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{client}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := masterSvc.ApplyInboundClientDelta(nil, localInbound.Id, nil, []string{client.Email}); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := masterSvc.GetRecordByEmail(db, client.Email)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	defer cancel()
-	waitForLock := func(pattern string) {
-		t.Helper()
-		for {
-			var blocked bool
-			if err := db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-				WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ?)`, pattern).Scan(&blocked).Error; err != nil {
+	for _, insertFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("insert_first_%t", insertFirst), func(t *testing.T) {
+			db := setupDeleteOrphans(t)
+			if db.Name() != database.DialectPostgres {
+				t.Skip("requires concurrent PostgreSQL key and row locking")
+			}
+			localInbound := &model.Inbound{
+				UserId: 1, Remark: "pg-local", Enable: true, Listen: "127.0.0.1",
+				Port: 14401, Protocol: model.VLESS, Settings: `{"clients":[]}`, Tag: "pg-local",
+			}
+			if err := db.Create(localInbound).Error; err != nil {
 				t.Fatal(err)
 			}
-			if blocked {
+			const masterGuid = "pg-master-guid"
+			masterSvc := &ClientService{FromNodeSync: true, MasterGuid: masterGuid}
+			client := model.Client{Email: "pg-race@example.test", Password: "pw", SubID: "sub-pg-race", Enable: true, CreatedAt: time.Now().UnixMilli() - 1000}
+			if err := masterSvc.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{client}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := masterSvc.ApplyInboundClientDelta(nil, localInbound.Id, nil, []string{client.Email}); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := masterSvc.GetRecordByEmail(db, client.Email)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			waitForLock := func(pattern string) {
+				t.Helper()
+				for {
+					var blocked bool
+					if err := db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+						WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ?)`, pattern).Scan(&blocked).Error; err != nil {
+						t.Fatal(err)
+					}
+					if blocked {
+						return
+					}
+				}
+			}
+			const sqlInsert = "INSERT INTO client_inbounds (client_id, inbound_id) VALUES (?, ?)"
+			startRetire := func() <-chan error {
+				done := make(chan error, 1)
+				go func() {
+					_, err := (&ClientService{}).RetireManagedReplica(ctx, runtime.RetireReplicaRequest{
+						Email: rec.Email, Identity: rec.ClientDeleteIdentity(), MasterGuid: masterGuid,
+					})
+					done <- err
+				}()
+				return done
+			}
+
+			if insertFirst {
+				// Direct membership insert holds KEY SHARE while RetireManagedReplica waits on FOR UPDATE.
+				tx := db.WithContext(ctx).Begin()
+				defer tx.Rollback()
+				if err := tx.Exec(sqlInsert, rec.Id, localInbound.Id).Error; err != nil {
+					t.Fatalf("direct membership insert: %v", err)
+				}
+				done := startRetire()
+				waitForLock("%clients%FOR UPDATE%")
+				if err := tx.Commit().Error; err != nil {
+					t.Fatalf("commit direct membership insert: %v", err)
+				}
+				if err := <-done; !errors.Is(err, runtime.ReplicaConflictHasMemberships) {
+					t.Fatalf("RetireManagedReplica after concurrent direct insert = %v, want ReplicaConflictHasMemberships", err)
+				}
+				var surviving, links int64
+				if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Count(&surviving).Error; err != nil || surviving != 1 {
+					t.Fatalf("concurrently attached client was deleted: surviving=%d err=%v", surviving, err)
+				}
+				if err := db.Model(&model.ClientInbound{}).Where("client_id = ?", rec.Id).Count(&links).Error; err != nil || links != 1 {
+					t.Fatalf("concurrently inserted link missing: links=%d err=%v", links, err)
+				}
 				return
 			}
-		}
-	}
 
-	// Hold a KEY SHARE lock via a concurrent direct membership insert transaction
-	// so RetireManagedReplica's FOR UPDATE lock waits until the insert commits.
-	tx := db.WithContext(ctx).Begin()
-	defer tx.Rollback()
-	if err := tx.Exec(`INSERT INTO client_inbounds (client_id, inbound_id) VALUES (?, ?)`, rec.Id, localInbound.Id).Error; err != nil {
-		t.Fatalf("direct membership insert: %v", err)
-	}
+			// Reverse order: RetireManagedReplica holds FOR UPDATE before delete while direct insert waits.
+			locked, proceed := make(chan struct{}), make(chan struct{})
+			signalLocked := sync.OnceFunc(func() { close(locked) })
+			unblock := sync.OnceFunc(func() { close(proceed) })
+			defer unblock()
+			const hook = "test:retire_replica_holds_parent_lock"
+			callback := db.Callback().Delete()
+			if err := callback.Before("gorm:delete").Register(hook, func(tx *gorm.DB) {
+				if tx.Statement.Table == "clients" && tx.Error == nil {
+					signalLocked()
+					select {
+					case <-proceed:
+					case <-ctx.Done():
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = callback.Remove(hook) })
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := (&ClientService{}).RetireManagedReplica(ctx, runtime.RetireReplicaRequest{
-			Email: rec.Email, Identity: rec.ClientDeleteIdentity(), MasterGuid: masterGuid,
+			done := startRetire()
+			select {
+			case <-locked:
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for RetireManagedReplica parent lock: %v", ctx.Err())
+			}
+			inserted := make(chan error, 1)
+			go func() { inserted <- db.WithContext(ctx).Exec(sqlInsert, rec.Id, localInbound.Id).Error }()
+			waitForLock("INSERT INTO client_inbounds%")
+			unblock()
+			if err := <-done; err != nil {
+				t.Fatalf("RetireManagedReplica winning race = %v, want nil", err)
+			}
+			if err := <-inserted; err == nil || !strings.Contains(err.Error(), "membership has no owner") {
+				t.Fatalf("direct insert after retirement = %v, want owner-guard rejection", err)
+			}
+			var surviving, links int64
+			if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Count(&surviving).Error; err != nil || surviving != 0 {
+				t.Fatalf("retired client still present: surviving=%d err=%v", surviving, err)
+			}
+			if err := db.Model(&model.ClientInbound{}).Where("client_id = ?", rec.Id).Count(&links).Error; err != nil || links != 0 {
+				t.Fatalf("orphaned direct link survived: links=%d err=%v", links, err)
+			}
 		})
-		done <- err
-	}()
-
-	waitForLock("%clients%FOR UPDATE%")
-	if err := tx.Commit().Error; err != nil {
-		t.Fatalf("commit direct membership insert: %v", err)
-	}
-	if err := <-done; !errors.Is(err, runtime.ReplicaConflictHasMemberships) {
-		t.Fatalf("RetireManagedReplica after concurrent direct insert = %v, want ReplicaConflictHasMemberships", err)
-	}
-	var surviving int64
-	if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Count(&surviving).Error; err != nil || surviving != 1 {
-		t.Fatalf("concurrently attached client was deleted: surviving=%d err=%v", surviving, err)
 	}
 }
 

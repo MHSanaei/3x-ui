@@ -473,11 +473,14 @@ jobs:
           set -o pipefail
           test "$XUI_DB_TYPE" = postgres
           test -n "$XUI_DB_DSN"
-          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce)
+          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce TestRetireManagedReplica_DirectMembershipInsertPostgres)
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-delete-recovery.log
           for test in "${tests[@]}"; do
             grep -q -- "^--- PASS: $test " /tmp/postgres-node-delete-recovery.log
+          done
+          for order in true false; do
+            grep -q -- "^    --- PASS: TestRetireManagedReplica_DirectMembershipInsertPostgres/insert_first_$order " /tmp/postgres-node-delete-recovery.log
           done
 
       - name: PostgreSQL node merge contention
