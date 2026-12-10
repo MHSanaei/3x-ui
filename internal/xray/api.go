@@ -457,6 +457,9 @@ func PrepareAddOutbound(outbound []byte) (func(*XrayAPI) error, error) {
 		logger.Debug("Failed to unmarshal outbound:", err)
 		return nil, err
 	}
+	if (outboundJSON{Protocol: conf.Protocol, Settings: conf.Settings}).wireGuardMode().requiresCold() {
+		return nil, errors.New("WireGuard outbound with kernel or invalid TUN settings requires a cold transition")
+	}
 	if err := checkUntrustedBuildInput(conf.StreamSetting, outbound); err != nil {
 		return nil, err
 	}

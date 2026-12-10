@@ -572,7 +572,7 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 		return false
 	}
 	if len(oldOut) > 0 {
-		if oldOut[0].tag != newOut[0].tag || !bytes.Equal(oldOut[0].norm, newOut[0].norm) {
+		if oldOut[0].tag != newOut[0].tag || !oldOut[0].equal(newOut[0]) {
 			return false
 		}
 	}
@@ -588,12 +588,12 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 
 	for _, oldE := range oldOut {
 		newE, exists := newByTag[oldE.tag]
-		if exists && bytes.Equal(oldE.norm, newE.norm) {
+		if exists && oldE.equal(newE) {
 			continue
 		}
 		// A kernel WireGuard handler must not be replaced or removed through the
 		// API: the core can allocate a device before registering it, or leak it.
-		if KernelCapableWireGuardOutbound(oldE.raw) || (exists && KernelCapableWireGuardOutbound(newE.raw)) {
+		if oldE.wireGuardMode.requiresCold() || (exists && newE.wireGuardMode.requiresCold()) {
 			logger.Debug("hot diff: kernel WireGuard outbound [", oldE.tag, "] forces a restart")
 			return false
 		}
@@ -604,7 +604,7 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 	}
 	for _, newE := range newOut {
 		if _, exists := oldByTag[newE.tag]; !exists {
-			if KernelCapableWireGuardOutbound(newE.raw) {
+			if newE.wireGuardMode.requiresCold() {
 				logger.Debug("hot diff: kernel WireGuard outbound [", newE.tag, "] forces a restart")
 				return false
 			}
@@ -738,9 +738,15 @@ func inboundsByTag(inbounds []InboundConfig) (map[string]*InboundConfig, bool) {
 }
 
 type outboundEntry struct {
-	tag  string
-	raw  []byte // original JSON, used for AddOutbound
-	norm []byte // canonical JSON, used for change detection
+	tag           string
+	raw           []byte // original JSON, used for AddOutbound
+	norm          []byte // canonical JSON, used for change detection
+	wireGuardMode wireGuardTunMode
+}
+
+func (e outboundEntry) equal(other outboundEntry) bool {
+	// Canonical JSON loses the order of case aliases that can change the decoded mode.
+	return e.wireGuardMode == other.wireGuardMode && bytes.Equal(e.norm, other.norm)
 }
 
 // parseOutbounds splits the outbounds array into per-entry raw/normalized
@@ -757,9 +763,7 @@ func parseOutbounds(raw json_util.RawMessage) ([]outboundEntry, bool) {
 	entries := make([]outboundEntry, 0, len(elems))
 	seen := make(map[string]struct{}, len(elems))
 	for _, elem := range elems {
-		var meta struct {
-			Tag string `json:"tag"`
-		}
+		var meta outboundJSON
 		if err := json.Unmarshal(elem, &meta); err != nil {
 			return nil, false
 		}
@@ -774,7 +778,7 @@ func parseOutbounds(raw json_util.RawMessage) ([]outboundEntry, bool) {
 		if !ok {
 			return nil, false
 		}
-		entries = append(entries, outboundEntry{tag: meta.Tag, raw: elem, norm: norm})
+		entries = append(entries, outboundEntry{tag: meta.Tag, raw: elem, norm: norm, wireGuardMode: meta.wireGuardMode()})
 	}
 	return entries, true
 }

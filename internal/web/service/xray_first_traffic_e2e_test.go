@@ -20,6 +20,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
+	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -197,7 +198,15 @@ func TestManagedXrayKeepsTrafficWhenColdReplacementIsRejected(t *testing.T) {
 	invalidTLS.InboundConfigs = append([]xray.InboundConfig(nil), working.InboundConfigs...)
 	invalidTLS.InboundConfigs[0].StreamSettings = fmt.Appendf(nil, `{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`,
 		filepath.Join(dir, "absent.pem"), filepath.Join(dir, "absent.key"))
-	for _, candidate := range []*xray.Config{&invalidTLS, &invalidCore} {
+	privateKey, peerKey, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidWireGuard := *working
+	invalidWireGuard.OutboundConfigs = fmt.Appendf(nil, `[{"protocol":"freedom","tag":"direct"},
+		{"protocol":"wireguard","tag":"wg","settings":{"secretKey":%q,"address":["10.252.0.2"],
+			"peers":[{"publicKey":%q,"endpoint":"127.0.0.1:9"}],"noKernelTun":"true"}}]`, privateKey, peerKey)
+	for _, candidate := range []*xray.Config{&invalidTLS, &invalidCore, &invalidWireGuard} {
 		if err := restart(candidate); err == nil || currentXrayProcess() != first || !first.IsRunning() {
 			t.Fatalf("bad candidate replaced the live Xray: %v", err)
 		}

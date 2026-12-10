@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -25,7 +26,12 @@ func TestKernelWireGuardOutboundClassification(t *testing.T) {
 	}{
 		{"omitted", kernelWireGuard, true},
 		{"bool true", userspaceWireGuard, false},
-		{"string true", `{"protocol":"wireguard","tag":"wg","settings":{"noKernelTun":"true"}}`, false},
+		{"string true", `{"protocol":"wireguard","tag":"wg","settings":{"noKernelTun":"true"}}`, true},
+		{"case alias true", `{"protocol":"wireguard","settings":{"NoKernelTun":true}}`, false},
+		{"last alias false", `{"protocol":"wireguard","settings":{"noKernelTun":true,"NoKernelTun":false}}`, true},
+		{"null after true", `{"protocol":"wireguard","settings":{"noKernelTun":true,"NoKernelTun":null}}`, false},
+		{"invalid settings array", `{"protocol":"wireguard","settings":[]}`, true},
+		{"null settings", `{"protocol":"wireguard","settings":null}`, true},
 		{"bool false", `{"protocol":"wireguard","tag":"wg","settings":{"noKernelTun":false}}`, true},
 		{"string false", `{"protocol":"wireguard","tag":"wg","settings":{"noKernelTun":"false"}}`, true},
 		{"number", `{"protocol":"wireguard","tag":"wg","settings":{"noKernelTun":1}}`, true},
@@ -36,8 +42,10 @@ func TestKernelWireGuardOutboundClassification(t *testing.T) {
 		{"malformed", `not-json`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := KernelCapableWireGuardOutbound([]byte(tc.raw)); got != tc.want {
-				t.Fatalf("KernelCapableWireGuardOutbound = %t, want %t", got, tc.want)
+			var outbound outboundJSON
+			got := json.Unmarshal([]byte(tc.raw), &outbound) == nil && outbound.wireGuardMode().requiresCold()
+			if got != tc.want {
+				t.Fatalf("cold transition required = %t, want %t", got, tc.want)
 			}
 		})
 	}
@@ -65,10 +73,14 @@ func TestComputeHotDiffRoutesKernelWireGuardThroughRestart(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "add userspace wireguard string",
+			name: "reject quoted bool on the hot path",
 			old:  base,
 			new:  `[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"},{"protocol":"wireguard","tag":"wg","settings":{"noKernelTun":"true"}}]`,
-			want: true,
+		},
+		{
+			name: "reordered case aliases switch the effective mode",
+			old:  `[{"protocol":"freedom","tag":"direct"},{"protocol":"wireguard","tag":"wg","settings":{"NoKernelTun":false,"noKernelTun":true}}]`,
+			new:  `[{"protocol":"freedom","tag":"direct"},{"protocol":"wireguard","tag":"wg","settings":{"noKernelTun":true,"NoKernelTun":false}}]`,
 		},
 		{
 			name: "remove kernel wireguard",
@@ -138,5 +150,21 @@ func TestComputeHotDiffRoutesKernelWireGuardThroughRestart(t *testing.T) {
 				t.Fatalf("hot-applicable = %t, want %t", ok, tc.want)
 			}
 		})
+	}
+}
+
+func TestWireGuardPreflightDoesNotRepairMalformedSettings(t *testing.T) {
+	raw := json_util.RawMessage(`[{"protocol":"wireguard","tag":"invalid","settings":{"noKernelTun":"true"}},
+		{"protocol":"wireguard","tag":"alias","Settings":{"noKernelTun":true,"nokerneltun":false,"mtu":1420}}]`)
+	rewritten, tags := ForceUserspaceWireGuardTun(raw)
+	if len(tags) != 1 || tags[0] != "alias" {
+		t.Fatalf("converted tags = %v, want only alias", tags)
+	}
+	var outbounds []outboundJSON
+	if err := json.Unmarshal(rewritten, &outbounds); err != nil {
+		t.Fatal(err)
+	}
+	if outbounds[0].wireGuardMode() != wireGuardInvalid || outbounds[1].wireGuardMode() != wireGuardUserspace {
+		t.Fatal("conversion must preserve invalid settings and force the valid kernel handler to userspace")
 	}
 }
