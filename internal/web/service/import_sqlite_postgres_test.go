@@ -104,6 +104,7 @@ func sqliteImportPostgresDestination(t *testing.T, dsn string) {
 // No real Xray binary, network listener, or production configuration is used.
 func sqliteImportTestCore(t *testing.T) {
 	t.Helper()
+	useFakeReadiness(t)
 	bin := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", bin)
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())

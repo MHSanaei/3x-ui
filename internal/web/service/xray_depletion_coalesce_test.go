@@ -27,6 +27,7 @@ import (
 
 func setupDepletionCoreFixture(t *testing.T, email string) (*model.Inbound, *xray.Process) {
 	t.Helper()
+	useFakeReadiness(t)
 	setupConflictDB(t)
 	setRestartOnClientDisable(t, false)
 	if err := (&SettingService{}).saveSetting(restartOnDepletedKey, "true"); err != nil {

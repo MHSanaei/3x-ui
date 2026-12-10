@@ -105,6 +105,7 @@ func useFreeXrayAPIPort(t *testing.T) {
 
 func startFakeCore(t *testing.T) *xray.Process {
 	t.Helper()
+	useFakeReadiness(t)
 	cfg, err := (&XrayService{}).GetXrayConfig()
 	if err != nil {
 		t.Fatalf("GetXrayConfig: %v", err)

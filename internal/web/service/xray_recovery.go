@@ -22,6 +22,9 @@ import (
 const (
 	xrayRecoveryLockWait = 3 * time.Second
 	xrayRecoveryReadWait = 3 * time.Second
+
+	xrayRecoveryLockInputs = "LOCK TABLE settings, inbounds, clients, client_inbounds, client_traffics, client_global_traffics, " +
+		"inbound_fallbacks, outbound_subscriptions, nodes IN SHARE MODE"
 )
 
 var (
@@ -119,11 +122,9 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			// SQLite uses BEGIN IMMEDIATE. PostgreSQL excludes concurrent writers
 			// of the inputs to GetXrayConfig until the child has been launched.
 			if tx.Name() == database.DialectPostgres {
-				const lockInputs = "LOCK TABLE settings, inbounds, clients, client_inbounds, client_traffics, client_global_traffics, " +
-					"inbound_fallbacks, outbound_subscriptions, nodes IN SHARE MODE"
 				// Let an in-flight accounting tick finish before checking authorization.
 				lockCtx, cancelLock := context.WithTimeout(context.Background(), xrayRecoveryLockWait)
-				err := tx.WithContext(lockCtx).Exec(lockInputs).Error
+				err := tx.WithContext(lockCtx).Exec(xrayRecoveryLockInputs).Error
 				timedOut := errors.Is(lockCtx.Err(), context.DeadlineExceeded)
 				cancelLock()
 				if err != nil {
@@ -180,11 +181,15 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	if recovery == nil {
 		return nil, nil
 	}
-	if err := recovery.CheckStartup(xrayStartupWindow); err != nil {
+	if err := s.verifyStartedXray(recovery); err != nil {
 		return nil, fmt.Errorf("restore Xray: %w", err)
 	}
 	xrayState.replace(recovery)
-	return recovery, publishTuicRelayReadiness(prior)
+	if err := publishTuicRelayReadiness(prior); err != nil {
+		return recovery, err
+	}
+	s.saveXrayCheckpoint(prior)
+	return recovery, nil
 }
 
 func checkXrayRecoveryCutoffs(tx *gorm.DB) error {

@@ -31,6 +31,7 @@ const (
 
 func startAuthorizationCore(t *testing.T, cfg *xray.Config) *xray.Process {
 	t.Helper()
+	useFakeReadiness(t)
 	setupConflictDB(t)
 	stopped := isManuallyStopped.Swap(false)
 	ordinary := pendingXrayRestart.Swap(nil)

@@ -1033,11 +1033,6 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		}
 	}()
 
-	data, err := json.MarshalIndent(p.config, "", "  ")
-	if err != nil {
-		return common.NewErrorf("Failed to generate XRAY configuration files: %v", err)
-	}
-
 	err = os.MkdirAll(config.GetLogFolder(), 0o770)
 	if err != nil {
 		logger.Warningf("Failed to create log folder: %s", err)
@@ -1048,6 +1043,11 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		configPath = p.configPath
 	}
 	launch := func() error {
+		// Marshal inside the fence: authorization may rewrite the effective config.
+		data, err := json.MarshalIndent(p.config, "", "  ")
+		if err != nil {
+			return common.NewErrorf("Failed to generate XRAY configuration files: %v", err)
+		}
 		if err := writeFileAtomic(configPath, data, 0o600); err != nil {
 			return common.NewErrorf("Failed to write configuration file: %v", err)
 		}
