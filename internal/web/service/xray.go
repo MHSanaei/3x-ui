@@ -1547,7 +1547,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		if event.Event == "" {
 			event.Event, event.Reason = "config_rejected", "invalid_config"
 		}
-		if previous == nil || !previous.IsRunning() {
+		if recoveryAllowed && (previous == nil || !previous.IsRunning()) {
 			if restored, checkpointErr := s.restoreXrayCheckpoint(&event); restored == nil &&
 				checkpointErr != nil && !errors.Is(checkpointErr, fs.ErrNotExist) {
 				logger.Warning("xray checkpoint restore failed:", checkpointErr)
@@ -1780,9 +1780,11 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			if _, recoveryErr := s.attemptXrayRecovery(pending, &event); recoveryErr != nil {
 				err = errors.Join(err, recoveryErr)
 			}
-		} else if restored, checkpointErr := s.restoreXrayCheckpoint(&event); restored == nil &&
-			checkpointErr != nil && !errors.Is(checkpointErr, fs.ErrNotExist) {
-			logger.Warning("xray checkpoint restore failed:", checkpointErr)
+		} else if recoveryAllowed {
+			if restored, checkpointErr := s.restoreXrayCheckpoint(&event); restored == nil &&
+				checkpointErr != nil && !errors.Is(checkpointErr, fs.ErrNotExist) {
+				logger.Warning("xray checkpoint restore failed:", checkpointErr)
+			}
 		}
 		return err
 	}

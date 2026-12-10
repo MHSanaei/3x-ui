@@ -331,7 +331,7 @@ func (s *XrayService) checkpointAuthorized(tx *gorm.DB, cfg *xray.Config) error 
 	for i := range cfg.InboundConfigs {
 		stored := &cfg.InboundConfigs[i]
 		if stored.Tag == PanelEgressInboundTag {
-			ok, err := checkpointPanelEgressAuthorized(tx, stored)
+			ok, err := checkpointPanelEgressAuthorized(tx, cfg, stored)
 			if err != nil {
 				return err
 			}
@@ -590,19 +590,30 @@ func checkpointSameHandler(left, right *xray.InboundConfig) bool {
 		normalizedJSON(left.Sniffing) == normalizedJSON(right.Sniffing)
 }
 
-func checkpointPanelEgressAuthorized(tx *gorm.DB, inbound *xray.InboundConfig) (bool, error) {
+func checkpointPanelEgressAuthorized(tx *gorm.DB, cfg *xray.Config, inbound *xray.InboundConfig) (bool, error) {
 	egress, err := getStringSetting(tx, "panelOutbound")
-	if err != nil || egress == "" || inbound.Port <= 0 || inbound.Protocol != "socks" {
+	if err != nil {
 		return false, err
 	}
-	if normalizedJSON(inbound.Listen) != `"127.0.0.1"` {
+	if egress == "" {
 		return false, nil
 	}
-	var settings map[string]any
-	if json.Unmarshal(inbound.Settings, &settings) != nil {
-		return false, nil
+	// Rebuild the bridge from the stored outbound/routing authority. A changed
+	// panel target or a removed routing rule must reject the old bridge.
+	current := *cfg
+	current.InboundConfigs = make([]xray.InboundConfig, 0, len(cfg.InboundConfigs))
+	for i := range cfg.InboundConfigs {
+		if cfg.InboundConfigs[i].Tag != PanelEgressInboundTag {
+			current.InboundConfigs = append(current.InboundConfigs, cfg.InboundConfigs[i])
+		}
 	}
-	return settings["auth"] == "noauth" && settings["udp"] == false, nil
+	injectPanelEgress(&current, egress)
+	for i := range current.InboundConfigs {
+		if current.InboundConfigs[i].Tag == PanelEgressInboundTag {
+			return checkpointSameHandler(&current.InboundConfigs[i], inbound), nil
+		}
+	}
+	return false, nil
 }
 
 // checkpointTemplateHandlerAuthorized trusts the current template when it parses.

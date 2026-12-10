@@ -64,6 +64,19 @@ func TestCheckReadyRejectsAHandlerWithAnotherRoster(t *testing.T) {
 	}
 }
 
+func TestCheckReadyPreservesCancellation(t *testing.T) {
+	process := NewProcess(&Config{InboundConfigs: []InboundConfig{
+		{Tag: "api", Port: 1, Protocol: "tunnel"},
+		{Tag: "users", Protocol: "vless", Settings: []byte(`{"clients":[{"email":"cancel@test","id":"11111111-1111-4111-8111-111111111111"}]}`)},
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := process.CheckReady(ctx, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled readiness error = %v, want context.Canceled", err)
+	}
+}
+
 func TestCheckReadyRejectsForeignControlAPI(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

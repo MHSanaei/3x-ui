@@ -86,6 +86,31 @@ func TestXrayCheckpointRoundTripAndIntegrity(t *testing.T) {
 	}
 }
 
+func TestCheckpointDoesNotRestoreAcrossARequiredCutoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "cutoff@fixture")
+	svc := &XrayService{}
+	svc.saveXrayCheckpoint(first.GetConfig())
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", `{"log":`); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	lock.Lock()
+	err := svc.restartXrayFromLocked(false, XrayOriginDatabaseRestore, "", true, 0, nil)
+	lock.Unlock()
+	if err == nil {
+		t.Fatal("an invalid desired config did not report a build failure")
+	}
+	if currentXrayProcess() != nil && currentXrayProcess().IsRunning() {
+		t.Fatal("a required session cutoff was bypassed by a checkpoint restore")
+	}
+}
+
 func TestCheckpointRestoresPriorCoreWhenTheDesiredConfigCannotBuild(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
@@ -302,6 +327,37 @@ func TestCheckpointAuthorizationRejectsAChangedFallback(t *testing.T) {
 	}
 	if err := svc.checkpointAuthorized(database.GetDB(), cfg); !errors.Is(err, errXrayRecoveryStale) {
 		t.Fatalf("checkpoint authorization error = %v, want stale after a fallback change", err)
+	}
+}
+
+func TestCheckpointPanelEgressMatchesTheStoredRoutingAuthority(t *testing.T) {
+	isolateCheckpointDB(t)
+	setupConflictDB(t)
+	db := database.GetDB()
+	if err := (&SettingService{}).saveSetting("panelOutbound", "direct"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &xray.Config{
+		RouterConfig:    []byte(`{"rules":[]}`),
+		OutboundConfigs: []byte(`[{"protocol":"freedom","tag":"direct"}]`),
+		InboundConfigs:  []xray.InboundConfig{{Tag: "ordinary", Port: 12345, Protocol: "vless"}},
+	}
+	injectPanelEgress(cfg, "direct")
+	stored := cfg.InboundConfigs[len(cfg.InboundConfigs)-1]
+	ok, err := checkpointPanelEgressAuthorized(db, cfg, &stored)
+	if err != nil || !ok {
+		t.Fatalf("panel egress authorization = %v, %v", ok, err)
+	}
+	changedPort := stored
+	changedPort.Port++
+	if ok, err := checkpointPanelEgressAuthorized(db, cfg, &changedPort); err != nil || ok {
+		t.Fatalf("changed panel egress port accepted: ok=%t err=%v", ok, err)
+	}
+	if err := (&SettingService{}).saveSetting("panelOutbound", "removed-target"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := checkpointPanelEgressAuthorized(db, cfg, &stored); err != nil || ok {
+		t.Fatalf("removed panel egress target accepted: ok=%t err=%v", ok, err)
 	}
 }
 

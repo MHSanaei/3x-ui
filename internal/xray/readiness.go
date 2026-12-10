@@ -42,7 +42,7 @@ func (p *Process) CheckReady(ctx context.Context, window time.Duration) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("Xray control API did not answer within %s: %w", window, lastErr)
+			return fmt.Errorf("Xray control API did not answer within %s: %w", window, errors.Join(ctx.Err(), lastErr))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
