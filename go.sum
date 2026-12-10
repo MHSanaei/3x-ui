@@ -147,8 +147,8 @@ github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd h1:TRLaZ9cD/w
 github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd/go.mod h1:6dJC0mAP4ikYIbvyc7fijjWJddQyLn8Ig3JB5CqoB9Q=
 github.com/modern-go/reflect2 v1.0.2 h1:xBagoLtFs94CBntxluKeaWgTMpvLxC4ur3nMaC9Gz0M=
 github.com/modern-go/reflect2 v1.0.2/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
-github.com/molecule-man/go-brrr v1.3.1 h1:EwaJUzRIlp/dFmIpzq4J17CA5Zi5OHo2vOGmu09hF1w=
-github.com/molecule-man/go-brrr v1.3.1/go.mod h1:7ybW6/7gA3oKY45jOfVNjSJDtrr6ea4tzbsTkjmQDC4=
+github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b h1:nmBjbiedGGlb7TMOlvbY3dQgPc0Zal4sN2stR3PgrSc=
+github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b/go.mod h1:7ybW6/7gA3oKY45jOfVNjSJDtrr6ea4tzbsTkjmQDC4=
 github.com/mymmrac/telego v1.14.0 h1:6wI282H2dXYTgJjESckU29vVDZhpC/kfxuCaeyG9vF8=
 github.com/mymmrac/telego v1.14.0/go.mod h1:H2FYDs8ahk5zxt+QlPpPZF55k+J/qKfGxgdWIvWv5UQ=
 github.com/nicksnyder/go-i18n/v2 v2.7.0 h1:oiVQUmuCeNggvm/fUVb6/R0aP82BDVphZnmVHwut+J0=
@@ -216,8 +216,8 @@ github.com/ugorji/go/codec v1.3.2 h1:zkEASHHyEClGeURfgNT9PJZVfAbs9oEX9QXggwWNJbc
 github.com/ugorji/go/codec v1.3.2/go.mod h1:pRBVtBSKl77K30Bv8R2P+cLSGaTtex6fsA2Wjqmfxj4=
 github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6KllzawFIhcdPw=
 github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyCJ6HpOuEn7z0Csc=
-github.com/valyala/fasthttp v1.81.0 h1:/mTcnzriVgu17nQU2yKQp0Z53EQcmP6mmH4DNuUC0Eo=
-github.com/valyala/fasthttp v1.81.0/go.mod h1:dP2CcfIhdN6jmScbPXp6gQvSky6pe0gPT5Lybo9SBIE=
+github.com/valyala/fasthttp v1.82.0 h1:IdQvlpDLiVMIqMmXOgEMRm+1x+JAhQB7/fknYDNOxsw=
+github.com/valyala/fasthttp v1.82.0/go.mod h1:1Fd1Iv36qOEq3SfEmpOm2vLQu7eWyHH/ai+W/wScPbM=
 github.com/valyala/fastjson v1.6.10 h1:/yjJg8jaVQdYR3arGxPE2X5z89xrlhS0eGXdv+ADTh4=
 github.com/valyala/fastjson v1.6.10/go.mod h1:e6FubmQouUNP73jtMLmcbxS6ydWIpOfhz34TSfO3JaE=
 github.com/vishvananda/netlink v1.3.1 h1:3AEMt62VKqz90r0tmNhog0r/PpWKmrEShJU0wJW6bV0=
