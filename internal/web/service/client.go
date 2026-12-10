@@ -43,6 +43,9 @@ func (c ClientWithAttachments) MarshalJSON() ([]byte, error) {
 
 type ClientService struct {
 	nodeApplies *clientNodeApplyReport
+	// FromNodeSync marks a master push: the names were judged where the operator
+	// acted, and a node that refuses a stored one only falls out of sync.
+	FromNodeSync bool
 }
 
 // ErrClientNotInInbound is returned (wrapped) when a client cannot be located

@@ -226,11 +226,10 @@ func (s *ClientService) CreateWithContext(ctx context.Context, inboundSvc *Inbou
 	if strings.TrimSpace(client.Email) == "" {
 		return false, common.NewError("client email is required")
 	}
-	if err := validateClientEmail(client.Email); err != nil {
-		return false, err
-	}
-	if err := validateClientSubID(client.SubID); err != nil {
-		return false, err
+	if !s.FromNodeSync {
+		if err := validateClientsNames([]model.Client{client}); err != nil {
+			return false, err
+		}
 	}
 	if err := validateClientRenewal(client); err != nil {
 		return false, err
@@ -1325,8 +1324,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	if strings.TrimSpace(updated.Email) == "" {
 		return false, common.NewError("client email is required")
 	}
-	if err := validateClientEmail(updated.Email); err != nil {
-		return false, err
+	if !s.FromNodeSync {
+		if err := validateClientEmail(updated.Email); err != nil {
+			return false, err
+		}
 	}
 	if emailErr := tuic.ValidateRelayEmail(updated.Email); emailErr != nil {
 		var attached int64
@@ -1339,8 +1340,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return false, emailErr
 		}
 	}
-	if err := validateClientSubID(updated.SubID); err != nil {
-		return false, err
+	if !s.FromNodeSync {
+		if err := validateClientSubID(updated.SubID); err != nil {
+			return false, err
+		}
 	}
 	if err := validateClientRenewal(updated); err != nil {
 		return false, err
