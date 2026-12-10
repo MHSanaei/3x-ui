@@ -1805,7 +1805,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	// can predate the write behind it, so restarting an unchanged core gains nothing.
 	if !isForce && !requiresCutoff && !authLost && configUnchanged {
 		logger.Debug("It does not need to restart Xray")
-		return repairUnavailableTuicRelays(xrayConfig, process.GetAPIPort())
+		return repairUnavailableTuicRelays(process, xrayConfig)
 	}
 
 	// Recheck node-local certificate files before either mutating the running
@@ -2030,7 +2030,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		return hotUnsupported, nil
 	}
 	if diff.Empty() {
-		if err := repairUnavailableTuicRelays(newCfg, process.GetAPIPort()); err != nil {
+		if err := repairUnavailableTuicRelays(process, newCfg); err != nil {
 			*failure = hotApplyFailure{step: "repair_tuic_relays", err: err}
 			return hotFailed, err
 		}
@@ -2066,7 +2066,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	}
 	defer hotAPI.Close()
 
-	staged, relayErr := reconcileTuicHotConfig(&hotAPI, oldCfg, newCfg, diff.TuicRelayChanges)
+	staged, relayErr := reconcileTuicHotConfig(process, &hotAPI, oldCfg, newCfg, diff.TuicRelayChanges)
 	defer staged.finish()
 	effective := staged.effective
 	intermediate := *oldCfg
@@ -2083,7 +2083,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	}
 	ordinary, hot := xray.ComputeHotDiff(&intermediate, effective)
 	if !hot || len(ordinary.TuicRelayChanges) > 0 {
-		rollbackErr := staged.rollback(&hotAPI)
+		rollbackErr := staged.rollback(process, &hotAPI)
 		relayErr = errors.Join(relayErr, rollbackErr)
 		err := errors.Join(relayErr, errors.New("independent Xray changes could not be planned after TUIC reconciliation"))
 		*failure = hotApplyFailure{step: "plan_hot_diff", err: err, uncertain: rollbackErr != nil}
@@ -2091,7 +2091,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	}
 	*failure = applyXrayHotDiffForProcess(process, &hotAPI, ordinary)
 	if failure.step != "" {
-		rollbackErr := staged.rollback(&hotAPI)
+		rollbackErr := staged.rollback(process, &hotAPI)
 		relayErr = errors.Join(relayErr, rollbackErr)
 		failure.uncertain = failure.uncertain || rollbackErr != nil
 		if failure.step == "prepare_inbound" && !errors.Is(failure.err, xray.ErrAPIRequestTooLarge) {
