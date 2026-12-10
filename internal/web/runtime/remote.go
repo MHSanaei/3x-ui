@@ -910,13 +910,23 @@ func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
 // AdoptInboundAlias records a deployed alias without mutating either panel.
 // The runtime association is rediscovered after a master restart.
 func (r *Remote) AdoptInboundAlias(ib *model.Inbound, remote RemoteInboundOption) {
-	state := stampPushedInbound(ib, r.node.Id)
+	r.mu.RLock()
+	established := r.adoptedAliases[ib.Tag] == remote.Tag
+	r.mu.RUnlock()
+	// Only a new association accepts the node's deployed payload as the desired
+	// one; re-stamping an established alias would hide every later master edit.
+	var adopted pushedInboundState
+	if !established {
+		adopted = stampPushedInbound(ib, r.node.Id)
+	}
 	r.mu.Lock()
 	r.remoteIDByTag[remote.Tag] = remote.Id
 	r.remoteIDByTag[ib.Tag] = remote.Id
 	r.adoptedAliases[ib.Tag] = remote.Tag
 	r.catalogVersion++
-	r.pushedFP[ib.Tag] = state
+	if !established {
+		r.pushedFP[ib.Tag] = adopted
+	}
 	r.mu.Unlock()
 }
 
