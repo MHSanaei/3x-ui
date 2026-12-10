@@ -94,7 +94,7 @@ func probeHandlerReady(ctx context.Context, port int, tag string, emails map[str
 	if err != nil {
 		switch status.Code(err) {
 		case codes.Unimplemented, codes.PermissionDenied:
-			return fmt.Errorf("%w: %v", errForeignControlAPI, err)
+			return fmt.Errorf("%w: %w", errForeignControlAPI, err)
 		default:
 			return err
 		}

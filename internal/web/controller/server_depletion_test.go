@@ -158,8 +158,8 @@ func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Pro
 	if err := (&service.ClientService{}).SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
 		t.Fatal(err)
 	}
-	// Configure an ephemeral Xray API port so the fake core doesn't clash with default ports.
-	apiPort := freeControllerTestPort(t)
+	// Serve a control API with the client roster the fake core is expected to expose.
+	apiPort := testxray.StartHandlerAPI(t, 0, servedEmail)
 	if err := db.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
 		t.Fatal(err)
 	}

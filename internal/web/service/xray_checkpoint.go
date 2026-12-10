@@ -61,6 +61,7 @@ func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 	}
 	guid, err := getStringSetting(database.GetDB(), "panelGuid")
 	if err != nil || guid == "" {
+		invalidateXrayCheckpoint()
 		guid, err = s.settingService.GetPanelGuid()
 		if err != nil {
 			logger.Warning("xray checkpoint: panel identity unavailable:", err)
@@ -86,6 +87,7 @@ func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 		return
 	}
 	if err := writeXrayCheckpoint(xrayCheckpointPath(), raw); err != nil {
+		invalidateXrayCheckpoint()
 		logger.Warning("xray checkpoint: write failed:", err)
 	}
 }

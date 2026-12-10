@@ -219,6 +219,121 @@ func TestCheckpointSidecarMetadataUsesCurrentRelayCredentials(t *testing.T) {
 	}
 }
 
+func newCheckpointAuthorizationFixture(t *testing.T, client model.Client) (*XrayService, *model.Inbound, *xray.Config) {
+	t.Helper()
+	setupConflictDB(t)
+	inbound := &model.Inbound{
+		UserId: 1, Tag: "checkpoint-auth", Port: freeLoopbackPort(t), Enable: true,
+		Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{client}),
+		StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"checkpoint.test"}}`,
+	}
+	if err := database.GetDB().Create(inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &XrayService{}
+	cfg, err := svc.GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.checkpointAuthorized(database.GetDB(), cfg); err != nil {
+		t.Fatalf("baseline checkpoint authorization: %v", err)
+	}
+	return svc, inbound, cfg
+}
+
+func TestCheckpointAuthorizationRejectsMembershipAndTransportChanges(t *testing.T) {
+	client := model.Client{Email: "checkpoint-change@fixture", Enable: true, ID: "11111111-1111-4111-8111-111111111111"}
+	cases := []struct {
+		name   string
+		mutate func(*testing.T, *model.Inbound)
+	}{
+		{"detached canonical membership", func(t *testing.T, inbound *model.Inbound) {
+			if err := database.GetDB().Where("inbound_id = ?", inbound.Id).Delete(&model.ClientInbound{}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"rotated canonical credential", func(t *testing.T, _ *model.Inbound) {
+			if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", client.Email).
+				Update("uuid", "99999999-9999-4999-8999-999999999999").Error; err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"changed transport", func(t *testing.T, inbound *model.Inbound) {
+			if err := database.GetDB().Model(inbound).Update("stream_settings", `{"network":"ws"}`).Error; err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"removed authenticated handler", func(t *testing.T, inbound *model.Inbound) {
+			if err := database.GetDB().Delete(inbound).Error; err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, inbound, cfg := newCheckpointAuthorizationFixture(t, client)
+			tc.mutate(t, inbound)
+			if err := svc.checkpointAuthorized(database.GetDB(), cfg); !errors.Is(err, errXrayRecoveryStale) {
+				t.Fatalf("checkpoint authorization error = %v, want stale", err)
+			}
+		})
+	}
+}
+
+func TestCheckpointAuthorizationRejectsAChangedFallback(t *testing.T) {
+	client := model.Client{Email: "checkpoint-fallback@fixture", Enable: true, ID: "11111111-1111-4111-8111-111111111111"}
+	svc, inbound, cfg := newCheckpointAuthorizationFixture(t, client)
+	if err := database.GetDB().Create(&model.InboundFallback{MasterId: inbound.Id, Dest: "8081"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.checkpointAuthorized(database.GetDB(), cfg); !errors.Is(err, errXrayRecoveryStale) {
+		t.Fatalf("checkpoint authorization error = %v, want stale after a fallback change", err)
+	}
+}
+
+func TestCheckpointAuthorizesAHandlerSharedByTwoInbounds(t *testing.T) {
+	client := model.Client{Email: "checkpoint-shared@fixture", Enable: true, ID: "11111111-1111-4111-8111-111111111111"}
+	setupConflictDB(t)
+	first := &model.Inbound{
+		UserId: 1, Tag: "checkpoint-shared-one", Port: freeLoopbackPort(t), Enable: true,
+		Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{client}), StreamSettings: `{"network":"tcp"}`,
+	}
+	second := &model.Inbound{
+		UserId: 1, Tag: "checkpoint-shared-two", Port: freeLoopbackPort(t), Enable: true,
+		Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{client}), StreamSettings: `{"network":"tcp"}`,
+	}
+	db := database.GetDB()
+	if err := db.Create(first).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(second).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(nil, first.Id, []model.Client{client}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(nil, second.Id, []model.Client{client}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &XrayService{}
+	cfg, err := svc.GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.checkpointAuthorized(db, cfg); err != nil {
+		t.Fatalf("shared-membership checkpoint authorization: %v", err)
+	}
+	if err := db.Where("inbound_id = ?", second.Id).Delete(&model.ClientInbound{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.checkpointAuthorized(db, cfg); !errors.Is(err, errXrayRecoveryStale) {
+		t.Fatalf("checkpoint authorization error = %v, want stale after one shared link was removed", err)
+	}
+}
+
 func TestCheckpointAuthorizesTuicRelayFromCanonicalMembership(t *testing.T) {
 	setupConflictDB(t)
 	const email = "tuic-checkpoint@fixture"
