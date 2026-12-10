@@ -189,6 +189,41 @@ export const LongValuesStayInsideTheModal: Story = {
   },
 };
 
+const LOCALES = import.meta.glob<Record<string, unknown>>(
+  '../../../../internal/web/translation/*.json',
+  { eager: true, import: 'default' },
+);
+
+// Fixed layout pins the label column, so a long translated label must wrap
+// inside it instead of painting over the value beside it.
+export const DesktopLabelsFitInEveryLocale: Story = {
+  beforeEach: () => {
+    const originalLng = i18next.language;
+    return async () => {
+      await i18next.changeLanguage(originalLng);
+    };
+  },
+  play: async () => {
+    const { body } = await openModal();
+    const tooWide: string[] = [];
+    for (const [path, bundle] of Object.entries(LOCALES)) {
+      const lng = path.slice(path.lastIndexOf('/') + 1, -'.json'.length);
+      if (!i18next.hasResourceBundle(lng, 'translation')) {
+        i18next.addResourceBundle(lng, 'translation', bundle, true, true);
+      }
+      await i18next.changeLanguage(lng);
+      const attached = i18next.t('pages.clients.attachedInbounds');
+      await within(body).findByText(attached);
+      await new Promise(requestAnimationFrame);
+      for (const label of body.querySelectorAll<HTMLElement>('.client-info-table td:first-child')) {
+        if (label.scrollWidth > label.clientWidth + 1) tooWide.push(`${lng}: ${label.textContent}`);
+      }
+    }
+    await expect(Object.keys(LOCALES)).toHaveLength(14);
+    await expect(tooWide).toEqual([]);
+  },
+};
+
 function phoneLayoutPlay(modalWidth: number) {
   return async () => {
     const { dialog, body } = await openModal(modalWidth);
