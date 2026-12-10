@@ -25,6 +25,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
@@ -373,7 +374,7 @@ func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testi
 	if err := db.Create(&inbound).Error; err != nil {
 		t.Fatal(err)
 	}
-	stub := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'Xray 0.0.0 test'; exit 0; fi\nexec sleep 60\n"
+	stub := testxray.CoreScript("0.0.0", true)
 	if err := os.WriteFile(xray.GetBinaryPath(), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}

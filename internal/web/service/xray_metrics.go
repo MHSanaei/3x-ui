@@ -136,6 +136,10 @@ func (s *XrayMetricsService) discoverListen() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return templateMetricsListen(tmpl)
+}
+
+func templateMetricsListen(tmpl string) (string, error) {
 	var parsed struct {
 		Metrics *struct {
 			Listen string `json:"listen"`

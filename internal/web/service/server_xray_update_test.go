@@ -3,9 +3,11 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,26 +16,20 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-// fakeXrayCore handles only the command lines the panel uses to run a core. It exits 99
-// on any other, so a changed invocation fails the test.
 func fakeXrayCore(version string, acceptsConfig bool) string {
-	check := "exit 0"
-	if !acceptsConfig {
-		check = "echo 'Failed to start: fake core refuses this config'; exit 23"
-	}
-	return "#!/bin/sh\n" +
-		"case \"$*\" in\n" +
-		"-version) echo 'Xray " + version + " (fake)' ;;\n" +
-		"'run -test -c '*) [ -s \"$4\" ] || exit 98; " + check + " ;;\n" +
-		"'-c '*) exec sleep 60 ;;\n" +
-		"*) exit 99 ;;\n" +
-		"esac\n"
+	return testxray.CoreScript(version, acceptsConfig)
 }
 
 func xrayReleaseZip(t *testing.T, core string) []byte {
@@ -227,5 +223,293 @@ func TestUpdateXray(t *testing.T) {
 				t.Fatalf("temp files left in the bin folder: %v (glob err %v)", leftovers, err)
 			}
 		})
+	}
+}
+
+func TestRestartXrayPreflightKeepsWorkingCore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "preflight-test")
+	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
+	if err := os.WriteFile(candidate, []byte(fakeXrayCore("99.0.0", false)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	svc := XrayService{}
+	if err := svc.RestartXrayFrom(true, XrayOriginWatchdog); err == nil || !strings.Contains(err.Error(), "config test") {
+		t.Fatalf("forced restart with rejected candidate: %v", err)
+	}
+	if currentXrayProcess() != first || !first.IsRunning() {
+		t.Fatal("rejected candidate replaced the healthy core")
+	}
+}
+
+func TestRestartXrayReportsEarlyExitAfterPreflight(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "preflight-early-exit")
+	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
+	exitsOnStart := strings.Replace(fakeXrayCore("99.0.0", true), "exec sleep 60", "exit 23", 1)
+	if err := os.WriteFile(candidate, []byte(exitsOnStart), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	svc := XrayService{}
+	err := svc.RestartXrayFrom(true, XrayOriginWatchdog)
+	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
+		t.Fatalf("an unsuccessful startup was not reported: %v", err)
+	}
+	if svc.IsXrayRunning() || first.IsRunning() {
+		t.Fatal("restart failure left a process marked as running")
+	}
+}
+
+func TestXrayRecoveryRequiresPriorHandlersRemainAuthorized(t *testing.T) {
+	prior := &xray.Config{
+		InboundConfigs: []xray.InboundConfig{
+			{Tag: "existing", Settings: []byte(`{"clients":[{"email":"previous"}]}`)},
+		},
+	}
+	added := *prior
+	added.InboundConfigs = append(append([]xray.InboundConfig(nil), prior.InboundConfigs...), xray.InboundConfig{Tag: "new"})
+	if !retainsPriorXrayConfig(&added, prior) {
+		t.Fatal("an additive config may safely restore still-authorized handlers")
+	}
+	added.InboundConfigs[0].Settings = []byte(`{"clients":[]}`)
+	if retainsPriorXrayConfig(&added, prior) {
+		t.Fatal("restore would revive a removed client")
+	}
+	added.InboundConfigs[0] = prior.InboundConfigs[0]
+	added.RouterConfig = []byte(`{"rules":[{"outboundTag":"deny"}]}`)
+	if retainsPriorXrayConfig(&added, prior) {
+		t.Fatal("restore would replay stale routing policy")
+	}
+}
+
+func TestRestartXrayRestoresWorkingInboundsAfterAdditiveStartupFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(db *gorm.DB, inboundID int, email string) error
+		stale  bool
+	}{
+		{name: "still authorized"},
+		{name: "unrelated commits before launch", change: func(db *gorm.DB, inboundID int, _ string) error {
+			for range 4 {
+				if err := db.Model(&model.Inbound{}).Where("id = ?", inboundID).
+					UpdateColumn("up", gorm.Expr("up + 1")).Error; err != nil {
+					return err
+				}
+			}
+			return db.Create(&model.Setting{Key: "fixture-recovery-unrelated", Value: "changed"}).Error
+		}},
+		{name: "revoked before launch", stale: true, change: func(db *gorm.DB, _ int, email string) error {
+			return db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", false).Error
+		}},
+		{name: "inbound disabled before launch", stale: true, change: func(db *gorm.DB, inboundID int, _ string) error {
+			return db.Model(&model.Inbound{}).Where("id = ?", inboundID).Update("enable", false).Error
+		}},
+		{name: "expired before disable is committed", stale: true, change: func(db *gorm.DB, inboundID int, email string) error {
+			var stat xray.ClientTraffic
+			return db.Where("email = ?", email).Assign(xray.ClientTraffic{
+				Email: email, InboundId: inboundID, Enable: true, ExpiryTime: time.Now().Add(-time.Second).UnixMilli(),
+			}).FirstOrCreate(&stat).Error
+		}},
+		{name: "session cutoff requested before launch", stale: true, change: func(_ *gorm.DB, _ int, _ string) error {
+			markSessionDropPending()
+			return nil
+		}},
+		{name: "routing changed before launch", stale: true, change: func(db *gorm.DB, _ int, _ string) error {
+			var row model.Setting
+			if err := db.Where("key = ?", "xrayTemplateConfig").Take(&row).Error; err != nil {
+				return err
+			}
+			var template xray.Config
+			if err := json.Unmarshal([]byte(row.Value), &template); err != nil {
+				return err
+			}
+			template.RouterConfig = []byte(`{"domainStrategy":"IPOnDemand","rules":[]}`)
+			updated, err := json.Marshal(&template)
+			if err != nil {
+				return err
+			}
+			return db.Model(&row).UpdateColumn("value", string(updated)).Error
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var beforeCommit func(int, string)
+			if tc.change != nil {
+				beforeCommit = func(inboundID int, email string) {
+					committed := make(chan error, 1)
+					go func() { committed <- tc.change(database.GetDB(), inboundID, email) }()
+					if err := <-committed; err != nil {
+						t.Fatalf("commit concurrent change before recovery launch: %v", err)
+					}
+				}
+			}
+			testRestartXrayRecovery(t, beforeCommit, tc.stale)
+		})
+	}
+}
+
+func TestXrayRecoveryWaitsForTrafficCommitPostgres(t *testing.T) {
+	if runtime.GOOS == "windows" || !database.IsPostgres() {
+		t.Skip("requires PostgreSQL and a POSIX core fixture")
+	}
+	testRestartXrayRecovery(t, func(inboundID int, email string) {
+		db := database.GetDB()
+		held, release := make(chan struct{}), make(chan struct{})
+		committed := make(chan error, 1)
+		go func() {
+			committed <- runSerializedTx(func(tx *gorm.DB) error {
+				if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).
+					UpdateColumn("up", gorm.Expr("up + 1")).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&xray.ClientTraffic{}).Where("email = ?", email).
+					UpdateColumn("up", gorm.Expr("up + 1")).Error; err != nil {
+					return err
+				}
+				close(held)
+				<-release
+				return nil
+			})
+		}()
+		select {
+		case <-held:
+		case err := <-committed:
+			t.Fatalf("hold traffic writer transaction: %v", err)
+		case <-time.After(xrayRecoveryLockWait):
+			close(release)
+			t.Fatal("traffic writer did not acquire its locks")
+		}
+
+		observed := make(chan error, 1)
+		go func() {
+			defer close(release)
+			ctx, cancel := context.WithTimeout(t.Context(), xrayRecoveryLockWait)
+			defer cancel()
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			const query = `SELECT EXISTS (
+				SELECT 1 FROM pg_locks
+				WHERE relation = 'inbounds'::regclass AND mode = 'ShareLock' AND NOT granted
+			)`
+			for {
+				var waiting bool
+				if err := db.WithContext(ctx).Raw(query).Row().Scan(&waiting); err != nil || waiting {
+					observed <- err
+					return
+				}
+				select {
+				case <-ctx.Done():
+					observed <- ctx.Err()
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		t.Cleanup(func() {
+			if err := <-observed; err != nil {
+				t.Errorf("recovery did not wait for the traffic writer: %v", err)
+			}
+			if err := <-committed; err != nil {
+				t.Errorf("commit traffic counters: %v", err)
+			}
+		})
+	}, false)
+}
+
+func TestXrayRecoveryWithSingleDBConnection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	t.Setenv("XUI_DB_MAX_OPEN_CONNS", "1")
+	testRestartXrayRecovery(t, nil, false)
+}
+
+const recoveryTestEmail = "recovery-existing"
+
+func prepareXrayRecoveryTest(t *testing.T) (*model.Inbound, *xray.Process) {
+	t.Helper()
+	cleanup, err := testpg.IsolatePackage("xray_recovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	inbound, first := setupDepletionCoreFixture(t, recoveryTestEmail)
+	needReconcile := isNeedXrayReconcile.Load()
+	t.Cleanup(func() { isNeedXrayReconcile.Store(needReconcile) })
+	svc := XrayService{}
+	templateText, err := svc.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template xray.Config
+	if err := json.Unmarshal([]byte(templateText), &template); err != nil {
+		t.Fatal(err)
+	}
+	template.InboundConfigs = append(template.InboundConfigs, xray.InboundConfig{
+		Tag: "recovery-added-inbound", Port: freeLoopbackPort(t), Protocol: "vless",
+		Listen: []byte(`"127.0.0.1"`), Settings: []byte(`{"clients":[],"decryption":"none"}`),
+	})
+	if err := svc.settingService.saveSetting("xrayTemplateConfig", string(mustJSON(t, template))); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
+	rejectAddition := strings.Replace(fakeXrayCore("99.0.0", true), "exec sleep 60", `if grep -q 'recovery-added-inbound' "$2"; then exit 23; fi; exec sleep 60`, 1)
+	if err := os.WriteFile(candidate, []byte(rejectAddition), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(candidate, xray.GetBinaryPath()); err != nil {
+		t.Fatal(err)
+	}
+	return inbound, first
+}
+
+func testRestartXrayRecovery(t *testing.T, beforeCommit func(int, string), wantStale bool) {
+	t.Helper()
+	inbound, first := prepareXrayRecoveryTest(t)
+	svc := XrayService{}
+	if beforeCommit != nil {
+		svc.beforeRecoveryCommit = func() { beforeCommit(inbound.Id, recoveryTestEmail) }
+	}
+	err := svc.RestartXrayFrom(true, XrayOriginWatchdog)
+	if err == nil || !strings.Contains(err.Error(), "exited during startup") {
+		t.Fatalf("candidate restart should still report the failure: %v", err)
+	}
+	if wantStale {
+		if !errors.Is(err, errXrayRecoveryStale) || svc.IsXrayRunning() {
+			t.Fatalf("recovery admitted a stale launch: %v", err)
+		}
+		config, err := os.ReadFile(xray.GetConfigPath())
+		if err != nil || !bytes.Contains(config, []byte("recovery-added-inbound")) {
+			t.Fatalf("stale recovery published its config: %v", err)
+		}
+		return
+	}
+	requireXrayRecovered(t, first)
+}
+
+func requireXrayRecovered(t *testing.T, first *xray.Process) {
+	t.Helper()
+	recovered := currentXrayProcess()
+	if recovered == first || !recovered.IsRunning() || !recovered.GetConfig().Equals(first.GetConfig()) {
+		t.Fatal("recovery did not restore the still-authorized configuration")
+	}
+	if !strings.Contains(xrayState.heldBackReason(), "were restored") {
+		t.Fatal("recovery did not retain the candidate's failed status")
+	}
+	desired, err := (&XrayService{}).GetXrayConfig()
+	if err != nil || !retainsPriorXrayConfig(desired, recovered.GetConfig()) {
+		t.Fatalf("recovery modified desired configuration: %v", err)
 	}
 }

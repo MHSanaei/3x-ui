@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -166,11 +165,11 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	if err := os.Remove(binary); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RestartXray(true); err == nil || !strings.Contains(err.Error(), filepath.Base(binary)) {
-		t.Fatalf("restart without executable = %v, want launch error", err)
+	if err := svc.RestartXray(true); err == nil || !strings.Contains(err.Error(), "config test") {
+		t.Fatalf("restart without executable = %v, want preflight rejection", err)
 	}
 	pidBeforeFailure := old
-	old, next = check(before+5, "event=start_failed", "origin=manual", "reason=forced", "new_pid=0")
+	old, next = check(before+5, "event=config_rejected", "origin=manual", "reason=core_config_test", "new_pid=0")
 	if old <= 0 || old != pidBeforeFailure || next != 0 || currentXrayProcess().IsRunning() {
 		t.Fatalf("startup failure reported an incorrect PID transition: %d -> %d", old, next)
 	}
