@@ -3,8 +3,10 @@ package inboundmove
 import (
 	"context"
 	"slices"
+	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
@@ -115,7 +117,112 @@ func finalizeOwnership(tx *gorm.DB, job *model.InboundMoveJob, digest string) er
 			}
 		}
 	}
-	return tx.Model(&inbound).Updates(map[string]any{"node_id": nodeID, "origin_node_guid": destination.Guid}).Error
+	if err := tx.Model(&inbound).Updates(map[string]any{"node_id": nodeID, "origin_node_guid": destination.Guid}).Error; err != nil {
+		return err
+	}
+	return updateMoveReplicaOwnershipTx(tx, job, destination)
+}
+
+func updateMoveReplicaOwnershipTx(tx *gorm.DB, job *model.InboundMoveJob, destination model.Node) error {
+	if job.SourceNodeID == 0 && job.DestinationNodeID == 0 {
+		return nil
+	}
+	var clientIDs []int
+	if err := tx.Model(&model.ClientInbound{}).Where("inbound_id = ?", job.InboundID).Pluck("client_id", &clientIDs).Error; err != nil || len(clientIDs) == 0 {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	const chunkSize = 400
+	if job.SourceNodeID > 0 {
+		alive := make(map[int]struct{})
+		for start := 0; start < len(clientIDs); start += chunkSize {
+			batch := clientIDs[start:min(start+chunkSize, len(clientIDs))]
+			var stillLinked []int
+			if err := tx.Table("client_inbounds").
+				Distinct("client_inbounds.client_id").
+				Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+				Where("client_inbounds.client_id IN ? AND inbounds.node_id = ?", batch, job.SourceNodeID).
+				Pluck("client_inbounds.client_id", &stillLinked).Error; err != nil {
+				return err
+			}
+			for _, id := range stillLinked {
+				alive[id] = struct{}{}
+			}
+		}
+		var lost []int
+		for _, id := range clientIDs {
+			if _, ok := alive[id]; !ok {
+				lost = append(lost, id)
+			}
+		}
+		for start := 0; start < len(lost); start += chunkSize {
+			batch := lost[start:min(start+chunkSize, len(lost))]
+			if err := tx.Where("node_id = ? AND client_id IN ? AND dispatched = ? AND confirmed = ?",
+				job.SourceNodeID, batch, false, false).
+				Delete(&model.NodeClientReplica{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&model.NodeClientReplica{}).
+				Where("node_id = ? AND client_id IN ? AND (dispatched = ? OR confirmed = ?)",
+					job.SourceNodeID, batch, true, true).
+				Updates(map[string]any{"state": model.NodeClientReplicaStateDetached, "updated_at": now}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if job.DestinationNodeID > 0 {
+		var records []model.ClientRecord
+		for start := 0; start < len(clientIDs); start += chunkSize {
+			batch := clientIDs[start:min(start+chunkSize, len(clientIDs))]
+			var rows []model.ClientRecord
+			if err := tx.Select("id", "email", "created_at", "sub_id").Where("id IN ?", batch).Find(&rows).Error; err != nil {
+				return err
+			}
+			records = append(records, rows...)
+		}
+		var destMeta model.Node
+		if err := tx.Select("id", "guid", "created_at").Where("id = ?", job.DestinationNodeID).Take(&destMeta).Error; err != nil {
+			return err
+		}
+		upserts := make([]model.NodeClientReplica, 0, len(records))
+		emails := make([]string, 0, len(records))
+		for _, rec := range records {
+			if rec.Email == "" {
+				continue
+			}
+			emails = append(emails, rec.Email)
+			upserts = append(upserts, model.NodeClientReplica{
+				NodeId:        job.DestinationNodeID,
+				ClientId:      rec.Id,
+				Email:         rec.Email,
+				Identity:      rec.ClientDeleteIdentity(),
+				NodeGuid:      destination.Guid,
+				NodeCreatedAt: destMeta.CreatedAt,
+				State:         model.NodeClientReplicaStateActive,
+				Dispatched:    true,
+				Confirmed:     true,
+				UpdatedAt:     now,
+			})
+		}
+		for start := 0; start < len(emails); start += chunkSize {
+			batch := emails[start:min(start+chunkSize, len(emails))]
+			if err := tx.Where("node_id = ? AND email IN ?", job.DestinationNodeID, batch).
+				Delete(&model.NodePendingReplicaRetirement{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(upserts) > 0 {
+			if err := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{{Name: "node_id"}, {Name: "client_id"}},
+				DoUpdates: clause.AssignmentColumns([]string{
+					"email", "identity", "node_guid", "node_created_at", "state", "dispatched", "confirmed", "updated_at",
+				}),
+			}).CreateInBatches(upserts, 200).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func inboundNodeID(id *int) int {

@@ -77,6 +77,7 @@ func (a *InboundController) broadcastInboundsUpdate(userId int) {
 func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundService {
 	svc := a.inboundService
 	svc.FromNodeSync = isMasterPush(c)
+	svc.MasterGuid = masterPushGuid(c)
 	return &svc
 }
 
@@ -86,6 +87,13 @@ func isMasterPush(c *gin.Context) bool {
 	scopeValue, _ := c.Get("api_token_scope")
 	scope, _ := scopeValue.(string)
 	return model.IsNodeSyncApiScope(scope) || c.GetHeader(wirecodec.MasterPushHeader) != ""
+}
+
+func masterPushGuid(c *gin.Context) string {
+	if !isMasterPush(c) {
+		return ""
+	}
+	return strings.TrimSpace(c.GetHeader(wirecodec.MasterGuidHeader))
 }
 
 func writeInboundConfigFailure(c *gin.Context, fromNode bool, err error) {

@@ -242,7 +242,11 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	if err := tx.Omit("ClientStats").Create(&row).Error; err != nil {
 		return err
 	}
-	if err := (&ClientService{}).SyncInbound(tx, row.Id, payload.Clients); err != nil {
+	moveClientSvc := &ClientService{
+		FromNodeSync: strings.TrimSpace(receipt.CoordinatorGUID) != "",
+		MasterGuid:   strings.TrimSpace(receipt.CoordinatorGUID),
+	}
+	if err := moveClientSvc.SyncInbound(tx, row.Id, payload.Clients); err != nil {
 		return err
 	}
 	if err := createMoveClientStats(tx, row.Id, payload.Clients); err != nil {

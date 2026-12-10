@@ -130,8 +130,29 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 		needRestart = needRestart || nr
 		result.Created += sub.Created
 		result.Skipped = append(result.Skipped, sub.Skipped...)
+		importedAttachedEmails := make([]string, 0, len(subInserted))
 		for _, j := range subInserted {
 			inserted = append(inserted, attachedSrc[j])
+			if em := strings.TrimSpace(attached[j].Client.Email); em != "" {
+				importedAttachedEmails = append(importedAttachedEmails, em)
+			}
+		}
+		if len(importedAttachedEmails) > 0 {
+			if err := runSerializedTx(func(tx *gorm.DB) error {
+				for _, batch := range chunkStrings(uniqueStrings(importedAttachedEmails), sqlInChunk) {
+					if err := tx.Model(&model.ClientRecord{}).
+						Where("email IN ?", batch).
+						Updates(map[string]any{
+							"replica_owner_guid": "",
+							"replica_provenance": model.ClientReplicaProvenanceImport,
+						}).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return result, needRestart, err
+			}
 		}
 	}
 
@@ -200,6 +221,8 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 		rec := client.ToRecord()
 		rec.LimitHwid = orphans[i].LimitHwid
+		rec.ReplicaOwnerGuid = ""
+		rec.ReplicaProvenance = model.ClientReplicaProvenanceImport
 		if err := db.Create(rec).Error; err != nil {
 			skip(email, err.Error())
 			continue

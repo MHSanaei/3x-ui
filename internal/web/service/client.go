@@ -46,6 +46,8 @@ type ClientService struct {
 	// FromNodeSync marks a master push: the names were judged where the operator
 	// acted, and a node that refuses a stored one only falls out of sync.
 	FromNodeSync bool
+	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
+	MasterGuid string
 }
 
 // ErrClientNotInInbound is returned (wrapped) when a client cannot be located

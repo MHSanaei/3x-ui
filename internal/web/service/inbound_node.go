@@ -264,8 +264,11 @@ func (s *InboundService) reconcileNode(ctx context.Context, rt *runtime.Remote, 
 			rt.AdoptInboundAlias(runtimeIb, *alias)
 			logger.Infof("adopted compatible inbound %q on node %s as %q", alias.Tag, n.Name, ib.Tag)
 		}
+		markNodeAllActiveReplicasDispatched(nodeID)
 		if _, err := rt.ReconcileInbound(pushCtx, runtimeIb, existsOnNode); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile inbound %d: %w", ib.Id, err))
+		} else {
+			markNodeInboundReplicasConfirmed(nodeID, ib.Id)
 		}
 	}
 	saveCursor(resumeID)
@@ -1862,6 +1865,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			return false, fmt.Errorf("mark node %d sync orphans: %w", nodeID, err)
 		}
 		structuralChange = structuralChange || marked
+		if err := confirmObservedNodeReplicasTx(tx, nodeID, slices.Collect(maps.Keys(snapEmailsAll))); err != nil {
+			return false, fmt.Errorf("confirm node %d observed replicas: %w", nodeID, err)
+		}
 	}
 
 	if err := upsertNodeBaselines(tx, baselineChanges); err != nil {

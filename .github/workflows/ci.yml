@@ -881,7 +881,7 @@ jobs:
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
               "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations"],
-              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestNodeReplicaLifecycleRetiresDetachedManagedClients", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
                   "TestNodePanelRestartPreservesNodeAndMaster",
@@ -891,7 +891,7 @@ jobs:
           }
           postgres = {
               "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations"],
-              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestNodeReplicaLifecycleRetiresDetachedManagedClients", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
@@ -904,6 +904,7 @@ jobs:
               "TestNodeMixedCreateConverges",
               "TestNodeMixedOrphanCleanupPreservesDeferredAttach",
               "TestNodeMixedBulkDeleteRecreationAccounting",
+              "TestNodeReplicaLifecycleRetiresDetachedManagedClients",
               "TestEnabledAliasDeleteRemovesLiveVLESSUser",
               "TestNodeMixedCRUDAndAccountingAfterRestart",
           ]

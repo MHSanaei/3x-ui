@@ -1572,37 +1572,42 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		if keepAliveErr != nil {
 			return needRestart, keepAliveErr
 		}
+		updateFields := map[string]any{
+			"sub_id":               merged.SubID,
+			"uuid":                 merged.UUID,
+			"password":             merged.Password,
+			"auth":                 merged.Auth,
+			"secret":               merged.Secret,
+			"flow":                 merged.Flow,
+			"security":             merged.Security,
+			"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
+			"wg_devices":           encodeWireguardDevices(merged.WireguardDevices),
+			"wg_device_limit":      merged.WgDeviceLimit,
+			"wg_private_key":       merged.PrivateKey,
+			"wg_public_key":        merged.PublicKey,
+			"wg_allowed_ips":       merged.AllowedIPs,
+			"wg_pre_shared_key":    merged.PreSharedKey,
+			"wg_keep_alive":        keepAliveLegacy,
+			"wg_keep_alive_range":  keepAliveRange,
+			"limit_ip":             merged.LimitIP,
+			"total_gb":             merged.TotalGB,
+			"expiry_time":          merged.ExpiryTime,
+			"tg_id":                merged.TgID,
+			"comment":              merged.Comment,
+			"reset":                merged.Reset,
+			"reset_day":            merged.ResetDay,
+			"reset_weekday":        merged.ResetWeekday,
+			"reset_max":            merged.ResetMax,
+			"traffic_reset":        merged.TrafficReset,
+			"traffic_reset_day":    merged.TrafficResetDay,
+		}
+		if !s.FromNodeSync && existing.ReplicaOwnerGuid != "" {
+			updateFields["replica_owner_guid"] = ""
+			updateFields["replica_provenance"] = model.ClientReplicaProvenanceLocalClaimed
+		}
 		if err := database.GetDB().Model(&model.ClientRecord{}).
 			Where("id = ?", id).
-			Updates(map[string]any{
-				"sub_id":               merged.SubID,
-				"uuid":                 merged.UUID,
-				"password":             merged.Password,
-				"auth":                 merged.Auth,
-				"secret":               merged.Secret,
-				"flow":                 merged.Flow,
-				"security":             merged.Security,
-				"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
-				"wg_devices":           encodeWireguardDevices(merged.WireguardDevices),
-				"wg_device_limit":      merged.WgDeviceLimit,
-				"wg_private_key":       merged.PrivateKey,
-				"wg_public_key":        merged.PublicKey,
-				"wg_allowed_ips":       merged.AllowedIPs,
-				"wg_pre_shared_key":    merged.PreSharedKey,
-				"wg_keep_alive":        keepAliveLegacy,
-				"wg_keep_alive_range":  keepAliveRange,
-				"limit_ip":             merged.LimitIP,
-				"total_gb":             merged.TotalGB,
-				"expiry_time":          merged.ExpiryTime,
-				"tg_id":                merged.TgID,
-				"comment":              merged.Comment,
-				"reset":                merged.Reset,
-				"reset_day":            merged.ResetDay,
-				"reset_weekday":        merged.ResetWeekday,
-				"reset_max":            merged.ResetMax,
-				"traffic_reset":        merged.TrafficReset,
-				"traffic_reset_day":    merged.TrafficResetDay,
-			}).Error; err != nil {
+			Updates(updateFields).Error; err != nil {
 			return needRestart, err
 		}
 		// No inbound left, so UpdateInboundClient never syncs the enforcement row the
@@ -2097,7 +2102,8 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		}
 	}
 
-	if err := runSerializedTx(func(tx *gorm.DB) error {
+	var promotedReplicaNodes []int
+	if err := runSerializedTxThen(func(tx *gorm.DB) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -2128,6 +2134,11 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		if len(attached) != 0 {
 			return nil
 		}
+		var promoteErr error
+		promotedReplicaNodes, promoteErr = promoteClientReplicaRetirementsTx(tx, []int{id})
+		if promoteErr != nil {
+			return promoteErr
+		}
 		if existing.Email != "" {
 			if err := adjustGroupBaselinesForRemovedTraffic(tx, []string{existing.Email}); err != nil {
 				return err
@@ -2157,7 +2168,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 			}
 		}
 		return tx.Delete(&model.ClientRecord{}, id).Error
-	}); err != nil {
+	}, func() { NotifyReplicaRetirementsPending(promotedReplicaNodes...) }); err != nil {
 		withdrawClientTombstones(existing.Email)
 		return needRestart, err
 	}

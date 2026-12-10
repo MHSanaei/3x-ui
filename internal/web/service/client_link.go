@@ -313,6 +313,13 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 				ownsDevices = ownsDevices || owner.devices.inboundID == 0
 				if prev, dup := pending[email]; !dup {
 					keepTunnelOwnedFields(incoming, &model.ClientRecord{}, ownsPeer, ownsDevices)
+					if s.FromNodeSync && strings.TrimSpace(s.MasterGuid) != "" {
+						incoming.ReplicaOwnerGuid = strings.TrimSpace(s.MasterGuid)
+						incoming.ReplicaProvenance = model.ClientReplicaProvenanceMaster
+					} else if !s.FromNodeSync && node == nil {
+						incoming.ReplicaOwnerGuid = ""
+						incoming.ReplicaProvenance = model.ClientReplicaProvenanceLocal
+					}
 					pending[email] = incoming
 					toCreate = append(toCreate, incoming)
 				} else {
@@ -330,6 +337,15 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			}
 			applyClientRecordMerge(row, incoming)
 			keepLinkOwnedFields(row, &stepBefore, ownsPeer, ownsDevices)
+			if s.FromNodeSync && strings.TrimSpace(s.MasterGuid) != "" {
+				if row.ReplicaOwnerGuid != "" && row.ReplicaOwnerGuid != strings.TrimSpace(s.MasterGuid) {
+					row.ReplicaOwnerGuid = ""
+					row.ReplicaProvenance = model.ClientReplicaProvenanceShared
+				}
+			} else if !s.FromNodeSync && node == nil && row.ReplicaOwnerGuid != "" {
+				row.ReplicaOwnerGuid = ""
+				row.ReplicaProvenance = model.ClientReplicaProvenanceLocalClaimed
+			}
 			row.UpdatedAt = max(incoming.UpdatedAt, row.UpdatedAt)
 
 			idByEmail[email] = row.Id
@@ -340,10 +356,14 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
+	var identityChanged []*model.ClientRecord
 	for _, email := range touchedExisting {
 		row := existing[email]
 		if reflect.DeepEqual(*row, beforeByEmail[email]) {
 			continue
+		}
+		if node == nil && (row.Email != beforeByEmail[email].Email || row.SubID != beforeByEmail[email].SubID || row.CreatedAt != beforeByEmail[email].CreatedAt) {
+			identityChanged = append(identityChanged, row)
 		}
 		// Keep GORM's save hooks and serializers while writing the agreed timestamp once.
 		save := tx.Session(&gorm.Session{NowFunc: func() time.Time { return time.UnixMilli(row.UpdatedAt) }})
@@ -352,6 +372,11 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 			save = save.Omit("Comment")
 		}
 		if err := save.Save(row).Error; err != nil {
+			return err
+		}
+	}
+	if len(identityChanged) > 0 {
+		if err := refreshActiveNodeReplicasTx(tx, identityChanged); err != nil {
 			return err
 		}
 	}
@@ -419,7 +444,7 @@ func (s *ClientService) syncInboundDeltas(tx *gorm.DB, deltas []inboundClientDel
 		}
 	}
 
-	relinked, detached, err := s.reconcileInboundLinksBatch(tx, specs, allWantedIDs, prune)
+	relinked, detached, err := s.reconcileInboundLinksBatch(tx, specs, allWantedIDs, prune, node == nil)
 	if err != nil {
 		return err
 	}
@@ -498,7 +523,7 @@ func checkTuicDuplicateUUIDs(tx *gorm.DB, inboundIDs, clientIDs []int, anyTUIC b
 
 // reconcileInboundLinksBatch writes only the client_inbounds rows that differ across
 // one or many inbounds. Only single-inbound full sync (prune=true) drops absent links.
-func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundLinkSpec, allWantedIDs []int, prune bool) (relinked, detached []int, err error) {
+func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundLinkSpec, allWantedIDs []int, prune, authoritative bool) (relinked, detached []int, err error) {
 	if len(specs) == 0 {
 		return nil, nil, nil
 	}
@@ -562,6 +587,7 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 	}
 
 	toDeleteByIb := make(map[int][]int)
+	detachedByNode := make(map[int][]int)
 	toUpdateByFlow := make(map[string]map[int][]int)
 	toInsert := make([]model.ClientInbound, 0, len(allWantedIDs))
 	reattachedByNode := make(map[int][]int)
@@ -600,6 +626,9 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 		}
 		if len(delIDs) > 0 {
 			toDeleteByIb[sp.inboundId] = append(toDeleteByIb[sp.inboundId], delIDs...)
+			if sp.nodeID != nil {
+				detachedByNode[*sp.nodeID] = append(detachedByNode[*sp.nodeID], delIDs...)
+			}
 			allDeleted = append(allDeleted, delIDs...)
 			allRelinked = append(allRelinked, delIDs...)
 		}
@@ -659,6 +688,16 @@ func (s *ClientService) reconcileInboundLinksBatch(tx *gorm.DB, specs []inboundL
 					return nil, nil, err
 				}
 			}
+		}
+		if authoritative && len(reattachedByNode) > 0 {
+			if err := recordAssignedNodeReplicasTx(tx, reattachedByNode); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	for nodeID, cids := range detachedByNode {
+		if err := captureDetachedNodeReplicasTx(tx, nodeID, cids); err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -828,11 +867,30 @@ func (s *ClientService) DetachInbound(tx *gorm.DB, inboundId int) error {
 	if tx == nil {
 		return runSerializedTx(func(tx *gorm.DB) error { return s.DetachInbound(tx, inboundId) })
 	}
+	var ib model.Inbound
+	var nodeID int
+	if err := tx.Select("node_id").Where("id = ?", inboundId).Take(&ib).Error; err == nil && ib.NodeID != nil {
+		nodeID = *ib.NodeID
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var detachedIDs []int
+	if nodeID > 0 {
+		if err := tx.Model(&model.ClientInbound{}).Where("inbound_id = ?", inboundId).Pluck("client_id", &detachedIDs).Error; err != nil {
+			return err
+		}
+	}
 	linked := tx.Model(&model.ClientInbound{}).Select("client_id").Where("inbound_id = ?", inboundId)
 	if err := clearAttachedSyncOrphanMarks(tx.Model(&model.ClientRecord{}).Where("id IN (?)", linked)); err != nil {
 		return err
 	}
-	return tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error
+	if err := tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error; err != nil {
+		return err
+	}
+	if nodeID > 0 && len(detachedIDs) > 0 {
+		return captureDetachedNodeReplicasTx(tx, nodeID, detachedIDs)
+	}
+	return nil
 }
 
 type clientStatsIdentity struct {

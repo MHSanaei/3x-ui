@@ -482,6 +482,9 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set(wirecodec.MasterPushHeader, "1")
+	if guid := currentMasterGuid(); guid != "" {
+		req.Header.Set(wirecodec.MasterGuidHeader, guid)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}

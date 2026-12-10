@@ -26,12 +26,17 @@ func (s *ClientService) DeleteOrphans() (int, error) {
 func (s *ClientService) DeleteOrphansContext(ctx context.Context) (int, error) {
 	var deleted int
 	var emails []string
+	var promotedReplicaNodes []int
 	err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
 		ids, eligibleEmails, subIDs, err := lockOrphanClients(tx)
 		if err != nil || len(ids) == 0 {
 			return err
 		}
 		emails = eligibleEmails
+		promotedReplicaNodes, err = promoteClientReplicaRetirementsTx(tx, ids)
+		if err != nil {
+			return err
+		}
 		if err := adjustGroupBaselinesForRemovedTraffic(tx, emails); err != nil {
 			return err
 		}
@@ -55,7 +60,10 @@ func (s *ClientService) DeleteOrphansContext(ctx context.Context) (int, error) {
 		// An unattached master record does not prove that a node has applied a reset,
 		// depletion, or permanent delete.
 		return deleteFinalOrphanTraffic(tx, emails)
-	}, func() { tombstoneClientEmails(emails) })
+	}, func() {
+		tombstoneClientEmails(emails)
+		NotifyReplicaRetirementsPending(promotedReplicaNodes...)
+	})
 	if err != nil {
 		return 0, err
 	}

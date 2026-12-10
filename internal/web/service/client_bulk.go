@@ -1411,8 +1411,14 @@ func (s *ClientService) bulkAdjustInboundClients(
 							updated.AdTag = wantAdTag
 						}
 						updated.UpdatedAt = nowMs
+						if updated.Email != "" {
+							markNodeReplicasDispatched(*oldInbound.NodeID, []string{updated.Email})
+						}
 						if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, email, updated)) {
 							return false
+						}
+						if updated.Email != "" {
+							markNodeReplicasConfirmed(*oldInbound.NodeID, []string{updated.Email})
 						}
 					}
 					return true
@@ -3204,8 +3210,14 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 			for _, ch := range changed {
 				updated := ch.client
 				updated.UpdatedAt = nowMs
+				if updated.Email != "" {
+					markNodeReplicasDispatched(*oldInbound.NodeID, []string{updated.Email})
+				}
 				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, ch.email, updated)) {
 					return false
+				}
+				if updated.Email != "" {
+					markNodeReplicasConfirmed(*oldInbound.NodeID, []string{updated.Email})
 				}
 			}
 			advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)

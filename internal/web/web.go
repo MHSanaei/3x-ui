@@ -608,6 +608,13 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 		}
 		return tls.X509KeyPair(ck.CertPEM, ck.KeyPEM)
 	})
+	runtime.SetMasterGuidProvider(func() string {
+		guid, err := s.settingService.GetPanelGuid()
+		if err != nil {
+			return ""
+		}
+		return guid
+	})
 
 	engine, err := s.initRouter()
 	if err != nil {

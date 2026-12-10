@@ -84,6 +84,16 @@ func (a *NodeSnapshotAuthority) MayAdopt() bool {
 	return !a.dirty && (a.phase == nil || !a.phase.applying && !a.phase.awaitingObservation)
 }
 
+// IsObservedClean reports whether the node is neither applying config nor
+// awaiting its first post-apply traffic observation.
+func (f *NodeConfigFence) IsObservedClean() bool {
+	if f == nil {
+		return true
+	}
+	phase := f.phase.Load()
+	return phase == nil || (!phase.applying && !phase.awaitingObservation)
+}
+
 func (a *NodeSnapshotAuthority) matchesCleanPhase(row model.Node) bool {
 	return a.generation == database.ConnectionGeneration() &&
 		!a.dirty && !row.ConfigDirty && row.ConfigDirtyAt == a.dirtyAt &&
