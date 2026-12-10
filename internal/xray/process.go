@@ -217,6 +217,7 @@ type process struct {
 	authorizationGrants   int
 	authorizationLimit    int
 	authorizationUnknown  bool
+	readinessWitness      string
 	configPath            string // if set, use this path instead of GetConfigPath() and remove on Stop
 	logWriter             *LogWriter
 	exitErr               error
@@ -1044,7 +1045,7 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 	}
 	launch := func() error {
 		// Marshal inside the fence: authorization may rewrite the effective config.
-		data, err := json.MarshalIndent(p.config, "", "  ")
+		data, witness, err := launchConfig(p.config)
 		if err != nil {
 			return common.NewErrorf("Failed to generate XRAY configuration files: %v", err)
 		}
@@ -1054,7 +1055,13 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
 		cmd.Stdout = p.logWriter
 		cmd.Stderr = p.logWriter
-		return p.startCommand(cmd)
+		if err := p.startCommand(cmd); err != nil {
+			return err
+		}
+		p.mu.Lock()
+		p.readinessWitness = witness
+		p.mu.Unlock()
+		return nil
 	}
 	if fence == nil {
 		err = launch()

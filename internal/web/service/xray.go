@@ -1810,7 +1810,10 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	}
 	invalidateTuicRelayReadiness(xrayConfig)
 	process = xray.NewProcess(xrayConfig)
+	savedCheckpoint.Store(nil)
+	checkpointReadyCore.Store(nil)
 	xrayState.replace(process)
+	checkpointSample := sampleCheckpointStamp(process)
 	err = process.Start()
 	if err == nil {
 		err = s.verifyStartedXray(process)
@@ -1848,9 +1851,8 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
 		return err
 	}
-	if process.GetAPIPort() > 0 {
-		s.saveXrayCheckpoint(xrayConfig)
-	}
+	checkpointReadyCore.Store(process)
+	s.saveVerifiedCheckpoint(checkpointSample, xrayConfig)
 	return nil
 }
 
@@ -1919,6 +1921,7 @@ func (s *XrayService) restartDropsClients(drops bool) bool {
 // applyHotConfig reconciles over gRPC while holding the package lock.
 // An uncertain mutation needs a cold transition even when the RPC returned an error.
 func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config, failure *hotApplyFailure) (outcome hotApplyOutcome, applyErr error) {
+	checkpointSample := sampleCheckpointStamp(process)
 	defer func() {
 		if applyErr != nil {
 			s.SetToNeedReconcile()
@@ -2009,9 +2012,8 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		*failure = hotApplyFailure{step: "reconcile_tuic", err: relayErr}
 		return hotFailed, relayErr
 	}
-	if process.GetAPIPort() > 0 {
-		s.saveXrayCheckpoint(effective)
-	}
+	checkpointSample.config = effective
+	s.saveVerifiedCheckpoint(checkpointSample, effective)
 	return hotApplied, nil
 }
 
@@ -2272,6 +2274,7 @@ func (s *XrayService) IsNeedRestartAndSetFalse() bool {
 // ApplyPendingRestart re-arms the original flags when applying fails, so the next tick retries; a
 // reconcile retry never becomes a restart, which would disconnect unrelated clients.
 func (s *XrayService) ApplyPendingRestart() {
+	defer s.requestCheckpointRefresh()
 	defer s.retryRemoteSessionDrop()
 	reconcile := isNeedXrayReconcile.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)

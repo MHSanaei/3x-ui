@@ -25,6 +25,7 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 			currentXrayProcess().RecordServedInbound(inbound)
 		},
 		UserMutationProcess: XrayCredentialEndpoint,
+		CredentialMutated:   s.requestCheckpointRefresh,
 	}
 }
 

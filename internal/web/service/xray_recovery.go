@@ -178,6 +178,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	if recovery == nil {
 		return nil, nil
 	}
+	checkpointSample := sampleCheckpointStamp(recovery)
 	if err := s.verifyStartedXray(recovery); err != nil {
 		return nil, fmt.Errorf("restore Xray: %w", err)
 	}
@@ -185,9 +186,8 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	if err := publishTuicRelayReadiness(prior); err != nil {
 		return recovery, err
 	}
-	if recovery.GetAPIPort() > 0 {
-		s.saveXrayCheckpoint(prior)
-	}
+	checkpointReadyCore.Store(recovery)
+	s.saveVerifiedCheckpoint(checkpointSample, prior)
 	return recovery, nil
 }
 

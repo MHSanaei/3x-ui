@@ -619,7 +619,7 @@ func TestXrayAPI_E2E_ReadinessChecksWireGuardAndSOCKS(t *testing.T) {
 		},
 	}
 	core := startE2ECore(t, []any{inbounds[0], inbounds[1]})
-	raw, err := json.Marshal(map[string]any{"inbounds": inbounds})
+	raw, err := json.Marshal(map[string]any{"inbounds": append([]map[string]any{{"tag": "api", "listen": "127.0.0.1", "port": core.port, "protocol": "tunnel", "settings": map[string]any{"rewriteAddress": "127.0.0.1"}}}, inbounds...)})
 	if err != nil {
 		t.Fatal(err)
 	}

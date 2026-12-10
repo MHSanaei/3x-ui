@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
@@ -564,6 +566,45 @@ func BenchmarkXrayCheckpointEnvelope(b *testing.B) {
 				}
 			}
 			b.ReportMetric(float64(envelopeSize), "file_B")
+		})
+	}
+}
+
+// BenchmarkXrayCheckpointSave exercises the production save path, including
+// filesystem durability, database epoch changes and dependency fingerprinting.
+func BenchmarkXrayCheckpointSave(b *testing.B) {
+	for _, size := range []int{65_000, 170_000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			dbtest.InitDB(b, filepath.Join(b.TempDir(), "benchmark.db"))
+			b.Setenv("XUI_BIN_FOLDER", b.TempDir())
+			var settings bytes.Buffer
+			settings.WriteString(`{"clients":[`)
+			for i := range size {
+				if i > 0 {
+					settings.WriteByte(',')
+				}
+				fmt.Fprintf(&settings, `{"id":"11111111-1111-4111-8111-%012x","email":"client-%d@example.test"}`, i, i)
+			}
+			settings.WriteString(`],"decryption":"none"}`)
+			cfg := &xray.Config{
+				InboundConfigs: []xray.InboundConfig{
+					{Tag: "benchmark", Protocol: "vless", Port: 58443, Settings: settings.Bytes()},
+				},
+				OutboundConfigs: []byte(`[{"tag":"direct","protocol":"freedom"}]`),
+			}
+			svc := &XrayService{}
+			if _, err := svc.settingService.GetPanelGuid(); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				svc.saveXrayCheckpoint(cfg)
+			}
+			stat, err := os.Stat(xrayCheckpointPath())
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportMetric(float64(stat.Size()), "file_B")
 		})
 	}
 }

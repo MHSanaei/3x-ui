@@ -29,13 +29,16 @@ func readinessTestConfig(t *testing.T, apiPort int) *Config {
 	}}
 }
 
-func startReadinessTestProcess(t *testing.T, cfg *Config) *Process {
+func startReadinessTestProcess(t *testing.T, cfg *Config, fixture *testxray.HandlerServer) *Process {
 	t.Helper()
 	bin := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", bin)
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
 	if err := os.WriteFile(filepath.Join(bin, GetBinaryName()), []byte(testxray.CoreScript("26.10.21", true)), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if fixture != nil {
+		fixture.UseLaunchConfig(GetConfigPath())
 	}
 	process := NewProcess(cfg)
 	if err := process.Start(); err != nil {
@@ -52,7 +55,7 @@ func TestCheckReadyAcceptsTheConfiguredHandlerRoster(t *testing.T) {
 	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
 		"users": {{Email: readinessTestEmail, Secret: "11111111-1111-4111-8111-111111111111"}},
 	})
-	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port))
+	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port), server)
 	if err := process.CheckReady(context.Background(), 2*time.Second); err != nil {
 		t.Fatalf("configured control API was not accepted: %v", err)
 	}
@@ -65,7 +68,7 @@ func TestCheckReadyRejectsAHandlerWithAnotherRoster(t *testing.T) {
 	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
 		"users": {{Email: "foreign@test", Secret: "11111111-1111-4111-8111-111111111111"}},
 	})
-	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port))
+	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port), server)
 	err := process.CheckReady(context.Background(), 2*time.Second)
 	if !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("wrong roster error = %v, want a foreign control API", err)
@@ -108,10 +111,10 @@ func TestCheckReadyRejectsForeignControlAPI(t *testing.T) {
 
 func TestReadinessTargetsCoverEveryHandlerAndCredential(t *testing.T) {
 	cfg := &Config{InboundConfigs: []InboundConfig{
-		{Tag: "relay", Protocol: "socks", Settings: []byte(`{"auth":"password"}`)},
+		{Tag: "relay", Port: 12348, Protocol: "socks", Settings: []byte(`{"auth":"password"}`)},
 		{Tag: "first", Protocol: "vless", Settings: []byte(`{"clients":[{"email":"a@test","id":"11111111-1111-4111-8111-111111111111"}]}`)},
 		{Tag: "second", Protocol: "trojan", Settings: []byte(`{"clients":[{"email":"b@test","password":"secret"}]}`)},
-		{Tag: "api", Protocol: "tunnel"},
+		{Tag: "api", Port: 12349, Protocol: "tunnel"},
 	}}
 	targets, err := readinessTargets(cfg)
 	if err != nil || len(targets) != 4 || targets[0].tag != "relay" || targets[3].tag != "api" {
@@ -136,7 +139,7 @@ func TestCheckReadyRequiresEveryHandlerRoster(t *testing.T) {
 		{Tag: "first", Port: 12345, Protocol: "vless", Settings: []byte(`{"clients":[{"email":"a@test","id":"11111111-1111-4111-8111-111111111111"}]}`)},
 		{Tag: "second", Port: 12346, Protocol: "vless", Settings: []byte(`{"clients":[{"email":"b@test","id":"22222222-2222-4222-8222-222222222222"}]}`)},
 	}}
-	process := startReadinessTestProcess(t, cfg)
+	process := startReadinessTestProcess(t, cfg, server)
 	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("extra roster error = %v, want a foreign control API", err)
 	}
@@ -149,7 +152,7 @@ func TestCheckReadyRejectsRotatedCredential(t *testing.T) {
 	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
 		"users": {{Email: readinessTestEmail, Secret: "99999999-9999-4999-8999-999999999999"}},
 	})
-	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port))
+	process := startReadinessTestProcess(t, readinessTestConfig(t, server.Port), server)
 	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("rotated credential error = %v, want a foreign control API", err)
 	}
@@ -163,7 +166,7 @@ func TestCheckReadyRequiresNonUserHandlers(t *testing.T) {
 	process := startReadinessTestProcess(t, &Config{InboundConfigs: []InboundConfig{
 		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
 		{Tag: "relay", Port: 12347, Protocol: "socks", Settings: []byte(`{"auth":"noauth"}`)},
-	}})
+	}}, server)
 	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
 		t.Fatalf("missing SOCKS handler: %v", err)
 	}
@@ -182,7 +185,7 @@ func TestCheckReadyRequiresMasqueAccount(t *testing.T) {
 		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
 		{Tag: "masque", Protocol: "masque", Settings: []byte(`{"clients":[{"email":"m@x","pass":"fresh"}]}`)},
 	}}
-	process := startReadinessTestProcess(t, cfg)
+	process := startReadinessTestProcess(t, cfg, server)
 	for _, password := range []string{"", "rotated", "corrupt", "fresh"} {
 		user := testxray.User{Email: "m@x"}
 		if password != "" {
@@ -213,7 +216,7 @@ func TestCheckReadyRequiresEveryWireGuardDevice(t *testing.T) {
 		{Tag: "wg", Protocol: "wireguard", Settings: []byte(fmt.Sprintf(
 			`{"peers":[{"email":"wg@x","publicKey":"%s","allowedIPs":["10.0.0.1/32"]},{"email":"wg@x","publicKey":"%s","preSharedKey":"%s","allowedIPs":["10.0.0.2/32"],"keepAlive":25}]}`, first, second, psk))},
 	}}
-	process := startReadinessTestProcess(t, cfg)
+	process := startReadinessTestProcess(t, cfg, server)
 	asUser := func(key, ip, shared, keepalive string) testxray.User {
 		return testxray.User{Email: "wg@x", Account: serial.ToTypedMessage(&wireguard.PeerConfig{
 			PublicKey: key, AllowedIps: []string{ip}, PreSharedKey: shared, KeepAlive: keepalive,
@@ -234,5 +237,34 @@ func TestCheckReadyRequiresEveryWireGuardDevice(t *testing.T) {
 	server.Set("wg", b, a)
 	if err := process.CheckReady(t.Context(), time.Second); err != nil {
 		t.Fatalf("valid device roster rejected: %v", err)
+	}
+}
+
+func TestCheckReadyRejectsForeignGenerationAndListenerDrift(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	server := testxray.StartHandlerAPI(t, 0, map[string][]testxray.User{
+		"users": {{Email: readinessTestEmail, Secret: "11111111-1111-4111-8111-111111111111"}},
+		"relay": nil,
+	})
+	cfg := readinessTestConfig(t, server.Port)
+	cfg.InboundConfigs = append(cfg.InboundConfigs, InboundConfig{Tag: "relay", Port: 12347, Protocol: "socks", Settings: []byte(`{"auth":"noauth"}`)})
+	process := startReadinessTestProcess(t, cfg, nil)
+	if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+		t.Fatalf("foreign generation: %v", err)
+	}
+	server.UseLaunchConfig(GetConfigPath())
+	if err := process.CheckReady(t.Context(), time.Second); err != nil {
+		t.Fatalf("expected ready child: %v", err)
+	}
+	server.Set("revoked")
+	if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+		t.Fatalf("unexpected listener: %v", err)
+	}
+	server.Remove("revoked")
+	server.OverrideListenerPort("relay", 12348)
+	if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+		t.Fatalf("wrong relay port: %v", err)
 	}
 }

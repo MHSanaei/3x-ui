@@ -35,6 +35,7 @@ type LocalDeps struct {
 	// UserMutationProcess resolves the current owner of the API endpoint
 	// before and after a user RPC, including a replacement reusing the port.
 	UserMutationProcess func(port int) *xray.Process
+	CredentialMutated   func()
 }
 
 type Local struct {
@@ -131,6 +132,9 @@ func (l *Local) withUserAPI(fn func(api *xray.XrayAPI, target userMutationTarget
 	err = fn(api, target)
 	l.endCredentialMutation()
 	l.rwMu.RUnlock()
+	if l.deps.CredentialMutated != nil {
+		l.deps.CredentialMutated()
+	}
 	if status.Code(err) != codes.Unavailable {
 		return err
 	}

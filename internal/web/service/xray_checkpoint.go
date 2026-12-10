@@ -142,10 +142,10 @@ func writeCheckpointEpoch(epoch uint64) error {
 
 // saveXrayCheckpoint records only a verified effective runtime. A failed write
 // costs recovery evidence; it never changes serving state.
-func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
+func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) bool {
 	if cfg == nil || len(cfg.InboundConfigs) == 0 {
 		invalidateXrayCheckpoint()
-		return
+		return false
 	}
 	guid, err := getStringSetting(database.GetDB(), "panelGuid")
 	if err != nil || guid == "" {
@@ -153,14 +153,14 @@ func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 		guid, err = s.settingService.GetPanelGuid()
 		if err != nil {
 			logger.Warning("xray checkpoint: panel identity unavailable:", err)
-			return
+			return false
 		}
 	}
 	encoded, err := json.Marshal(cfg)
 	if err != nil || len(encoded) > xrayCheckpointMaxBytes {
 		invalidateXrayCheckpoint()
 		logger.Warningf("xray checkpoint: recovery unavailable; configuration could not be encoded within %d bytes", xrayCheckpointMaxBytes)
-		return
+		return false
 	}
 	file := xrayCheckpointFile{
 		Version: xrayCheckpointVersion, PanelGuid: guid,
@@ -172,19 +172,21 @@ func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 	if err != nil {
 		invalidateXrayCheckpoint()
 		logger.Warning("xray checkpoint: epoch unavailable:", err)
-		return
+		return false
 	}
 	file.Epoch = epoch
 	raw, err := json.Marshal(&file)
 	if err != nil || len(raw) > xrayCheckpointMaxBytes {
 		invalidateXrayCheckpoint()
 		logger.Warningf("xray checkpoint: recovery unavailable; envelope could not be encoded within %d bytes", xrayCheckpointMaxBytes)
-		return
+		return false
 	}
 	if err := writeXrayCheckpoint(xrayCheckpointPath(), raw); err != nil {
 		invalidateXrayCheckpoint()
 		logger.Warning("xray checkpoint: write failed:", err)
+		return false
 	}
+	return true
 }
 
 func invalidateXrayCheckpoint() {
@@ -424,6 +426,7 @@ func (s *XrayService) restoreCheckpointConfig(cfg *xray.Config, file *xrayCheckp
 	if err := publishTuicRelayReadiness(cfg); err != nil {
 		return recovery, err
 	}
+	checkpointReadyCore.Store(recovery)
 	return recovery, nil
 }
 
