@@ -78,7 +78,9 @@ func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundSe
 	svc := a.inboundService
 	svc.FromNodeSync = isMasterPush(c)
 	svc.MasterGuid = masterPushGuid(c)
-	svc.LocalOperator = !svc.FromNodeSync
+	if !svc.FromNodeSync {
+		svc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
 	return &svc
 }
 

@@ -46,7 +46,7 @@ func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string) ([]model.
 	if err != nil {
 		return nil, err
 	}
-	if err := clearNodeClientReplicasForFullDeleteTx(tx, *nodeID, emails); err != nil {
+	if err := database.ClearNodeClientReplicasForFullDeleteTx(tx, *nodeID, emails); err != nil {
 		return nil, err
 	}
 	return rows, nil

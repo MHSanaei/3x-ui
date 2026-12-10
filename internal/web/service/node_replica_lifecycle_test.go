@@ -79,7 +79,7 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 	c3 := model.Client{Email: "c3@example.test", ID: "33333333-3333-3333-3333-333333333333", SubID: "sub-c3", Enable: true, CreatedAt: now - 3000}
 	cNeverPushed := model.Client{Email: "never@example.test", ID: "44444444-4444-4444-4444-444444444444", SubID: "sub-never", Enable: true, CreatedAt: now - 2000}
 
-	// Attach c1 to two sibling inbounds on node1, c2 and c3 to ib1a, and cNeverPushed to ib1a.
+	// Attach c1 to two sibling inbounds on node1, c2/c3/cLostReply to ib1a.
 	if err := svc.ApplyInboundClientDelta(nil, ib1a.Id, []model.Client{c1, c2, c3, cNeverPushed}, nil); err != nil {
 		t.Fatalf("attach ib1a: %v", err)
 	}
@@ -87,22 +87,21 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 		t.Fatalf("attach ib1b: %v", err)
 	}
 
-	// Simulate confirmed pushes for c1, c2, c3; leave cNeverPushed un-dispatched/unconfirmed.
-	markNodeReplicasConfirmed(node1.Id, []string{c1.Email, c2.Email, c3.Email})
+	// Active memberships derive from client_inbounds; no detached row exists yet.
+	var activeReplicaRows int64
+	if err := db.Model(&model.NodeClientReplica{}).Count(&activeReplicaRows).Error; err != nil || activeReplicaRows != 0 {
+		t.Fatalf("unexpected former-peer rows while active: count=%d err=%v", activeReplicaRows, err)
+	}
 
-	// Detach c1 from ib1a only: still linked on ib1b (same peer), so replica must remain active.
+	// Detach c1 from ib1a only: still linked on ib1b (same peer), so no former-peer row yet.
 	if err := svc.ApplyInboundClientDelta(nil, ib1a.Id, nil, []string{c1.Email}); err != nil {
 		t.Fatalf("detach c1 from ib1a: %v", err)
 	}
-	var rep1 model.NodeClientReplica
-	if err := db.Where("node_id = ? AND email = ?", node1.Id, c1.Email).Take(&rep1).Error; err != nil {
-		t.Fatalf("load rep1: %v", err)
-	}
-	if rep1.State != model.NodeClientReplicaStateActive {
-		t.Fatalf("rep1 state = %q after sibling detach, want active", rep1.State)
+	if err := db.Model(&model.NodeClientReplica{}).Where("node_id = ? AND email = ?", node1.Id, c1.Email).Count(&activeReplicaRows).Error; err != nil || activeReplicaRows != 0 {
+		t.Fatalf("former-peer row created before last link removed: count=%d err=%v", activeReplicaRows, err)
 	}
 
-	// Detach c1 from ib1b (last link on node1): transitions to detached with frozen original identity.
+	// Detach c1 from ib1b (last link on node1): freezes former-peer association atomically.
 	origC1Rec, err := svc.GetRecordByEmail(db, c1.Email)
 	if err != nil {
 		t.Fatalf("load c1: %v", err)
@@ -111,11 +110,12 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 	if err := svc.ApplyInboundClientDelta(nil, ib1b.Id, nil, []string{c1.Email}); err != nil {
 		t.Fatalf("detach c1 from ib1b: %v", err)
 	}
+	var rep1 model.NodeClientReplica
 	if err := db.Where("node_id = ? AND client_id = ?", node1.Id, origC1Rec.Id).Take(&rep1).Error; err != nil {
 		t.Fatalf("load detached rep1: %v", err)
 	}
-	if rep1.State != model.NodeClientReplicaStateDetached || rep1.Identity != origC1Identity {
-		t.Fatalf("rep1 = %+v, want detached with identity %s", rep1, origC1Identity)
+	if rep1.Identity != origC1Identity || rep1.NodeGuid != node1.Guid || rep1.NodeCreatedAt != node1.CreatedAt {
+		t.Fatalf("rep1 = %+v, want frozen identity %s", rep1, origC1Identity)
 	}
 	// Ordinary detach must NOT queue retirement yet and must preserve master record.
 	var pendingCount int64
@@ -127,7 +127,7 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 	if err := svc.ApplyInboundClientDelta(nil, ib2.Id, []model.Client{c1}, nil); err != nil {
 		t.Fatalf("attach c1 to node2: %v", err)
 	}
-	if err := db.Where("node_id = ? AND client_id = ?", node1.Id, origC1Rec.Id).Take(&rep1).Error; err != nil || rep1.State != model.NodeClientReplicaStateDetached {
+	if err := db.Where("node_id = ? AND client_id = ?", node1.Id, origC1Rec.Id).Take(&rep1).Error; err != nil || rep1.Identity != origC1Identity {
 		t.Fatalf("different-peer attach altered node1 former-peer row: %+v err=%v", rep1, err)
 	}
 
@@ -151,20 +151,20 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 		t.Fatalf("unexpected retirement row: %+v", ret1)
 	}
 
-	// Detach cNeverPushed: never dispatched/confirmed, so row is dropped and DeleteOrphans queues nothing for it.
+	// Lost-reply/uncertain-dispatch detach: conservatively retains former-peer evidence.
 	if err := svc.ApplyInboundClientDelta(nil, ib1a.Id, nil, []string{cNeverPushed.Email}); err != nil {
 		t.Fatalf("detach cNeverPushed: %v", err)
 	}
-	var neverReplicaCount int64
-	if err := db.Model(&model.NodeClientReplica{}).Where("node_id = ? AND email = ?", node1.Id, cNeverPushed.Email).Count(&neverReplicaCount).Error; err != nil || neverReplicaCount != 0 {
-		t.Fatalf("un-dispatched replica survived detach: count=%d err=%v", neverReplicaCount, err)
+	var uncertainReplicaCount int64
+	if err := db.Model(&model.NodeClientReplica{}).Where("node_id = ? AND email = ?", node1.Id, cNeverPushed.Email).Count(&uncertainReplicaCount).Error; err != nil || uncertainReplicaCount != 1 {
+		t.Fatalf("uncertain-dispatch replica lost on detach: count=%d err=%v", uncertainReplicaCount, err)
 	}
 
 	// Delete ib1a via DetachInbound (simulating inbound delete): c2 and c3 lose their last link on node1.
 	if err := svc.DetachInbound(nil, ib1a.Id); err != nil {
 		t.Fatalf("DetachInbound ib1a: %v", err)
 	}
-	// Delete c2 via BulkDelete (unattached) and c3 via DeleteOrphansContext.
+	// Delete c2 via BulkDelete (unattached) and c3 + cNeverPushed via DeleteOrphansContext.
 	bulkRes, _, err := svc.BulkDelete(inboundSvc, []string{c2.Email}, false)
 	if err != nil || bulkRes.Deleted != 1 {
 		t.Fatalf("BulkDelete c2: res=%+v err=%v", bulkRes, err)
@@ -172,15 +172,11 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 	if _, err := svc.DeleteOrphansContext(t.Context()); err != nil {
 		t.Fatalf("DeleteOrphansContext: %v", err)
 	}
-	for _, wantEmail := range []string{c2.Email, c3.Email} {
+	for _, wantEmail := range []string{c2.Email, c3.Email, cNeverPushed.Email} {
 		var count int64
 		if err := db.Model(&model.NodePendingReplicaRetirement{}).Where("node_id = ? AND email = ?", node1.Id, wantEmail).Count(&count).Error; err != nil || count != 1 {
 			t.Fatalf("retirement for %s count=%d err=%v, want 1", wantEmail, count, err)
 		}
-	}
-	var neverRetireCount int64
-	if err := db.Model(&model.NodePendingReplicaRetirement{}).Where("email = ?", cNeverPushed.Email).Count(&neverRetireCount).Error; err != nil || neverRetireCount != 0 {
-		t.Fatalf("never-pushed client queued retirement: count=%d err=%v", neverRetireCount, err)
 	}
 
 	// Same-peer reattachment of c2 cancels its stale retirement intent.
@@ -194,7 +190,9 @@ func TestReplicaLifecycle_LastDetachCapturesAndFinalDeletePromotes(t *testing.T)
 	}
 
 	// Full permanent delete via queueNodeClientDeletes removes NodeClientReplica so no duplicate retirement is queued.
-	markNodeReplicasConfirmed(node1.Id, []string{c2.Email})
+	if err := svc.ApplyInboundClientDelta(nil, ib1b.Id, nil, []string{c2.Email}); err != nil {
+		t.Fatalf("detach c2New: %v", err)
+	}
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		_, err := queueNodeClientDeletes(tx, &node1.Id, []string{c2.Email})
 		return err
@@ -369,24 +367,41 @@ func TestRetireManagedReplica_GuardsAndPolicies(t *testing.T) {
 		t.Fatalf("pre-existing local row err = %v, want ReplicaConflictNotOwned", err)
 	}
 
-	// 4. Internal maintenance SyncInbound (LocalOperator=false, e.g. delayed-start
+	// 4. Internal maintenance SyncInbound (WriteOrigin=Internal, e.g. delayed-start
 	// activation or auto-renew) MUST preserve master replica ownership.
 	claimed := model.Client{Email: "claimed@example.test", Password: "pw", SubID: "sub-claimed", Enable: true, CreatedAt: now - 6000}
-	if err := masterSvcA.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{claimed}, nil); err != nil {
-		t.Fatalf("master create claimed: %v", err)
+	untouched := model.Client{Email: "untouched@example.test", Password: "pw", SubID: "sub-untouched", Enable: true, CreatedAt: now - 6100}
+	if err := masterSvcA.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{claimed, untouched}, nil); err != nil {
+		t.Fatalf("master create claimed/untouched: %v", err)
 	}
-	if err := localSvc.SyncInbound(nil, localInbound.Id, []model.Client{claimed}); err != nil {
+	if err := localSvc.SyncInbound(nil, localInbound.Id, []model.Client{claimed, untouched}); err != nil {
 		t.Fatalf("maintenance SyncInbound: %v", err)
 	}
 	maintRec, _ := localSvc.GetRecordByEmail(db, claimed.Email)
 	if maintRec.ReplicaOwnerGuid != masterA || maintRec.ReplicaProvenance != model.ClientReplicaProvenanceMaster {
 		t.Fatalf("maintenance SyncInbound stripped provenance = (%q, %q), want (%q, master_replica)", maintRec.ReplicaOwnerGuid, maintRec.ReplicaProvenance, masterA)
 	}
-	if err := masterSvcA.ApplyInboundClientDelta(nil, localInbound.Id, nil, []string{claimed.Email}); err != nil {
-		t.Fatalf("master detach claimed: %v", err)
+	// Full inbound SyncInbound by local operator with unchanged roster keeps ownership.
+	operatorSvc := &ClientService{WriteOrigin: ClientWriteOriginLocalOperator}
+	if err := operatorSvc.SyncInbound(nil, localInbound.Id, []model.Client{claimed, untouched}); err != nil {
+		t.Fatalf("unchanged operator full SyncInbound: %v", err)
 	}
-	// Explicit local operator attach/edit (LocalOperator=true) claims the replica.
-	operatorSvc := &ClientService{LocalOperator: true}
+	if rec, _ := localSvc.GetRecordByEmail(db, untouched.Email); rec.ReplicaOwnerGuid != masterA {
+		t.Fatalf("unchanged operator full SyncInbound stripped untouched owner = %q, want %q", rec.ReplicaOwnerGuid, masterA)
+	}
+	// Changing only claimed in full SyncInbound claims claimed while keeping untouched managed.
+	claimedEdited := claimed
+	claimedEdited.Comment = "local-edit"
+	if err := operatorSvc.SyncInbound(nil, localInbound.Id, []model.Client{claimedEdited, untouched}); err != nil {
+		t.Fatalf("partial edit operator full SyncInbound: %v", err)
+	}
+	if rec, _ := localSvc.GetRecordByEmail(db, untouched.Email); rec.ReplicaOwnerGuid != masterA {
+		t.Fatalf("sibling edit stripped untouched owner = %q, want %q", rec.ReplicaOwnerGuid, masterA)
+	}
+	if err := masterSvcA.ApplyInboundClientDelta(nil, localInbound.Id, nil, []string{claimed.Email, untouched.Email}); err != nil {
+		t.Fatalf("master detach claimed/untouched: %v", err)
+	}
+	// Explicit targeted operator attach also claims a managed replica.
 	if err := operatorSvc.ApplyInboundClientDelta(nil, localInbound.Id, []model.Client{claimed}, nil); err != nil {
 		t.Fatalf("local claim: %v", err)
 	}
@@ -442,7 +457,6 @@ func TestRetireManagedReplica_GuardsAndPolicies(t *testing.T) {
 	if err := masterSvcA.ApplyInboundClientDelta(nil, leafIb.Id, []model.Client{hopClient}, nil); err != nil {
 		t.Fatalf("attach hopClient to leafIb: %v", err)
 	}
-	markNodeReplicasConfirmed(leafNode.Id, []string{hopClient.Email})
 	if err := masterSvcA.ApplyInboundClientDelta(nil, leafIb.Id, nil, []string{hopClient.Email}); err != nil {
 		t.Fatalf("detach hopClient from leafIb: %v", err)
 	}
@@ -891,5 +905,122 @@ func TestRetireManagedReplica_DirectMembershipInsertPostgres(t *testing.T) {
 	var surviving int64
 	if err := db.Model(&model.ClientRecord{}).Where("id = ?", rec.Id).Count(&surviving).Error; err != nil || surviving != 1 {
 		t.Fatalf("concurrently attached client was deleted: surviving=%d err=%v", surviving, err)
+	}
+}
+
+func TestReplicaLifecycle_LostReplyRestartAndMoveCutover(t *testing.T) {
+	db := setupDeleteOrphans(t)
+	useTestRuntimeManager(t)
+	svc := &ClientService{}
+	inboundSvc := &InboundService{}
+
+	node1, ib1 := seedTestNodeAndInbound(t, "lost-reply-n1", "ib-lost-1", 14501)
+	node2, ib2 := seedTestNodeAndInbound(t, "lost-reply-n2", "ib-lost-2", 14502)
+	now := time.Now().UnixMilli()
+
+	// Fault injection: client assigned to node1 while push reply is lost (zero
+	// post-commit dispatch/confirm callbacks), process restarts (hints cleared),
+	// then detach + final delete must still promote conditional retirement.
+	lostClient := model.Client{Email: "lost-reply@example.test", ID: "99999999-1111-1111-1111-111111111111", SubID: "sub-lost", Enable: true, CreatedAt: now - 3000}
+	if err := svc.ApplyInboundClientDelta(nil, ib1.Id, []model.Client{lostClient}, nil); err != nil {
+		t.Fatalf("assign lostClient: %v", err)
+	}
+	rec, err := svc.GetRecordByEmail(db, lostClient.Email)
+	if err != nil {
+		t.Fatalf("load lostClient: %v", err)
+	}
+	// Simulate restart by resetting in-memory retirement hints before detach/delete.
+	replicaRetirementHints.mu.Lock()
+	replicaRetirementHints.seeded = false
+	clear(replicaRetirementHints.nodes)
+	replicaRetirementHints.mu.Unlock()
+
+	if err := svc.ApplyInboundClientDelta(nil, ib1.Id, nil, []string{lostClient.Email}); err != nil {
+		t.Fatalf("detach lostClient: %v", err)
+	}
+	if _, err := svc.Delete(inboundSvc, rec.Id, false); err != nil {
+		t.Fatalf("Delete lostClient: %v", err)
+	}
+	var ret model.NodePendingReplicaRetirement
+	if err := db.Where("node_id = ? AND email = ?", node1.Id, lostClient.Email).Take(&ret).Error; err != nil {
+		t.Fatalf("lost-reply client missing retirement row: %v", err)
+	}
+	if ret.Identity != rec.ClientDeleteIdentity() {
+		t.Fatalf("retirement identity = %q, want %q", ret.Identity, rec.ClientDeleteIdentity())
+	}
+
+	// Move cutover helper freezes source former-peer association and clears destination stale state.
+	moved := model.Client{Email: "moved@example.test", ID: "88888888-2222-2222-2222-222222222222", SubID: "sub-moved", Enable: true, CreatedAt: now - 2000}
+	if err := svc.ApplyInboundClientDelta(nil, ib2.Id, []model.Client{moved}, nil); err != nil {
+		t.Fatalf("attach moved to ib2: %v", err)
+	}
+	movedRec, _ := svc.GetRecordByEmail(db, moved.Email)
+	if err := db.Create(&model.NodePendingReplicaRetirement{
+		NodeId: node1.Id, Email: moved.Email, ClientId: movedRec.Id, Generation: "stale-dest",
+		Identity: movedRec.ClientDeleteIdentity(), MasterGuid: "m", NodeGuid: node1.Guid, NodeCreatedAt: node1.CreatedAt,
+	}).Error; err != nil {
+		t.Fatalf("seed stale destination retirement: %v", err)
+	}
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Inbound{}).Where("id = ?", ib2.Id).Update("node_id", node1.Id).Error; err != nil {
+			return err
+		}
+		return database.RecordInboundMoveReplicaChangeTx(tx, ib2.Id, node2.Id, node1.Id)
+	}); err != nil {
+		t.Fatalf("RecordInboundMoveReplicaChangeTx: %v", err)
+	}
+	var srcFormer, destStale int64
+	_ = db.Model(&model.NodeClientReplica{}).Where("node_id = ? AND client_id = ?", node2.Id, movedRec.Id).Count(&srcFormer).Error
+	_ = db.Model(&model.NodePendingReplicaRetirement{}).Where("node_id = ? AND email = ?", node1.Id, moved.Email).Count(&destStale).Error
+	if srcFormer != 1 || destStale != 0 {
+		t.Fatalf("move cutover state: srcFormer=%d (want 1) destStale=%d (want 0)", srcFormer, destStale)
+	}
+}
+
+func TestPanelGuidInTx_RollbackAndDatabaseReplacement(t *testing.T) {
+	db1 := setupDeleteOrphans(t)
+	if err := db1.Where("key = ?", "panelGuid").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("clear panelGuid: %v", err)
+	}
+	InvalidateSettingKey("panelGuid")
+
+	// Rolling back a tx that initializes panelGuid must not poison settingsCache.
+	var rolledBackGuid string
+	errRollback := errors.New("force rollback")
+	err := db1.Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		rolledBackGuid, txErr = (&SettingService{}).GetPanelGuidInTx(tx)
+		if txErr != nil {
+			return txErr
+		}
+		return errRollback
+	})
+	if !errors.Is(err, errRollback) || rolledBackGuid == "" {
+		t.Fatalf("rollback tx = (%q, %v), want non-empty guid + errRollback", rolledBackGuid, err)
+	}
+	var count int64
+	if err := db1.Model(&model.Setting{}).Where("key = ?", "panelGuid").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("rolled-back panelGuid persisted: count=%d err=%v", count, err)
+	}
+	if entry, _, ok := settingsCache.lookup(db1, "panelGuid", time.Now()); ok && entry.found {
+		t.Fatalf("settingsCache retained uncommitted panelGuid: %+v", entry)
+	}
+
+	// Committed read persists panelGuid and caches it; DB replacement must load the new DB's GUID.
+	guid1, err := (&SettingService{}).GetPanelGuid()
+	if err != nil || guid1 == "" {
+		t.Fatalf("GetPanelGuid db1 = (%q, %v)", guid1, err)
+	}
+	db2 := setupDeleteOrphans(t)
+	const wantGuid2 = "00000000-0000-0000-0000-000000000002"
+	if err := db2.Where("key = ?", "panelGuid").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("clear db2 panelGuid: %v", err)
+	}
+	if err := db2.Create(&model.Setting{Key: "panelGuid", Value: wantGuid2}).Error; err != nil {
+		t.Fatalf("seed db2 panelGuid: %v", err)
+	}
+	guid2, err := (&SettingService{}).GetPanelGuid()
+	if err != nil || guid2 != wantGuid2 {
+		t.Fatalf("GetPanelGuid after DB replacement = (%q, %v), want %q", guid2, err, wantGuid2)
 	}
 }

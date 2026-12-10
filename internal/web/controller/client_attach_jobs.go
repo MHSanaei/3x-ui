@@ -89,12 +89,15 @@ func (s *attachJobStore) get(id string) (AttachJobStatus, bool) {
 }
 
 func (a *ClientController) beginBulkAttach(c *gin.Context, targets []int, selection service.AttachSelection) {
-	localOperator := !isMasterPush(c)
+	origin := service.ClientWriteOriginInternal
+	if !isMasterPush(c) {
+		origin = service.ClientWriteOriginLocalOperator
+	}
 	id, err := attachJobs.start(func() (*service.AttachSelectionResult, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		clientSvc := a.clientService
-		clientSvc.LocalOperator = localOperator
+		clientSvc.WriteOrigin = origin
 		result, restart, err := clientSvc.BulkAttachSelection(ctx, &a.inboundService, targets, selection)
 		if restart {
 			a.xrayService.SetToNeedRestart()

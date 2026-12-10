@@ -173,24 +173,13 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 		tags[i] = push.tag
 	}
 	remote := batch[0].remote
-	var pushedClient struct {
-		Email string `json:"email"`
-	}
-	_ = json.Unmarshal([]byte(batch[0].client), &pushedClient)
-	if pushedClient.Email != "" {
-		markNodeReplicasDispatched(nodeID, []string{pushedClient.Email})
-	}
 	started := time.Now()
 	result, acknowledged, err := remote.AddClientGroup(ctx, tags, json.RawMessage(batch[0].client))
 	if err != nil {
 		s.recordClientNodePush(nodeID, true, runtime.ClientApplyResult{}, err)
 		logger.Warning("Error applying clients on", remote.Name(), ":", err)
 	}
-	anyAck := false
 	for i, push := range batch {
-		if i < len(acknowledged) && acknowledged[i] {
-			anyAck = true
-		}
 		if i >= len(acknowledged) || !acknowledged[i] || push.advance == nil {
 			remote.ForgetPushedInbound(push.tag)
 			s.recordClientNodePush(nodeID, i < len(acknowledged) && acknowledged[i] && result.DownstreamPending, result, nil)
@@ -198,9 +187,6 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 		}
 		push.advance()
 		s.recordClientNodePush(nodeID, true, result, nil)
-	}
-	if anyAck && pushedClient.Email != "" {
-		markNodeReplicasConfirmed(nodeID, []string{pushedClient.Email})
 	}
 	logger.Debugf("client create node apply: node_id=%d inbounds=%d queue_wait_ms=%d rpc_ms=%d",
 		nodeID, len(tags), started.Sub(batch[0].queuedAt).Milliseconds(), time.Since(started).Milliseconds())

@@ -44,15 +44,15 @@ type InboundService struct {
 	FromNodeSync bool
 	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
 	MasterGuid string
-	// LocalOperator marks an explicit local operator mutation that may claim a replica.
-	LocalOperator bool
+	// WriteOrigin specifies who initiated an inbound write for provenance transitions.
+	WriteOrigin ClientWriteOrigin
 }
 
 func (s *InboundService) clientSyncService() *ClientService {
 	cs := s.clientService
 	cs.FromNodeSync = s.FromNodeSync
 	cs.MasterGuid = s.MasterGuid
-	cs.LocalOperator = s.LocalOperator
+	cs.WriteOrigin = s.WriteOrigin
 	return &cs
 }
 

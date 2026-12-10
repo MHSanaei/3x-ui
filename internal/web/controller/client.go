@@ -283,7 +283,9 @@ func (a *ClientController) create(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
-	clientSvc.LocalOperator = !clientSvc.FromNodeSync
+	if !clientSvc.FromNodeSync {
+		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
 	needRestart, err := clientSvc.CreateWithContext(c.Request.Context(), &a.inboundService, &payload)
 	// Flagged before the error check: a partly-applied create leaves clients
 	// committed on the inbounds that succeeded, and those still need the restart.
@@ -316,7 +318,9 @@ func (a *ClientController) update(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
-	clientSvc.LocalOperator = !clientSvc.FromNodeSync
+	if !clientSvc.FromNodeSync {
+		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
 	needRestart, err := clientSvc.UpdateByEmailJSON(&a.inboundService, email, body, inboundFilter...)
 	// Flagged before the error check: a partly-applied edit leaves the change
 	// committed on the inbounds that succeeded, and those still need the restart.
@@ -504,7 +508,9 @@ func (a *ClientController) attach(c *gin.Context) {
 	clientSvc := a.clientService.TrackNodeApplies()
 	clientSvc.FromNodeSync = isMasterPush(c)
 	clientSvc.MasterGuid = masterPushGuid(c)
-	clientSvc.LocalOperator = !clientSvc.FromNodeSync
+	if !clientSvc.FromNodeSync {
+		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
 	needRestart, err := clientSvc.AttachByEmail(&a.inboundService, email, body.InboundIds)
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
@@ -646,7 +652,9 @@ func (a *ClientController) bulkAttach(c *gin.Context) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
-	clientSvc.LocalOperator = !isMasterPush(c)
+	if !isMasterPush(c) {
+		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
 	result, needRestart, err := clientSvc.BulkAttach(&a.inboundService, req.Emails, req.InboundIds)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -753,7 +761,9 @@ func (a *ClientController) bulkSetEnable(c *gin.Context, enable bool) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
-	clientSvc.LocalOperator = !isMasterPush(c)
+	if !isMasterPush(c) {
+		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
 	result, needRestart, err := clientSvc.BulkSetEnable(&a.inboundService, req.Emails, enable)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -776,7 +786,9 @@ func (a *ClientController) bulkCreate(c *gin.Context) {
 		return
 	}
 	clientSvc := a.clientService.TrackNodeApplies()
-	clientSvc.LocalOperator = !isMasterPush(c)
+	if !isMasterPush(c) {
+		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
 	result, needRestart, err := clientSvc.BulkCreate(&a.inboundService, payloads)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)

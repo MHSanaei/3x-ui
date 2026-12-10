@@ -9,23 +9,15 @@ const (
 	ClientReplicaProvenanceShared       = "shared"
 )
 
-const (
-	NodeClientReplicaStateActive   = "active"
-	NodeClientReplicaStateDetached = "detached"
-)
-
-// NodeClientReplica tracks a master-managed client replica on a peer node so
-// detaching its last desired link preserves peer identity until final delete.
+// NodeClientReplica stores a frozen former-peer association after a client loses
+// its last desired link on a peer; active memberships derive from client_inbounds.
 type NodeClientReplica struct {
-	NodeId        int    `gorm:"primaryKey;autoIncrement:false;index:idx_node_client_replica_node_state,priority:1;index:idx_node_client_replica_node_email,priority:1"`
+	NodeId        int    `gorm:"primaryKey;autoIncrement:false;index:idx_node_client_replica_node_email,priority:1"`
 	ClientId      int    `gorm:"primaryKey;autoIncrement:false;index:idx_node_client_replica_client"`
 	Email         string `gorm:"not null;default:'';index:idx_node_client_replica_node_email,priority:2"`
 	Identity      string `gorm:"not null;default:''"`
 	NodeGuid      string `gorm:"not null;default:''"`
 	NodeCreatedAt int64  `gorm:"not null;default:0"`
-	State         string `gorm:"not null;default:'active';index:idx_node_client_replica_node_state,priority:2"`
-	Dispatched    bool   `gorm:"not null;default:false"`
-	Confirmed     bool   `gorm:"not null;default:false"`
 	UpdatedAt     int64  `gorm:"not null;default:0"`
 }
 

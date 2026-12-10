@@ -221,7 +221,6 @@ func buildUnattachedAuditSummary(ctx context.Context, db *gorm.DB) (*UnattachedC
 	}
 
 	if err := db.Model(&model.NodeClientReplica{}).
-		Where("state = ?", model.NodeClientReplicaStateDetached).
 		Count(&summary.FormerPeerTracked).Error; err != nil {
 		return nil, err
 	}

@@ -245,6 +245,7 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	moveClientSvc := &ClientService{
 		FromNodeSync: strings.TrimSpace(receipt.CoordinatorGUID) != "",
 		MasterGuid:   strings.TrimSpace(receipt.CoordinatorGUID),
+		WriteOrigin:  ClientWriteOriginInternal,
 	}
 	if err := moveClientSvc.SyncInbound(tx, row.Id, payload.Clients); err != nil {
 		return err

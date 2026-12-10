@@ -842,24 +842,14 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			return needRestart, nil
 		}
 		mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
-			pushedEmails := make([]string, 0, len(clients))
 			for _, client := range clients {
 				// Older nodes coerce enable=true. Reconcile the rest of this batch.
 				if !client.Enable {
 					return false
 				}
-				if client.Email != "" {
-					markNodeReplicasDispatched(*oldInbound.NodeID, []string{client.Email})
-				}
 				if !batch.acknowledge(rt.AddClient(ctx, oldInbound, client)) {
 					return false
 				}
-				if client.Email != "" {
-					pushedEmails = append(pushedEmails, client.Email)
-				}
-			}
-			if len(pushedEmails) > 0 {
-				markNodeReplicasConfirmed(*oldInbound.NodeID, pushedEmails)
 			}
 			// AddClient only pushed the new clients. Reconcile any orphan removals.
 			if !prunedOrphans {
@@ -1352,14 +1342,8 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 			}
 		} else if push {
 			mutation.push(s, rt, oldInbound, func(ctx context.Context, batch *nodeClientBatch) bool {
-				if clients[0].Email != "" {
-					markNodeReplicasDispatched(*oldInbound.NodeID, []string{clients[0].Email})
-				}
 				if !batch.acknowledge(rt.UpdateUser(ctx, oldInbound, oldEmail, clients[0])) {
 					return false
-				}
-				if clients[0].Email != "" {
-					markNodeReplicasConfirmed(*oldInbound.NodeID, []string{clients[0].Email})
 				}
 				advancePushedInbound(rt, prevSettings, string(newSettings), oldInbound)
 				return true

@@ -663,10 +663,14 @@ func TestMasterNodeContract(t *testing.T) {
 					if supported, err := master.SupportsConditionalReplicaRetire(ctx, false); err != nil || !supported {
 						return fmt.Errorf("receiver did not advertise conditional replica retirement: supported=%t err=%w", supported, err)
 					}
+					masterGuid, guidErr := (&service.SettingService{}).GetPanelGuid()
+					if guidErr != nil {
+						return fmt.Errorf("panel guid: %w", guidErr)
+					}
 					result, err := master.RetireManagedReplica(ctx, runtime.RetireReplicaRequest{
 						Email:      "c2",
 						Identity:   strings.Repeat("a", 64),
-						MasterGuid: service.EnsurePanelGuid(),
+						MasterGuid: masterGuid,
 					})
 					if err != nil {
 						return fmt.Errorf("retire absent replica: %w", err)

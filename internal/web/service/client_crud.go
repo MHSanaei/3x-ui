@@ -1601,9 +1601,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			"traffic_reset":        merged.TrafficReset,
 			"traffic_reset_day":    merged.TrafficResetDay,
 		}
-		if s.LocalOperator && !s.FromNodeSync && existing.ReplicaOwnerGuid != "" {
-			updateFields["replica_owner_guid"] = ""
-			updateFields["replica_provenance"] = model.ClientReplicaProvenanceLocalClaimed
+		provenanceNext := *existing
+		transitionExistingClientProvenance(&provenanceNext, *existing, s.effectiveWriteOrigin(), s.MasterGuid, false, true, false)
+		if provenanceNext.ReplicaOwnerGuid != existing.ReplicaOwnerGuid || provenanceNext.ReplicaProvenance != existing.ReplicaProvenance {
+			updateFields["replica_owner_guid"] = provenanceNext.ReplicaOwnerGuid
+			updateFields["replica_provenance"] = provenanceNext.ReplicaProvenance
 		}
 		if err := database.GetDB().Model(&model.ClientRecord{}).
 			Where("id = ?", id).
