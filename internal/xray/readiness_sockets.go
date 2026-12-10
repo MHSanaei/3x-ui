@@ -13,6 +13,8 @@ import (
 	"time"
 
 	socketstat "github.com/shirou/gopsutil/v4/net"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/infra/conf"
 )
 
 func readinessSocketNetwork(inbound *InboundConfig, listener readinessListener) string {
@@ -25,25 +27,47 @@ func readinessSocketNetwork(inbound *InboundConfig, listener readinessListener) 
 	if strings.HasPrefix(listener.address, "/") || strings.HasPrefix(listener.address, "@") {
 		return "unix"
 	}
+	tcp, udp := readinessProxyNetworks(inbound)
+	if udp && !tcp {
+		return "udp"
+	}
 	switch listener.transport {
 	case "mkcp", "masque", "hysteria":
 		return "udp"
 	case "splithttp", "xdrive":
-		// XHTTP can start TCP, HTTP/3 or both from its TLS settings.
-		return "either"
-	case "tcp":
-		var settings struct{ Network string }
-		if json.Unmarshal(inbound.Settings, &settings) == nil {
-			switch inbound.Protocol {
-			case "tunnel", "dokodemo-door", "shadowsocks":
-				switch settings.Network {
-				case "udp", "tcp,udp", "udp,tcp":
-					return settings.Network
-				}
-			}
+		// XHTTP can admit stream traffic over TCP or HTTP/3. A separate
+		// datagram worker still requires a UDP socket when configured.
+		if udp {
+			return "udp"
 		}
+		return "either"
+	}
+	if udp {
+		return "tcp,udp"
 	}
 	return "tcp"
+}
+
+func readinessProxyNetworks(inbound *InboundConfig) (tcp, udp bool) {
+	var settings struct {
+		Network        *conf.NetworkList `json:"network"`
+		AllowedNetwork json.RawMessage   `json:"allowedNetwork"`
+	}
+	switch inbound.Protocol {
+	case "tunnel", "dokodemo-door", "shadowsocks":
+		if len(inbound.Settings) > 0 && json.Unmarshal(inbound.Settings, &settings) != nil {
+			return true, false
+		}
+	default:
+		return true, false
+	}
+	if settings.Network == nil && inbound.Protocol != "shadowsocks" && len(settings.AllowedNetwork) > 0 {
+		if err := json.Unmarshal(settings.AllowedNetwork, &settings.Network); err != nil {
+			return true, false
+		}
+	}
+	networks := settings.Network.Build()
+	return xnet.HasNetwork(networks, xnet.Network_TCP), xnet.HasNetwork(networks, xnet.Network_UDP)
 }
 
 // checkLaunchSockets verifies the launched child's stream/datagram listeners on
@@ -87,7 +111,7 @@ func socketsMatch(target readinessTarget, sockets []socketstat.ConnectionStat) b
 		return unix
 	case "udp":
 		return udp
-	case "tcp,udp", "udp,tcp":
+	case "tcp,udp":
 		return tcp && udp
 	case "either":
 		return tcp || udp
@@ -119,7 +143,7 @@ func dialLaunchStreams(ctx context.Context, targets []readinessTarget) error {
 		switch network {
 		case "unix":
 			address, _, _ = strings.Cut(address, ",")
-		case "tcp", "tcp,udp", "udp,tcp":
+		case "tcp", "tcp,udp":
 			network = "tcp"
 			switch address {
 			case "", "0.0.0.0":

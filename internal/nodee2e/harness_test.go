@@ -203,6 +203,14 @@ func (p *panel) allowFixturePayload(port int) {
 }
 
 func (p *panel) start(readyPorts ...int) {
+	p.startWithReadiness(len(readyPorts) > 0, readyPorts)
+}
+
+func (p *panel) startServingXray(readyPorts ...int) {
+	p.startWithReadiness(true, readyPorts)
+}
+
+func (p *panel) startWithReadiness(requireXray bool, readyPorts []int) {
 	p.t.Helper()
 	logOut, err := os.OpenFile(filepath.Join(p.dir, "stdout.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -229,7 +237,7 @@ func (p *panel) start(readyPorts ...int) {
 		if !env.Success {
 			return false, env.Msg
 		}
-		if len(readyPorts) > 0 {
+		if requireXray {
 			var status struct {
 				Xray struct{ State, ErrorMsg string }
 			}

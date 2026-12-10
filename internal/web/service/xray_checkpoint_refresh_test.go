@@ -31,10 +31,16 @@ func TestXrayCheckpointE2EDirectUserMutationsSurviveChildExit(t *testing.T) {
 	apiPort := freeLoopbackPort(t)
 	template := fmt.Sprintf(`{
 		"api":{"tag":"api","services":["HandlerService","StatsService"]},
-		"inbounds":[{"tag":"api","listen":"127.0.0.1","port":%d,"protocol":"tunnel","settings":{"rewriteAddress":"127.0.0.1"}}],
+		"inbounds":[
+			{"tag":"api","listen":"127.0.0.1","port":%d,"protocol":"tunnel","settings":{"rewriteAddress":"127.0.0.1"}},
+			{"tag":"udp-array","listen":"127.0.0.1","port":%d,"protocol":"tunnel","settings":{"allowedNetwork":["udp"],"rewriteAddress":"127.0.0.1"}},
+			{"tag":"udp-string","listen":"127.0.0.1","port":%d,"protocol":"dokodemo-door","settings":{"network":"UDP","rewriteAddress":"127.0.0.1"}},
+			{"tag":"ss-udp-array","listen":"127.0.0.1","port":%d,"protocol":"shadowsocks","settings":{"network":["udp"],"method":"aes-128-gcm","password":"fixture-only","email":"udp@test"}},
+			{"tag":"tcp-and-udp","listen":"127.0.0.1","port":%d,"protocol":"tunnel","settings":{"network":["udp","tcp"],"rewriteAddress":"127.0.0.1"}}
+		],
 		"outbounds":[{"tag":"direct","protocol":"freedom"}],
 		"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]}
-	}`, apiPort)
+	}`, apiPort, freeLoopbackPort(t), freeLoopbackPort(t), freeLoopbackPort(t), freeLoopbackPort(t))
 	svc := &XrayService{}
 	if err := svc.settingService.saveSetting("xrayTemplateConfig", template); err != nil {
 		t.Fatal(err)

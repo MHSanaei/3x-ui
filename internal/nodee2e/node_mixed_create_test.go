@@ -28,13 +28,13 @@ func TestNodeMixedCreateConverges(t *testing.T) {
 	master := newPanel(t, bin, "mixed-create-master")
 	receivers := []*panel{newPanel(t, bin, "mixed-current"), newPanel(t, old, "mixed-legacy")}
 	master.allowFixturePayload(payloadPort)
-	master.start()
+	master.startServingXray()
 	ports := make(map[*panel][]int)
 	var lostAck atomic.Bool
 	for _, host := range append([]*panel{master}, receivers...) {
 		if host != master {
 			host.allowFixturePayload(payloadPort)
-			host.start()
+			host.startServingXray()
 		}
 		for i := range 2 {
 			port := freePort(t)
@@ -135,7 +135,12 @@ func TestNodeMixedCreateConverges(t *testing.T) {
 			}
 			return count == 1 && id != "" && id == credential, fmt.Sprintf("port=%d count=%d", port, count)
 		})
-		probeVLESSPayload(t, port, credential, target)
+		eventually(t, settleTimeout, fmt.Sprintf("%s serves VLESS on %d", host.name, port), func() (bool, string) {
+			if _, err := measureVLESSPayload(port, credential, target); err != nil {
+				return false, err.Error()
+			}
+			return true, ""
+		})
 	}
 	for _, host := range append([]*panel{master}, receivers...) {
 		for _, port := range ports[host] {
@@ -145,7 +150,7 @@ func TestNodeMixedCreateConverges(t *testing.T) {
 
 	legacy := receivers[1]
 	legacy.stop()
-	legacy.start()
+	legacy.startServingXray(ports[legacy]...)
 	master.call(http.MethodPost, "/panel/api/clients/add", body)
 	for _, port := range ports[legacy] {
 		verify(legacy, port)
@@ -160,7 +165,7 @@ func TestEnabledAliasDeleteRemovesLiveVLESSUser(t *testing.T) {
 	p := newPanel(t, bin, "enabled-alias-delete")
 	target := newPayloadTarget(t)
 	p.allowFixturePayload(target.Listener.Addr().(*net.TCPAddr).Port)
-	p.start()
+	p.startServingXray()
 	port := freePort(t)
 	var inbound inboundView
 	if err := json.Unmarshal(p.call(http.MethodPost, "/panel/api/inbounds/add", vlessInbound("alias", port, nil)), &inbound); err != nil {
