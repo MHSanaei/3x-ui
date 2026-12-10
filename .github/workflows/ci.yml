@@ -216,13 +216,13 @@ jobs:
             grep -q "^    --- PASS: TestPostgresNodeIPReporterClientLockOrder/$order " /tmp/postgres-ip-reporter-locks.log
           done
 
-      - name: PostgreSQL Xray traffic retry
+      - name: PostgreSQL Xray traffic retry and recovery
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXrayTraffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)Postgres$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
-          passed=$(grep -c -- '^--- PASS: TestXrayTraffic' /tmp/postgres-xray-traffic-retry.log || true)
-          if [ "$passed" -ne 3 ]; then
-            echo "expected 3 passing PostgreSQL Xray traffic retry tests, got $passed" >&2
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsForTrafficCommit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
+          passed=$(grep -c -- '^--- PASS: TestXray' /tmp/postgres-xray-traffic-retry.log || true)
+          if [ "$passed" -ne 7 ]; then
+            echo "expected 7 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
             exit 1
           fi
 
@@ -1079,6 +1079,7 @@ jobs:
           set -o pipefail
           make xray-e2e 2>&1 | tee /tmp/xray-e2e.log
           if grep -q -- '_test.go:[0-9]*: .*XRAY_E2E_BINARY' /tmp/xray-e2e.log; then echo "a real-core test skipped"; exit 1; fi
+          grep -q '^--- PASS: TestManagedXrayKeepsTrafficWhenColdReplacementIsRejected ' /tmp/xray-e2e.log
 
   # Brief native-fuzz smoke on the security-/parser-critical decoders. Each runs the
   # generated corpus plus 30s of exploration; a crash here is a real input-handling bug.

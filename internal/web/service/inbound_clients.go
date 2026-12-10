@@ -28,10 +28,16 @@ type CopyClientsResult struct {
 // enrichClientStats refreshes identities from clients while preserving sibling-owned traffic.
 // The clients table, not the embedded settings JSON, matches the running Xray config (#6436).
 func (s *InboundService) enrichClientStats(db *gorm.DB, inbounds []*model.Inbound) {
-	if len(inbounds) == 0 {
-		return
+	if err := s.enrichClientStatsComplete(db, inbounds); err != nil {
+		logger.Warning("backfillClientStats:", err)
 	}
-	clientsByInbound := s.backfillClientStats(db, inbounds)
+}
+
+func (s *InboundService) enrichClientStatsComplete(db *gorm.DB, inbounds []*model.Inbound) error {
+	if len(inbounds) == 0 {
+		return nil
+	}
+	clientsByInbound, err := s.loadBackfilledClientStats(db, inbounds)
 	for _, inbound := range inbounds {
 		clients := clientsByInbound[inbound.Id]
 		if len(clients) == 0 || len(inbound.ClientStats) == 0 {
@@ -49,6 +55,7 @@ func (s *InboundService) enrichClientStats(db *gorm.DB, inbounds []*model.Inboun
 			}
 		}
 	}
+	return err
 }
 
 // backfillClientStats loads identities once, then appends missing sibling-owned traffic.

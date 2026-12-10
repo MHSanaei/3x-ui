@@ -261,10 +261,11 @@ const defaultXrayAPIPort = 62789
 // reservedAPIPort returns the port of the internal Xray API inbound declared
 // in the config template, falling back to defaultXrayAPIPort.
 func reservedAPIPort() int {
-	tmpl, err := (&SettingService{}).GetXrayConfigTemplate()
-	if err != nil || tmpl == "" {
-		return defaultXrayAPIPort
-	}
+	tmpl, _ := (&SettingService{}).GetXrayConfigTemplate()
+	return templateAPIPort(tmpl)
+}
+
+func templateAPIPort(tmpl string) int {
 	var parsed struct {
 		Inbounds []struct {
 			Port int    `json:"port"`
