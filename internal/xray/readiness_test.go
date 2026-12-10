@@ -3,6 +3,7 @@ package xray
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/proxy/masque"
+	"github.com/xtls/xray-core/proxy/wireguard"
 	"google.golang.org/grpc"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
@@ -109,12 +113,13 @@ func TestReadinessTargetsCoverEveryHandlerAndCredential(t *testing.T) {
 		{Tag: "second", Protocol: "trojan", Settings: []byte(`{"clients":[{"email":"b@test","password":"secret"}]}`)},
 		{Tag: "api", Protocol: "tunnel"},
 	}}
-	targets := readinessTargets(cfg)
-	if len(targets) != 2 || targets[0].tag != "first" || targets[1].tag != "second" {
-		t.Fatalf("readiness targets = %+v", targets)
+	targets, err := readinessTargets(cfg)
+	if err != nil || len(targets) != 4 || targets[0].tag != "relay" || targets[3].tag != "api" {
+		t.Fatalf("unexpected readiness targets: %v", err)
 	}
-	if targets[0].users["a@test"] != "11111111-1111-4111-8111-111111111111" || targets[1].users["b@test"] != "secret" {
-		t.Fatalf("readiness credentials = %+v", targets)
+	if targets[1].users[readinessIdentity{email: "a@test", secret: "11111111-1111-4111-8111-111111111111"}] != 1 ||
+		targets[2].users[readinessIdentity{email: "b@test", secret: "secret"}] != 1 {
+		t.Fatal("readiness did not record both credentials")
 	}
 }
 
@@ -150,7 +155,7 @@ func TestCheckReadyRejectsRotatedCredential(t *testing.T) {
 	}
 }
 
-func TestCheckReadyUsesGeneralControlAPIForNoUserHandlers(t *testing.T) {
+func TestCheckReadyRequiresNonUserHandlers(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
@@ -159,7 +164,75 @@ func TestCheckReadyUsesGeneralControlAPIForNoUserHandlers(t *testing.T) {
 		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
 		{Tag: "relay", Port: 12347, Protocol: "socks", Settings: []byte(`{"auth":"noauth"}`)},
 	}})
+	if err := process.CheckReady(context.Background(), time.Second); !errors.Is(err, errForeignControlAPI) {
+		t.Fatalf("missing SOCKS handler: %v", err)
+	}
+	server.Set("relay")
 	if err := process.CheckReady(context.Background(), time.Second); err != nil {
-		t.Fatalf("general control API probe failed: %v", err)
+		t.Fatalf("registered SOCKS handler: %v", err)
+	}
+}
+
+func TestCheckReadyRequiresMasqueAccount(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	server := testxray.StartHandlerAPI(t, 0, nil)
+	cfg := &Config{InboundConfigs: []InboundConfig{
+		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
+		{Tag: "masque", Protocol: "masque", Settings: []byte(`{"clients":[{"email":"m@x","pass":"fresh"}]}`)},
+	}}
+	process := startReadinessTestProcess(t, cfg)
+	for _, password := range []string{"", "rotated", "corrupt", "fresh"} {
+		user := testxray.User{Email: "m@x"}
+		if password != "" {
+			user.Account = serial.ToTypedMessage(&masque.Account{Password: password})
+			if password == "corrupt" {
+				user.Account = serial.ToTypedMessage(&masque.Account{Password: "fresh"})
+				user.Account.Value = append(user.Account.Value, 0x80)
+			}
+		}
+		server.Set("masque", user)
+		err := process.CheckReady(t.Context(), time.Second)
+		if password == "fresh" && err != nil || password != "fresh" && !errors.Is(err, errForeignControlAPI) {
+			t.Fatalf("unexpected MASQUE readiness: %v", err)
+		}
+	}
+}
+
+func TestCheckReadyRequiresEveryWireGuardDevice(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	server := testxray.StartHandlerAPI(t, 0, nil)
+	const first = "1111111111111111111111111111111111111111111111111111111111111111"
+	const second = "2222222222222222222222222222222222222222222222222222222222222222"
+	const psk = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cfg := &Config{InboundConfigs: []InboundConfig{
+		{Tag: "api", Port: server.Port, Protocol: "tunnel"},
+		{Tag: "wg", Protocol: "wireguard", Settings: []byte(fmt.Sprintf(
+			`{"peers":[{"email":"wg@x","publicKey":"%s","allowedIPs":["10.0.0.1/32"]},{"email":"wg@x","publicKey":"%s","preSharedKey":"%s","allowedIPs":["10.0.0.2/32"],"keepAlive":25}]}`, first, second, psk))},
+	}}
+	process := startReadinessTestProcess(t, cfg)
+	asUser := func(key, ip, shared, keepalive string) testxray.User {
+		return testxray.User{Email: "wg@x", Account: serial.ToTypedMessage(&wireguard.PeerConfig{
+			PublicKey: key, AllowedIps: []string{ip}, PreSharedKey: shared, KeepAlive: keepalive,
+		})}
+	}
+	a, b := asUser(first, "10.0.0.1/32", "", ""), asUser(second, "10.0.0.2/32", psk, "25")
+	for _, roster := range [][]testxray.User{
+		{a},
+		{a, b, b},
+		{a, asUser(first, "10.0.0.2/32", psk, "25")},
+		{a, asUser(second, "10.0.0.2/32", "", "25")},
+	} {
+		server.Set("wg", roster...)
+		if err := process.CheckReady(t.Context(), time.Second); !errors.Is(err, errForeignControlAPI) {
+			t.Fatalf("incorrect device roster accepted: %v", err)
+		}
+	}
+	server.Set("wg", b, a)
+	if err := process.CheckReady(t.Context(), time.Second); err != nil {
+		t.Fatalf("valid device roster rejected: %v", err)
 	}
 }

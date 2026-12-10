@@ -10,6 +10,7 @@ import (
 	"github.com/xtls/xray-core/app/proxyman/command"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/vless"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -17,8 +18,9 @@ import (
 )
 
 type User struct {
-	Email  string
-	Secret string
+	Email   string
+	Secret  string
+	Account *serial.TypedMessage
 }
 
 type handlerAPI struct {
@@ -36,13 +38,25 @@ func (h *handlerAPI) GetInboundUsers(_ context.Context, request *command.GetInbo
 	}
 	users := make([]*protocol.User, 0, len(roster))
 	for _, user := range roster {
-		entry := &protocol.User{Email: user.Email}
+		entry := &protocol.User{Email: user.Email, Account: user.Account}
 		if user.Secret != "" {
 			entry.Account = serial.ToTypedMessage(&vless.Account{Id: user.Secret})
 		}
 		users = append(users, entry)
 	}
 	return &command.GetInboundUserResponse{Users: users}, nil
+}
+
+func (h *handlerAPI) ListInbounds(context.Context, *command.ListInboundsRequest) (*command.ListInboundsResponse, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	response := &command.ListInboundsResponse{Inbounds: []*core.InboundHandlerConfig{{Tag: "api"}}}
+	for tag := range h.rosters {
+		if tag != "api" {
+			response.Inbounds = append(response.Inbounds, &core.InboundHandlerConfig{Tag: tag})
+		}
+	}
+	return response, nil
 }
 
 // HandlerServer is a mutable control API fixture for one test panel.
@@ -64,6 +78,9 @@ func StartHandlerAPI(t testing.TB, port int, rosters map[string][]User) *Handler
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if rosters == nil {
+		rosters = make(map[string][]User)
 	}
 	api := &handlerAPI{rosters: rosters}
 	server := grpc.NewServer()

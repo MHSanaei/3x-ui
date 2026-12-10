@@ -595,6 +595,49 @@ func TestXrayAPI_E2E_WireguardDevicesShareAnEmail(t *testing.T) {
 	}
 }
 
+func TestXrayAPI_E2E_ReadinessChecksWireGuardAndSOCKS(t *testing.T) {
+	serverKey, _, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peers := make([]map[string]any, 2)
+	for i := range peers {
+		_, key, err := wgutil.GenerateWireguardKeypair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		peers[i] = map[string]any{"email": "same", "publicKey": key, "allowedIPs": []string{fmt.Sprintf("10.0.0.%d/32", i+2)}}
+	}
+	inbounds := []map[string]any{
+		{
+			"listen": "127.0.0.1", "port": freePort(t), "tag": "wg", "protocol": "wireguard",
+			"settings": map[string]any{"secretKey": serverKey, "peers": peers},
+		},
+		{
+			"listen": "127.0.0.1", "port": freePort(t), "tag": "socks", "protocol": "socks",
+			"settings": map[string]any{"auth": "noauth"},
+		},
+	}
+	core := startE2ECore(t, []any{inbounds[0], inbounds[1]})
+	raw, err := json.Marshal(map[string]any{"inbounds": inbounds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg Config
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := readinessTargets(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := probeReady(ctx, *core.api.HandlerServiceClient, targets); err != nil {
+		t.Fatalf("pinned core did not verify: %v", err)
+	}
+}
+
 func e2eWireguardPeers(t *testing.T, c *e2eCore, tag string) map[string]string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)

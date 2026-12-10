@@ -2,10 +2,13 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -518,4 +521,49 @@ func sameCheckpointConfig(left, right *xray.Config) bool {
 	leftJSON, leftErr := json.Marshal(&a)
 	rightJSON, rightErr := json.Marshal(&b)
 	return leftErr == nil && rightErr == nil && bytes.Equal(leftJSON, rightJSON)
+}
+
+// BenchmarkXrayCheckpointEnvelope measures config encoding, hashing, envelope
+// encoding, and the atomic file write/sync for representative roster sizes.
+func BenchmarkXrayCheckpointEnvelope(b *testing.B) {
+	for _, size := range []int{65_000, 170_000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			var settings bytes.Buffer
+			settings.WriteString(`{"clients":[`)
+			for i := range size {
+				if i > 0 {
+					settings.WriteByte(',')
+				}
+				settings.WriteString(`{"id":"11111111-1111-4111-8111-111111111111","email":"client-`)
+				settings.WriteString(strconv.Itoa(i))
+				settings.WriteString(`@example.test"}`)
+			}
+			settings.WriteString(`],"decryption":"none"}`)
+			cfg := &xray.Config{InboundConfigs: []xray.InboundConfig{
+				{Tag: "benchmark", Protocol: "vless", Port: 58443, Settings: settings.Bytes()},
+			}}
+			path := filepath.Join(b.TempDir(), "checkpoint.json")
+			var envelopeSize int
+			b.ReportAllocs()
+			for b.Loop() {
+				encoded, err := json.Marshal(cfg)
+				if err != nil {
+					b.Fatal(err)
+				}
+				record := xrayCheckpointFile{
+					Version: xrayCheckpointVersion, PanelGuid: "fixture", Epoch: 1,
+					Config: encoded, ConfigHash: sha256.Sum256(encoded), SavedAt: time.Unix(1, 0),
+				}
+				raw, err := json.Marshal(&record)
+				if err != nil || len(raw) > xrayCheckpointMaxBytes {
+					b.Fatalf("checkpoint encoding failed within limit: %v, size %d", err, len(raw))
+				}
+				envelopeSize = len(raw)
+				if err := writeXrayCheckpoint(path, raw); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(envelopeSize), "file_B")
+		})
+	}
 }

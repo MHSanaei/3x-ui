@@ -5,112 +5,174 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
-	routerService "github.com/xtls/xray-core/app/router/command"
 	"github.com/xtls/xray-core/common/serial"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"github.com/xtls/xray-core/common/uuid"
+	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/wireguard"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
 var errForeignControlAPI = errors.New("control API does not belong to this configuration")
 
-// readinessProbeTag only asks the control API to answer; a missing tag is a reply.
-const readinessProbeTag = "panel-readiness-probe"
-
-type readinessTarget struct {
-	tag   string
-	users map[string]string // email -> expected credential, empty when not comparable
+type readinessIdentity struct {
+	email, secret, preshared, allowed, keepalive string
 }
 
-// CheckReady waits until the launched child's control API answers for every
-// configured handler and its exact roster. Survival alone is not readiness.
+type readinessTarget struct {
+	tag, protocol string
+	users         map[readinessIdentity]int
+}
+
+// CheckReady verifies registered handlers and user identities through the Xray
+// control API. With no API configured, callers only have startup survival.
 func (p *Process) CheckReady(ctx context.Context, window time.Duration) error {
 	port := p.GetAPIPort()
 	if port <= 0 {
-		// No control API is configured; startup survival is the only evidence available.
-		return nil
+		return ctx.Err()
 	}
-	targets := readinessTargets(p.GetConfig())
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	var lastErr error
+	targets, err := readinessTargets(p.GetConfig())
+	if err != nil {
+		return err
+	}
+	api := XrayAPI{}
+	if err := api.Init(port); err != nil {
+		return err
+	}
+	defer api.Close()
+
 	for {
-		err := probeControlAPI(ctx, port)
-		if err == nil {
-			for _, target := range targets {
-				if err = probeHandlerReady(ctx, port, target); err != nil {
-					break
-				}
-			}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		err := probeReady(ctx, *api.HandlerServiceClient, targets)
 		if err == nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if !p.IsRunning() {
 				return errors.New("Xray control API answered after the process exited")
 			}
 			return nil
 		}
-		lastErr = err
+		if errors.Is(err, errForeignControlAPI) {
+			return err
+		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("Xray control API did not answer within %s: %w", window, errors.Join(ctx.Err(), lastErr))
+			return fmt.Errorf("Xray control API did not answer within %s: %w", window, errors.Join(ctx.Err(), err))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
 
-// readinessTargets covers every handler the HandlerService can report, so a
-// single healthy inbound cannot hide a stale or missing sibling.
-func readinessTargets(cfg *Config) []readinessTarget {
+func readinessTargets(cfg *Config) ([]readinessTarget, error) {
 	if cfg == nil {
-		return nil
+		return nil, nil
 	}
 	targets := make([]readinessTarget, 0, len(cfg.InboundConfigs))
 	for i := range cfg.InboundConfigs {
 		inbound := &cfg.InboundConfigs[i]
-		if !readinessProtocol(inbound.Protocol) {
-			continue
+		target := readinessTarget{tag: inbound.Tag, protocol: inbound.Protocol}
+		if readinessCredentialField(inbound.Protocol) != "" || inbound.Protocol == "wireguard" {
+			users, err := readinessUsers(inbound)
+			if err != nil {
+				return nil, fmt.Errorf("build Xray readiness identities for handler %q: %w", inbound.Tag, err)
+			}
+			target.users = users
 		}
-		targets = append(targets, readinessTarget{tag: inbound.Tag, users: readinessUsers(inbound)})
+		targets = append(targets, target)
 	}
-	return targets
+	return targets, nil
 }
 
-func readinessProtocol(protocol string) bool {
-	switch protocol {
-	case "vless", "vmess", "trojan", "shadowsocks", "hysteria", "wireguard":
-		return true
-	default:
-		return false
+func readinessUsers(inbound *InboundConfig) (map[readinessIdentity]int, error) {
+	users := make(map[readinessIdentity]int)
+	if len(inbound.Settings) == 0 {
+		return users, nil
 	}
-}
-
-func readinessUsers(inbound *InboundConfig) map[string]string {
-	users := make(map[string]string)
+	if inbound.Protocol == "wireguard" {
+		var settings struct {
+			Peers []conf.WireGuardPeerConfig `json:"peers"`
+		}
+		if err := json.Unmarshal(inbound.Settings, &settings); err != nil {
+			return nil, err
+		}
+		for _, peer := range settings.Peers {
+			built, err := peer.Build()
+			if err != nil {
+				return nil, errors.New("invalid WireGuard peer settings")
+			}
+			account, err := built.AsAccount()
+			if err != nil {
+				return nil, errors.New("invalid WireGuard peer account")
+			}
+			protoPeer := account.(*wireguard.MemoryAccount).ToProto().(*wireguard.PeerConfig)
+			users[readinessPeer(peer.Email, protoPeer)]++
+		}
+		return users, nil
+	}
+	type credential struct {
+		Email, ID, Password, Pass, Auth string
+		Address                         json.RawMessage
+	}
 	var settings struct {
-		Clients []map[string]any `json:"clients"`
-		Peers   []map[string]any `json:"peers"`
+		credential
+		Method  string
+		Clients []credential
+		Users   []credential
 	}
-	if json.Unmarshal(inbound.Settings, &settings) != nil {
-		return users
+	if err := json.Unmarshal(inbound.Settings, &settings); err != nil {
+		return nil, err
+	}
+	entries := settings.Clients
+	if entries == nil {
+		entries = settings.Users
+	}
+	if inbound.Protocol == "shadowsocks" {
+		// Single-user and relay Shadowsocks 2022 use static keys and do not
+		// implement UserManager. Their handler must still be registered.
+		if strings.HasPrefix(strings.ToLower(settings.Method), "2022-") {
+			if len(entries) == 0 || (len(entries[0].Address) > 0 && string(entries[0].Address) != "null") {
+				return nil, nil
+			}
+		} else if entries == nil {
+			entries = []credential{settings.credential}
+		}
 	}
 	field := readinessCredentialField(inbound.Protocol)
-	for _, entries := range [][]map[string]any{settings.Clients, settings.Peers} {
-		for _, entry := range entries {
-			email, _ := entry["email"].(string)
-			if email == "" {
-				continue
-			}
-			secret := ""
-			if field != "" {
-				secret, _ = entry[field].(string)
-			}
-			users[email] = secret
+	for _, entry := range entries {
+		var secret string
+		switch field {
+		case "id":
+			secret = entry.ID
+		case "password":
+			secret = entry.Password
+		case "auth":
+			secret = entry.Auth
+		case "pass":
+			secret = entry.Pass
 		}
+		if secret == "" {
+			return nil, errors.New("invalid Xray client credential")
+		}
+		if field == "id" {
+			id, err := uuid.ParseString(secret)
+			if err != nil {
+				return nil, errors.New("invalid Xray client identifier")
+			}
+			secret = id.String()
+		}
+		users[readinessIdentity{email: entry.Email, secret: secret}]++
 	}
-	return users
+	return users, nil
 }
 
 func readinessCredentialField(protocol string) string {
@@ -121,95 +183,110 @@ func readinessCredentialField(protocol string) string {
 		return "password"
 	case "hysteria":
 		return "auth"
+	case "masque":
+		return "pass"
 	default:
 		return ""
 	}
 }
 
-// probeControlAPI separates a live Xray control plane from a foreign listener.
-func probeControlAPI(ctx context.Context, port int) error {
-	api := XrayAPI{}
-	if err := api.Init(port); err != nil {
-		return err
-	}
-	defer api.Close()
+func probeReady(ctx context.Context, api command.HandlerServiceClient, targets []readinessTarget) error {
 	probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	_, err := (*api.RoutingServiceClient).GetBalancerInfo(probe, &routerService.GetBalancerInfoRequest{Tag: readinessProbeTag})
-	if err == nil || controlAPIReplied(err) {
-		return nil
-	}
-	if status.Code(err) != codes.Unimplemented {
-		return err
-	}
-	_, err = (*api.HandlerServiceClient).GetInboundUsers(probe, &command.GetInboundUserRequest{Tag: readinessProbeTag})
-	if err == nil || controlAPIReplied(err) {
-		return nil
-	}
-	return fmt.Errorf("%w: %w", errForeignControlAPI, err)
-}
-
-// probeHandlerReady requires the exact expected roster and, where the API
-// exposes the account, the same credential for every expected email.
-func probeHandlerReady(ctx context.Context, port int, target readinessTarget) error {
-	api := XrayAPI{}
-	if err := api.Init(port); err != nil {
-		return err
-	}
-	defer api.Close()
-	probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	response, err := (*api.HandlerServiceClient).GetInboundUsers(probe, &command.GetInboundUserRequest{Tag: target.tag})
+	response, err := api.ListInbounds(probe, &command.ListInboundsRequest{IsOnlyTags: true})
+	cancel()
 	if err != nil {
-		switch status.Code(err) {
-		case codes.Unimplemented, codes.PermissionDenied:
-			return fmt.Errorf("%w: %w", errForeignControlAPI, err)
-		default:
-			return fmt.Errorf("handler %q is not ready: %w", target.tag, err)
-		}
+		return err
 	}
-	got := make(map[string]string, len(response.Users))
-	for _, user := range response.Users {
-		if user == nil {
-			continue
-		}
-		got[user.Email] = accountSecret(user.Account)
+	registered := make(map[string]int, len(response.GetInbounds()))
+	for _, inbound := range response.GetInbounds() {
+		registered[inbound.GetTag()]++
 	}
-	if len(got) != len(target.users) {
-		return fmt.Errorf("%w: handler %q roster differs", errForeignControlAPI, target.tag)
-	}
-	for email, want := range target.users {
-		secret, ok := got[email]
-		if !ok {
-			return fmt.Errorf("%w: handler %q does not expose %q", errForeignControlAPI, target.tag, email)
+	for _, target := range targets {
+		if registered[target.tag] == 0 {
+			return fmt.Errorf("%w: handler %q is missing", errForeignControlAPI, target.tag)
 		}
-		if want != "" && secret != "" && secret != want {
-			return fmt.Errorf("%w: handler %q credential differs", errForeignControlAPI, target.tag)
+		registered[target.tag]--
+		if target.users != nil {
+			if err := probeHandlerReady(ctx, api, target); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// accountSecret reads the first string field every supported account type uses
-// for its credential: UUID for VLESS/VMess, password or auth for the rest.
-func accountSecret(message *serial.TypedMessage) string {
-	if message == nil {
-		return ""
+func probeHandlerReady(ctx context.Context, api command.HandlerServiceClient, target readinessTarget) error {
+	response, err := api.GetInboundUsers(ctx, &command.GetInboundUserRequest{Tag: target.tag})
+	if err != nil {
+		return fmt.Errorf("handler %q is not ready: %w", target.tag, err)
 	}
-	value := message.GetValue()
-	field, kind, n := protowire.ConsumeTag(value)
-	if n < 0 || field != 1 || kind != protowire.BytesType {
-		return ""
+	got := make(map[readinessIdentity]int, len(response.GetUsers()))
+	for _, user := range response.GetUsers() {
+		message := user.GetAccount()
+		if user == nil || message == nil {
+			return fmt.Errorf("%w: missing account on handler %q", errForeignControlAPI, target.tag)
+		}
+		if target.protocol == "wireguard" {
+			decoded, err := message.GetInstance()
+			peer, ok := decoded.(*wireguard.PeerConfig)
+			if err != nil || !ok || peer.GetPublicKey() == "" {
+				return fmt.Errorf("%w: invalid WireGuard account on handler %q", errForeignControlAPI, target.tag)
+			}
+			got[readinessPeer(user.Email, peer)]++
+			continue
+		}
+		secret := accountSecret(target.protocol, message)
+		if secret == "" {
+			return fmt.Errorf("%w: invalid account on handler %q", errForeignControlAPI, target.tag)
+		}
+		got[readinessIdentity{email: user.Email, secret: secret}]++
 	}
-	raw, _ := protowire.ConsumeBytes(value[n:])
-	return string(raw)
+	if !maps.Equal(got, target.users) {
+		return fmt.Errorf("%w: handler %q roster or credentials differ", errForeignControlAPI, target.tag)
+	}
+	return nil
 }
 
-func controlAPIReplied(err error) bool {
-	switch status.Code(err) {
-	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
-		return false
-	default:
-		return true
+func readinessPeer(email string, peer *wireguard.PeerConfig) readinessIdentity {
+	ips := slices.Clone(peer.AllowedIps)
+	slices.Sort(ips)
+	return readinessIdentity{
+		email: email, secret: peer.PublicKey, preshared: peer.PreSharedKey,
+		allowed: strings.Join(ips, ","), keepalive: peer.KeepAlive,
 	}
+}
+
+// Accounts for these protocols expose their unencrypted credential in field 1.
+func accountSecret(protocol string, message *serial.TypedMessage) string {
+	expectedType := "xray.proxy." + protocol + ".Account"
+	if protocol == "hysteria" {
+		expectedType = "xray.proxy.hysteria.account.Account"
+	}
+	actualType := message.GetType()
+	compatible := actualType == expectedType ||
+		(protocol == "shadowsocks" && actualType == "xray.proxy.shadowsocks_2022.Account")
+	if !compatible {
+		return ""
+	}
+	var secret string
+	for value := message.GetValue(); len(value) > 0; {
+		field, kind, header := protowire.ConsumeTag(value)
+		if header < 0 {
+			return ""
+		}
+		value = value[header:]
+		size := protowire.ConsumeFieldValue(field, kind, value)
+		if size < 0 {
+			return ""
+		}
+		if field == 1 {
+			if kind != protowire.BytesType || secret != "" {
+				return ""
+			}
+			raw, _ := protowire.ConsumeBytes(value)
+			secret = string(raw)
+		}
+		value = value[size:]
+	}
+	return secret
 }

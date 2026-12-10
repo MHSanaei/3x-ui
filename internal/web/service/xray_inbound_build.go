@@ -102,7 +102,7 @@ func (s *XrayService) buildXrayInbound(db *gorm.DB, inbound *model.Inbound) (*xr
 			}
 		case model.MASQUE:
 			if c.Password != "" {
-				entry["password"] = c.Password
+				entry["pass"] = c.Password
 			}
 		case model.WireGuard:
 			if inboundClient, ok := wireguardClientsByEmail[strings.ToLower(strings.TrimSpace(c.Email))]; ok {

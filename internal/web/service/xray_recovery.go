@@ -185,7 +185,9 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	if err := publishTuicRelayReadiness(prior); err != nil {
 		return recovery, err
 	}
-	s.saveXrayCheckpoint(prior)
+	if recovery.GetAPIPort() > 0 {
+		s.saveXrayCheckpoint(prior)
+	}
 	return recovery, nil
 }
 

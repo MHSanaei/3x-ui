@@ -94,6 +94,13 @@ func beginDatabaseRestore() (*database.MaintenanceLease, func() error, error) {
 		resumeDatabaseWork()
 		return nil, nil, err
 	}
+	if err := discardCheckpointBeforeRestore(); err != nil {
+		if releaseErr := release(); releaseErr != nil {
+			return nil, nil, errors.Join(err, releaseErr)
+		}
+		resumeDatabaseWork()
+		return nil, nil, fmt.Errorf("invalidate Xray checkpoint before restore: %w", err)
+	}
 	started := time.Now()
 	return lease, sync.OnceValue(func() error {
 		err := release()

@@ -106,30 +106,27 @@ func TestCheckpointInvalidatesAfterADatabaseRollback(t *testing.T) {
 		Tag: "epoch", Port: 12345, Protocol: "vless", Settings: []byte(`{"clients":[]}`),
 	}}}
 	svc.saveXrayCheckpoint(cfg)
-	epoch, err := svc.checkpointEpoch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if epoch != 0 {
-		t.Fatalf("fresh epoch = %d, want 0", epoch)
-	}
-	if err := writeCheckpointEpoch(5); err != nil {
-		t.Fatal(err)
-	}
-	bumped, err := svc.checkpointEpoch()
-	if err != nil || bumped != 6 {
-		t.Fatalf("bumped epoch = %d, %v; want 6", bumped, err)
+	epoch, err := svc.checkpointEpoch(false)
+	if err != nil || epoch != 1 {
+		t.Fatalf("first checkpoint epoch = %d, %v; want 1", epoch, err)
 	}
 	svc.saveXrayCheckpoint(cfg)
-	if err := (&SettingService{}).saveSetting(xrayCheckpointEpochKey, "2"); err != nil {
+	epoch, err = readCheckpointEpoch()
+	if err != nil || epoch != 2 {
+		t.Fatalf("second durable epoch = %d, %v; want 2", epoch, err)
+	}
+	// Restore an older setting from the same panel while the local witness
+	// remains on disk. The fresh service must not accept the checkpoint.
+	if err := (&SettingService{}).saveSetting(xrayCheckpointEpochKey, "1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.loadXrayCheckpoint(); !errors.Is(err, os.ErrNotExist) {
+	reopened := &XrayService{}
+	if _, err := reopened.loadXrayCheckpoint(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("rollback load error = %v, want the checkpoint invalidated", err)
 	}
-	stored, err := getStringSetting(database.GetDB(), xrayCheckpointEpochKey)
-	if err != nil || stored != "7" {
-		t.Fatalf("database epoch after rollback = %q, %v; want 7", stored, err)
+	stored, err := checkpointDatabaseEpoch(database.GetDB())
+	if err != nil || stored != 3 {
+		t.Fatalf("database epoch after rollback = %d, %v; want 3", stored, err)
 	}
 }
 

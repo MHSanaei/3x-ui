@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,7 @@ import (
 )
 
 const (
-	xrayCheckpointVersion  = 3
+	xrayCheckpointVersion  = 4
 	xrayCheckpointName     = "xray-checkpoint.json"
 	xrayCheckpointEpochKey = "xrayCheckpointEpoch"
 	xrayCheckpointEpochMax = 64
@@ -42,14 +43,16 @@ var (
 )
 
 type xrayCheckpointFile struct {
-	Version            int       `json:"version"`
-	PanelGuid          string    `json:"panelGuid"`
-	DatabaseGeneration uint64    `json:"databaseGeneration"`
-	Epoch              uint64    `json:"epoch"`
-	Dependencies       [32]byte  `json:"dependencies"`
-	ConfigHash         [32]byte  `json:"configHash"`
-	Config             string    `json:"config"`
-	SavedAt            time.Time `json:"savedAt"`
+	Version      int             `json:"version"`
+	PanelGuid    string          `json:"panelGuid"`
+	Epoch        uint64          `json:"epoch"`
+	Dependencies [32]byte        `json:"dependencies"`
+	ConfigHash   [32]byte        `json:"configHash"`
+	Config       json.RawMessage `json:"config"`
+	SavedAt      time.Time       `json:"savedAt"`
+
+	// Connection generations only identify a pool within this panel process.
+	loadedGeneration uint64
 }
 
 func xrayCheckpointPath() string {
@@ -65,48 +68,61 @@ func xrayCheckpointEpochPath() string {
 // keeps the newer value, so the old checkpoint is invalidated.
 var checkpointEpochMu sync.Mutex
 
-func (s *XrayService) checkpointEpoch() (uint64, error) {
+func (s *XrayService) checkpointEpoch(advance bool) (uint64, error) {
 	checkpointEpochMu.Lock()
 	defer checkpointEpochMu.Unlock()
 	local, err := readCheckpointEpoch()
 	if err != nil {
 		return 0, err
 	}
-	stored, err := getStringSetting(database.GetDB(), xrayCheckpointEpochKey)
+	databaseEpoch, err := checkpointDatabaseEpoch(database.GetDB())
 	if err != nil {
 		return 0, err
 	}
-	var databaseEpoch uint64
-	if stored != "" {
-		databaseEpoch, err = strconv.ParseUint(strings.TrimSpace(stored), 10, 64)
-		if err != nil {
-			return 0, errXrayCheckpointCorrupt
-		}
-	}
 	if databaseEpoch < local {
 		invalidateXrayCheckpoint()
-		databaseEpoch = local + 1
-		if err := s.settingService.saveSetting(xrayCheckpointEpochKey, strconv.FormatUint(databaseEpoch, 10)); err != nil {
-			return 0, err
-		}
-		if err := writeCheckpointEpoch(databaseEpoch); err != nil {
-			return 0, err
-		}
-		return databaseEpoch, nil
 	}
-	if databaseEpoch > local {
-		if err := writeCheckpointEpoch(databaseEpoch); err != nil {
-			return 0, err
-		}
+	if !advance && local == databaseEpoch {
+		return local, nil
 	}
-	return databaseEpoch, nil
+	next := max(local, databaseEpoch)
+	if next == ^uint64(0) {
+		return 0, errXrayCheckpointCorrupt
+	}
+	next++
+	// Persist the witness first. An interrupted update is indistinguishable
+	// from rollback on the next read, and cannot authorize the previous file.
+	if err := writeCheckpointEpoch(next); err != nil {
+		return 0, err
+	}
+	if err := s.settingService.saveSetting(xrayCheckpointEpochKey, strconv.FormatUint(next, 10)); err != nil {
+		return 0, err
+	}
+	return next, nil
+}
+
+func checkpointDatabaseEpoch(db *gorm.DB) (uint64, error) {
+	stored, err := getStringSetting(db, xrayCheckpointEpochKey)
+	if err != nil || stored == "" {
+		return 0, err
+	}
+	epoch, err := strconv.ParseUint(strings.TrimSpace(stored), 10, 64)
+	if err != nil {
+		return 0, errXrayCheckpointCorrupt
+	}
+	return epoch, nil
 }
 
 func readCheckpointEpoch() (uint64, error) {
-	raw, err := os.ReadFile(xrayCheckpointEpochPath())
+	file, err := os.Open(xrayCheckpointEpochPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, xrayCheckpointEpochMax+1))
 	if err != nil {
 		return 0, err
 	}
@@ -121,11 +137,7 @@ func readCheckpointEpoch() (uint64, error) {
 }
 
 func writeCheckpointEpoch(epoch uint64) error {
-	dir := filepath.Dir(xrayCheckpointEpochPath())
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(xrayCheckpointEpochPath(), []byte(strconv.FormatUint(epoch, 10)+"\n"), 0o600)
+	return writeXrayCheckpoint(xrayCheckpointEpochPath(), []byte(strconv.FormatUint(epoch, 10)+"\n"))
 }
 
 // saveXrayCheckpoint records only a verified effective runtime. A failed write
@@ -133,12 +145,6 @@ func writeCheckpointEpoch(epoch uint64) error {
 func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 	if cfg == nil || len(cfg.InboundConfigs) == 0 {
 		invalidateXrayCheckpoint()
-		return
-	}
-	epoch, err := s.checkpointEpoch()
-	if err != nil {
-		invalidateXrayCheckpoint()
-		logger.Warning("xray checkpoint: epoch unavailable:", err)
 		return
 	}
 	guid, err := getStringSetting(database.GetDB(), "panelGuid")
@@ -151,21 +157,28 @@ func (s *XrayService) saveXrayCheckpoint(cfg *xray.Config) {
 		}
 	}
 	encoded, err := json.Marshal(cfg)
-	if err != nil {
+	if err != nil || len(encoded) > xrayCheckpointMaxBytes {
 		invalidateXrayCheckpoint()
-		logger.Warning("xray checkpoint: configuration is not persistable")
+		logger.Warningf("xray checkpoint: recovery unavailable; configuration could not be encoded within %d bytes", xrayCheckpointMaxBytes)
 		return
 	}
 	file := xrayCheckpointFile{
 		Version: xrayCheckpointVersion, PanelGuid: guid,
-		DatabaseGeneration: database.ConnectionGeneration(), Epoch: epoch,
+		Epoch:        ^uint64(0),
 		Dependencies: xrayCandidateDependencies(cfg), ConfigHash: sha256.Sum256(encoded),
-		Config: string(encoded), SavedAt: time.Now().UTC(),
+		Config: encoded, SavedAt: time.Now().UTC(),
 	}
+	epoch, err := s.checkpointEpoch(true)
+	if err != nil {
+		invalidateXrayCheckpoint()
+		logger.Warning("xray checkpoint: epoch unavailable:", err)
+		return
+	}
+	file.Epoch = epoch
 	raw, err := json.Marshal(&file)
 	if err != nil || len(raw) > xrayCheckpointMaxBytes {
 		invalidateXrayCheckpoint()
-		logger.Warning("xray checkpoint: configuration is not persistable")
+		logger.Warningf("xray checkpoint: recovery unavailable; envelope could not be encoded within %d bytes", xrayCheckpointMaxBytes)
 		return
 	}
 	if err := writeXrayCheckpoint(xrayCheckpointPath(), raw); err != nil {
@@ -209,18 +222,38 @@ func writeXrayCheckpoint(path string, raw []byte) error {
 	if err := os.Rename(temp, path); err != nil {
 		return err
 	}
-	if dirHandle, err := os.Open(dir); err == nil {
-		// A directory sync failure only weakens durability across power loss.
-		_ = dirHandle.Sync()
-		_ = dirHandle.Close()
+	return syncCheckpointDirectory(dir)
+}
+
+func syncCheckpointDirectory(dir string) error {
+	// Windows does not expose directory fsync through os.File.Sync.
+	if runtime.GOOS == "windows" {
+		return nil
 	}
-	return nil
+	handle, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer handle.Close()
+	return handle.Sync()
+}
+
+func discardCheckpointBeforeRestore() error {
+	path := xrayCheckpointPath()
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return syncCheckpointDirectory(filepath.Dir(path))
 }
 
 // readXrayCheckpoint verifies integrity, panel identity and the database
 // incarnation before any stored configuration is considered for a launch.
 func (s *XrayService) readXrayCheckpoint() (*xray.Config, *xrayCheckpointFile, error) {
-	epoch, err := s.checkpointEpoch()
+	generation := database.ConnectionGeneration()
+	epoch, err := s.checkpointEpoch(false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -248,7 +281,7 @@ func (s *XrayService) readXrayCheckpoint() (*xray.Config, *xrayCheckpointFile, e
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", errXrayCheckpointCorrupt, err)
 	}
-	configBytes := []byte(stored.Config)
+	configBytes := stored.Config
 	if stored.Version != xrayCheckpointVersion || len(configBytes) == 0 {
 		return nil, nil, errXrayCheckpointCorrupt
 	}
@@ -262,10 +295,10 @@ func (s *XrayService) readXrayCheckpoint() (*xray.Config, *xrayCheckpointFile, e
 	if stored.PanelGuid == "" || stored.PanelGuid != guid {
 		return nil, nil, errXrayCheckpointForeign
 	}
-	if stored.DatabaseGeneration != database.ConnectionGeneration() {
+	if generation != database.ConnectionGeneration() {
 		return nil, nil, errXrayCheckpointForeign
 	}
-	if stored.Epoch != epoch {
+	if stored.Epoch == 0 || stored.Epoch != epoch {
 		return nil, nil, errXrayCheckpointForeign
 	}
 	var cfg xray.Config
@@ -276,6 +309,7 @@ func (s *XrayService) readXrayCheckpoint() (*xray.Config, *xrayCheckpointFile, e
 	if stored.Dependencies != xrayCandidateDependencies(&cfg) {
 		return nil, nil, fmt.Errorf("%w: dependencies changed", errXrayCheckpointForeign)
 	}
+	stored.loadedGeneration = generation
 	return &cfg, &stored, nil
 }
 
@@ -338,8 +372,19 @@ func (s *XrayService) restoreCheckpointConfig(cfg *xray.Config, file *xrayCheckp
 					return fmt.Errorf("lock Xray config inputs for checkpoint: %w", err)
 				}
 			}
-			if database.ConnectionGeneration() != file.DatabaseGeneration {
+			if database.ConnectionGeneration() != file.loadedGeneration {
 				return fmt.Errorf("%w: database incarnation changed", errXrayRecoveryStale)
+			}
+			epoch, err := checkpointDatabaseEpoch(tx)
+			if err != nil {
+				return err
+			}
+			local, err := readCheckpointEpoch()
+			if err != nil {
+				return err
+			}
+			if epoch != file.Epoch || local != file.Epoch {
+				return fmt.Errorf("%w: checkpoint epoch changed before launch", errXrayRecoveryStale)
 			}
 			if xrayCandidateDependencies(cfg) != file.Dependencies {
 				return fmt.Errorf("%w: dependencies changed before launch", errXrayRecoveryStale)

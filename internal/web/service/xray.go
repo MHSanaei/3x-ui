@@ -1848,7 +1848,9 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
 		return err
 	}
-	s.saveXrayCheckpoint(xrayConfig)
+	if process.GetAPIPort() > 0 {
+		s.saveXrayCheckpoint(xrayConfig)
+	}
 	return nil
 }
 
@@ -1934,7 +1936,6 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		}
 		process.SetConfig(newCfg)
 		persistHotConfig(process)
-		s.saveXrayCheckpoint(newCfg)
 		return hotApplied, nil
 	}
 	// The core's RemoveUser drops the credential only, so a disabled or deleted
@@ -2008,7 +2009,9 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		*failure = hotApplyFailure{step: "reconcile_tuic", err: relayErr}
 		return hotFailed, relayErr
 	}
-	s.saveXrayCheckpoint(effective)
+	if process.GetAPIPort() > 0 {
+		s.saveXrayCheckpoint(effective)
+	}
 	return hotApplied, nil
 }
 

@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -63,6 +64,8 @@ func TestDatabaseRestoreDrainsAnInFlightNodePoll(t *testing.T) {
 	binDir := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", binDir)
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	// This fixture exercises the restore barrier with a shell stand-in core.
+	t.Cleanup(service.SetXrayReadinessForTest(func(context.Context, *xray.Process) error { return nil }))
 	restoreCore := service.SetXrayProcessForTest(nil)
 	t.Cleanup(func() {
 		if process := service.XrayProcess(); process != nil {
