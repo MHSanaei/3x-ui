@@ -80,6 +80,7 @@ func reapSyncOrphans(ctx context.Context) (int, error) {
 	for {
 		var listed []int
 		var deleted int
+		var promotedNodes []int
 		err := runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
 			if generation != database.ConnectionGeneration() {
 				return ErrDatabaseRestoring
@@ -98,9 +99,9 @@ func reapSyncOrphans(ctx context.Context) (int, error) {
 				return err
 			}
 			var err error
-			deleted, err = reapSyncOrphanBatch(tx, cutoff, listed)
+			deleted, promotedNodes, err = reapSyncOrphanBatch(tx, cutoff, listed)
 			return err
-		}, nil)
+		}, func() { NotifyReplicaRetirementsPending(promotedNodes...) })
 		if err != nil {
 			return reaped, err
 		}
@@ -116,7 +117,7 @@ func reapSyncOrphans(ctx context.Context) (int, error) {
 	}
 }
 
-func reapSyncOrphanBatch(tx *gorm.DB, cutoff int64, listed []int) (int, error) {
+func reapSyncOrphanBatch(tx *gorm.DB, cutoff int64, listed []int) (int, []int, error) {
 	eligible := listed
 	if tx.Name() == database.DialectPostgres {
 		// Conflicts with the membership owner guard's KEY SHARE. If a direct
@@ -124,17 +125,17 @@ func reapSyncOrphanBatch(tx *gorm.DB, cutoff int64, listed []int) (int, error) {
 		var locked []int
 		if err := reapableSyncOrphans(tx, cutoff).Where("id IN ?", listed).Order("id").
 			Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &locked).Error; err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		eligible = locked
 	}
 	// Repair attached marks from legacy databases and imports, including a
 	// membership that won the lock race above.
 	if err := clearSyncOrphanMarks(tx, listed); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if len(eligible) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	// Only recheck the parents we actually locked: a concurrent direct detach
 	// could make a previously ineligible client appear here otherwise.
@@ -143,27 +144,31 @@ func reapSyncOrphanBatch(tx *gorm.DB, cutoff int64, listed []int) (int, error) {
 		Email string
 	}
 	if err := reapableSyncOrphans(tx, cutoff).Where("id IN ?", eligible).Select("id", "email").Scan(&rows).Error; err != nil || len(rows) == 0 {
-		return 0, err
+		return 0, nil, err
 	}
 	ids, emails := make([]int, 0, len(rows)), make([]string, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 		emails = append(emails, row.Email)
 	}
+	promotedNodes, err := promoteClientReplicaRetirementsTx(tx, ids)
+	if err != nil {
+		return 0, nil, err
+	}
 	if err := adjustGroupBaselinesForRemovedTraffic(tx, emails); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	result := reapableSyncOrphans(tx, cutoff).Where("id IN ?", ids).Delete(&model.ClientRecord{})
 	if result.Error != nil {
-		return 0, result.Error
+		return 0, nil, result.Error
 	}
 	if result.RowsAffected != int64(len(ids)) {
-		return 0, errors.New("sync orphan client eligibility changed during cleanup")
+		return 0, nil, errors.New("sync orphan client eligibility changed during cleanup")
 	}
 	if err := tx.Where("client_id IN ?", ids).Delete(&model.ClientExternalLink{}).Error; err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	// The node can authoritatively report this client again. Keep device
 	// registrations and pending deliveries, and do not install a tombstone.
-	return len(ids), deleteFinalOrphanTraffic(tx, emails)
+	return len(ids), promotedNodes, deleteFinalOrphanTraffic(tx, emails)
 }

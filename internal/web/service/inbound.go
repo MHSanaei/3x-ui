@@ -42,6 +42,18 @@ type InboundService struct {
 	// FromNodeSync marks a master push: the row was validated where the operator
 	// acted, and a node that refuses it only falls out of sync.
 	FromNodeSync bool
+	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
+	MasterGuid string
+	// WriteOrigin specifies who initiated an inbound write for provenance transitions.
+	WriteOrigin ClientWriteOrigin
+}
+
+func (s *InboundService) clientSyncService() *ClientService {
+	cs := s.clientService
+	cs.FromNodeSync = s.FromNodeSync
+	cs.MasterGuid = s.MasterGuid
+	cs.WriteOrigin = s.WriteOrigin
+	return &cs
 }
 
 func normalizeTrafficResetDay(day int) int {
@@ -1628,7 +1640,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 				return err
 			}
 		}
-		if err := s.clientService.SyncInbound(tx, inbound.Id, clients); err != nil {
+		if err := s.clientSyncService().SyncInbound(tx, inbound.Id, clients); err != nil {
 			return err
 		}
 		if _, err := database.CreateHostsFromExternalProxy(tx, inbound.Id, inbound.StreamSettings); err != nil {
@@ -2469,7 +2481,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				needRestart = true
 			}
 		}
-		if err := s.clientService.SyncInbound(tx, oldInbound.Id, newClients); err != nil {
+		if err := s.clientSyncService().SyncInbound(tx, oldInbound.Id, newClients); err != nil {
 			return err
 		}
 		if oldInbound.NodeID != nil {
