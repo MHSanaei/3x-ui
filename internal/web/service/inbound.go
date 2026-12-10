@@ -642,14 +642,20 @@ func inboundMtprotoDomain(protocol string, settings string) string {
 
 // GetAllInbounds retrieves all inbounds with client stats.
 func (s *InboundService) GetAllInbounds() ([]*model.Inbound, error) {
-	db := database.GetDB()
+	return s.getAllInbounds(database.GetDB(), false)
+}
+
+func (s *InboundService) getAllInbounds(db *gorm.DB, requireComplete bool) ([]*model.Inbound, error) {
 	var inbounds []*model.Inbound
 	err := db.Model(model.Inbound{}).Find(&inbounds).Error
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err != nil && (requireComplete || !errors.Is(err, gorm.ErrRecordNotFound)) {
 		return nil, err
+	}
+	if requireComplete {
+		return inbounds, s.enrichClientStatsComplete(db, inbounds)
 	}
 	s.enrichClientStats(db, inbounds)
 	return inbounds, nil

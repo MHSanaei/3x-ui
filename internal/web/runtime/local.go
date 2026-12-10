@@ -32,7 +32,9 @@ type LocalDeps struct {
 	InboundApplied          func(*xray.InboundConfig)
 	InboundRemoved          func(tag string)
 	InboundMayHaveBeenAdded func(*xray.InboundConfig)
-	UserMayHaveBeenAdded    func(email string)
+	// UserMutationProcess resolves the current owner of the API endpoint
+	// before and after a user RPC, including a replacement reusing the port.
+	UserMutationProcess func(port int) *xray.Process
 }
 
 type Local struct {
@@ -104,20 +106,29 @@ func (l *Local) withLockedAPI(fn func(api *xray.XrayAPI) error) error {
 
 // withUserAPI shares the channel across user mutations. An unavailable reply
 // can follow a committed mutation, so evict the channel without replaying it.
-func (l *Local) withUserAPI(fn func(api *xray.XrayAPI) error) error {
+func (l *Local) withUserAPI(fn func(api *xray.XrayAPI, target userMutationTarget) error) error {
 	port := l.deps.APIPort()
 	if port <= 0 {
 		return errors.New("local xray is not running")
 	}
 	l.rwMu.RLock()
 	l.beginCredentialMutation()
+	target := userMutationTarget{port: port, resolve: l.deps.UserMutationProcess}
+	if l.deps.UserMutationProcess != nil {
+		target.process = target.resolve(port)
+		if target.process == nil {
+			l.endCredentialMutation()
+			l.rwMu.RUnlock()
+			return xray.ErrXrayNotRunning
+		}
+	}
 	api, err := localAPIForPort(port)
 	if err != nil {
 		l.endCredentialMutation()
 		l.rwMu.RUnlock()
 		return err
 	}
-	err = fn(api)
+	err = fn(api, target)
 	l.endCredentialMutation()
 	l.rwMu.RUnlock()
 	if status.Code(err) != codes.Unavailable {
@@ -129,6 +140,33 @@ func (l *Local) withUserAPI(fn func(api *xray.XrayAPI) error) error {
 	l.rwMu.Unlock()
 
 	return err
+}
+
+type userMutationTarget struct {
+	port    int
+	process *xray.Process
+	resolve func(int) *xray.Process
+}
+
+func (t userMutationTarget) recordAdd(tag, protocol string, user map[string]any, err error) {
+	if t.resolve == nil || !xray.UserAddMayHaveApplied(err) {
+		return
+	}
+	t.process.RecordServedUser(tag, protocol, user)
+	// A pooled channel may have reconnected to a different child on the same
+	// port. Keep the possible grant on both owners until it is reconciled.
+	if current := t.resolve(t.port); current != t.process {
+		current.RecordServedUser(tag, protocol, user)
+	}
+}
+
+func (t userMutationTarget) confirmRemoval(tag, email string) func() {
+	confirm := t.process.ConfirmUserRemoval(tag, email)
+	return func() {
+		if t.resolve != nil && t.resolve(t.port) == t.process {
+			confirm()
+		}
+	}
 }
 
 // ClientCredentialEpoch snapshots the core and sidecar mutation counters.
@@ -384,13 +422,13 @@ func (l *Local) updateTuicInbound(ctx context.Context, oldIb, newIb *model.Inbou
 
 const localUserBatchConcurrency = 4
 
-func (l *Local) withUserAPIBatch(n int, fn func(api *xray.XrayAPI) []error) []error {
+func (l *Local) withUserAPIBatch(n int, fn func(api *xray.XrayAPI, target userMutationTarget) []error) []error {
 	if n == 0 {
 		return []error{}
 	}
 	var errs []error
-	err := l.withUserAPI(func(api *xray.XrayAPI) error {
-		errs = fn(api)
+	err := l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
+		errs = fn(api, target)
 		for _, opErr := range errs {
 			if status.Code(opErr) == codes.Unavailable {
 				return opErr
@@ -419,7 +457,7 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	return l.withUserAPI(func(api *xray.XrayAPI) error {
+	return l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
 		if ib.Protocol == model.WireGuard {
 			if keepAlive, ok := userMap["keepAlive"].(string); ok {
 				userMap = maps.Clone(userMap)
@@ -444,7 +482,7 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 				user := model.WireguardPeerFromClient(peer)
 				user["keepAlive"] = wgKeepAlive(peer.KeepAliveSeconds())
 				err := api.AddUser(string(ib.Protocol), ib.Tag, user)
-				l.recordPossibleUserAdd(user, err)
+				target.recordAdd(ib.Tag, string(ib.Protocol), user, err)
 				if err != nil {
 					return err
 				}
@@ -452,18 +490,9 @@ func (l *Local) AddUser(_ context.Context, ib *model.Inbound, userMap map[string
 			return nil
 		}
 		err := api.AddUser(string(ib.Protocol), ib.Tag, userMap)
-		l.recordPossibleUserAdd(userMap, err)
+		target.recordAdd(ib.Tag, string(ib.Protocol), userMap, err)
 		return err
 	})
-}
-
-func (l *Local) recordPossibleUserAdd(user map[string]any, err error) {
-	if l.deps.UserMayHaveBeenAdded == nil || !xray.UserAddMayHaveApplied(err) {
-		return
-	}
-	if email, ok := user["email"].(string); ok && email != "" {
-		l.deps.UserMayHaveBeenAdded(email)
-	}
 }
 
 func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp) []error {
@@ -490,10 +519,10 @@ func (l *Local) AddUsers(ctx context.Context, ib *model.Inbound, ops []UserAddOp
 	for i, op := range ops {
 		xrayOps[i] = xray.UserAddOp{User: op.User, Replace: op.Replace}
 	}
-	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI) []error {
+	return l.withUserAPIBatch(len(ops), func(api *xray.XrayAPI, target userMutationTarget) []error {
 		results := api.AddUsers(string(ib.Protocol), ib.Tag, xrayOps, localUserBatchConcurrency)
 		for i, op := range ops {
-			l.recordPossibleUserAdd(op.User, results[i])
+			target.recordAdd(ib.Tag, string(ib.Protocol), op.User, results[i])
 		}
 		return results
 	})
@@ -509,11 +538,20 @@ func (l *Local) RemoveUser(_ context.Context, ib *model.Inbound, email string) e
 	if ib.Protocol == model.MTProto || ib.Protocol == model.AmneziaWG {
 		return nil
 	}
-	return l.withUserAPI(func(api *xray.XrayAPI) error {
+	return l.withUserAPI(func(api *xray.XrayAPI, target userMutationTarget) error {
+		confirmRemoval := target.confirmRemoval(ib.Tag, email)
 		if ib.Protocol == model.WireGuard {
-			return api.RemoveWireguardUsers(ib.Tag, email)
+			err := api.RemoveWireguardUsers(ib.Tag, email)
+			if err == nil {
+				confirmRemoval()
+			}
+			return err
 		}
-		return api.RemoveUser(ib.Tag, email)
+		err := api.RemoveUser(ib.Tag, email)
+		if xray.UserRemovalConfirmed(err) {
+			confirmRemoval()
+		}
+		return err
 	})
 }
 
@@ -537,8 +575,18 @@ func (l *Local) RemoveUsers(ctx context.Context, ib *model.Inbound, emails []str
 		}
 		return errs
 	}
-	return l.withUserAPIBatch(len(emails), func(api *xray.XrayAPI) []error {
-		return api.RemoveUsers(ib.Tag, emails, localUserBatchConcurrency)
+	return l.withUserAPIBatch(len(emails), func(api *xray.XrayAPI, target userMutationTarget) []error {
+		confirmRemovals := make([]func(), len(emails))
+		for i, email := range emails {
+			confirmRemovals[i] = target.confirmRemoval(ib.Tag, email)
+		}
+		errs := api.RemoveUsers(ib.Tag, emails, localUserBatchConcurrency)
+		for i, err := range errs {
+			if xray.UserRemovalConfirmed(err) {
+				confirmRemovals[i]()
+			}
+		}
+		return errs
 	})
 }
 

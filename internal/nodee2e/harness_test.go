@@ -202,7 +202,7 @@ func (p *panel) allowFixturePayload(port int) {
 	}
 }
 
-func (p *panel) start() {
+func (p *panel) start(readyPorts ...int) {
 	p.t.Helper()
 	logOut, err := os.OpenFile(filepath.Join(p.dir, "stdout.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
@@ -221,12 +221,24 @@ func (p *panel) start() {
 	if err := p.cmd.Start(); err != nil {
 		p.t.Fatalf("%s: start: %v", p.name, err)
 	}
-	eventually(p.t, settleTimeout, p.name+" answers /server/status", func() (bool, string) {
+	eventually(p.t, settleTimeout, p.name+" is ready", func() (bool, string) {
 		env, err := p.try(http.MethodGet, "/panel/api/server/status", nil)
 		if err != nil {
 			return false, err.Error()
 		}
-		return env.Success, env.Msg
+		if !env.Success {
+			return false, env.Msg
+		}
+		// The panel serves HTTP before it starts Xray. When the fixture needs
+		// live inbounds, check their listeners without sending counted traffic.
+		for _, port := range readyPorts {
+			conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 150*time.Millisecond)
+			if err != nil {
+				return false, fmt.Sprintf("inbound %d: %v", port, err)
+			}
+			_ = conn.Close()
+		}
+		return true, ""
 	})
 }
 

@@ -147,17 +147,18 @@ type Remote struct {
 	inboundRetryGeneration uint64
 	nextInboundReconcileID int
 	// supportsZstd follows the latest validated capability response.
-	supportsZstd             bool
-	snapshotGate             chan struct{}
-	snapshotEpochs           snapshotEpochs
-	snapshotSeenEpochs       snapshotEpochs
-	snapshotRevision         string
-	snapshotGeneration       uint64
-	snapshotUnsupportedUntil time.Time
-	snapshotBudgetSteps      atomic.Uint32
-	snapshotFastSuccesses    uint8
-	snapshotStructure        *NodeSnapshotStructure
-	snapshotClients          map[int]snapshotClientIdentity
+	supportsZstd              bool
+	snapshotGate              chan struct{}
+	snapshotEpochs            snapshotEpochs
+	snapshotSeenEpochs        snapshotEpochs
+	snapshotRevision          string
+	snapshotStructureRevision string
+	snapshotGeneration        uint64
+	snapshotUnsupportedUntil  time.Time
+	snapshotBudgetSteps       atomic.Uint32
+	snapshotFastSuccesses     uint8
+	snapshotStructure         *NodeSnapshotStructure
+	snapshotClients           map[int]snapshotClientIdentity
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
 	nodeCaps []string
 
@@ -594,6 +595,10 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	raw, err := readCappedBody(reader, maxRemoteResponseBytes)
 	if diagnostic != nil {
 		diagnostic.Body = snapshotdiag.Measure(time.Since(headersAt))
+		diagnostic.BodyRead = "complete"
+		if err != nil {
+			diagnostic.BodyRead = "partial"
+		}
 	}
 	if err != nil {
 		if errors.Is(err, errRemoteResponseTooLarge) {

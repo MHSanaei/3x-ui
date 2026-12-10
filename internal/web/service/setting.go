@@ -498,7 +498,11 @@ func saveSettingOn(db *gorm.DB, key string, value string) error {
 }
 
 func (s *SettingService) getString(key string) (string, error) {
-	val, found, err := settingsCache.get(database.GetDB(), key)
+	return getStringSetting(database.GetDB(), key)
+}
+
+func getStringSetting(db *gorm.DB, key string) (string, error) {
+	val, found, err := settingsCache.get(db, key)
 	if err != nil {
 		return "", err
 	}

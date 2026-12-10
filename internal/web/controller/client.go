@@ -629,9 +629,11 @@ func (a *ClientController) bulkDelete(c *gin.Context) {
 	} else {
 		result, needRestart, err = clientSvc.BulkDeleteGroup(&a.inboundService, scope, req.KeepTraffic)
 	}
-	if err != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
-		return
+	if needRestart {
+		a.xrayService.SetToNeedRestart()
+	}
+	if err == nil || result.CommittedDetach || needRestart {
+		notifyClientsChanged()
 	}
 	if req.Group != "" && len(result.Skipped) > 0 {
 		result.SkippedCount = len(result.Skipped)
@@ -640,11 +642,11 @@ func (a *ClientController) bulkDelete(c *gin.Context) {
 	if report := clientSvc.NodeApplyResponse(); report != nil {
 		result.ClientNodeApplyResponse = *report
 	}
-	jsonObj(c, result, nil)
-	if needRestart {
-		a.xrayService.SetToNeedRestart()
+	if err != nil {
+		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), result, err)
+		return
 	}
-	notifyClientsChanged()
+	jsonObj(c, result, nil)
 }
 
 type bulkEnableRequest struct {
@@ -763,13 +765,15 @@ func (a *ClientController) importClients(c *gin.Context) {
 }
 
 func (a *ClientController) delOrphans(c *gin.Context) {
-	deleted, err := a.clientService.DeleteOrphans()
+	deleted, err := a.clientService.DeleteOrphansContext(c.Request.Context())
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonObj(c, gin.H{"deleted": deleted}, nil)
-	notifyClientsChanged()
+	if deleted != 0 {
+		notifyClientsChanged()
+	}
 }
 
 func (a *ClientController) resetTrafficByEmail(c *gin.Context) {

@@ -1193,7 +1193,7 @@ type ClientInbound struct {
 	InboundId    int    `json:"inboundId" gorm:"primaryKey;column:inbound_id;index"`
 	FlowOverride string `json:"flowOverride" gorm:"column:flow_override"`
 	CreatedAt    int64  `json:"createdAt" gorm:"autoCreateTime:milli"`
-	// Incarnation changes only when the membership is inserted.
+	// Incarnation identifies a local membership across ordinary edits.
 	Incarnation string `json:"-" gorm:"->;not null;default:''"`
 }
 

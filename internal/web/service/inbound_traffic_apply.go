@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -156,7 +155,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 				err = rt.AddUser(context.Background(), &plan.inbound, plan.client)
 			case trafficRemoveUser:
 				err = rt.RemoveUser(context.Background(), &plan.inbound, plan.email)
-				if err != nil && strings.Contains(err.Error(), "not found") {
+				if plan.inbound.Protocol != model.WireGuard && xray.UserRemovalConfirmed(err) {
 					err = nil
 				}
 				if err == nil && original != nil && removalLeavesXraySessions(&plan.inbound) {

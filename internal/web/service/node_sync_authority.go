@@ -1,0 +1,241 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+var ErrNodeReconcileSuperseded = errors.New("node configuration changed during reconciliation")
+
+// NodeConfigFence is shared by a peer's two scheduled workers. Transitions
+// run on the traffic writer, with all remote I/O between the transitions.
+type NodeConfigFence struct {
+	phase  atomic.Pointer[nodeConfigPhase]
+	legacy *legacyCounterObservation // guarded by nodeSnapshotMergeMu
+}
+
+type nodeConfigPhase struct {
+	applying            bool
+	awaitingObservation bool
+}
+
+type NodeSnapshotAuthority struct {
+	fence      *NodeConfigFence
+	phase      *nodeConfigPhase
+	dirty      bool
+	dirtyAt    int64
+	adoptedAt  int64
+	generation uint64
+	reset      *nodeResetDelivery
+	resetEpoch uint64
+	adopt      bool
+	metrics    *runtime.TrafficSnapshot
+	configured [][]model.Client
+	move       NodeMovePollStamp
+	domains    map[string]legacyCounterDomain
+}
+
+func loadCurrentNodeScope(ctx context.Context, node *model.Node) (model.Node, error) {
+	row, err := loadNodeMergeScope(database.GetDB().WithContext(ctx), node.Id, node)
+	if err == nil && !runtime.SameNodeEnrollment(node, &row) {
+		err = ErrIneligibleNodeSnapshot
+	}
+	return row, err
+}
+
+// ScheduledRemote validates the dispatch sample and prevents an old worker
+// from replacing an installed runtime for a newer binding.
+func ScheduledRemote(ctx context.Context, mgr *runtime.Manager, node *model.Node) (*runtime.Remote, error) {
+	verify := func() error {
+		_, err := loadCurrentNodeScope(ctx, node)
+		return err
+	}
+	if err := verify(); err != nil {
+		return nil, err
+	}
+	return mgr.RemoteForVerified(node, verify)
+}
+
+func (f *NodeConfigFence) Capture(ctx context.Context, node *model.Node) (NodeSnapshotAuthority, error) {
+	// Read the phase before the database. A transition during either read
+	// can only make this sample lose authority in the writer.
+	reset := resetDeliveryFor(node.Id)
+	a := NodeSnapshotAuthority{
+		fence: f, phase: f.phase.Load(), generation: database.ConnectionGeneration(),
+		reset: reset, resetEpoch: reset.epoch.Load(),
+	}
+	row, err := loadCurrentNodeScope(ctx, node)
+	a.dirty, a.dirtyAt, a.adoptedAt = row.ConfigDirty, row.ConfigDirtyAt, row.InboundsAdoptedAt
+	return a, err
+}
+
+func (a *NodeSnapshotAuthority) MayAdopt() bool {
+	return !a.dirty && (a.phase == nil || !a.phase.applying && !a.phase.awaitingObservation)
+}
+
+func (a *NodeSnapshotAuthority) matchesCleanPhase(row model.Node) bool {
+	return a.generation == database.ConnectionGeneration() &&
+		!a.dirty && !row.ConfigDirty && row.ConfigDirtyAt == a.dirtyAt &&
+		row.InboundsAdoptedAt == a.adoptedAt && a.phase == a.fence.phase.Load() &&
+		(a.phase == nil || !a.phase.applying)
+}
+
+func (a *NodeSnapshotAuthority) permitsConfig(row model.Node) bool {
+	return a.matchesCleanPhase(row) && (a.phase == nil || !a.phase.awaitingObservation)
+}
+
+func (a *NodeSnapshotAuthority) observedFresh(row model.Node) {
+	// Even a full snapshot on a legacy node is not an acknowledgment. As
+	// before, the first clean observation after an apply has no authority.
+	if a.phase != nil && a.phase.awaitingObservation && a.matchesCleanPhase(row) {
+		a.fence.phase.Store(&nodeConfigPhase{})
+	}
+}
+
+func (a *NodeSnapshotAuthority) lockReset() (func(), error) {
+	if a.generation != database.ConnectionGeneration() {
+		return nil, ErrDatabaseRestoring
+	}
+	select {
+	case a.reset.gate <- struct{}{}:
+		if a.resetEpoch == a.reset.epoch.Load() {
+			return func() { <-a.reset.gate }, nil
+		}
+		<-a.reset.gate
+	default:
+	}
+	return nil, ErrStaleNodeAccountingSnapshot
+}
+
+func loadLockedNodeScope(tx *gorm.DB, sampled *model.Node) (model.Node, error) {
+	if tx.Name() == database.DialectPostgres {
+		tx = tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"})
+	}
+	row, err := loadNodeMergeScope(tx, sampled.Id, sampled)
+	if err == nil && !runtime.SameNodeEnrollment(sampled, &row) {
+		err = ErrIneligibleNodeSnapshot
+	}
+	return row, err
+}
+
+// MergeScheduledNodeTraffic publishes verified metrics after accounting commits.
+// Adoption requires separate configuration authority.
+func (s *InboundService) MergeScheduledNodeTraffic(ctx context.Context, node *model.Node, snap *runtime.TrafficSnapshot,
+	poll xray.NodeOnlinePoll, observedAt time.Time, move NodeMovePollStamp, authority NodeSnapshotAuthority, adopt bool, publish func(*runtime.TrafficSnapshot),
+) (bool, error) {
+	authority.adopt = adopt
+	authority.move = move
+	if snap != nil && (snap.StructuralRevision == "" || !authority.MayAdopt()) {
+		authority.configured = parseFencedUsageClients(snap)
+		if snap.StructuralRevision == "" {
+			authority.domains = legacyCounterDomains(snap, authority.configured)
+		}
+	}
+	return s.mergeNodeTrafficWithAuthority(ctx, node.Id, snap, false, false, node, &poll, observedAt, &move, &authority, publish)
+}
+
+func (s *InboundService) ReconcileScheduledNode(ctx context.Context, mgr *runtime.Manager, sampled *model.Node, fence *NodeConfigFence) (cleared bool, dirtyAt int64, err error) {
+	// Reserve only after receiving a configuration worker. Earlier foreground
+	// work keeps its order, while later deltas can converge through this turn.
+	turn := reserveNodeConfigTurn(sampled.Id, 0, nodeFullReconcile)
+	defer turn.release()
+	if !turn.wait(ctx) {
+		return false, 0, ctx.Err()
+	}
+	// Client mutations that folded into this turn may have advanced dirtyAt.
+	node, err := loadCurrentNodeScope(ctx, sampled)
+	if err != nil {
+		return false, dirtyAt, err
+	}
+	if !node.ConfigDirty || node.InboundsAdoptedAt != sampled.InboundsAdoptedAt {
+		return false, 0, ErrNodeReconcileSuperseded
+	}
+	dirtyAt = node.ConfigDirtyAt
+	rt, err := ScheduledRemote(ctx, mgr, &node)
+	if err != nil {
+		return false, dirtyAt, err
+	}
+	move, err := ReadNodeMovePollStamp(ctx, node.Id)
+	if err != nil {
+		return false, dirtyAt, err
+	}
+	recheck := func() error {
+		current, err := loadCurrentNodeScope(ctx, &node)
+		if err != nil {
+			return err
+		}
+		if !current.ConfigDirty || current.ConfigDirtyAt != node.ConfigDirtyAt || current.InboundsAdoptedAt != node.InboundsAdoptedAt {
+			return ErrNodeReconcileSuperseded
+		}
+		latest, err := ReadNodeMovePollStamp(ctx, node.Id)
+		if err != nil {
+			return err
+		}
+		if latest.generation != move.generation || !slices.Equal(latest.jobs, move.jobs) {
+			return ErrNodeReconcileSuperseded
+		}
+		return nil
+	}
+	active := &nodeConfigPhase{applying: true}
+	if err := submitTrafficWriteContext(ctx, func() error {
+		nodeSnapshotMergeMu.Lock()
+		defer nodeSnapshotMergeMu.Unlock()
+		if err := recheck(); err != nil {
+			return err
+		}
+		fence.phase.Store(active)
+		return nil
+	}, true); err != nil {
+		return false, dirtyAt, err
+	}
+	defer fence.phase.CompareAndSwap(active, &nodeConfigPhase{awaitingObservation: true})
+	if err := s.reconcileNode(ctx, rt, &node, recheck); err != nil {
+		return false, dirtyAt, err
+	}
+	if err := recheck(); err != nil {
+		return false, dirtyAt, err
+	}
+	err = submitTrafficWriteContext(ctx, func() error {
+		nodeSnapshotMergeMu.Lock()
+		defer nodeSnapshotMergeMu.Unlock()
+		return database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
+			current, err := loadLockedNodeScope(tx, &node)
+			if err != nil {
+				return err
+			}
+			if database.ConnectionGeneration() != move.generation || current.InboundsAdoptedAt != node.InboundsAdoptedAt {
+				return ErrNodeReconcileSuperseded
+			}
+			latest, err := readNodeMovePollStamp(tx, node.Id)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(latest.jobs, move.jobs) {
+				return ErrNodeReconcileSuperseded
+			}
+			result := tx.Model(&model.Node{}).
+				Where("id = ? AND config_dirty AND config_dirty_at = ?", node.Id, node.ConfigDirtyAt).
+				UpdateColumn("config_dirty", false)
+			cleared = result.RowsAffected == 1
+			return result.Error
+		})
+	}, true)
+	if err == nil && !cleared {
+		err = ErrNodeReconcileSuperseded
+	}
+	return cleared && err == nil, dirtyAt, err
+}
