@@ -242,13 +242,19 @@ func TestManagedKernelWireGuardOutboundLifecycle(t *testing.T) {
 		if step.second {
 			probeWireGuardTraffic(t, secondPort)
 		}
-		t.Logf("%s: pid=%d tuns=%d rules4=%d rules6=%d routes4=%d routes6=%d transition+probe=%s", step.name, pid, wantTun,
+		t.Logf("%s: pid=%d tuns=%d fds=%d rules4=%d rules6=%d routes4=%d routes6=%d transition+probe=%s", step.name, pid, wantTun, len(owned),
 			resources.rules4, resources.rules6, resources.routes4, resources.routes6, time.Since(begin).Round(time.Millisecond))
 		if step.name == "add" {
 			if err := restart(step.tag, step.mtu, true, true, false, true, false); err == nil || currentXrayProcess() != current || !current.IsRunning() {
 				t.Fatalf("invalid quoted bool must preserve the live core: %v", err)
 			}
 			probeWireGuardTraffic(t, firstPort)
+		}
+		if !kernel && (step.first || step.second) {
+			// The peer's HandshakeInitationRate limits new handshakes for the same key.
+			// Consecutive hot swaps can otherwise hit it before the next probe.
+			const peerHandshakeInterval = 20 * time.Millisecond
+			time.Sleep(peerHandshakeInterval)
 		}
 	}
 }
