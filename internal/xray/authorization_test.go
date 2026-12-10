@@ -139,3 +139,25 @@ func TestAuthorizationInventoryDoesNotTrustAnOverlappingRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthorizationInventoryOverflowRequiresReconciliation(t *testing.T) {
+	process := NewProcess(&Config{})
+	user := map[string]any{"email": "a@x", "id": "11111111-1111-4111-8111-111111111111"}
+	process.RecordServedUser("tag", "vless", user)
+	process.authorizationLimit = 1
+	process.RecordServedUser("tag", "vless", user)
+	if process.authorizationUnknown {
+		t.Fatal("repeating a grant must not consume the budget")
+	}
+	process.ConfirmUserRemoval("tag", "a@x")()
+	process.RecordServedUser("tag", "vless", user)
+	if process.authorizationUnknown {
+		t.Fatal("a confirmed removal must release a grant slot")
+	}
+	user["id"] = "22222222-2222-4222-8222-222222222222"
+	process.RecordServedUser("tag", "vless", user)
+	process.ConfirmUserRemoval("tag", "a@x")()
+	if lost, outside := process.AuthorizationLoss(&Config{}, true); !lost || !outside || process.liveAuthorization != nil {
+		t.Fatal("overflow must release the inventory and require a confirmed reconciliation")
+	}
+}

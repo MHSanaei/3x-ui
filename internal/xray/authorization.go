@@ -25,6 +25,10 @@ type (
 	runtimeAuthorization map[string]inboundAuthorization // handler tag -> users
 )
 
+// Bound remembered grants above the core's initial roster. If additions
+// exhaust the budget, admission must reconcile rather than infer revocation.
+const maxExtraAuthorizationGrants = 65_536
+
 func credentialKey(protocol, kind, value string) authorizationKey {
 	return authorizationKey{protocol: protocol, kind: kind, digest: sha256.Sum256([]byte(value))}
 }
@@ -102,12 +106,14 @@ func handlerAuthorization(inbound *InboundConfig) inboundAuthorization {
 	return users
 }
 
-func (users inboundAuthorization) add(email string, key authorizationKey) {
+func (users inboundAuthorization) add(email string, key authorizationKey) bool {
 	entry := users[email]
-	if !slices.Contains(entry.keys, key) {
-		entry.keys = append(entry.keys, key)
+	if slices.Contains(entry.keys, key) {
+		return false
 	}
+	entry.keys = append(entry.keys, key)
 	users[email] = entry
+	return true
 }
 
 func configAuthorization(config *Config) runtimeAuthorization {
@@ -131,20 +137,50 @@ func grantSet(users inboundAuthorization) map[authorizationKey]struct{} {
 	return grants
 }
 
+func grantCount(users inboundAuthorization) int {
+	count := 0
+	for _, user := range users {
+		count += len(user.keys)
+	}
+	return count
+}
+
 // AuthorizationLoss compares possible live grants to the desired handler
 // roster. An extra live grant absent from the config snapshot cannot be
 // reliably removed by a hot diff computed from that snapshot.
 func (p *Process) AuthorizationLoss(desired *Config, configUnchanged bool) (lost, outsideSnapshot bool) {
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if p.config == nil || desired == nil || configUnchanged && p.liveAuthorization == nil {
+	configured, tracked, unknown := p.config, p.liveAuthorization != nil, p.authorizationUnknown
+	p.mu.RUnlock()
+	if unknown {
+		return true, true
+	}
+	if configured == nil || desired == nil || configUnchanged && !tracked {
 		return false, false
+	}
+	// Parse and hash the desired roster before entering the read-side fence.
+	next := make(map[string]map[authorizationKey]struct{}, len(desired.InboundConfigs))
+	for i := range desired.InboundConfigs {
+		inbound := &desired.InboundConfigs[i]
+		next[inbound.Tag] = grantSet(handlerAuthorization(inbound))
+	}
+	var initial runtimeAuthorization
+	if !tracked {
+		initial = configAuthorization(configured)
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.authorizationUnknown {
+		return true, true
 	}
 	live := p.liveAuthorization
 	if live == nil {
-		live = configAuthorization(p.config)
+		if initial != nil && p.config == configured {
+			live = initial
+		} else {
+			live = configAuthorization(p.config)
+		}
 	}
-	next := configAuthorization(desired)
 	prior := make(map[string]*InboundConfig, len(p.config.InboundConfigs))
 	for i := range p.config.InboundConfigs {
 		inbound := &p.config.InboundConfigs[i]
@@ -156,13 +192,12 @@ func (p *Process) AuthorizationLoss(desired *Config, configUnchanged bool) (lost
 		if !exists && inbound != nil && hasEquivalentHandler(inbound, desired.InboundConfigs) {
 			// An equivalent renamed handler grants exactly the old configured
 			// roster. Dynamically added credentials still have to match it.
-			wanted = handlerAuthorization(inbound)
+			wanted = grantSet(handlerAuthorization(inbound))
 		}
-		desiredKeys := grantSet(wanted)
 		var snapshot inboundAuthorization
 		for email, user := range users {
 			for _, key := range user.keys {
-				if _, allowed := desiredKeys[key]; allowed {
+				if _, allowed := wanted[key]; allowed {
 					continue
 				}
 				lost = true
@@ -182,10 +217,42 @@ func (p *Process) AuthorizationLoss(desired *Config, configUnchanged bool) (lost
 }
 
 func (p *Process) authorizationLocked() runtimeAuthorization {
+	if p.authorizationUnknown {
+		return nil
+	}
 	if p.liveAuthorization == nil {
 		p.liveAuthorization = configAuthorization(p.config)
+		for _, users := range p.liveAuthorization {
+			p.authorizationGrants += grantCount(users)
+		}
+		p.authorizationLimit = p.authorizationGrants + maxExtraAuthorizationGrants
 	}
 	return p.liveAuthorization
+}
+
+func (p *Process) noteAuthorizationGrantLocked(tag, email string, key authorizationKey) {
+	inbounds := p.authorizationLocked()
+	if inbounds == nil {
+		return
+	}
+	if inbounds[tag] == nil {
+		inbounds[tag] = make(inboundAuthorization)
+	}
+	if inbounds[tag].add(email, key) {
+		p.adjustAuthorizationGrantsLocked(1)
+		if p.authorizationUnknown {
+			return
+		}
+	}
+	p.bumpAuthorizationRevision(inbounds[tag], email)
+}
+
+func (p *Process) adjustAuthorizationGrantsLocked(delta int) {
+	p.authorizationGrants += delta
+	if p.authorizationGrants > p.authorizationLimit {
+		p.authorizationUnknown = true
+		p.liveAuthorization = nil
+	}
 }
 
 // RecordServedUser retains successful and possibly applied additions. Only
@@ -200,12 +267,7 @@ func (p *Process) RecordServedUser(tag, protocol string, user map[string]any) {
 	defer p.mu.Unlock()
 	p.recordServedEmailLocked(email)
 	if ok {
-		inbounds := p.authorizationLocked()
-		if inbounds[tag] == nil {
-			inbounds[tag] = make(inboundAuthorization)
-		}
-		inbounds[tag].add(email, key)
-		p.bumpAuthorizationRevision(inbounds[tag], email)
+		p.noteAuthorizationGrantLocked(tag, email, key)
 	}
 }
 
@@ -230,7 +292,11 @@ func (p *Process) ConfirmUserRemoval(tag, email string) func() {
 		defer p.mu.Unlock()
 		users := p.authorizationLocked()[tag]
 		if users[email].revision == revision {
+			p.authorizationGrants -= len(users[email].keys)
 			delete(users, email)
+			if len(users) == 0 {
+				delete(p.liveAuthorization, tag)
+			}
 		}
 	}
 }
@@ -253,12 +319,17 @@ func (p *Process) ConfirmPeerRemoval(tag, public string) func() {
 			if user.revision > revision {
 				continue
 			}
+			before := len(user.keys)
 			user.keys = slices.DeleteFunc(user.keys, func(key authorizationKey) bool { return key.peer == selector })
+			p.authorizationGrants -= before - len(user.keys)
 			if len(user.keys) == 0 {
 				delete(users, email)
 			} else {
 				users[email] = user
 			}
+		}
+		if len(users) == 0 {
+			delete(p.liveAuthorization, tag)
 		}
 	}
 }
@@ -269,5 +340,11 @@ func (p *Process) ForgetInboundAuthorization(tag string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.authorizationLocked(), tag)
+	p.authorizationLocked()
+	p.forgetInboundAuthorizationLocked(tag)
+}
+
+func (p *Process) forgetInboundAuthorizationLocked(tag string) {
+	p.authorizationGrants -= grantCount(p.liveAuthorization[tag])
+	delete(p.liveAuthorization, tag)
 }

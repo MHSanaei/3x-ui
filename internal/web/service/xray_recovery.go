@@ -83,7 +83,16 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 		return nil, errors.New("Xray refused the recovery config")
 	}
 
-	var recovery *xray.Process
+	var recovery, launching *xray.Process
+	defer func() {
+		if launching != nil {
+			xrayState.mu.Lock()
+			if xrayState.launching == launching {
+				xrayState.launching = nil
+			}
+			xrayState.mu.Unlock()
+		}
+	}()
 	err := withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
 		revision, err := xrayRecoveryRevision(conn)
 		if err != nil {
@@ -154,6 +163,10 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			if err := checkXrayRecoveryCutoffs(tx); err != nil {
 				return err
 			}
+			launching = restored
+			xrayState.mu.Lock()
+			xrayState.launching = launching
+			xrayState.mu.Unlock()
 			return launch()
 		}); err != nil {
 			return err

@@ -703,6 +703,26 @@ func IsMissingUserErr(err error) bool {
 	return strings.Contains(msg, "not found") && !strings.Contains(msg, "failed to get handler")
 }
 
+// UserRemovalConfirmed recognizes explicit user/handler absence. Transport
+// failures do not prove an absence even if their diagnostic says "not found".
+func UserRemovalConfirmed(err error) bool {
+	if err == nil {
+		return true
+	}
+	reply, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch reply.Code() {
+	case codes.Unknown, codes.NotFound:
+		message := strings.ToLower(reply.Message())
+		return strings.Contains(message, "not found") &&
+			(strings.Contains(message, "user") || strings.Contains(message, "failed to get handler"))
+	default:
+		return false
+	}
+}
+
 // IsExistingTagErr reports whether err is xray's response to adding a handler
 // whose tag is already taken by a running handler.
 func IsExistingTagErr(err error) bool {

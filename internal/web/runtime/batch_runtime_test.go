@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -209,6 +210,62 @@ func TestLocalUserBatchUnavailableDoesNotReplay(t *testing.T) {
 			newAPI, err := localAPIForPort(port)
 			if err != nil || newAPI == oldAPI {
 				t.Fatalf("next write did not get a fresh pooled channel: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalUserMutationAcrossSamePortReplacement(t *testing.T) {
+	const email, tag = "client@x", "handler"
+	user := map[string]any{"email": email, "id": "11111111-1111-4111-8111-111111111111"}
+	inbound := &model.Inbound{Tag: tag, Protocol: model.VLESS}
+	for _, add := range []bool{true, false} {
+		name := "removal"
+		if add {
+			name = "lost_add_reply"
+		}
+		t.Run(name, func(t *testing.T) {
+			before, after := xray.NewProcess(&xray.Config{}), xray.NewProcess(&xray.Config{})
+			if !add {
+				before.RecordServedUser(tag, "vless", user)
+				after.RecordServedUser(tag, "vless", user)
+			}
+			var current atomic.Pointer[xray.Process]
+			current.Store(before)
+			handler := &batchCaptureHandlerServer{respond: func(context.Context, *command.AlterInboundRequest) error {
+				current.Store(after)
+				if add {
+					return status.Error(codes.Unavailable, "fixture lost reply")
+				}
+				return nil
+			}}
+			port := startBatchCaptureCore(t, handler)
+			local := NewLocal(LocalDeps{
+				APIPort:             func() int { return port },
+				UserMutationProcess: func(int) *xray.Process { return current.Load() },
+			})
+			if add {
+				if err := local.AddUser(t.Context(), inbound, user); status.Code(err) != codes.Unavailable {
+					t.Fatalf("expected one ambiguous reply, got %v", err)
+				}
+			} else if err := local.RemoveUser(t.Context(), inbound, email); err != nil {
+				t.Fatal(err)
+			}
+			current.Store(nil)
+			if err := local.AddUser(t.Context(), inbound, user); !errors.Is(err, xray.ErrXrayNotRunning) {
+				t.Fatalf("unattributed endpoint returned %v", err)
+			}
+			handler.mu.Lock()
+			calls := len(handler.calls)
+			handler.mu.Unlock()
+			if calls != 1 {
+				t.Fatalf("expected one RPC, got %d", calls)
+			}
+			for _, process := range []*xray.Process{before, after} {
+				if lost, _ := process.AuthorizationLoss(&xray.Config{}, true); !lost ||
+					!process.HasServedInactiveEmail(nil, []string{email}) {
+					t.Fatal("same-port replacement discarded possible authorization or session history")
+				}
 			}
 		})
 	}

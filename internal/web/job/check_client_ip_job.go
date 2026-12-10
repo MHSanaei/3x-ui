@@ -763,10 +763,7 @@ func (j *CheckClientIpJob) recordBannedSeen(email string, banned, published []mo
 func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, clientEmail string, clients []model.Client) {
 	var xrayAPI xray.XrayAPI
 	apiPort := j.resolveXrayAPIPort()
-	process := service.XrayProcess()
-	if process != nil && process.GetAPIPort() != apiPort {
-		process = nil
-	}
+	process := service.XrayCredentialEndpoint(apiPort)
 
 	err := xrayAPI.Init(apiPort)
 	if err != nil {
@@ -846,6 +843,9 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 	err = xrayAPI.AddUser(protocol, inbound.Tag, clientConfig)
 	if xray.UserAddMayHaveApplied(err) {
 		process.RecordServedUser(inbound.Tag, protocol, clientConfig)
+		if current := service.XrayCredentialEndpoint(apiPort); current != process {
+			current.RecordServedUser(inbound.Tag, protocol, clientConfig)
+		}
 	}
 	if err != nil {
 		logger.Warningf("[LIMIT_IP] Failed to re-add user %s: %v", clientEmail, err)
@@ -856,10 +856,11 @@ func (j *CheckClientIpJob) disconnectClientTemporarily(inbound *model.Inbound, c
 	// the core only after they commit, so one this check misses removes the user itself.
 	if !j.clientStillServed(inbound.Id, clientEmail) {
 		logger.Infof("[LIMIT_IP] Removing %s again: disabled or removed during its temporary disconnect", clientEmail)
-		confirmRemoval := process.ConfirmUserRemoval(inbound.Tag, clientEmail)
+		target := service.XrayCredentialEndpoint(apiPort)
+		confirmRemoval := target.ConfirmUserRemoval(inbound.Tag, clientEmail)
 		if err := xrayAPI.RemoveUser(inbound.Tag, clientEmail); err != nil {
 			logger.Warningf("[LIMIT_IP] Failed to remove user %s again: %v", clientEmail, err)
-		} else {
+		} else if service.XrayCredentialEndpoint(apiPort) == target {
 			confirmRemoval()
 		}
 	}

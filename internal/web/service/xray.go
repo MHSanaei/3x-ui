@@ -39,6 +39,7 @@ var (
 type xrayLifecycle struct {
 	mu          sync.RWMutex
 	process     *xray.Process
+	launching   *xray.Process // recovery child whose launch precedes publication
 	result      string
 	recovery    *xrayRecoveryCandidate
 	rejection   *xrayCandidateRejection
@@ -2155,7 +2156,7 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 				err = hotAPI.RemoveWireguardUsers(u.Tag, u.Email)
 			} else {
 				err = hotAPI.RemoveUser(u.Tag, u.Email)
-				if xray.IsMissingHandlerErr(err) {
+				if xray.UserRemovalConfirmed(err) {
 					err = nil
 				}
 			}

@@ -214,6 +214,9 @@ type process struct {
 	// and thereafter follows API results independently of the config snapshot.
 	liveAuthorization     runtimeAuthorization
 	authorizationRevision uint64
+	authorizationGrants   int
+	authorizationLimit    int
+	authorizationUnknown  bool
 	configPath            string // if set, use this path instead of GetConfigPath() and remove on Stop
 	logWriter             *LogWriter
 	exitErr               error
@@ -258,14 +261,13 @@ var (
 // Keep the initial roster plus a bounded number of dynamically served emails.
 const maxAdditionalServedEmails = 65_536
 
-// Bound the confirmed-revocation ledger; forgetting only fails closed again.
-
 // newProcess creates a new internal process struct for Xray.
 func newProcess(config *Config) *process {
 	emails := ClientEmails(config)
 	return &process{
 		version:          "Unknown",
 		config:           config,
+		apiPort:          configAPIPort(config),
 		servedEmails:     emails,
 		servedEmailLimit: len(emails) + maxAdditionalServedEmails,
 		logWriter:        NewLogWriter(),
@@ -399,15 +401,10 @@ func (p *Process) RecordServedInbound(inbound *InboundConfig) {
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
 	}
-	authorization := p.authorizationLocked()
-	if authorization[inbound.Tag] == nil {
-		authorization[inbound.Tag] = make(inboundAuthorization)
-	}
 	for email, user := range handlerAuthorization(inbound) {
 		for _, key := range user.keys {
-			authorization[inbound.Tag].add(email, key)
+			p.noteAuthorizationGrantLocked(inbound.Tag, email, key)
 		}
-		p.bumpAuthorizationRevision(authorization[inbound.Tag], email)
 	}
 }
 
@@ -472,7 +469,9 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 			for email := range users {
 				p.bumpAuthorizationRevision(users, email)
 			}
+			prior := grantCount(p.liveAuthorization[inbound.Tag])
 			p.liveAuthorization[inbound.Tag] = users
+			p.adjustAuthorizationGrantsLocked(grantCount(users) - prior)
 		}
 		if !p.servedEmailsIncomplete {
 			p.mergeServedEmailsLocked(InboundClientEmails(inbound))
@@ -490,7 +489,7 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 // DropInbound records that a runtime op removed the tag's inbound from the running core.
 func (p *Process) DropInbound(tag string) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
-		delete(p.liveAuthorization, tag)
+		p.forgetInboundAuthorizationLocked(tag)
 		return slices.DeleteFunc(inbounds, func(inbound InboundConfig) bool { return inbound.Tag == tag })
 	})
 }
@@ -926,16 +925,20 @@ func (p *Process) GetUptime() uint64 {
 
 // refreshAPIPort updates the API port from the inbound configs.
 func (p *process) refreshAPIPort() {
-	port := 0
-	for _, inbound := range p.config.InboundConfigs {
-		if inbound.Tag == "api" {
-			port = inbound.Port
-			break
+	p.mu.Lock()
+	p.apiPort = configAPIPort(p.config)
+	p.mu.Unlock()
+}
+
+func configAPIPort(config *Config) int {
+	if config != nil {
+		for _, inbound := range config.InboundConfigs {
+			if inbound.Tag == "api" {
+				return inbound.Port
+			}
 		}
 	}
-	p.mu.Lock()
-	p.apiPort = port
-	p.mu.Unlock()
+	return 0
 }
 
 // xrayCheckTimeout bounds `run -test`, which loads the config and its geo files but opens
@@ -1016,6 +1019,12 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 	if p.IsRunning() {
 		return errors.New("xray is already running")
 	}
+	p.mu.Lock()
+	p.liveAuthorization = nil
+	p.authorizationGrants = 0
+	p.authorizationLimit = 0
+	p.authorizationUnknown = false
+	p.mu.Unlock()
 
 	defer func() {
 		if err != nil {
@@ -1121,7 +1130,6 @@ func (p *process) startCommand(cmd *exec.Cmd) error {
 	p.cmd = cmd
 	p.done = done
 	p.pid = cmd.Process.Pid
-	p.liveAuthorization = nil
 	p.processState = nil
 	p.exitErr = nil
 	p.intentionalStop.Store(false)
