@@ -20,6 +20,7 @@ import { HttpUtil, PromiseUtil } from '@/utils';
 import { setMessageInstance } from '@/utils/messageBus';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { AllSettingSchema } from '@/schemas/setting';
 import { PanelRestartSchema } from '@/generated/zod';
@@ -78,6 +79,7 @@ export default function SettingsPage() {
     saveAll,
     savePayload,
   } = useAllSettings();
+  const unsavedModalHolder = useUnsavedChangesGuard({ dirty: !saveDisabled });
 
   const [alertVisible, setAlertVisible] = useState(true);
   const location = useLocation();
@@ -206,6 +208,7 @@ export default function SettingsPage() {
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
       {modalContextHolder}
+      {unsavedModalHolder}
       <Layout className={pageClass}>
         <AppSidebar />
 

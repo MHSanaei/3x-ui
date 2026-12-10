@@ -3147,5 +3147,10 @@
       "trafficRemaining": "Sisa trafik 3x-ui",
       "trafficQuotaUnset": "Kuota belum dikonfigurasi"
     }
+  },
+  "unsavedChanges": {
+    "title": "Perubahan belum disimpan",
+    "description": "Anda memiliki perubahan yang belum disimpan. Tinggalkan halaman ini dan buang perubahan?",
+    "leave": "Tinggalkan"
   }
 }

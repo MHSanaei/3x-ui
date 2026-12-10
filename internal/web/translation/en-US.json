@@ -3147,5 +3147,10 @@
       "trafficRemaining": "3x-ui remaining traffic",
       "trafficQuotaUnset": "Quota not configured"
     }
+  },
+  "unsavedChanges": {
+    "title": "Unsaved changes",
+    "description": "You have unsaved changes. Leave this page and discard them?",
+    "leave": "Leave"
   }
 }

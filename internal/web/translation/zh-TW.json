@@ -3147,5 +3147,10 @@
       "trafficRemaining": "3x-ui 剩餘流量",
       "trafficQuotaUnset": "未設定額度"
     }
+  },
+  "unsavedChanges": {
+    "title": "尚未儲存變更",
+    "description": "您有尚未儲存的變更。確定要離開此頁面並捨棄嗎？",
+    "leave": "離開"
   }
 }

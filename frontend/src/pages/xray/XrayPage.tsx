@@ -19,6 +19,7 @@ import {
 
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useUnsavedChangesGuard, type NavigationPredicate } from '@/hooks/useUnsavedChangesGuard';
 import { useXraySetting } from '@/hooks/useXraySetting';
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
 import AppSidebar from '@/layouts/AppSidebar';
@@ -40,6 +41,8 @@ import { WarpModal, NordModal, PiaModal } from './overrides';
 import './XrayPage.css';
 
 const SECTION_SLUGS = ['basic', 'routing', 'outbound', 'balancer', 'dns', 'advanced'];
+// Sibling Xray routes share the same mounted XrayPage instance and draft state.
+const XRAY_PATHS = new Set(['/outbound', '/routing', '/xray']);
 
 type AdvKey = 'xraySetting' | 'inboundSettings' | 'outboundSettings' | 'routingRuleSettings';
 
@@ -86,6 +89,16 @@ export default function XrayPage() {
   const [advSettings, setAdvSettings] = useState<AdvKey>('xraySetting');
   const location = useLocation();
   const navigate = useNavigate();
+  const shouldBlockNavigation = useCallback<NavigationPredicate>(
+    ({ currentLocation, nextLocation }) =>
+      currentLocation.pathname !== nextLocation.pathname &&
+      !(XRAY_PATHS.has(currentLocation.pathname) && XRAY_PATHS.has(nextLocation.pathname)),
+    [],
+  );
+  const unsavedModalHolder = useUnsavedChangesGuard({
+    dirty: !saveDisabled,
+    shouldBlock: shouldBlockNavigation,
+  });
   const pathSection =
     location.pathname === '/outbound'
       ? 'outbound'
@@ -313,6 +326,7 @@ export default function XrayPage() {
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
+      {unsavedModalHolder}
       <Layout className={pageClass}>
         <AppSidebar />
 
