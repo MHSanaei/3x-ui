@@ -539,6 +539,12 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 		if exists && bytes.Equal(oldE.norm, newE.norm) {
 			continue
 		}
+		// A kernel WireGuard handler must not be replaced or removed through the
+		// API: the core can allocate a device before registering it, or leak it.
+		if KernelCapableWireGuardOutbound(oldE.raw) || (exists && KernelCapableWireGuardOutbound(newE.raw)) {
+			logger.Debug("hot diff: kernel WireGuard outbound [", oldE.tag, "] forces a restart")
+			return false
+		}
 		diff.RemovedOutboundTags = append(diff.RemovedOutboundTags, oldE.tag)
 		if exists {
 			diff.AddedOutbounds = append(diff.AddedOutbounds, newE.raw)
@@ -546,6 +552,10 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 	}
 	for _, newE := range newOut {
 		if _, exists := oldByTag[newE.tag]; !exists {
+			if KernelCapableWireGuardOutbound(newE.raw) {
+				logger.Debug("hot diff: kernel WireGuard outbound [", newE.tag, "] forces a restart")
+				return false
+			}
 			diff.AddedOutbounds = append(diff.AddedOutbounds, newE.raw)
 		}
 	}
