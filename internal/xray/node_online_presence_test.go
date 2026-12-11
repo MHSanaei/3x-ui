@@ -66,7 +66,7 @@ func TestNodePresencePublicationOutcomes(t *testing.T) {
 	if got := next.PublishPresence(p, tree, active, "peer", 0, now, times, true); got != PresencePartial {
 		t.Fatalf("partial poll = %s", got)
 	}
-	if got := next.PublishPresence(p, nil, nil, "peer", 0, now, nil, true); got != PresenceUnavailable {
+	if got := next.PublishPresence(p, nil, nil, "peer", 0, time.Time{}, nil, true); got != PresenceUnavailable {
 		t.Fatalf("missing sample = %s", got)
 	}
 	if p.nodeLiveAt(1, now) {
@@ -117,10 +117,54 @@ func TestNodePresencePublicationOutcomes(t *testing.T) {
 	if len(mergedActive["relay"]) != 1 || mergedActive["relay"][0] != "in-2" {
 		t.Fatalf("fresh relayed host missing from active tree: %+v", mergedActive)
 	}
+	for _, own := range []struct {
+		at      time.Time
+		outcome NodePresenceOutcome
+	}{{past, PresenceExpired}, {time.Time{}, PresenceUnavailable}} {
+		poll := p.BeginNodeOnlinePresencePoll(1)
+		relayTree := map[string][]string{"relay": {"new-relay"}}
+		relayTimes := map[string]time.Time{"relay": freshNow}
+		if got := poll.PublishPresence(p, relayTree, map[string][]string{"relay": {"in-2"}}, "peer", 9, own.at, relayTimes, true); got != own.outcome {
+			t.Fatalf("relay-only publication with own sample at %v = %s", own.at, got)
+		}
+		if _, found := p.GetNodeOnlineTotals()[1]; found {
+			t.Fatal("fresh relay kept an expired or missing own total live")
+		}
+		if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "new-relay" {
+			t.Fatalf("fresh relay identities lost or contaminated: %v", live)
+		}
+		if after := p.GetNodeOnlineObservations(freshNow)[1]; after.ObservedAt != baseline.ObservedAt || after.Total != baseline.Total || after.Failure != "unavailable" {
+			t.Fatalf("partial relay did not retain the last-known own observation: %+v", after)
+		}
+		next = poll
+	}
 	if got := next.AllowLegacy(p); got != PresenceLegacyAllowed {
 		t.Fatalf("valid legacy transition = %s", got)
 	}
 	if got := next.AllowLegacy(p); got != PresenceSuperseded {
 		t.Fatalf("obsolete legacy transition = %s", got)
+	}
+}
+
+func TestNodePresenceOwnTotalExpiresBeforeItsFreshRelay(t *testing.T) {
+	p := NewTestProcess(nil, "")
+	now := time.Now()
+	own := now.Add(-NodeOnlineMaxAge + 250*time.Millisecond)
+	tree := map[string][]string{"peer": {"own"}, "relay": {"relay-user"}}
+	active := map[string][]string{"peer": {}, "relay": {}}
+	times := map[string]time.Time{"peer": own, "relay": now}
+	poll := p.BeginNodeOnlinePresencePoll(1)
+	if got := poll.PublishPresence(p, tree, active, "peer", 3, own, times, false); got != PresenceComplete {
+		t.Fatalf("initial publication = %s", got)
+	}
+	if total := p.GetNodeOnlineTotals()[1]; total != 3 {
+		t.Fatalf("fresh own total = %d, want 3", total)
+	}
+	time.Sleep(time.Until(own.Add(NodeOnlineMaxAge)))
+	if _, exists := p.GetNodeOnlineTotals()[1]; exists {
+		t.Fatal("live relay prolonged the original own total")
+	}
+	if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "relay-user" {
+		t.Fatalf("own and relay identities did not expire independently: %v", live)
 	}
 }

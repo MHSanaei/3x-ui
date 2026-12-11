@@ -423,7 +423,7 @@ func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node
 }
 
 // presencePublishContext gives validation and publication its own budget while
-// never extending past the original source freshness ceiling (#7446).
+// capped by reported ages; validated hosts still expire independently at publication.
 func presencePublishContext(parent context.Context, sent time.Time, report *xray.NodeOnlineReport, maxBudget time.Duration) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(maxBudget)
 	if report != nil {

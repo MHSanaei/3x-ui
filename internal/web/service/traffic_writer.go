@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,106 +20,17 @@ const (
 	trafficWriterPresenceAdminBudget = 2
 )
 
-const (
-	writerBgPresence uint8 = iota
-	writerBgAccounting
-	writerBgFetches
-	writerBgLaneCount
-)
+type trafficWriteLane uint8
 
-var errPresenceWriteSuperseded = errors.New("presence write superseded")
+const (
+	writerAdmin trafficWriteLane = iota
+	writerAccounting
+	writerPresence
+)
 
 type trafficWriteRequest struct {
 	apply func() error
 	done  chan error
-}
-
-type presenceWriteSlot struct {
-	generation uint64
-	req        *trafficWriteRequest
-}
-
-// presenceWriteQueue coalesces at most one pending presence publication per node.
-type presenceWriteQueue struct {
-	mu      sync.Mutex
-	pending map[int]presenceWriteSlot
-	order   []int
-	wake    chan struct{}
-}
-
-func newPresenceWriteQueue() *presenceWriteQueue {
-	return &presenceWriteQueue{
-		pending: make(map[int]presenceWriteSlot),
-		wake:    make(chan struct{}, 1),
-	}
-}
-
-func (q *presenceWriteQueue) enqueue(nodeID int, generation uint64, req *trafficWriteRequest) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if prev, exists := q.pending[nodeID]; exists {
-		if generation > 0 && prev.generation > generation {
-			return errPresenceWriteSuperseded
-		}
-		q.pending[nodeID] = presenceWriteSlot{generation: generation, req: req}
-		select {
-		case prev.req.done <- errPresenceWriteSuperseded:
-		default:
-		}
-	} else {
-		q.pending[nodeID] = presenceWriteSlot{generation: generation, req: req}
-		q.order = append(q.order, nodeID)
-	}
-	select {
-	case q.wake <- struct{}{}:
-	default:
-	}
-	return nil
-}
-
-func (q *presenceWriteQueue) pop() *trafficWriteRequest {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for len(q.order) > 0 {
-		id := q.order[0]
-		q.order = q.order[1:]
-		if slot, ok := q.pending[id]; ok {
-			delete(q.pending, id)
-			if len(q.pending) > 0 {
-				select {
-				case q.wake <- struct{}{}:
-				default:
-				}
-			}
-			return slot.req
-		}
-	}
-	return nil
-}
-
-func (q *presenceWriteQueue) cancel(nodeID int, req *trafficWriteRequest) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	slot, ok := q.pending[nodeID]
-	if !ok || slot.req != req {
-		return false
-	}
-	delete(q.pending, nodeID)
-	q.order = slices.DeleteFunc(q.order, func(id int) bool { return id == nodeID })
-	return true
-}
-
-func (q *presenceWriteQueue) len() int {
-	if q == nil {
-		return 0
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.pending)
-}
-
-func (q *presenceWriteQueue) hasPending() bool {
-	return q.len() > 0
 }
 
 type trafficWriterAdmission struct {
@@ -135,7 +45,7 @@ var (
 	twMu            sync.Mutex
 	twAdminQueue    chan *trafficWriteRequest
 	twBgQueue       chan *trafficWriteRequest
-	twPresenceQueue *presenceWriteQueue
+	twPresenceQueue chan *trafficWriteRequest
 	twCtx           context.Context
 	twCancel        context.CancelFunc
 	twDone          chan struct{}
@@ -165,7 +75,7 @@ func StartTrafficWriter() {
 
 	adminQueue := make(chan *trafficWriteRequest, trafficWriterQueueSize)
 	bgQueue := make(chan *trafficWriteRequest, trafficWriterQueueSize)
-	presenceQueue := newPresenceWriteQueue()
+	presenceQueue := make(chan *trafficWriteRequest, trafficWriterQueueSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
@@ -225,46 +135,50 @@ func clearTrafficWriterState() {
 func trafficWriterQueueLen() int {
 	twMu.Lock()
 	defer twMu.Unlock()
-	return len(twAdminQueue) + len(twBgQueue) + twPresenceQueue.len()
+	return len(twAdminQueue) + len(twBgQueue) + len(twPresenceQueue)
 }
 
-// One goroutine serves all lanes so no two serialized writes overlap (#6035, #7446).
-// Presence, accounting, and fetch flushes share non-admin turns round-robin.
-func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWriteRequest, presence *presenceWriteQueue, fetches *subscriptionFetchQueue, done chan struct{}) {
+// One goroutine serializes all writes (#6035). Presence gets bounded turns
+// without changing which of an eligible fetch or accounting write goes first.
+func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *trafficWriteRequest, fetches *subscriptionFetchQueue, done chan struct{}) {
 	defer close(done)
 	defer func() {
 		drainTrafficWriter(adminQueue, bgQueue, presence)
 		_ = safeApply(fetches.flush)
 	}()
-	bgTurn := writerBgPresence
+	preferAccounting, presenceTurn := false, true
 	adminStreak := 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if adminStreak >= trafficWriterPresenceAdminBudget {
-			if req := presence.pop(); req != nil {
-				req.done <- safeApply(req.apply)
-				adminStreak = 0
-				bgTurn = writerBgFetches
-				continue
-			}
+		if adminStreak >= trafficWriterPresenceAdminBudget && serveQueuedTrafficWrite(presence) {
+			adminStreak, presenceTurn = 0, false
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case req := <-adminQueue:
-			req.done <- safeApply(req.apply)
-			if presence.hasPending() {
+		if serveQueuedTrafficWrite(adminQueue) {
+			if len(presence) > 0 {
 				adminStreak++
 			} else {
 				adminStreak = 0
 			}
 			continue
-		default:
 		}
 		adminStreak = 0
-		if runNextTrafficWriterBackgroundTurn(&bgTurn, bgQueue, presence, fetches) {
+		if !preferAccounting && flushQueuedSubscriptionFetch(fetches) {
+			preferAccounting, presenceTurn = true, true
+			continue
+		}
+		if presenceTurn && serveQueuedTrafficWrite(presence) {
+			presenceTurn = false
+			continue
+		}
+		if serveQueuedTrafficWrite(bgQueue) {
+			preferAccounting, presenceTurn = false, true
+			continue
+		}
+		if flushQueuedSubscriptionFetch(fetches) {
+			preferAccounting, presenceTurn = true, true
 			continue
 		}
 		select {
@@ -272,76 +186,50 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWrit
 			return
 		case req := <-adminQueue:
 			req.done <- safeApply(req.apply)
-			if presence.hasPending() {
+			if len(presence) > 0 {
 				adminStreak++
 			}
-		case <-presence.wake:
-			if req := presence.pop(); req != nil {
-				req.done <- safeApply(req.apply)
-				bgTurn = writerBgAccounting
-			}
+		case req := <-presence:
+			req.done <- safeApply(req.apply)
+			presenceTurn = false
 		case req := <-bgQueue:
 			req.done <- safeApply(req.apply)
-			bgTurn = writerBgFetches
+			preferAccounting, presenceTurn = false, true
 		case <-fetches.wake:
 			_ = safeApply(fetches.flush)
-			bgTurn = writerBgPresence
+			preferAccounting, presenceTurn = true, true
 		}
 	}
 }
 
-func runNextTrafficWriterBackgroundTurn(bgTurn *uint8, bgQueue chan *trafficWriteRequest, presence *presenceWriteQueue, fetches *subscriptionFetchQueue) bool {
-	for offset := range writerBgLaneCount {
-		switch (*bgTurn + offset) % writerBgLaneCount {
-		case writerBgPresence:
-			if req := presence.pop(); req != nil {
-				req.done <- safeApply(req.apply)
-				*bgTurn = writerBgAccounting
-				return true
-			}
-		case writerBgAccounting:
-			select {
-			case req := <-bgQueue:
-				req.done <- safeApply(req.apply)
-				*bgTurn = writerBgFetches
-				return true
-			default:
-			}
-		case writerBgFetches:
-			select {
-			case <-fetches.wake:
-				_ = safeApply(fetches.flush)
-				*bgTurn = writerBgPresence
-				return true
-			default:
-			}
-		}
+func serveQueuedTrafficWrite(queue <-chan *trafficWriteRequest) bool {
+	select {
+	case req := <-queue:
+		req.done <- safeApply(req.apply)
+		return true
+	default:
+		return false
 	}
-	return false
+}
+
+func flushQueuedSubscriptionFetch(fetches *subscriptionFetchQueue) bool {
+	select {
+	case <-fetches.wake:
+		_ = safeApply(fetches.flush)
+		return true
+	default:
+		return false
+	}
 }
 
 // drainTrafficWriter finishes every request already queued on shutdown so no
 // admitted write or presence transition is dropped.
-func drainTrafficWriter(adminQueue, bgQueue chan *trafficWriteRequest, presence *presenceWriteQueue) {
+func drainTrafficWriter(adminQueue, bgQueue, presence <-chan *trafficWriteRequest) {
 	for {
-		drained := false
-		select {
-		case req := <-adminQueue:
-			req.done <- safeApply(req.apply)
-			drained = true
-		default:
-		}
-		if req := presence.pop(); req != nil {
-			req.done <- safeApply(req.apply)
-			drained = true
-		}
-		select {
-		case req := <-bgQueue:
-			req.done <- safeApply(req.apply)
-			drained = true
-		default:
-		}
-		if !drained {
+		admin := serveQueuedTrafficWrite(adminQueue)
+		published := serveQueuedTrafficWrite(presence)
+		accounted := serveQueuedTrafficWrite(bgQueue)
+		if !admin && !published && !accounted {
 			return
 		}
 	}
@@ -459,6 +347,14 @@ func submitTrafficWriteLane(fn func() error, background bool) error {
 }
 
 func submitTrafficWriteContext(requestCtx context.Context, fn func() error, background bool) error {
+	lane := writerAdmin
+	if background {
+		lane = writerAccounting
+	}
+	return submitTrafficWriteOnLane(requestCtx, fn, lane)
+}
+
+func submitTrafficWriteOnLane(requestCtx context.Context, fn func() error, lane trafficWriteLane) error {
 	if err := requestCtx.Err(); err != nil {
 		return err
 	}
@@ -475,7 +371,7 @@ func submitTrafficWriteContext(requestCtx context.Context, fn func() error, back
 		return fn()
 	}, done: make(chan error, 1)}
 
-	queued, err := enqueueTrafficWrite(requestCtx, req, background)
+	queued, err := enqueueTrafficWrite(requestCtx, req, lane)
 	if err != nil {
 		return err
 	}
@@ -495,11 +391,14 @@ func submitTrafficWriteContext(requestCtx context.Context, fn func() error, back
 }
 
 // enqueueTrafficWrite transfers the request only when it returns true.
-func enqueueTrafficWrite(ctx context.Context, req *trafficWriteRequest, background bool) (bool, error) {
+func enqueueTrafficWrite(ctx context.Context, req *trafficWriteRequest, lane trafficWriteLane) (bool, error) {
 	twMu.Lock()
 	queue := twAdminQueue
-	if background {
+	switch lane {
+	case writerAccounting:
 		queue = twBgQueue
+	case writerPresence:
+		queue = twPresenceQueue
 	}
 	admission := twAdmission
 	if admission == nil {
@@ -529,67 +428,4 @@ func enqueueTrafficWrite(ctx context.Context, req *trafficWriteRequest, backgrou
 	case <-timer.C:
 		return false, errors.New("traffic writer queue full")
 	}
-}
-
-// submitTrafficWritePresenceContext runs a short presence fence on the serial
-// writer with bounded per-node coalescing and fair admission (#7446).
-func submitTrafficWritePresenceContext(requestCtx context.Context, nodeID int, generation uint64, fn func() error) error {
-	if nodeID <= 0 {
-		return submitTrafficWriteContext(requestCtx, fn, true)
-	}
-	if err := requestCtx.Err(); err != nil {
-		return err
-	}
-	end, allowed := beginDatabaseWork(true)
-	if !allowed {
-		return ErrDatabaseRestoring
-	}
-	defer end()
-	req := &trafficWriteRequest{apply: func() error {
-		if err := requestCtx.Err(); err != nil {
-			return err
-		}
-		return fn()
-	}, done: make(chan error, 1)}
-
-	queue, queued, err := enqueuePresenceWrite(nodeID, generation, req)
-	if err != nil {
-		return err
-	}
-	if !queued {
-		return safeApply(req.apply)
-	}
-	select {
-	case <-requestCtx.Done():
-		if queue.cancel(nodeID, req) {
-			return requestCtx.Err()
-		}
-	case err := <-req.done:
-		return err
-	}
-	return <-req.done
-}
-
-func enqueuePresenceWrite(nodeID int, generation uint64, req *trafficWriteRequest) (*presenceWriteQueue, bool, error) {
-	twMu.Lock()
-	queue := twPresenceQueue
-	admission := twAdmission
-	if admission == nil || queue == nil {
-		twMu.Unlock()
-		return nil, false, nil
-	}
-	select {
-	case <-admission.closing:
-		twMu.Unlock()
-		return nil, false, nil
-	default:
-	}
-	admission.pending.Add(1)
-	twMu.Unlock()
-	defer admission.pending.Done()
-
-	if err := queue.enqueue(nodeID, generation, req); err != nil {
-		return nil, false, err
-	}
-	return queue, true, nil
 }

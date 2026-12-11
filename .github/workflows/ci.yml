@@ -413,6 +413,8 @@ jobs:
             TestNodePresenceSurvivesPostgresAccountingFailure
             TestNodePresenceWriterFence
             TestNodePresenceFairAdmissionAndHardening
+            TestNodePresenceReplacementDoesNotDropItsFirstQueuedPoll
+            TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-serving-presence.log

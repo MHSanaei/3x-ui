@@ -59,7 +59,7 @@ func (*InboundService) AllowLegacyNodePresence(ctx context.Context, node *model.
 	if source.move.nodeID == 0 {
 		return attempt
 	}
-	err := submitNodePresence(ctx, source.move.nodeID, source.online.Generation(), &attempt, "legacy_", func() error {
+	err := submitNodePresence(ctx, &attempt, "legacy_", func() error {
 		return readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
 			_, err := validatePresenceSource(db, node, source.move, guid)
 			return err
@@ -118,8 +118,9 @@ func (*InboundService) PublishNodePresence(ctx context.Context, sampled *model.N
 	attempt := NodePresenceAttempt{Phase: "prepare", Outcome: "db_read"}
 	if report != nil {
 		attempt.Hosts = len(report.Hosts)
-		if host, ok := report.Hosts[guid]; ok && host.AgeMs >= 0 && host.AgeMs < xray.NodeOnlineMaxAge.Milliseconds() {
-			attempt.SampleAt = sent.Add(-time.Duration(host.AgeMs) * time.Millisecond)
+		if host, ok := report.Hosts[guid]; ok && host.AgeMs >= 0 {
+			age := min(host.AgeMs, xray.NodeOnlineMaxAge.Milliseconds())
+			attempt.SampleAt = sent.Add(-time.Duration(age) * time.Millisecond)
 		}
 		if time.Since(sent) >= xray.NodeOnlineMaxAge {
 			attempt.Outcome = xray.PresenceExpired
@@ -129,11 +130,6 @@ func (*InboundService) PublishNodePresence(ctx context.Context, sampled *model.N
 	err := prepareAndPublishNodePresence(ctx, sampled, poll, guid, report, sent, &attempt)
 	if presenceScopeChanged(err) {
 		poll.online.Fail(currentXrayProcess(), "unavailable")
-	}
-	if attempt.Outcome == xray.PresenceUnavailable && report != nil {
-		if host, ok := report.Hosts[guid]; ok && (host.AgeMs >= xray.NodeOnlineMaxAge.Milliseconds() || !attempt.SampleAt.IsZero()) {
-			attempt.Outcome = xray.PresenceExpired
-		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) && !attempt.SampleAt.IsZero() && time.Since(attempt.SampleAt) >= xray.NodeOnlineMaxAge {
 		attempt.Outcome = xray.PresenceExpired
@@ -194,9 +190,7 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 		}
 		attempt.Matched = len(prepared.clients)
 	}
-	var process *xray.Process
-	return submitNodePresence(ctx, sampled.Id, poll.online.Generation(), attempt, "", func() error {
-		process = currentXrayProcess()
+	return submitNodePresence(ctx, attempt, "", func() error {
 		return readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
 			node, err := validatePresenceScope(db, sampled, poll, guid)
 			if err != nil || report == nil {
@@ -224,19 +218,21 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 		})
 	}, func() xray.NodePresenceOutcome {
 		if report == nil {
-			return poll.online.AllowLegacy(process)
+			return poll.online.AllowLegacy(currentXrayProcess())
 		}
-		return poll.online.PublishPresence(process, prepared.tree, prepared.active, prepared.self, prepared.total, sent, prepared.times, prepared.partial)
+		own, hasOwn := report.Hosts[guid]
+		partial := prepared.partial || hasOwn && (own.Emails == nil || own.Active == nil)
+		return poll.online.PublishPresence(currentXrayProcess(), prepared.tree, prepared.active, prepared.self, prepared.total, attempt.SampleAt, prepared.times, partial)
 	})
 }
 
 // submitNodePresence measures the same writer and cancellation boundaries for
 // both a presence publication and a transition to the legacy source.
-func submitNodePresence(ctx context.Context, nodeID int, generation uint64, attempt *NodePresenceAttempt, prefix string, recheck func() error, publish func() xray.NodePresenceOutcome) error {
+func submitNodePresence(ctx context.Context, attempt *NodePresenceAttempt, prefix string, recheck func() error, publish func() xray.NodePresenceOutcome) error {
 	waitPhase := prefix + "writer_wait"
 	attempt.Phase, attempt.Outcome = waitPhase, "writer_rejected"
 	queuedAt := time.Now()
-	err := submitTrafficWritePresenceContext(ctx, nodeID, generation, func() error {
+	err := submitTrafficWriteOnLane(ctx, func() error {
 		attempt.WriterWait = time.Since(queuedAt)
 		attempt.Phase, attempt.Outcome = prefix+"recheck", "db_read"
 		recheckAt := time.Now()
@@ -253,12 +249,7 @@ func submitNodePresence(ctx context.Context, nodeID int, generation uint64, atte
 		attempt.Outcome = publish()
 		attempt.Publish = time.Since(publishAt)
 		return nil
-	})
-	if errors.Is(err, errPresenceWriteSuperseded) {
-		attempt.WriterWait = time.Since(queuedAt)
-		attempt.Phase, attempt.Outcome = prefix+"publish", xray.PresenceSuperseded
-		return nil
-	}
+	}, writerPresence)
 	// A request canceled before it runs cannot update the attempt after submission returns.
 	if attempt.Phase == waitPhase {
 		attempt.WriterWait = time.Since(queuedAt)

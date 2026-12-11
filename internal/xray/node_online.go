@@ -27,6 +27,7 @@ type nodeOnlineSample struct {
 	observation NodeOnlineObservation
 	observedAt  time.Time
 	liveAt      time.Time
+	ownAt       time.Time
 	hostTimes   map[string]time.Time
 }
 
@@ -54,10 +55,6 @@ func (p *Process) beginNodeOnlinePollLocked(nodeID int) NodeOnlinePoll {
 	p.nodeOnlineSequence++
 	p.nodeOnlineGenerations[nodeID] = p.nodeOnlineSequence
 	return NodeOnlinePoll{process: p, nodeID: nodeID, generation: p.nodeOnlineSequence}
-}
-
-func (poll NodeOnlinePoll) Generation() uint64 {
-	return poll.generation
 }
 
 func (poll NodeOnlinePoll) Publish(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, failure string) {
@@ -98,6 +95,7 @@ func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string,
 		sample := p.nodeOnlineSamples[id]
 		sample.observation.Failure = failure
 		sample.liveAt = liveAt
+		sample.ownAt = time.Time{}
 		sample.hostTimes = hostTimes
 		p.nodeOnlineSamples[id] = sample
 		return PresencePartial
@@ -114,34 +112,18 @@ func (poll NodeOnlinePoll) publish(p *Process, tree, active map[string][]string,
 func (poll NodeOnlinePoll) publishPresenceLocked(p *Process, tree, active map[string][]string, ownKey string, total int, observedAt time.Time, hostTimes map[string]time.Time, failure string) NodePresenceOutcome {
 	id := poll.nodeID
 	now := time.Now()
-	// Check original own-host freshness before mutating live trees or observations.
-	if failure == "" && (observedAt.IsZero() || now.Sub(observedAt) >= nodeOnlineFreshFor) {
+	expired := !observedAt.IsZero() && now.Sub(observedAt) >= nodeOnlineFreshFor
+	if failure == "" && expired {
 		return PresenceExpired
 	}
 	freshTree, freshActive, freshTimes, liveAt := filterFreshPresenceHosts(tree, active, hostTimes, now)
-	if failure != "" {
-		// An aged-out own-host sample with no fresh relay leaves prior state intact.
-		if !hostTimes[ownKey].IsZero() && len(freshTimes) == 0 {
-			return PresenceExpired
-		}
-		p.setNodeOnlineTree(id, freshTree)
-		p.setNodeActiveInboundTree(id, freshActive)
-		p.setNodeOnlineTotal(id, total)
-		if p.nodeOnlineSamples == nil {
-			p.nodeOnlineSamples = make(map[int]nodeOnlineSample)
-		}
-		sample := p.nodeOnlineSamples[id]
-		sample.observation.Failure = failure
-		sample.liveAt = liveAt
-		sample.hostTimes = freshTimes
-		p.nodeOnlineSamples[id] = sample
-		if freshTimes[ownKey].IsZero() {
-			if !hostTimes[ownKey].IsZero() {
-				return PresenceExpired
-			}
-			return PresenceUnavailable
-		}
-		return PresencePartial
+	if expired && len(freshTimes) == 0 {
+		return PresenceExpired
+	}
+	ownAt := freshTimes[ownKey]
+	if ownAt.IsZero() {
+		total = 0
+		failure = "unavailable"
 	}
 	p.setNodeOnlineTree(id, freshTree)
 	p.setNodeActiveInboundTree(id, freshActive)
@@ -149,10 +131,26 @@ func (poll NodeOnlinePoll) publishPresenceLocked(p *Process, tree, active map[st
 	if p.nodeOnlineSamples == nil {
 		p.nodeOnlineSamples = make(map[int]nodeOnlineSample)
 	}
+	if failure != "" {
+		sample := p.nodeOnlineSamples[id]
+		sample.observation.Failure = failure
+		sample.liveAt = liveAt
+		sample.ownAt = ownAt
+		sample.hostTimes = freshTimes
+		p.nodeOnlineSamples[id] = sample
+		if expired {
+			return PresenceExpired
+		}
+		if ownAt.IsZero() {
+			return PresenceUnavailable
+		}
+		return PresencePartial
+	}
 	p.nodeOnlineSamples[id] = nodeOnlineSample{
 		observation: NodeOnlineObservation{ObservedAt: observedAt.UnixMilli(), Synced: len(freshTree[ownKey]), Total: total},
 		observedAt:  observedAt,
 		liveAt:      liveAt,
+		ownAt:       ownAt,
 		hostTimes:   freshTimes,
 	}
 	return PresenceComplete

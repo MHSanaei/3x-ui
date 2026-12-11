@@ -14,7 +14,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -485,7 +484,7 @@ func TestTrafficWriterCanceledAdmissionLeavesForegroundAvailable(t *testing.T) {
 	foregroundQueued := make(chan struct{})
 	go func() {
 		req := &trafficWriteRequest{apply: func() error { return nil }, done: make(chan error, 1)}
-		queued, err := enqueueTrafficWrite(t.Context(), req, false)
+		queued, err := enqueueTrafficWrite(t.Context(), req, writerAdmin)
 		if !queued || err != nil {
 			t.Errorf("foreground admission: queued=%t err=%v", queued, err)
 		}
@@ -513,7 +512,7 @@ func (ctx *writerAdmissionTestContext) Done() <-chan struct{} {
 	return ctx.Context.Done()
 }
 
-func TestTrafficWriterPresenceFairAdmissionAndCoalescing(t *testing.T) {
+func TestTrafficWriterPresenceFairAdmissionAndCancellation(t *testing.T) {
 	startSerializedWriter(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -544,7 +543,7 @@ func TestTrafficWriterPresenceFairAdmissionAndCoalescing(t *testing.T) {
 		adminDone[i] = ch
 		label := fmt.Sprintf("admin-%d", i+1)
 		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
-		if queued, err := enqueueTrafficWrite(t.Context(), req, false); err != nil || !queued {
+		if queued, err := enqueueTrafficWrite(t.Context(), req, writerAdmin); err != nil || !queued {
 			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
 		}
 	}
@@ -554,82 +553,50 @@ func TestTrafficWriterPresenceFairAdmissionAndCoalescing(t *testing.T) {
 		bgDone[i] = ch
 		label := fmt.Sprintf("bg-%d", i+1)
 		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
-		if queued, err := enqueueTrafficWrite(t.Context(), req, true); err != nil || !queued {
+		if queued, err := enqueueTrafficWrite(t.Context(), req, writerAccounting); err != nil || !queued {
 			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
 		}
 	}
 
-	// Enqueue node 1 gen 1, supersede with gen 2, then verify stale gen 1 cannot evict gen 2.
-	p1Old := make(chan error, 1)
-	go func() {
-		p1Old <- submitTrafficWritePresenceContext(t.Context(), 1, 1, func() error {
-			record("presence-1-old")
-			return nil
-		})
-	}()
-	for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-	}
-	if twPresenceQueue.len() != 1 {
-		t.Fatalf("node 1 gen 1 did not enqueue")
-	}
-	p1New := make(chan error, 1)
-	go func() {
-		p1New <- submitTrafficWritePresenceContext(t.Context(), 1, 2, func() error {
-			record("presence-1-new")
-			return nil
-		})
-	}()
-	if err := waitTrafficWriterErr(t, p1Old); !errors.Is(err, errPresenceWriteSuperseded) {
-		t.Fatalf("older queued presence = %v, want errPresenceWriteSuperseded", err)
-	}
-	if err := submitTrafficWritePresenceContext(t.Context(), 1, 1, func() error {
-		record("presence-1-stale")
-		return nil
-	}); !errors.Is(err, errPresenceWriteSuperseded) {
-		t.Fatalf("out-of-order stale generation = %v, want errPresenceWriteSuperseded", err)
+	p1, p2 := make(chan error, 1), make(chan error, 1)
+	for i, done := range []chan error{p1, p2} {
+		label := fmt.Sprintf("presence-%d", i+1)
+		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: done}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, writerPresence); err != nil || !queued {
+			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
+		}
 	}
 
-	// Enqueue node 2 and verify cancellation cleanly removes a third node's slot.
-	p2 := make(chan error, 1)
-	go func() {
-		p2 <- submitTrafficWritePresenceContext(t.Context(), 2, 1, func() error {
-			record("presence-2")
-			return nil
-		})
-	}()
 	cancelCtx, cancelNode3 := context.WithCancel(t.Context())
 	p3 := make(chan error, 1)
 	go func() {
-		p3 <- submitTrafficWritePresenceContext(cancelCtx, 3, 1, func() error {
+		p3 <- submitTrafficWriteOnLane(cancelCtx, func() error {
 			record("presence-3-canceled")
 			return nil
-		})
+		}, writerPresence)
 	}()
-	for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 	}
-	if twPresenceQueue.len() != 3 {
-		t.Fatalf("presence queue len = %d, want 3", twPresenceQueue.len())
+	if len(twPresenceQueue) != 3 {
+		t.Fatalf("presence queue len = %d, want 3", len(twPresenceQueue))
 	}
 	cancelNode3()
 	if err := waitTrafficWriterErr(t, p3); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled presence = %v, want context.Canceled", err)
-	}
-	if twPresenceQueue.len() != 2 {
-		t.Fatalf("canceled slot lingered in presence queue: len=%d", twPresenceQueue.len())
 	}
 
 	releaseOnce.Do(func() { close(release) })
 	if err := waitTrafficWriterErr(t, holder); err != nil {
 		t.Fatal(err)
 	}
-	for _, ch := range append(append(adminDone, bgDone...), p1New, p2) {
+	for _, ch := range append(append(adminDone, bgDone...), p1, p2) {
 		if err := waitTrafficWriterErr(t, ch); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Expect bounded fair admission: presence-1-new runs after 2 admin writes (not after all 4 + bg),
+	// Expect bounded fair admission: presence-1 runs after 2 admin writes (not after all 4 + bg),
 	// presence-2 runs after the next 2 admin writes, and all background writes complete without starvation.
-	want := []string{"admin-1", "admin-2", "presence-1-new", "admin-3", "admin-4", "presence-2", "bg-1", "bg-2"}
+	want := []string{"admin-1", "admin-2", "presence-1", "admin-3", "admin-4", "presence-2", "bg-1", "bg-2"}
 	mu.Lock()
 	got := slices.Clone(order)
 	mu.Unlock()
@@ -639,8 +606,7 @@ func TestTrafficWriterPresenceFairAdmissionAndCoalescing(t *testing.T) {
 }
 
 func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *testing.T) {
-	dbtest.InitDB(t, filepath.Join(t.TempDir(), "writer-fetch-fairness.db"))
-	db := database.GetDB()
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "writer-fetch-fairness.db"))
 	client := model.ClientRecord{Email: "sub-fair@test", SubID: "sub-fair", Enable: true}
 	if err := db.Create(&client).Error; err != nil {
 		t.Fatal(err)
@@ -673,7 +639,7 @@ func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *test
 	defer releaseOnce.Do(func() { close(release) })
 	holder := make(chan error, 1)
 	go func() {
-		holder <- submitTrafficWriteBackground(func() error {
+		holder <- submitTrafficWrite(func() error {
 			close(started)
 			<-release
 			return nil
@@ -682,13 +648,23 @@ func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *test
 	waitTrafficWriterSignal(t, started, "holder did not enter writer")
 
 	// Queue combined accounting + presence backlog AND a subscription fetch flush.
+	accountingStarted, releaseAccounting := make(chan struct{}), make(chan struct{})
+	unblockAccounting := sync.OnceFunc(func() { close(releaseAccounting) })
+	defer unblockAccounting()
 	bgDone := make([]chan error, 3)
 	for i := range bgDone {
 		ch := make(chan error, 1)
 		bgDone[i] = ch
 		label := fmt.Sprintf("bg-%d", i+1)
-		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
-		if queued, err := enqueueTrafficWrite(t.Context(), req, true); err != nil || !queued {
+		req := &trafficWriteRequest{apply: func() error {
+			record(label)
+			if i == 0 {
+				close(accountingStarted)
+				<-releaseAccounting
+			}
+			return nil
+		}, done: ch}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, writerAccounting); err != nil || !queued {
 			t.Fatalf("queue %s: %t %v", label, queued, err)
 		}
 	}
@@ -699,16 +675,16 @@ func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *test
 		nodeID := i + 1
 		label := fmt.Sprintf("presence-%d", nodeID)
 		go func() {
-			ch <- submitTrafficWritePresenceContext(t.Context(), nodeID, 1, func() error {
+			ch <- submitTrafficWriteOnLane(t.Context(), func() error {
 				record(label)
 				return nil
-			})
+			}, writerPresence)
 		}()
 	}
-	for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 	}
-	if twPresenceQueue.len() != 3 {
-		t.Fatalf("presence queue len = %d, want 3", twPresenceQueue.len())
+	if len(twPresenceQueue) != 3 {
+		t.Fatalf("presence queue len = %d, want 3", len(twPresenceQueue))
 	}
 
 	observedAt := time.Now().UnixMilli()
@@ -721,6 +697,12 @@ func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *test
 	if err := waitTrafficWriterErr(t, holder); err != nil {
 		t.Fatal(err)
 	}
+	waitTrafficWriterSignal(t, accountingStarted, "accounting did not enter writer")
+	if got := readTraffic(t, db, client.Email).LastSubFetch; got != observedAt {
+		t.Fatalf("pending fetch failed to commit before accounting: last_sub_fetch=%d, want %d", got, observedAt)
+	}
+	time.Sleep(subscriptionFetchMaxAge)
+	unblockAccounting()
 	select {
 	case gotAt := <-flushed:
 		if gotAt != observedAt {
@@ -738,7 +720,7 @@ func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *test
 	got := slices.Clone(order)
 	mu.Unlock()
 	fetchIdx := slices.Index(got, "fetch")
-	if fetchIdx < 0 || fetchIdx > 2 {
+	if fetchIdx != 0 {
 		t.Fatalf("fetch flush ran too late under combined load (idx=%d): %v", fetchIdx, got)
 	}
 	twMu.Lock()

@@ -51,7 +51,7 @@ func TestNodePresenceFencesAndCoverage(t *testing.T) {
 				wantEmails = nil
 			case "expired":
 				report.Hosts = map[string]xray.NodeOnlineHost{"parent": {AgeMs: xray.NodeOnlineMaxAge.Milliseconds(), Emails: []string{"shared"}, Active: []string{"own"}}}
-				wantStatus, wantEmails = "unknown", nil
+				wantStatus, wantEmails = "", nil
 			case "partial":
 				report.Hosts["parent"] = xray.NodeOnlineHost{Emails: []string{"shared"}, Active: []string{"own", xray.PartialInboundActivityTag}}
 				wantStatus = "unknown"
@@ -89,7 +89,7 @@ func TestNodePresenceFencesAndCoverage(t *testing.T) {
 				t.Fatal(err)
 			}
 			legacy := svc.BeginNodeOnlinePoll(node.Id)
-			_, err = svc.PublishNodePresence(t.Context(), &node, initial, node.Guid, report, time.Now())
+			attempt, err := svc.PublishNodePresence(t.Context(), &node, initial, node.Guid, report, time.Now())
 			if expectRejected {
 				if !errors.Is(err, errStaleNodePresence) && !errors.Is(err, ErrIneligibleNodeSnapshot) {
 					t.Fatalf("stale observation was not rejected: %v", err)
@@ -102,7 +102,10 @@ func TestNodePresenceFencesAndCoverage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if wantStatus != "" {
+			if scenario == "expired" && attempt.Outcome != xray.PresenceExpired {
+				t.Fatalf("expired first sample outcome = %q", attempt.Outcome)
+			}
+			if wantStatus != "" || scenario == "expired" {
 				svc.FailNodeOnlinePoll(legacy, "fetch")
 			}
 			sample := p.GetNodeOnlineObservations(time.Now())[node.Id]
@@ -258,7 +261,7 @@ func TestNodePresenceWriterFence(t *testing.T) {
 				}
 			} else {
 				admin := &trafficWriteRequest{apply: func() error { return nil }, done: make(chan error, 1)}
-				if queued, err := enqueueTrafficWrite(t.Context(), admin, false); err != nil || !queued {
+				if queued, err := enqueueTrafficWrite(t.Context(), admin, writerAdmin); err != nil || !queued {
 					t.Fatalf("queue admin write: %t, %v", queued, err)
 				}
 				expected := context.Canceled
@@ -332,7 +335,7 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 			adminChs[i] = ch
 			label := "admin"
 			req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
-			if queued, err := enqueueTrafficWrite(t.Context(), req, false); err != nil || !queued {
+			if queued, err := enqueueTrafficWrite(t.Context(), req, writerAdmin); err != nil || !queued {
 				t.Fatalf("queue admin: %t %v", queued, err)
 			}
 		}
@@ -345,7 +348,7 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 			record("accounting")
 			return nil
 		}, done: bgDone}
-		if queued, err := enqueueTrafficWrite(t.Context(), bgReq, true); err != nil || !queued {
+		if queued, err := enqueueTrafficWrite(t.Context(), bgReq, writerAccounting); err != nil || !queued {
 			t.Fatalf("queue accounting: %t %v", queued, err)
 		}
 
@@ -363,9 +366,9 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 			attempt, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, sent)
 			pubCh <- publishRes{attempt, err}
 		}()
-		for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		}
-		if twPresenceQueue.len() != 1 {
+		if len(twPresenceQueue) != 1 {
 			t.Fatal("presence did not enqueue on fair lane")
 		}
 		unblock()
@@ -457,9 +460,9 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 				attempt, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, time.Now())
 				pubCh <- publishRes{attempt, err}
 			}()
-			for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 			}
-			if twPresenceQueue.len() != 1 {
+			if len(twPresenceQueue) != 1 {
 				t.Fatal("presence did not reach writer_wait after prepare")
 			}
 
@@ -531,6 +534,30 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 			t.Fatalf("baseline observation = %+v", baseline)
 		}
 
+		for _, partial := range []bool{false, true} {
+			oldPoll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host := xray.NodeOnlineHost{AgeMs: xray.NodeOnlineMaxAge.Milliseconds(), Emails: []string{}, Active: []string{}}
+			if partial {
+				host.Active = nil
+			}
+			old := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+				"peer": host, "unauthorized-younger-host": {Emails: []string{"foreign"}, Active: []string{"foreign"}},
+			}}
+			attempt, err := svc.PublishNodePresence(t.Context(), &node, oldPoll, node.Guid, old, time.Now())
+			if err != nil || attempt.Outcome != xray.PresenceExpired {
+				t.Fatalf("expiry before preparation: attempt=%+v err=%v", attempt, err)
+			}
+			if after := p.GetNodeOnlineObservations(time.Now())[node.Id]; after != baseline {
+				t.Fatalf("already expired report mutated prior observation: got=%+v want=%+v", after, baseline)
+			}
+			if live := p.GetOnlineClients(); !slices.Equal(live, []string{"present"}) || p.GetNodeOnlineTotals()[node.Id] != 3 {
+				t.Fatalf("expired report changed live clients/totals: %v %v", live, p.GetNodeOnlineTotals())
+			}
+		}
+
 		// A sample crossing 15s during writer_wait must return PresenceExpired without overwriting baseline.
 		entered, release := make(chan struct{}), make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
@@ -561,7 +588,7 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 			a, e := svc.PublishNodePresence(t.Context(), &node, nearPoll, node.Guid, nearReport, time.Now())
 			expCh <- publishRes{a, e}
 		}()
-		for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		}
 		time.Sleep(80 * time.Millisecond)
 		unblock()
@@ -579,4 +606,79 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 			t.Fatalf("in-flight expired report mutated live tree: %v", live)
 		}
 	})
+}
+
+func TestNodePresenceReplacementDoesNotDropItsFirstQueuedPoll(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "presence-new-process.db"))
+	old := useOnlineTestProcess(t)
+	startSerializedWriter(t)
+	node := model.Node{Id: 1, Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online", Guid: "peer"}
+	seedNodeRow(t, db, &node)
+	createNodeInboundWithClient(t, db, node.Id, "n1-own", 42519, "present")
+	svc := &InboundService{}
+	for range 100 {
+		old.BeginNodeOnlinePresencePoll(node.Id)
+	}
+	first, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	holder := make(chan error, 1)
+	go func() {
+		holder <- submitTrafficWrite(func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, entered, "holder did not acquire writer")
+
+	type result struct {
+		attempt NodePresenceAttempt
+		err     error
+	}
+	publish := func(poll NodePresencePoll) <-chan result {
+		done := make(chan result, 1)
+		go func() {
+			report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+				"peer": {Emails: []string{"present"}, Active: []string{"own"}},
+			}}
+			a, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, time.Now())
+			done <- result{a, err}
+		}()
+		return done
+	}
+	waitQueued := func(want int) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < want && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		}
+		if got := len(twPresenceQueue); got != want {
+			t.Fatalf("queued presence=%d, want %d", got, want)
+		}
+	}
+	older := publish(first)
+	waitQueued(1)
+	replacement := useOnlineTestProcess(t)
+	next, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := publish(next)
+	waitQueued(2)
+	unblock()
+	if err := waitTrafficWriterErr(t, holder); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-older; got.err != nil || got.attempt.Outcome != xray.PresenceProcessChanged {
+		t.Fatalf("old process outcome = %+v", got)
+	}
+	if got := <-newer; got.err != nil || got.attempt.Outcome != xray.PresenceComplete {
+		t.Fatalf("replacement process outcome = %+v", got)
+	}
+	if live := replacement.GetOnlineClients(); !slices.Equal(live, []string{"present"}) {
+		t.Fatalf("replacement process lost the first publication: %v", live)
+	}
 }
