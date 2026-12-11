@@ -839,51 +839,38 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 		return false, nil, err
 	}
 	handDisabled := len(keepOff) > 0
-	row, err := s.getInboundForReset(id)
+	inbound, err := s.GetInbound(id)
 	if err != nil {
 		return false, nil, err
 	}
-	nodeID := row.NodeID
-	clients, err := ParseInboundSettingsClients(row.Settings)
+	clients, err := s.GetClients(inbound)
 	if err != nil {
 		return false, nil, err
 	}
 	// Check each stored entry: the first reset already enables the shared
 	// row. A row-only check would leave sibling inbounds disabled.
-	entry := firstExactClient(clients, clientEmail)
+	entry := (*model.Client)(nil)
+	for i := range clients {
+		if clients[i].Email == clientEmail {
+			entry = &clients[i]
+			break
+		}
+	}
 	if entry != nil && !handDisabled && (!entry.Enable || !traffic.Enable) {
 		flipStoredEntry = true
-		if row.NodeID != nil {
-			reenableNodeID = row.NodeID
+		cipher := ""
+		if string(inbound.Protocol) == "shadowsocks" {
+			var oldSettings map[string]any
+			err = json.Unmarshal([]byte(inbound.Settings), &oldSettings)
+			if err != nil {
+				return false, nil, err
+			}
+			cipher, _ = oldSettings["method"].(string)
+		}
+		if inbound.NodeID != nil {
+			reenableNodeID = inbound.NodeID
 		} else {
-			// A local re-enable rebuilds runtime data, so the projection only
-			// picks the branch; the authoritative row supplies the plan.
-			full, err := s.GetInbound(id)
-			if err != nil {
-				return false, nil, err
-			}
-			nodeID = full.NodeID
-			clients, err = ParseInboundSettingsClients(full.Settings)
-			if err != nil {
-				return false, nil, err
-			}
-			entry = firstExactClient(clients, clientEmail)
-			flipStoredEntry = entry != nil && (!entry.Enable || !traffic.Enable)
-			if flipStoredEntry {
-				cipher := ""
-				if string(full.Protocol) == "shadowsocks" {
-					var oldSettings map[string]any
-					if err := json.Unmarshal([]byte(full.Settings), &oldSettings); err != nil {
-						return false, nil, err
-					}
-					cipher, _ = oldSettings["method"].(string)
-				}
-				if full.NodeID != nil {
-					reenableNodeID = full.NodeID
-				} else {
-					reenablePlan = &trafficLocalApplyPlan{action: trafficAddUser, inbound: *full, client: coreUserFromClient(entry, cipher)}
-				}
-			}
+			reenablePlan = &trafficLocalApplyPlan{action: trafficAddUser, inbound: *inbound, client: coreUserFromClient(entry, cipher)}
 		}
 	}
 
@@ -931,8 +918,8 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 		if reenableNodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *reenableNodeID)
 		}
-		if nodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *nodeID)
+		if inbound.NodeID != nil {
+			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
 		}
 		return nil
 	}); err != nil {
@@ -950,36 +937,7 @@ func (s *InboundService) resetClientTrafficLocked(id int, clientEmail string) (b
 		needRestart = s.applyTrafficMutationBatch(&trafficMutationBatch{localPlans: []trafficLocalApplyPlan{*reenablePlan}})
 	}
 
-	return needRestart, nodeID, nil
-}
-
-type resetInboundProjection struct {
-	Id       int
-	NodeID   *int
-	Settings string
-}
-
-// getInboundForReset reads only what the reset decision needs; a local re-enable
-// loads the full row separately before it builds runtime data.
-func (s *InboundService) getInboundForReset(id int) (*resetInboundProjection, error) {
-	row := &resetInboundProjection{}
-	err := database.GetDB().Model(&model.Inbound{}).
-		Select("id", "node_id", "settings").
-		Where("id = ?", id).
-		First(row).Error
-	if err != nil {
-		return nil, err
-	}
-	return row, nil
-}
-
-func firstExactClient(clients []model.Client, email string) *model.Client {
-	for i := range clients {
-		if clients[i].Email == email {
-			return &clients[i]
-		}
-	}
-	return nil
+	return needRestart, inbound.NodeID, nil
 }
 
 // ResetAllTraffics zeroes every inbound's counters and brings back the inbounds a traffic

@@ -2,22 +2,36 @@ package service
 
 import (
 	"slices"
+	"sync"
 	"testing"
 
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 )
+
+func isolateResetReadTest(t *testing.T) {
+	t.Helper()
+	cleanup, err := testpg.IsolatePackage("client_reset_reads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+}
 
 func captureInboundSelects(t *testing.T, fn func()) [][]string {
 	t.Helper()
 	db := database.GetDB()
+	var mu sync.Mutex
 	var selects [][]string
 	cb := "test:capture_inbound_selects"
 	if err := db.Callback().Query().Before("gorm:query").Register(cb, func(tx *gorm.DB) {
 		if tx.Statement != nil && tx.Statement.Table == "inbounds" {
-			selects = append(selects, append([]string(nil), tx.Statement.Selects...))
+			mu.Lock()
+			selects = append(selects, slices.Clone(tx.Statement.Selects))
+			mu.Unlock()
 		}
 	}); err != nil {
 		t.Fatalf("register query callback: %v", err)
@@ -28,11 +42,13 @@ func captureInboundSelects(t *testing.T, fn func()) [][]string {
 		}
 	}()
 	fn()
-	return selects
+	mu.Lock()
+	defer mu.Unlock()
+	return slices.Clone(selects)
 }
 
-// An enabled entry needs no re-enable, so the reset must not load the full row.
-func TestResetClientTrafficEnabledEntryReadsOnlyTheDecisionProjection(t *testing.T) {
+func TestResetClientTrafficEnabledEntryReadsSettingsOnce(t *testing.T) {
+	isolateResetReadTest(t)
 	setupBulkDB(t)
 	const email = "enabled-reset@x"
 	clients := []model.Client{{
@@ -50,9 +66,8 @@ func TestResetClientTrafficEnabledEntryReadsOnlyTheDecisionProjection(t *testing
 		}
 	})
 
-	want := []string{"id", "node_id", "settings"}
-	if len(selects) != 1 || !slices.Equal(selects[0], want) {
-		t.Fatalf("inbound SELECTs = %v, want only the decision projection %v", selects, want)
+	if len(selects) != 1 || len(selects[0]) != 0 {
+		t.Fatalf("inbound SELECTs = %v, want only the full decision row", selects)
 	}
 	if tr := trafficOf(t, email); tr.Up != 0 || tr.Down != 0 || !tr.Enable {
 		t.Fatalf("traffic after reset = %+v, want enabled at 0/0", tr)
@@ -62,9 +77,8 @@ func TestResetClientTrafficEnabledEntryReadsOnlyTheDecisionProjection(t *testing
 	}
 }
 
-// A remote re-enable only rewrites settings; it must not materialize the full
-// inbound row after the projection chose that branch.
-func TestResetClientTrafficRemoteReenableReadsSettingsOnly(t *testing.T) {
+func TestResetClientTrafficRemoteReenableReadsSettingsTwice(t *testing.T) {
+	isolateResetReadTest(t)
 	setupBulkDB(t)
 	db := database.GetDB()
 	const email = "remote-reset@x"
@@ -93,14 +107,10 @@ func TestResetClientTrafficRemoteReenableReadsSettingsOnly(t *testing.T) {
 		}
 	})
 
-	wantProjection := []string{"id", "node_id", "settings"}
-	wantSettings := []string{"settings"}
-	if len(selects) != 2 || !slices.Equal(selects[0], wantProjection) || !slices.Equal(selects[1], wantSettings) {
-		t.Fatalf("inbound SELECTs = %v, want projection then settings only", selects)
+	if len(selects) != 2 || len(selects[0]) != 0 || !slices.Equal(selects[1], []string{"settings"}) {
+		t.Fatalf("inbound SELECTs = %v, want one full decision row then settings only", selects)
 	}
-	if c, _ := settingsClient(t, ib.Id, email); !c.Enable {
-		t.Fatal("remote re-enable left the stored entry off")
-	}
+	assertEnableEverywhere(t, &ClientService{}, &InboundService{}, ib.Id, email, true)
 	if tr := trafficOf(t, email); !tr.Enable || tr.Up != 0 || tr.Down != 0 {
 		t.Fatalf("traffic after remote reset = %+v, want enabled at 0/0", tr)
 	}
@@ -110,5 +120,37 @@ func TestResetClientTrafficRemoteReenableReadsSettingsOnly(t *testing.T) {
 	}
 	if !stored.ConfigDirty || stored.ConfigDirtyAt == 0 {
 		t.Fatalf("remote re-enable did not dirty the node: %+v", stored)
+	}
+}
+
+func TestResetClientTrafficLocalReenableReadsSettingsTwice(t *testing.T) {
+	isolateResetReadTest(t)
+	const email = "wg-reset-reads@x"
+	ib, probe := seedQuotaDisabledClient(t, 51843, model.WireGuard, model.Client{
+		Email: email, SubID: "sub-" + email, PublicKey: resetProbePeerKey,
+		AllowedIPs: []string{"10.0.0.9/32"}, KeepAlive: model.KeepAlivePtr(25),
+	})
+	svc := &InboundService{}
+
+	selects := captureInboundSelects(t, func() {
+		needRestart, err := svc.ResetClientTraffic(ib.Id, email)
+		if err != nil || needRestart {
+			t.Fatalf("ResetClientTraffic restart=%v, err=%v", needRestart, err)
+		}
+	})
+
+	probe.mu.Lock()
+	users, errs := probe.addUsers, probe.addErrs
+	probe.mu.Unlock()
+	if len(users) != 1 || errs[0] != nil || users[0]["publicKey"] != resetProbePeerKey {
+		t.Fatalf("core re-adds = %v, errors = %v, want one accepted WireGuard peer", users, errs)
+	}
+	assertEnableEverywhere(t, &ClientService{}, svc, ib.Id, email, true)
+	if tr := trafficOf(t, email); tr.Up != 0 || tr.Down != 0 {
+		t.Fatalf("traffic after local reset = %d/%d, want 0/0", tr.Up, tr.Down)
+	}
+
+	if len(selects) != 2 || len(selects[0]) != 0 || !slices.Equal(selects[1], []string{"settings"}) {
+		t.Fatalf("inbound SELECTs = %v, want one full decision row then settings only", selects)
 	}
 }
