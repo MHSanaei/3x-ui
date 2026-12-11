@@ -317,6 +317,7 @@ describe('InboundFormModal', () => {
       expect(post).toHaveBeenCalledWith(
         '/panel/api/inbounds/update/42',
         expect.objectContaining({ enable: false, port: 41234, protocol: 'vless' }),
+        { params: undefined },
       );
     });
   });
@@ -679,7 +680,7 @@ describe('VLESS fallback safety', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('removes legacy managed rules before saving active decryption', async () => {
+  it('requests legacy fallback removal in the same save as active decryption', async () => {
     vi.mocked(HttpUtil.get).mockResolvedValueOnce({
       success: true,
       msg: '',
@@ -698,13 +699,12 @@ describe('VLESS fallback safety', () => {
     await waitFor(() => expect(screen.getByDisplayValue('8080')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(primaryButton());
-    await waitFor(() =>
-      expect(post.mock.calls.map(([url]) => url)).toEqual([
-        '/panel/api/inbounds/42/fallbacks',
-        '/panel/api/inbounds/update/42',
-      ]),
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/inbounds/update/42',
+      expect.objectContaining({ protocol: 'vless' }),
+      { params: { clearFallbacks: true } },
     );
-    expect(post.mock.calls[0][1]).toEqual({ fallbacks: [] });
   });
 
   it('keeps the draft open when saving fallback rules fails', async () => {
