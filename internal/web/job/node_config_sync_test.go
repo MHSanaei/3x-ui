@@ -239,3 +239,45 @@ func TestNodeConfigCapacityLeavesAccountingAdmissionAvailable(t *testing.T) {
 		t.Fatal("configuration exceeded its admission cap")
 	}
 }
+
+// A disabled node keeps its dirty generation but must not pass scheduled config
+// admission; dispatchConfig skips it before any worker or poll state is created.
+func TestDisabledDirtyNodeConfigIsNotDispatched(t *testing.T) {
+	initNodeConfigSyncTestDB(t)
+	db := database.GetDB()
+	node := &model.Node{
+		Name: "disabled-dirty", Scheme: "http", Address: "127.0.0.1", Port: 1,
+		BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true, Enable: true,
+		Status: "online", ConfigDirty: true, ConfigDirtyAt: 7,
+	}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	node.Enable = false
+	mgr := runtime.NewManager(runtime.LocalDeps{})
+	job := NewNodeTrafficSyncJob()
+	t.Cleanup(job.Close)
+
+	job.dispatch.Lock()
+	job.dispatchConfig(mgr, []*model.Node{node}, time.Now())
+	configInFlight := job.configInFlight
+	_, admitted := job.configs[node.Id]
+	job.dispatch.Unlock()
+
+	if configInFlight != 0 {
+		t.Fatalf("disabled node started %d config workers", configInFlight)
+	}
+	if admitted {
+		t.Fatal("disabled node was admitted to config polling")
+	}
+	var stored model.Node
+	if err := db.First(&stored, node.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !stored.ConfigDirty || stored.ConfigDirtyAt != 7 {
+		t.Fatalf("disabled dispatch changed the dirty generation: %#v", stored)
+	}
+}
