@@ -1251,16 +1251,15 @@
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
       "configState": {
         "title": "Cấu hình",
-        "upToDate": "Đã cập nhật",
-        "applyFailed": "Áp dụng thất bại",
-        "upToDateTip": "Cấu hình đã cập nhật.",
+        "masterSyncClear": "Hàng đợi đồng bộ chính trống",
+        "xrayReport": "Báo cáo Xray",
+        "masterSyncClearTip": "Không có cấu hình đang chờ đồng bộ từ bảng điều khiển chính.",
         "pendingTip": "Cấu hình chờ đồng bộ.",
-        "applyFailedTip": "Áp dụng cấu hình thất bại: {reason}",
-        "applyFailedNoReasonTip": "Áp dụng cấu hình thất bại.",
         "disabledTip": "Nút đã tắt.",
         "offlineTip": "Nút ngoại tuyến.",
         "subNodeTip": "Nút con chỉ đọc.",
-        "noStateTip": "Chưa báo cáo trạng thái Xray."
+        "noStateTip": "Chưa báo cáo trạng thái Xray.",
+        "noSyncStateTip": "Chưa có báo cáo trạng thái đồng bộ."
       },
       "restartXray": "Khởi động lại Xray",
       "restartPanel": "Khởi động lại bảng điều khiển",

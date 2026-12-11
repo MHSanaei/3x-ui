@@ -1251,16 +1251,15 @@
       "configSyncPending": "همگام‌سازی پیکربندی در انتظار",
       "configState": {
         "title": "پیکربندی",
-        "upToDate": "به‌روز",
-        "applyFailed": "اعمال ناموفق",
-        "upToDateTip": "پیکربندی به‌روز است.",
+        "masterSyncClear": "صف همگام‌سازی پنل اصلی خالی است",
+        "xrayReport": "گزارش Xray",
+        "masterSyncClearTip": "هیچ پیکربندی در انتظار همگام‌سازی از پنل اصلی نیست.",
         "pendingTip": "پیکربندی در انتظار همگام‌سازی است.",
-        "applyFailedTip": "اعمال پیکربندی ناموفق بود: {reason}",
-        "applyFailedNoReasonTip": "اعمال پیکربندی ناموفق بود.",
         "disabledTip": "گره غیرفعال است.",
         "offlineTip": "گره آفلاین است.",
         "subNodeTip": "گره فرعی فقط‌خواندنی.",
-        "noStateTip": "وضعیت Xray گزارش نشده است."
+        "noStateTip": "وضعیت Xray گزارش نشده است.",
+        "noSyncStateTip": "وضعیت همگام‌سازی گزارش نشده است."
       },
       "restartXray": "راه‌اندازی مجدد Xray",
       "restartPanel": "راه‌اندازی مجدد پنل",

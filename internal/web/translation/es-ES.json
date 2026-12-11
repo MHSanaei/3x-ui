@@ -1251,16 +1251,15 @@
       "configSyncPending": "Sincronización de configuración pendiente",
       "configState": {
         "title": "Configuración",
-        "upToDate": "Actualizada",
-        "applyFailed": "Error al aplicar",
-        "upToDateTip": "Configuración actualizada.",
+        "masterSyncClear": "Sin sincronización pendiente del panel principal",
+        "xrayReport": "Informe de Xray",
+        "masterSyncClearTip": "No hay configuración pendiente de sincronizar desde el panel principal.",
         "pendingTip": "Configuración pendiente de sincronización.",
-        "applyFailedTip": "Error al aplicar la configuración: {reason}",
-        "applyFailedNoReasonTip": "Error al aplicar la configuración.",
         "disabledTip": "Nodo deshabilitado.",
         "offlineTip": "Nodo sin conexión.",
         "subNodeTip": "Subnodo de solo lectura.",
-        "noStateTip": "Estado de Xray no informado."
+        "noStateTip": "Estado de Xray no informado.",
+        "noSyncStateTip": "No se informó del estado de sincronización."
       },
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar panel",

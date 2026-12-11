@@ -1251,16 +1251,15 @@
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
       "configState": {
         "title": "Konfigurasi",
-        "upToDate": "Terbaru",
-        "applyFailed": "Gagal diterapkan",
-        "upToDateTip": "Konfigurasi terbaru.",
+        "masterSyncClear": "Sinkronisasi master kosong",
+        "xrayReport": "Laporan Xray",
+        "masterSyncClearTip": "Tidak ada konfigurasi yang menunggu sinkronisasi master.",
         "pendingTip": "Konfigurasi menunggu sinkronisasi.",
-        "applyFailedTip": "Gagal menerapkan konfigurasi: {reason}",
-        "applyFailedNoReasonTip": "Gagal menerapkan konfigurasi.",
         "disabledTip": "Node nonaktif.",
         "offlineTip": "Node offline.",
         "subNodeTip": "Sub-node hanya-baca.",
-        "noStateTip": "Status Xray belum dilaporkan."
+        "noStateTip": "Status Xray belum dilaporkan.",
+        "noSyncStateTip": "Status sinkronisasi tidak dilaporkan."
       },
       "restartXray": "Mulai ulang Xray",
       "restartPanel": "Mulai ulang panel",

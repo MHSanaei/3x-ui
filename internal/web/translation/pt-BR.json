@@ -1251,16 +1251,15 @@
       "configSyncPending": "Sincronização da configuração pendente",
       "configState": {
         "title": "Configuração",
-        "upToDate": "Atualizada",
-        "applyFailed": "Falha ao aplicar",
-        "upToDateTip": "Configuração atualizada.",
+        "masterSyncClear": "Sem sincronização pendente do painel principal",
+        "xrayReport": "Relato do Xray",
+        "masterSyncClearTip": "Não há configuração aguardando sincronização do painel principal.",
         "pendingTip": "Configuração pendente de sincronização.",
-        "applyFailedTip": "Falha ao aplicar a configuração: {reason}",
-        "applyFailedNoReasonTip": "Falha ao aplicar a configuração.",
         "disabledTip": "Nó desativado.",
         "offlineTip": "Nó offline.",
         "subNodeTip": "Subnó somente leitura.",
-        "noStateTip": "Estado do Xray não informado."
+        "noStateTip": "Estado do Xray não informado.",
+        "noSyncStateTip": "O estado da sincronização não foi informado."
       },
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar painel",

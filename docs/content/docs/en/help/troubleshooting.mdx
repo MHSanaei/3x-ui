@@ -75,14 +75,14 @@ A config test checks whether the core can load the candidate. The startup check 
 
 ## A node is online with configuration sync pending
 
-The **Configuration** column reports what the master knows about the configuration a node is running:
+The **Configuration** column separates the master's sync queue from reports received from a node:
 
-- **Up to date** — no configuration change is waiting in the master, the node is online, and its Xray is running with no reported apply error. A newly pushed change can still be applied by the node shortly after this state appears.
+- **Master sync clear** — the master reports no configuration waiting to sync to this direct node. This does not confirm that the node applied the configuration or is running the latest configuration.
 - **Config sync pending** — the master has unconfirmed configuration; it can appear while the node is offline or disabled, or when no running Xray state is reported.
-- **Apply failed** — the node is online with an Xray error, or its running core kept the previous configuration because the new one failed. Sub-nodes can show this from the Xray state their parent forwards. Hover or focus the tag for the reason; if changes are also waiting, the tooltip says so.
-- **Unknown** — no pending configuration is waiting, and the node is disabled, offline or not yet probed (the tooltip's reason names the state the row shows), is a sub-node without a reported Xray error, has no reported Xray state, or its Xray core is stopped rather than running — the reason then reads "Stopped." and the loud problem signal stays with the **Status** cell's "Online (Stopped)".
+- **Xray report** — an online, running Xray reported a problem, such as a held-back configuration after a failed restart. Hover or focus the tag for the reported reason; if master sync is also pending, the tooltip says so. Online sub-nodes can show reports forwarded by their parent.
+- **Unknown** — the state is unavailable, the node is disabled or offline, it is a sub-node without a running-core report, or its Xray core is stopped. A stopped core is also shown in **Status**; pending master sync remains visible separately.
 
-**Online** reports connectivity. **Config sync pending** means the master still has configuration to reconcile. Reachable nodes can carry traffic while a change is rejected or awaiting retry.
+**Online** reports connectivity, not successful application. An Xray process error appears in **Status** and does not by itself establish an apply failure. Older nodes may not report held-back errors; a missing report is not proof of success. Reachable nodes can carry traffic while a change is rejected or awaiting retry.
 Check the master's reconcile log for the inbound ID, desired wire revision, failure category and next retry time. Older nodes may return only an HTTP status. Current nodes can distinguish body-read, decompression, size and integrity errors.
 Fix the desired revision or the receiver-side cause. A changed inbound revision is eligible on the next reconcile tick. The master keeps retry delays for failed revisions in the current desired roster and resumes deferred work on the next tick, with time reserved for deleting obsolete inbounds. Traffic collection and reset delivery continue independently.
 

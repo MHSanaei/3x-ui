@@ -1251,16 +1251,15 @@
       "configSyncPending": "設定の同期を保留中",
       "configState": {
         "title": "設定",
-        "upToDate": "最新",
-        "applyFailed": "適用失敗",
-        "upToDateTip": "設定は最新です。",
+        "masterSyncClear": "マスター同期の待機なし",
+        "xrayReport": "Xray の報告",
+        "masterSyncClearTip": "マスター同期を待つ設定はありません。",
         "pendingTip": "設定の同期待ちです。",
-        "applyFailedTip": "設定の適用に失敗しました: {reason}",
-        "applyFailedNoReasonTip": "設定の適用に失敗しました。",
         "disabledTip": "ノードは無効です。",
         "offlineTip": "ノードはオフラインです。",
         "subNodeTip": "読み取り専用サブノード。",
-        "noStateTip": "Xray の状態は未報告です。"
+        "noStateTip": "Xray の状態は未報告です。",
+        "noSyncStateTip": "同期状態は報告されていません。"
       },
       "restartXray": "Xrayを再起動",
       "restartPanel": "パネルを再起動",

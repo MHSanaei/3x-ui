@@ -1251,16 +1251,15 @@
       "configSyncPending": "設定等待同步",
       "configState": {
         "title": "設定",
-        "upToDate": "已是最新",
-        "applyFailed": "套用失敗",
-        "upToDateTip": "設定已是最新。",
+        "masterSyncClear": "主面板同步佇列為空",
+        "xrayReport": "Xray 回報",
+        "masterSyncClearTip": "沒有設定等待從主面板同步。",
         "pendingTip": "設定等待同步。",
-        "applyFailedTip": "設定套用失敗：{reason}",
-        "applyFailedNoReasonTip": "設定套用失敗。",
         "disabledTip": "節點已停用。",
         "offlineTip": "節點離線。",
         "subNodeTip": "唯讀子節點。",
-        "noStateTip": "未回報 Xray 狀態。"
+        "noStateTip": "未回報 Xray 狀態。",
+        "noSyncStateTip": "未回報同步狀態。"
       },
       "restartXray": "重新啟動 Xray",
       "restartPanel": "重新啟動面板",

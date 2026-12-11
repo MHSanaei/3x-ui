@@ -1251,16 +1251,15 @@
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
       "configState": {
         "title": "Yapılandırma",
-        "upToDate": "Güncel",
-        "applyFailed": "Uygulama başarısız",
-        "upToDateTip": "Yapılandırma güncel.",
+        "masterSyncClear": "Ana panel eşitleme kuyruğu boş",
+        "xrayReport": "Xray bildirimi",
+        "masterSyncClearTip": "Ana panel eşitlemesini bekleyen yapılandırma yok.",
         "pendingTip": "Yapılandırma eşitleme bekliyor.",
-        "applyFailedTip": "Yapılandırma uygulanamadı: {reason}",
-        "applyFailedNoReasonTip": "Yapılandırma uygulanamadı.",
         "disabledTip": "Düğüm devre dışı.",
         "offlineTip": "Düğüm çevrimdışı.",
         "subNodeTip": "Salt okunur alt düğüm.",
-        "noStateTip": "Xray durumu bildirilmedi."
+        "noStateTip": "Xray durumu bildirilmedi.",
+        "noSyncStateTip": "Eşitleme durumu bildirilmedi."
       },
       "restartXray": "Xray yeniden başlat",
       "restartPanel": "Paneli yeniden başlat",

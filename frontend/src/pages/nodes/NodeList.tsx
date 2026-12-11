@@ -315,7 +315,7 @@ function HealthStatus({
               </div>
             </dl>
           )}
-          {node.xrayState && (
+          {status === 'online' && node.xrayState && (
             <div>
               {t('pages.nodes.xrayVersion')} · {node.xrayState}
             </div>
@@ -355,18 +355,12 @@ type ConfigStatusFields = Pick<
   'status' | 'enable' | 'transitive' | 'xrayState' | 'xrayError' | 'configDirty'
 >;
 
-// holdBack's seeded "config apply failed: …"-style prefixes stutter inside the pinned reason
-// template; strip at composition only — the Status icon and notifications keep the raw string.
-const SEEDED_APPLY_REASON_PREFIX = /^(?:config (?:appl(?:y|ied) failed|refused):\s*)+/i;
-
-// Apply failed wins over pending: a node that rejected the config still has
-// a dirty revision waiting, and both facts matter to the operator.
 function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   const { t } = useTranslation();
   const status = effectiveStatus(node);
   const xs = (node.xrayState || '').toLowerCase().trim();
   const reason = (node.xrayError || '').trim();
-  const applyFailed = status === 'online' && (xs === 'error' || (xs === 'running' && !!reason));
+  const hasReport = status === 'online' && xs === 'running' && !!reason;
 
   // The Unknown reason names the state the row shows: one rule feeds both ladders
   // so the disabled and offline explanations cannot diverge again.
@@ -378,20 +372,15 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
         : t('pages.nodes.configState.noStateTip');
   // A stopped core did report its state ("stop"), so the reason names it, in both ladders.
   const stoppedTip = xs === 'stop' ? `${t('pages.nodes.statusValues.xrayStopped')}.` : null;
-  const cleanReason = reason.replace(SEEDED_APPLY_REASON_PREFIX, '');
-  const failedDetail = cleanReason
-    ? t('pages.nodes.configState.applyFailedTip', { reason: cleanReason })
-    : t('pages.nodes.configState.applyFailedNoReasonTip');
-
   let label: string;
   let color: string | undefined;
   let details: string[];
   if (node.transitive) {
     const subNodeTip = t('pages.nodes.configState.subNodeTip');
-    if (applyFailed) {
-      label = t('pages.nodes.configState.applyFailed');
+    if (hasReport) {
+      label = t('pages.nodes.configState.xrayReport');
       color = 'error';
-      details = [failedDetail, subNodeTip];
+      details = [reason, subNodeTip];
     } else if (status !== 'online') {
       label = t('pages.nodes.statusValues.unknown');
       details = [notOnlineTip];
@@ -399,10 +388,10 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
       label = t('pages.nodes.statusValues.unknown');
       details = [stoppedTip ?? subNodeTip];
     }
-  } else if (applyFailed) {
-    label = t('pages.nodes.configState.applyFailed');
+  } else if (hasReport) {
+    label = t('pages.nodes.configState.xrayReport');
     color = 'error';
-    details = [failedDetail];
+    details = [reason];
     if (node.configDirty) details.push(t('pages.nodes.configState.pendingTip'));
   } else if (node.configDirty) {
     label = t('pages.nodes.configSyncPending');
@@ -411,13 +400,17 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   } else if (status !== 'online') {
     label = t('pages.nodes.statusValues.unknown');
     details = [notOnlineTip];
-  } else if (xs === 'running') {
-    label = t('pages.nodes.configState.upToDate');
-    color = 'success';
-    details = [t('pages.nodes.configState.upToDateTip')];
+  } else if (xs === 'stop') {
+    label = t('pages.nodes.statusValues.unknown');
+    details = [`${t('pages.nodes.statusValues.xrayStopped')}.`];
+  } else if (node.configDirty === false) {
+    label = t('pages.nodes.configState.masterSyncClear');
+    details = [t('pages.nodes.configState.masterSyncClearTip')];
   } else {
     label = t('pages.nodes.statusValues.unknown');
-    details = [stoppedTip ?? t('pages.nodes.configState.noStateTip')];
+    details = [
+      xs ? t('pages.nodes.configState.noSyncStateTip') : t('pages.nodes.configState.noStateTip'),
+    ];
   }
 
   const ariaLabel = `${label}. ${details.join(' ')}`;

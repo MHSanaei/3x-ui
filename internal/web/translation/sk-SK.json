@@ -1378,16 +1378,15 @@
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
       "configState": {
         "title": "Konfigurácia",
-        "upToDate": "Aktuálna",
-        "applyFailed": "Aplikácia zlyhala",
-        "upToDateTip": "Konfigurácia je aktuálna.",
+        "masterSyncClear": "Synchronizácia z hlavného panelu je čistá",
+        "xrayReport": "Hlásenie Xray",
+        "masterSyncClearTip": "Žiadna konfigurácia nečaká na synchronizáciu z hlavného panelu.",
         "pendingTip": "Konfigurácia čaká na synchronizáciu.",
-        "applyFailedTip": "Aplikácia konfigurácie zlyhala: {reason}",
-        "applyFailedNoReasonTip": "Aplikácia konfigurácie zlyhala.",
         "disabledTip": "Uzol je vypnutý.",
         "offlineTip": "Uzol je offline.",
         "subNodeTip": "Poduzol iba na čítanie.",
-        "noStateTip": "Stav Xray nebol nahlásený."
+        "noStateTip": "Stav Xray nebol nahlásený.",
+        "noSyncStateTip": "Stav synchronizácie nebol nahlásený."
       },
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",

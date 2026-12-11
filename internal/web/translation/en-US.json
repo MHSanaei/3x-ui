@@ -1378,16 +1378,15 @@
       "configSyncPending": "Config sync pending",
       "configState": {
         "title": "Configuration",
-        "upToDate": "Up to date",
-        "applyFailed": "Apply failed",
-        "upToDateTip": "Configuration is up to date.",
+        "masterSyncClear": "Master sync clear",
+        "xrayReport": "Xray report",
+        "masterSyncClearTip": "No configuration is waiting for master sync.",
         "pendingTip": "Configuration is waiting to sync.",
-        "applyFailedTip": "Configuration apply failed: {reason}",
-        "applyFailedNoReasonTip": "Configuration apply failed.",
         "disabledTip": "Node disabled.",
         "offlineTip": "Node offline.",
         "subNodeTip": "Read-only sub-node.",
-        "noStateTip": "No Xray state reported."
+        "noStateTip": "No Xray state reported.",
+        "noSyncStateTip": "No sync state reported."
       },
       "restartXray": "Restart Xray",
       "restartPanel": "Restart Panel",

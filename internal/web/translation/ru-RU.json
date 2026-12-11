@@ -1251,16 +1251,15 @@
       "configSyncPending": "Ожидается синхронизация конфигурации",
       "configState": {
         "title": "Конфигурация",
-        "upToDate": "Актуально",
-        "applyFailed": "Ошибка применения",
-        "upToDateTip": "Конфигурация актуальна.",
+        "masterSyncClear": "Очередь главной панели пуста",
+        "xrayReport": "Сообщение Xray",
+        "masterSyncClearTip": "Нет конфигурации, ожидающей синхронизации с главной панелью.",
         "pendingTip": "Конфигурация ожидает синхронизации.",
-        "applyFailedTip": "Применение конфигурации не удалось: {reason}",
-        "applyFailedNoReasonTip": "Применение конфигурации не удалось.",
         "disabledTip": "Узел отключён.",
         "offlineTip": "Узел не в сети.",
         "subNodeTip": "Подузел только для чтения.",
-        "noStateTip": "Состояние Xray не получено."
+        "noStateTip": "Состояние Xray не получено.",
+        "noSyncStateTip": "Состояние синхронизации не получено."
       },
       "restartXray": "Перезапустить Xray",
       "restartPanel": "Перезапустить панель",
