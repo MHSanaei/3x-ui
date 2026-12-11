@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -633,5 +635,116 @@ func TestTrafficWriterPresenceFairAdmissionAndCoalescing(t *testing.T) {
 	mu.Unlock()
 	if !slices.Equal(got, want) {
 		t.Fatalf("fair admission order = %v, want %v", got, want)
+	}
+}
+
+func TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "writer-fetch-fairness.db"))
+	db := database.GetDB()
+	client := model.ClientRecord{Email: "sub-fair@test", SubID: "sub-fair", Enable: true}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&xray.ClientTraffic{InboundId: 1, Email: client.Email, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&client, client.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	startSerializedWriter(t)
+
+	var mu sync.Mutex
+	var order []string
+	record := func(label string) {
+		mu.Lock()
+		order = append(order, label)
+		mu.Unlock()
+	}
+	flushed := make(chan int64, 4)
+	twMu.Lock()
+	twAdmission.fetches.sample = func(row persistedSubscriptionFetch, _ time.Duration) {
+		record("fetch")
+		flushed <- row.LastSubFetch
+	}
+	twMu.Unlock()
+
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	holder := make(chan error, 1)
+	go func() {
+		holder <- submitTrafficWriteBackground(func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, started, "holder did not enter writer")
+
+	// Queue combined accounting + presence backlog AND a subscription fetch flush.
+	bgDone := make([]chan error, 3)
+	for i := range bgDone {
+		ch := make(chan error, 1)
+		bgDone[i] = ch
+		label := fmt.Sprintf("bg-%d", i+1)
+		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, true); err != nil || !queued {
+			t.Fatalf("queue %s: %t %v", label, queued, err)
+		}
+	}
+	pDone := make([]chan error, 3)
+	for i := range pDone {
+		ch := make(chan error, 1)
+		pDone[i] = ch
+		nodeID := i + 1
+		label := fmt.Sprintf("presence-%d", nodeID)
+		go func() {
+			ch <- submitTrafficWritePresenceContext(t.Context(), nodeID, 1, func() error {
+				record(label)
+				return nil
+			})
+		}()
+	}
+	for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	if twPresenceQueue.len() != 3 {
+		t.Fatalf("presence queue len = %d, want 3", twPresenceQueue.len())
+	}
+
+	observedAt := time.Now().UnixMilli()
+	id := SubscriptionFetchIdentity{ClientID: client.Id, Revision: client.SnapshotRevision, SubID: client.SubID, Email: client.Email}
+	if admitted := QueueSubscriptionFetch(t.Context(), database.ConnectionGeneration(), []SubscriptionFetchIdentity{id}, observedAt, 0); admitted != client.Id {
+		t.Fatalf("QueueSubscriptionFetch = %d, want %d", admitted, client.Id)
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	if err := waitTrafficWriterErr(t, holder); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case gotAt := <-flushed:
+		if gotAt != observedAt {
+			t.Fatalf("flushed LastSubFetch = %d, want %d", gotAt, observedAt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("subscription fetch flush was starved by combined presence and accounting load")
+	}
+	for _, ch := range append(bgDone, pDone...) {
+		if err := waitTrafficWriterErr(t, ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	got := slices.Clone(order)
+	mu.Unlock()
+	fetchIdx := slices.Index(got, "fetch")
+	if fetchIdx < 0 || fetchIdx > 2 {
+		t.Fatalf("fetch flush ran too late under combined load (idx=%d): %v", fetchIdx, got)
+	}
+	twMu.Lock()
+	dropped := twAdmission.fetches.stats.dropped
+	twMu.Unlock()
+	if dropped != 0 {
+		t.Fatalf("subscription fetch stats.dropped = %d, want 0", dropped)
 	}
 }

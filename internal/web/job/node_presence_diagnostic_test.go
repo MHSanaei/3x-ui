@@ -117,6 +117,29 @@ func TestNodePresenceDiagnosticSustainedWarningAndRecovery(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("single_failure_after_legacy_downgrade_or_probe_gap_stays_silent", func(t *testing.T) {
+		t0 := time.Unix(7000, 0)
+		// Downgraded peer: old lastComplete must not make one later legacy failure look sustained.
+		downgraded := presenceLogState{}
+		downgraded.observe(t0, service.NodePresenceAttempt{Phase: "publish", Outcome: xray.PresenceComplete, SampleAt: t0})
+		downgraded.observe(t0.Add(5*time.Second), service.NodePresenceAttempt{Phase: "legacy_publish", Outcome: xray.PresenceLegacyAllowed})
+		legacyFail := service.NodePresenceAttempt{Phase: "legacy_writer_wait", Outcome: "deadline"}
+		if level, _ := downgraded.observe(t0.Add(2*time.Minute), legacyFail); level == presenceLogWarning {
+			t.Fatalf("single failure after legacy downgrade raised sustained warning: %v", level)
+		}
+
+		// Large fleet probe gap >15s: first failure stays silent, second consecutive warns.
+		gapped := presenceLogState{}
+		gapped.observe(t0, service.NodePresenceAttempt{Phase: "publish", Outcome: xray.PresenceComplete, SampleAt: t0})
+		fail := service.NodePresenceAttempt{Phase: "writer_wait", Outcome: "deadline"}
+		if level, _ := gapped.observe(t0.Add(20*time.Second), fail); level != presenceLogNone {
+			t.Fatalf("first failure after probe gap warned immediately: %v", level)
+		}
+		if level, status := gapped.observe(t0.Add(25*time.Second), fail); level != presenceLogWarning || status != "degraded" {
+			t.Fatalf("second consecutive failure after probe gap = (%v, %q), want (warning, degraded)", level, status)
+		}
+	})
 }
 
 func TestNodePresenceDiagnosticResetsWithEnrollment(t *testing.T) {

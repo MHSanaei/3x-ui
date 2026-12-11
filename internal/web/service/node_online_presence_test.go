@@ -471,7 +471,7 @@ func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
 					}
 				}
 			case "cloned_guid":
-				clone := model.Node{Name: "clone-peer", Address: "127.0.0.2", Port: 2096, Enable: true, Status: "online", Guid: node.Guid}
+				clone := model.Node{Id: 2, Name: "clone-peer", Address: "127.0.0.2", Port: 2096, Enable: true, Status: "online", Guid: node.Guid}
 				seedNodeRow(t, db, &clone)
 			case "alias_change":
 				remote.ForgetInbound("n1-own")

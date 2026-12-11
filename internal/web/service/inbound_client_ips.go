@@ -402,6 +402,10 @@ func (s *InboundService) PruneStaleClientIps() error {
 	return pruneStaleNodeClientIps(cutoff)
 }
 
+func isPostgresText(s string) bool {
+	return strings.IndexByte(s, 0) < 0 && utf8.ValidString(s)
+}
+
 // nodeAttachedEmailSubset checks exact reported identities in one statement.
 func nodeAttachedEmailSubset(db *gorm.DB, nodeID int, candidates []string) (map[string]struct{}, error) {
 	if len(candidates) == 0 {
@@ -411,7 +415,7 @@ func nodeAttachedEmailSubset(db *gorm.DB, nodeID int, candidates []string) (map[
 	wanted := make(map[string]struct{}, len(candidates))
 	binarySQLite := false
 	for _, email := range candidates {
-		if strings.IndexByte(email, 0) >= 0 || !utf8.ValidString(email) {
+		if !isPostgresText(email) {
 			// PostgreSQL text cannot contain these bytes; SQLite may already store them.
 			if postgres {
 				continue

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -460,7 +459,7 @@ func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodeP
 func filterPostgresText(items []string) []string {
 	var filtered []string
 	for i, s := range items {
-		if strings.IndexByte(s, 0) >= 0 || !utf8.ValidString(s) {
+		if !isPostgresText(s) {
 			if filtered == nil {
 				filtered = make([]string, i, len(items))
 				copy(filtered, items[:i])

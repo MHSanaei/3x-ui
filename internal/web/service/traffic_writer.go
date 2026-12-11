@@ -21,6 +21,13 @@ const (
 	trafficWriterPresenceAdminBudget = 2
 )
 
+const (
+	writerBgPresence uint8 = iota
+	writerBgAccounting
+	writerBgFetches
+	writerBgLaneCount
+)
+
 var errPresenceWriteSuperseded = errors.New("presence write superseded")
 
 type trafficWriteRequest struct {
@@ -222,14 +229,14 @@ func trafficWriterQueueLen() int {
 }
 
 // One goroutine serves all lanes so no two serialized writes overlap (#6035, #7446).
-// Presence gets bounded fair admission without starving admin or accounting writes.
+// Presence, accounting, and fetch flushes share non-admin turns round-robin.
 func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWriteRequest, presence *presenceWriteQueue, fetches *subscriptionFetchQueue, done chan struct{}) {
 	defer close(done)
 	defer func() {
 		drainTrafficWriter(adminQueue, bgQueue, presence)
 		_ = safeApply(fetches.flush)
 	}()
-	preferAccounting := false
+	bgTurn := writerBgPresence
 	adminStreak := 0
 	for {
 		if ctx.Err() != nil {
@@ -239,7 +246,7 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWrit
 			if req := presence.pop(); req != nil {
 				req.done <- safeApply(req.apply)
 				adminStreak = 0
-				preferAccounting = true
+				bgTurn = writerBgFetches
 				continue
 			}
 		}
@@ -257,26 +264,8 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWrit
 		default:
 		}
 		adminStreak = 0
-		if preferAccounting {
-			select {
-			case req := <-bgQueue:
-				req.done <- safeApply(req.apply)
-				preferAccounting = false
-				continue
-			default:
-			}
-		}
-		if req := presence.pop(); req != nil {
-			req.done <- safeApply(req.apply)
-			preferAccounting = true
+		if runNextTrafficWriterBackgroundTurn(&bgTurn, bgQueue, presence, fetches) {
 			continue
-		}
-		select {
-		case <-fetches.wake:
-			_ = safeApply(fetches.flush)
-			preferAccounting = true
-			continue
-		default:
 		}
 		select {
 		case <-ctx.Done():
@@ -289,16 +278,46 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWrit
 		case <-presence.wake:
 			if req := presence.pop(); req != nil {
 				req.done <- safeApply(req.apply)
-				preferAccounting = true
+				bgTurn = writerBgAccounting
 			}
 		case req := <-bgQueue:
 			req.done <- safeApply(req.apply)
-			preferAccounting = false
+			bgTurn = writerBgFetches
 		case <-fetches.wake:
 			_ = safeApply(fetches.flush)
-			preferAccounting = true
+			bgTurn = writerBgPresence
 		}
 	}
+}
+
+func runNextTrafficWriterBackgroundTurn(bgTurn *uint8, bgQueue chan *trafficWriteRequest, presence *presenceWriteQueue, fetches *subscriptionFetchQueue) bool {
+	for offset := range writerBgLaneCount {
+		switch (*bgTurn + offset) % writerBgLaneCount {
+		case writerBgPresence:
+			if req := presence.pop(); req != nil {
+				req.done <- safeApply(req.apply)
+				*bgTurn = writerBgAccounting
+				return true
+			}
+		case writerBgAccounting:
+			select {
+			case req := <-bgQueue:
+				req.done <- safeApply(req.apply)
+				*bgTurn = writerBgFetches
+				return true
+			default:
+			}
+		case writerBgFetches:
+			select {
+			case <-fetches.wake:
+				_ = safeApply(fetches.flush)
+				*bgTurn = writerBgPresence
+				return true
+			default:
+			}
+		}
+	}
+	return false
 }
 
 // drainTrafficWriter finishes every request already queued on shutdown so no

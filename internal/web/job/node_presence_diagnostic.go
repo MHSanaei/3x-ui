@@ -33,6 +33,7 @@ type presenceLogState struct {
 	lastWarn        time.Time
 	lastComplete    time.Time
 	firstFailureAt  time.Time
+	failureStreak   int
 	lastFailure     presenceFailure
 	omittedSinceLog bool
 	warned          bool
@@ -49,8 +50,11 @@ func (s *presenceLogState) observe(now time.Time, a service.NodePresenceAttempt)
 	case xray.PresenceComplete, xray.PresenceLegacyAllowed:
 		if a.Outcome == xray.PresenceComplete {
 			s.lastComplete = a.SampleAt
+		} else {
+			s.lastComplete = time.Time{}
 		}
 		s.firstFailureAt = time.Time{}
+		s.failureStreak = 0
 		if !s.lastFailure.at.IsZero() && s.lastFailure.recoveredAt.IsZero() {
 			s.lastFailure.recoveredAt = now
 		}
@@ -65,10 +69,11 @@ func (s *presenceLogState) observe(now time.Time, a service.NodePresenceAttempt)
 	default:
 		s.omittedSinceLog = true
 		s.lastFailure = presenceFailure{attempt: a, at: now}
+		s.failureStreak++
 		if s.firstFailureAt.IsZero() {
 			s.firstFailureAt = now
 		}
-		sustained := (!s.lastComplete.IsZero() && now.Sub(s.lastComplete) >= xray.NodeOnlineMaxAge) ||
+		sustained := (s.failureStreak >= 2 && !s.lastComplete.IsZero() && now.Sub(s.lastComplete) >= xray.NodeOnlineMaxAge) ||
 			now.Sub(s.firstFailureAt) >= xray.NodeOnlineMaxAge
 		if sustained {
 			state := "degraded"
