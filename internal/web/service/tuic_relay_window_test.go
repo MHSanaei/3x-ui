@@ -65,7 +65,7 @@ func TestTuicUnconfirmedRollbackRetainsPossibleRelayGrant(t *testing.T) {
 		switch req.(type) {
 		case *command.RemoveInboundRequest:
 			if removals.Add(1) == 1 {
-				return &command.RemoveInboundResponse{}, nil
+				return nil, status.Error(codes.Unknown, "common: not enough information for making a decision")
 			}
 			return nil, status.Error(codes.Unavailable, "handler not found")
 		case *command.AddInboundRequest:

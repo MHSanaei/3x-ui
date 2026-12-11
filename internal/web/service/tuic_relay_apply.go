@@ -12,9 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -288,11 +285,8 @@ func replaceTuicRelaySet(process *xray.Process, api *xray.XrayAPI, changes []xra
 		if inbound == nil || removed[inbound.Tag] {
 			continue
 		}
-		if err := api.DelInbound(inbound.Tag); err != nil {
-			code := status.Code(err)
-			if (code != codes.Unknown && code != codes.NotFound) || !xray.IsMissingHandlerErr(err) {
-				return err
-			}
+		if err := api.DelInbound(inbound.Tag); err != nil && !xray.HandlerRemovalConfirmed(err) {
+			return err
 		}
 		process.ForgetInboundAuthorization(inbound.Tag)
 		removed[inbound.Tag] = true
