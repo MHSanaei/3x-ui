@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
@@ -107,5 +108,28 @@ func TestShadowsocksRealityBuildsConfigAndRejectsUDP(t *testing.T) {
 	unsafe.Settings = `{"method":"aes-256-gcm","password":"server-pass","network":"tcp,udp","clients":[{"email":"ss2@example.test","password":"client-pass","enable":true}]}`
 	if _, _, err := (&InboundService{}).AddInbound(&unsafe); err == nil || !strings.Contains(err.Error(), `settings.network="tcp"`) {
 		t.Fatalf("unsafe AddInbound error = %v, want settings.network rejection", err)
+	}
+}
+
+func TestBuildInboundForNodePushPreservesShadowsocksReality(t *testing.T) {
+	setupConflictDB(t)
+	in := &model.Inbound{
+		Tag: "ss-reality-push", Enable: true, Listen: "127.0.0.1", Port: 28445, Protocol: model.Shadowsocks,
+		Settings:       `{"method":"2022-blake3-aes-256-gcm","password":"MDEyMzQ1Njc4OWFiY2RlZg==","network":"tcp","clients":[{"email":"push@example.test","password":"Y2xpZW50LWtleS0xMjM0NQ==","enable":true}]}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com:443","serverNames":["example.com"],"privateKey":"8MrL03n4XEIx7IsSQNMLxT5-U5qM4OHHRLzg3PtzTGU","shortIds":["abcd1234"],"settings":{"publicKey":"OaCrLb0Nu4-5QTc24uU4lIBj1psx2QTKywV5bPY_xDg","fingerprint":"chrome","spiderX":"/"}}}`,
+	}
+	built, err := (&InboundService{}).buildInboundForNodePush(database.GetDB(), in)
+	if err != nil {
+		t.Fatalf("buildInboundForNodePush: %v", err)
+	}
+	var stream map[string]any
+	if err := json.Unmarshal([]byte(built.StreamSettings), &stream); err != nil {
+		t.Fatalf("decode pushed stream: %v", err)
+	}
+	if stream["security"] != "reality" || stream["network"] != "tcp" {
+		t.Fatalf("pushed stream = %#v, want reality/tcp", stream)
+	}
+	if !strings.Contains(built.Settings, `"network":"tcp"`) {
+		t.Fatalf("pushed settings lost the TCP-only listener: %s", built.Settings)
 	}
 }
