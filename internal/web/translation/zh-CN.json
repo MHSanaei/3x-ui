@@ -1854,6 +1854,8 @@
       "subHwidRejectWithConfigDesc": "缺少 HWID 或达到设备上限时，返回 HTTP 200 和不可用节点，而非 404。兼容的应用可在更新时替换已保存的节点；已复制的配置仍然有效。删除设备会释放名额，但不会永久封禁该设备。",
       "subInfoNodeEnable": "独立信息配置 / 提示节点",
       "subInfoNodeEnableDesc": "启用后，备注及剩余流量/天数将作为单独的 SOCKS 提示配置显示在顶部；过期或流量耗尽时仅返回状态提示。",
+      "subShowDevices": "在订阅页显示设备",
+      "subShowDevicesDesc": "在订阅页显示设备卡片，列出最近的连接 IP 地址。默认关闭；仅在希望订阅者查看账号使用地点时开启。",
       "subExpiredTemplate": "过期提示模板",
       "subExpiredTemplateDesc": "用户订阅过期时提示配置的备注模板。",
       "subTrafficDepletedTemplate": "流量耗尽模板",

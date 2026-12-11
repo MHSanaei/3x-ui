@@ -236,6 +236,17 @@ export default function SubscriptionGeneralTab({
 
               <SettingListItem
                 paddings="small"
+                title={t('pages.settings.subShowDevices')}
+                description={t('pages.settings.subShowDevicesDesc')}
+              >
+                <Switch
+                  checked={allSetting.subShowDevices}
+                  onChange={(v) => updateSetting({ subShowDevices: v })}
+                />
+              </SettingListItem>
+
+              <SettingListItem
+                paddings="small"
                 title={t('pages.settings.subCalendarExpireInclusive')}
                 description={t('pages.settings.subCalendarExpireInclusiveDesc')}
               >

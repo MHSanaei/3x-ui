@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,6 +40,10 @@ const (
 
 	// The sub page device card never lists more than this many addresses.
 	maxSubPageDevices = 20
+
+	// Above this many addresses a sub's device scan is skipped entirely: the
+	// tracker query would stall a page render for shared/huge subscriptions.
+	maxSubPageDeviceEmails = 500
 )
 
 // subDevice is one address on the sub page's device card; lastSeen is unix
@@ -738,11 +743,8 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	c.Data(http.StatusOK, "text/html; charset=utf-8", out)
 }
 
-// subPageContext builds the shared view-model map: the template context for
-// custom sub themes, the window.__SUB_PAGE_DATA__ payload the SPA reads, and
-// (without links) the ?format=info JSON body. The panel's "Calendar Type"
-// setting decides whether dates render Gregorian or Jalali — surfaced here so
-// consumers match the rest of the panel without a round-trip.
+// subPageContext builds the template context, the SPA's window.__SUB_PAGE_DATA__
+// payload and the ?format=info JSON body, dates in the panel's calendar type.
 func (a *SUBController) subPageContext(page PageData) map[string]any {
 	datepicker, _ := a.settingService.GetDatepicker()
 	if datepicker == "" {
@@ -751,7 +753,7 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 	subUpdates, _ := a.settingService.GetSubUpdates()
 	updateHours, _ := strconv.Atoi(subUpdates)
 
-	return map[string]any{
+	data := map[string]any{
 		"sId":           page.SId,
 		"enabled":       page.Enabled,
 		"isOnline":      page.IsOnline,
@@ -777,15 +779,20 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"linkRemarks":   page.LinkRemarks,
 		"datepicker":    datepicker,
 		"announce":      page.SubAnnounce,
-		"devices":       a.recentDevices(page.Emails),
 	}
+	// A sub link is a shared bearer secret, so connection IPs ship only when
+	// the admin explicitly opted the device card in.
+	if showDevices, _ := a.settingService.GetSubShowDevices(); showDevices {
+		data["devices"] = a.recentDevices(page.Emails)
+	}
+	return data
 }
 
-// recentDevices merges the IP-limit tracker's InboundClientIps rows for the
-// subscription's emails into the newest-first address list the sub page's
-// device card renders. A read or parse failure degrades to no list.
+// recentDevices merges the IP-limit tracker's rows for the subscription's
+// emails into the newest-first list; unreadable or invalid rows are dropped.
 func (a *SUBController) recentDevices(emails []string) []subDevice {
-	if len(emails) == 0 {
+	// Scanning a huge subscription's rows would stall every page render.
+	if len(emails) == 0 || len(emails) > maxSubPageDeviceEmails {
 		return nil
 	}
 	var rows []model.InboundClientIps
@@ -801,11 +808,17 @@ func (a *SUBController) recentDevices(emails []string) []subDevice {
 			continue
 		}
 		for _, entry := range entries {
-			if entry.IP == "" {
+			if entry.Timestamp <= 0 {
 				continue
 			}
-			if prev, ok := seen[entry.IP]; !ok || entry.Timestamp > prev {
-				seen[entry.IP] = entry.Timestamp
+			ip := net.ParseIP(entry.IP)
+			if ip == nil {
+				continue
+			}
+			// Canonical form so IPv6 spellings dedupe to one device.
+			key := ip.String()
+			if prev, ok := seen[key]; !ok || entry.Timestamp > prev {
+				seen[key] = entry.Timestamp
 			}
 		}
 	}

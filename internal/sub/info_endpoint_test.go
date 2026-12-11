@@ -130,12 +130,40 @@ func TestSubInfoEndpoint_HTMLPageStillWinsWithoutFormatParam(t *testing.T) {
 	}
 }
 
+// setSubShowDevices flips the device-card opt-in for the current test DB.
+// Absent row reads as off, matching the setting's default.
+func setSubShowDevices(t *testing.T, enabled bool) {
+	t.Helper()
+	db := database.GetDB()
+	if err := db.Where("key = ?", "subShowDevices").Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("clear subShowDevices: %v", err)
+	}
+	if !enabled {
+		return
+	}
+	if err := db.Create(&model.Setting{Key: "subShowDevices", Value: "true"}).Error; err != nil {
+		t.Fatalf("set subShowDevices: %v", err)
+	}
+}
+
+func seedTrackerIP(t *testing.T, email, ip string, ts int64) {
+	t.Helper()
+	ips, err := model.MarshalClientIpEntries([]model.ClientIpEntry{{IP: ip, Timestamp: ts}})
+	if err != nil {
+		t.Fatalf("marshal entries: %v", err)
+	}
+	if err := database.GetDB().Create(&model.InboundClientIps{ClientEmail: email, Ips: ips}).Error; err != nil {
+		t.Fatalf("seed ip row: %v", err)
+	}
+}
+
 // The sub page's device card lists the addresses the account recently
 // connected from, newest first, from the IP-limit tracker's InboundClientIps
 // rows. Empty addresses are skipped and the list is capped at 20 entries.
 func TestSubInfoEndpoint_ListsRecentDevicesNewestFirst(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	initSubDB(t)
+	setSubShowDevices(t, true)
 	seedInfoEndpointSub(t, "dev-sub", "dev@x")
 	ips, err := model.MarshalClientIpEntries([]model.ClientIpEntry{
 		{IP: "203.0.113.9", Timestamp: 1_700_000_100},
@@ -182,6 +210,7 @@ func TestSubInfoEndpoint_ListsRecentDevicesNewestFirst(t *testing.T) {
 func TestSubInfoEndpoint_CapsDeviceListAtTwenty(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	initSubDB(t)
+	setSubShowDevices(t, true)
 	seedInfoEndpointSub(t, "cap-sub", "cap@x")
 	entries := make([]model.ClientIpEntry, 0, 25)
 	for i := 0; i < 25; i++ {
@@ -329,5 +358,114 @@ func TestSubPage_MtprotoRowCarriesInboundRemark(t *testing.T) {
 	}
 	if len(page.LinkRemarks) != len(want) || page.LinkRemarks[0] != want[0] || page.LinkRemarks[1] != want[1] {
 		t.Fatalf("linkRemarks = %q, want %q for links %q", page.LinkRemarks, want, page.Links)
+	}
+}
+
+// fetchInfo returns the ?format=info JSON body for subID on a fresh router.
+func fetchInfo(t *testing.T, subID string) map[string]any {
+	t.Helper()
+	router := gin.New()
+	NewSUBController(router.Group("/"))
+	req := httptest.NewRequest(http.MethodGet, "/sub/"+subID+"?format=info", nil)
+	req.Host = "sub.example.com"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var info map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+		t.Fatalf("body is not valid JSON: %v; body=%s", err, w.Body.String())
+	}
+	return info
+}
+
+// A subscription link is a shared bearer secret, so the device card is opt-in:
+// with subShowDevices off the payload must carry no `devices` key at all.
+func TestSubInfoEndpoint_DevicesAreOptIn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	seedInfoEndpointSub(t, "opt-sub", "opt@x")
+	seedTrackerIP(t, "opt@x", "203.0.113.9", 1_700_000_100)
+
+	setSubShowDevices(t, false)
+	if _, present := fetchInfo(t, "opt-sub")["devices"]; present {
+		t.Fatal("devices must be absent while subShowDevices is off")
+	}
+
+	setSubShowDevices(t, true)
+	info := fetchInfo(t, "opt-sub")
+	devices, ok := info["devices"].([]any)
+	if !ok || len(devices) != 1 {
+		t.Fatalf("devices = %v, want the seeded address once subShowDevices is on", info["devices"])
+	}
+}
+
+// Garbage rows from the tracker must never reach subscribers: non-IP text and
+// non-positive timestamps are dropped, and IPv6 spellings dedupe canonically.
+func TestSubInfoEndpoint_DevicesValidateEntries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	setSubShowDevices(t, true)
+	seedInfoEndpointSub(t, "val-sub", "val@x")
+
+	ips, err := model.MarshalClientIpEntries([]model.ClientIpEntry{
+		{IP: "not-an-ip", Timestamp: 1_700_000_400},
+		{IP: "198.51.100.7", Timestamp: 0},
+		{IP: "203.0.113.9", Timestamp: -5},
+		{IP: "2001:0DB8::0001", Timestamp: 1_700_000_300},
+		{IP: "2001:db8::1", Timestamp: 1_700_000_200},
+		{IP: "192.0.2.5", Timestamp: 1_700_000_100},
+	})
+	if err != nil {
+		t.Fatalf("marshal entries: %v", err)
+	}
+	if err := database.GetDB().Create(&model.InboundClientIps{ClientEmail: "val@x", Ips: ips}).Error; err != nil {
+		t.Fatalf("seed ip row: %v", err)
+	}
+
+	devices, _ := fetchInfo(t, "val-sub")["devices"].([]any)
+	seen := make([]string, 0, len(devices))
+	for _, d := range devices {
+		entry, _ := d.(map[string]any)
+		seen = append(seen, entry["ip"].(string))
+	}
+	want := []string{"2001:db8::1", "192.0.2.5"}
+	if len(seen) != len(want) {
+		t.Fatalf("ips = %v, want only valid unique addresses %v", seen, want)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("ips = %v, want %v", seen, want)
+		}
+	}
+}
+
+// Scanning tracker rows for a huge subscription would stall every page render,
+// so past maxSubPageDeviceEmails addresses the whole device scan is skipped.
+func TestSubInfoEndpoint_SkipsDeviceScanForHugeSubs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	setSubShowDevices(t, true)
+
+	db := database.GetDB()
+	for i := 0; i <= maxSubPageDeviceEmails; i++ {
+		email := "big-" + strconv.Itoa(i) + "@x"
+		rec := &model.ClientRecord{Email: email, SubID: "big-sub", UUID: "big-uuid", Enable: true}
+		if err := db.Create(rec).Error; err != nil {
+			t.Fatalf("seed client %d: %v", i, err)
+		}
+		link := "vless://11111111-1111-1111-1111-111111111111@example.com:443?type=tcp&port=" +
+			strconv.Itoa(i) + "#big-" + strconv.Itoa(i)
+		if err := db.Create(&model.ClientExternalLink{ClientId: rec.Id, Kind: model.ExternalLinkKindLink, Value: link, Remark: "Big", SortIndex: 1}).Error; err != nil {
+			t.Fatalf("seed external link %d: %v", i, err)
+		}
+	}
+	seedTrackerIP(t, "big-0@x", "203.0.113.9", 1_700_000_100)
+
+	info := fetchInfo(t, "big-sub")
+	devices, _ := info["devices"].([]any)
+	if len(devices) != 0 {
+		t.Fatalf("devices = %v, want the scan skipped above %d addresses", info["devices"], maxSubPageDeviceEmails)
 	}
 }

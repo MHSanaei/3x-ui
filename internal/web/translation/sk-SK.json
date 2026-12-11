@@ -1981,6 +1981,8 @@
       "subHwidRejectWithConfigDesc": "Pri chýbajúcom HWID alebo dosiahnutí limitu zariadení vrátiť HTTP 200 s nefunkčným uzlom namiesto 404. Kompatibilné aplikácie môžu pri aktualizácii nahradiť uložené uzly; skopírované konfigurácie zostávajú platné. Odstránenie zariadenia uvoľní miesto, ale nezablokuje ho natrvalo.",
       "subInfoNodeEnable": "Samostatný informačný profil",
       "subInfoNodeEnableDesc": "Názov a zostávajúce dáta/dni sa zobrazia hore ako samostatný nefunkčný profil SOCKS. Odbery so skončenou platnosťou alebo vyčerpaným limitom potom vrátia iba stavový profil.",
+      "subShowDevices": "Zobraziť zariadenia na stránke predplatného",
+      "subShowDevicesDesc": "Zobrazí na stránke predplatného kartu zariadení so zoznamom nedávnych IP adries pripojení. Predvolene vypnuté; zapnite len ak majú predplatitelia vidieť, odkiaľ sa účet používa.",
       "subExpiredTemplate": "Šablóna skončenej platnosti",
       "subExpiredTemplateDesc": "Šablóna informačného profilu pre účet so skončenou platnosťou.",
       "subTrafficDepletedTemplate": "Šablóna vyčerpaného limitu",

@@ -97,29 +97,19 @@ export interface SubDevice {
   lastSeenMs: number;
 }
 
-const MAX_DEVICES = 20;
-
-/**
- * Parses the __SUB_PAGE_DATA__ devices payload — the Go side emits
- * {ip, lastSeen(unix seconds)} entries newest-first; older panel images and
- * malformed rows must degrade to an empty list, and duplicate addresses
- * (one per inbound) keep only their newest sighting.
- */
+// The Go side already sorts, dedupes, caps and validates the list; this only
+// coerces the shape, so older panel images and malformed rows degrade to [].
 export function devicesFromPayload(raw: unknown): SubDevice[] {
   if (!Array.isArray(raw)) return [];
-  const byIp = new Map<string, number>();
+  const devices: SubDevice[] = [];
   for (const entry of raw) {
     if (typeof entry !== 'object' || entry === null) continue;
     const { ip, lastSeen } = entry as Record<string, unknown>;
     if (typeof ip !== 'string' || ip === '') continue;
     if (typeof lastSeen !== 'number' || !Number.isFinite(lastSeen) || lastSeen <= 0) continue;
-    const prev = byIp.get(ip);
-    if (prev === undefined || lastSeen > prev) byIp.set(ip, lastSeen);
+    devices.push({ ip, lastSeenMs: lastSeen * 1000 });
   }
-  return [...byIp.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, MAX_DEVICES)
-    .map(([ip, lastSeen]) => ({ ip, lastSeenMs: lastSeen * 1000 }));
+  return devices;
 }
 
 /** Renders a last-seen timestamp as the page language's relative time. */

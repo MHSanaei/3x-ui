@@ -175,6 +175,7 @@ export interface AllSetting {
   subRateLimit: number;
   subRateLimitEnable: boolean;
   subRoutingRules: string;
+  subShowDevices: boolean;
   subShowIdentityOnAllLinks: boolean;
   subSupportUrl: string;
   subThemeDir: string;
@@ -392,6 +393,7 @@ export interface AllSettingView {
   subRateLimit: number;
   subRateLimitEnable: boolean;
   subRoutingRules: string;
+  subShowDevices: boolean;
   subShowIdentityOnAllLinks: boolean;
   subSupportUrl: string;
   subThemeDir: string;

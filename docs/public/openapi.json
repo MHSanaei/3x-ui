@@ -565,6 +565,9 @@
           "subRoutingRules": {
             "type": "string"
           },
+          "subShowDevices": {
+            "type": "boolean"
+          },
           "subShowIdentityOnAllLinks": {
             "type": "boolean"
           },
@@ -865,6 +868,7 @@
           "subRateLimit",
           "subRateLimitEnable",
           "subRoutingRules",
+          "subShowDevices",
           "subShowIdentityOnAllLinks",
           "subSupportUrl",
           "subThemeDir",
@@ -1477,6 +1481,9 @@
           "subRoutingRules": {
             "type": "string"
           },
+          "subShowDevices": {
+            "type": "boolean"
+          },
           "subShowIdentityOnAllLinks": {
             "type": "boolean"
           },
@@ -1787,6 +1794,7 @@
           "subRateLimit",
           "subRateLimitEnable",
           "subRoutingRules",
+          "subShowDevices",
           "subShowIdentityOnAllLinks",
           "subSupportUrl",
           "subThemeDir",

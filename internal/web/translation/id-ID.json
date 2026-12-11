@@ -1854,6 +1854,8 @@
       "subHwidRejectWithConfigDesc": "Kembalikan HTTP 200 dengan node yang tidak berfungsi alih-alih 404 jika HWID tidak ada atau batas perangkat tercapai. Aplikasi yang kompatibel dapat mengganti node tersimpan saat pembaruan; konfigurasi yang disalin tetap berlaku. Menghapus perangkat membebaskan slot, tetapi tidak memblokirnya secara permanen.",
       "subInfoNodeEnable": "Konfigurasi Info Terpisah / Node Dummy",
       "subInfoNodeEnableDesc": "Saat diaktifkan, catatan dan sisa kuota/hari disajikan sebagai konfigurasi SOCKS dummy terpisah di bagian atas, dan langganan kedaluwarsa/habis hanya mengembalikan status.",
+      "subShowDevices": "Tampilkan Perangkat di Halaman Langganan",
+      "subShowDevicesDesc": "Menampilkan kartu perangkat yang memuat daftar alamat IP koneksi terakhir di halaman langganan. Nonaktif secara bawaan; aktifkan hanya jika pelanggan perlu melihat dari mana akun mereka digunakan.",
       "subExpiredTemplate": "Templat Kedaluwarsa",
       "subExpiredTemplateDesc": "Templat untuk konfigurasi dummy saat akun langganan telah kedaluwarsa.",
       "subTrafficDepletedTemplate": "Templat Kuota Habis",
