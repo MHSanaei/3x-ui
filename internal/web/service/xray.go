@@ -2167,13 +2167,13 @@ func applyXrayHotDiffForProcess(process *xray.Process, hotAPI *xray.XrayAPI, dif
 		confirmRemoval()
 	}
 	for _, tag := range diff.RemovedInboundTags {
-		if err := hotAPI.DelInbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
+		if err := hotAPI.DelInbound(tag); err != nil && !xray.HandlerRemovalConfirmed(err) {
 			return hotApplyFailure{step: "remove_inbound", subject: "[" + tag + "]", err: err, uncertain: true}
 		}
 		process.ForgetInboundAuthorization(tag)
 	}
 	for _, tag := range diff.RemovedOutboundTags {
-		if err := hotAPI.DelOutbound(tag); err != nil && !xray.IsMissingHandlerErr(err) {
+		if err := hotAPI.DelOutbound(tag); err != nil && !xray.HandlerRemovalConfirmed(err) {
 			return hotApplyFailure{step: "remove_outbound", subject: "[" + tag + "]", err: err, uncertain: true}
 		}
 	}
@@ -2220,7 +2220,7 @@ func addUserReconciling(process *xray.Process, api *xray.XrayAPI, u xray.UserOp)
 		return err
 	}
 	confirmRemoval := process.ConfirmUserRemoval(u.Tag, u.Email)
-	if delErr := api.RemoveUser(u.Tag, u.Email); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
+	if delErr := api.RemoveUser(u.Tag, u.Email); delErr != nil && !xray.UserRemovalConfirmed(delErr) {
 		return delErr
 	}
 	confirmRemoval()
@@ -2251,7 +2251,7 @@ func addInboundReconciling(process *xray.Process, api *xray.XrayAPI, inbound []b
 	if jsonErr := json.Unmarshal(inbound, &meta); jsonErr != nil || meta.Tag == "" {
 		return err
 	}
-	if delErr := api.DelInbound(meta.Tag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
+	if delErr := api.DelInbound(meta.Tag); delErr != nil && !xray.HandlerRemovalConfirmed(delErr) {
 		return delErr
 	}
 	process.ForgetInboundAuthorization(meta.Tag)
@@ -2270,7 +2270,7 @@ func addOutboundReconciling(api *xray.XrayAPI, outbound []byte, send func(*xray.
 	if jsonErr := json.Unmarshal(outbound, &meta); jsonErr != nil || meta.Tag == "" {
 		return err
 	}
-	if delErr := api.DelOutbound(meta.Tag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
+	if delErr := api.DelOutbound(meta.Tag); delErr != nil && !xray.HandlerRemovalConfirmed(delErr) {
 		return delErr
 	}
 	return send(api)
