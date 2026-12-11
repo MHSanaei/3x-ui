@@ -324,6 +324,74 @@ export class RandomUtil {
 
     return result;
   }
+
+  static randomURLPath(): string {
+    const words = [
+      'api',
+      'assets',
+      'content',
+      'data',
+      'static',
+      'media',
+      'resources',
+      'service',
+      'files',
+      'cdn',
+      'public',
+      'client',
+      'cache',
+      'updates',
+      'images',
+      'gateway',
+      'storage',
+      'config',
+      'sessions',
+      'events',
+      'stream',
+      'connect',
+      'sync',
+      'internal',
+      'download',
+      'upload',
+      'server',
+      'modules',
+    ];
+
+    const extensions = ['json', 'js', 'html', 'css', 'xml', 'bin', 'dat'];
+
+    const word = (): string => words[this.randomInteger(0, words.length - 1)];
+    const number = (): string => this.randomInteger(0, 999999).toString();
+    const version = (): string => `v${this.randomInteger(1, 9)}`;
+    const uuid = (): string => this.randomUUID();
+    const extension = (): string => extensions[this.randomInteger(0, extensions.length - 1)];
+
+    const patterns = [
+      () => `/${word()}`,
+      () => `/${word()}/${word()}`,
+      () => `/${word()}/${number()}`,
+      () => `/${word()}-${number()}`,
+      () => `/${word()}_${number()}`,
+      () => `/${word()}/${uuid()}`,
+      () => `/${word()}/${word()}/${number()}`,
+      () => `/${word()}/${number()}/${word()}`,
+      () => `/${word()}/${word()}-${number()}`,
+      () => `/${word()}-${number()}/${word()}`,
+      () => `/${word()}/${version()}/${word()}`,
+      () => `/${word()}/${version()}/${word()}/${number()}`,
+      () => `/${word()}/${version()}/${word()}/${uuid()}`,
+      () => `/${word()}/${word()}/${uuid()}`,
+      () => `/${word()}/${word()}/${word()}/${number()}`,
+      () => `/${word()}/${word()}/${word()}/${uuid()}`,
+      () => `/${word()}/${word()}.${extension()}`,
+      () => `/${word()}/${number()}.${extension()}`,
+      () => `/${word()}/${uuid()}.${extension()}`,
+      () => `/${word()}/${word()}-${number()}.${extension()}`,
+      () => `/${word()}/${version()}/${word()}.${extension()}`,
+      () => `/${word()}/${uuid()}/${word()}.${extension()}`,
+    ];
+
+    return patterns[this.randomInteger(0, patterns.length - 1)]();
+  }
 }
 
 type AnyRecord = Record<string, unknown>;
