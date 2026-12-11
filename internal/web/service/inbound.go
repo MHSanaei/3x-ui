@@ -2288,7 +2288,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
 			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
-		clearFallbacks := s.ClearIncompatibleFallbacks && !inboundCanHostFallbacks(inbound)
+		clearFallbacks := s.ClearIncompatibleFallbacks && !s.FromNodeSync && !inboundCanHostFallbacks(inbound)
 		if !clearFallbacks {
 			if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
 				return err
@@ -2301,6 +2301,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if conflict != nil {
 			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
 		}
+		removedFallbacks := false
 		if clearFallbacks {
 			result := tx.Where("master_id = ?", inbound.Id).Delete(&model.InboundFallback{})
 			if result.Error != nil {
@@ -2308,7 +2309,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			}
 			// The old runtime config still has those fallbacks. Do not treat this
 			// update as a users-only change based on the now-empty database rows.
-			clearFallbacks = result.RowsAffected > 0
+			removedFallbacks = result.RowsAffected > 0
 		}
 		if err := s.updateClientTraffics(tx, inbound.Id, storedClients, newClients); err != nil {
 			return err
@@ -2440,7 +2441,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 						needRestart = true
 					}
 				}
-				if runtimeInbound != nil && running.Enable && !clearFallbacks {
+				if runtimeInbound != nil && running.Enable && !removedFallbacks {
 					// Unbuildable means unknown running state: the rebuild below covers it.
 					runningInbound, _ = s.buildRunningInbound(tx, &running)
 				}

@@ -161,13 +161,18 @@ func TestUpdateInboundClearsIncompatibleFallbacksAtomically(t *testing.T) {
 	cert, key := writeTestCertificate(t)
 	tlsStream := fmt.Sprintf(`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`, cert, key)
 	const plainStream = `{"network":"tcp","security":"none"}`
+	activeDecryption := `{"clients":[],"decryption":"` + fallbackTestDecryption() + `"}`
 
 	cases := []struct {
 		name       string
 		stream     string
+		settings   string
 		decryption bool
 		conflict   bool
 		failWrite  bool
+		noOptIn    bool
+		fromNode   bool
+		noSeed     bool
 		wantErr    string
 		wantClear  bool
 	}{
@@ -177,27 +182,37 @@ func TestUpdateInboundClearsIncompatibleFallbacksAtomically(t *testing.T) {
 		{name: "TCP replaced", stream: `{"network":"ws","security":"none"}`, wantClear: true},
 		{name: "VLESS decryption enabled", stream: tlsStream, decryption: true, wantClear: true},
 		{name: "compatible inbound keeps fallbacks", stream: tlsStream},
+		{name: "absent flag keeps fallbacks", stream: plainStream, noOptIn: true},
+		{name: "node sync ignores the flag", stream: plainStream, fromNode: true},
+		{name: "zero managed rows succeeds", stream: plainStream, noSeed: true},
+		{name: "raw fallback still rejected", stream: tlsStream, settings: strings.TrimSuffix(activeDecryption, "}") + `,"fallbacks":[{"dest":8080}]}`, wantErr: "fallbacks cannot be used"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			setupBulkDB(t)
-			useTestRuntimeManager(t).SetLocalRuntimeOverride(&fakeNodeRuntime{})
+			rt := &fakeNodeRuntime{}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(rt)
 			db := database.GetDB()
 			const settings = `{"clients":[],"decryption":"none"}`
 			master := mkInboundStream(t, 31101, model.VLESS, settings, tlsStream)
 			other := mkInboundStream(t, 31102, model.VLESS, settings, tlsStream)
 			fallbackSvc := &FallbackService{}
-			for _, id := range []int{master.Id, other.Id} {
-				if err := fallbackSvc.SetByMaster(id, []FallbackInput{{Dest: "8080"}}); err != nil {
+			if !tc.noSeed {
+				if err := fallbackSvc.SetByMaster(master.Id, []FallbackInput{{Dest: "8080"}}); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := fallbackSvc.SetByMaster(other.Id, []FallbackInput{{Dest: "8080"}}); err != nil {
+				t.Fatal(err)
 			}
 
 			update := *master
 			update.StreamSettings = tc.stream
-			if tc.decryption {
-				update.Settings = `{"clients":[],"decryption":"` + fallbackTestDecryption() + `"}`
+			if tc.settings != "" {
+				update.Settings = tc.settings
+			} else if tc.decryption {
+				update.Settings = activeDecryption
 			}
 			if tc.conflict {
 				update.Port = other.Port
@@ -210,7 +225,7 @@ func TestUpdateInboundClearsIncompatibleFallbacksAtomically(t *testing.T) {
 				}
 			}
 
-			svc := &InboundService{ClearIncompatibleFallbacks: true}
+			svc := &InboundService{ClearIncompatibleFallbacks: !tc.noOptIn, FromNodeSync: tc.fromNode}
 			saved, _, err := svc.UpdateInbound(&update)
 			if tc.wantErr == "" {
 				if err != nil {
@@ -224,11 +239,17 @@ func TestUpdateInboundClearsIncompatibleFallbacksAtomically(t *testing.T) {
 			if err := db.First(&stored, master.Id).Error; err != nil {
 				t.Fatal(err)
 			}
+			if stored.Enable != master.Enable {
+				t.Fatalf("stored enable = %v, want %v", stored.Enable, master.Enable)
+			}
 			if tc.wantErr != "" {
 				if stored.Port != master.Port || stored.StreamSettings != master.StreamSettings || stored.Settings != master.Settings {
 					t.Fatalf("failed update changed stored inbound: %+v", stored)
 				}
-			} else if stored.StreamSettings != saved.StreamSettings || inboundCanHostFallbacks(&stored) == tc.wantClear {
+				if rt.addInbound.Load()+rt.delInbound.Load()+rt.updateInbound.Load() != 0 {
+					t.Fatalf("failed update touched runtime: add=%d del=%d update=%d", rt.addInbound.Load(), rt.delInbound.Load(), rt.updateInbound.Load())
+				}
+			} else if stored.StreamSettings != saved.StreamSettings {
 				t.Fatalf("unexpected saved inbound: %+v", stored)
 			}
 
@@ -240,6 +261,23 @@ func TestUpdateInboundClearsIncompatibleFallbacksAtomically(t *testing.T) {
 				if len(rows) != 0 {
 					t.Fatalf("expected fallback deletion, got %+v", rows)
 				}
+				if rt.delInbound.Load() == 0 || rt.addInbound.Load() == 0 {
+					t.Fatalf("successful removal did not rebuild: add=%d del=%d update=%d", rt.addInbound.Load(), rt.delInbound.Load(), rt.updateInbound.Load())
+				}
+				if rt.updateInbound.Load() != 0 {
+					t.Fatalf("successful removal used a users-only apply: %d updates", rt.updateInbound.Load())
+				}
+				built, err := svc.buildInboundForLocalRuntime(db, &stored)
+				if err != nil {
+					t.Fatalf("build runtime inbound: %v", err)
+				}
+				if strings.Contains(built.Settings, `"fallbacks"`) {
+					t.Fatalf("runtime payload still carries removed fallbacks: %s", built.Settings)
+				}
+			} else if tc.noSeed {
+				if len(rows) != 0 {
+					t.Fatalf("zero-row save created fallbacks: %+v", rows)
+				}
 			} else if len(rows) != 1 || rows[0].Dest != "8080" {
 				t.Fatalf("expected original fallback, got %+v", rows)
 			}
@@ -248,5 +286,49 @@ func TestUpdateInboundClearsIncompatibleFallbacksAtomically(t *testing.T) {
 				t.Fatalf("unrelated fallback changed: %+v, %v", otherRows, err)
 			}
 		})
+	}
+}
+
+// A node-bound master still marks its node dirty after the atomic clear, and the
+// pushed payload cannot carry the rows that no longer exist.
+func TestUpdateInboundRemoteClearMarksNodeDirtyAndOmitsFallbacks(t *testing.T) {
+	setupBulkDB(t)
+	nodeID, _ := setupNodeRuntime(t)
+	db := database.GetDB()
+	master := mkInboundStream(t, 31103, model.VLESS, `{"clients":[],"decryption":"none"}`, `{"network":"tcp","security":"tls"}`)
+	if err := db.Model(&model.Inbound{}).Where("id = ?", master.Id).Update("node_id", nodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	master.NodeID = &nodeID
+	if err := (&FallbackService{}).SetByMaster(master.Id, []FallbackInput{{Dest: "8080"}}); err != nil {
+		t.Fatal(err)
+	}
+	update := *master
+	update.StreamSettings = `{"network":"tcp","security":"none"}`
+	_, _, err := (&InboundService{ClearIncompatibleFallbacks: true}).UpdateInbound(&update)
+	if err != nil {
+		t.Fatalf("UpdateInbound: %v", err)
+	}
+	rows, err := (&FallbackService{}).GetByMaster(master.Id)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("fallback rows after clear = %+v, %v", rows, err)
+	}
+	var node model.Node
+	if err := db.First(&node, nodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !node.ConfigDirty || node.ConfigDirtyAt == 0 {
+		t.Fatalf("remote clear did not dirty the node: %+v", node)
+	}
+	var stored model.Inbound
+	if err := db.First(&stored, master.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	built, err := (&InboundService{}).buildInboundForNodePush(db, &stored)
+	if err != nil {
+		t.Fatalf("buildInboundForNodePush: %v", err)
+	}
+	if strings.Contains(built.Settings, `"fallbacks"`) {
+		t.Fatalf("node payload carries cleared fallbacks: %s", built.Settings)
 	}
 }

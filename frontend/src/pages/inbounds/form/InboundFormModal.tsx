@@ -643,9 +643,10 @@ export default function InboundFormModal({
       const url = existingId
         ? `/panel/api/inbounds/update/${existingId}`
         : '/panel/api/inbounds/add';
-      const msg = await HttpUtil.post(url, payload, {
-        params: existingId && clearFallbacks ? { clearFallbacks: true } : undefined,
-      });
+      const msg =
+        existingId && clearFallbacks
+          ? await HttpUtil.post(url, payload, { params: { clearFallbacks: true } })
+          : await HttpUtil.post(url, payload);
       if (msg?.success) {
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
