@@ -144,6 +144,10 @@ func TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients(t *testing.T) {
 	if err := db.Create(&clients).Error; err != nil {
 		t.Fatal(err)
 	}
+	oldOwner := model.ClientRecord{Id: math.MaxInt32, Email: "historical-owner@test"}
+	if err := db.Create(&oldOwner).Error; err != nil {
+		t.Fatal(err)
+	}
 	links := []model.ClientInbound{
 		{ClientId: clients[0].Id, InboundId: local.Id},
 		{ClientId: clients[0].Id, InboundId: direct.Id},
@@ -153,6 +157,10 @@ func TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients(t *testing.T) {
 		{ClientId: math.MaxInt32, InboundId: clone.Id},
 	}
 	if err := db.Create(&links).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce a legacy dangling client link without disabling the insert guard.
+	if err := db.Delete(&oldOwner).Error; err != nil {
 		t.Fatal(err)
 	}
 	status := &Status{T: time.Now(), LogicalPro: 8, CpuCores: 4, Cpu: 31, Loads: []float64{1, 2, 3}}

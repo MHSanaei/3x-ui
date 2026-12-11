@@ -215,23 +215,23 @@ func (r *tuicHotReconcile) finish() {
 	}
 }
 
-func (r *tuicHotReconcile) rollback(api *xray.XrayAPI) error {
+func (r *tuicHotReconcile) rollback(process *xray.Process, api *xray.XrayAPI) error {
 	var failures error
 	for _, group := range r.staged {
 		if group.changed {
-			failures = errors.Join(failures, group.transaction.rollback(api, group.changes))
+			failures = errors.Join(failures, group.transaction.rollback(process, api, group.changes))
 			group.changed = false
 		}
 	}
 	return failures
 }
 
-func reconcileTuicHotConfig(api *xray.XrayAPI, old, desired *xray.Config, changes []xray.InboundReplacement) (*tuicHotReconcile, error) {
+func reconcileTuicHotConfig(process *xray.Process, api *xray.XrayAPI, old, desired *xray.Config, changes []xray.InboundReplacement) (*tuicHotReconcile, error) {
 	result := &tuicHotReconcile{}
 	var failures error
 	var deferred []xray.InboundReplacement
 	for _, group := range groupTuicRelayChanges(changes) {
-		transaction, err := stageTuicRelayGroup(api, group)
+		transaction, err := stageTuicRelayGroup(process, api, group)
 		if transaction != nil {
 			result.staged = append(result.staged, &stagedTuicRelay{transaction: transaction, changes: group, changed: err == nil})
 		}
@@ -255,7 +255,7 @@ func reconcileTuicHotConfig(api *xray.XrayAPI, old, desired *xray.Config, change
 				}
 			}
 			if routingRulesChanged(old.RouterConfig, desired.RouterConfig, tags, true) {
-				failures = errors.Join(failures, errors.New("TUIC relay update waits for dependent routing"), group.transaction.rollback(api, group.changes))
+				failures = errors.Join(failures, errors.New("TUIC relay update waits for dependent routing"), group.transaction.rollback(process, api, group.changes))
 				group.changed = false
 				deferred = append(deferred, group.changes...)
 			}
@@ -279,7 +279,7 @@ func reconcileTuicHotConfig(api *xray.XrayAPI, old, desired *xray.Config, change
 			unchanged.InboundConfigs = append(unchanged.InboundConfigs, inbound)
 		}
 	}
-	if err := applyTuicRelayReplacements(api, unavailableTuicRepairs(&unchanged)); err != nil {
+	if err := applyTuicRelayReplacements(process, api, unavailableTuicRepairs(&unchanged)); err != nil {
 		failures = errors.Join(failures, fmt.Errorf("repair TUIC relay: %w", err))
 	}
 	return result, failures

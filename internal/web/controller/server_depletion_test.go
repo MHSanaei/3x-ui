@@ -21,6 +21,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -131,7 +132,7 @@ func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Pro
 	binDir := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", binDir)
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
-	script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"Xray 26.10.21 (Xray, Penetrates Everything.)\"\n  exit 0\nfi\ntrap 'exit 0' TERM INT\nwhile :; do sleep 1; done\n"
+	script := testxray.CoreScript("26.10.21", true)
 	if err := os.WriteFile(filepath.Join(binDir, xray.GetBinaryName()), []byte(script), 0o755); err != nil {
 		t.Fatalf("write stub xray: %v", err)
 	}

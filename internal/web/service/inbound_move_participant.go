@@ -242,7 +242,12 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	if err := tx.Omit("ClientStats").Create(&row).Error; err != nil {
 		return err
 	}
-	if err := (&ClientService{}).SyncInbound(tx, row.Id, payload.Clients); err != nil {
+	moveClientSvc := &ClientService{
+		FromNodeSync: strings.TrimSpace(receipt.CoordinatorGUID) != "",
+		MasterGuid:   strings.TrimSpace(receipt.CoordinatorGUID),
+		WriteOrigin:  ClientWriteOriginInternal,
+	}
+	if err := moveClientSvc.SyncInbound(tx, row.Id, payload.Clients); err != nil {
 		return err
 	}
 	if err := createMoveClientStats(tx, row.Id, payload.Clients); err != nil {
@@ -259,7 +264,8 @@ func checkMoveStageDestination(tx *gorm.DB, row *model.Inbound, clients []model.
 	if conflict != nil {
 		return ErrMoveDestinationConflict
 	}
-	for _, validate := range []func(string) error{validateInboundTLSCertificates, validateFinalMaskRealityCombo, validateFinalMaskXmcProfiles, validateFinalMaskSalamander, validateXDriveStorage} {
+	// KeepDisabled stages a draft. The hosting panel checks credentials on activation.
+	for _, validate := range []func(string) error{validateFinalMaskRealityCombo, validateFinalMaskXmcProfiles, validateFinalMaskSalamander, validateXDriveStorage} {
 		if err := validate(row.StreamSettings); err != nil {
 			return err
 		}
@@ -339,6 +345,7 @@ func guardMoveClientIdentities(tx *gorm.DB, clients []model.Client) error {
 			incoming := client.ToRecord()
 			incoming.Id, incoming.CreatedAt, incoming.UpdatedAt = record.Id, record.CreatedAt, record.UpdatedAt
 			incoming.Flow, incoming.Comment = record.Flow, record.Comment
+			incoming.ReplicaOwnerGuid, incoming.ReplicaProvenance = record.ReplicaOwnerGuid, record.ReplicaProvenance
 			record.SnapshotRevision = ""
 			if !reflect.DeepEqual(*incoming, record) {
 				return ErrMoveDestinationConflict

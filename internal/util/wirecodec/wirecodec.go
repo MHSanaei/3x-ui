@@ -14,12 +14,21 @@ import (
 )
 
 const (
+	// MaxDecodedConfigBytes is the default node request envelope limit.
+	MaxDecodedConfigBytes = 8 << 20
+	// ConfigLimitHeader advertises the receiver's decoded limit in bytes.
+	ConfigLimitHeader = "X-3x-Config-Max-Decoded"
+	// ConfigTooLargeCode identifies a request that exceeds the envelope limit.
+	ConfigTooLargeCode = "CONFIG_TOO_LARGE"
+
 	// HashHeader carries the lowercase-hex SHA-256 of the (uncompressed) body.
 	HashHeader = "X-Config-Sha256"
 	// CapsHeader is set by a node on its API responses to advertise support.
 	CapsHeader = "X-3x-Node-Caps"
 	// MasterPushHeader marks a request as a master's push, whatever its token scope.
 	MasterPushHeader = "X-3x-Master-Push"
+	// MasterGuidHeader identifies the pushing master panel's stable panelGuid.
+	MasterGuidHeader = "X-3x-Master-Guid"
 	// EncodingZstd is the Content-Encoding value for a zstd-compressed body.
 	EncodingZstd = "zstd"
 	// CapZstd is the capability token advertised in CapsHeader.
@@ -33,13 +42,14 @@ const (
 	// an older node ignores them and keeps only the client's first peer.
 	CapWireguardDevices = "wg-devices"
 	// CapTrafficSnapshot marks a node that serves revisioned traffic snapshots.
-	CapTrafficSnapshot     = "traffic-snapshot-v1"
-	CapClientDeleteOutcome = "client-delete-outcome-v1"
-	CapDepletionCutoff     = "depletion-cutoff-v1"
-	CapBoundClientDelete   = "bound-client-delete-v1"
-	CapScopedInboundRemark = "scoped-inbound-remark-v1"
+	CapTrafficSnapshot          = "traffic-snapshot-v1"
+	CapClientDeleteOutcome      = "client-delete-outcome-v1"
+	CapDepletionCutoff          = "depletion-cutoff-v1"
+	CapBoundClientDelete        = "bound-client-delete-v1"
+	CapConditionalReplicaRetire = "conditional-replica-retire-v1"
+	CapScopedInboundRemark      = "scoped-inbound-remark-v1"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapScopedInboundRemark + "," + CapDepletionCutoff
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff
 
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64
@@ -62,8 +72,9 @@ var (
 	zstdDecoder, _              = zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxDecodeBytes),
 		zstd.WithDecodeAllCapLimit(true), zstd.WithDecoderConcurrency(decoderWorkers))
 	// decodeSlots keeps callers waiting for a decoder worker from each holding an output buffer.
-	decodeSlots        = make(chan struct{}, decoderWorkers)
-	errDecodedTooLarge = errors.New("wirecodec: decompressed body exceeds limit")
+	decodeSlots = make(chan struct{}, decoderWorkers)
+	// ErrDecodedTooLarge reports that the decoded body exceeds the requested limit.
+	ErrDecodedTooLarge = errors.New("wirecodec: decompressed body exceeds limit")
 )
 
 // newEncoder builds the envelope encoder for a host with cpus CPUs and reports
@@ -111,7 +122,7 @@ func Decompress(src []byte, maxOut int) ([]byte, error) {
 	size := maxOut
 	if header.HasFCS {
 		if header.FrameContentSize > uint64(maxOut) {
-			return nil, errDecodedTooLarge
+			return nil, ErrDecodedTooLarge
 		}
 		size = int(header.FrameContentSize)
 	}
@@ -119,7 +130,7 @@ func Decompress(src []byte, maxOut int) ([]byte, error) {
 	defer func() { <-decodeSlots }()
 	out, err := zstdDecoder.DecodeAll(src, make([]byte, 0, size))
 	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-		return nil, errDecodedTooLarge
+		return nil, ErrDecodedTooLarge
 	}
 	if err != nil {
 		return nil, err

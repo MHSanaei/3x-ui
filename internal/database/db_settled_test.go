@@ -20,6 +20,8 @@ func TestTableWithIdColumn_SkipsCompositeKeyModels(t *testing.T) {
 		&model.HostGroupClientGroup{},
 		&model.HostTombstone{},
 		&model.NodePendingClientDelete{},
+		&model.NodeClientReplica{},
+		&model.NodePendingReplicaRetirement{},
 		&model.NodePendingDepletion{},
 		&model.TuicTrafficReceipt{},
 		&model.XrayTrafficReceipt{},

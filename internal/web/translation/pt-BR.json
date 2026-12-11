@@ -1250,6 +1250,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "Sincronização da configuração pendente",
+      "configSyncPaused": "Sincronização da configuração em pausa",
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar painel",
       "restartConfirmTitle": "Reiniciar {name}?",

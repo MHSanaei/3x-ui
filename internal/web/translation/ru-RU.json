@@ -1250,6 +1250,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "Ожидается синхронизация конфигурации",
+      "configSyncPaused": "Синхронизация конфигурации приостановлена",
       "restartXray": "Перезапустить Xray",
       "restartPanel": "Перезапустить панель",
       "restartConfirmTitle": "Перезапустить {name}?",

@@ -1,0 +1,93 @@
+package job
+
+import (
+	"maps"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+)
+
+type presenceFailure struct {
+	attempt     service.NodePresenceAttempt
+	at          time.Time
+	recoveredAt time.Time
+}
+
+type presenceLogState struct {
+	counts          map[string]uint64
+	lastLog         time.Time
+	lastComplete    time.Time
+	lastFailure     presenceFailure
+	omittedSinceLog bool
+}
+
+// observe counts only fixed code paths. Its state lives with the enrollment
+// and is removed with it. A failure or recovery gets an earlier summary.
+func (s *presenceLogState) observe(now time.Time, a service.NodePresenceAttempt) bool {
+	if s.counts == nil {
+		s.counts = make(map[string]uint64)
+	}
+	s.counts[a.Phase+"/"+string(a.Outcome)]++
+	switch a.Outcome {
+	case xray.PresenceComplete, xray.PresenceLegacyAllowed:
+		if a.Outcome == xray.PresenceComplete {
+			s.lastComplete = a.SampleAt
+		}
+		if !s.lastFailure.at.IsZero() && s.lastFailure.recoveredAt.IsZero() {
+			s.lastFailure.recoveredAt = now
+		}
+	case xray.PresenceLegacyNoFence:
+		// Ordinary legacy heartbeats have no presence work to recover.
+	default:
+		s.omittedSinceLog = true
+		s.lastFailure = presenceFailure{attempt: a, at: now}
+	}
+	interval := 5 * time.Minute
+	if s.omittedSinceLog {
+		interval = time.Minute
+	}
+	if now.Sub(s.lastLog) < interval {
+		return false
+	}
+	s.lastLog = now
+	s.omittedSinceLog = false
+	return true
+}
+
+func (j *NodeHeartbeatJob) recordPresenceAttempt(n *model.Node, generation uint64, a service.NodePresenceAttempt) {
+	now := time.Now()
+	j.dispatch.Lock()
+	h := j.health[n.Id]
+	if j.closed || h == nil || h.ctx.Err() != nil || generation != j.generation || generation != database.ConnectionGeneration() ||
+		!runtime.SameNodeEnrollment(n, h.enrollment) || !h.presence.observe(now, a) {
+		j.dispatch.Unlock()
+		return
+	}
+	counts := maps.Clone(h.presence.counts)
+	lastComplete, failure := h.presence.lastComplete, h.presence.lastFailure
+	j.dispatch.Unlock()
+
+	sampleAge, lastAge := int64(-1), int64(-1)
+	if !a.SampleAt.IsZero() {
+		sampleAge = now.Sub(a.SampleAt).Milliseconds()
+	}
+	if !lastComplete.IsZero() {
+		lastAge = now.Sub(lastComplete).Milliseconds()
+	}
+	failedAt, recoveredAt := int64(0), int64(0)
+	if !failure.at.IsZero() {
+		failedAt = failure.at.UnixMilli()
+	}
+	if !failure.recoveredAt.IsZero() {
+		recoveredAt = failure.recoveredAt.UnixMilli()
+	}
+	failed := failure.attempt
+	logger.Debugf("node presence node=%d phase=%s outcome=%s scope_ms=%d http_ms=%d prepare_ms=%d writer_wait_ms=%d recheck_ms=%d publish_ms=%d sample_age_ms=%d last_complete_age_ms=%d report_bytes=%d hosts=%d matched=%d cumulative=%v last_failure_phase=%s last_failure_outcome=%s last_failure_at_ms=%d recovered_at_ms=%d last_failure_scope_ms=%d last_failure_http_ms=%d last_failure_prepare_ms=%d last_failure_writer_wait_ms=%d last_failure_recheck_ms=%d last_failure_publish_ms=%d",
+		n.Id, a.Phase, a.Outcome, a.Scope.Milliseconds(), a.HTTP.Milliseconds(), a.Prepare.Milliseconds(), a.WriterWait.Milliseconds(), a.Recheck.Milliseconds(), a.Publish.Milliseconds(), sampleAge, lastAge, a.ReportBytes, a.Hosts, a.Matched, counts,
+		failed.Phase, failed.Outcome, failedAt, recoveredAt, failed.Scope.Milliseconds(), failed.HTTP.Milliseconds(), failed.Prepare.Milliseconds(), failed.WriterWait.Milliseconds(), failed.Recheck.Milliseconds(), failed.Publish.Milliseconds())
+}

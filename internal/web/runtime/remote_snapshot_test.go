@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 )
 
@@ -107,8 +108,10 @@ func TestRemoteSnapshotRejectsUnknownPartialAndRecovers(t *testing.T) {
 		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
 		switch tick.Add(1) {
 		case 1:
+			w.Header().Set(wirecodec.ConfigLimitHeader, "1024")
 			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`)
 		case 2:
+			w.Header().Set(wirecodec.ConfigLimitHeader, "2048")
 			fmt.Fprint(w, `{"success":true,"obj":{"version":1,"revision":"unknown","clients":[],"inboundTraffic":[]}}`)
 		default:
 			if req.URL.Query().Get("revision") != "" {
@@ -124,13 +127,22 @@ func TestRemoteSnapshotRejectsUnknownPartialAndRecovers(t *testing.T) {
 	if err != nil || first.Inbounds == nil || len(first.Inbounds) != 0 {
 		t.Fatalf("valid empty rejected: %+v %v", first, err)
 	}
+	if got := remote.inboundConfigLimit(); got != 1024 {
+		t.Fatalf("valid snapshot limit = %d", got)
+	}
 	bad, err := remote.FetchTrafficSnapshot(context.Background())
 	if bad != nil || err == nil || !strings.Contains(err.Error(), "no matching structure") {
 		t.Fatalf("unknown partial trusted: %+v %v", bad, err)
 	}
+	if got := remote.inboundConfigLimit(); got != 1024 {
+		t.Fatalf("invalid snapshot published limit = %d", got)
+	}
 	last, err := remote.FetchTrafficSnapshot(context.Background())
 	if err != nil || last.Inbounds == nil || last.StructuralRevision == first.StructuralRevision {
 		t.Fatalf("recovery failed: %+v %v", last, err)
+	}
+	if got := remote.inboundConfigLimit(); got != wirecodec.MaxDecodedConfigBytes {
+		t.Fatalf("missing advertisement did not restore default: %d", got)
 	}
 }
 
@@ -245,7 +257,9 @@ func TestSnapshotExpansionRequiresCompleteCounters(t *testing.T) {
 	}
 }
 
-func TestColdSnapshotRetryBudgetResetsAfterCompleteFetch(t *testing.T) {
+// Interrupted cold transfers teach nothing about the peer's size, so the full
+// window stays until a complete one arrives; a fast one sizes it to normal.
+func TestColdSnapshotKeepsTheFullWindowUntilACompleteFetch(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
@@ -260,27 +274,19 @@ func TestColdSnapshotRetryBudgetResetsAfterCompleteFetch(t *testing.T) {
 	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
 	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
 	const normal = 5 * time.Second
-	for _, want := range []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second} {
+	for range 3 {
 		if snap, err := remote.FetchTrafficSnapshot(t.Context()); err == nil || snap != nil {
 			t.Fatalf("accepted interrupted cold snapshot: %+v %v", snap, err)
 		}
-		if got := remote.SnapshotFetchBudget(normal); got != want {
-			t.Fatalf("cold budget = %v, want %v", got, want)
+		if got := remote.SnapshotFetchBudget(normal); got != maxSnapshotFetchTimeout {
+			t.Fatalf("cold budget = %v, want the full window %v", got, maxSnapshotFetchTimeout)
 		}
 	}
 	if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for range 8 {
-		ctx, cancel := context.WithTimeout(t.Context(), remote.SnapshotFetchBudget(normal))
-		_, err := remote.FetchTrafficSnapshot(ctx)
-		cancel()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	if got := remote.SnapshotFetchBudget(normal); got != normal {
-		t.Fatalf("fast recovery did not decay to normal: %v, want %v", got, normal)
+		t.Fatalf("budget after a fast complete fetch = %v, want %v", got, normal)
 	}
 }
 
@@ -527,11 +533,14 @@ func TestSnapshotEpochChangeInvalidatesInterruptedFetch(t *testing.T) {
 				remote.recordCaps(header)
 			}
 			cancel()
-			if err := <-done; SnapshotFetchFailure(err) != kind || remote.SnapshotFetchBudget(time.Second) != time.Second {
+			if err := <-done; SnapshotFetchFailure(err) != kind || remote.SnapshotFetchBudget(time.Second) != maxSnapshotFetchTimeout {
 				t.Fatalf("interruption obscured %s change: %v", kind, err)
 			}
 			if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			if got := remote.SnapshotFetchBudget(time.Second); got != time.Second {
+				t.Fatalf("budget after the %s change settled = %v, want %v", kind, got, time.Second)
 			}
 		})
 	}
@@ -612,6 +621,106 @@ func TestSnapshotBudgetHoldsForSlowSuccessesAndDecaysWithHeadroom(t *testing.T) 
 	}
 }
 
+func TestSnapshotBudgetSurvivesCountersAndCacheInvalidation(t *testing.T) {
+	const full = `{"success":true,"obj":{"version":1,"revision":"one","structure":{"inbounds":[],"attachments":[]},"clients":[],"inboundTraffic":[]}}`
+	const counters = `{"success":true,"obj":{"version":1,"revision":"one","clients":[],"inboundTraffic":[]}}`
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		switch calls.Add(1) {
+		case 2:
+			w.Header().Set("Content-Length", "1000")
+			fmt.Fprint(w, `{"success":true`)
+		case 1, 9:
+			if req.URL.Query().Get("revision") != "" {
+				t.Error("cold request carried an old revision")
+			}
+			fmt.Fprint(w, full)
+		case 8:
+			fmt.Fprint(w, `{"success":true,"obj":null}`)
+		default:
+			fmt.Fprint(w, counters)
+		}
+	}))
+	t.Cleanup(server.Close)
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	const normal = time.Second
+	poll := func(wantKind, wantFailure string, wantBudget time.Duration) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), remote.SnapshotFetchBudget(normal))
+		defer cancel()
+		ctx, diag := snapshotdiag.New(ctx)
+		_, err := remote.FetchTrafficSnapshot(ctx)
+		failure := ""
+		if err != nil {
+			failure = SnapshotFetchFailure(err)
+		}
+		if diag.Response != wantKind || failure != wantFailure {
+			t.Fatalf("response=%s failure=%s (%v), want %s/%s", diag.Response, failure, err, wantKind, wantFailure)
+		}
+		if budget := remote.SnapshotFetchBudget(normal); budget != wantBudget {
+			t.Fatalf("budget = %v, want %v", budget, wantBudget)
+		}
+	}
+	poll("full", "", normal)
+	poll("unknown", "interrupted", 2*normal)
+	for range 5 {
+		poll("counters", "", 2*normal)
+	}
+	poll("unknown", "protocol", 2*normal)
+	poll("full", "", 2*normal)
+	remote.invalidateSnapshotIdentity()
+	if budget := remote.SnapshotFetchBudget(normal); budget != maxSnapshotFetchTimeout {
+		t.Fatalf("identity change kept old budget: %v", budget)
+	}
+}
+
+func TestSnapshotReusesNegotiatedStructureOnlyForMatchingBase(t *testing.T) {
+	const token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
+		base := req.URL.Query().Get("structureRevision")
+		tick := calls.Add(1)
+		if tick == 1 || tick == 4 {
+			if base != "0" || req.URL.Query().Get("revision") != "" {
+				t.Error("cold recovery did not clear the old base")
+			}
+			fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"one","structureRevision":%q,"structure":{"inbounds":[{"id":1,"settings":{"clients":[{"email":"one","custom":true}]}}],"attachments":[]},"inboundTraffic":[{"id":1}],"clients":[{"id":1,"inboundId":1,"email":"one","enable":true,"up":10}]}}`, token)
+			return
+		}
+		if base != token {
+			t.Error("warm request did not carry the validated structure token")
+		}
+		next := token
+		if tick == 3 {
+			next = other
+		}
+		fmt.Fprintf(w, `{"success":true,"obj":{"version":1,"revision":"two","structureRevision":%q,"inboundTraffic":[{"id":1}],"clients":[{"id":1,"inboundId":1,"email":"one","enable":false,"up":42}]}}`, next)
+	}))
+	t.Cleanup(server.Close)
+	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
+	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
+	first, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm, err := remote.FetchTrafficSnapshot(t.Context())
+	if err != nil || warm.StructuralRevision == first.StructuralRevision ||
+		warm.Inbounds[0].Settings != first.Inbounds[0].Settings ||
+		warm.Inbounds[0].ClientStats[0].Enable || warm.Inbounds[0].ClientStats[0].Up != 42 {
+		t.Fatalf("cached structure lost config or lifecycle changes: %v", err)
+	}
+	if bad, err := remote.FetchTrafficSnapshot(t.Context()); bad != nil || SnapshotFetchFailure(err) != "protocol" {
+		t.Fatalf("accepted counters with a different base: %v", err)
+	}
+	if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSnapshotTraceAcknowledgementRetainsPartialBodyMetrics(t *testing.T) {
 	for _, selected := range []bool{true, false} {
 		t.Run(strconv.FormatBool(selected), func(t *testing.T) {
@@ -636,7 +745,7 @@ func TestSnapshotTraceAcknowledgementRetainsPartialBodyMetrics(t *testing.T) {
 				want = "admitted"
 			}
 			if SnapshotFetchFailure(err) != "interrupted" || trace.ServerSample() != want || trace.Body == 0 ||
-				trace.Bytes != len(`{"success":true`) || trace.Envelope != 0 {
+				trace.Bytes != len(`{"success":true`) || trace.Envelope != 0 || trace.BodyRead != "partial" || trace.Response != "unknown" {
 				t.Fatalf("truncated body lost its trace or partial metrics: %v, server=%s body=%s bytes=%d envelope=%s",
 					err, trace.ServerSample(), trace.Body, trace.Bytes, trace.Envelope)
 			}

@@ -1250,6 +1250,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "Đang chờ đồng bộ cấu hình",
+      "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
       "restartXray": "Khởi động lại Xray",
       "restartPanel": "Khởi động lại bảng điều khiển",
       "restartConfirmTitle": "Khởi động lại {name}?",

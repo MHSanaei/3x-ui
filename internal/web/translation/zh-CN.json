@@ -1250,6 +1250,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "配置等待同步",
+      "configSyncPaused": "配置同步已暂停",
       "restartXray": "重启 Xray",
       "restartPanel": "重启面板",
       "restartConfirmTitle": "重启 {name}？",

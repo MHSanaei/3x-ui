@@ -214,10 +214,14 @@ func runSerializedTx(fn func(tx *gorm.DB) error) error {
 
 // afterCommit runs on the writer in commit order and must not wait or perform I/O.
 func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
-	return submitTrafficWrite(func() error {
+	return runSerializedTxContextThen(context.Background(), fn, afterCommit)
+}
+
+func runSerializedTxContextThen(ctx context.Context, fn func(tx *gorm.DB) error, afterCommit func()) error {
+	return submitTrafficWriteContext(ctx, func() error {
 		db := database.GetDB()
 		state := &serializedTx{}
-		err := db.Transaction(func(tx *gorm.DB) error {
+		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
@@ -233,7 +237,7 @@ func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
 			}
 		}
 		return err
-	})
+	}, false)
 }
 
 // serializedTx carries what may only take effect once its transaction commits.

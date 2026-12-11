@@ -1250,6 +1250,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "همگام‌سازی پیکربندی در انتظار",
+      "configSyncPaused": "همگام‌سازی پیکربندی موقتاً متوقف است",
       "restartXray": "راه‌اندازی مجدد Xray",
       "restartPanel": "راه‌اندازی مجدد پنل",
       "restartConfirmTitle": "راه‌اندازی مجدد {name}؟",

@@ -179,13 +179,23 @@ func buildAddInboundRequest(inbound []byte) (*command.AddInboundRequest, error) 
 		logger.Debug("Failed to unmarshal inbound:", err)
 		return nil, err
 	}
-	if err := checkUntrustedBuildInput(conf.StreamSetting, inbound); err != nil {
+	if err := checkStreamBuildCost(conf.StreamSetting); err != nil {
+		return nil, err
+	}
+	if err := CheckInboundCertFiles(inbound); err != nil {
+		return nil, err
+	}
+	tlsPaths, err := snapshotInboundTLSFiles(conf.StreamSetting)
+	if err != nil {
 		return nil, err
 	}
 	localizeNoiseScripts(conf.StreamSetting)
 	config, err := conf.Build()
 	if err != nil {
 		logger.Debug("Failed to build inbound Detur:", err)
+		return nil, err
+	}
+	if err := restoreInboundTLSPaths(config, tlsPaths); err != nil {
 		return nil, err
 	}
 	request := &command.AddInboundRequest{Inbound: config}
@@ -195,30 +205,31 @@ func buildAddInboundRequest(inbound []byte) (*command.AddInboundRequest, error) 
 	return request, nil
 }
 
-// CheckAddInbound reports what would stop AddInbound before the request reaches the
-// core, so a caller replacing a running handler can ask before it removes that one.
-func CheckAddInbound(inbound []byte) error {
-	_, err := buildAddInboundRequest(inbound)
-	return err
+// PrepareAddInbound builds once so a replacement never reopens credentials after
+// the running handler is removed.
+func PrepareAddInbound(inbound []byte) (func(*XrayAPI) error, error) {
+	request, err := buildAddInboundRequest(inbound)
+	if err != nil {
+		return nil, err
+	}
+	return func(x *XrayAPI) error {
+		if x.HandlerServiceClient == nil {
+			return common.NewError("xray HandlerServiceClient is not initialized")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
+		defer cancel()
+		_, err := (*x.HandlerServiceClient).AddInbound(ctx, request)
+		return err
+	}, nil
 }
 
 // AddInbound adds a new inbound configuration to the Xray core via gRPC.
 func (x *XrayAPI) AddInbound(inbound []byte) error {
-	if x.HandlerServiceClient == nil {
-		return common.NewError("xray HandlerServiceClient is not initialized")
-	}
-	client := *x.HandlerServiceClient
-
-	request, err := buildAddInboundRequest(inbound)
+	add, err := PrepareAddInbound(inbound)
 	if err != nil {
 		return err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), handlerRPCTimeout)
-	defer cancel()
-	_, err = client.AddInbound(ctx, request)
-
-	return err
+	return add(x)
 }
 
 // InboundAddMayHaveApplied includes unclassified RPC errors from the core.
@@ -430,30 +441,44 @@ func (x *XrayAPI) AddOutbound(outbound []byte) error {
 	if x.HandlerServiceClient == nil {
 		return common.NewError("xray HandlerServiceClient is not initialized")
 	}
-	client := *x.HandlerServiceClient
+	send, err := PrepareAddOutbound(outbound)
+	if err != nil {
+		return err
+	}
+	return send(x)
+}
 
+// PrepareAddOutbound builds the request before a hot apply removes old handlers.
+func PrepareAddOutbound(outbound []byte) (func(*XrayAPI) error, error) {
 	ensureXrayAssetLocation()
 
 	conf := new(conf.OutboundDetourConfig)
 	if err := json.Unmarshal(outbound, conf); err != nil {
 		logger.Debug("Failed to unmarshal outbound:", err)
-		return err
+		return nil, err
+	}
+	if (outboundJSON{Protocol: conf.Protocol, Settings: conf.Settings}).wireGuardMode().requiresCold() {
+		return nil, errors.New("WireGuard outbound with kernel or invalid TUN settings requires a cold transition")
 	}
 	if err := checkUntrustedBuildInput(conf.StreamSetting, outbound); err != nil {
-		return err
+		return nil, err
 	}
 	localizeNoiseScripts(conf.StreamSetting)
 	config, err := conf.Build()
 	if err != nil {
 		logger.Debug("Failed to build outbound detour:", err)
-		return err
+		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	_, err = client.AddOutbound(ctx, &command.AddOutboundRequest{Outbound: config})
-	return err
+	request := &command.AddOutboundRequest{Outbound: config}
+	return func(x *XrayAPI) error {
+		if x.HandlerServiceClient == nil {
+			return common.NewError("xray HandlerServiceClient is not initialized")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := (*x.HandlerServiceClient).AddOutbound(ctx, request)
+		return err
+	}, nil
 }
 
 // DelOutbound removes an outbound configuration from the Xray core by tag.
@@ -479,20 +504,33 @@ func (x *XrayAPI) ApplyRoutingConfig(routing []byte) error {
 		return common.NewError("xray RoutingServiceClient is not initialized")
 	}
 
+	send, err := PrepareApplyRoutingConfig(routing)
+	if err != nil {
+		return err
+	}
+	return send(x)
+}
+
+// PrepareApplyRoutingConfig stages rule and balancer validation before hot writes.
+func PrepareApplyRoutingConfig(routing []byte) (func(*XrayAPI) error, error) {
 	config, err := buildReloadableRouting(routing)
 	if err != nil {
 		logger.Debug("Failed to build routing config:", err)
-		return err
+		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	_, err = (*x.RoutingServiceClient).AddRule(ctx, &routerService.AddRuleRequest{
+	request := &routerService.AddRuleRequest{
 		ShouldAppend: false,
 		Config:       serial.ToTypedMessage(config),
-	})
-	return err
+	}
+	return func(x *XrayAPI) error {
+		if x.RoutingServiceClient == nil {
+			return common.NewError("xray RoutingServiceClient is not initialized")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, err := (*x.RoutingServiceClient).AddRule(ctx, request)
+		return err
+	}, nil
 }
 
 // buildReloadableRouting builds the rules and balancers RoutingService.AddRule swaps in.
@@ -666,6 +704,26 @@ func IsMissingUserErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not found") && !strings.Contains(msg, "failed to get handler")
+}
+
+// UserRemovalConfirmed recognizes explicit user/handler absence. Transport
+// failures do not prove an absence even if their diagnostic says "not found".
+func UserRemovalConfirmed(err error) bool {
+	if err == nil {
+		return true
+	}
+	reply, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch reply.Code() {
+	case codes.Unknown, codes.NotFound:
+		message := strings.ToLower(reply.Message())
+		return strings.Contains(message, "not found") &&
+			(strings.Contains(message, "user") || strings.Contains(message, "failed to get handler"))
+	default:
+		return false
+	}
 }
 
 // IsExistingTagErr reports whether err is xray's response to adding a handler

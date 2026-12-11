@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -113,8 +114,18 @@ waiting:
 	}
 	unblock()
 	wait(slowRequests, "recovered node snapshot")
-	if _, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID); err != nil || dirty {
-		t.Fatalf("reconcile did not clear the recovered node's dirty flag: dirty=%t err=%v", dirty, err)
+	for {
+		if _, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID); err != nil || !dirty {
+			if err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("reconcile did not clear the recovered node's dirty flag")
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -552,7 +563,7 @@ func TestNodeTrafficSyncRecoversSlowWarmPeerWithoutBlockingAccounting(t *testing
 }
 
 func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T) {
-	for _, stage := range []string{"move_stamp", "prepare_scope"} {
+	for _, stage := range []string{"move_stamp", "authority"} {
 		t.Run(stage, func(t *testing.T) {
 			dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
 			db := database.GetDB()
@@ -603,10 +614,11 @@ func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T)
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = row.Remove(callback) })
-			case "prepare_scope":
+			case "authority":
 				query := db.Callback().Query()
 				if err := query.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "config_dirty_at") {
+					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "config_dirty_at") &&
+						snapshotdiag.From(tx.Statement.Context) != nil {
 						_ = tx.AddError(failure)
 					}
 				}); err != nil {
@@ -629,15 +641,11 @@ func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T)
 				}
 				warnings++
 				if strings.Contains(entry, failure.Error()) || strings.Contains(entry, node.Name) ||
-					strings.Contains(entry, "fetch_total_ms=missing") || (stage == "prepare_scope" && strings.Contains(entry, "prepare_ms=missing")) {
+					strings.Contains(entry, "fetch_total_ms=missing") {
 					t.Fatalf("unsafe or incomplete warning: %s", entry)
 				}
 			}
-			wantFetches := int32(0)
-			if stage == "prepare_scope" {
-				wantFetches = 5
-			}
-			if warnings != 3 || fetched.Load() != wantFetches || !state.lastAccounting.IsZero() || state.consecutiveSnapshotFailures != 0 {
+			if warnings != 3 || fetched.Load() != 0 || !state.lastAccounting.IsZero() || state.consecutiveSnapshotFailures != 0 {
 				t.Fatalf("warnings=%d fetches=%d accounting=%v transport_failures=%d", warnings, fetched.Load(), state.lastAccounting, state.consecutiveSnapshotFailures)
 			}
 		})
@@ -775,5 +783,117 @@ func TestSnapshotWorkerSaturationBoundsHealthyObservationGaps(t *testing.T) {
 		case <-tick.C:
 			job.Run()
 		}
+	}
+}
+
+func TestNodeTrafficSyncKeepsConfigDirtyAfterInboundPreparationFailure(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
+	db := database.GetDB()
+	mgr := runtime.NewManager(runtime.LocalDeps{})
+
+	var updates, deletes, unexpectedWrites atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/panel/api/inbounds/catalog":
+			fmt.Fprint(w, `{"success":true,"obj":[{"id":41,"tag":"current"},{"id":42,"tag":"deployed-alias","port":18444,"protocol":"vless"},{"id":43,"tag":"obsolete"}]}`)
+		case "/panel/api/inbounds/update/41":
+			updates.Add(1)
+			var settings struct {
+				Fallbacks []struct{ Dest string }
+			}
+			if err := json.Unmarshal([]byte(r.FormValue("settings")), &settings); err != nil ||
+				len(settings.Fallbacks) != 1 || settings.Fallbacks[0].Dest != "8080" {
+				t.Errorf("push is missing the managed fallback: %+v, %v", settings, err)
+			}
+			fmt.Fprint(w, `{"success":true}`)
+		case "/panel/api/inbounds/del/43":
+			deletes.Add(1)
+			fmt.Fprint(w, `{"success":true}`)
+		case "/panel/api/inbounds/add", "/panel/api/inbounds/update/42", "/panel/api/inbounds/del/41", "/panel/api/inbounds/del/42":
+			unexpectedWrites.Add(1)
+			// A successful reply would let a fail-open reconcile clear the dirty flag.
+			fmt.Fprint(w, `{"success":true}`)
+		default:
+			// Keep snapshot accounting out of this reconciliation test.
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &model.Node{
+		Name: "prep-failure", Guid: "origin-guid", Address: u.Hostname(), Port: port, Scheme: "http",
+		BasePath: "/", ApiToken: "fixture", TlsVerifyMode: "verify", AllowPrivateAddress: true,
+		Enable: true, Status: "online", ConfigDirty: true, ConfigDirtyAt: 1, InboundsAdoptedAt: 1,
+	}
+	if err := db.Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	inbounds := []model.Inbound{
+		{Tag: "current", Port: 18443},
+		{Tag: "renamed", Port: 18444, OriginNodeGuid: node.Guid},
+	}
+	for i := range inbounds {
+		ib := &inbounds[i]
+		ib.NodeID, ib.Protocol, ib.Enable = &node.Id, model.VLESS, true
+		ib.Settings = `{"clients":[],"decryption":"none"}`
+		ib.StreamSettings = `{"network":"tcp","security":"tls"}`
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.InboundFallback{MasterId: inbounds[0].Id, Dest: "8080"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var failPreparation atomic.Bool
+	failPreparation.Store(true)
+	failure := errors.New("injected fallback query failure")
+	const callback = "test:fail_fallback_preparation"
+	query := db.Callback().Query()
+	if err := query.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbound_fallbacks" && failPreparation.Load() {
+			_ = tx.AddError(failure)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = query.Remove(callback) })
+
+	job := NewNodeTrafficSyncJob()
+	t.Cleanup(job.Close)
+	state := &nodeConfigPollState{}
+	fence := &service.NodeConfigFence{}
+	sync := func() {
+		t.Helper()
+		job.syncConfig(t.Context(), mgr, node, state, fence)
+		if err := db.First(node, node.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt, err := mgr.RemoteFor(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if !node.ConfigDirty || updates.Load() != 0 || deletes.Load() != 1 || unexpectedWrites.Load() != 0 {
+		t.Fatalf("failed preparation: dirty=%t, updates=%d, obsolete deletes=%d, unexpected writes=%d",
+			node.ConfigDirty, updates.Load(), deletes.Load(), unexpectedWrites.Load())
+	}
+	if aliases := rt.AdoptedInboundAliases(); len(aliases) != 0 {
+		t.Fatalf("adopted aliases with failed preparation: %v", aliases)
+	}
+
+	failPreparation.Store(false)
+	sync()
+	aliases := rt.AdoptedInboundAliases()
+	if node.ConfigDirty || updates.Load() != 1 || unexpectedWrites.Load() != 0 || !slices.Equal(aliases, []string{"deployed-alias"}) {
+		t.Fatalf("after recovery: dirty=%t, updates=%d, unexpected writes=%d, aliases=%v",
+			node.ConfigDirty, updates.Load(), unexpectedWrites.Load(), aliases)
 	}
 }

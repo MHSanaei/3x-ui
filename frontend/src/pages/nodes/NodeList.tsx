@@ -745,7 +745,17 @@ export default function NodeList({
         key: 'status',
         title: t('pages.nodes.status'),
         onCell: labelled(t('pages.nodes.status')),
-        render: (_value, row) => <HealthStatus node={row.node} relativeTime={relativeTime} />,
+        render: (_value, row) => (
+          <>
+            <HealthStatus node={row.node} relativeTime={relativeTime} />
+            {row.node.configDirty &&
+              (row.node.enable === false ? (
+                <Tag>{t('pages.nodes.configSyncPaused')}</Tag>
+              ) : (
+                <Tag color="warning">{t('pages.nodes.configSyncPending')}</Tag>
+              ))}
+          </>
+        ),
       },
       {
         key: 'cpu',
