@@ -348,6 +348,7 @@ func (a *InboundController) bulkDelInbounds(c *gin.Context) {
 // updateInbound updates an existing inbound configuration.
 func (a *InboundController) updateInbound(c *gin.Context) {
 	svc := a.inboundServiceFor(c)
+	svc.ClearIncompatibleFallbacks = !svc.FromNodeSync && c.Query("clearFallbacks") == "true"
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		if svc.FromNodeSync {
