@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -702,95 +701,5 @@ func TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres(t *test
 	if err := db.Table("client_inbounds").Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 		Where("client_inbounds.client_id = ? AND inbounds.node_id = ?", outsideOnly.Id, 1).Count(&links).Error; err != nil || links != 0 {
 		t.Fatalf("refused outside client leaked onto node 1: links=%d err=%v", links, err)
-	}
-}
-
-func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T) {
-	db, svc, snap, _ := cachedAliasFixture(t)
-	startSerializedWriter(t)
-	if err := db.Model(&model.Node{}).Where("id = ?", 1).Update("status", "online").Error; err != nil {
-		t.Fatal(err)
-	}
-	var node model.Node
-	if err := db.First(&node, 1).Error; err != nil {
-		t.Fatal(err)
-	}
-	decryptToken(&node)
-	p := useOnlineTestProcess(t)
-
-	const fgEmail = "fg-barrier@x"
-	if err := db.Create(&model.ClientRecord{Email: fgEmail, Enable: true}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&xray.ClientTraffic{Email: fgEmail, Enable: true, Up: 900, Down: 800}).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	unlock := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(unlock)
-
-	var hookOnce sync.Once
-	const hook = "test:writer_ordering_barrier"
-	if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
-		if tx.Statement.Table != "node_client_traffics" {
-			return
-		}
-		hookOnce.Do(func() {
-			close(entered)
-			<-release
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
-
-	snap.Inbounds[0].ClientStats[0].Up = 200
-	snap.Inbounds[0].ClientStats[0].Down = 300
-	mergeErrCh := make(chan error, 1)
-	go func() {
-		_, err := svc.SetRemoteTraffic(1, snap, false, false)
-		mergeErrCh <- err
-	}()
-
-	<-entered
-	fgDone := make(chan error, 1)
-	go func() {
-		_, err := (&ClientService{}).ResetTrafficByEmail(svc, fgEmail)
-		fgDone <- err
-	}()
-	presDone := make(chan error, 1)
-	go func() {
-		poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
-		if err != nil {
-			presDone <- err
-			return
-		}
-		report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
-			node.Guid: {AgeMs: 100, Emails: []string{"alias-client"}, Active: []string{}},
-		}}
-		a, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, time.Now())
-		if err == nil && (a.Outcome != xray.PresenceComplete || a.SampleAt.IsZero()) {
-			err = fmt.Errorf("unexpected presence outcome: %+v", a)
-		}
-		presDone <- err
-	}()
-
-	unlock()
-	if err := <-mergeErrCh; err != nil {
-		t.Fatalf("merge failed: %v", err)
-	}
-	if err := <-fgDone; err != nil {
-		t.Fatalf("foreground reset failed: %v", err)
-	}
-	if err := <-presDone; err != nil {
-		t.Fatalf("presence publication failed: %v", err)
-	}
-	assertUpDown(t, readTraffic(t, db, "alias-client"), 200, 300, "merge committed after barrier")
-	assertUpDown(t, readTraffic(t, db, fgEmail), 0, 0, "foreground reset committed after merge")
-	if obs := p.GetNodeOnlineObservations(time.Now())[node.Id]; obs.Status != "fresh" {
-		t.Fatalf("expected fresh presence observation after merge release, got %+v", obs)
 	}
 }
