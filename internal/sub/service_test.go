@@ -319,6 +319,19 @@ func TestSearchKey_FoundInsideArray(t *testing.T) {
 	}
 }
 
+// A negative XMUX keep-alive turns the HTTP/2 idle ping off; the extra builder
+// must carry it through unchanged.
+func TestBuildXhttpExtraKeepsNegativeKeepAlive(t *testing.T) {
+	extra := buildXhttpExtra(map[string]any{
+		"path": "/xhttp",
+		"xmux": map[string]any{"hKeepAlivePeriod": float64(-1)},
+	})
+	xmux, ok := extra["xmux"].(map[string]any)
+	if !ok || xmux["hKeepAlivePeriod"] != float64(-1) {
+		t.Fatalf("xmux = %#v, want hKeepAlivePeriod -1", extra["xmux"])
+	}
+}
+
 func TestSearchKey_NotFound(t *testing.T) {
 	data := map[string]any{"foo": "bar"}
 	if _, ok := searchKey(data, "missing"); ok {

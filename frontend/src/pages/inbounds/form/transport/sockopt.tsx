@@ -148,13 +148,13 @@ export default function SockoptForm({
             name={['streamSettings', 'sockopt', 'tcpKeepAliveInterval']}
             label={t('pages.inbounds.form.tcpKeepAliveInterval')}
           >
-            <InputNumber min={0} />
+            <InputNumber min={-2_147_483_648} max={2_147_483_647} precision={0} />
           </FormField>
           <FormField
             name={['streamSettings', 'sockopt', 'tcpKeepAliveIdle']}
             label={t('pages.inbounds.form.tcpKeepAliveIdle')}
           >
-            <InputNumber min={0} />
+            <InputNumber min={-2_147_483_648} max={2_147_483_647} precision={0} />
           </FormField>
           <FormField
             name={['streamSettings', 'sockopt', 'tcpMaxSeg']}
