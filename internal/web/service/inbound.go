@@ -3,10 +3,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"slices"
@@ -890,29 +892,104 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 // validateShadowsocksReality keeps the opt-in combination to the one real-core
 // path proven safe: RAW/TCP with the Shadowsocks listener restricted to TCP.
 func validateShadowsocksReality(inbound *model.Inbound) error {
-	if inbound == nil || inbound.Protocol != model.Shadowsocks {
+	if inbound == nil || inbound.Protocol != model.Shadowsocks || inbound.StreamSettings == "" {
 		return nil
 	}
-	var stream struct {
-		Network  string `json:"network"`
-		Security string `json:"security"`
+	stream, err := decodeUniqueTopLevelObject([]byte(inbound.StreamSettings), "network", "security")
+	if err != nil {
+		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks streamSettings: %v", err), wirecodec.InboundValidationFailed)
 	}
-	if json.Unmarshal([]byte(inbound.StreamSettings), &stream) != nil || stream.Security != "reality" {
+	securityRaw, hasSecurity := stream["security"]
+	if !hasSecurity {
 		return nil
 	}
-	if stream.Network != "" && stream.Network != "tcp" {
-		return wirecodec.WithInboundConfigRejection(common.NewError("Shadowsocks REALITY requires the RAW/TCP transport"), wirecodec.InboundValidationFailed)
+	security, err := jsonStringValue(securityRaw)
+	if err != nil {
+		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks streamSettings security: %v", err), wirecodec.InboundValidationFailed)
 	}
-	var settings struct {
-		Network string `json:"network"`
-	}
-	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil {
+	if !strings.EqualFold(security, "reality") {
 		return nil
 	}
-	if settings.Network != "tcp" {
+	if networkRaw, ok := stream["network"]; ok {
+		network, err := jsonStringValue(networkRaw)
+		if err != nil || !isTCPTransport(network) {
+			return wirecodec.WithInboundConfigRejection(common.NewError("Shadowsocks REALITY requires the RAW/TCP transport"), wirecodec.InboundValidationFailed)
+		}
+	}
+	settings, err := decodeUniqueTopLevelObject([]byte(inbound.Settings), "network")
+	if err != nil {
+		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks settings: %v", err), wirecodec.InboundValidationFailed)
+	}
+	networkRaw, ok := settings["network"]
+	if !ok {
+		return wirecodec.WithInboundConfigRejection(common.NewError(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`), wirecodec.InboundValidationFailed)
+	}
+	network, err := jsonStringValue(networkRaw)
+	if err != nil || !strings.EqualFold(network, "tcp") {
 		return wirecodec.WithInboundConfigRejection(common.NewError(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`), wirecodec.InboundValidationFailed)
 	}
 	return nil
+}
+
+func isTCPTransport(network string) bool {
+	return network == "" || strings.EqualFold(network, "tcp") || strings.EqualFold(network, "raw")
+}
+
+// decodeUniqueTopLevelObject rejects duplicate watched keys so a last-wins
+// decode cannot wash out an unsafe value. Only watched keys are returned.
+func decodeUniqueTopLevelObject(raw []byte, watched ...string) (map[string]json.RawMessage, error) {
+	if !json.Valid(raw) {
+		return nil, errors.New("invalid JSON")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("not a JSON object")
+	}
+	watch := make(map[string]struct{}, len(watched))
+	for _, key := range watched {
+		watch[key] = struct{}{}
+	}
+	out := make(map[string]json.RawMessage, len(watched))
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("invalid object key")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		if _, ok := watch[key]; !ok {
+			continue
+		}
+		if _, exists := out[key]; exists {
+			return nil, fmt.Errorf("ambiguous duplicate %q", key)
+		}
+		out[key] = value
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("trailing data")
+	}
+	return out, nil
+}
+
+func jsonStringValue(raw json.RawMessage) (string, error) {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", err
+	}
+	return value, nil
 }
 
 // finalMaskRealityTcpMasks returns the stream's finalmask.tcp masks when the

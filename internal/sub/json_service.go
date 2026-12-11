@@ -774,7 +774,7 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 			continue
 		}
 		forceTls, _ := extPrxy["forceTls"].(string)
-		if inbound.Protocol == model.Shadowsocks && originalSecurity == "reality" && forceTls == "none" {
+		if inbound.Protocol == model.Shadowsocks && originalSecurity == "reality" && (forceTls == "none" || forceTls == "tls") {
 			continue
 		}
 		// Expand the host's {{VAR}} remark template for this client (no-op for

@@ -80,3 +80,52 @@ func TestShadowsocksRealityURIAndClashAreOmitted(t *testing.T) {
 		t.Fatal("Shadowsocks REALITY must be omitted from Clash")
 	}
 }
+
+func TestShadowsocksRealityHostOverrides(t *testing.T) {
+	const stream = `{"network":"tcp","security":"reality","realitySettings":{"serverNames":["example.com"],"privateKey":"server-private","shortIds":["abcd1234"],"settings":{"publicKey":"client-public","fingerprint":"chrome","spiderX":"/seed"}},"externalProxy":[{"forceTls":"same","dest":"same.example","port":443},{"forceTls":"none","dest":"none.example","port":443},{"forceTls":"tls","dest":"tls.example","port":443}]}`
+	inbound := &model.Inbound{
+		Id: 1, Listen: "203.0.113.1", Port: 8443, Protocol: model.Shadowsocks,
+		Settings:       `{"method":"aes-256-gcm","password":"server-pass"}`,
+		StreamSettings: stream,
+	}
+	client := model.Client{Email: "user@example.com", Password: "client-pass"}
+
+	jsonSvc := NewSubJsonService("", "", "", "", nil)
+	outbounds := jsonSvc.getConfig(&SubService{}, inbound, client, "")
+	if len(outbounds) != 1 {
+		t.Fatalf("JSON host overrides = %d configs, want one verified REALITY endpoint; stream=%#v", len(outbounds), jsonSvc.streamData(inbound.StreamSettings, client.Password))
+	}
+	var config struct {
+		Outbounds []json.RawMessage `json:"outbounds"`
+	}
+	if err := json.Unmarshal(outbounds[0], &config); err != nil {
+		t.Fatal(err)
+	}
+	var outbound struct {
+		Settings struct {
+			Servers []struct {
+				Server string `json:"address"`
+			} `json:"servers"`
+		} `json:"settings"`
+		StreamSettings struct {
+			Security string `json:"security"`
+		} `json:"streamSettings"`
+	}
+	if err := json.Unmarshal(config.Outbounds[0], &outbound); err != nil {
+		t.Fatal(err)
+	}
+	if outbound.Settings.Servers[0].Server != "same.example" || outbound.StreamSettings.Security != "reality" {
+		t.Fatalf("unexpected JSON override outbound: %s", outbounds[0])
+	}
+
+	clashSvc := &SubClashService{}
+	if proxies := clashSvc.getProxies(&SubService{}, inbound, client, ""); len(proxies) != 0 {
+		t.Fatalf("Clash exposed %d Shadowsocks REALITY proxies, want none", len(proxies))
+	}
+
+	plain := *inbound
+	plain.StreamSettings = `{"network":"tcp","security":"none","externalProxy":[{"forceTls":"same","dest":"same.example","port":443},{"forceTls":"none","dest":"none.example","port":443},{"forceTls":"tls","dest":"tls.example","port":443}]}`
+	if proxies := clashSvc.getProxies(&SubService{}, &plain, client, ""); len(proxies) != 3 {
+		t.Fatalf("plain Shadowsocks host overrides = %d proxies, want 3", len(proxies))
+	}
+}

@@ -386,6 +386,10 @@ func fallbackProxyName(proxy map[string]any, idx int) string {
 
 func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []map[string]any {
 	stream := s.streamData(inbound.StreamSettings)
+	// No supported Clash/Mihomo consumer imports Shadowsocks REALITY.
+	if inbound.Protocol == model.Shadowsocks && stream["security"] == "reality" {
+		return nil
+	}
 	// For node-managed inbounds the Clash proxy "server" must be the
 	// node's address, not the request host. resolveInboundAddress handles
 	// the node→subscriber-host fallback chain.
@@ -426,10 +430,6 @@ func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound,
 		workingStream := cloneStreamForExternalProxy(stream)
 
 		forceTls, _ := extPrxy["forceTls"].(string)
-		// Never downgrade a protected SS entry to plaintext for a host override.
-		if inbound.Protocol == model.Shadowsocks && stream["security"] == "reality" && forceTls == "none" {
-			continue
-		}
 		switch forceTls {
 		case "tls":
 			if workingStream["security"] != "tls" {

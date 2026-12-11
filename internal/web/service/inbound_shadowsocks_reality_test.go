@@ -37,6 +37,81 @@ func TestValidateShadowsocksReality(t *testing.T) {
 			wantErr:  "RAW/TCP",
 		},
 		{
+			name: "malformed stream rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{`,
+			wantErr:  "invalid Shadowsocks streamSettings",
+		},
+		{
+			name: "malformed settings rejected", protocol: "shadowsocks",
+			settings: `{`,
+			stream:   `{"network":"tcp","security":"reality"}`,
+			wantErr:  "invalid Shadowsocks settings",
+		},
+		{
+			name: "stream network array rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":["tcp"],"security":"reality"}`,
+			wantErr:  "RAW/TCP",
+		},
+		{
+			name: "stream network malformed rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":1,"security":"reality"}`,
+			wantErr:  "RAW/TCP",
+		},
+		{
+			name: "duplicate stream network rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"ws","network":"tcp","security":"reality"}`,
+			wantErr:  "ambiguous",
+		},
+		{
+			name: "duplicate stream security rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"reality","security":"none"}`,
+			wantErr:  "ambiguous",
+		},
+		{
+			name: "settings network array rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":["tcp"]}`,
+			stream:   `{"network":"tcp","security":"reality"}`,
+			wantErr:  `settings.network="tcp"`,
+		},
+		{
+			name: "settings network number rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":1}`,
+			stream:   `{"network":"tcp","security":"reality"}`,
+			wantErr:  `settings.network="tcp"`,
+		},
+		{
+			name: "duplicate settings network rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"reality"}`,
+			wantErr:  "ambiguous",
+		},
+		{
+			name: "uppercase tcp accepted", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"TCP"}`,
+			stream:   `{"network":"TCP","security":"reality"}`,
+		},
+		{
+			name: "raw alias accepted", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"raw","security":"reality"}`,
+		},
+		{
+			name: "stream raw uppercase accepted", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"RAW","security":"reality"}`,
+		},
+		{
+			name: "whitespace tcp rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":" tcp"}`,
+			stream:   `{"network":"tcp","security":"reality"}`,
+			wantErr:  `settings.network="tcp"`,
+		},
+		{
 			name: "plain shadowsocks udp unchanged", protocol: "shadowsocks",
 			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
 			stream:   `{"network":"tcp","security":"none"}`,
@@ -70,6 +145,7 @@ func TestValidateShadowsocksReality(t *testing.T) {
 
 func TestShadowsocksRealityBuildsConfigAndRejectsUDP(t *testing.T) {
 	setupConflictDB(t)
+	db := database.GetDB()
 	const reality = `{"network":"tcp","security":"reality","realitySettings":{"show":false,"dest":"example.com:443","xver":0,"serverNames":["example.com"],"privateKey":"8MrL03n4XEIx7IsSQNMLxT5-U5qM4OHHRLzg3PtzTGU","shortIds":["abcd1234"],"settings":{"publicKey":"OaCrLb0Nu4-5QTc24uU4lIBj1psx2QTKywV5bPY_xDg","fingerprint":"chrome","spiderX":"/"}}}`
 	in := &model.Inbound{
 		Tag: "ss-reality-in", Enable: true, Listen: "127.0.0.1", Port: 28443, Protocol: model.Shadowsocks,
@@ -109,6 +185,36 @@ func TestShadowsocksRealityBuildsConfigAndRejectsUDP(t *testing.T) {
 	if _, _, err := (&InboundService{}).AddInbound(&unsafe); err == nil || !strings.Contains(err.Error(), `settings.network="tcp"`) {
 		t.Fatalf("unsafe AddInbound error = %v, want settings.network rejection", err)
 	}
+	var rows int64
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", unsafe.Tag).Count(&rows).Error; err != nil || rows != 0 {
+		t.Fatalf("rejected AddInbound left %d rows, err=%v", rows, err)
+	}
+
+	badUpdate := *in
+	badUpdate.Settings = `{"method":"aes-256-gcm","password":"server-pass","network":"tcp,udp","clients":[{"email":"ss@example.test","password":"client-pass","enable":true}]}`
+	if _, _, err := (&InboundService{}).UpdateInbound(&badUpdate); err == nil || !strings.Contains(err.Error(), `settings.network="tcp"`) {
+		t.Fatalf("unsafe UpdateInbound error = %v, want settings.network rejection", err)
+	}
+	var stored model.Inbound
+	if err := db.First(&stored, in.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	var storedSettings map[string]any
+	if err := json.Unmarshal([]byte(stored.Settings), &storedSettings); err != nil || storedSettings["network"] != "tcp" {
+		t.Fatalf("rejected update changed stored settings: %s (err=%v)", stored.Settings, err)
+	}
+
+	nodeUnsafe := *in
+	nodeUnsafe.Id = 0
+	nodeUnsafe.Tag = "ss-reality-node-udp"
+	nodeUnsafe.Port = 28448
+	nodeUnsafe.Settings = `{"method":"aes-256-gcm","password":"server-pass","network":"tcp,udp","clients":[{"email":"node@example.test","password":"client-pass","enable":true}]}`
+	if _, _, err := (&InboundService{FromNodeSync: true}).AddInbound(&nodeUnsafe); err == nil || !strings.Contains(err.Error(), `settings.network="tcp"`) {
+		t.Fatalf("unsafe node receive error = %v, want settings.network rejection", err)
+	}
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", nodeUnsafe.Tag).Count(&rows).Error; err != nil || rows != 0 {
+		t.Fatalf("rejected node receive left %d rows, err=%v", rows, err)
+	}
 }
 
 func TestBuildInboundForNodePushPreservesShadowsocksReality(t *testing.T) {
@@ -131,5 +237,43 @@ func TestBuildInboundForNodePushPreservesShadowsocksReality(t *testing.T) {
 	}
 	if !strings.Contains(built.Settings, `"network":"tcp"`) {
 		t.Fatalf("pushed settings lost the TCP-only listener: %s", built.Settings)
+	}
+}
+
+func TestGetXrayConfigSkipsInvalidShadowsocksReality(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	healthy := &model.Inbound{
+		Tag: "healthy-vless", Enable: true, Listen: "127.0.0.1", Port: 28446, Protocol: model.VLESS,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if _, _, err := (&InboundService{}).AddInbound(healthy); err != nil {
+		t.Fatalf("AddInbound healthy: %v", err)
+	}
+	invalid := &model.Inbound{
+		Tag: "invalid-ss-reality", Enable: true, Listen: "127.0.0.1", Port: 28447, Protocol: model.Shadowsocks,
+		Settings:       `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"dest":"example.com:443","serverNames":["example.com"],"privateKey":"8MrL03n4XEIx7IsSQNMLxT5-U5qM4OHHRLzg3PtzTGU","shortIds":["abcd1234"],"settings":{"publicKey":"OaCrLb0Nu4-5QTc24uU4lIBj1psx2QTKywV5bPY_xDg","fingerprint":"chrome","spiderX":"/"}}}`,
+	}
+	if err := db.Create(invalid).Error; err != nil {
+		t.Fatalf("seed invalid row: %v", err)
+	}
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatalf("GetXrayConfig: %v", err)
+	}
+	seen := map[string]bool{}
+	for i := range cfg.InboundConfigs {
+		seen[cfg.InboundConfigs[i].Tag] = true
+	}
+	if !seen[healthy.Tag] {
+		t.Fatal("healthy inbound was dropped with the invalid row")
+	}
+	if seen[invalid.Tag] {
+		t.Fatal("invalid Shadowsocks REALITY inbound was published")
+	}
+	var count int64
+	if err := db.Model(&model.Inbound{}).Where("id = ?", invalid.Id).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("invalid row changed: count=%d err=%v", count, err)
 	}
 }
