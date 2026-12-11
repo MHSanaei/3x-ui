@@ -754,7 +754,7 @@ func snapshotDropsEveryHubClient(tx *gorm.DB, inboundID int, wireSettings string
 	return links > 0
 }
 
-// snapshotAttachedEmails lowercases the emails a snapshot inbound's settings list;
+// snapshotAttachedEmailsCached lowercases the emails a snapshot inbound's settings list;
 // ok is false when the settings cannot be parsed, so membership is unknown.
 func snapshotAttachedEmailsCached(settings string, settingsCache *nodeSettingsCache) (map[string]struct{}, bool) {
 	return settingsCache.attachedEmails(settings)
