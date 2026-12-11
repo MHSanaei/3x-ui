@@ -458,13 +458,13 @@ jobs:
       - name: PostgreSQL node client reconciliation
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(NodeFullReconciliation|NodeMerge(BatchesBaselinesForActiveClients|LetsSubscriptionTouchDuringClientReconciliationPostgres)$)' -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
+          go test ./internal/web/service -run '^Test(NodeFullReconciliation|NodeMerge(BatchesBaselinesForActiveClients|LetsSubscriptionTouchDuringClientReconciliationPostgres|SettingsCacheWarmHitAndRetryParity|SettingsCacheRetryRefreshesRefusedMapPostgres|ActiveHoldBarrierForegroundAndPresence)$)' -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
           passed=$(grep -c -- '^--- PASS: TestNodeFullReconciliation' /tmp/postgres-node-client-reconciliation.log || true)
           if [ "$passed" -ne 4 ]; then
             echo "expected 4 passing node client reconciliation tests, got $passed" >&2
             exit 1
           fi
-          for test in TestNodeMergeBatchesBaselinesForActiveClients TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres; do
+          for test in TestNodeMergeBatchesBaselinesForActiveClients TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres TestNodeMergeSettingsCacheWarmHitAndRetryParity TestNodeMergeSettingsCacheRetryRefreshesRefusedMapPostgres TestNodeMergeActiveHoldBarrierForegroundAndPresence; do
             if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-client-reconciliation.log; then
               echo "expected PostgreSQL regression to pass: $test" >&2
               exit 1

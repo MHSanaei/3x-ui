@@ -329,6 +329,21 @@ func tombstoneClientEmails(emails []string) {
 	}
 }
 
+func hasActiveDeleteTombstones() bool {
+	recentlyDeletedMu.Lock()
+	defer recentlyDeletedMu.Unlock()
+	if len(recentlyDeleted) == 0 {
+		return false
+	}
+	cutoff := time.Now().Add(-deleteTombstoneTTL)
+	for e, ts := range recentlyDeleted {
+		if ts.Before(cutoff) {
+			delete(recentlyDeleted, e)
+		}
+	}
+	return len(recentlyDeleted) > 0
+}
+
 func isClientEmailTombstoned(email string) bool {
 	if email == "" {
 		return false
@@ -423,6 +438,9 @@ func dedupeSettingsClients(settings string) (string, bool) {
 // the central inbound while the delete tombstone is live. Returns the filtered
 // JSON and whether anything was removed.
 func stripTombstonedClients(settings string) (string, bool) {
+	if !hasActiveDeleteTombstones() {
+		return settings, false
+	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok || len(entries) == 0 {
 		return settings, false

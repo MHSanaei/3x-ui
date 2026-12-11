@@ -281,7 +281,11 @@ func sharedClientEntry(rec *model.ClientRecord, nodeEntry json.RawMessage) map[s
 	if json.Unmarshal(nodeEntry, &reported) != nil {
 		return nil
 	}
-	if !sharedRecordWouldChange(rec, &reported) {
+	return sharedClientEntryDecoded(rec, nodeEntry, &reported)
+}
+
+func sharedClientEntryDecoded(rec *model.ClientRecord, nodeEntry json.RawMessage, reported *model.Client) map[string]json.RawMessage {
+	if !sharedRecordWouldChange(rec, reported) {
 		return nil
 	}
 	var fromRecord, fromNode map[string]json.RawMessage
