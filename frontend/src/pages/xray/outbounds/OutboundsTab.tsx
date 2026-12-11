@@ -45,7 +45,12 @@ import TextModal from '@/components/feedback/TextModal';
 
 import OutboundFormModal from './OutboundFormModal';
 import { propagateOutboundTagRename } from '../basics/helpers';
-import { planOutboundDeletion, applyOutboundDeletion } from '../reference-cleanup';
+import {
+  planOutboundDeletion,
+  applyOutboundDeletion,
+  planOutboundsDeletion,
+  applyOutboundsDeletion,
+} from '../reference-cleanup';
 import DeletionImpactList from '../DeletionImpactList';
 import { isBalancerLoopbackTag } from '../balancers/balancer-loopback';
 import type {
@@ -181,6 +186,13 @@ export default function OutboundsTab({
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
 
+  // Selection is kept by tag, not row index: moving or deleting a row shifts indices.
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const selectedRows = useMemo(
+    () => rows.filter((r) => r.tag && selectedTags.includes(r.tag)),
+    [rows, selectedTags],
+  );
+
   const dialerProxyTags = useMemo(() => {
     const tags = new Set<string>();
     (templateSettings?.outbounds || []).forEach((o, i) => {
@@ -261,6 +273,24 @@ export default function OutboundsTab({
       okType: 'danger',
       cancelText: t('cancel'),
       onOk: () => mutate((tt) => applyOutboundDeletion(tt, target)),
+    });
+  }
+  function confirmBulkDelete() {
+    const targets = selectedRows.map((r) => r.key);
+    if (targets.length === 0) return;
+    const impact = templateSettings
+      ? planOutboundsDeletion(templateSettings, targets)
+      : { rules: [], balancers: [], observatory: false, burst: false };
+    modal.confirm({
+      title: t('pages.xray.outbound.bulkDeleteTitle', { count: targets.length }),
+      content: <DeletionImpactList impact={impact} />,
+      okText: t('delete'),
+      okType: 'danger',
+      cancelText: t('cancel'),
+      onOk: () => {
+        mutate((tt) => applyOutboundsDeletion(tt, targets));
+        setSelectedTags([]);
+      },
     });
   }
   function setFirst(idx: number) {
@@ -561,6 +591,16 @@ export default function OutboundsTab({
               <Button icon={<CloudOutlined aria-hidden />} onClick={openSubManager}>
                 {t('pages.xray.outboundSub.manage')}
               </Button>
+              {selectedRows.length > 0 && (
+                <>
+                  <Tag color="blue">
+                    {t('pages.clients.selectedCount', { count: selectedRows.length })}
+                  </Tag>
+                  <Button danger icon={<DeleteOutlined aria-hidden />} onClick={confirmBulkDelete}>
+                    {!isMobile && t('pages.xray.outbound.bulkDelete')}
+                  </Button>
+                </>
+              )}
               <Dropdown
                 trigger={['click']}
                 menu={{
@@ -659,6 +699,12 @@ export default function OutboundsTab({
             columns={columns}
             dataSource={rows}
             rowKey={(r) => r.key}
+            rowSelection={{
+              selectedRowKeys: selectedRows.map((r) => r.key),
+              onChange: (_keys, picked) =>
+                setSelectedTags(picked.map((r) => r.tag).filter((tag): tag is string => !!tag)),
+              getCheckboxProps: (r) => ({ disabled: !r.tag }),
+            }}
             pagination={false}
             size="small"
             locale={{

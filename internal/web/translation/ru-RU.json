@@ -2307,6 +2307,8 @@
         "targetStrategy": "Стратегия назначения",
         "modeRealDelay": "Реальная задержка",
         "testModeTooltip": "TCP: быстрый dial-only probe. HTTP: полный запрос через xray. Реальная задержка: полное время с установлением соединения.",
+        "bulkDelete": "Удалить выбранные",
+        "bulkDeleteTitle": "Удалить исходящие подключения: {count}?",
         "testAll": "Тестировать все",
         "httpStatus": "HTTP-статус",
         "breakdownConnect": "Подключение к прокси",

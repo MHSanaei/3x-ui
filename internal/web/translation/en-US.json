@@ -2434,6 +2434,8 @@
         "targetStrategy": "Target Strategy",
         "modeRealDelay": "Real delay",
         "testModeTooltip": "TCP: fast dial-only probe. HTTP: full request through xray. Real delay: total time including connection setup.",
+        "bulkDelete": "Delete selected",
+        "bulkDeleteTitle": "Delete {count} outbounds?",
         "testAll": "Test all",
         "httpStatus": "HTTP status",
         "breakdownConnect": "Proxy connect",

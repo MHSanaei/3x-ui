@@ -217,10 +217,20 @@ export function applyBalancerDeletion(tt: XraySettingsValue, index: number): voi
   applyCleanup(tt, new Set<string>(), new Set([tag]));
 }
 
-export function planOutboundDeletion(tt: XraySettingsValue, index: number): DeletionImpact {
-  const tag = outboundTagAt(tt, index);
-  if (!tag) return emptyImpact();
-  const removedOutbounds = new Set([tag]);
+/** Distinct tags of the outbounds at `indices`, ignoring untagged or missing ones. */
+function outboundTagsAt(tt: XraySettingsValue, indices: number[]): Set<string> {
+  const tags = new Set<string>();
+  for (const index of indices) {
+    const tag = outboundTagAt(tt, index);
+    if (tag) tags.add(tag);
+  }
+  return tags;
+}
+
+/** Impact of deleting several outbounds in one edit; a balancer is removed only if all its targets go. */
+export function planOutboundsDeletion(tt: XraySettingsValue, indices: number[]): DeletionImpact {
+  const removedOutbounds = outboundTagsAt(tt, indices);
+  if (removedOutbounds.size === 0) return emptyImpact();
   const cascaded = balancersEmptiedBy(tt, removedOutbounds);
   const removedBalancers = new Set(cascaded);
   const obs = observersRemovedBy(tt, removedOutbounds, removedBalancers);
@@ -232,14 +242,23 @@ export function planOutboundDeletion(tt: XraySettingsValue, index: number): Dele
   };
 }
 
-export function applyOutboundDeletion(tt: XraySettingsValue, index: number): void {
-  const tag = outboundTagAt(tt, index);
-  if (!tag) {
-    if (Array.isArray(tt.outbounds)) tt.outbounds.splice(index, 1);
-    syncObservatories(tt);
-    return;
+export function applyOutboundsDeletion(tt: XraySettingsValue, indices: number[]): void {
+  const removedOutbounds = outboundTagsAt(tt, indices);
+  // Untagged outbounds have no references to repair: drop them by position, last first.
+  if (Array.isArray(tt.outbounds)) {
+    const untagged = [...new Set(indices)]
+      .filter((index) => index >= 0 && index < tt.outbounds!.length && !outboundTagAt(tt, index))
+      .sort((a, b) => b - a);
+    for (const index of untagged) tt.outbounds.splice(index, 1);
   }
-  const removedOutbounds = new Set([tag]);
   const removedBalancers = new Set(balancersEmptiedBy(tt, removedOutbounds));
   applyCleanup(tt, removedOutbounds, removedBalancers);
+}
+
+export function planOutboundDeletion(tt: XraySettingsValue, index: number): DeletionImpact {
+  return planOutboundsDeletion(tt, [index]);
+}
+
+export function applyOutboundDeletion(tt: XraySettingsValue, index: number): void {
+  applyOutboundsDeletion(tt, [index]);
 }

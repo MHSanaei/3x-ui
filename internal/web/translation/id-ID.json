@@ -2307,6 +2307,8 @@
         "targetStrategy": "Strategi Target",
         "modeRealDelay": "Delay nyata",
         "testModeTooltip": "TCP: probe dial-only cepat. HTTP: permintaan penuh via xray. Delay nyata: total waktu termasuk pembentukan koneksi.",
+        "bulkDelete": "Hapus yang dipilih",
+        "bulkDeleteTitle": "Hapus {count} outbound?",
         "testAll": "Tes semua",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Koneksi proxy",

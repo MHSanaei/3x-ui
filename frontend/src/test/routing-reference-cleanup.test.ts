@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   applyBalancerDeletion,
   applyOutboundDeletion,
+  applyOutboundsDeletion,
   planBalancerDeletion,
   planOutboundDeletion,
+  planOutboundsDeletion,
 } from '@/pages/xray/reference-cleanup';
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
 
@@ -421,5 +423,60 @@ describe('balancer deletion', () => {
     expect(planBalancerDeletion(tt, 0).rules).toEqual([]);
     applyBalancerDeletion(tt, 0);
     expect(tt.routing!.rules).toHaveLength(1);
+  });
+});
+
+describe('deleting several outbounds at once', () => {
+  it('removes every selected outbound and repairs the rules that used them', () => {
+    const tt = tpl({
+      outbounds: [{ tag: 'a' }, { tag: 'b' }, { tag: 'c' }],
+      routing: {
+        rules: [
+          { type: 'field', outboundTag: 'a' },
+          { type: 'field', outboundTag: 'b' },
+          { type: 'field', outboundTag: 'c' },
+        ],
+        balancers: [],
+      },
+    });
+    const impact = planOutboundsDeletion(tt, [0, 2]);
+    expect(impact.rules.map((r) => r.index)).toEqual([0, 2]);
+    applyOutboundsDeletion(tt, [0, 2]);
+    expect(tt.outbounds).toEqual([{ tag: 'b' }]);
+    expect(tt.routing!.rules).toEqual([{ type: 'field', outboundTag: 'b' }]);
+  });
+
+  it('removes a balancer only when every one of its targets is deleted together', () => {
+    const make = () =>
+      tpl({
+        outbounds: [{ tag: 'a' }, { tag: 'b' }, { tag: 'c' }],
+        routing: {
+          rules: [{ type: 'field', balancerTag: 'pool' }],
+          balancers: [{ tag: 'pool', selector: ['a', 'b'] }],
+        },
+      });
+
+    const partial = make();
+    expect(planOutboundsDeletion(partial, [0]).balancers).toEqual([]);
+    applyOutboundsDeletion(partial, [0]);
+    expect(partial.routing!.balancers).toEqual([{ tag: 'pool', selector: ['b'] }]);
+
+    const both = make();
+    expect(planOutboundsDeletion(both, [0, 1]).balancers).toEqual([
+      { tag: 'pool', reason: 'selectorEmptied' },
+    ]);
+    applyOutboundsDeletion(both, [0, 1]);
+    expect(both.routing!.balancers).toEqual([]);
+    expect(both.routing!.rules).toEqual([]);
+    expect(both.outbounds).toEqual([{ tag: 'c' }]);
+  });
+
+  it('drops untagged outbounds by position without shifting the others', () => {
+    const tt = tpl({
+      outbounds: [{ protocol: 'freedom' }, { tag: 'a' }, { protocol: 'blackhole' }, { tag: 'b' }],
+      routing: { rules: [], balancers: [] },
+    });
+    applyOutboundsDeletion(tt, [0, 2, 3]);
+    expect(tt.outbounds).toEqual([{ tag: 'a' }]);
   });
 });

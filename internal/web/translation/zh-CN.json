@@ -2307,6 +2307,8 @@
         "targetStrategy": "目标解析策略",
         "modeRealDelay": "真实延迟",
         "testModeTooltip": "TCP: 快速 dial-only 探测。HTTP: 通过 xray 的完整请求。真实延迟: 含建立连接的总耗时。",
+        "bulkDelete": "删除所选",
+        "bulkDeleteTitle": "删除 {count} 个出站？",
         "testAll": "全部测试",
         "httpStatus": "HTTP 状态",
         "breakdownConnect": "代理连接",
