@@ -1,0 +1,153 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
+)
+
+func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
+	t.Run("structural_warm_and_fenced_on_single_connection_pool", func(t *testing.T) {
+		db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "sqlite-one-conn.db"))
+		startSerializedWriter(t)
+		sqlDB, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { sqlDB.SetMaxOpenConns(10) })
+
+		svc, fence := &InboundService{}, &NodeConfigFence{}
+		steps := []struct {
+			dirty bool
+			rev   string
+			up    int64
+		}{
+			{false, "rev-1", 100},
+			{false, "rev-1", 120},
+			{false, "rev-1", 140},
+			{true, "rev-1", 170},
+			{true, "", 200},
+		}
+		for i, step := range steps {
+			if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("config_dirty", step.dirty).Error; err != nil {
+				t.Fatal(err)
+			}
+			sampled, err := (&NodeService{}).GetById(node.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stamp, err := fence.Capture(t.Context(), sampled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			move, err := ReadNodeMovePollStamp(t.Context(), sampled.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			published := 0
+			ctx, diag := snapshotdiag.New(t.Context())
+			if _, err := svc.MergeScheduledNodeTraffic(ctx, sampled, scheduledSharedSnapshot(inbounds, step.rev, step.up, step.up),
+				svc.BeginNodeOnlinePoll(sampled.Id), time.Now(), move, stamp, false, func(*runtime.TrafficSnapshot) { published++ }); err != nil {
+				t.Fatalf("step %d (dirty=%t rev=%q) failed: %v", i, step.dirty, step.rev, err)
+			}
+			if published != 1 {
+				t.Fatalf("step %d published=%d, want 1", i, published)
+			}
+			if step.dirty != diag.AccountingFenced {
+				t.Fatalf("step %d fenced=%t, want %t", i, diag.AccountingFenced, step.dirty)
+			}
+		}
+		assertUpDown(t, readTraffic(t, db, scheduledSharedEmail), 200, 200, "sqlite exact accounting")
+	})
+
+	t.Run("heartbeat_enrollment_checks_guid_restart_and_cancel", func(t *testing.T) {
+		db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "sqlite-hb.db"))
+		process := useOnlineTestProcess(t)
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
+			"uptime_secs": uint64(400), "scheme": "http", "address": "127.0.0.1", "port": 2053,
+			"base_path": "/", "api_token": "token", "allow_private_address": true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		sampled, err := (&NodeService{}).GetById(node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Canceled context fails before modifying the node row.
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(canceled, sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), UptimeSecs: 450,
+		})
+		if !errors.Is(err, context.Canceled) || updated {
+			t.Fatalf("canceled heartbeat: updated=%t err=%v", updated, err)
+		}
+
+		// Normal heartbeat updates telemetry and learns GUID without clearing online polls.
+		poll := process.BeginNodeOnlinePoll(sampled.Id)
+		poll.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
+		updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), LatencyMs: 17, UptimeSecs: 450,
+		})
+		if err != nil || !updated {
+			t.Fatalf("normal heartbeat failed: updated=%t err=%v", updated, err)
+		}
+		if !slices.Equal(process.GetOnlineClients(), []string{scheduledSharedEmail}) {
+			t.Fatalf("normal heartbeat cleared online clients: %v", process.GetOnlineClients())
+		}
+
+		// Uptime regression invalidates online polls.
+		updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: time.Now().Unix(), LatencyMs: 18, UptimeSecs: 5,
+		})
+		if err != nil || !updated {
+			t.Fatalf("restart heartbeat failed: updated=%t err=%v", updated, err)
+		}
+		if got := process.GetOnlineClients(); len(got) != 0 {
+			t.Fatalf("restart heartbeat kept stale online clients: %v", got)
+		}
+
+		// Disabled or re-enrolled node rejects stale heartbeat cleanly.
+		if err := (&NodeService{}).SetEnable(sampled.Id, false); err != nil {
+			t.Fatal(err)
+		}
+		updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "offline", LastError: "stale", LastHeartbeat: time.Now().Unix(),
+		})
+		if err != nil || updated {
+			t.Fatalf("disabled node accepted stale heartbeat: updated=%t err=%v", updated, err)
+		}
+	})
+
+	t.Run("set_inbound_sub_sort_index_marks_node_dirty_via_serialized_writer", func(t *testing.T) {
+		db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "sqlite-sort.db"))
+		startSerializedWriter(t)
+		svc := &InboundService{}
+		if err := svc.SetInboundSubSortIndex(inbounds[0].Id, 42); err != nil {
+			t.Fatalf("SetInboundSubSortIndex failed: %v", err)
+		}
+		var ib model.Inbound
+		if err := db.Take(&ib, inbounds[0].Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if ib.SubSortIndex != 42 {
+			t.Fatalf("SubSortIndex=%d, want 42", ib.SubSortIndex)
+		}
+		var updatedNode model.Node
+		if err := db.Take(&updatedNode, node.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !updatedNode.ConfigDirty {
+			t.Fatal("SetInboundSubSortIndex did not mark node dirty")
+		}
+	})
+}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -494,4 +495,145 @@ func TestNodeHeartbeatPresenceSplitBudgetAndSourceDeadline(t *testing.T) {
 			t.Fatal("expired presence attempt with relay/display update did not mark websocket view dirty")
 		}
 	})
+}
+
+func TestNodeHeartbeatDelayedWriteRespectsEnrollmentCancelAndIndependentPeer(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "hb-delayed.db"))
+	db := database.GetDB()
+	p := xray.NewTestProcess(nil, "")
+	t.Cleanup(service.SetXrayProcessForTest(p))
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+
+	newPeer := func(guid, email string) (*httptest.Server, model.Node) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+			if r.Header.Get(xray.NodeOnlineHeader) == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"success": true,
+					"obj":     map[string]any{"panelGuid": guid, "uptime": 321},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true, "obj": map[string]string{"panelGuid": guid},
+				"nodeOnline": xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+					guid: {Emails: []string{email}, Active: []string{"tag-" + guid}},
+				}},
+			})
+		}))
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := model.Node{
+			Name: guid, Enable: true, Status: "online", Guid: guid, Scheme: u.Scheme,
+			Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true,
+		}
+		if err := db.Create(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		ib := model.Inbound{UserId: 1, NodeID: &n.Id, Tag: "tag-" + guid, Enable: true}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := (&service.ClientService{}).SyncInbound(db, ib.Id, []model.Client{{Email: email, Enable: true}}); err != nil {
+			t.Fatal(err)
+		}
+		return srv, n
+	}
+
+	_, peerA := newPeer("peer-a", "client-a")
+	_, peerB := newPeer("peer-b", "client-b")
+
+	j := NewNodeHeartbeatJob()
+	t.Cleanup(j.Close)
+	j.generation = database.ConnectionGeneration()
+	j.health[peerA.Id] = &nodeHealth{enrollment: &peerA, ctx: t.Context(), cancel: func() {}}
+	j.health[peerB.Id] = &nodeHealth{enrollment: &peerB, ctx: t.Context(), cancel: func() {}}
+
+	// Sub-scenario 1: Peer A blocked in heartbeat persistence; Peer B finishes independently; canceling Peer A exits cleanly.
+	peerAPaused := make(chan struct{})
+	releasePeerA := make(chan struct{})
+	unblockA := sync.OnceFunc(func() { close(releasePeerA) })
+	var pauseAOnce sync.Once
+	type peerACtxKey struct{}
+	const hook = "test:pause_peer_a_hb"
+	if err := db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "nodes" && tx.Statement.Context.Value(peerACtxKey{}) != nil {
+			pauseAOnce.Do(func() {
+				close(peerAPaused)
+				select {
+				case <-releasePeerA:
+				case <-tx.Statement.Context.Done():
+					tx.AddError(tx.Statement.Context.Err())
+				}
+			})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(hook) })
+
+	ctxA, cancelA := context.WithCancel(context.WithValue(t.Context(), peerACtxKey{}, true))
+	var peerAStatus atomic.Int32
+	doneA := make(chan struct{})
+	go func() {
+		defer close(doneA)
+		j.probe(ctxA, &peerA, j.generation, func(service.HeartbeatPatch) { peerAStatus.Add(1) })
+	}()
+	defer func() { cancelA(); unblockA(); <-doneA }()
+
+	select {
+	case <-peerAPaused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer A never reached heartbeat persistence")
+	}
+
+	// Peer B must persist its heartbeat and publish fresh presence while Peer A is paused.
+	var peerBStatus atomic.Int32
+	if patch := j.probe(t.Context(), &peerB, j.generation, func(service.HeartbeatPatch) { peerBStatus.Add(1) }); patch.Status != "online" {
+		t.Fatalf("independent peer B probe failed: %+v", patch)
+	}
+	if peerBStatus.Load() != 1 {
+		t.Fatalf("independent peer B status callback=%d, want 1", peerBStatus.Load())
+	}
+	obsB := p.GetNodeOnlineObservations(time.Now())[peerB.Id]
+	if obsB.Status != "fresh" || obsB.Synced != 1 {
+		t.Fatalf("independent peer B presence not fresh: %+v", obsB)
+	}
+
+	// Cancel Peer A while blocked: no status callback and no presence publication for Peer A.
+	cancelA()
+	select {
+	case <-doneA:
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled peer A probe did not exit promptly")
+	}
+	if peerAStatus.Load() != 0 {
+		t.Fatalf("canceled peer A emitted %d status callbacks", peerAStatus.Load())
+	}
+	if obsA := p.GetNodeOnlineObservations(time.Now())[peerA.Id]; obsA.Status == "fresh" {
+		t.Fatalf("canceled peer A published presence: %+v", obsA)
+	}
+
+	// Sub-scenario 2: Stale enrollment after endpoint edit must skip persistence, status callback, and presence.
+	_ = db.Callback().Update().Remove(hook)
+	if err := db.Model(&model.Node{}).Where("id = ?", peerA.Id).Update("address", "192.0.2.88").Error; err != nil {
+		t.Fatal(err)
+	}
+	j.probe(t.Context(), &peerA, j.generation, func(service.HeartbeatPatch) { peerAStatus.Add(1) })
+	if peerAStatus.Load() != 0 {
+		t.Fatalf("stale enrollment emitted %d status callbacks", peerAStatus.Load())
+	}
+	if obsA := p.GetNodeOnlineObservations(time.Now())[peerA.Id]; obsA.Status == "fresh" {
+		t.Fatalf("stale enrollment published presence: %+v", obsA)
+	}
 }

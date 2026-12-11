@@ -338,7 +338,7 @@ func (a *NodeController) probe(c *gin.Context) {
 	} else {
 		patch.Status = "online"
 	}
-	if err := a.nodeService.UpdateHeartbeat(id, patch); err != nil {
+	if err := a.nodeService.UpdateHeartbeatContext(c.Request.Context(), id, patch); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.test"), err)
 		return
 	}
