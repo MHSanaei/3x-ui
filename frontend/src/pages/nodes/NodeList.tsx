@@ -446,6 +446,9 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
           {label}
         </Tag>
       </Tooltip>
+      {!node.transitive && node.enable !== false && hasReport && node.configDirty && (
+        <Tag color="warning">{t('pages.nodes.configSyncPending')}</Tag>
+      )}
     </>
   );
 }

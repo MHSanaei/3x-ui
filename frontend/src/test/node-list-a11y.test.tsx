@@ -1,3 +1,4 @@
+import '@testing-library/jest-dom/vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
@@ -96,8 +97,12 @@ describe('NodeList frozen errors on a disabled row', () => {
       xrayState: 'running',
       xrayError: frozenXray,
       lastError: frozenProbe,
+      configDirty: true,
     });
     expect(screen.getByText('Disabled')).toBeTruthy();
+    expect(screen.getByText('Config sync paused')).toBeVisible();
+    expect(screen.queryByText('Config sync pending')).toBeNull();
+    expect(screen.queryByText('Xray report')).toBeNull();
     expect(screen.queryByRole('img', { name: `${frozenProbe} · ${frozenXray}` })).toBeNull();
     expect(screen.queryByRole('img', { name: frozenProbe })).toBeNull();
     expect(screen.queryByRole('img', { name: frozenXray })).toBeNull();
@@ -195,6 +200,14 @@ describe('NodeList configuration status', () => {
     const reason = 'config apply failed: stop timed out';
     renderList({ ...onlineNode, xrayState: 'running', xrayError: reason, configDirty: true });
 
+    const report = screen.getByRole('img', {
+      name: 'Xray report',
+      description: `${reason} Configuration is waiting to sync.`,
+    });
+    const pending = screen.getByText('Config sync pending');
+    expect(pending.closest('tr')).toBe(report.closest('tr'));
+    expect(report).toBeVisible();
+    expect(pending).toBeVisible();
     expect(configSummary('Xray report')).toBe(
       `Xray report. ${reason} Configuration is waiting to sync.`,
     );
@@ -511,10 +524,11 @@ describe('NodeList configuration status', () => {
       transitive: true,
       xrayState: 'running',
       xrayError: reason,
-      configDirty: false,
+      configDirty: true,
     });
 
     expect(configSummary('Xray report')).toBe(`Xray report. ${reason} Read-only sub-node.`);
+    expect(screen.queryByText('Config sync pending')).toBeNull();
   });
 
   // F1 parity: the stopped reason must resolve identically in the transitive ladder.
