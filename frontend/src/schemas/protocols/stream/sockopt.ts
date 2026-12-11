@@ -57,14 +57,12 @@ export const SockoptStreamSettingsSchema = z.object({
   tcpMptcp: z.boolean().default(false),
   penetrate: z.boolean().default(false),
   domainStrategy: SockoptDomainStrategySchema.default('AsIs'),
-  // 0 = omit on the wire; xray-core skips sockopt fields <= 0 and uses OS defaults.
-  // Non-zero defaults here previously came from the xray docs *example* (clamp 600,
-  // maxSeg 1440, userTimeout 10000) and were written into every config when the
-  // panel sockopt switch was enabled, throttling long-haul links.
+  // 0 = omit on the wire; the old defaults were the xray docs example and
+  // throttled long-haul links. Negative keep-alive values disable the option.
   tcpMaxSeg: z.number().int().min(0).default(0),
   dialerProxy: z.string().default(''),
-  tcpKeepAliveInterval: z.number().int().min(0).default(0),
-  tcpKeepAliveIdle: z.number().int().min(0).default(0),
+  tcpKeepAliveInterval: z.int32().default(0),
+  tcpKeepAliveIdle: z.int32().default(0),
   tcpUserTimeout: z.number().int().min(0).default(0),
   tcpcongestion: TcpCongestionSchema.default('bbr'),
   V6Only: z.boolean().default(false),

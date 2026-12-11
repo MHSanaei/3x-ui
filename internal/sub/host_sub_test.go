@@ -481,7 +481,7 @@ func TestSub_HostSockoptJSON(t *testing.T) {
 		`{"network":"xhttp","security":"tls","xhttpSettings":{"path":"/x","mode":"auto"},"tlsSettings":{"serverName":"base.sni"}}`)
 	seedHost(t, &model.Host{
 		InboundId: ib.Id, SortOrder: 0, Remark: "SO", Address: "so.cdn.com", Port: 8443, Security: "tls",
-		SockoptParams: `{"tcpFastOpen":true}`,
+		SockoptParams: `{"tcpFastOpen":true,"tcpKeepAliveIdle":-1}`,
 	})
 	js := NewSubJsonService("", "", "", "", NewSubService(""))
 	out, _, err := js.GetJson("s1", "req.example.com", false)
