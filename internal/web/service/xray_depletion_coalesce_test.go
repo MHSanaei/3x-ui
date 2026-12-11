@@ -851,3 +851,46 @@ func TestTrafficRemovalReconcilesOnlyConfirmedAbsence(t *testing.T) {
 		})
 	}
 }
+
+func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	for _, tc := range []struct {
+		name        string
+		code        codes.Code
+		message     string
+		wantRestart bool
+	}{
+		{"confirmed unknown", codes.Unknown, "not enough information for making a decision", false},
+		{"unavailable with absence text", codes.Unavailable, "not enough information for making a decision", true},
+		{"unknown not-found text", codes.Unknown, "handler not found", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound, process := setupDepletionCoreFixture(t, "handler-absent@test")
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: process.GetAPIPort()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+				if _, ok := req.(*command.RemoveInboundRequest); !ok {
+					return nil, status.Error(codes.InvalidArgument, "unexpected RPC")
+				}
+				return nil, status.Error(tc.code, tc.message)
+			}))
+			command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+			go func() { _ = core.Serve(listener) }()
+			t.Cleanup(core.Stop)
+			manager := noderuntime.GetManager()
+			noderuntime.SetManager(noderuntime.NewManager((&XrayService{}).LocalRuntimeDeps()))
+			t.Cleanup(func() { noderuntime.SetManager(manager) })
+
+			batch := &trafficMutationBatch{localPlans: []trafficLocalApplyPlan{{
+				action: trafficDisableInbound, inbound: *inbound,
+			}}}
+			if restart := (&InboundService{}).applyTrafficMutationBatch(batch); restart != tc.wantRestart {
+				t.Fatalf("restart = %t, want %t for %s %q", restart, tc.wantRestart, tc.code, tc.message)
+			}
+		})
+	}
+}

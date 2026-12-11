@@ -269,6 +269,12 @@ func TestXrayAPI_E2E_Users(t *testing.T) {
 			if !IsMissingUserErr(err) {
 				t.Fatalf("missing-user error not matched by IsMissingUserErr: %q", err)
 			}
+			if !UserRemovalConfirmed(err) {
+				t.Fatalf("missing-user error not confirmed by UserRemovalConfirmed: %q", err)
+			}
+			if HandlerRemovalConfirmed(err) {
+				t.Fatalf("missing-user error must not read as handler absence: %q", err)
+			}
 		})
 	}
 

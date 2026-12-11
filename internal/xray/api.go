@@ -706,6 +706,24 @@ func IsMissingUserErr(err error) bool {
 	return strings.Contains(msg, "not found") && !strings.Contains(msg, "failed to get handler")
 }
 
+// HandlerRemovalConfirmed recognizes explicit inbound/outbound absence. A
+// transport failure does not prove absence even when its text says "not found".
+func HandlerRemovalConfirmed(err error) bool {
+	if err == nil {
+		return true
+	}
+	reply, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch reply.Code() {
+	case codes.Unknown, codes.NotFound:
+		return strings.Contains(strings.ToLower(reply.Message()), "not enough information for making a decision")
+	default:
+		return false
+	}
+}
+
 // UserRemovalConfirmed recognizes explicit user/handler absence. Transport
 // failures do not prove an absence even if their diagnostic says "not found".
 func UserRemovalConfirmed(err error) bool {
