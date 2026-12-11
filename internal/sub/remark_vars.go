@@ -25,6 +25,7 @@ type remarkContext struct {
 	hostRemark string
 	transport  string
 	security   string
+	tz         *time.Location
 }
 
 // configName is the display name for a link: always the inbound's own remark.
@@ -55,9 +56,26 @@ func remarkTokens(seg string) []remarkToken {
 	locs := remarkVarRe.FindAllStringSubmatchIndex(seg, -1)
 	tokens := make([]remarkToken, len(locs))
 	for i, loc := range locs {
-		tokens[i] = remarkToken{name: seg[loc[2]:loc[3]], start: loc[0], end: loc[1]}
+		name := seg[loc[2]:loc[3]]
+		if canon, ok := doubleBraceAliases[name]; ok {
+			name = canon
+		}
+		tokens[i] = remarkToken{name: name, start: loc[0], end: loc[1]}
 	}
 	return tokens
+}
+
+// doubleBraceAliases rewrites alias spellings to the canonical names the
+// classification sets know, so dropping and filtering treat both forms alike.
+var doubleBraceAliases = map[string]string{
+	"DATA_USAGE":       "TRAFFIC_USED",
+	"DATA_LEFT":        "TRAFFIC_LEFT",
+	"DATA_LIMIT":       "TRAFFIC_TOTAL",
+	"DATA_USAGE_BYTES": "TRAFFIC_USED_BYTES",
+	"DATA_LEFT_BYTES":  "TRAFFIC_LEFT_BYTES",
+	"DATA_LIMIT_BYTES": "TRAFFIC_TOTAL_BYTES",
+	"UPLOAD":           "UP",
+	"DOWNLOAD":         "DOWN",
 }
 
 // unlimitedMark is the value the human-readable quota/expiry tokens render when
@@ -79,27 +97,27 @@ var unlimitedDropTokens = map[string]bool{
 // Remark/Host Name fields) to their internal double-brace equivalents. Tokens
 // not present in this map are left untouched.
 var uiTokenMap = map[string]string{
-	"EMAIL":               "EMAIL",
-	"USERNAME":            "EMAIL",
+	"EMAIL":    "EMAIL",
+	"USERNAME": "EMAIL",
 	// Persian-friendly aliases for traffic
-	"DATA_USAGE":          "TRAFFIC_USED",
-	"DATA_LEFT":           "TRAFFIC_LEFT",
-	"DATA_LIMIT":          "TRAFFIC_TOTAL",
-	"DATA_USAGE_BYTES":    "TRAFFIC_USED_BYTES",
-	"DATA_LEFT_BYTES":     "TRAFFIC_LEFT_BYTES",
-	"DATA_LIMIT_BYTES":    "TRAFFIC_TOTAL_BYTES",
-	"UPLOAD":              "UP",
-	"DOWNLOAD":            "DOWN",
+	"DATA_USAGE":       "TRAFFIC_USED",
+	"DATA_LEFT":        "TRAFFIC_LEFT",
+	"DATA_LIMIT":       "TRAFFIC_TOTAL",
+	"DATA_USAGE_BYTES": "TRAFFIC_USED_BYTES",
+	"DATA_LEFT_BYTES":  "TRAFFIC_LEFT_BYTES",
+	"DATA_LIMIT_BYTES": "TRAFFIC_TOTAL_BYTES",
+	"UPLOAD":           "UP",
+	"DOWNLOAD":         "DOWN",
 	// Original tokens (for backwards compatibility)
-	"DAYS_LEFT":           "DAYS_LEFT",
-	"EXPIRE_DATE":         "EXPIRE_DATE",
-	"JALALI_EXPIRE_DATE":  "JALALI_EXPIRE_DATE",
-	"TIME_LEFT":           "TIME_LEFT",
-	"STATUS_EMOJI":        "STATUS_EMOJI",
-	"USAGE_PERCENTAGE":    "USAGE_PERCENTAGE",
-	"PROTOCOL":            "PROTOCOL",
-	"TRANSPORT":           "TRANSPORT",
-	"SECURITY":            "SECURITY",
+	"DAYS_LEFT":          "DAYS_LEFT",
+	"EXPIRE_DATE":        "EXPIRE_DATE",
+	"JALALI_EXPIRE_DATE": "JALALI_EXPIRE_DATE",
+	"TIME_LEFT":          "TIME_LEFT",
+	"STATUS_EMOJI":       "STATUS_EMOJI",
+	"USAGE_PERCENTAGE":   "USAGE_PERCENTAGE",
+	"PROTOCOL":           "PROTOCOL",
+	"TRANSPORT":          "TRANSPORT",
+	"SECURITY":           "SECURITY",
 }
 
 // translateUISingleBrackets converts user-friendly single-brace tokens to the
@@ -241,46 +259,50 @@ func remarkVarValue(token string, ctx remarkContext) string {
 		}
 		return strconv.FormatInt(st.ExpiryTime/1000, 10)
 	case "VALID_THROUGH_DATE":
-		// #6516: expiry counted inclusive of the last day; delayed-start and
-		// unlimited clients have no fixed through-date.
+		// #6516: the last connectable moment is expiry minus one second, dated
+		// in the panel timezone; unlimited/delayed-start have no fixed date.
 		if st.ExpiryTime <= 0 {
 			return ""
 		}
-		return expireDateLabel(st.ExpiryTime + 86_400_000)
+		loc := ctx.tz
+		if loc == nil {
+			loc = time.Local
+		}
+		return time.Unix(st.ExpiryTime/1000-1, 0).In(loc).Format("2006-01-02")
 	case "VALID_THROUGH_UNIX":
 		if st.ExpiryTime <= 0 {
 			return ""
 		}
-		return strconv.FormatInt((st.ExpiryTime + 86_400_000)/1000, 10)
+		return strconv.FormatInt(st.ExpiryTime/1000-1, 10)
 	case "CREATED_UNIX":
 		if c.CreatedAt == 0 {
 			return ""
 		}
 		return strconv.FormatInt(c.CreatedAt/1000, 10)
-	case "TRAFFIC_USED", "DATA_USAGE":
+	case "TRAFFIC_USED":
 		return common.FormatTraffic(used)
-	case "TRAFFIC_LEFT", "DATA_LEFT":
+	case "TRAFFIC_LEFT":
 		if st.Total <= 0 {
 			return unlimitedMark
 		}
 		return common.FormatTraffic(max64(st.Total-used, 0))
-	case "TRAFFIC_TOTAL", "DATA_LIMIT":
+	case "TRAFFIC_TOTAL":
 		if st.Total <= 0 {
 			return unlimitedMark
 		}
 		return common.FormatTraffic(st.Total)
-	case "TRAFFIC_USED_BYTES", "DATA_USAGE_BYTES":
+	case "TRAFFIC_USED_BYTES":
 		return strconv.FormatInt(used, 10)
-	case "TRAFFIC_LEFT_BYTES", "DATA_LEFT_BYTES":
+	case "TRAFFIC_LEFT_BYTES":
 		if st.Total <= 0 {
 			return "0"
 		}
 		return strconv.FormatInt(max64(st.Total-used, 0), 10)
-	case "TRAFFIC_TOTAL_BYTES", "DATA_LIMIT_BYTES":
+	case "TRAFFIC_TOTAL_BYTES":
 		return strconv.FormatInt(st.Total, 10)
-	case "UP", "UPLOAD":
+	case "UP":
 		return common.FormatTraffic(st.Up)
-	case "DOWN", "DOWNLOAD":
+	case "DOWN":
 		return common.FormatTraffic(st.Down)
 	case "RESET_DAYS":
 		if c.Reset > 0 {
@@ -553,7 +575,7 @@ var usageInfoTokens = map[string]bool{
 	"TRAFFIC_USED_BYTES": true, "TRAFFIC_LEFT_BYTES": true, "TRAFFIC_TOTAL_BYTES": true,
 	"UP": true, "DOWN": true, "DAYS_LEFT": true, "EXPIRE_DATE": true, "EXPIRE_UNIX": true,
 	"STATUS": true, "STATUS_EMOJI": true, "USAGE_PERCENTAGE": true, "TIME_LEFT": true,
-	"JALALI_EXPIRE_DATE": true,
+	"JALALI_EXPIRE_DATE": true, "VALID_THROUGH_DATE": true, "VALID_THROUGH_UNIX": true,
 }
 
 var connectionTokens = map[string]bool{
@@ -651,21 +673,21 @@ func templateInfoKey(client model.Client) string {
 	return "email:" + client.Email
 }
 
-func (s *SubService) effectiveTemplate(client model.Client) string {
-	translated := translateUISingleBrackets(s.remarkTemplate)
+// linkRemoveSet returns the token set this body link must drop: none on the
+// client's first link, the info-policy set on later links and in info-node mode.
+func (s *SubService) linkRemoveSet(client model.Client) map[string]bool {
 	if s.usageShown == nil {
 		s.usageShown = map[string]bool{}
 	}
 	key := templateInfoKey(client)
-	if s.subInfoNodeEnable || s.usageShown[key] {
-		remove := firstLinkOnlyBodyTokens
-		if s.showIdentityOnAllLinks {
-			remove = usageInfoTokens
-		}
-		return filterRemarkTemplate(translated, remove)
+	if !s.subInfoNodeEnable && !s.usageShown[key] {
+		s.usageShown[key] = true
+		return nil
 	}
-	s.usageShown[key] = true
-	return translated
+	if s.showIdentityOnAllLinks {
+		return usageInfoTokens
+	}
+	return firstLinkOnlyBodyTokens
 }
 
 func inboundSecurity(inbound *model.Inbound) string {
@@ -678,17 +700,17 @@ func inboundSecurity(inbound *model.Inbound) string {
 }
 
 // genTemplatedRemark expands the remark template for one client. hostRemark
-// backs the {{HOST}} token and never substitutes the inbound remark as the
-// name. Variables typed in hostRemark itself expand first, so {{HOST}} carries
-// the filled-in label.
+// backs the {{HOST}} token; both templates obey the same per-link policy.
 func (s *SubService) genTemplatedRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
 	ctx := s.newRemarkContext(inbound, client, transport)
-	ctx.hostRemark = expandHostRemark(hostRemark, ctx)
-	var tmpl string
+	remove := displayRemoveTokens
 	if s.subscriptionBody {
-		tmpl = s.effectiveTemplate(client)
-	} else {
-		tmpl = filterRemarkTemplate(translateUISingleBrackets(s.remarkTemplate), displayRemoveTokens)
+		remove = s.linkRemoveSet(client)
+	}
+	ctx.hostRemark = s.expandHostRemark(hostRemark, ctx, remove)
+	tmpl := translateUISingleBrackets(s.remarkTemplate)
+	if remove != nil {
+		tmpl = filterRemarkTemplate(tmpl, remove)
 	}
 	if out := expandRemarkVars(tmpl, ctx); strings.TrimSpace(out) != "" {
 		return out
@@ -705,44 +727,36 @@ func (s *SubService) newRemarkContext(inbound *model.Inbound, client model.Clien
 		inbound:   inbound,
 		transport: transport,
 		security:  inboundSecurity(inbound),
+		tz:        s.calendarExpireLocation,
 	}
 }
 
-// expandHostRemark expands template variables inside a host endpoint's own
-// remark per client. {{HOST}} there is a self-reference and resolves to "".
-func expandHostRemark(hostRemark string, ctx remarkContext) string {
+// expandHostRemark expands a host endpoint's own remark per client under the
+// link's token policy; {{HOST}} there is a self-reference resolving to "".
+func (s *SubService) expandHostRemark(hostRemark string, ctx remarkContext, remove map[string]bool) string {
 	translated := translateUISingleBrackets(hostRemark)
-	tokens := remarkTokens(translated)
-	if len(tokens) == 0 {
-		return translated
+	if remove != nil {
+		translated = filterRemarkTemplate(translated, remove)
 	}
 	nested := ctx
 	nested.hostRemark = ""
-	var result strings.Builder
-	last := 0
-	for _, tok := range tokens {
-		result.WriteString(translated[last:tok.start])
-		result.WriteString(remarkVarValue(tok.name, nested))
-		last = tok.end
-	}
-	result.WriteString(translated[last:])
-	return result.String()
+	return expandRemarkVars(translated, nested)
 }
 
-// genHostRemark builds one host endpoint's remark for a specific client. With a
-// remark template set it is template-driven (body shows the full template on the
-// first link and the name-only part thereafter; displays render the name-only
-// part). With no template, a host remark carrying variables is the full config
-// name on its own; a plain label keeps the inbound-host-email fallback.
+// genHostRemark builds one host endpoint's remark for a client: template-driven
+// with a global template, otherwise a variable host remark is the config name.
 func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
 	if s.remarkTemplate != "" {
 		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
 	}
 	ctx := s.newRemarkContext(inbound, client, transport)
-	expanded := expandHostRemark(hostRemark, ctx)
+	var remove map[string]bool
+	if !s.subscriptionBody {
+		remove = displayRemoveTokens
+	}
+	expanded := s.expandHostRemark(hostRemark, ctx, remove)
 	if expanded != hostRemark && strings.TrimSpace(expanded) != "" {
 		return expanded
 	}
 	return fallbackRemark(inbound.Remark, expanded, client.Email)
 }
-

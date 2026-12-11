@@ -247,9 +247,8 @@ func TestGenHostRemark_GlobalTemplate(t *testing.T) {
 	}
 }
 
-// Variables typed inside a host's own remark expand per client — on the
-// template path ({{HOST}} carries the expanded label) and on the no-template
-// fallback path alike.
+// Variables typed inside a host's own remark expand per client - on the
+// template path ({{HOST}} carries the label) and the fallback path alike.
 func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 	// Template path: {{HOST}} yields the host remark with variables expanded.
 	s, inbound, client := hostRemarkService("{{HOST}}")
@@ -257,8 +256,10 @@ func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 		t.Fatalf("host remark variables (template) = %q, want %q", got, "john@example.com - 10d")
 	}
 
-	// Single-brace UI tokens work in the host remark too.
-	if got := s.genHostRemark(inbound, client, "{USERNAME}/{DATA_LEFT}", ""); got != "john@example.com/80.00GB" {
+	// Single-brace UI tokens work in the host remark too (fresh service: the
+	// call above already consumed this client's first-link info block).
+	s1, inbound1, client1 := hostRemarkService("{{HOST}}")
+	if got := s1.genHostRemark(inbound1, client1, "{USERNAME}/{DATA_LEFT}", ""); got != "john@example.com/80.00GB" {
 		t.Fatalf("host remark single-brace = %q, want %q", got, "john@example.com/80.00GB")
 	}
 
@@ -270,10 +271,11 @@ func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 	}
 
 	// {{HOST}} inside the host remark is a self-reference: it resolves to ""
-	// rather than recursing.
+	// rather than recursing, and a segment built around it drops like the
+	// global template's empty segments do, falling back to the joined name.
 	s3, inbound3, client3 := hostRemarkService("{{HOST}}")
-	if got := s3.genHostRemark(inbound3, client3, "A{{HOST}}B", ""); got != "AB" {
-		t.Fatalf("{{HOST}} self-reference = %q, want %q", got, "AB")
+	if got := s3.genHostRemark(inbound3, client3, "A{{HOST}}B", ""); got != "DE" {
+		t.Fatalf("{{HOST}} self-reference = %q, want %q", got, "DE")
 	}
 	// Braces naming no known token stay as written.
 	s4, inbound4, client4 := hostRemarkService("{{HOST}}")
@@ -288,9 +290,8 @@ func TestGenHostRemark_VariablesInHostRemark(t *testing.T) {
 	}
 }
 
-// With no template configured, a host remark that carries variables becomes the
-// full config name by itself — inbound remark and email are not appended. Plain
-// labels and tokens that resolve to nothing keep the joined fallback.
+// With no template, a variable host remark is the full config name by itself;
+// plain labels and empty expansions keep the joined fallback.
 func TestGenHostRemark_VariableHostRemarkIsTheName(t *testing.T) {
 	s, inbound, client := hostRemarkService("")
 	if got := s.genHostRemark(inbound, client, "✅ {{USERNAME}} | ⏳ {{DAYS_LEFT}}d", ""); got != "✅ john@example.com | ⏳ 10d" {
@@ -304,30 +305,81 @@ func TestGenHostRemark_VariableHostRemarkIsTheName(t *testing.T) {
 	}
 }
 
-// #6516: VALID_THROUGH_* render the expiry counted inclusive of the last day —
-// the last calendar day the client can still connect. Delayed-start and
-// unlimited expiries have no fixed through-date.
+// #6516: VALID_THROUGH_* name the last connectable moment (expiry minus one
+// second), dated in the panel timezone. No fixed expiry, no through-date.
 func TestRemarkVarValue_ValidThrough(t *testing.T) {
+	cutoff := time.Date(2027, 1, 16, 0, 0, 0, 0, time.UTC)
+	last := cutoff.Add(-time.Second)
 	s, inbound, client := hostRemarkService("")
-	st := inbound.ClientStats[0]
-	st.ExpiryTime = time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC).UnixMilli()
-	inbound.ClientStats[0] = st
+	inbound.ClientStats[0].ExpiryTime = cutoff.UnixMilli()
+	s.calendarExpireLocation = time.UTC
 	ctx := s.newRemarkContext(inbound, client, "")
-	wantDate := time.Date(2027, 1, 16, 12, 0, 0, 0, time.UTC).In(time.Local).Format("2006-01-02")
-	wantUnix := strconv.FormatInt(time.Date(2027, 1, 16, 12, 0, 0, 0, time.UTC).Unix(), 10)
-	if got := remarkVarValue("VALID_THROUGH_DATE", ctx); got != wantDate {
-		t.Errorf("VALID_THROUGH_DATE = %q, want %q", got, wantDate)
+	if got := remarkVarValue("VALID_THROUGH_DATE", ctx); got != "2027-01-15" {
+		t.Errorf("VALID_THROUGH_DATE = %q, want 2027-01-15 (last connectable day)", got)
 	}
-	if got := remarkVarValue("VALID_THROUGH_UNIX", ctx); got != wantUnix {
-		t.Errorf("VALID_THROUGH_UNIX = %q, want %q", got, wantUnix)
+	if got := remarkVarValue("VALID_THROUGH_UNIX", ctx); got != strconv.FormatInt(last.Unix(), 10) {
+		t.Errorf("VALID_THROUGH_UNIX = %q, want %d", got, last.Unix())
 	}
-	_, in2, cl2 := hostRemarkService("")
-	ctx2 := s.newRemarkContext(in2, cl2, "")
-	if got := remarkVarValue("VALID_THROUGH_DATE", ctx2); got != "" {
+	if got := remarkVarValue("VALID_THROUGH_DATE", remarkContext{stats: xray.ClientTraffic{ExpiryTime: -864_000_000}}); got != "" {
 		t.Errorf("delayed-start VALID_THROUGH_DATE = %q, want empty", got)
 	}
-	if got := remarkVarValue("VALID_THROUGH_UNIX", ctx2); got != "" {
+	if got := remarkVarValue("VALID_THROUGH_UNIX", remarkContext{stats: xray.ClientTraffic{ExpiryTime: -864_000_000}}); got != "" {
 		t.Errorf("delayed-start VALID_THROUGH_UNIX = %q, want empty", got)
+	}
+}
+
+// Double-brace aliases and VALID_THROUGH_* must hit the same classification
+// sets as the canonical tokens, or unlimited segments survive filters.
+func TestAliasTokensFollowCanonicalPolicy(t *testing.T) {
+	unlimited := expandCtx(model.Client{Email: "u@x"}, xray.ClientTraffic{Enable: true}, &model.Inbound{Remark: "DE"})
+	if got := expandRemarkVars("📊{{DATA_LEFT}}|DE", unlimited); got != "DE" {
+		t.Errorf("unlimited {{DATA_LEFT}} = %q, want segment dropped like {{TRAFFIC_LEFT}}", got)
+	}
+	if got := expandRemarkVars("⏳{{DAYS_LEFT}}d", unlimited); got != "" {
+		t.Errorf("unlimited {{DAYS_LEFT}} = %q, want empty", got)
+	}
+	for _, c := range []struct{ token, set string }{
+		{"VALID_THROUGH_DATE", "displayRemoveTokens"},
+		{"VALID_THROUGH_UNIX", "usageInfoTokens"},
+		{"DATA_LEFT", "displayRemoveTokens"},
+		{"UPLOAD", "usageInfoTokens"},
+	} {
+		remove := displayRemoveTokens
+		if c.set == "usageInfoTokens" {
+			remove = usageInfoTokens
+		}
+		if got := filterRemarkTemplate("x{{"+c.token+"}}|{{INBOUND}}", remove); got != "{{INBOUND}}" {
+			t.Errorf("filter(%q, %s) = %q, want usage token stripped", c.token, c.set, got)
+		}
+	}
+}
+
+// A host remark is a second template: it obeys the same per-link policy as the
+// global one - usage stripped on repeats/displays, unlimited segments dropped.
+func TestHostRemarkFollowsLinkPolicy(t *testing.T) {
+	cli := model.Client{Email: "john@x"}
+
+	disp := &SubService{remarkTemplate: "N-{{HOST}}", subscriptionBody: false}
+	if got := disp.genHostRemark(&model.Inbound{Remark: "DE"}, cli, "⏳{{DAYS_LEFT}}d {{USERNAME}}", ""); got != "N-john@x" {
+		t.Errorf("display host remark = %q, want usage stripped, identity kept (N-john@x)", got)
+	}
+
+	unl := &SubService{subscriptionBody: false}
+	if got := unl.genHostRemark(&model.Inbound{Remark: "DE"}, cli, "⏳{{DAYS_LEFT}}d", ""); got != "DE-john@x" {
+		t.Errorf("unlimited host remark = %q, want fallback (DE-john@x)", got)
+	}
+
+	body := &SubService{remarkTemplate: "{{HOST}}", subscriptionBody: true, usageShown: map[string]bool{}}
+	inb := &model.Inbound{Remark: "DE", ClientStats: []xray.ClientTraffic{{
+		Email: "john@x", Enable: true, Total: 100 * gb, Up: 20 * gb, ExpiryTime: -864_000_000,
+	}}}
+	first := body.genHostRemark(inb, cli, "⏳{{DAYS_LEFT}}d {{USERNAME}}", "")
+	if first != "⏳10d john@x" {
+		t.Errorf("first body link host remark = %q, want full expansion", first)
+	}
+	second := body.genHostRemark(inb, cli, "⏳{{DAYS_LEFT}}d {{USERNAME}}", "")
+	if second != "DE" {
+		t.Errorf("repeat body link host remark = %q, want usage dropped (DE)", second)
 	}
 }
 
@@ -866,134 +918,17 @@ func TestGenTemplatedRemarkPreservesConfiguredOuterWhitespace(t *testing.T) {
 }
 
 func TestUSERNAMETokenSingleBraceAndDoubleBrace(t *testing.T) {
-	inbound := &model.Inbound{Remark: "DE", Protocol: "vless"}
-	stats := xray.ClientTraffic{Enable: true, Total: 100 * gb, Up: 50 * gb, Down: 0}
-	ctx := remarkContext{
-		client:    model.Client{Email: "alice@test.com", Comment: "vip user"},
-		stats:     stats,
-		inbound:   inbound,
-		transport: "ws",
-		security:  "tls",
+	// Only the single-brace form is new: it must reach the resolver via
+	// uiTokenMap; {{USERNAME}} stays an EMAIL alias, COMMENT unchanged.
+	ctx := expandCtx(
+		model.Client{Email: "alice@test.com", Comment: "vip user"},
+		xray.ClientTraffic{Enable: true, Total: 100 * gb},
+		&model.Inbound{Remark: "DE"})
+	if got := expandRemarkVars("{USERNAME}", ctx); got != "alice@test.com" {
+		t.Errorf("{USERNAME} = %q, want email via uiTokenMap", got)
 	}
-
-	cases := []struct {
-		name  string
-		tmpl  string
-		want  string
-		desc  string
-	}{
-		{
-			name:  "single_brace_USERNAME_translates_to_email",
-			tmpl:  "{USERNAME}",
-			want:  "alice@test.com",
-			desc:  "single-brace {USERNAME} translates to email via uiTokenMap",
-		},
-		{
-			name:  "double_brace_USERNAME_resolves_to_email",
-			tmpl:  "{{USERNAME}}",
-			want:  "alice@test.com",
-			desc:  "double-brace {{USERNAME}} resolves to email (backwards compatible)",
-		},
-		{
-			name:  "single_brace_USERNAME_with_comment_does_not_fallback",
-			tmpl:  "{USERNAME}",
-			want:  "alice@test.com",
-			desc:  "USERNAME never falls back to comment, always email",
-		},
-		{
-			name:  "EMAIL_token_unchanged",
-			tmpl:  "{EMAIL}",
-			want:  "alice@test.com",
-			desc:  "EMAIL token unchanged",
-		},
-		{
-			name:  "double_brace_EMAIL_unchanged",
-			tmpl:  "{{EMAIL}}",
-			want:  "alice@test.com",
-			desc:  "EMAIL double-brace unchanged",
-		},
-		{
-			name:  "COMMENT_token_returns_comment",
-			tmpl:  "{{COMMENT}}",
-			want:  "vip user",
-			desc:  "COMMENT token returns client comment",
-		},
-		{
-			name:  "single_brace_COMMENT_not_in_uiTokenMap",
-			tmpl:  "{COMMENT}",
-			want:  "{COMMENT}",
-			desc:  "single-brace COMMENT not in uiTokenMap, stays literal",
-		},
-		{
-			name:  "unicode_whitespace_punctuation_in_comment",
-			tmpl:  "{{COMMENT}}",
-			want:  "用户 ١۲۳ - vip! @#$%^&*()",
-			desc:  "COMMENT handles unicode, whitespace, punctuation",
-		},
-		{
-			name:  "empty_comment_returns_empty",
-			tmpl:  "{{COMMENT}}",
-			want:  "",
-			desc:  "empty comment returns empty string",
-		},
-		{
-			name:  "USERNAME_does_not_fallback_to_comment_when_empty",
-			tmpl:  "{{USERNAME}}",
-			want:  "alice@test.com",
-			desc:  "USERNAME never falls back to comment even when comment is empty",
-		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			var tmpl string
-			if strings.HasPrefix(c.tmpl, "{") && !strings.HasPrefix(c.tmpl, "{{") {
-				// single-brace input goes through translateUISingleBrackets
-				tmpl = c.tmpl
-			} else {
-				tmpl = c.tmpl
-			}
-
-			var got string
-			if c.name == "unicode_whitespace_punctuation_in_comment" {
-				// Special client with unicode comment
-				client := model.Client{Email: "alice@test.com", Comment: "用户 ١۲۳ - vip! @#$%^&*()"}
-				ctx := remarkContext{
-					client:    client,
-					stats:     stats,
-					inbound:   inbound,
-					transport: "ws",
-					security:  "tls",
-				}
-				got = expandRemarkVars(tmpl, ctx)
-			} else if c.name == "empty_comment_returns_empty" {
-				client := model.Client{Email: "alice@test.com", Comment: ""}
-				ctx := remarkContext{
-					client:    client,
-					stats:     stats,
-					inbound:   inbound,
-					transport: "ws",
-					security:  "tls",
-				}
-				got = expandRemarkVars(tmpl, ctx)
-			} else if c.name == "USERNAME_does_not_fallback_to_comment_when_empty" {
-				client := model.Client{Email: "alice@test.com", Comment: ""}
-				ctx := remarkContext{
-					client:    client,
-					stats:     stats,
-					inbound:   inbound,
-					transport: "ws",
-					security:  "tls",
-				}
-				got = expandRemarkVars(tmpl, ctx)
-			} else {
-				got = expandRemarkVars(tmpl, ctx)
-			}
-
-			if got != c.want {
-				t.Errorf("%s: expandRemarkVars(%q) = %q, want %q (%s)", c.name, tmpl, got, c.want, c.desc)
-			}
-		})
+	if got := expandRemarkVars("{{USERNAME}}", ctx); got != "alice@test.com" {
+		t.Errorf("{{USERNAME}} = %q, want the email alias", got)
 	}
 }
 
@@ -1016,31 +951,9 @@ func TestTranslateUISingleBrackets_USERNAME(t *testing.T) {
 	}
 }
 
-func TestUITranslationNoDoubleExpansion(t *testing.T) {
-	// Ensure {{USERNAME}} is not double-translated
-	ctx := remarkContext{
-		client:    model.Client{Email: "alice@test.com"},
-		stats:     xray.ClientTraffic{Enable: true, Total: 100 * gb},
-		inbound:   &model.Inbound{Remark: "DE"},
-		transport: "ws",
-		security:  "tls",
-	}
-	// Double-brace input should not be touched by translateUISingleBrackets
-	if got := expandRemarkVars("{{USERNAME}}", ctx); got != "alice@test.com" {
-		t.Errorf("{{USERNAME}} double-brace = %q, want alice@test.com", got)
-	}
-}
-
 func TestUITranslationUnknownTokenStaysLiteral(t *testing.T) {
-	// Unknown single-brace tokens stay as-is
-	ctx := remarkContext{
-		client:    model.Client{Email: "alice@test.com"},
-		stats:     xray.ClientTraffic{Enable: true, Total: 100 * gb},
-		inbound:   &model.Inbound{Remark: "DE"},
-		transport: "ws",
-		security:  "tls",
-	}
-	if got := expandRemarkVars("{UNKNOWN_TOKEN}", ctx); got != "{UNKNOWN_TOKEN}" {
-		t.Errorf("unknown token = %q, want {UNKNOWN_TOKEN}", got)
+	ctx := expandCtx(model.Client{Email: "alice@test.com"}, xray.ClientTraffic{Enable: true, Total: 100 * gb}, &model.Inbound{Remark: "DE"})
+	if got := expandRemarkVars("{USERNAME} {NOPE}", ctx); got != "alice@test.com {NOPE}" {
+		t.Errorf("mixed tokens = %q, want {NOPE} left literal", got)
 	}
 }

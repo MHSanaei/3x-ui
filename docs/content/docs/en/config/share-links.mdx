@@ -62,12 +62,23 @@ don't show empty decorations.
 | `{{STATUS}}` / `{{STATUS_EMOJI}}` | `active`/`expired`/`depleted`/`disabled` (or ✅⏳🚫) |
 | `{{DAYS_LEFT}}` / `{{TIME_LEFT}}` | Days, or `Xd Xh Xm`, remaining (`∞` if unlimited) |
 | `{{EXPIRE_DATE}}` / `{{JALALI_EXPIRE_DATE}}` / `{{EXPIRE_UNIX}}` | Expiry as Gregorian / Jalali date / Unix seconds |
+| `{{VALID_THROUGH_DATE}}` / `{{VALID_THROUGH_UNIX}}` | Last connectable moment (expiry − 1s) as date (panel timezone) / Unix seconds |
 | `{{CREATED_UNIX}}` | Creation time (Unix seconds) |
 | `{{TRAFFIC_USED}}` / `{{TRAFFIC_LEFT}}` / `{{TRAFFIC_TOTAL}}` | Human-readable usage (`∞` if unlimited) |
 | `{{TRAFFIC_USED_BYTES}}` / `{{TRAFFIC_LEFT_BYTES}}` / `{{TRAFFIC_TOTAL_BYTES}}` | Same, in bytes |
 | `{{UP}}` / `{{DOWN}}` | Upload / download (human-readable) |
 | `{{RESET_DAYS}}` · `{{USAGE_PERCENTAGE}}` | Reset period (days) · used percent |
 | `{{PROTOCOL}}` / `{{TRANSPORT}}` / `{{SECURITY}}` | e.g. `VLESS` / `ws` / `REALITY` |
+
+The Remark and Host Name fields also accept friendly single-brace aliases that
+expand to the tokens above: `{USERNAME}` (the email), `{DATA_USAGE}` /
+`{DATA_LEFT}` / `{DATA_LIMIT}`, `{DATA_*_BYTES}`, and `{UPLOAD}` / `{DOWNLOAD}`.
+
+A host row's own remark accepts the same variables and fills them in per client.
+It follows the same rules as the global template: usage tokens render once (the
+client's first body link) and are stripped from later links, QR/display views
+and the info node, and segments that would show `∞` for an unlimited client are
+dropped.
 
 <Callout type="info">
   Usage tokens (traffic, days, status) appear in the subscription **body** but
