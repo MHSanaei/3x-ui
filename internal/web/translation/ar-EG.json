@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "مزامنة الإعدادات معلّقة",
+      "configSyncPaused": "مزامنة الإعدادات متوقفة مؤقتًا",
       "restartXray": "إعادة تشغيل Xray",
       "restartPanel": "إعادة تشغيل اللوحة",
       "restartConfirmTitle": "إعادة تشغيل {name}؟",
