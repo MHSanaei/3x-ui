@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -34,15 +35,8 @@ func TestTryHotApplyClearsHeldBackReason(t *testing.T) {
 	routing := json_util.RawMessage(`{"rules":[]}`)
 	process := xray.NewTestProcess(&xray.Config{RouterConfig: routing}, path)
 
-	previousProcess, previousResult := xrayState.snapshot()
-	previousHeldBack := xrayState.heldBackReason()
-	xrayState.replace(process)
+	t.Cleanup(SetXrayProcessForTest(process))
 	xrayState.holdBack("config refused: address already in use")
-	t.Cleanup(func() {
-		xrayState.mu.Lock()
-		xrayState.process, xrayState.result, xrayState.heldBack = previousProcess, previousResult, previousHeldBack
-		xrayState.mu.Unlock()
-	})
 
 	if applied, err := (&XrayService{}).tryHotApply(process, &xray.Config{RouterConfig: routing}); err != nil || !applied {
 		t.Fatalf("tryHotApply = %t, %v; want an unchanged config applied", applied, err)
@@ -54,14 +48,7 @@ func TestTryHotApplyClearsHeldBackReason(t *testing.T) {
 
 func TestTuicChangeWithoutAPIDoesNotFallBackToCoreRestart(t *testing.T) {
 	wasPending := isNeedXrayReconcile.Swap(false)
-	previousProcess, previousResult := xrayState.snapshot()
-	previousHeldBack := xrayState.heldBackReason()
-	t.Cleanup(func() {
-		isNeedXrayReconcile.Store(wasPending)
-		xrayState.mu.Lock()
-		xrayState.process, xrayState.result, xrayState.heldBack = previousProcess, previousResult, previousHeldBack
-		xrayState.mu.Unlock()
-	})
+	t.Cleanup(func() { isNeedXrayReconcile.Store(wasPending) })
 	previous := &xray.Config{InboundConfigs: []xray.InboundConfig{{
 		Tag: "tuic-test", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
 		Protocol: "socks", TuicRelay: true,
@@ -70,7 +57,7 @@ func TestTuicChangeWithoutAPIDoesNotFallBackToCoreRestart(t *testing.T) {
 	next := &xray.Config{InboundConfigs: append([]xray.InboundConfig(nil), previous.InboundConfigs...)}
 	next.InboundConfigs[0].Settings = json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"new@test","pass":"secret"}]}`)
 	process := xray.NewTestProcess(previous, filepath.Join(t.TempDir(), "config.json"))
-	xrayState.replace(process)
+	t.Cleanup(SetXrayProcessForTest(process))
 	applied, err := (&XrayService{}).tryHotApply(process, next)
 	if applied || err == nil || err.Error() != "TUIC relay update requires the Xray HandlerService API" {
 		t.Fatalf("missing API must defer TUIC changes, not fall back to restarting the core: applied=%t err=%v", applied, err)
@@ -107,14 +94,7 @@ func TestTuicChangeWithoutAPIDoesNotFallBackToCoreRestart(t *testing.T) {
 // must not claim that a configuration apply failed.
 func TestUnchangedConfigRepairFailureDoesNotHoldBack(t *testing.T) {
 	wasPending := isNeedXrayReconcile.Swap(false)
-	previousProcess, previousResult := xrayState.snapshot()
-	previousHeldBack := xrayState.heldBackReason()
-	t.Cleanup(func() {
-		isNeedXrayReconcile.Store(wasPending)
-		xrayState.mu.Lock()
-		xrayState.process, xrayState.result, xrayState.heldBack = previousProcess, previousResult, previousHeldBack
-		xrayState.mu.Unlock()
-	})
+	t.Cleanup(func() { isNeedXrayReconcile.Store(wasPending) })
 	config := &xray.Config{InboundConfigs: []xray.InboundConfig{{
 		Tag: "tuic-repair", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
 		Protocol: "socks", TuicRelay: true,
@@ -124,7 +104,7 @@ func TestUnchangedConfigRepairFailureDoesNotHoldBack(t *testing.T) {
 	gate := tuic.ManagedRelayGate(64001)
 	gate.Invalidate(0)
 	t.Cleanup(func() { gate.Invalidate(0) })
-	xrayState.replace(process)
+	t.Cleanup(SetXrayProcessForTest(process))
 
 	applied, err := (&XrayService{}).tryHotApply(process, config)
 	if applied || err == nil || !strings.Contains(err.Error(), "invalid Xray API port") {
@@ -135,6 +115,55 @@ func TestUnchangedConfigRepairFailureDoesNotHoldBack(t *testing.T) {
 	}
 	if !isNeedXrayReconcile.Load() {
 		t.Fatal("repair failure did not schedule a retry")
+	}
+}
+
+// A repair failure returns through the deferred rejection branch, which never
+// clears the held-back reason; the unchanged-config early return must clear it.
+func TestUnchangedConfigRepairFailureOnEarlyReturnClearsHeldBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	wasPending := isNeedXrayReconcile.Swap(false)
+	stopped := isManuallyStopped.Swap(false)
+	depletion := pendingXraySessionDrop.Swap(false)
+	t.Cleanup(func() {
+		isNeedXrayReconcile.Store(wasPending)
+		isManuallyStopped.Store(stopped)
+		pendingXraySessionDrop.Store(depletion)
+	})
+
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.11.9", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// No "api" inbound keeps the process API port at 0, so relay repair fails
+	// exactly as TestUnchangedConfigRepairFailureDoesNotHoldBack forces it.
+	config := &xray.Config{InboundConfigs: []xray.InboundConfig{{
+		Tag: "tuic-early-return", Listen: json_util.RawMessage(`"127.0.0.1"`), Port: 64001,
+		Protocol: "socks", TuicRelay: true,
+		Settings: json_util.RawMessage(`{"auth":"password","udp":true,"accounts":[{"user":"old@test","pass":"secret"}]}`),
+	}}}
+	process := xray.NewTestProcess(config, filepath.Join(t.TempDir(), "config.json"))
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Stop() })
+	t.Cleanup(SetXrayProcessForTest(process))
+	xrayState.holdBack("stale apply failure: address already in use")
+	gate := tuic.ManagedRelayGate(64001)
+	gate.Invalidate(0)
+	t.Cleanup(func() { gate.Invalidate(0) })
+
+	lock.Lock()
+	err := (&XrayService{}).restartXrayFromLocked(false, XrayOriginConfigChange, "", false, 0, config)
+	lock.Unlock()
+	if err == nil || err.Error() != "invalid Xray API port: 0" {
+		t.Fatalf("early-return repair error = %v, want the API failure returned, not swallowed", err)
+	}
+	if reason := (&XrayService{}).GetHeldBackConfig(); reason != "" {
+		t.Fatalf("held-back reason %q survived a repair failure on the unchanged-config early return", reason)
 	}
 }
 
