@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
+      "configSyncPaused": "Sinkronisasi konfigurasi dijeda",
       "restartXray": "Mulai ulang Xray",
       "restartPanel": "Mulai ulang panel",
       "restartConfirmTitle": "Mulai ulang {name}?",

@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "設定の同期を保留中",
+      "configSyncPaused": "設定の同期を一時停止中",
       "restartXray": "Xrayを再起動",
       "restartPanel": "パネルを再起動",
       "restartConfirmTitle": "{name}を再起動しますか？",

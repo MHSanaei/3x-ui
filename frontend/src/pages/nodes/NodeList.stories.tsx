@@ -75,6 +75,7 @@ function Fixture({ rtl }: { rtl?: boolean }) {
       name: 'Standby',
       status: 'online',
       enable: false,
+      configDirty: true,
       telemetry: { sampledAt: now, cpuPct: 100, tcpCount: 9 },
     },
   ];
@@ -111,6 +112,9 @@ export const Desktop: Story = {
     const canvas = within(canvasElement);
     await expect(canvas.getByText('7,100')).toBeVisible();
     await expect(canvas.getByRole('img', { name: '210 Online' })).toBeVisible();
+    const standby = canvas.getByRole('row', { name: /Standby/ });
+    await expect(within(standby).getByText('Config sync paused')).toBeVisible();
+    await expect(within(standby).queryByText('Config sync pending')).toBeNull();
     const edge = canvas.getByRole('row', { name: /Finland edge/ });
     const link = within(edge).getByRole('link', { name: 'Open' });
     await expect(link).toHaveAttribute('href', 'https://[2001:db8::3]:2053/edge/');
