@@ -261,7 +261,7 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.snapshotEpochs.identity++
 	clear(r.inboundRetries)
 	r.nextInboundReconcileID = 0
-	r.snapshotBudgetSteps.Store(0)
+	r.forgetSnapshotBudget()
 }
 
 // NodeOnlineTagAliases returns the deployed tag bindings learned for this peer.

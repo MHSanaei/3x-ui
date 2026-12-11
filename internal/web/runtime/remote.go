@@ -156,9 +156,13 @@ type Remote struct {
 	snapshotGeneration        uint64
 	snapshotUnsupportedUntil  time.Time
 	snapshotBudgetSteps       atomic.Uint32
-	snapshotFastSuccesses     uint8
-	snapshotStructure         *NodeSnapshotStructure
-	snapshotClients           map[int]snapshotClientIdentity
+	// snapshotBudgetLearned: a full response has sized the window since the last reset.
+	// snapshotBudgetBase is the caller's normal window that the steps are counted from.
+	snapshotBudgetLearned atomic.Bool
+	snapshotBudgetBase    atomic.Int64
+	snapshotFastSuccesses uint8
+	snapshotStructure     *NodeSnapshotStructure
+	snapshotClients       map[int]snapshotClientIdentity
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
 	nodeCaps []string
 
@@ -229,7 +233,7 @@ func (r *Remote) inboundConfigLimit() int {
 func (r *Remote) recordCapsLocked(caps []string, configLimit int) {
 	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) {
 		r.snapshotEpochs.capability++
-		r.snapshotBudgetSteps.Store(0)
+		r.forgetSnapshotBudget()
 	}
 	r.nodeCaps = caps
 	r.supportsZstd = slices.Contains(caps, wirecodec.CapZstd)
