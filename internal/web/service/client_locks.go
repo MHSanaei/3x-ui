@@ -411,15 +411,54 @@ func joinSettingsClients(settings string, members map[string]json.RawMessage, en
 // (#5770); adopting them verbatim would copy the duplication into the central
 // inbound. Returns the filtered JSON and whether anything was removed.
 func dedupeSettingsClients(settings string) (string, bool) {
+	return dedupeSettingsClientsCached(settings, nil)
+}
+
+func dedupeSettingsClientsCached(settings string, cache *nodeSettingsCache) (string, bool) {
+	var raw parsedSettingsRaw
+	hasCachedMeta := false
+	if cache != nil {
+		raw = cache.rawMeta(settings)
+		if !raw.ok || len(raw.meta) < 2 {
+			return settings, false
+		}
+		seen := make(map[string]struct{}, len(raw.meta))
+		hasDup := false
+		for _, m := range raw.meta {
+			if m.ok && m.email != "" {
+				key := strings.ToLower(m.email)
+				if _, dup := seen[key]; dup {
+					hasDup = true
+					break
+				}
+				seen[key] = struct{}{}
+			}
+		}
+		if !hasDup {
+			return settings, false
+		}
+		hasCachedMeta = true
+	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok || len(entries) < 2 {
 		return settings, false
 	}
+	if hasCachedMeta && len(raw.meta) != len(entries) {
+		hasCachedMeta = false
+	}
 	seen := make(map[string]struct{}, len(entries))
 	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		if c, ok := readSettingsClient(entry); ok && c.Email != "" {
-			key := strings.ToLower(c.Email)
+	for i, entry := range entries {
+		var email string
+		var entryOK bool
+		if hasCachedMeta {
+			email, entryOK = raw.meta[i].email, raw.meta[i].ok
+		} else {
+			c, cOK := readSettingsClient(entry)
+			email, entryOK = c.Email, cOK
+		}
+		if entryOK && email != "" {
+			key := strings.ToLower(email)
 			if _, dup := seen[key]; dup {
 				continue
 			}
@@ -437,17 +476,47 @@ func dedupeSettingsClients(settings string) (string, bool) {
 // snapshot's settings JSON so adopting a stale snapshot can't re-add them to
 // the central inbound while the delete tombstone is live. Returns the filtered
 // JSON and whether anything was removed.
-func stripTombstonedClients(settings string) (string, bool) {
+func stripTombstonedClientsCached(settings string, cache *nodeSettingsCache) (string, bool) {
 	if !hasActiveDeleteTombstones() {
 		return settings, false
+	}
+	var raw parsedSettingsRaw
+	hasCachedMeta := false
+	if cache != nil {
+		raw = cache.rawMeta(settings)
+		if !raw.ok || len(raw.meta) == 0 {
+			return settings, false
+		}
+		hasMatch := false
+		for _, m := range raw.meta {
+			if m.ok && m.email != "" && isClientEmailTombstoned(m.email) {
+				hasMatch = true
+				break
+			}
+		}
+		if !hasMatch {
+			return settings, false
+		}
+		hasCachedMeta = true
 	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok || len(entries) == 0 {
 		return settings, false
 	}
+	if hasCachedMeta && len(raw.meta) != len(entries) {
+		hasCachedMeta = false
+	}
 	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		if c, ok := readSettingsClient(entry); ok && c.Email != "" && isClientEmailTombstoned(c.Email) {
+	for i, entry := range entries {
+		var email string
+		var entryOK bool
+		if hasCachedMeta {
+			email, entryOK = raw.meta[i].email, raw.meta[i].ok
+		} else {
+			c, cOK := readSettingsClient(entry)
+			email, entryOK = c.Email, cOK
+		}
+		if entryOK && email != "" && isClientEmailTombstoned(email) {
 			continue
 		}
 		kept = append(kept, entry)
@@ -461,15 +530,62 @@ func stripTombstonedClients(settings string) (string, bool) {
 // liftClientLifecycleInSettings rewrites adopted settings from master traffic
 // so a lagging node blob cannot store pre-extension expiry/enable (#6228).
 func liftClientLifecycleInSettings(settings string, trafficByEmail map[string]*xray.ClientTraffic) (string, bool) {
+	return liftClientLifecycleInSettingsCached(settings, trafficByEmail, nil)
+}
+
+func liftClientLifecycleInSettingsCached(settings string, trafficByEmail map[string]*xray.ClientTraffic, cache *nodeSettingsCache) (string, bool) {
 	if len(trafficByEmail) == 0 {
 		return settings, false
+	}
+	var raw parsedSettingsRaw
+	hasCachedMeta := false
+	if cache != nil {
+		raw = cache.rawMeta(settings)
+		if !raw.ok || len(raw.meta) == 0 {
+			return settings, false
+		}
+		needsLift := false
+		for _, m := range raw.meta {
+			if !m.ok || m.email == "" || !m.hasExpiry {
+				continue
+			}
+			tr := trafficByEmail[m.email]
+			if tr == nil {
+				continue
+			}
+			merged := mergeActivationExpiry(tr.ExpiryTime, m.expiryTime)
+			if merged != m.expiryTime || m.enable != tr.Enable {
+				needsLift = true
+				break
+			}
+		}
+		if !needsLift {
+			return settings, false
+		}
+		hasCachedMeta = true
 	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok || len(entries) == 0 {
 		return settings, false
 	}
+	if hasCachedMeta && len(raw.meta) != len(entries) {
+		hasCachedMeta = false
+	}
 	changed := false
 	for i, entry := range entries {
+		if hasCachedMeta {
+			m := raw.meta[i]
+			if !m.ok || m.email == "" || !m.hasExpiry {
+				continue
+			}
+			tr := trafficByEmail[m.email]
+			if tr == nil {
+				continue
+			}
+			if mergeActivationExpiry(tr.ExpiryTime, m.expiryTime) == m.expiryTime && m.enable == tr.Enable {
+				continue
+			}
+		}
 		c, ok := readSettingsClient(entry)
 		if !ok || c.Email == "" {
 			continue
@@ -511,19 +627,15 @@ func liftClientLifecycleInSettings(settings string, trafficByEmail map[string]*x
 
 // settingsClientAbsoluteExpiries indexes the absolute (>0) expiryTime of every
 // client in a settings blob. Never nil, so callers can cache it per inbound.
-func settingsClientAbsoluteExpiries(settings string) map[string]int64 {
+func settingsClientAbsoluteExpiriesCached(settings string, cache *nodeSettingsCache) map[string]int64 {
 	out := map[string]int64{}
-	_, entries, ok := splitSettingsClients(settings)
-	if !ok {
+	raw := cache.rawMeta(settings)
+	if !raw.ok {
 		return out
 	}
-	for _, entry := range entries {
-		c, ok := readSettingsClient(entry)
-		if !ok || c.Email == "" {
-			continue
-		}
-		if exp, has := jsonClientInt64(c.ExpiryTime); has && exp > 0 {
-			out[c.Email] = exp
+	for _, m := range raw.meta {
+		if m.ok && m.email != "" && m.hasExpiry && m.expiryTime > 0 {
+			out[m.email] = m.expiryTime
 		}
 	}
 	return out

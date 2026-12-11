@@ -1,410 +1,361 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-type parsedSettingsFallback struct {
-	email string
-	subID string
+// maxExactJSONInt64 is the largest integer magnitude IEEE-754 float64 represents exactly.
+// Values beyond it fall back to jsonClientInt64 so float64 rounding matches legacy parsing.
+const maxExactJSONInt64 = int64(1) << 53
+
+type parsedSettingsMeta struct {
+	email      string
+	subID      string
+	expiryTime int64
+	hasExpiry  bool
+	enable     bool
+	ok         bool
 }
 
-// parsedNodeSettings holds an immutable single-pass parse of one raw inbound settings blob.
-// Consumers must clone members, rawEntries, or clients before mutating them.
+type parsedSettingsRaw struct {
+	ok              bool
+	hasClientsAlias bool
+	meta            []parsedSettingsMeta
+}
+
+// parsedNodeSettings holds immutable per-attempt views of one inbound settings string.
+// Both raw rewrite metadata and typed clients are decoded once per pinned settings blob.
 type parsedNodeSettings struct {
-	splitOK     bool
-	members     map[string]json.RawMessage
-	rawEntries  []json.RawMessage
-	clients     []model.Client
-	entryMetaOK []bool
-	fallback    map[int]parsedSettingsFallback
-	clientsErr  error
+	loaded         bool
+	raw            parsedSettingsRaw
+	clients        []model.Client
+	clientsErr     error
+	attachedLoaded bool
+	attached       map[string]struct{}
+	attachedKnown  bool
 }
 
-// nodeSettingsCache reuses immutable parses of identical settings strings within one merge.
-// Its map stays nil on warm skipStructure hits so compact counter ticks pay zero parse cost.
+type settingsCacheKey struct {
+	n    int
+	head string
+	tail string
+}
+
+func makeSettingsCacheKey(raw string) settingsCacheKey {
+	n := len(raw)
+	if n <= 192 {
+		return settingsCacheKey{n: n, head: raw}
+	}
+	return settingsCacheKey{n: n, head: raw[:128], tail: raw[n-64:]}
+}
+
+type cachedSettingsEntry struct {
+	raw    string
+	parsed parsedNodeSettings
+}
+
+// nodeSettingsCache caches immutable views of pinned settings strings for one merge attempt.
+// Keys hash only bounded prefix/suffix slices and compare exact strings in O(1) when shared.
 type nodeSettingsCache struct {
-	byRaw map[string]*parsedNodeSettings
+	restrictPinned bool
+	buckets        map[settingsCacheKey][]*cachedSettingsEntry
 }
 
-func (c *nodeSettingsCache) get(raw string) *parsedNodeSettings {
-	if c == nil {
-		return parseNodeSettings(raw)
+func (c *nodeSettingsCache) find(raw string) *cachedSettingsEntry {
+	if c == nil || len(c.buckets) == 0 {
+		return nil
 	}
-	if p, ok := c.byRaw[raw]; ok {
-		return p
-	}
-	p := parseNodeSettings(raw)
-	if c.byRaw == nil {
-		c.byRaw = make(map[string]*parsedNodeSettings)
-	}
-	c.byRaw[raw] = p
-	return p
-}
-
-func parseNodeSettings(raw string) *parsedNodeSettings {
-	members, rawEntries, ok := splitSettingsClients(raw)
-	if !ok {
-		clients, err := ParseInboundSettingsClients(raw)
-		return &parsedNodeSettings{clients: clients, clientsErr: err}
-	}
-	delete(members, "clients")
-	p := &parsedNodeSettings{
-		splitOK:    true,
-		members:    members,
-		rawEntries: rawEntries,
-	}
-	if len(rawEntries) == 0 {
-		return p
-	}
-	clients := make([]model.Client, len(rawEntries))
-	metaOK := make([]bool, len(rawEntries))
-	for i, entry := range rawEntries {
-		isObj := len(entry) > 0 && entry[0] == '{'
-		if err := json.Unmarshal(entry, &clients[i]); err != nil {
-			if p.clientsErr == nil {
-				p.clientsErr = err
-			}
-			if isObj {
-				if sc, ok := readSettingsClient(entry); ok {
-					var subID string
-					_ = json.Unmarshal(sc.SubID, &subID)
-					if p.fallback == nil {
-						p.fallback = make(map[int]parsedSettingsFallback)
-					}
-					p.fallback[i] = parsedSettingsFallback{email: sc.Email, subID: subID}
-					metaOK[i] = true
-				}
-			}
-			continue
+	for _, e := range c.buckets[makeSettingsCacheKey(raw)] {
+		if e.raw == raw {
+			return e
 		}
-		metaOK[i] = isObj
 	}
-	p.clients = clients
-	p.entryMetaOK = metaOK
-	return p
+	return nil
 }
 
-func (p *parsedNodeSettings) entryMeta(i int) (email, subID string, ok bool) {
-	if i < 0 || i >= len(p.entryMetaOK) || !p.entryMetaOK[i] {
-		return "", "", false
-	}
-	if fb, hit := p.fallback[i]; hit {
-		return fb.email, fb.subID, true
-	}
-	return p.clients[i].Email, p.clients[i].SubID, true
-}
-
-func (p *parsedNodeSettings) entryClient(i int) *model.Client {
-	if i < 0 || i >= len(p.entryMetaOK) || !p.entryMetaOK[i] {
-		return nil
-	}
-	if _, failed := p.fallback[i]; failed {
-		return nil
-	}
-	return &p.clients[i]
-}
-
-func (c *nodeSettingsCache) clients(raw string) ([]model.Client, error) {
-	p := c.get(raw)
-	if p.clientsErr != nil {
-		return nil, p.clientsErr
-	}
-	if len(p.clients) == 0 {
-		return nil, nil
-	}
-	return slices.Clone(p.clients), nil
-}
-
-func (c *nodeSettingsCache) hasClients(raw string) (bool, error) {
-	p := c.get(raw)
-	if p.clientsErr != nil {
-		return false, p.clientsErr
-	}
-	return len(p.clients) > 0, nil
-}
-
-func (c *nodeSettingsCache) attachedEmails(raw string) (map[string]struct{}, bool) {
-	p := c.get(raw)
-	if p.clientsErr != nil {
-		return nil, false
-	}
-	emails := make(map[string]struct{}, len(p.clients))
-	for i := range p.clients {
-		emails[strings.ToLower(p.clients[i].Email)] = struct{}{}
-	}
-	return emails, true
-}
-
-func (c *nodeSettingsCache) addClientEmails(raw string, dst map[string]struct{}) {
-	p := c.get(raw)
-	if p.clientsErr != nil {
+func (c *nodeSettingsCache) pin(raw string) {
+	if c == nil {
 		return
 	}
-	for i := range p.clients {
-		dst[p.clients[i].Email] = struct{}{}
+	c.restrictPinned = true
+	if c.find(raw) != nil {
+		return
 	}
+	if c.buckets == nil {
+		c.buckets = make(map[settingsCacheKey][]*cachedSettingsEntry)
+	}
+	k := makeSettingsCacheKey(raw)
+	c.buckets[k] = append(c.buckets[k], &cachedSettingsEntry{raw: raw})
 }
 
-func (c *nodeSettingsCache) readClaimInputs(snap *runtime.TrafficSnapshot) nodeClaimInputs {
-	inputs := nodeClaimInputs{
-		subIDByEmail: map[string]string{},
-		refused:      map[string]string{},
-		sharesSubID:  map[string]struct{}{},
+func (c *nodeSettingsCache) retainInbounds(inbounds []*model.Inbound) {
+	if c == nil || len(c.buckets) == 0 {
+		return
 	}
-	firstEmailBySub := map[string]string{}
-	for _, snapIb := range snap.Inbounds {
-		if snapIb == nil {
+	next := make(map[settingsCacheKey][]*cachedSettingsEntry, len(inbounds))
+	for _, ib := range inbounds {
+		if ib == nil {
 			continue
 		}
-		p := c.get(snapIb.Settings)
-		if !p.splitOK {
-			continue
+		e := c.find(ib.Settings)
+		if e == nil {
+			e = &cachedSettingsEntry{raw: ib.Settings}
 		}
-		for i := range p.rawEntries {
-			email, subID, ok := p.entryMeta(i)
-			if !ok || email == "" {
-				continue
-			}
-			if email != strings.TrimSpace(email) {
-				inputs.refused[email] = "its email carries surrounding white space"
-				continue
-			}
-			if _, seen := inputs.subIDByEmail[email]; !seen {
-				inputs.subIDByEmail[email] = subID
-				if first, taken := firstEmailBySub[subID]; subID != "" && taken && !strings.EqualFold(first, email) {
-					inputs.sharesSubID[email] = struct{}{}
-				} else if subID != "" && !taken {
-					firstEmailBySub[subID] = email
+		k := makeSettingsCacheKey(ib.Settings)
+		if !slices.Contains(next[k], e) {
+			next[k] = append(next[k], e)
+		}
+	}
+	c.restrictPinned = true
+	c.buckets = next
+}
+
+func (c *nodeSettingsCache) clear() {
+	if c == nil {
+		return
+	}
+	c.restrictPinned = false
+	c.buckets = nil
+}
+
+// compactForPostCommit drops raw metadata and full client slices before commit, keeping
+// only lightweight attached-email sets needed to validate a cacheable structural miss.
+func (c *nodeSettingsCache) compactForPostCommit(keepAttached bool) {
+	if c == nil {
+		return
+	}
+	if !keepAttached {
+		c.clear()
+		return
+	}
+	for _, bucket := range c.buckets {
+		for _, e := range bucket {
+			p := &e.parsed
+			if !p.attachedLoaded && p.loaded {
+				p.attachedLoaded = true
+				if p.clientsErr == nil {
+					emails := make(map[string]struct{}, len(p.clients))
+					for i := range p.clients {
+						emails[strings.ToLower(p.clients[i].Email)] = struct{}{}
+					}
+					p.attached = emails
+					p.attachedKnown = true
 				}
 			}
+			p.loaded = false
+			p.raw = parsedSettingsRaw{}
+			p.clients = nil
 		}
 	}
-	return inputs
 }
 
-func (c *nodeSettingsCache) applyClaims(claims *nodeClientClaims, settings string) string {
-	if len(claims.refused) == 0 && len(claims.shared) == 0 && len(claims.storedSubID) == 0 {
-		return settings
+func (c *nodeSettingsCache) entry(raw string) *parsedNodeSettings {
+	if c == nil {
+		return nil
 	}
-	p := c.get(settings)
-	if !p.splitOK {
-		return settings
+	if e := c.find(raw); e != nil {
+		return &e.parsed
 	}
-	changed := false
-	kept := make([]json.RawMessage, 0, len(p.rawEntries))
-	for i, entry := range p.rawEntries {
-		email, _, ok := p.entryMeta(i)
-		if !ok || email == "" {
-			kept = append(kept, entry)
-			continue
-		}
-		if _, refused := claims.refused[email]; refused {
-			changed = true
-			continue
-		}
-		var override map[string]json.RawMessage
-		if rec, shared := claims.shared[email]; shared {
-			if reported := p.entryClient(i); reported != nil {
-				override = sharedClientEntryDecoded(rec, entry, reported)
-			}
-		} else if subID, keep := claims.storedSubID[email]; keep {
-			if json.Unmarshal(entry, &override) == nil {
-				override["subId"], _ = json.Marshal(subID)
-			}
-		}
-		if override == nil {
-			kept = append(kept, entry)
-			continue
-		}
-		rewritten, err := json.Marshal(override)
-		if err != nil {
-			kept = append(kept, entry)
-			continue
-		}
-		changed = true
-		kept = append(kept, rewritten)
+	if c.restrictPinned {
+		return nil
 	}
-	if !changed {
-		return settings
+	if c.buckets == nil {
+		c.buckets = make(map[settingsCacheKey][]*cachedSettingsEntry)
 	}
-	out, _ := joinSettingsClients(settings, maps.Clone(p.members), kept)
-	return out
+	e := &cachedSettingsEntry{raw: raw}
+	k := makeSettingsCacheKey(raw)
+	c.buckets[k] = append(c.buckets[k], e)
+	return &e.parsed
 }
 
-func (c *nodeSettingsCache) usageOnlyIn(claims *nodeClientClaims, settings string) map[string]struct{} {
-	out := map[string]struct{}{}
-	if len(claims.usageOnly) == 0 {
-		return out
+func parseSingleSettingsMeta(entry json.RawMessage) parsedSettingsMeta {
+	sc, ok := readSettingsClient(entry)
+	if !ok {
+		return parsedSettingsMeta{}
 	}
-	p := c.get(settings)
-	if !p.splitOK {
-		return out
+	var subID string
+	_ = json.Unmarshal(sc.SubID, &subID)
+	exp, hasExp := jsonClientInt64(sc.ExpiryTime)
+	var enable bool
+	_ = json.Unmarshal(sc.Enable, &enable)
+	return parsedSettingsMeta{
+		email:      sc.Email,
+		subID:      subID,
+		expiryTime: exp,
+		hasExpiry:  hasExp,
+		enable:     enable,
+		ok:         true,
 	}
-	for i := range p.rawEntries {
-		if email, _, ok := p.entryMeta(i); ok {
-			if _, only := claims.usageOnly[email]; only {
-				out[strings.ToLower(email)] = struct{}{}
-			}
-		}
-	}
-	return out
 }
 
-func (c *nodeSettingsCache) stripTombstoned(settings string) (string, bool) {
-	if !hasActiveDeleteTombstones() {
-		return settings, false
+func parseRawSettingsMeta(entries []json.RawMessage) []parsedSettingsMeta {
+	meta := make([]parsedSettingsMeta, len(entries))
+	for i, entry := range entries {
+		meta[i] = parseSingleSettingsMeta(entry)
 	}
-	p := c.get(settings)
-	if !p.splitOK || len(p.rawEntries) == 0 {
-		return settings, false
-	}
-	kept := make([]json.RawMessage, 0, len(p.rawEntries))
-	for i, entry := range p.rawEntries {
-		if email, _, ok := p.entryMeta(i); ok && email != "" && isClientEmailTombstoned(email) {
-			continue
-		}
-		kept = append(kept, entry)
-	}
-	if len(kept) == len(p.rawEntries) {
-		return settings, false
-	}
-	return joinSettingsClients(settings, maps.Clone(p.members), kept)
+	return meta
 }
 
-func (c *nodeSettingsCache) dedupeClients(settings string) (string, bool) {
-	p := c.get(settings)
-	if !p.splitOK || len(p.rawEntries) < 2 {
-		return settings, false
+func parseRawSettings(settings string) parsedSettingsRaw {
+	members, entries, ok := splitSettingsClients(settings)
+	if !ok {
+		return parsedSettingsRaw{}
 	}
-	seen := make(map[string]struct{}, len(p.rawEntries))
-	kept := make([]json.RawMessage, 0, len(p.rawEntries))
-	for i, entry := range p.rawEntries {
-		if email, _, ok := p.entryMeta(i); ok && email != "" {
-			key := strings.ToLower(email)
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
+	hasAlias := false
+	for k := range members {
+		if k != "clients" && strings.EqualFold(k, "clients") {
+			hasAlias = true
+			break
 		}
-		kept = append(kept, entry)
 	}
-	if len(kept) == len(p.rawEntries) {
-		return settings, false
-	}
-	return joinSettingsClients(settings, maps.Clone(p.members), kept)
+	return parsedSettingsRaw{ok: true, hasClientsAlias: hasAlias, meta: parseRawSettingsMeta(entries)}
 }
 
-func (c *nodeSettingsCache) liftLifecycle(settings string, trafficByEmail map[string]*xray.ClientTraffic) (string, bool) {
-	if len(trafficByEmail) == 0 {
-		return settings, false
+var jsonNullToken = []byte("null")
+
+func (p *parsedNodeSettings) load(settings string) {
+	if p.loaded {
+		return
 	}
-	p := c.get(settings)
-	if !p.splitOK || len(p.rawEntries) == 0 {
-		return settings, false
+	p.loaded = true
+	members, entries, ok := splitSettingsClients(settings)
+	if !ok {
+		p.clients, p.clientsErr = ParseInboundSettingsClients(settings)
+		return
 	}
-	var rewrittenEntries []json.RawMessage
-	changed := false
-	for i, entry := range p.rawEntries {
-		email, _, ok := p.entryMeta(i)
-		if !ok || email == "" {
-			continue
+	hasAlias := false
+	for k := range members {
+		if k != "clients" && strings.EqualFold(k, "clients") {
+			hasAlias = true
+			break
 		}
-		tr := trafficByEmail[email]
-		if tr == nil {
-			continue
-		}
-		var nodeExpiry int64
-		var nodeEnable bool
-		client := p.entryClient(i)
-		if client == nil {
-			sc, scOK := readSettingsClient(entry)
-			if !scOK {
-				continue
-			}
-			var hasExpiry bool
-			nodeExpiry, hasExpiry = jsonClientInt64(sc.ExpiryTime)
-			if !hasExpiry {
-				continue
-			}
-			_ = json.Unmarshal(sc.Enable, &nodeEnable)
-		} else {
-			nodeExpiry = client.ExpiryTime
-			nodeEnable = client.Enable
-		}
-		merged := mergeActivationExpiry(tr.ExpiryTime, nodeExpiry)
-		if merged == nodeExpiry && nodeEnable == tr.Enable {
-			continue
-		}
-		// Distinguish explicit expiryTime:0 from omitted/non-numeric expiryTime only on divergence.
-		if client != nil && nodeExpiry == 0 {
-			sc, scOK := readSettingsClient(entry)
-			if !scOK {
-				continue
-			}
-			var hasExpiry bool
-			nodeExpiry, hasExpiry = jsonClientInt64(sc.ExpiryTime)
-			if !hasExpiry {
-				continue
-			}
-			_ = json.Unmarshal(sc.Enable, &nodeEnable)
-			merged = mergeActivationExpiry(tr.ExpiryTime, nodeExpiry)
-			if merged == nodeExpiry && nodeEnable == tr.Enable {
-				continue
-			}
-		}
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(entry, &fields) != nil {
-			continue
-		}
-		fields["expiryTime"] = json.RawMessage(strconv.FormatInt(merged, 10))
-		fields["enable"] = json.RawMessage(strconv.FormatBool(tr.Enable))
-		rewritten, err := json.Marshal(fields)
-		if err != nil {
-			continue
-		}
-		if rewrittenEntries == nil {
-			rewrittenEntries = slices.Clone(p.rawEntries)
-		}
-		rewrittenEntries[i] = rewritten
-		changed = true
 	}
-	if !changed {
-		return settings, false
+	p.raw.ok = true
+	p.raw.hasClientsAlias = hasAlias
+	if len(entries) == 0 {
+		if hasAlias {
+			p.clients, p.clientsErr = ParseInboundSettingsClients(settings)
+		}
+		return
 	}
-	return joinSettingsClients(settings, maps.Clone(p.members), rewrittenEntries)
+	if hasAlias {
+		p.raw.meta = parseRawSettingsMeta(entries)
+		p.clients, p.clientsErr = ParseInboundSettingsClients(settings)
+		return
+	}
+
+	clients := make([]model.Client, len(entries))
+	meta := make([]parsedSettingsMeta, len(entries))
+	var firstErr error
+	for i, entry := range entries {
+		isObj := len(entry) > 0 && entry[0] == '{'
+		err := json.Unmarshal(entry, &clients[i])
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if !isObj {
+			continue
+		}
+		if err != nil || bytes.Contains(entry, jsonNullToken) ||
+			clients[i].ExpiryTime > maxExactJSONInt64 || clients[i].ExpiryTime < -maxExactJSONInt64 {
+			meta[i] = parseSingleSettingsMeta(entry)
+			continue
+		}
+		// ExpiryTime == 0 may be omitted; lift pre-check falls back to jsonClientInt64 when diverged.
+		meta[i] = parsedSettingsMeta{
+			email:      clients[i].Email,
+			subID:      clients[i].SubID,
+			expiryTime: clients[i].ExpiryTime,
+			hasExpiry:  true,
+			enable:     clients[i].Enable,
+			ok:         true,
+		}
+	}
+	p.raw.meta = meta
+	if firstErr != nil {
+		p.clients, p.clientsErr = ParseInboundSettingsClients(settings)
+	} else {
+		p.clients = clients
+	}
 }
 
-func (c *nodeSettingsCache) absoluteExpiries(settings string) map[string]int64 {
-	out := map[string]int64{}
-	p := c.get(settings)
-	if !p.splitOK {
-		return out
+func (c *nodeSettingsCache) rawMeta(settings string) parsedSettingsRaw {
+	p := c.entry(settings)
+	if p == nil {
+		return parseRawSettings(settings)
 	}
-	for i, entry := range p.rawEntries {
-		email, _, ok := p.entryMeta(i)
-		if !ok || email == "" {
-			continue
-		}
-		if client := p.entryClient(i); client != nil {
-			if client.ExpiryTime > 0 {
-				out[email] = client.ExpiryTime
-			}
-			continue
-		}
-		if sc, scOK := readSettingsClient(entry); scOK {
-			if exp, has := jsonClientInt64(sc.ExpiryTime); has && exp > 0 {
-				out[email] = exp
-			}
-		}
+	p.load(settings)
+	return p.raw
+}
+
+func (c *nodeSettingsCache) typed(settings string) ([]model.Client, error) {
+	p := c.entry(settings)
+	if p == nil {
+		return ParseInboundSettingsClients(settings)
 	}
-	return out
+	p.load(settings)
+	return p.clients, p.clientsErr
+}
+
+// entryClients returns the decoded client slice only when typed parsing selected
+// the exact same "clients" array as splitSettingsClients without error.
+func (c *nodeSettingsCache) entryClients(settings string) []model.Client {
+	p := c.entry(settings)
+	if p == nil || !p.loaded || !p.raw.ok || p.raw.hasClientsAlias || p.clientsErr != nil {
+		return nil
+	}
+	return p.clients
+}
+
+func (c *nodeSettingsCache) clients(settings string) ([]model.Client, error) {
+	clients, err := c.typed(settings)
+	if err != nil {
+		return nil, err
+	}
+	if len(clients) == 0 {
+		return nil, nil
+	}
+	return slices.Clone(clients), nil
+}
+
+func (c *nodeSettingsCache) hasClients(settings string) (bool, error) {
+	clients, err := c.typed(settings)
+	if err != nil {
+		return false, err
+	}
+	return len(clients) > 0, nil
+}
+
+func (c *nodeSettingsCache) addClientEmails(settings string, dst map[string]struct{}) {
+	clients, err := c.typed(settings)
+	if err != nil {
+		return
+	}
+	for i := range clients {
+		dst[clients[i].Email] = struct{}{}
+	}
+}
+
+func (c *nodeSettingsCache) attachedEmails(settings string) (map[string]struct{}, bool) {
+	if p := c.entry(settings); p != nil && p.attachedLoaded {
+		if !p.attachedKnown {
+			return nil, false
+		}
+		return maps.Clone(p.attached), true
+	}
+	clients, err := c.typed(settings)
+	if err != nil {
+		return nil, false
+	}
+	emails := make(map[string]struct{}, len(clients))
+	for i := range clients {
+		emails[strings.ToLower(clients[i].Email)] = struct{}{}
+	}
+	return emails, true
 }

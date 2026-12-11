@@ -566,7 +566,6 @@ func (s *InboundService) mergeNodeTrafficWithAuthority(ctx context.Context, node
 	var err error
 	var writerWait, mergeTime time.Duration
 	var replay nodeAccountingReplay
-	replay.settings = &nodeSettingsCache{}
 	var previousConflict error
 	for attempt := range nodeAccountingAttempts {
 		queuedAt := time.Now()
@@ -757,16 +756,8 @@ func snapshotDropsEveryHubClient(tx *gorm.DB, inboundID int, wireSettings string
 
 // snapshotAttachedEmails lowercases the emails a snapshot inbound's settings list;
 // ok is false when the settings cannot be parsed, so membership is unknown.
-func snapshotAttachedEmails(settings string) (map[string]struct{}, bool) {
-	clients, err := ParseInboundSettingsClients(settings)
-	if err != nil {
-		return nil, false
-	}
-	emails := make(map[string]struct{}, len(clients))
-	for i := range clients {
-		emails[strings.ToLower(clients[i].Email)] = struct{}{}
-	}
-	return emails, true
+func snapshotAttachedEmailsCached(settings string, settingsCache *nodeSettingsCache) (map[string]struct{}, bool) {
+	return settingsCache.attachedEmails(settings)
 }
 
 func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.TrafficSnapshot, dirty, justPushed bool) (bool, error) {
@@ -809,12 +800,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 	db := database.GetDB()
 	now := time.Now().UnixMilli()
-	var settingsCache *nodeSettingsCache
-	if replay != nil && replay.settings != nil {
-		settingsCache = replay.settings
-	} else {
-		settingsCache = &nodeSettingsCache{}
-	}
+	var settingsCache nodeSettingsCache
+	defer settingsCache.clear()
 
 	// originGuidFor attributes a synced inbound to the panel that physically
 	// hosts it. A node's OWN inbounds report either an empty origin or — on
@@ -1054,6 +1041,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				reportedEmails[email] = struct{}{}
 			}
 		} else {
+			settingsCache.pin(snapIb.Settings)
 			settingsCache.addClientEmails(snapIb.Settings, reportedEmails)
 		}
 	}
@@ -1112,7 +1100,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		*replay = nodeAccountingReplay{
 			checked: true, master: masterRevision, lifecycle: lifecycleRevision,
 			dirty: dirty, dirtyAt: nodeRow.ConfigDirtyAt, owedResets: owedResets,
-			settings: settingsCache,
 		}
 	}
 	if skipStructure {
@@ -1133,7 +1120,12 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	var oversizeTags map[string]string
 	var claimInputs nodeClaimInputs
 	if !skipStructure {
-		claimInputs = settingsCache.readClaimInputs(snap)
+		for _, snapIb := range snap.Inbounds {
+			if snapIb != nil {
+				settingsCache.pin(snapIb.Settings)
+			}
+		}
+		claimInputs = readNodeClaimInputsCached(snap, &settingsCache)
 	}
 	if tx == nil {
 		txStarted = time.Now()
@@ -1159,8 +1151,15 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		for _, snapIb := range snap.Inbounds {
 			if snapIb != nil {
 				rawSettings[snapIb] = snapIb.Settings
-				snapIb.Settings = settingsCache.applyClaims(claims, snapIb.Settings)
+				applied := claims.applyCached(snapIb.Settings, &settingsCache)
+				if applied != snapIb.Settings {
+					snapIb.Settings = applied
+					settingsCache.pin(applied)
+				}
 			}
+		}
+		if len(claims.usageOnly) == 0 {
+			settingsCache.retainInbounds(snap.Inbounds)
 		}
 	}
 
@@ -1340,15 +1339,15 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			// deleted moments ago if this snapshot was fetched before the deletion
 			// push landed — filter just-deleted emails out while their tombstone lives.
 			adoptedSettings := snapIb.Settings
-			if stripped, changed := settingsCache.stripTombstoned(adoptedSettings); changed {
+			if stripped, changed := stripTombstonedClientsCached(adoptedSettings, &settingsCache); changed {
 				adoptedSettings = stripped
 			}
-			if deduped, changed := settingsCache.dedupeClients(adoptedSettings); changed {
+			if deduped, changed := dedupeSettingsClientsCached(adoptedSettings, &settingsCache); changed {
 				adoptedSettings = deduped
 			}
 			updates := map[string]any{}
 			protected := fences.protectsInbound(c)
-			if !dirty && !protected && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings, settingsCache) {
+			if !dirty && !protected && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings, &settingsCache) {
 				degradedInbounds[c.Id] = c.Tag
 			} else if !dirty && !protected {
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
@@ -1545,9 +1544,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		if skipStructure {
 			attachedOnNode, membershipKnown = cached.attached[snapIb.Id]
 		} else {
-			attachedOnNode, membershipKnown = settingsCache.attachedEmails(snapIb.Settings)
+			attachedOnNode, membershipKnown = snapshotAttachedEmailsCached(snapIb.Settings, &settingsCache)
 		}
-		usageOnly := settingsCache.usageOnlyIn(claims, rawSettings[snapIb])
+		usageOnly := claims.usageOnlyInCached(rawSettings[snapIb], &settingsCache)
 		if membershipKnown && !skipStructure {
 			maps.Copy(attachedOnNode, usageOnly)
 		}
@@ -1645,7 +1644,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				// Reject when the node's own settings still carry the old absolute:
 				// lagging ClientStats after a master shorten mimic a renew (#6228).
 				if snapExpiries == nil {
-					snapExpiries = settingsCache.absoluteExpiries(snapIb.Settings)
+					snapExpiries = settingsClientAbsoluteExpiriesCached(snapIb.Settings, &settingsCache)
 				}
 				if se, ok := snapExpiries[cs.Email]; ok && se <= existing.ExpiryTime {
 					renewed = false
@@ -1756,15 +1755,25 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if skipStructure && structuralChange {
 		// A stats-only lifecycle transition can resume structural writes on a cache hit.
 		// Recheck ownership in this transaction before trusting the node's client fields.
-		claims, err = loadNodeClientClaims(tx, nodeID, settingsCache.readClaimInputs(snap))
+		for _, ib := range snap.Inbounds {
+			if ib != nil {
+				settingsCache.pin(ib.Settings)
+			}
+		}
+		claims, err = loadNodeClientClaims(tx, nodeID, readNodeClaimInputsCached(snap, &settingsCache))
 		if err != nil {
 			return false, err
 		}
 		for _, ib := range snap.Inbounds {
 			if ib != nil {
-				ib.Settings = settingsCache.applyClaims(claims, ib.Settings)
+				applied := claims.applyCached(ib.Settings, &settingsCache)
+				if applied != ib.Settings {
+					ib.Settings = applied
+					settingsCache.pin(applied)
+				}
 			}
 		}
+		settingsCache.retainInbounds(snap.Inbounds)
 	}
 	if !skipStructure || structuralChange {
 		detached := make(map[int]struct{})
@@ -1816,7 +1825,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			liftChanged := false
 			if adopt && !isNew {
 				// Use the staged traffic values before flushing their SQL updates (#6228).
-				if lifted, changed := settingsCache.liftLifecycle(p.wireSettings, statByEmail); changed {
+				if lifted, changed := liftClientLifecycleInSettingsCached(p.wireSettings, statByEmail, &settingsCache); changed {
 					adoptedSettings, liftChanged = lifted, true
 				}
 			}
@@ -1873,6 +1882,9 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 		structuralChange = structuralChange || marked
 	}
+	cacheableClaims := len(claims.refused) == 0 && len(claims.storedSubID) == 0
+	keepPostAttached := !skipStructure && len(fences.inbounds) == 0 && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0
+	settingsCache.compactForPostCommit(keepPostAttached)
 
 	if err := upsertNodeBaselines(tx, baselineChanges); err != nil {
 		return false, err
@@ -1934,7 +1946,6 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	delete(s.snapshotMerges, nodeID)
 	// Refused usage-only claims need revalidation on every tick; shared ownership
 	// is already part of masterSnapshotRevision and is rechecked before structural writes.
-	cacheableClaims := len(claims.refused) == 0 && len(claims.storedSubID) == 0
 	if len(fences.inbounds) == 0 && cacheableClaims && trustedMembership && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
 		var next *nodeMergeCache
 		validationErr := readNodeSnapshot(db, func(read *gorm.DB) error {
@@ -1956,7 +1967,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 						valid = false
 						break
 					}
-					members, known := settingsCache.attachedEmails(ib.Settings)
+					members, known := snapshotAttachedEmailsCached(ib.Settings, &settingsCache)
 					if !known {
 						valid = false
 						break
