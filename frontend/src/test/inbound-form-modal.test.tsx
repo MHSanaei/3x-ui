@@ -679,7 +679,7 @@ describe('VLESS fallback safety', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('removes legacy managed rules before saving active decryption', async () => {
+  it('requests legacy fallback removal in the same save as active decryption', async () => {
     vi.mocked(HttpUtil.get).mockResolvedValueOnce({
       success: true,
       msg: '',
@@ -698,13 +698,64 @@ describe('VLESS fallback safety', () => {
     await waitFor(() => expect(screen.getByDisplayValue('8080')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(primaryButton());
-    await waitFor(() =>
-      expect(post.mock.calls.map(([url]) => url)).toEqual([
-        '/panel/api/inbounds/42/fallbacks',
-        '/panel/api/inbounds/update/42',
-      ]),
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/inbounds/update/42',
+      expect.objectContaining({ protocol: 'vless' }),
+      { params: { clearFallbacks: true } },
     );
-    expect(post.mock.calls[0][1]).toEqual({ fallbacks: [] });
+    const payload = post.mock.calls[0][1] as { settings: string };
+    expect(JSON.parse(payload.settings).decryption).toBe('mlkem768x25519plus.native.600s.key');
+  });
+
+  it('keeps a TLS to None draft when the atomic update is rejected', async () => {
+    vi.mocked(HttpUtil.get).mockResolvedValueOnce({
+      success: true,
+      msg: '',
+      obj: [{ dest: '8080' }],
+    });
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    post.mockResolvedValueOnce({ success: false, msg: 'port conflict', obj: null });
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const inbound = cloneLikeVlessInbound('example.com:443');
+    inbound.settings = { clients: [], decryption: 'none', encryption: 'none', fallbacks: [] };
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
+    );
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('tab', { name: 'Protocol' }));
+    await waitFor(() => expect(screen.getByDisplayValue('8080')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'None' }));
+
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/inbounds/update/42',
+      expect.objectContaining({ protocol: 'vless' }),
+      { params: { clearFallbacks: true } },
+    );
+    const payload = post.mock.calls[0][1] as { streamSettings: string };
+    expect(JSON.parse(payload.streamSettings).security).toBe('none');
+    expect(post.mock.calls.map(([url]) => url)).toEqual(['/panel/api/inbounds/update/42']);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(primaryButton().className).not.toContain('ant-btn-loading'));
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1][2]).toEqual({ params: { clearFallbacks: true } });
   });
 
   it('keeps the draft open when saving fallback rules fails', async () => {

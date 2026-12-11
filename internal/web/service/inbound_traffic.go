@@ -1203,7 +1203,7 @@ func (s *InboundService) DelDepletedClients(id int) (err error) {
 		inbound := &deletedInbounds[i]
 		if rt, rtErr := s.runtimeFor(inbound); rtErr != nil {
 			logger.Warning("DelDepletedClients: runtime lookup failed after commit:", rtErr)
-		} else if rtErr = rt.DelInbound(context.Background(), inbound); rtErr != nil && !xray.IsMissingHandlerErr(rtErr) {
+		} else if rtErr = rt.DelInbound(context.Background(), inbound); rtErr != nil && !xray.HandlerRemovalConfirmed(rtErr) {
 			logger.Warning("DelDepletedClients: runtime cleanup failed after commit:", rtErr)
 		}
 		if inbound.Tag != "" {

@@ -88,6 +88,7 @@ func cleanupDurableInboundFixtures(t *testing.T, db *gorm.DB, tags ...string) {
 	cleanup := func() {
 		_ = db.Exec("DELETE FROM hosts WHERE inbound_id IN (SELECT id FROM inbounds WHERE tag IN ?)", tags).Error
 		_ = db.Exec("DELETE FROM client_inbounds WHERE inbound_id IN (SELECT id FROM inbounds WHERE tag IN ?)", tags).Error
+		_ = db.Exec("DELETE FROM inbound_fallbacks WHERE master_id IN (SELECT id FROM inbounds WHERE tag IN ?)", tags).Error
 		_ = db.Where("tag IN ?", tags).Delete(&model.Inbound{}).Error
 	}
 	cleanup()
@@ -160,5 +161,59 @@ func TestUpdateInbound_PostgresCommitFailureMakesNoRuntimeCall(t *testing.T) {
 	}
 	if persistedNode.ConfigDirty {
 		t.Fatal("node dirty flag changed across failed commit")
+	}
+}
+
+// The explicit fallback delete runs before the inbound write; a deferred commit
+// failure must put both the inbound and its exact fallback rows back.
+func TestUpdateInboundFallbacks_PostgresCommitFailureRollsBack(t *testing.T) {
+	db := durablePostgresDB(t)
+	nodeID, fake := setupNodeRuntime(t)
+	tag := "durable-fallbacks-" + strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
+	cleanupDurableInboundFixtures(t, db, tag)
+	original := durableTestInbound(&nodeID, tag, 25445)
+	if err := db.Create(original).Error; err != nil {
+		t.Fatal(err)
+	}
+	fallbackSvc := &FallbackService{}
+	if err := fallbackSvc.SetByMaster(original.Id, []FallbackInput{{Dest: "8080", Alpn: "h2", Path: "/fb", Xver: 1}}); err != nil {
+		t.Fatalf("seed fallback: %v", err)
+	}
+	var beforeNode model.Node
+	if err := db.First(&beforeNode, nodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	installDeferredCommitFailure(t, db, "update", "durable:update_fallback_commit_failure", "inbounds", "durable_fb_parent", "durable_fb_child")
+
+	update := durableTestInbound(&nodeID, original.Tag, original.Port)
+	update.Id = original.Id
+	update.StreamSettings = `{"network":"tcp","security":"none"}`
+	_, _, err := (&InboundService{ClearIncompatibleFallbacks: true}).UpdateInbound(update)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") {
+		t.Fatalf("UpdateInbound error = %v, want deferred foreign-key commit failure", err)
+	}
+	if fake.addInbound.Load()+fake.delInbound.Load()+fake.updateInbound.Load() != 0 {
+		t.Fatalf("runtime calls before failed commit: add=%d del=%d update=%d, want zero", fake.addInbound.Load(), fake.delInbound.Load(), fake.updateInbound.Load())
+	}
+	var persisted model.Inbound
+	if err := db.First(&persisted, original.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persisted.StreamSettings != original.StreamSettings || persisted.Settings != original.Settings {
+		t.Fatalf("rolled-back inbound changed: %+v", persisted)
+	}
+	rows, err := fallbackSvc.GetByMaster(original.Id)
+	if err != nil {
+		t.Fatalf("read fallbacks: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Dest != "8080" || rows[0].Alpn != "h2" || rows[0].Path != "/fb" || rows[0].Xver != 1 {
+		t.Fatalf("fallback rows after rollback = %+v, want the exact original row", rows)
+	}
+	var persistedNode model.Node
+	if err := db.First(&persistedNode, nodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persistedNode.ConfigDirty != beforeNode.ConfigDirty || persistedNode.ConfigDirtyAt != beforeNode.ConfigDirtyAt {
+		t.Fatalf("node dirty generation changed across rollback: before=%+v after=%+v", beforeNode, persistedNode)
 	}
 }

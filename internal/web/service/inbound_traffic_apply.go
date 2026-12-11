@@ -169,7 +169,7 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 				}
 			case trafficDisableInbound:
 				err = rt.DelInbound(context.Background(), &plan.inbound)
-				if xray.IsMissingHandlerErr(err) {
+				if xray.HandlerRemovalConfirmed(err) {
 					err = nil
 				}
 			}
