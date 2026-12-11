@@ -199,6 +199,7 @@ func SameNodeBinding(a, b *model.Node) bool {
 	return sameRemoteIdentity(&sampled, b)
 }
 
+// SameNodeEnrollment reports whether b is still the same enabled node enrollment.
 func SameNodeEnrollment(a, b *model.Node) bool {
 	return b != nil && b.Enable && SameNodeBinding(a, b)
 }

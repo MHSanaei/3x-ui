@@ -348,9 +348,7 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 		end()
 		return patch
 	}
-	writeCtx, cancelWrite := context.WithTimeout(parent, nodeHeartbeatRequestTimeout)
-	updated, updErr := j.nodeService.UpdateHeartbeatForEnrollment(writeCtx, n, patch)
-	cancelWrite()
+	updated, updErr := j.nodeService.UpdateHeartbeatForEnrollment(parent, n, patch)
 	end()
 	if updErr != nil {
 		if parent.Err() == nil {

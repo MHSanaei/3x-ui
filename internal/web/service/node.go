@@ -905,13 +905,12 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 	return results, nil
 }
 
+var ErrStaleNodeHeartbeat = errors.New("node changed or received a newer heartbeat while probing")
+
+const maxHeartbeatCASAttempts = 3
+
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 	_, err := s.updateHeartbeat(context.Background(), id, nil, false, p)
-	return err
-}
-
-func (s *NodeService) UpdateHeartbeatContext(ctx context.Context, id int, p HeartbeatPatch) error {
-	_, err := s.updateHeartbeat(ctx, id, nil, false, p)
 	return err
 }
 
@@ -932,36 +931,7 @@ func (s *NodeService) UpdateHeartbeatForManualProbe(ctx context.Context, sampled
 }
 
 func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
-	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
-	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
-	var old model.Node
-	var storedToken string
-	if sampled != nil {
-		if err := db.Take(&old, sampled.Id).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		storedToken = old.ApiToken
-		decryptToken(&old)
-		matches := runtime.SameNodeBinding(sampled, &old)
-		if requireEnabled {
-			matches = runtime.SameNodeEnrollment(sampled, &old)
-		}
-		if !matches {
-			return false, nil
-		}
-		if p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat {
-			return false, nil
-		}
-	} else if p.Guid != "" || p.Status == "online" {
-		if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
-			return false, err
-		}
-	}
-	// Map updates bypass GORM field serializers. Encode the availability list
-	// explicitly so it survives list requests and panel restarts.
+	// Map updates bypass GORM field serializers. Encode availability explicitly.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
 	if err != nil {
 		return false, err
@@ -987,29 +957,64 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		"xray_state":          p.XrayState,
 		"xray_error":          p.XrayError,
 	}
-	// Only learn the GUID; never clear a known one if an old-build node (or a
-	// failed probe) reports none, so the stable identity survives blips.
+	// Only learn the GUID; never clear a known one if an old build reports none.
 	if p.Guid != "" {
 		updates["guid"] = p.Guid
 	}
+	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
+	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	var old model.Node
 	if sampled != nil {
-		q := nodeBindingWhere(db, old, storedToken)
-		if requireEnabled {
-			q = q.Where("enable = ?", true)
+		updated := false
+		for range maxHeartbeatCASAttempts {
+			old = model.Node{}
+			if err := db.Take(&old, sampled.Id).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			storedToken := old.ApiToken
+			decryptToken(&old)
+			matches := runtime.SameNodeBinding(sampled, &old)
+			if requireEnabled {
+				matches = runtime.SameNodeEnrollment(sampled, &old)
+			}
+			if !matches || (p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat) {
+				return false, nil
+			}
+			// CAS the preceding transition fields so side effects compare against the exact predecessor.
+			q := nodeBindingWhere(db, old, storedToken).Where(
+				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
+				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
+			)
+			if requireEnabled {
+				q = q.Where("enable = ?", true)
+			}
+			if p.LastHeartbeat > 0 {
+				q = q.Where("COALESCE(last_heartbeat, 0) <= ?", p.LastHeartbeat)
+			}
+			res := q.Updates(updates)
+			if res.Error != nil {
+				return false, res.Error
+			}
+			if res.RowsAffected != 0 {
+				updated = true
+				break
+			}
 		}
-		if p.LastHeartbeat > 0 {
-			// Reject delayed older probes atomically; equal-second updates remain allowed.
-			q = q.Where("COALESCE(last_heartbeat, 0) <= ?", p.LastHeartbeat)
-		}
-		res := q.Updates(updates)
-		if res.Error != nil {
-			return false, res.Error
-		}
-		if res.RowsAffected == 0 {
+		if !updated {
 			return false, nil
 		}
-	} else if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-		return false, err
+	} else {
+		if p.Guid != "" || p.Status == "online" {
+			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
+				return false, err
+			}
+		}
+		if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return false, err
+		}
 	}
 	if p.Guid != "" {
 		s.warnOnDuplicateGuid(id, p.Guid)

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -218,6 +221,134 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 		})
 		if err != nil || updated {
 			t.Fatalf("edited disabled node accepted stale manual probe: updated=%t err=%v", updated, err)
+		}
+	})
+
+	t.Run("concurrent_cas_transition_race_and_sql_stale_rejection", func(t *testing.T) {
+		db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "hb-cas-race.db"))
+		process := useOnlineTestProcess(t)
+		baseTS := time.Now().Unix()
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
+			"last_heartbeat": baseTS, "uptime_secs": uint64(100), "scheme": "http",
+			"address": "127.0.0.1", "port": 2053, "base_path": "/", "api_token": "token", "allow_private_address": true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		sampled, err := (&NodeService{}).GetById(node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		poll := process.BeginNodeOnlinePoll(sampled.Id)
+		poll.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
+
+		type pauseKey struct{}
+		paused, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		var pauseOnce sync.Once
+		const hook = "test:hb_cas_pause_before_update"
+		if err := db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" && tx.Statement.Context.Value(pauseKey{}) != nil {
+				pauseOnce.Do(func() {
+					close(paused)
+					<-release
+				})
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			unblock()
+			_ = db.Callback().Update().Remove(hook)
+		})
+
+		// Case 1: newer reboot B (uptime 150) reads 100 and pauses; older A (uptime 200) commits first.
+		// CAS misses once, re-reads 200, commits 150, and detects the reboot (150 < 200).
+		type res struct {
+			updated bool
+			err     error
+		}
+		bDone := make(chan res, 1)
+		go func() {
+			u, e := (&NodeService{}).UpdateHeartbeatForEnrollment(context.WithValue(t.Context(), pauseKey{}, true), sampled, HeartbeatPatch{
+				Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 10, UptimeSecs: 150,
+			})
+			bDone <- res{u, e}
+		}()
+		<-paused
+		updatedA, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 5, UptimeSecs: 200,
+		})
+		if err != nil || !updatedA {
+			t.Fatalf("earlier probe A failed: updated=%t err=%v", updatedA, err)
+		}
+		unblock()
+		gotB := <-bDone
+		if gotB.err != nil || !gotB.updated {
+			t.Fatalf("newer reboot probe B failed CAS retry: %+v", gotB)
+		}
+		if got := process.GetOnlineClients(); len(got) != 0 {
+			t.Fatalf("CAS retry missed reboot relative to concurrent probe A (150 < 200): %v", got)
+		}
+
+		// Case 2: truly stale probe reads old row before UPDATE, newer probe commits meanwhile -> SQL CAS rejects.
+		_ = db.Callback().Update().Remove(hook)
+		poll2 := process.BeginNodeOnlinePoll(sampled.Id)
+		poll2.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
+		paused2, release2 := make(chan struct{}), make(chan struct{})
+		unblock2 := sync.OnceFunc(func() { close(release2) })
+		var pauseOnce2 sync.Once
+		if err := db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+			if tx.Statement.Table == "nodes" && tx.Statement.Context.Value(pauseKey{}) != nil {
+				pauseOnce2.Do(func() {
+					close(paused2)
+					<-release2
+				})
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unblock2)
+
+		staleDone := make(chan res, 1)
+		go func() {
+			u, e := (&NodeService{}).UpdateHeartbeatForEnrollment(context.WithValue(t.Context(), pauseKey{}, true), sampled, HeartbeatPatch{
+				Status: "offline", Guid: "stale-guid", LastHeartbeat: baseTS + 12, UptimeSecs: 5,
+			})
+			staleDone <- res{u, e}
+		}()
+		<-paused2
+		updatedNewer, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 250,
+		})
+		if err != nil || !updatedNewer {
+			t.Fatalf("newer probe failed: updated=%t err=%v", updatedNewer, err)
+		}
+		unblock2()
+		gotStale := <-staleDone
+		if gotStale.err != nil || gotStale.updated {
+			t.Fatalf("stale probe bypassed SQL CAS guard: %+v", gotStale)
+		}
+		var after model.Node
+		if err := db.Take(&after, sampled.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if after.Status != "online" || after.UptimeSecs != 250 || after.LastHeartbeat != baseTS+20 {
+			t.Fatalf("stale probe mutated newer row: %+v", after)
+		}
+		if !slices.Equal(process.GetOnlineClients(), []string{scheduledSharedEmail}) {
+			t.Fatalf("rejected stale probe invalidated online polls: %v", process.GetOnlineClients())
+		}
+
+		// Case 3: equal-second observation with lower uptime succeeds and detects reboot against exact predecessor.
+		_ = db.Callback().Update().Remove(hook)
+		updatedEq, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 10,
+		})
+		if err != nil || !updatedEq {
+			t.Fatalf("equal-second reboot failed: updated=%t err=%v", updatedEq, err)
+		}
+		if got := process.GetOnlineClients(); len(got) != 0 {
+			t.Fatalf("equal-second reboot did not invalidate online polls: %v", got)
 		}
 	})
 }
