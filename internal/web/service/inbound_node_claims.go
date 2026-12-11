@@ -239,57 +239,49 @@ func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache
 	if len(c.refused) == 0 && len(c.shared) == 0 && len(c.storedSubID) == 0 {
 		return settings
 	}
-	var raw parsedSettingsRaw
-	var decodedClients []model.Client
-	hasCachedMeta := false
-	if cache != nil {
-		raw = cache.rawMeta(settings)
-		if !raw.ok {
-			return settings
+	raw := cache.rawMeta(settings)
+	if !raw.ok {
+		return settings
+	}
+	decodedClients := cache.entryClients(settings)
+	needsRewrite := false
+	for i, m := range raw.meta {
+		if !m.ok || m.email == "" {
+			continue
 		}
-		decodedClients = cache.entryClients(settings)
-		needsRewrite := false
-		for i, m := range raw.meta {
-			if !m.ok || m.email == "" {
-				continue
+		refused, shared, _, keepSubID := c.settingsClaim(m.email)
+		if refused {
+			needsRewrite = true
+			break
+		}
+		if shared != nil {
+			var reported *model.Client
+			if i < len(decodedClients) {
+				reported = &decodedClients[i]
 			}
-			refused, shared, _, keepSubID := c.settingsClaim(m.email)
-			if refused {
+			if reported == nil || sharedRecordWouldChange(shared, reported) {
 				needsRewrite = true
 				break
 			}
-			if shared != nil {
-				var reported *model.Client
-				if i < len(decodedClients) {
-					reported = &decodedClients[i]
-				}
-				if reported == nil || sharedRecordWouldChange(shared, reported) {
-					needsRewrite = true
-					break
-				}
-			} else if keepSubID {
-				needsRewrite = true
-				break
-			}
+		} else if keepSubID {
+			needsRewrite = true
+			break
 		}
-		if !needsRewrite {
-			return settings
-		}
-		hasCachedMeta = true
+	}
+	if !needsRewrite {
+		return settings
 	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok {
 		return settings
 	}
-	if hasCachedMeta && len(raw.meta) != len(entries) {
-		hasCachedMeta = false
-	}
+	metaAligned := len(raw.meta) == len(entries)
 	changed := false
 	kept := make([]json.RawMessage, 0, len(entries))
 	for i, entry := range entries {
 		var email string
 		var entryOK bool
-		if hasCachedMeta {
+		if metaAligned {
 			m := raw.meta[i]
 			email, entryOK = m.email, m.ok
 		} else {
@@ -420,8 +412,8 @@ func logOversizeNodeInbounds(nodeID int, tags map[string]string) {
 	reportedOversizeInbounds.Store(nodeID, tags)
 }
 
-// usageOnlyIn lists, lowercased as the stats merge keys them, the usage-only emails a
-// snapshot inbound's own settings carry.
+// usageOnlyInCached lists, lowercased as the stats merge keys them, the usage-only emails
+// a snapshot inbound's own settings carry.
 func (c *nodeClientClaims) usageOnlyInCached(settings string, cache *nodeSettingsCache) map[string]struct{} {
 	out := map[string]struct{}{}
 	if len(c.usageOnly) == 0 {

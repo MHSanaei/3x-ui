@@ -69,7 +69,7 @@ type nodeSettingsCache struct {
 }
 
 func (c *nodeSettingsCache) find(raw string) *cachedSettingsEntry {
-	if c == nil || len(c.buckets) == 0 {
+	if len(c.buckets) == 0 {
 		return nil
 	}
 	for _, e := range c.buckets[makeSettingsCacheKey(raw)] {
@@ -81,9 +81,6 @@ func (c *nodeSettingsCache) find(raw string) *cachedSettingsEntry {
 }
 
 func (c *nodeSettingsCache) pin(raw string) {
-	if c == nil {
-		return
-	}
 	c.restrictPinned = true
 	if c.find(raw) != nil {
 		return
@@ -96,7 +93,7 @@ func (c *nodeSettingsCache) pin(raw string) {
 }
 
 func (c *nodeSettingsCache) retainInbounds(inbounds []*model.Inbound) {
-	if c == nil || len(c.buckets) == 0 {
+	if len(c.buckets) == 0 {
 		return
 	}
 	next := make(map[settingsCacheKey][]*cachedSettingsEntry, len(inbounds))
@@ -118,9 +115,6 @@ func (c *nodeSettingsCache) retainInbounds(inbounds []*model.Inbound) {
 }
 
 func (c *nodeSettingsCache) clear() {
-	if c == nil {
-		return
-	}
 	c.restrictPinned = false
 	c.buckets = nil
 }
@@ -128,9 +122,6 @@ func (c *nodeSettingsCache) clear() {
 // compactForPostCommit drops raw metadata and full client slices before commit, keeping
 // only lightweight attached-email sets needed to validate a cacheable structural miss.
 func (c *nodeSettingsCache) compactForPostCommit(keepAttached bool) {
-	if c == nil {
-		return
-	}
 	if !keepAttached {
 		c.clear()
 		return
@@ -157,9 +148,6 @@ func (c *nodeSettingsCache) compactForPostCommit(keepAttached bool) {
 }
 
 func (c *nodeSettingsCache) entry(raw string) *parsedNodeSettings {
-	if c == nil {
-		return nil
-	}
 	if e := c.find(raw); e != nil {
 		return &e.parsed
 	}
@@ -203,18 +191,22 @@ func parseRawSettingsMeta(entries []json.RawMessage) []parsedSettingsMeta {
 	return meta
 }
 
+// hasClientsKeyAlias reports a key the typed decode would also read as "clients".
+func hasClientsKeyAlias(members map[string]json.RawMessage) bool {
+	for k := range members {
+		if k != "clients" && strings.EqualFold(k, "clients") {
+			return true
+		}
+	}
+	return false
+}
+
 func parseRawSettings(settings string) parsedSettingsRaw {
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok {
 		return parsedSettingsRaw{}
 	}
-	hasAlias := false
-	for k := range members {
-		if k != "clients" && strings.EqualFold(k, "clients") {
-			hasAlias = true
-			break
-		}
-	}
+	hasAlias := hasClientsKeyAlias(members)
 	return parsedSettingsRaw{ok: true, hasClientsAlias: hasAlias, meta: parseRawSettingsMeta(entries)}
 }
 
@@ -230,13 +222,7 @@ func (p *parsedNodeSettings) load(settings string) {
 		p.clients, p.clientsErr = ParseInboundSettingsClients(settings)
 		return
 	}
-	hasAlias := false
-	for k := range members {
-		if k != "clients" && strings.EqualFold(k, "clients") {
-			hasAlias = true
-			break
-		}
-	}
+	hasAlias := hasClientsKeyAlias(members)
 	p.raw.ok = true
 	p.raw.hasClientsAlias = hasAlias
 	if len(entries) == 0 {

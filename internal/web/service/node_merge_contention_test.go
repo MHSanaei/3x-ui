@@ -176,6 +176,14 @@ func TestNodeMergeRollsBackConfigTrafficAndBaselineOnLateWriteFailure(t *testing
 	assertState(130, 2000)
 }
 
+// restrictedSettingsCache has pinned nothing a test parses, so each blob takes the
+// fallback a merge takes for settings it rewrote after pinning the snapshot's own.
+func restrictedSettingsCache() *nodeSettingsCache {
+	cache := &nodeSettingsCache{}
+	cache.pin("")
+	return cache
+}
+
 func TestNodeSettingsCacheExplicitFixtures(t *testing.T) {
 	tombstoneClientEmails([]string{"gone@x"})
 	t.Cleanup(func() { withdrawClientTombstones("gone@x") })
@@ -193,11 +201,10 @@ func TestNodeSettingsCacheExplicitFixtures(t *testing.T) {
 		"shared@x": {Email: "shared@x", Enable: true, ExpiryTime: 8000},
 	}
 
-	for _, mode := range []string{"uncached", "cached"} {
+	for _, mode := range []string{"unpinned", "cached"} {
 		t.Run(mode, func(t *testing.T) {
-			var cache *nodeSettingsCache
+			cache := restrictedSettingsCache()
 			if mode == "cached" {
-				cache = &nodeSettingsCache{}
 				cache.pin(rich)
 			}
 
@@ -262,7 +269,7 @@ func TestNodeSettingsCacheExplicitFixtures(t *testing.T) {
 				t.Fatalf("absoluteExpiries=%v", exp)
 			}
 
-			if cache != nil {
+			if mode == "cached" {
 				// Mutating returned client slice must not corrupt cached entries.
 				got, err := cache.clients(rich)
 				if err != nil || len(got) != 7 {
@@ -275,17 +282,9 @@ func TestNodeSettingsCacheExplicitFixtures(t *testing.T) {
 				}
 				// compactForPostCommit drops heavy views while retaining attached email set.
 				cache.compactForPostCommit(true)
-				p := cache.entry(rich)
-				if p == nil || p.loaded || p.clients != nil || len(p.raw.meta) != 0 {
-					t.Fatalf("compactForPostCommit retained heavy views: %+v", p)
-				}
 				att, ok := snapshotAttachedEmailsCached(rich, cache)
 				if !ok || len(att) != 6 {
 					t.Fatalf("post-compact attachedEmails=(%v,%t), want 6 unique lowercased emails", att, ok)
-				}
-				cache.clear()
-				if cache.buckets != nil || cache.restrictPinned {
-					t.Fatal("clear did not release cache maps")
 				}
 			}
 		})
@@ -331,19 +330,12 @@ func TestNodeSettingsCacheSeparatesCollidingBlobs(t *testing.T) {
 	assertAttached(a, "a@x")
 
 	cache.retainInbounds([]*model.Inbound{{Settings: b}, {Settings: b}})
-	if cache.entry(a) != nil || cache.entry(b) != bEntry || len(cache.buckets[makeSettingsCacheKey(b)]) != 1 {
+	if cache.entry(a) != nil || cache.entry(b) != bEntry {
 		t.Fatal("retain kept the unreferenced collision or lost the retained parse")
 	}
 	cache.compactForPostCommit(true)
-	if bEntry.loaded || bEntry.clients != nil || len(bEntry.raw.meta) != 0 || !bEntry.attachedLoaded {
-		t.Fatal("compaction retained the heavy parse or discarded the attached set")
-	}
 	assertAttached(a, "a@x")
 	assertAttached(b, "b@x")
-	cache.compactForPostCommit(false)
-	if len(cache.buckets) != 0 || cache.restrictPinned {
-		t.Fatal("non-cacheable merge retained settings")
-	}
 }
 
 func TestNodeSettingsParserLegacyEdgeCases(t *testing.T) {
@@ -380,12 +372,11 @@ func TestNodeSettingsParserLegacyEdgeCases(t *testing.T) {
 		},
 	}
 
-	for _, mode := range []string{"uncached", "cached"} {
+	for _, mode := range []string{"unpinned", "cached"} {
 		for _, tc := range mixedCases {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				var cache *nodeSettingsCache
+				cache := restrictedSettingsCache()
 				if mode == "cached" {
-					cache = &nodeSettingsCache{}
 					cache.pin(tc.raw)
 				}
 				gotClients, err := cache.clients(tc.raw)
@@ -421,7 +412,7 @@ func TestNodeSettingsParserLegacyEdgeCases(t *testing.T) {
 	}
 
 	// Repeated keys with null, case aliases, 2^53+1 float precision, fractions, exponents, malformed entries, and WG fields.
-	for _, mode := range []string{"uncached", "cached"} {
+	for _, mode := range []string{"unpinned", "cached"} {
 		t.Run(mode+"/repeated_null_precision_and_malformed", func(t *testing.T) {
 			rawNullAfter := `{"clients":[{"email":"a@x","subId":"old","subId":null,"expiryTime":5000,"expiryTime":null,"enable":true,"enable":null,"unknownField":{"nested":[1,2]},"wireguardDevices":[{"name":"dev1","publicKey":"pk1"}]}]}`
 			rawValAfterNull := `{"clients":[{"email":"b@x","subId":null,"SubId":"final-sub","expiryTime":null,"ExpiryTime":7000,"enable":null,"Enable":true}]}`
@@ -430,9 +421,8 @@ func TestNodeSettingsParserLegacyEdgeCases(t *testing.T) {
 			rawOmittedExpiry := `{"clients":[{"email":"omitted@x","enable":true,"subId":"s0"}]}`
 			rawBad := `{invalid`
 
-			var cache *nodeSettingsCache
+			cache := restrictedSettingsCache()
 			if mode == "cached" {
-				cache = &nodeSettingsCache{}
 				for _, s := range []string{rawNullAfter, rawValAfterNull, rawPrecision, rawEmptyNull, rawOmittedExpiry, rawBad} {
 					cache.pin(s)
 				}

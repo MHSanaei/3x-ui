@@ -72,7 +72,7 @@ func TestDedupeSettingsClients(t *testing.T) {
 		`{"id": "u2", "email": "b@x", "subId": "s2"},` +
 		`{"id": "u1", "email": "a@x", "subId": "s1"},` +
 		`{"id": "u1", "email": "A@X", "subId": "s1"}]}`
-	out, changed := dedupeSettingsClients(dup)
+	out, changed := dedupeSettingsClientsCached(dup, &nodeSettingsCache{})
 	if !changed {
 		t.Fatal("expected duplicates to be removed")
 	}
@@ -85,13 +85,13 @@ func TestDedupeSettingsClients(t *testing.T) {
 	}
 
 	clean := `{"clients": [{"id": "u1", "email": "a@x"}, {"id": "u2", "email": "b@x"}]}`
-	if _, changed := dedupeSettingsClients(clean); changed {
+	if _, changed := dedupeSettingsClientsCached(clean, &nodeSettingsCache{}); changed {
 		t.Fatal("clean settings must not be rewritten")
 	}
-	if _, changed := dedupeSettingsClients(""); changed {
+	if _, changed := dedupeSettingsClientsCached("", &nodeSettingsCache{}); changed {
 		t.Fatal("empty settings must not be rewritten")
 	}
-	if _, changed := dedupeSettingsClients("{not json"); changed {
+	if _, changed := dedupeSettingsClientsCached("{not json", &nodeSettingsCache{}); changed {
 		t.Fatal("invalid settings must not be rewritten")
 	}
 }
@@ -101,11 +101,11 @@ func TestDedupeSettingsClients(t *testing.T) {
 func TestSettingsClientRewritesStayLinearInTheBlob(t *testing.T) {
 	deep := strings.Repeat("[", 5000) + strings.Repeat("]", 5000)
 	settings := `{"decoy":` + deep + `,"clients":[{"email":"a@x","expiryTime":-86400000,"enable":true},{"email":"A@x"}]}`
-	out, changed := dedupeSettingsClients(settings)
+	out, changed := dedupeSettingsClientsCached(settings, &nodeSettingsCache{})
 	if !changed || len(out) > 2*len(settings) {
 		t.Fatalf("dedupe changed=%v, output %d bytes from %d", changed, len(out), len(settings))
 	}
-	lifted, changed := liftClientLifecycleInSettings(out, map[string]*xray.ClientTraffic{"a@x": {Email: "a@x", ExpiryTime: 1700000000000}})
+	lifted, changed := liftClientLifecycleInSettingsCached(out, map[string]*xray.ClientTraffic{"a@x": {Email: "a@x", ExpiryTime: 1700000000000}}, &nodeSettingsCache{})
 	if !changed || len(lifted) > 2*len(settings) || !strings.Contains(lifted, `"expiryTime":1700000000000`) || !strings.Contains(lifted, `"enable":false`) {
 		t.Fatalf("lift changed=%v, output %d bytes: %.120s", changed, len(lifted), lifted)
 	}
