@@ -21,11 +21,12 @@ const SHARE_LINKS = SHARE_REMARKS.map(
   (remark) =>
     `vless://56cf8ca6-c838-41ae-95d0-58e51ffae387@edge.example.test:443?type=xhttp&security=tls#${remark}`,
 );
-const INBOUNDS = {
+const inboundsWith = (flowCapable: boolean) => ({
   1: {
     id: 1,
     protocol: 'vless',
     remark: 'Germany-Frankfurt-primary-edge-relay-with-a-long-remark',
+    tlsFlowCapable: flowCapable,
   },
   2: {
     id: 2,
@@ -33,7 +34,7 @@ const INBOUNDS = {
     remark: 'Netherlands-Amsterdam-secondary-edge-relay-long-remark',
   },
   3: { id: 3, protocol: 'hysteria2', remark: 'Japan-Tokyo-backup' },
-};
+});
 const SUB_SETTINGS = {
   enable: true,
   subURI: 'https://sub.example.test/sub/',
@@ -44,7 +45,7 @@ const SUB_SETTINGS = {
   publicHost: '',
 };
 
-function Fixture({ rtl = false }: { rtl?: boolean }) {
+function Fixture({ rtl = false, flowCapable = true }: { rtl?: boolean; flowCapable?: boolean }) {
   const [query] = useState(() => new QueryClient());
   const modal = (
     <QueryClientProvider client={query}>
@@ -71,7 +72,7 @@ function Fixture({ rtl = false }: { rtl?: boolean }) {
             resetMax: 3,
           },
         }}
-        inboundsById={INBOUNDS}
+        inboundsById={inboundsWith(flowCapable)}
         isOnline={false}
         subSettings={SUB_SETTINGS}
         onOpenChange={() => {}}
@@ -239,6 +240,18 @@ export const LongValuesStayInsideTheModal: Story = {
     for (const chip of overflowList.querySelectorAll<HTMLElement>('.ant-tag')) {
       await expect(chip.getBoundingClientRect().right).toBeLessThanOrEqual(listBox.right + 1);
     }
+  },
+};
+
+// A VLESS inbound without TLS/REALITY flow support (here XHTTP) gives the editor
+// no Flow field, so the info header must not warn about an unset flow either.
+export const NoFlowTagWhenNoInboundTakesAFlow: Story = {
+  render: () => <Fixture flowCapable={false} />,
+  play: async () => {
+    const { body } = await openModal();
+    const tags = body.querySelector<HTMLElement>('.client-info-tags')!;
+    await waitFor(() => expect(within(tags).getByText('Enabled')).toBeVisible());
+    await expect(within(tags).queryByText(/^Flow/)).toBeNull();
   },
 };
 

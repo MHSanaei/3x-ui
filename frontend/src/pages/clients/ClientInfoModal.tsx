@@ -191,10 +191,10 @@ export default function ClientInfoModal({
       : '';
 
   const showSubscription = !!(subSettings?.enable && client?.subId);
-  // Flow only exists on VLESS, so other clients skip a tag that could never be set.
+  // Same rule as the client editor's Flow field, so the tag never asks for a flow
+  // that no attached inbound can take.
   const showFlow =
-    !!client?.flow ||
-    (client?.inboundIds ?? []).some((id) => inboundsById[id]?.protocol === 'vless');
+    !!client?.flow || (client?.inboundIds ?? []).some((id) => inboundsById[id]?.tlsFlowCapable);
   const identifiers = (
     [
       ['subId', t('pages.clients.subId'), client?.subId],
