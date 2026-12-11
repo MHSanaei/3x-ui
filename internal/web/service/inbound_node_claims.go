@@ -223,6 +223,17 @@ func clientLinkScopes(tx *gorm.DB, nodeID int, ids []int) (map[int]clientLinkSco
 	return scopes, nil
 }
 
+func (c *nodeClientClaims) settingsClaim(email string) (refused bool, shared *model.ClientRecord, subID string, keepSubID bool) {
+	_, refused = c.refused[email]
+	if !refused {
+		shared = c.shared[email]
+		if shared == nil {
+			subID, keepSubID = c.storedSubID[email]
+		}
+	}
+	return
+}
+
 // applyCached rewrites a snapshot inbound's settings to what this node may claim.
 func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache) string {
 	if len(c.refused) == 0 && len(c.shared) == 0 && len(c.storedSubID) == 0 {
@@ -242,20 +253,21 @@ func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache
 			if !m.ok || m.email == "" {
 				continue
 			}
-			if _, refused := c.refused[m.email]; refused {
+			refused, shared, _, keepSubID := c.settingsClaim(m.email)
+			if refused {
 				needsRewrite = true
 				break
 			}
-			if rec, shared := c.shared[m.email]; shared {
+			if shared != nil {
 				var reported *model.Client
 				if i < len(decodedClients) {
 					reported = &decodedClients[i]
 				}
-				if reported == nil || sharedRecordWouldChange(rec, reported) {
+				if reported == nil || sharedRecordWouldChange(shared, reported) {
 					needsRewrite = true
 					break
 				}
-			} else if _, keep := c.storedSubID[m.email]; keep {
+			} else if keepSubID {
 				needsRewrite = true
 				break
 			}
@@ -288,18 +300,19 @@ func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache
 			kept = append(kept, entry)
 			continue
 		}
-		if _, refused := c.refused[email]; refused {
+		refused, shared, subID, keepSubID := c.settingsClaim(email)
+		if refused {
 			changed = true
 			continue
 		}
 		var override map[string]json.RawMessage
-		if rec, shared := c.shared[email]; shared {
+		if shared != nil {
 			var reported *model.Client
 			if i < len(decodedClients) {
 				reported = &decodedClients[i]
 			}
-			override = sharedClientEntryDecoded(rec, entry, reported)
-		} else if subID, keep := c.storedSubID[email]; keep {
+			override = sharedClientEntryDecoded(shared, entry, reported)
+		} else if keepSubID {
 			if json.Unmarshal(entry, &override) == nil {
 				override["subId"], _ = json.Marshal(subID)
 			}

@@ -18,9 +18,10 @@ type parsedSettingsMeta struct {
 	email      string
 	subID      string
 	expiryTime int64
-	hasExpiry  bool
-	enable     bool
-	ok         bool
+	// mayHaveExpiry is conservative when a typed zero could mean an omitted key.
+	mayHaveExpiry bool
+	enable        bool
+	ok            bool
 }
 
 type parsedSettingsRaw struct {
@@ -185,12 +186,12 @@ func parseSingleSettingsMeta(entry json.RawMessage) parsedSettingsMeta {
 	var enable bool
 	_ = json.Unmarshal(sc.Enable, &enable)
 	return parsedSettingsMeta{
-		email:      sc.Email,
-		subID:      subID,
-		expiryTime: exp,
-		hasExpiry:  hasExp,
-		enable:     enable,
-		ok:         true,
+		email:         sc.Email,
+		subID:         subID,
+		expiryTime:    exp,
+		mayHaveExpiry: hasExp,
+		enable:        enable,
+		ok:            true,
 	}
 }
 
@@ -267,14 +268,14 @@ func (p *parsedNodeSettings) load(settings string) {
 			meta[i] = parseSingleSettingsMeta(entry)
 			continue
 		}
-		// ExpiryTime == 0 may be omitted; lift pre-check falls back to jsonClientInt64 when diverged.
+		// A typed zero leaves presence unknown. Rewrites must verify the raw field.
 		meta[i] = parsedSettingsMeta{
-			email:      clients[i].Email,
-			subID:      clients[i].SubID,
-			expiryTime: clients[i].ExpiryTime,
-			hasExpiry:  true,
-			enable:     clients[i].Enable,
-			ok:         true,
+			email:         clients[i].Email,
+			subID:         clients[i].SubID,
+			expiryTime:    clients[i].ExpiryTime,
+			mayHaveExpiry: true,
+			enable:        clients[i].Enable,
+			ok:            true,
 		}
 	}
 	p.raw.meta = meta

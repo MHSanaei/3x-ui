@@ -546,15 +546,7 @@ func liftClientLifecycleInSettingsCached(settings string, trafficByEmail map[str
 		}
 		needsLift := false
 		for _, m := range raw.meta {
-			if !m.ok || m.email == "" || !m.hasExpiry {
-				continue
-			}
-			tr := trafficByEmail[m.email]
-			if tr == nil {
-				continue
-			}
-			merged := mergeActivationExpiry(tr.ExpiryTime, m.expiryTime)
-			if merged != m.expiryTime || m.enable != tr.Enable {
+			if _, _, change := nodeLifecycleLift(m, trafficByEmail); change {
 				needsLift = true
 				break
 			}
@@ -574,36 +566,13 @@ func liftClientLifecycleInSettingsCached(settings string, trafficByEmail map[str
 	changed := false
 	for i, entry := range entries {
 		if hasCachedMeta {
-			m := raw.meta[i]
-			if !m.ok || m.email == "" || !m.hasExpiry {
-				continue
-			}
-			tr := trafficByEmail[m.email]
-			if tr == nil {
-				continue
-			}
-			if mergeActivationExpiry(tr.ExpiryTime, m.expiryTime) == m.expiryTime && m.enable == tr.Enable {
+			if _, _, change := nodeLifecycleLift(raw.meta[i], trafficByEmail); !change {
 				continue
 			}
 		}
-		c, ok := readSettingsClient(entry)
-		if !ok || c.Email == "" {
-			continue
-		}
-		tr := trafficByEmail[c.Email]
-		if tr == nil {
-			continue
-		}
-		nodeExpiry, hasExpiry := jsonClientInt64(c.ExpiryTime)
-		if !hasExpiry {
-			continue
-		}
-		merged := mergeActivationExpiry(tr.ExpiryTime, nodeExpiry)
-		var nodeEnable bool
-		_ = json.Unmarshal(c.Enable, &nodeEnable)
-		// tr is the already-merged master row, authoritative in both directions:
-		// a lagging blob must not re-enable a disabled client either (#4917).
-		if merged == nodeExpiry && nodeEnable == tr.Enable {
+		// Even the cached fast path must read the raw field to distinguish an omitted expiry.
+		merged, enabled, change := nodeLifecycleLift(parseSingleSettingsMeta(entry), trafficByEmail)
+		if !change {
 			continue
 		}
 		var fields map[string]json.RawMessage
@@ -611,7 +580,7 @@ func liftClientLifecycleInSettingsCached(settings string, trafficByEmail map[str
 			continue
 		}
 		fields["expiryTime"] = json.RawMessage(strconv.FormatInt(merged, 10))
-		fields["enable"] = json.RawMessage(strconv.FormatBool(tr.Enable))
+		fields["enable"] = json.RawMessage(strconv.FormatBool(enabled))
 		rewritten, err := json.Marshal(fields)
 		if err != nil {
 			continue
@@ -625,6 +594,19 @@ func liftClientLifecycleInSettingsCached(settings string, trafficByEmail map[str
 	return joinSettingsClients(settings, members, entries)
 }
 
+func nodeLifecycleLift(m parsedSettingsMeta, trafficByEmail map[string]*xray.ClientTraffic) (expiry int64, enable, changed bool) {
+	if !m.ok || m.email == "" || !m.mayHaveExpiry {
+		return 0, false, false
+	}
+	tr := trafficByEmail[m.email]
+	if tr == nil {
+		return 0, false, false
+	}
+	expiry = mergeActivationExpiry(tr.ExpiryTime, m.expiryTime)
+	// The merged master row also prevents a lagging node from re-enabling a client (#4917).
+	return expiry, tr.Enable, expiry != m.expiryTime || tr.Enable != m.enable
+}
+
 // settingsClientAbsoluteExpiries indexes the absolute (>0) expiryTime of every
 // client in a settings blob. Never nil, so callers can cache it per inbound.
 func settingsClientAbsoluteExpiriesCached(settings string, cache *nodeSettingsCache) map[string]int64 {
@@ -634,7 +616,7 @@ func settingsClientAbsoluteExpiriesCached(settings string, cache *nodeSettingsCa
 		return out
 	}
 	for _, m := range raw.meta {
-		if m.ok && m.email != "" && m.hasExpiry && m.expiryTime > 0 {
+		if m.ok && m.email != "" && m.expiryTime > 0 {
 			out[m.email] = m.expiryTime
 		}
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -291,6 +292,60 @@ func TestNodeSettingsCacheExplicitFixtures(t *testing.T) {
 	}
 }
 
+func TestNodeSettingsCacheSeparatesCollidingBlobs(t *testing.T) {
+	prefix := `{"padding":"` + strings.Repeat("x", 140) + `","clients":[{"email":"`
+	suffix := `","enable":true}],"trailer":"` + strings.Repeat("z", 70) + `"}`
+	a, b := prefix+"a@x"+suffix, prefix+"b@x"+suffix
+	if a == b || makeSettingsCacheKey(a) != makeSettingsCacheKey(b) {
+		t.Fatal("fixture must use different strings with equal bounded keys")
+	}
+
+	cache := &nodeSettingsCache{}
+	assertAttached := func(raw, email string) {
+		t.Helper()
+		want := map[string]struct{}{email: {}}
+		first, ok := cache.attachedEmails(raw)
+		if !ok || !maps.Equal(first, want) {
+			t.Fatalf("attached emails=(%v,%t), want %v", first, ok, want)
+		}
+		delete(first, email)
+		first["mutated@x"] = struct{}{}
+		second, ok := cache.attachedEmails(raw)
+		if !ok || !maps.Equal(second, want) {
+			t.Fatalf("modified result contaminated next read: (%v,%t), want %v", second, ok, want)
+		}
+	}
+
+	cache.pin(a)
+	assertAttached(a, "a@x")
+	assertAttached(b, "b@x")
+	if cache.entry(b) != nil {
+		t.Fatal("unpinned colliding blob acquired a cache entry")
+	}
+	cache.pin(b)
+	aEntry, bEntry := cache.entry(a), cache.entry(b)
+	if aEntry == nil || bEntry == nil || aEntry == bEntry {
+		t.Fatal("distinct pinned blobs reused one cache entry")
+	}
+	assertAttached(b, "b@x")
+	assertAttached(a, "a@x")
+
+	cache.retainInbounds([]*model.Inbound{{Settings: b}, {Settings: b}})
+	if cache.entry(a) != nil || cache.entry(b) != bEntry || len(cache.buckets[makeSettingsCacheKey(b)]) != 1 {
+		t.Fatal("retain kept the unreferenced collision or lost the retained parse")
+	}
+	cache.compactForPostCommit(true)
+	if bEntry.loaded || bEntry.clients != nil || len(bEntry.raw.meta) != 0 || !bEntry.attachedLoaded {
+		t.Fatal("compaction retained the heavy parse or discarded the attached set")
+	}
+	assertAttached(a, "a@x")
+	assertAttached(b, "b@x")
+	cache.compactForPostCommit(false)
+	if len(cache.buckets) != 0 || cache.restrictPinned {
+		t.Fatal("non-cacheable merge retained settings")
+	}
+}
+
 func TestNodeSettingsParserLegacyEdgeCases(t *testing.T) {
 	// Mixed clients/Clients key orders preserve ParseInboundSettingsClients vs splitSettingsClients divergence.
 	mixedCases := []struct {
@@ -393,7 +448,9 @@ func TestNodeSettingsParserLegacyEdgeCases(t *testing.T) {
 			lifted, changed := liftClientLifecycleInSettingsCached(rawNullAfter, map[string]*xray.ClientTraffic{
 				"a@x": {Email: "a@x", ExpiryTime: 9000, Enable: false},
 			}, cache)
-			if !changed || !strings.Contains(lifted, `"expiryTime":9000`) || !strings.Contains(lifted, `"enable":false`) || !strings.Contains(lifted, `"unknownField"`) || !strings.Contains(lifted, `"wireguardDevices"`) {
+			if !changed || !strings.Contains(lifted, `"expiryTime":9000`) || !strings.Contains(lifted, `"enable":false`) ||
+				!strings.Contains(lifted, `"unknownField":{"nested":[1,2]}`) ||
+				!strings.Contains(lifted, `"wireguardDevices":[{"name":"dev1","publicKey":"pk1"}]`) {
 				t.Fatalf("lift after trailing null: changed=%t out=%s", changed, lifted)
 			}
 
@@ -649,14 +706,19 @@ func TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres(t *test
 	if err := db.Create(&model.ClientInbound{ClientId: outsideOnly.Id, InboundId: home}).Error; err != nil {
 		t.Fatal(err)
 	}
-	rawSettings := `{"clients":[{"email":"alias-client","id":"alias-uuid","subId":"master-sub","enable":true},{"email":"outside-only@x","id":"fake","enable":true},{"email":" bad@x ","enable":true}]}`
+	const refusedEmail = " bad@x "
+	rawSettings := `{"clients":[{"email":"alias-client","id":"33333333-3333-4333-8333-333333333333","subId":"node-sub","enable":true},{"email":"outside-only@x","id":"fake","enable":true},{"email":" bad@x ","enable":true}]}`
 	snap.Inbounds[0].Settings = rawSettings
-	snap.Inbounds[0].ClientStats = append(snap.Inbounds[0].ClientStats, xray.ClientTraffic{Email: outsideOnly.Email, Enable: true, Up: 50, Down: 60})
+	snap.Inbounds[0].ClientStats = append(snap.Inbounds[0].ClientStats,
+		xray.ClientTraffic{Email: outsideOnly.Email, Enable: true, Up: 50, Down: 60},
+		xray.ClientTraffic{Email: refusedEmail, Enable: true, Up: 400, Down: 600},
+	)
 	snap.StructuralRevision = "retry-rev-1"
 	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
 		t.Fatal(err)
 	}
 
+	beforeRecord := lookupClientRecord(t, "alias-client")
 	beforeShared := readTraffic(t, db, "alias-client")
 	beforeOutside := readTraffic(t, db, outsideOnly.Email)
 	snap.Inbounds[0].Settings = rawSettings
@@ -675,8 +737,11 @@ func TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres(t *test
 		}
 		attempts++
 		if attempts == 1 {
-			if err := db.Exec("UPDATE client_traffics SET last_sub_fetch = ? WHERE email IN (SELECT email FROM clients WHERE sub_id = ?)", stamp, "master-sub").Error; err != nil {
-				tx.AddError(err)
+			result := db.WithContext(tx.Statement.Context).Exec("UPDATE client_traffics SET last_sub_fetch = ? WHERE email IN (SELECT email FROM clients WHERE sub_id = ?)", stamp, "master-sub")
+			if result.Error != nil {
+				tx.AddError(result.Error)
+			} else if result.RowsAffected != 1 {
+				tx.AddError(fmt.Errorf("retry barrier updated %d traffic rows, want 1", result.RowsAffected))
 			}
 		}
 	}); err != nil {
@@ -684,11 +749,14 @@ func TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres(t *test
 	}
 	defer db.Callback().Create().Remove(hook)
 
-	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ctx, diagnostic := snapshotdiag.New(ctx)
+	if _, err := svc.mergeNodeTraffic(ctx, 1, snap, false, false, nil, nil, time.Now(), nil); err != nil {
 		t.Fatalf("retry merge failed: %v", err)
 	}
-	if attempts != 2 {
-		t.Fatalf("expected 2 attempts (1 conflict + 1 retry), got %d", attempts)
+	if attempts != 2 || diagnostic.AccountingConflicts != 1 || diagnostic.AccountingRetries != 1 {
+		t.Fatalf("attempts=%d conflicts=%d retries=%d, want 2/1/1", attempts, diagnostic.AccountingConflicts, diagnostic.AccountingRetries)
 	}
 	gotShared := readTraffic(t, db, "alias-client")
 	if gotShared.Up != beforeShared.Up+100 || gotShared.Down != beforeShared.Down+200 || gotShared.LastSubFetch != stamp {
@@ -703,6 +771,51 @@ func TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres(t *test
 		Where("client_inbounds.client_id = ? AND inbounds.node_id = ?", outsideOnly.Id, 1).Count(&links).Error; err != nil || links != 0 {
 		t.Fatalf("refused outside client leaked onto node 1: links=%d err=%v", links, err)
 	}
+
+	assertSharedSnapshotIdentity(t, db)
+	if got := lookupClientRecord(t, "alias-client"); got.Id != beforeRecord.Id {
+		t.Fatalf("retry recreated the shared record: id=%d, want %d", got.Id, beforeRecord.Id)
+	}
+	var settings model.Inbound
+	if err := db.Where("node_id = ?", 1).First(&settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	clients, err := ParseInboundSettingsClients(settings.Settings)
+	if err != nil || len(clients) != 1 || clients[0].Email != beforeRecord.Email ||
+		clients[0].ID != beforeRecord.UUID || clients[0].SubID != beforeRecord.SubID {
+		t.Fatalf("retry published settings clients=%+v err=%v, want only the authorized shared client", clients, err)
+	}
+	var refused int64
+	if err := db.Model(&model.ClientRecord{}).Where("email IN ?", []string{refusedEmail, strings.TrimSpace(refusedEmail)}).Count(&refused).Error; err != nil || refused != 0 {
+		t.Fatalf("whitespace claim created a record: count=%d err=%v", refused, err)
+	}
+	if err := db.Model(&xray.ClientTraffic{}).Where("email IN ?", []string{refusedEmail, strings.TrimSpace(refusedEmail)}).Count(&refused).Error; err != nil || refused != 0 {
+		t.Fatalf("whitespace claim created traffic: count=%d err=%v", refused, err)
+	}
+
+	var rows []model.NodeClientTraffic
+	if err := db.Where("node_id = ?", 1).Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	wantBaselines := map[string][2]int64{
+		"alias-client":    {snap.Inbounds[0].ClientStats[0].Up, snap.Inbounds[0].ClientStats[0].Down},
+		outsideOnly.Email: {80, 100},
+	}
+	if len(rows) != len(wantBaselines) {
+		t.Fatalf("unexpected baselines after retry: %+v", rows)
+	}
+	for _, row := range rows {
+		if want, ok := wantBaselines[row.Email]; !ok || [2]int64{row.Up, row.Down} != want || row.DippedWhileFrozen {
+			t.Fatalf("baseline mismatch after retry: %+v, want %v", row, wantBaselines)
+		}
+	}
+
+	// A replay of the same snapshot has no outstanding delta.
+	if _, err := svc.SetRemoteTraffic(1, snap, false, false); err != nil {
+		t.Fatal(err)
+	}
+	assertUpDown(t, readTraffic(t, db, "alias-client"), gotShared.Up, gotShared.Down, "replay after conflict")
+	assertUpDown(t, readTraffic(t, db, outsideOnly.Email), gotOutside.Up, gotOutside.Down, "usage-only replay after conflict")
 }
 
 func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T) {
@@ -726,11 +839,22 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 		t.Fatal(err)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	poll, err := svc.BeginNodePresencePoll(ctx, node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	var releaseOnce sync.Once
-	unlock := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(unlock)
+	unlock := sync.OnceFunc(func() { close(release) })
+	var workers sync.WaitGroup
+	defer func() {
+		unlock()
+		cancel()
+		workers.Wait()
+	}()
 
 	var hookOnce sync.Once
 	const hook = "test:writer_ordering_barrier"
@@ -740,7 +864,11 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 		}
 		hookOnce.Do(func() {
 			close(entered)
-			<-release
+			select {
+			case <-release:
+			case <-ctx.Done():
+				tx.AddError(ctx.Err())
+			}
 		})
 	}); err != nil {
 		t.Fatal(err)
@@ -750,47 +878,55 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 	snap.Inbounds[0].ClientStats[0].Up = 200
 	snap.Inbounds[0].ClientStats[0].Down = 300
 	mergeErrCh := make(chan error, 1)
-	go func() {
-		_, err := svc.SetRemoteTraffic(1, snap, false, false)
+	workers.Go(func() {
+		_, err := svc.mergeNodeTraffic(ctx, 1, snap, false, false, nil, nil, time.Now(), nil)
 		mergeErrCh <- err
-	}()
+	})
 
-	<-entered
+	waitTrafficWriterSignal(t, entered, "merge did not enter the accounting query")
+	if depth := trafficWriterQueueLen(); depth != 0 {
+		t.Fatalf("writer queue initially contains %d requests", depth)
+	}
 	fgDone := make(chan error, 1)
-	go func() {
-		_, err := (&ClientService{}).ResetTrafficByEmail(svc, fgEmail)
-		fgDone <- err
-	}()
+	workers.Go(func() {
+		fgDone <- runSerializedTxContextThen(ctx, func(tx *gorm.DB) error {
+			_, err := zeroClientTraffics(tx, []string{fgEmail}, nil)
+			return err
+		}, nil)
+	})
+	// The held merge and this mutation are the only writer submissions so far.
+	awaitOrphanQueue(t, 1)
+	select {
+	case err := <-fgDone:
+		t.Fatalf("foreground write completed before merge release: %v", err)
+	default:
+	}
+
 	presDone := make(chan error, 1)
-	go func() {
-		poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
-		if err != nil {
-			presDone <- err
-			return
-		}
+	workers.Go(func() {
 		report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
 			node.Guid: {AgeMs: 100, Emails: []string{"alias-client"}, Active: []string{}},
 		}}
-		a, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, time.Now())
+		a, err := svc.PublishNodePresence(ctx, &node, poll, node.Guid, report, time.Now())
 		if err == nil && (a.Outcome != xray.PresenceComplete || a.SampleAt.IsZero()) {
 			err = fmt.Errorf("unexpected presence outcome: %+v", a)
 		}
 		presDone <- err
-	}()
+	})
 
 	unlock()
-	if err := <-mergeErrCh; err != nil {
+	if err := awaitOrphanResult(t, mergeErrCh); err != nil {
 		t.Fatalf("merge failed: %v", err)
 	}
-	if err := <-fgDone; err != nil {
+	if err := awaitOrphanResult(t, fgDone); err != nil {
 		t.Fatalf("foreground reset failed: %v", err)
 	}
-	if err := <-presDone; err != nil {
+	if err := awaitOrphanResult(t, presDone); err != nil {
 		t.Fatalf("presence publication failed: %v", err)
 	}
 	assertUpDown(t, readTraffic(t, db, "alias-client"), 200, 300, "merge committed after barrier")
 	assertUpDown(t, readTraffic(t, db, fgEmail), 0, 0, "foreground reset committed after merge")
-	if obs := p.GetNodeOnlineObservations(time.Now())[node.Id]; obs.Status != "fresh" {
+	if obs := p.GetNodeOnlineObservations(time.Now())[node.Id]; obs.Status != "fresh" || obs.Synced != 1 || obs.Total != 1 {
 		t.Fatalf("expected fresh presence observation after merge release, got %+v", obs)
 	}
 }
