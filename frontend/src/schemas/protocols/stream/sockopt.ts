@@ -58,9 +58,11 @@ export const SockoptStreamSettingsSchema = z.object({
   penetrate: z.boolean().default(false),
   domainStrategy: SockoptDomainStrategySchema.default('AsIs'),
   // 0 = omit on the wire; the old defaults were the xray docs example and
-  // throttled long-haul links. Negative keep-alive values disable the option.
+  // throttled long-haul links.
   tcpMaxSeg: z.number().int().min(0).default(0),
   dialerProxy: z.string().default(''),
+  // Signed as xray-core accepts: Linux/macOS, a positive idle or interval wins
+  // over a negative counterpart; Windows branches on idle. Keep both values.
   tcpKeepAliveInterval: z.int32().default(0),
   tcpKeepAliveIdle: z.int32().default(0),
   tcpUserTimeout: z.number().int().min(0).default(0),

@@ -23,8 +23,8 @@ const rangeText = z.union([z.string(), z.int32().transform(String)]);
 // block is empty. Preserve explicit zeros, numeric ranges and omitted keys.
 const xmuxRange = z.union([z.int32(), z.string()]).optional();
 
-// Xray scales signed int64 seconds by time.Second; this whole-second range
-// stays representable. Negative disables the idle ping, zero uses the default.
+// Signed int64 seconds scaled by time.Second. Negative disables the H2 idle
+// ping; H3 falls back to it only when its QUIC period is unset. Zero is default.
 export const XMUX_KEEP_ALIVE_SECONDS = 9_223_372_036;
 const xmuxKeepAliveSeconds = z
   .number()

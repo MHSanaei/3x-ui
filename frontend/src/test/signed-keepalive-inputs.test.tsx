@@ -78,17 +78,22 @@ describe('signed keep-alive inputs', () => {
 
   it('saves negative outbound sockopt keep-alive values', () => {
     const idle = 'streamSettings.sockopt.tcpKeepAliveIdle';
+    const interval = 'streamSettings.sockopt.tcpKeepAliveInterval';
     renderWithProviders(
       <Harness
-        defaultValues={{ streamSettings: { sockopt: { tcpKeepAliveIdle: 0 } } }}
-        probes={[idle]}
+        defaultValues={{
+          streamSettings: { sockopt: { tcpKeepAliveIdle: 0, tcpKeepAliveInterval: 0 } },
+        }}
+        probes={[idle, interval]}
       >
         <OutboundSockoptForm outboundTags={[]} />
       </Harness>,
     );
 
     typeAndBlur('TCP keep-alive idle (s)', '-1');
+    typeAndBlur('Keep alive interval', '-2');
     expect(screen.getByTestId(idle).textContent).toBe('-1');
+    expect(screen.getByTestId(interval).textContent).toBe('-2');
   });
 
   it('saves a negative inbound XMUX keep-alive period', () => {
