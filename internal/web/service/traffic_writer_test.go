@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -507,4 +509,129 @@ type writerAdmissionTestContext struct {
 func (ctx *writerAdmissionTestContext) Done() <-chan struct{} {
 	ctx.once.Do(func() { close(ctx.entered) })
 	return ctx.Context.Done()
+}
+
+func TestTrafficWriterPresenceFairAdmissionAndCoalescing(t *testing.T) {
+	startSerializedWriter(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+
+	holder := make(chan error, 1)
+	go func() {
+		holder <- submitTrafficWriteBackground(func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, started, "holder did not enter writer")
+
+	var mu sync.Mutex
+	var order []string
+	record := func(label string) {
+		mu.Lock()
+		order = append(order, label)
+		mu.Unlock()
+	}
+
+	// Queue 4 admin writes and 2 background accounting writes while writer is held.
+	adminDone := make([]chan error, 4)
+	for i := range adminDone {
+		ch := make(chan error, 1)
+		adminDone[i] = ch
+		label := fmt.Sprintf("admin-%d", i+1)
+		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, false); err != nil || !queued {
+			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
+		}
+	}
+	bgDone := make([]chan error, 2)
+	for i := range bgDone {
+		ch := make(chan error, 1)
+		bgDone[i] = ch
+		label := fmt.Sprintf("bg-%d", i+1)
+		req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
+		if queued, err := enqueueTrafficWrite(t.Context(), req, true); err != nil || !queued {
+			t.Fatalf("queue %s: queued=%t err=%v", label, queued, err)
+		}
+	}
+
+	// Enqueue node 1 gen 1, supersede with gen 2, then verify stale gen 1 cannot evict gen 2.
+	p1Old := make(chan error, 1)
+	go func() {
+		p1Old <- submitTrafficWritePresenceContext(t.Context(), 1, 1, func() error {
+			record("presence-1-old")
+			return nil
+		})
+	}()
+	for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	if twPresenceQueue.len() != 1 {
+		t.Fatalf("node 1 gen 1 did not enqueue")
+	}
+	p1New := make(chan error, 1)
+	go func() {
+		p1New <- submitTrafficWritePresenceContext(t.Context(), 1, 2, func() error {
+			record("presence-1-new")
+			return nil
+		})
+	}()
+	if err := waitTrafficWriterErr(t, p1Old); !errors.Is(err, errPresenceWriteSuperseded) {
+		t.Fatalf("older queued presence = %v, want errPresenceWriteSuperseded", err)
+	}
+	if err := submitTrafficWritePresenceContext(t.Context(), 1, 1, func() error {
+		record("presence-1-stale")
+		return nil
+	}); !errors.Is(err, errPresenceWriteSuperseded) {
+		t.Fatalf("out-of-order stale generation = %v, want errPresenceWriteSuperseded", err)
+	}
+
+	// Enqueue node 2 and verify cancellation cleanly removes a third node's slot.
+	p2 := make(chan error, 1)
+	go func() {
+		p2 <- submitTrafficWritePresenceContext(t.Context(), 2, 1, func() error {
+			record("presence-2")
+			return nil
+		})
+	}()
+	cancelCtx, cancelNode3 := context.WithCancel(t.Context())
+	p3 := make(chan error, 1)
+	go func() {
+		p3 <- submitTrafficWritePresenceContext(cancelCtx, 3, 1, func() error {
+			record("presence-3-canceled")
+			return nil
+		})
+	}()
+	for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	if twPresenceQueue.len() != 3 {
+		t.Fatalf("presence queue len = %d, want 3", twPresenceQueue.len())
+	}
+	cancelNode3()
+	if err := waitTrafficWriterErr(t, p3); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled presence = %v, want context.Canceled", err)
+	}
+	if twPresenceQueue.len() != 2 {
+		t.Fatalf("canceled slot lingered in presence queue: len=%d", twPresenceQueue.len())
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	if err := waitTrafficWriterErr(t, holder); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range append(append(adminDone, bgDone...), p1New, p2) {
+		if err := waitTrafficWriterErr(t, ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Expect bounded fair admission: presence-1-new runs after 2 admin writes (not after all 4 + bg),
+	// presence-2 runs after the next 2 admin writes, and all background writes complete without starvation.
+	want := []string{"admin-1", "admin-2", "presence-1-new", "admin-3", "admin-4", "presence-2", "bg-1", "bg-2"}
+	mu.Lock()
+	got := slices.Clone(order)
+	mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("fair admission order = %v, want %v", got, want)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -59,7 +60,7 @@ func (*InboundService) AllowLegacyNodePresence(ctx context.Context, node *model.
 	if source.move.nodeID == 0 {
 		return attempt
 	}
-	err := submitNodePresence(ctx, &attempt, "legacy_", func() error {
+	err := submitNodePresence(ctx, source.move.nodeID, source.online.Generation(), &attempt, "legacy_", func() error {
 		return readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
 			_, err := validatePresenceSource(db, node, source.move, guid)
 			return err
@@ -107,6 +108,7 @@ type preparedNodePresence struct {
 	tree, active map[string][]string
 	times        map[string]time.Time
 	clients      map[int]string
+	aliases      map[string]string
 	self         string
 	total        int
 	partial      bool
@@ -134,8 +136,25 @@ func (*InboundService) PublishNodePresence(ctx context.Context, sampled *model.N
 			attempt.Outcome = xray.PresenceExpired
 		}
 	}
+	if errors.Is(err, context.DeadlineExceeded) && !attempt.SampleAt.IsZero() && time.Since(attempt.SampleAt) >= xray.NodeOnlineMaxAge {
+		attempt.Outcome = xray.PresenceExpired
+	}
 	attempt.ClassifyContextError(err)
 	return attempt, err
+}
+
+func readPresencePanelGuid(db *gorm.DB) (string, error) {
+	// Use the panel GUID fallback without writing from the read-only poll.
+	var panel model.Setting
+	err := db.Select("value").Where("key = ?", "panelGuid").Take(&panel).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return defaultValueMap["panelGuid"], nil
+	case err != nil:
+		return "", err
+	default:
+		return panel.Value, nil
+	}
 }
 
 func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, poll NodePresencePoll, guid string, report *xray.NodeOnlineReport, sent time.Time, attempt *NodePresenceAttempt) error {
@@ -146,7 +165,6 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 	}
 	defer end()
 	var prepared preparedNodePresence
-	var masterGuid string
 	if report != nil {
 		if guid == "" {
 			return errStaleNodePresence
@@ -156,16 +174,9 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 			if err != nil {
 				return err
 			}
-			// Use the panel GUID fallback without writing from the read-only poll.
-			var panel model.Setting
-			err = db.Select("value").Where("key = ?", "panelGuid").Take(&panel).Error
-			switch {
-			case errors.Is(err, gorm.ErrRecordNotFound):
-				masterGuid = defaultValueMap["panelGuid"]
-			case err != nil:
+			masterGuid, err := readPresencePanelGuid(db)
+			if err != nil {
 				return err
-			default:
-				masterGuid = panel.Value
 			}
 			fences, err := readNodeMoveFences(db, node.Id)
 			if err != nil {
@@ -185,11 +196,15 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 		attempt.Matched = len(prepared.clients)
 	}
 	var process *xray.Process
-	return submitNodePresence(ctx, attempt, "", func() error {
+	return submitNodePresence(ctx, sampled.Id, poll.online.Generation(), attempt, "", func() error {
 		process = currentXrayProcess()
 		return readNodeSnapshot(database.GetDB().WithContext(ctx), func(db *gorm.DB) error {
 			node, err := validatePresenceScope(db, sampled, poll, guid)
 			if err != nil || report == nil {
+				return err
+			}
+			masterGuid, err := readPresencePanelGuid(db)
+			if err != nil {
 				return err
 			}
 			self, err := effectiveNodeKeyWithDB(db, &node, masterGuid)
@@ -199,27 +214,30 @@ func prepareAndPublishNodePresence(ctx context.Context, sampled *model.Node, pol
 			if self != prepared.self {
 				return errStaleNodePresence
 			}
+			var currentAliases map[string]string
+			if mgr := runtime.GetManager(); mgr != nil {
+				currentAliases = mgr.NodeOnlineTagAliases(&node)
+			}
+			if !maps.Equal(currentAliases, prepared.aliases) {
+				return errStaleNodePresence
+			}
 			return recheckPresenceClients(db, prepared.clients)
 		})
 	}, func() xray.NodePresenceOutcome {
-		switch {
-		case report == nil:
+		if report == nil {
 			return poll.online.AllowLegacy(process)
-		case time.Since(sent) >= xray.NodeOnlineMaxAge:
-			return xray.PresenceExpired
-		default:
-			return poll.online.PublishPresence(process, prepared.tree, prepared.active, prepared.self, prepared.total, sent, prepared.times, prepared.partial)
 		}
+		return poll.online.PublishPresence(process, prepared.tree, prepared.active, prepared.self, prepared.total, sent, prepared.times, prepared.partial)
 	})
 }
 
 // submitNodePresence measures the same writer and cancellation boundaries for
 // both a presence publication and a transition to the legacy source.
-func submitNodePresence(ctx context.Context, attempt *NodePresenceAttempt, prefix string, recheck func() error, publish func() xray.NodePresenceOutcome) error {
+func submitNodePresence(ctx context.Context, nodeID int, generation uint64, attempt *NodePresenceAttempt, prefix string, recheck func() error, publish func() xray.NodePresenceOutcome) error {
 	waitPhase := prefix + "writer_wait"
 	attempt.Phase, attempt.Outcome = waitPhase, "writer_rejected"
 	queuedAt := time.Now()
-	err := submitTrafficWriteContext(ctx, func() error {
+	err := submitTrafficWritePresenceContext(ctx, nodeID, generation, func() error {
 		attempt.WriterWait = time.Since(queuedAt)
 		attempt.Phase, attempt.Outcome = prefix+"recheck", "db_read"
 		recheckAt := time.Now()
@@ -236,9 +254,13 @@ func submitNodePresence(ctx context.Context, attempt *NodePresenceAttempt, prefi
 		attempt.Outcome = publish()
 		attempt.Publish = time.Since(publishAt)
 		return nil
-	}, true)
-	// A request canceled before it runs cannot update the attempt after
-	// submitTrafficWriteContext returns.
+	})
+	if errors.Is(err, errPresenceWriteSuperseded) {
+		attempt.WriterWait = time.Since(queuedAt)
+		attempt.Phase, attempt.Outcome = prefix+"publish", xray.PresenceSuperseded
+		return nil
+	}
+	// A request canceled before it runs cannot update the attempt after submission returns.
 	if attempt.Phase == waitPhase {
 		attempt.WriterWait = time.Since(queuedAt)
 	}
@@ -350,7 +372,7 @@ func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodeP
 	}
 	prepared := preparedNodePresence{
 		tree: make(map[string][]string), active: make(map[string][]string), times: make(map[string]time.Time),
-		clients: make(map[int]string), self: self,
+		clients: make(map[int]string), aliases: aliases, self: self,
 	}
 	tree, active, times := prepared.tree, prepared.active, prepared.times
 	fencedIDs := slices.Collect(maps.Keys(fences.inbounds))
@@ -408,7 +430,11 @@ func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodeP
 		if len(ids[key]) == 0 {
 			continue
 		}
-		for _, batch := range chunkStrings(emails, sqlInChunk) {
+		queryEmails := emails
+		if db.Name() == database.DialectPostgres {
+			queryEmails = filterPostgresText(emails)
+		}
+		for _, batch := range chunkStrings(queryEmails, sqlInChunk) {
 			var attached []presenceClientRevision
 			query := db.Table("clients c").Select("c.id, c.email, c.snapshot_revision").
 				Where("c.email IN ?", batch).
@@ -429,4 +455,24 @@ func validatedPresence(db *gorm.DB, node *model.Node, self string, scope []nodeP
 		}
 	}
 	return prepared, nil
+}
+
+func filterPostgresText(items []string) []string {
+	var filtered []string
+	for i, s := range items {
+		if strings.IndexByte(s, 0) >= 0 || !utf8.ValidString(s) {
+			if filtered == nil {
+				filtered = make([]string, i, len(items))
+				copy(filtered, items[:i])
+			}
+			continue
+		}
+		if filtered != nil {
+			filtered = append(filtered, s)
+		}
+	}
+	if filtered == nil {
+		return items
+	}
+	return filtered
 }

@@ -6,12 +6,16 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -287,4 +291,292 @@ func TestNodePresenceWriterFence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNodePresenceFairAdmissionAndHardening(t *testing.T) {
+	t.Run("fair_admission_under_backlog", func(t *testing.T) {
+		db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "presence-fair.db"))
+		p := useOnlineTestProcess(t)
+		startSerializedWriter(t)
+		svc := &InboundService{}
+		node := model.Node{Id: 1, Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online", Guid: "peer"}
+		seedNodeRow(t, db, &node)
+		createNodeInboundWithClient(t, db, node.Id, "own", 42511, "present")
+		report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+			"peer": {Emails: []string{"present"}, Active: []string{"own"}},
+		}}
+
+		entered, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		holder := make(chan error, 1)
+		go func() {
+			holder <- submitTrafficWriteBackground(func() error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		waitTrafficWriterSignal(t, entered, "holder did not enter writer")
+
+		var eventsMu sync.Mutex
+		var events []string
+		record := func(name string) {
+			eventsMu.Lock()
+			events = append(events, name)
+			eventsMu.Unlock()
+		}
+		adminChs := make([]chan error, 3)
+		for i := range adminChs {
+			ch := make(chan error, 1)
+			adminChs[i] = ch
+			label := "admin"
+			req := &trafficWriteRequest{apply: func() error { record(label); return nil }, done: ch}
+			if queued, err := enqueueTrafficWrite(t.Context(), req, false); err != nil || !queued {
+				t.Fatalf("queue admin: %t %v", queued, err)
+			}
+		}
+		allowAccounting := make(chan struct{})
+		releaseAccounting := sync.OnceFunc(func() { close(allowAccounting) })
+		defer releaseAccounting()
+		bgDone := make(chan error, 1)
+		bgReq := &trafficWriteRequest{apply: func() error {
+			<-allowAccounting
+			record("accounting")
+			return nil
+		}, done: bgDone}
+		if queued, err := enqueueTrafficWrite(t.Context(), bgReq, true); err != nil || !queued {
+			t.Fatalf("queue accounting: %t %v", queued, err)
+		}
+
+		poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := time.Now().Truncate(time.Millisecond)
+		type publishRes struct {
+			attempt NodePresenceAttempt
+			err     error
+		}
+		pubCh := make(chan publishRes, 1)
+		go func() {
+			attempt, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, sent)
+			pubCh <- publishRes{attempt, err}
+		}()
+		for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		}
+		if twPresenceQueue.len() != 1 {
+			t.Fatal("presence did not enqueue on fair lane")
+		}
+		unblock()
+		// Presence must complete via fair admission even while the earlier queued accounting write is blocked.
+		var got publishRes
+		select {
+		case got = <-pubCh:
+		case <-time.After(3 * time.Second):
+			releaseAccounting()
+			t.Fatal("presence waited behind earlier queued accounting write")
+		}
+		releaseAccounting()
+		if got.err != nil || got.attempt.Outcome != xray.PresenceComplete || !got.attempt.SampleAt.Equal(sent) {
+			t.Fatalf("fair admission publication = %+v, err=%v", got.attempt, got.err)
+		}
+		for _, ch := range append(adminChs, bgDone, holder) {
+			if err := waitTrafficWriterErr(t, ch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs := p.GetNodeOnlineObservations(time.Now())[node.Id]
+		if obs.Status != "fresh" || obs.ObservedAt != sent.UnixMilli() || obs.Synced != 1 {
+			t.Fatalf("published observation = %+v", obs)
+		}
+		eventsMu.Lock()
+		gotEvents := slices.Clone(events)
+		eventsMu.Unlock()
+		if !slices.Contains(gotEvents, "accounting") || len(gotEvents) != 4 {
+			t.Fatalf("admin or accounting writes did not complete: %v", gotEvents)
+		}
+	})
+
+	for _, mutation := range []string{"panel_guid", "cloned_guid", "alias_change", "direct_sql_revision"} {
+		t.Run(mutation, func(t *testing.T) {
+			db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "presence-"+mutation+".db"))
+			p := useOnlineTestProcess(t)
+			startSerializedWriter(t)
+			mgr := runtime.NewManager(runtime.LocalDeps{})
+			runtime.SetManager(mgr)
+			t.Cleanup(func() { runtime.SetManager(nil) })
+
+			svc := &InboundService{}
+			node := model.Node{Id: 1, Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online", Guid: "peer-guid", Scheme: "http", BasePath: "/", ApiToken: "tok", AllowPrivateAddress: true}
+			seedNodeRow(t, db, &node)
+			createNodeInboundWithClient(t, db, node.Id, "n1-own", 42512, "present")
+			var ib model.Inbound
+			if err := db.Where("tag = ?", "n1-own").First(&ib).Error; err != nil {
+				t.Fatal(err)
+			}
+			var remote *runtime.Remote
+			if mutation == "alias_change" {
+				var err error
+				remote, err = mgr.RemoteFor(&node)
+				if err != nil {
+					t.Fatal(err)
+				}
+				remote.AdoptInboundAlias(&ib, runtime.RemoteInboundOption{Id: 7, Tag: "deployed-alias"})
+			}
+			report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+				"peer-guid": {Emails: []string{"present"}, Active: []string{"deployed-alias"}},
+			}}
+			if mutation != "alias_change" {
+				report.Hosts["peer-guid"] = xray.NodeOnlineHost{Emails: []string{"present"}, Active: []string{"own"}}
+			}
+
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			holder := make(chan error, 1)
+			go func() {
+				holder <- submitTrafficWriteBackground(func() error {
+					close(entered)
+					<-release
+					return nil
+				})
+			}()
+			waitTrafficWriterSignal(t, entered, "holder did not acquire writer")
+
+			poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type publishRes struct {
+				attempt NodePresenceAttempt
+				err     error
+			}
+			pubCh := make(chan publishRes, 1)
+			go func() {
+				attempt, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, time.Now())
+				pubCh <- publishRes{attempt, err}
+			}()
+			for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			}
+			if twPresenceQueue.len() != 1 {
+				t.Fatal("presence did not reach writer_wait after prepare")
+			}
+
+			switch mutation {
+			case "panel_guid":
+				if err := db.Create(&model.Setting{Key: "panelGuid", Value: node.Guid}).Error; err != nil {
+					if err := db.Model(&model.Setting{}).Where("key = ?", "panelGuid").Update("value", node.Guid).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "cloned_guid":
+				clone := model.Node{Name: "clone-peer", Address: "127.0.0.2", Port: 2096, Enable: true, Status: "online", Guid: node.Guid}
+				seedNodeRow(t, db, &clone)
+			case "alias_change":
+				remote.ForgetInbound("n1-own")
+			case "direct_sql_revision":
+				if err := db.Exec("UPDATE inbound_membership_revisions SET revision = 'invalid-token' WHERE inbound_id = ?", ib.Id).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			unblock()
+			got := <-pubCh
+			if err := waitTrafficWriterErr(t, holder); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(got.err, errStaleNodePresence) || got.attempt.Phase != "recheck" || got.attempt.Outcome != "scope_changed" {
+				t.Fatalf("%s was not rejected in recheck: attempt=%+v err=%v", mutation, got.attempt, got.err)
+			}
+			if live := p.GetOnlineClients(); len(live) != 0 {
+				t.Fatalf("%s leaked live identities: %v", mutation, live)
+			}
+		})
+	}
+
+	t.Run("rollback_and_invalid_utf8_and_in_flight_expiry", func(t *testing.T) {
+		db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "presence-hardening.db"))
+		p := useOnlineTestProcess(t)
+		startSerializedWriter(t)
+		svc := &InboundService{}
+		node := model.Node{Id: 1, Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online", Guid: "peer"}
+		seedNodeRow(t, db, &node)
+		createNodeInboundWithClient(t, db, node.Id, "n1-own", 42513, "present")
+
+		// A rolled-back mutation must not invalidate a fresh poll.
+		poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errRollback := errors.New("intentional rollback")
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&model.ClientRecord{}).Where("email = ?", "present").Update("email", "temp-renamed").Error; err != nil {
+				return err
+			}
+			return errRollback
+		}); !errors.Is(err, errRollback) {
+			t.Fatalf("rollback tx = %v", err)
+		}
+		// NUL / invalid UTF-8 entries must not break PostgreSQL while preserving raw reported total.
+		sent := time.Now().Truncate(time.Millisecond)
+		report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+			"peer": {Emails: []string{"present", "bad\x00email", "\xff\xfe"}, Active: []string{"own"}},
+		}}
+		attempt, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, sent)
+		if err != nil || attempt.Outcome != xray.PresenceComplete {
+			t.Fatalf("publish after rollback + invalid UTF-8 = %+v, err=%v", attempt, err)
+		}
+		baseline := p.GetNodeOnlineObservations(time.Now())[node.Id]
+		if baseline.Status != "fresh" || baseline.Synced != 1 || baseline.Total != 3 || baseline.ObservedAt != sent.UnixMilli() {
+			t.Fatalf("baseline observation = %+v", baseline)
+		}
+
+		// A sample crossing 15s during writer_wait must return PresenceExpired without overwriting baseline.
+		entered, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		holder := make(chan error, 1)
+		go func() {
+			holder <- submitTrafficWriteBackground(func() error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		waitTrafficWriterSignal(t, entered, "holder did not acquire writer")
+
+		nearPoll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nearReport := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+			"peer": {AgeMs: xray.NodeOnlineMaxAge.Milliseconds() - 60, Emails: []string{}, Active: []string{}},
+		}}
+		type publishRes struct {
+			attempt NodePresenceAttempt
+			err     error
+		}
+		expCh := make(chan publishRes, 1)
+		go func() {
+			a, e := svc.PublishNodePresence(t.Context(), &node, nearPoll, node.Guid, nearReport, time.Now())
+			expCh <- publishRes{a, e}
+		}()
+		for deadline := time.Now().Add(3 * time.Second); twPresenceQueue.len() < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		}
+		time.Sleep(80 * time.Millisecond)
+		unblock()
+		exp := <-expCh
+		if err := waitTrafficWriterErr(t, holder); err != nil {
+			t.Fatal(err)
+		}
+		if exp.err != nil || exp.attempt.Outcome != xray.PresenceExpired {
+			t.Fatalf("in-flight expiry = %+v, err=%v", exp.attempt, exp.err)
+		}
+		if after := p.GetNodeOnlineObservations(time.Now())[node.Id]; after != baseline {
+			t.Fatalf("in-flight expired report mutated prior observation: got=%+v want=%+v", after, baseline)
+		}
+		if live := p.GetOnlineClients(); !slices.Equal(live, []string{"present"}) {
+			t.Fatalf("in-flight expired report mutated live tree: %v", live)
+		}
+	})
 }
