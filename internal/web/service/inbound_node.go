@@ -2035,7 +2035,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 
 	// The online report outlives this merge, so it is cut first to the node's own clients.
 	if len(snap.OnlineTree) > 0 || len(snap.OnlineEmails) > 0 {
-		attached, err := nodeAttachedEmails(db, nodeID)
+		attached, err := nodeAttachedEmailSubset(db, nodeID, snapshotOnlineEmails(snap))
 		if err != nil {
 			logger.Warningf("setRemoteTraffic: load the clients of node %d failed, dropping its online report: %v", nodeID, err)
 			snap.OnlineTree = nil
@@ -2296,6 +2296,15 @@ func reportedOwnOnlineTotal(snap *runtime.TrafficSnapshot, nodeGuid string) int 
 		distinct[email] = struct{}{}
 	}
 	return len(distinct)
+}
+
+func snapshotOnlineEmails(snap *runtime.TrafficSnapshot) []string {
+	var emails []string
+	emails = append(emails, snap.OnlineEmails...)
+	for _, list := range snap.OnlineTree {
+		emails = append(emails, list...)
+	}
+	return emails
 }
 
 // keepAttachedOnlineEmails cuts a node's online report to the clients linked to its inbounds,
