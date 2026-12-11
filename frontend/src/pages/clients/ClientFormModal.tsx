@@ -104,6 +104,8 @@ interface ClientFormModalProps {
   open: boolean;
   mode: Mode;
   client: ClientRecord | null;
+  /** Add mode only: an existing client whose limits and attachments seed the new one. */
+  cloneOf?: ClientRecord | null;
   inbounds: InboundOption[];
   attachedExternalLinks?: ExternalLink[];
   attachedIds?: number[];
@@ -236,10 +238,47 @@ export function resolveTotalBytes(
   return gbToBytes(displayedGB);
 }
 
+// Carries over what describes how a client is used (limits, expiry, renewal,
+// group, flow, inbound attachments). Identity, credentials, keys, the Telegram id
+// and per-client addresses are left to the fresh values the form generates.
+function cloneSeed(
+  source: ClientRecord,
+  inboundIds: number[],
+  externalLinks: ExternalLink[],
+): Partial<Values> {
+  const et = Number(source.expiryTime) || 0;
+  return {
+    flow: source.flow || '',
+    security:
+      !source.security || source.security === 'none' || source.security === 'zero'
+        ? 'auto'
+        : source.security,
+    totalGB: bytesToGB(source.totalGB || 0),
+    reset: Number(source.reset) || 0,
+    resetDay: Number(source.resetDay) || 0,
+    resetWeekday: Number(source.resetWeekday) || 0,
+    resetMax: Number(source.resetMax) || 0,
+    trafficReset: (source.trafficReset as ClientFormValues['trafficReset']) || 'never',
+    trafficResetDay: Number(source.trafficResetDay) || 1,
+    limitIp: source.limitIp || 0,
+    limitHwid: source.limitHwid || 0,
+    wgDeviceLimit: source.wgDeviceLimit || 5,
+    group: source.group || '',
+    comment: source.comment || '',
+    enable: !!source.enable,
+    delayedStart: et < 0,
+    delayedDays: et < 0 ? Math.round(et / -86400000) : 0,
+    expiryDate: et > 0 ? et : 0,
+    inboundIds: [...inboundIds],
+    externalLinks: toExternalLinkRows(externalLinks),
+  };
+}
+
 export default function ClientFormModal({
   open,
   mode,
   client,
+  cloneOf,
   inbounds,
   attachedExternalLinks = [],
   attachedIds = [],
@@ -413,6 +452,7 @@ export default function ClientFormModal({
         auth: RandomUtil.randomLowerAndNum(16),
         wgPrivateKey: wgKeypair.privateKey,
         wgPublicKey: wgKeypair.publicKey,
+        ...(cloneOf ? cloneSeed(cloneOf, attachedIds, attachedExternalLinks) : {}),
       });
     }
 
