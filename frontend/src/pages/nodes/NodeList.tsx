@@ -388,6 +388,9 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
       label = t('pages.nodes.statusValues.unknown');
       details = [stoppedTip ?? subNodeTip];
     }
+  } else if (node.enable === false && node.configDirty) {
+    label = t('pages.nodes.configSyncPaused');
+    details = [t('pages.nodes.configState.pendingTip')];
   } else if (hasReport) {
     label = t('pages.nodes.configState.xrayReport');
     color = 'error';

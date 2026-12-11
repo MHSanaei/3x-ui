@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
+      "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
       "configState": {
         "title": "Cấu hình",
         "masterSyncClear": "Hàng đợi đồng bộ chính trống",

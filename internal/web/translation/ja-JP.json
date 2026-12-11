@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "設定の同期を保留中",
+      "configSyncPaused": "設定の同期を一時停止中",
       "configState": {
         "title": "設定",
         "masterSyncClear": "マスター同期の待機なし",

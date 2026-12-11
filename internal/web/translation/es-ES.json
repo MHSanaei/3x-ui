@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "Sincronización de configuración pendiente",
+      "configSyncPaused": "Sincronización de configuración en pausa",
       "configState": {
         "title": "Configuración",
         "masterSyncClear": "Sin sincronización pendiente del panel principal",

@@ -22,13 +22,23 @@ const rangeText = z.union([z.string(), z.int32().transform(String)]);
 // A stored XMUX object is sparse. Xray chooses its own fallback when the
 // block is empty. Preserve explicit zeros, numeric ranges and omitted keys.
 const xmuxRange = z.union([z.int32(), z.string()]).optional();
+
+// Signed int64 seconds scaled by time.Second. Negative disables the H2 idle
+// ping; H3 falls back to it only when its QUIC period is unset. Zero is default.
+export const XMUX_KEEP_ALIVE_SECONDS = 9_223_372_036;
+const xmuxKeepAliveSeconds = z
+  .number()
+  .int()
+  .min(-XMUX_KEEP_ALIVE_SECONDS)
+  .max(XMUX_KEEP_ALIVE_SECONDS);
+
 export const XHttpXmuxSchema = z.looseObject({
   maxConcurrency: xmuxRange,
   maxConnections: xmuxRange,
   cMaxReuseTimes: xmuxRange,
   hMaxRequestTimes: xmuxRange,
   hMaxReusableSecs: xmuxRange,
-  hKeepAlivePeriod: z.number().int().min(0).optional(),
+  hKeepAlivePeriod: xmuxKeepAliveSeconds.optional(),
 });
 export type XHttpXmux = z.infer<typeof XHttpXmuxSchema>;
 

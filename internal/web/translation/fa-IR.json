@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "همگام‌سازی پیکربندی در انتظار",
+      "configSyncPaused": "همگام‌سازی پیکربندی موقتاً متوقف است",
       "configState": {
         "title": "پیکربندی",
         "masterSyncClear": "صف همگام‌سازی پنل اصلی خالی است",

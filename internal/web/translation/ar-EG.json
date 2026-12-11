@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "مزامنة الإعدادات معلّقة",
+      "configSyncPaused": "مزامنة الإعدادات متوقفة مؤقتًا",
       "configState": {
         "title": "الإعدادات",
         "masterSyncClear": "لا توجد مزامنة معلقة مع اللوحة الرئيسية",

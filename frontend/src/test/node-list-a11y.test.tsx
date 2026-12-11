@@ -1,4 +1,5 @@
 import { fireEvent, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import NodeList from '@/pages/nodes/NodeList';
@@ -18,8 +19,8 @@ const failing: NodeRecord = {
   lastError: 'dial tcp 10.0.0.2:2053: i/o timeout',
 };
 
-function renderList(node: NodeRecord = failing) {
-  renderWithProviders(
+function listElement(node: NodeRecord) {
+  return (
     <NodeList
       nodes={[node]}
       selectedIds={[]}
@@ -33,7 +34,34 @@ function renderList(node: NodeRecord = failing) {
       onUpdateNode={noop}
       onUpdateSelected={noop}
       onRestart={noop}
-    />,
+    />
+  );
+}
+
+function renderList(node: NodeRecord = failing) {
+  return renderWithProviders(listElement(node));
+}
+
+const pausedNode: NodeRecord = {
+  ...failing,
+  enable: false,
+  status: 'online',
+  lastError: '',
+  configDirty: true,
+};
+
+function TransitionHarness() {
+  const [node, setNode] = useState<NodeRecord>(pausedNode);
+  return (
+    <>
+      <button type="button" onClick={() => setNode((prev) => ({ ...prev, enable: true }))}>
+        Enable
+      </button>
+      <button type="button" onClick={() => setNode((prev) => ({ ...prev, configDirty: false }))}>
+        Acknowledge
+      </button>
+      {listElement(node)}
+    </>
   );
 }
 
@@ -164,6 +192,119 @@ describe('NodeList configuration status', () => {
     expect(configTag('Config sync pending').getAttribute('aria-label')).toBe(
       'Config sync pending. Configuration is waiting to sync.',
     );
+  });
+
+  it.each([
+    {
+      name: 'disabled dirty node is paused regardless of connectivity',
+      node: { ...failing, enable: false, status: 'offline', lastError: '', configDirty: true },
+      paused: true,
+      pending: false,
+    },
+    {
+      name: 'disabled dirty node is paused while online',
+      node: { ...failing, enable: false, status: 'online', lastError: '', configDirty: true },
+      paused: true,
+      pending: false,
+    },
+    {
+      name: 'disabled dirty node is paused without a status',
+      node: { ...failing, enable: false, status: undefined, lastError: '', configDirty: true },
+      paused: true,
+      pending: false,
+    },
+    {
+      name: 'disabled clean node has no sync tag',
+      node: { ...failing, enable: false, status: 'offline', lastError: '', configDirty: false },
+      paused: false,
+      pending: false,
+    },
+    {
+      name: 'disabled node with absent dirty has no sync tag',
+      node: { ...failing, enable: false, status: 'offline', lastError: '' },
+      paused: false,
+      pending: false,
+    },
+    {
+      name: 'enabled dirty offline node stays pending',
+      node: { ...failing, enable: true, status: 'offline', lastError: '', configDirty: true },
+      paused: false,
+      pending: true,
+    },
+    {
+      name: 'enabled dirty online node stays pending',
+      node: { ...failing, enable: true, status: 'online', lastError: '', configDirty: true },
+      paused: false,
+      pending: true,
+    },
+    {
+      name: 'legacy node with absent enable stays pending',
+      node: { ...failing, enable: undefined, status: 'online', lastError: '', configDirty: true },
+      paused: false,
+      pending: true,
+    },
+    {
+      name: 'enabled clean node has no sync tag',
+      node: { ...failing, enable: true, status: 'online', lastError: '', configDirty: false },
+      paused: false,
+      pending: false,
+    },
+    {
+      name: 'enabled node with absent dirty has no sync tag',
+      node: { ...failing, enable: true, status: 'online', lastError: '' },
+      paused: false,
+      pending: false,
+    },
+  ])('$name', ({ node, paused, pending }) => {
+    renderList(node);
+
+    if (paused) expect(screen.getByText('Config sync paused')).toBeTruthy();
+    else expect(screen.queryByText('Config sync paused')).toBeNull();
+    if (pending) expect(screen.getByText('Config sync pending')).toBeTruthy();
+    else expect(screen.queryByText('Config sync pending')).toBeNull();
+  });
+
+  it('keeps offline diagnostics and the disabled switch beside the paused tag', () => {
+    renderList({ ...failing, enable: false, status: 'offline', configDirty: true });
+
+    expect(screen.getByRole('img', { name: failing.lastError })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Offline/ })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe(
+      'false',
+    );
+    expect(screen.getByText('Config sync paused')).toBeTruthy();
+  });
+
+  it('keeps one mounted row while paused becomes pending then clean', () => {
+    renderWithProviders(<TransitionHarness />);
+
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText('Config sync paused')).toBeTruthy();
+    expect(screen.queryByText('Config sync pending')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enable' }));
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Config sync pending')).toBeTruthy();
+    expect(screen.queryByText('Config sync paused')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
+    expect(screen.queryByText('Config sync pending')).toBeNull();
+    expect(screen.queryByText('Config sync paused')).toBeNull();
+    expect(configTag('Master sync clear').getAttribute('aria-label')).toBe(
+      'Master sync clear. No configuration is waiting for master sync.',
+    );
+  });
+
+  it('does not present a direct-master queue for a disabled dirty transitive node', () => {
+    renderList({ ...pausedNode, transitive: true });
+
+    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node disabled.');
+    expect(screen.queryByText('Config sync paused')).toBeNull();
+    expect(screen.queryByText('Config sync pending')).toBeNull();
+    expect(screen.queryByText('Master sync clear')).toBeNull();
   });
 
   it('does not claim that older responses acknowledge the applied configuration', () => {
@@ -306,12 +447,18 @@ describe('NodeList configuration status', () => {
     expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node offline.');
   });
 
-  it('keeps the master pending fact for a disabled node', () => {
+  it('keeps queued work accessible when sync is paused for a disabled node', async () => {
     renderList({ ...onlineNode, enable: false, configDirty: true });
 
     expect(screen.getByText('Disabled')).toBeTruthy();
-    expect(configTag('Config sync pending').getAttribute('aria-label')).toBe(
-      'Config sync pending. Configuration is waiting to sync.',
+    const tag = configTag('Config sync paused');
+    expect(tag.getAttribute('aria-label')).toBe(
+      'Config sync paused. Configuration is waiting to sync.',
+    );
+    expect(screen.queryByText('Config sync pending')).toBeNull();
+    fireEvent.focus(tag);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(
+      'Configuration is waiting to sync.',
     );
   });
 

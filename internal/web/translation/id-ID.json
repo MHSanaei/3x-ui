@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
+      "configSyncPaused": "Sinkronisasi konfigurasi dijeda",
       "configState": {
         "title": "Konfigurasi",
         "masterSyncClear": "Sinkronisasi master kosong",

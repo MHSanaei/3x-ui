@@ -1724,6 +1724,7 @@ describe('copied XHTTP links from stored inbounds', () => {
     {},
     { hKeepAlivePeriod: 45 },
     { hKeepAlivePeriod: 0 },
+    { hKeepAlivePeriod: -1 },
     { maxConcurrency: '16-32' },
     { maxConcurrency: 8, hMaxRequestTimes: 700 },
   ])('exports only explicitly stored XMUX settings (%j)', (xmux) => {

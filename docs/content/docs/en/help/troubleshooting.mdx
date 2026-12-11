@@ -78,7 +78,8 @@ A config test checks whether the core can load the candidate. The startup check 
 The **Configuration** column separates the master's sync queue from reports received from a node:
 
 - **Master sync clear** — the master reports no configuration waiting to sync to this direct node. This does not confirm that the node applied the configuration or is running the latest configuration.
-- **Config sync pending** — the master has unconfirmed configuration; it can appear while the node is offline or disabled, or when no running Xray state is reported.
+- **Config sync pending** — the master has unconfirmed configuration; it can appear while the node is offline or when no running Xray state is reported.
+- **Config sync paused** — a disabled direct node still has configuration waiting in the master queue; synchronization can resume when it is enabled.
 - **Xray report** — an online, running Xray reported a problem, such as a held-back configuration after a failed restart. Hover or focus the tag for the reported reason; if master sync is also pending, the tooltip says so. Online sub-nodes can show reports forwarded by their parent.
 - **Unknown** — the state is unavailable, the node is disabled or offline, it is a sub-node without a running-core report, or its Xray core is stopped. A stopped core is also shown in **Status**; pending master sync remains visible separately.
 

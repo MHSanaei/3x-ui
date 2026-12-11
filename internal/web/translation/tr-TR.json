@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
+      "configSyncPaused": "Yapılandırma eşitlemesi duraklatıldı",
       "configState": {
         "title": "Yapılandırma",
         "masterSyncClear": "Ana panel eşitleme kuyruğu boş",

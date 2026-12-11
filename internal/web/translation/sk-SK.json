@@ -1376,6 +1376,7 @@
     },
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
+      "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",
       "configState": {
         "title": "Konfigurácia",
         "masterSyncClear": "Synchronizácia z hlavného panelu je čistá",

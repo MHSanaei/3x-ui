@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "配置等待同步",
+      "configSyncPaused": "配置同步已暂停",
       "configState": {
         "title": "配置",
         "masterSyncClear": "主面板同步队列为空",

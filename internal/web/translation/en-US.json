@@ -1376,6 +1376,7 @@
     },
     "nodes": {
       "configSyncPending": "Config sync pending",
+      "configSyncPaused": "Config sync paused",
       "configState": {
         "title": "Configuration",
         "masterSyncClear": "Master sync clear",
