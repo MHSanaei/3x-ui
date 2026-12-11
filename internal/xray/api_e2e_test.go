@@ -16,7 +16,7 @@ import (
 
 // TestXrayAPI_E2E exercises the gRPC hot-apply surface (outbounds, inbounds,
 // routing) against a real xray-core process. It validates the exact error
-// texts IsMissingHandlerErr/IsExistingTagErr rely on, and that replacing the
+// texts HandlerRemovalConfirmed/IsExistingTagErr rely on, and that replacing the
 // routing config keeps the api rule working.
 //
 // Skipped unless XRAY_E2E_BINARY points at an xray executable built from the
@@ -108,7 +108,7 @@ func TestXrayAPI_E2E(t *testing.T) {
 		t.Fatalf("DelOutbound: %v", err)
 	}
 	// xray's outbound manager treats removal of an unknown tag as a no-op.
-	if err := api.DelOutbound("test-out"); err != nil && !IsMissingHandlerErr(err) {
+	if err := api.DelOutbound("test-out"); err != nil || !HandlerRemovalConfirmed(err) {
 		t.Fatalf("removing a missing outbound: unexpected error %q", err)
 	}
 
@@ -133,9 +133,6 @@ func TestXrayAPI_E2E(t *testing.T) {
 	err = api.DelInbound("test-in")
 	if err == nil {
 		t.Fatal("removing a missing inbound must fail")
-	}
-	if !IsMissingHandlerErr(err) {
-		t.Fatalf("missing inbound error not matched by IsMissingHandlerErr: %q", err)
 	}
 	if !HandlerRemovalConfirmed(err) {
 		t.Fatalf("missing inbound error not confirmed by HandlerRemovalConfirmed: %q", err)

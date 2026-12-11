@@ -329,3 +329,172 @@ func TestXrayCandidateRejectionNoticesRepairedExternalFiles(t *testing.T) {
 		})
 	}
 }
+
+func serveRemovalTestRPC(t *testing.T, rpc grpc.UnaryServerInterceptor) int {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer(grpc.UnaryInterceptor(rpc))
+	command.RegisterHandlerServiceServer(server, command.UnimplementedHandlerServiceServer{})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func TestHotApplyAdvancesOnlyAfterConfirmedInboundRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reply     error
+		confirmed bool
+	}{
+		{"unavailable", status.Error(codes.Unavailable, "handler not found"), false},
+		{"unrelated unknown", status.Error(codes.Unknown, "proxy: not enough information for making a decision"), false},
+		{"already absent", status.Error(codes.Unknown, "common: not enough information for making a decision"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var adds atomic.Int32
+			ib := liveTestInbound(t)
+			port := serveRemovalTestRPC(t, func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+				switch request := req.(type) {
+				case *command.RemoveInboundRequest:
+					if request.Tag == ib.Tag {
+						return nil, tc.reply
+					}
+				case *command.AddInboundRequest:
+					adds.Add(1)
+					return &command.AddInboundResponse{}, nil
+				}
+				return nil, status.Error(codes.InvalidArgument, "unexpected handler operation")
+			})
+			base := isolationConfig(t)
+			base.InboundConfigs[0].Port = port
+			before := withInbound(base, ib)
+			ib.StreamSettings = `{"network":"ws","wsSettings":{"path":"/replacement"}}`
+			after := withInbound(base, ib)
+			process := xray.NewTestProcess(before, filepath.Join(t.TempDir(), "config.json"))
+			var failure hotApplyFailure
+			outcome, err := (&XrayService{}).applyHotConfig(process, after, &failure)
+			if tc.confirmed {
+				published := slices.ContainsFunc(process.GetConfig().InboundConfigs, func(inbound xray.InboundConfig) bool {
+					return inbound.Tag == ib.Tag && string(inbound.StreamSettings) == ib.StreamSettings
+				})
+				if err != nil || outcome != hotApplied || failure.step != "" || adds.Load() != 1 || !published {
+					t.Fatalf("confirmed removal did not apply the replacement: outcome=%s adds=%d failure=%+v err=%v",
+						outcome, adds.Load(), failure, err)
+				}
+				return
+			}
+			if outcome != hotFailed || failure.step != "remove_inbound" || !failure.uncertain ||
+				status.Code(failure.err) != status.Code(tc.reply) || adds.Load() != 0 || process.GetConfig() != before {
+				t.Fatalf("uncertain removal advanced the running state: outcome=%s adds=%d failure=%+v err=%v",
+					outcome, adds.Load(), failure, err)
+			}
+			if lost, _ := process.AuthorizationLoss(base, false); !lost {
+				t.Fatal("uncertain removal forgot the previous authorization")
+			}
+		})
+	}
+}
+
+func TestHotApplyStopsAfterUncertainOutboundRemoval(t *testing.T) {
+	var adds atomic.Int32
+	port := serveRemovalTestRPC(t, func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		switch req.(type) {
+		case *command.RemoveOutboundRequest:
+			return nil, status.Error(codes.DeadlineExceeded, "handler not found")
+		case *command.AddOutboundRequest:
+			adds.Add(1)
+			return &command.AddOutboundResponse{}, nil
+		}
+		return nil, status.Error(codes.InvalidArgument, "unexpected outbound operation")
+	})
+	api := &xray.XrayAPI{}
+	if err := api.Init(port); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+	failure := applyXrayHotDiff(api, &xray.HotDiff{
+		RemovedOutboundTags: []string{"reused"},
+		AddedOutbounds:      [][]byte{[]byte(`{"tag":"reused","protocol":"freedom"}`)},
+	})
+	if failure.step != "remove_outbound" || !failure.uncertain || status.Code(failure.err) != codes.DeadlineExceeded || adds.Load() != 0 {
+		t.Fatalf("uncertain removal must stop before the outbound add: failure=%+v adds=%d", failure, adds.Load())
+	}
+}
+
+func TestReconcileCollisionRetriesAddOnlyAfterConfirmedRemoval(t *testing.T) {
+	for _, kind := range []string{"inbound", "outbound", "user"} {
+		for _, code := range []codes.Code{codes.Unavailable, codes.Unknown} {
+			t.Run(kind+"/"+code.String(), func(t *testing.T) {
+				var adds, removals atomic.Int32
+				addReply := func(response any) (any, error) {
+					if adds.Add(1) == 1 {
+						return nil, status.Error(codes.Unknown, "existing tag or user already exists")
+					}
+					return response, nil
+				}
+				removeReply := func() (any, error) {
+					removals.Add(1)
+					msg := "common: not enough information for making a decision"
+					if kind == "user" {
+						msg = "failed to get handler: handler not found"
+					}
+					return nil, status.Error(code, msg)
+				}
+				port := serveRemovalTestRPC(t, func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+					switch request := req.(type) {
+					case *command.AddInboundRequest:
+						return addReply(&command.AddInboundResponse{})
+					case *command.AddOutboundRequest:
+						return addReply(&command.AddOutboundResponse{})
+					case *command.RemoveInboundRequest, *command.RemoveOutboundRequest:
+						return removeReply()
+					case *command.AlterInboundRequest:
+						operation, err := request.Operation.GetInstance()
+						if err != nil {
+							return nil, err
+						}
+						switch operation.(type) {
+						case *command.AddUserOperation:
+							return addReply(&command.AlterInboundResponse{})
+						case *command.RemoveUserOperation:
+							return removeReply()
+						}
+					}
+					return nil, status.Error(codes.InvalidArgument, "unexpected collision operation")
+				})
+				api := &xray.XrayAPI{}
+				if err := api.Init(port); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(api.Close)
+				ib := liveTestInbound(t)
+				process := xray.NewProcess(withInbound(isolationConfig(t), ib))
+				var err error
+				switch kind {
+				case "inbound":
+					raw := mustJSON(t, ib.GenXrayInboundConfig())
+					err = addInboundReconciling(process, api, raw, func(a *xray.XrayAPI) error { return a.AddInbound(raw) })
+				case "outbound":
+					raw := []byte(`{"tag":"reused","protocol":"freedom"}`)
+					err = addOutboundReconciling(api, raw, func(a *xray.XrayAPI) error { return a.AddOutbound(raw) })
+				case "user":
+					err = addUserReconciling(process, api, xray.UserOp{
+						Tag: ib.Tag, Protocol: string(model.VLESS), Email: "live@test",
+						User: map[string]any{"email": "live@test", "id": "7c1c1d1e-0d0a-4b6e-9d5c-2b6f1d0c9a11"},
+					})
+				}
+				wantAdds, wantCode := int32(1), codes.Unavailable
+				if code == codes.Unknown {
+					wantAdds, wantCode = 2, codes.OK
+				}
+				if adds.Load() != wantAdds || removals.Load() != 1 || status.Code(err) != wantCode {
+					t.Fatalf("adds=%d removals=%d err=%v, want adds=%d removals=1 code=%s",
+						adds.Load(), removals.Load(), err, wantAdds, wantCode)
+				}
+			})
+		}
+	}
+}

@@ -683,19 +683,6 @@ func (x *XrayAPI) TestRoute(req RouteTestRequest) (*RouteTestResult, error) {
 	}, nil
 }
 
-// IsMissingHandlerErr reports whether err is xray's response to removing a
-// handler (inbound/outbound) that does not exist — e.g. it was already
-// removed through the runtime API while the panel's config snapshot was
-// stale. Safe to treat as success for removal operations.
-func IsMissingHandlerErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") ||
-		strings.Contains(msg, "not enough information")
-}
-
 // IsMissingUserErr reports whether err is xray removing a user the inbound does
 // not hold; a missing handler fails the same call and is not one.
 func IsMissingUserErr(err error) bool {
@@ -712,13 +699,22 @@ func HandlerRemovalConfirmed(err error) bool {
 	if err == nil {
 		return true
 	}
-	reply, ok := status.FromError(err)
+	carrier, ok := errors.AsType[interface {
+		error
+		GRPCStatus() *status.Status
+	}](err)
 	if !ok {
+		return false
+	}
+	reply := carrier.GRPCStatus()
+	if reply == nil {
 		return false
 	}
 	switch reply.Code() {
 	case codes.Unknown, codes.NotFound:
-		return strings.Contains(strings.ToLower(reply.Message()), "not enough information for making a decision")
+		message := strings.ToLower(strings.TrimSpace(reply.Message()))
+		return message == "not enough information for making a decision" ||
+			message == "common: not enough information for making a decision"
 	default:
 		return false
 	}

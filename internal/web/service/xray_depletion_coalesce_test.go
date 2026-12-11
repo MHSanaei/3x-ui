@@ -862,6 +862,7 @@ func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
 		message     string
 		wantRestart bool
 	}{
+		{"successful removal", codes.OK, "", false},
 		{"confirmed unknown", codes.Unknown, "not enough information for making a decision", false},
 		{"unavailable with absence text", codes.Unavailable, "not enough information for making a decision", true},
 		{"unknown not-found text", codes.Unknown, "handler not found", true},
@@ -876,6 +877,9 @@ func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
 				if _, ok := req.(*command.RemoveInboundRequest); !ok {
 					return nil, status.Error(codes.InvalidArgument, "unexpected RPC")
 				}
+				if tc.code == codes.OK {
+					return &command.RemoveInboundResponse{}, nil
+				}
 				return nil, status.Error(tc.code, tc.message)
 			}))
 			command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
@@ -885,11 +889,26 @@ func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
 			noderuntime.SetManager(noderuntime.NewManager((&XrayService{}).LocalRuntimeDeps()))
 			t.Cleanup(func() { noderuntime.SetManager(manager) })
 
+			other := liveTestInbound(t)
+			process.PutInbound(other.GenXrayInboundConfig())
+			desired := *process.GetConfig()
+			desired.InboundConfigs = slices.DeleteFunc(slices.Clone(desired.InboundConfigs), func(row xray.InboundConfig) bool {
+				return row.Tag == inbound.Tag
+			})
 			batch := &trafficMutationBatch{localPlans: []trafficLocalApplyPlan{{
 				action: trafficDisableInbound, inbound: *inbound,
 			}}}
 			if restart := (&InboundService{}).applyTrafficMutationBatch(batch); restart != tc.wantRestart {
 				t.Fatalf("restart = %t, want %t for %s %q", restart, tc.wantRestart, tc.code, tc.message)
+			}
+			if got := hasSnapshotInbound(process.GetConfig(), inbound.Tag); got != tc.wantRestart {
+				t.Fatalf("target remains in applied snapshot = %t, want %t", got, tc.wantRestart)
+			}
+			if !hasSnapshotInbound(process.GetConfig(), other.Tag) {
+				t.Fatal("removal changed an unrelated handler")
+			}
+			if lost, _ := process.AuthorizationLoss(&desired, false); lost != tc.wantRestart {
+				t.Fatalf("target still authorized = %t, want %t", lost, tc.wantRestart)
 			}
 		})
 	}

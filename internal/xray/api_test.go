@@ -2,6 +2,7 @@ package xray
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -101,6 +102,11 @@ func TestHandlerRemovalConfirmed(t *testing.T) {
 	}{
 		{"nil", nil, true},
 		{"unknown absence", status.Error(codes.Unknown, absent), true},
+		{"normalized absence", status.Error(codes.Unknown, "  NOT ENOUGH INFORMATION FOR MAKING A DECISION  "), true},
+		{"wrapped absence", fmt.Errorf("remove handler: %w", status.Error(codes.Unknown, absent)), true},
+		{"unrelated unknown contains absence", status.Error(codes.Unknown, "proxy said: "+absent), false},
+		{"wrapper contains absence", fmt.Errorf("%s: %w", absent, status.Error(codes.Unknown, "unknown failure")), false},
+		{"unavailable not found", status.Error(codes.Unavailable, "handler not found"), false},
 		{"not-found absence", status.Error(codes.NotFound, absent), true},
 		{"plain absence text", errors.New(absent), false},
 		{"unknown not-found text", status.Error(codes.Unknown, "handler not found"), false},
