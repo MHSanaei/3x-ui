@@ -9450,7 +9450,7 @@
         "tags": [
           "Inbounds"
         ],
-        "summary": "Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Remove effective fallback rules before enabling VLESS server decryption.",
+        "summary": "Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Set clearFallbacks=true to delete this inbound’s managed fallback rows atomically when the new configuration cannot host fallbacks (Security none, non-TCP transport, or active VLESS decryption). Raw settings.fallbacks are still validated; master-push requests ignore the flag.",
         "operationId": "post_panel_api_inbounds_update_id",
         "parameters": [
           {
@@ -9460,6 +9460,15 @@
             "description": "Inbound ID.",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "clearFallbacks",
+            "in": "query",
+            "required": false,
+            "description": "Explicit destructive opt-in. Deletes only this inbound’s managed fallback rows, in the same transaction as the update, when the target configuration cannot host fallbacks. Absent or false keeps legacy behavior; node-sync pushes ignore it.",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

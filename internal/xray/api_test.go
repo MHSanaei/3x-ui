@@ -1,8 +1,13 @@
 package xray
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestRemoveUserGuardsNilHandlerClient(t *testing.T) {
@@ -85,5 +90,53 @@ func TestGetOptionalUserString_WrongTypeErrors(t *testing.T) {
 	user := map[string]any{"flow": []string{"a", "b"}}
 	if _, err := getOptionalUserString(user, "flow"); err == nil {
 		t.Fatal("expected error for non-string optional value")
+	}
+}
+
+func TestHandlerRemovalConfirmed(t *testing.T) {
+	const absent = "not enough information for making a decision"
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, true},
+		{"unknown absence", status.Error(codes.Unknown, absent), true},
+		{"normalized absence", status.Error(codes.Unknown, "  NOT ENOUGH INFORMATION FOR MAKING A DECISION  "), true},
+		{"wrapped absence", fmt.Errorf("remove handler: %w", status.Error(codes.Unknown, absent)), true},
+		{"unrelated unknown contains absence", status.Error(codes.Unknown, "proxy said: "+absent), false},
+		{"wrapper contains absence", fmt.Errorf("%s: %w", absent, status.Error(codes.Unknown, "unknown failure")), false},
+		{"unavailable not found", status.Error(codes.Unavailable, "handler not found"), false},
+		{"not-found absence", status.Error(codes.NotFound, absent), true},
+		{"plain absence text", errors.New(absent), false},
+		{"unknown not-found text", status.Error(codes.Unknown, "handler not found"), false},
+		{"unavailable", status.Error(codes.Unavailable, absent), false},
+		{"deadline", status.Error(codes.DeadlineExceeded, absent), false},
+		{"canceled", status.Error(codes.Canceled, absent), false},
+		{"permission denied", status.Error(codes.PermissionDenied, absent), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := HandlerRemovalConfirmed(tt.err); got != tt.want {
+				t.Fatalf("HandlerRemovalConfirmed(%v) = %t, want %t", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUserRemovalConfirmedRejectsTransportErrors(t *testing.T) {
+	missingUser := status.Error(codes.Unknown, "user alice@example.com not found")
+	if !UserRemovalConfirmed(missingUser) {
+		t.Fatal("explicit missing-user status must confirm removal")
+	}
+	for _, err := range []error{
+		status.Error(codes.Unavailable, "user alice@example.com not found"),
+		status.Error(codes.DeadlineExceeded, "user alice@example.com not found"),
+		status.Error(codes.PermissionDenied, "user alice@example.com not found"),
+		errors.New("user alice@example.com not found"),
+	} {
+		if UserRemovalConfirmed(err) {
+			t.Fatalf("transport/plain error %v must not confirm removal", err)
+		}
 	}
 }

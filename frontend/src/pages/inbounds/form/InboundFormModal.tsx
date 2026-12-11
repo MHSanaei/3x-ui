@@ -637,19 +637,16 @@ export default function InboundFormModal({
     }
     setSaving(true);
     try {
-      // Persist an explicit removal before the backend checks the new decryption setting.
-      if (!isFallbackHost && hasStoredFallbacks && dbInbound) {
-        if (!(await saveFallbacks(dbInbound.id))) {
-          messageApi.error(t('pages.inbounds.fallbacks.saveFailed'));
-          return;
-        }
-      }
       const existingId = mode === 'edit' ? dbInbound?.id : savedInboundId.current;
       const payload = formValuesToWirePayload(parsed.data, { omitClients: !!existingId });
+      const clearFallbacks = !isFallbackHost && hasStoredFallbacks;
       const url = existingId
         ? `/panel/api/inbounds/update/${existingId}`
         : '/panel/api/inbounds/add';
-      const msg = await HttpUtil.post(url, payload);
+      const msg =
+        existingId && clearFallbacks
+          ? await HttpUtil.post(url, payload, { params: { clearFallbacks: true } })
+          : await HttpUtil.post(url, payload);
       if (msg?.success) {
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;

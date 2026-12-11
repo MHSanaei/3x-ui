@@ -42,6 +42,9 @@ type InboundService struct {
 	// FromNodeSync marks a master push: the row was validated where the operator
 	// acted, and a node that refuses it only falls out of sync.
 	FromNodeSync bool
+	// ClearIncompatibleFallbacks is set when the operator explicitly removed the
+	// managed fallback rows while changing the inbound to an incompatible configuration.
+	ClearIncompatibleFallbacks bool
 	// MasterGuid identifies the pushing master panel when FromNodeSync is true.
 	MasterGuid string
 	// WriteOrigin specifies who initiated an inbound write for provenance transitions.
@@ -2285,8 +2288,11 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if err := validateUpdatedInboundClients(inbound.Protocol, newClients, sameProtocolClients); err != nil {
 			return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 		}
-		if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
-			return err
+		clearFallbacks := s.ClearIncompatibleFallbacks && !s.FromNodeSync && !inboundCanHostFallbacks(inbound)
+		if !clearFallbacks {
+			if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
+				return err
+			}
 		}
 		conflict, cErr := checkPortConflictTx(tx, inbound, inbound.Id)
 		if cErr != nil {
@@ -2294,6 +2300,16 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 		if conflict != nil {
 			return wirecodec.WithInboundConfigRejection(common.NewError(conflict.String()), wirecodec.InboundPortConflict)
+		}
+		removedFallbacks := false
+		if clearFallbacks {
+			result := tx.Where("master_id = ?", inbound.Id).Delete(&model.InboundFallback{})
+			if result.Error != nil {
+				return result.Error
+			}
+			// The old runtime config still has those fallbacks. Do not treat this
+			// update as a users-only change based on the now-empty database rows.
+			removedFallbacks = result.RowsAffected > 0
 		}
 		if err := s.updateClientTraffics(tx, inbound.Id, storedClients, newClients); err != nil {
 			return err
@@ -2425,7 +2441,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 						needRestart = true
 					}
 				}
-				if runtimeInbound != nil && running.Enable {
+				if runtimeInbound != nil && running.Enable && !removedFallbacks {
 					// Unbuildable means unknown running state: the rebuild below covers it.
 					runningInbound, _ = s.buildRunningInbound(tx, &running)
 				}
