@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 type SubClashService struct {
@@ -385,6 +386,9 @@ func fallbackProxyName(proxy map[string]any, idx int) string {
 }
 
 func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []map[string]any {
+	if inbound.Protocol == model.Shadowsocks && service.ValidateShadowsocksReality(inbound) != nil {
+		return nil
+	}
 	stream := s.streamData(inbound.StreamSettings)
 	// No supported Clash/Mihomo consumer imports Shadowsocks REALITY.
 	if inbound.Protocol == model.Shadowsocks && stream["security"] == "reality" {

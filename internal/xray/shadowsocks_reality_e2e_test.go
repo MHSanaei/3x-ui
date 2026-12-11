@@ -70,7 +70,7 @@ func probeStartCore(t *testing.T, bin string, cfg map[string]any, waitPort int) 
 	}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		_ = cmd.Wait()
 		if t.Failed() {
 			t.Logf("core logs:\n%s", logs.String())
 		}

@@ -129,3 +129,18 @@ func TestShadowsocksRealityHostOverrides(t *testing.T) {
 		t.Fatalf("plain Shadowsocks host overrides = %d proxies, want 3", len(proxies))
 	}
 }
+
+func TestShadowsocksRealityExportRejectsUnsafeConfig(t *testing.T) {
+	inbound := &model.Inbound{
+		Id: 1, Listen: "203.0.113.1", Port: 8443, Protocol: model.Shadowsocks,
+		Settings:       `{"method":"aes-256-gcm","password":"server-pass","network":"tcp,udp"}`,
+		StreamSettings: `{"network":"tcp","security":"reality","realitySettings":{"publicKey":"client-public","serverName":"example.com"}}`,
+	}
+	client := model.Client{Email: "user@example.com", Password: "client-pass"}
+	if outbounds := NewSubJsonService("", "", "", "", nil).getConfig(&SubService{}, inbound, client, "127.0.0.1"); len(outbounds) != 0 {
+		t.Fatalf("unsafe SS REALITY produced %d JSON configs", len(outbounds))
+	}
+	if proxies := (&SubClashService{}).getProxies(&SubService{}, inbound, client, "127.0.0.1"); len(proxies) != 0 {
+		t.Fatalf("unsafe SS REALITY produced %d Clash proxies", len(proxies))
+	}
+}

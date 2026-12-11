@@ -80,7 +80,7 @@ func ssRealityE2EStart(t *testing.T, bin string, cfg map[string]any, waitPort in
 	}
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		_ = cmd.Wait()
 		if t.Failed() {
 			t.Logf("xray logs:\n%s", logs.String())
 		}
@@ -136,6 +136,7 @@ func TestShadowsocksRealityGeneratedJSONConnects(t *testing.T) {
 	}
 	serverKey := ssRealityE2EKey(32, 1)
 	userKey := ssRealityE2EKey(32, 9)
+	otherKey := ssRealityE2EKey(32, 17)
 	privateKey, publicKey := ssRealityE2EKeys(t, bin)
 	tlsTarget := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "target")
@@ -151,7 +152,10 @@ func TestShadowsocksRealityGeneratedJSONConnects(t *testing.T) {
 			"protocol": "shadowsocks",
 			"settings": map[string]any{
 				"method": "2022-blake3-aes-256-gcm", "password": serverKey, "network": "tcp",
-				"clients": []any{map[string]any{"password": userKey, "email": "json-e2e@example.test"}},
+				"clients": []any{
+					map[string]any{"password": userKey, "email": "json-e2e@example.test"},
+					map[string]any{"password": otherKey, "email": "other@example.test"},
+				},
 			},
 			"streamSettings": json.RawMessage(serverStream),
 		}},
@@ -175,6 +179,9 @@ func TestShadowsocksRealityGeneratedJSONConnects(t *testing.T) {
 	}
 	if !bytes.Contains(configs[0], []byte(serverKey+":"+userKey)) {
 		t.Fatalf("generated JSON lost the SS2022 server/client key order: %s", configs[0])
+	}
+	if bytes.Contains(configs[0], []byte(otherKey)) {
+		t.Fatalf("generated JSON leaked another client's credential: %s", configs[0])
 	}
 
 	var clientCfg map[string]any

@@ -793,3 +793,74 @@ describe('VLESS fallback safety', () => {
     expect(screen.getByDisplayValue('8080')).toBeTruthy();
   });
 });
+
+function shadowsocksRealityInbound(network: string) {
+  return new DBInbound({
+    id: 43,
+    port: 8388,
+    listen: '',
+    protocol: 'shadowsocks',
+    remark: 'ss reality',
+    enable: true,
+    settings: { method: 'aes-256-gcm', password: 'pass', network, clients: [] },
+    streamSettings: {
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: {
+        show: false,
+        target: 'example.com:443',
+        dest: 'example.com:443',
+        xver: 0,
+        serverNames: ['example.com'],
+        privateKey: 'private',
+        shortIds: ['abcd1234'],
+        settings: { publicKey: 'public', fingerprint: 'chrome', spiderX: '/' },
+      },
+    },
+    sniffing: { enabled: false },
+    nodeId: null,
+    shareAddrStrategy: 'listen',
+    shareAddr: '',
+  });
+}
+
+describe('Shadowsocks REALITY form', () => {
+  function renderReality(network: string) {
+    const inbound = shadowsocksRealityInbound(network);
+    renderWithProviders(
+      <InboundFormModal
+        open
+        mode="edit"
+        dbInbound={inbound}
+        dbInbounds={[inbound]}
+        availableNodes={[]}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+  }
+
+  it('explains that distribution is JSON-only for a TCP listener', async () => {
+    await act(async () => {});
+    renderReality('tcp');
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    expect(screen.getByText(/distributed through the Xray JSON subscription only/)).toBeTruthy();
+  });
+
+  it('rejects an unsafe non-TCP listener before saving', async () => {
+    messageError.mockClear();
+    const post = vi.mocked(HttpUtil.post);
+    post.mockClear();
+    await act(async () => {});
+    renderReality('tcp,udp');
+    fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    expect(screen.getByText(/requires the Shadowsocks network to be TCP only/)).toBeTruthy();
+    fireEvent.click(primaryButton());
+    await waitFor(() =>
+      expect(messageError).toHaveBeenCalledWith(
+        expect.stringContaining('Shadowsocks REALITY requires'),
+      ),
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+});

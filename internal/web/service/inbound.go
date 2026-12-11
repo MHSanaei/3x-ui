@@ -895,24 +895,37 @@ func validateShadowsocksReality(inbound *model.Inbound) error {
 	if inbound == nil || inbound.Protocol != model.Shadowsocks || inbound.StreamSettings == "" {
 		return nil
 	}
-	stream, err := decodeUniqueTopLevelObject([]byte(inbound.StreamSettings), "network", "security")
+	stream, err := decodeUniqueTopLevelObject([]byte(inbound.StreamSettings), "network", "method", "security")
 	if err != nil {
 		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks streamSettings: %v", err), wirecodec.InboundValidationFailed)
 	}
 	securityRaw, hasSecurity := stream["security"]
-	if !hasSecurity {
+	if !hasSecurity || jsonNullValue(securityRaw) {
 		return nil
 	}
 	security, err := jsonStringValue(securityRaw)
 	if err != nil {
 		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks streamSettings security: %v", err), wirecodec.InboundValidationFailed)
 	}
-	if !strings.EqualFold(security, "reality") {
+	// xray-core lowercases security but does not trim it; match that exactly.
+	switch strings.ToLower(security) {
+	case "", "none", "tls":
 		return nil
+	case "reality":
+	default:
+		return wirecodec.WithInboundConfigRejection(common.NewErrorf("unknown Shadowsocks streamSettings security %q", security), wirecodec.InboundValidationFailed)
 	}
-	if networkRaw, ok := stream["network"]; ok {
-		network, err := jsonStringValue(networkRaw)
-		if err != nil || !isTCPTransport(network) {
+	// StreamConfig.Build gives Method precedence over Network; null means absent.
+	transportRaw, hasTransport := stream["method"]
+	if !hasTransport || jsonNullValue(transportRaw) {
+		transportRaw, hasTransport = stream["network"]
+		if !hasTransport || jsonNullValue(transportRaw) {
+			hasTransport = false
+		}
+	}
+	if hasTransport {
+		transport, err := jsonStringValue(transportRaw)
+		if err != nil || !isTCPTransport(transport) {
 			return wirecodec.WithInboundConfigRejection(common.NewError("Shadowsocks REALITY requires the RAW/TCP transport"), wirecodec.InboundValidationFailed)
 		}
 	}
@@ -921,8 +934,9 @@ func validateShadowsocksReality(inbound *model.Inbound) error {
 		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks settings: %v", err), wirecodec.InboundValidationFailed)
 	}
 	networkRaw, ok := settings["network"]
-	if !ok {
-		return wirecodec.WithInboundConfigRejection(common.NewError(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`), wirecodec.InboundValidationFailed)
+	if !ok || jsonNullValue(networkRaw) {
+		// NetworkList.Build defaults a nil list to TCP; absent/null is safe.
+		return nil
 	}
 	network, err := jsonStringValue(networkRaw)
 	if err != nil || !strings.EqualFold(network, "tcp") {
@@ -932,7 +946,16 @@ func validateShadowsocksReality(inbound *model.Inbound) error {
 }
 
 func isTCPTransport(network string) bool {
-	return network == "" || strings.EqualFold(network, "tcp") || strings.EqualFold(network, "raw")
+	return strings.EqualFold(network, "tcp") || strings.EqualFold(network, "raw")
+}
+
+func jsonNullValue(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// ValidateShadowsocksReality exposes the canonical admission rule to export.
+func ValidateShadowsocksReality(inbound *model.Inbound) error {
+	return validateShadowsocksReality(inbound)
 }
 
 // decodeUniqueTopLevelObject rejects duplicate watched keys so a last-wins
@@ -951,7 +974,7 @@ func decodeUniqueTopLevelObject(raw []byte, watched ...string) (map[string]json.
 	}
 	watch := make(map[string]struct{}, len(watched))
 	for _, key := range watched {
-		watch[key] = struct{}{}
+		watch[strings.ToLower(key)] = struct{}{}
 	}
 	out := make(map[string]json.RawMessage, len(watched))
 	for dec.More() {
@@ -967,13 +990,14 @@ func decodeUniqueTopLevelObject(raw []byte, watched ...string) (map[string]json.
 		if err := dec.Decode(&value); err != nil {
 			return nil, err
 		}
-		if _, ok := watch[key]; !ok {
+		canonical := strings.ToLower(key)
+		if _, ok := watch[canonical]; !ok {
 			continue
 		}
-		if _, exists := out[key]; exists {
+		if _, exists := out[canonical]; exists {
 			return nil, fmt.Errorf("ambiguous duplicate %q", key)
 		}
-		out[key] = value
+		out[canonical] = value
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, err
