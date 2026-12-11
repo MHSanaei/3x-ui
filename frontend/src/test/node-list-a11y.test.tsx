@@ -1,4 +1,5 @@
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import NodeList from '@/pages/nodes/NodeList';
@@ -39,6 +40,29 @@ function listElement(node: NodeRecord) {
 
 function renderList(node: NodeRecord = failing) {
   return renderWithProviders(listElement(node));
+}
+
+const pausedNode: NodeRecord = {
+  ...failing,
+  enable: false,
+  status: 'online',
+  lastError: '',
+  configDirty: true,
+};
+
+function TransitionHarness() {
+  const [node, setNode] = useState<NodeRecord>(pausedNode);
+  return (
+    <>
+      <button type="button" onClick={() => setNode((prev) => ({ ...prev, enable: true }))}>
+        Enable
+      </button>
+      <button type="button" onClick={() => setNode((prev) => ({ ...prev, configDirty: false }))}>
+        Acknowledge
+      </button>
+      {listElement(node)}
+    </>
+  );
 }
 
 // The error lived only in a hover tooltip and the enable switch had no name, so a
@@ -140,6 +164,7 @@ describe('NodeList configuration sync', () => {
   it('keeps offline diagnostics and the disabled switch beside the paused tag', () => {
     renderList({ ...failing, enable: false, status: 'offline', configDirty: true });
 
+    expect(screen.getByRole('img', { name: failing.lastError })).toBeTruthy();
     expect(screen.getByRole('button', { name: /^Offline/ })).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe(
       'false',
@@ -147,31 +172,22 @@ describe('NodeList configuration sync', () => {
     expect(screen.getByText('Config sync paused')).toBeTruthy();
   });
 
-  it('re-renders the same mounted row as paused, pending and clean', () => {
-    const { rerender } = renderList({
-      ...failing,
-      enable: false,
-      status: 'online',
-      lastError: '',
-      configDirty: true,
-    });
-    expect(screen.getByText('Config sync paused')).toBeTruthy();
+  it('keeps one mounted row while paused becomes pending then clean', () => {
+    renderWithProviders(<TransitionHarness />);
 
-    rerender(
-      listElement({ ...failing, enable: true, status: 'online', lastError: '', configDirty: true }),
-    );
+    const toggle = screen.getByRole('switch', { name: 'Enabled' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText('Config sync paused')).toBeTruthy();
+    expect(screen.queryByText('Config sync pending')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enable' }));
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('Config sync pending')).toBeTruthy();
     expect(screen.queryByText('Config sync paused')).toBeNull();
 
-    rerender(
-      listElement({
-        ...failing,
-        enable: true,
-        status: 'online',
-        lastError: '',
-        configDirty: false,
-      }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
+    expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
     expect(screen.queryByText('Config sync pending')).toBeNull();
     expect(screen.queryByText('Config sync paused')).toBeNull();
   });

@@ -240,8 +240,8 @@ func TestNodeConfigCapacityLeavesAccountingAdmissionAvailable(t *testing.T) {
 	}
 }
 
-// A disabled node keeps its dirty generation but must not start a config poll;
-// dispatchConfig is the single admission point every config reconcile crosses.
+// A disabled node keeps its dirty generation but must not pass scheduled config
+// admission; dispatchConfig skips it before any worker or poll state is created.
 func TestDisabledDirtyNodeConfigIsNotDispatched(t *testing.T) {
 	initNodeConfigSyncTestDB(t)
 	db := database.GetDB()
@@ -261,13 +261,17 @@ func TestDisabledDirtyNodeConfigIsNotDispatched(t *testing.T) {
 	job := NewNodeTrafficSyncJob()
 	t.Cleanup(job.Close)
 
+	job.dispatch.Lock()
 	job.dispatchConfig(mgr, []*model.Node{node}, time.Now())
+	configInFlight := job.configInFlight
+	_, admitted := job.configs[node.Id]
+	job.dispatch.Unlock()
 
-	if job.configInFlight != 0 {
-		t.Fatalf("disabled node started %d config workers", job.configInFlight)
+	if configInFlight != 0 {
+		t.Fatalf("disabled node started %d config workers", configInFlight)
 	}
-	if state, ok := job.configs[node.Id]; ok {
-		t.Fatalf("disabled node started config state %#v", state)
+	if admitted {
+		t.Fatal("disabled node was admitted to config polling")
 	}
 	var stored model.Node
 	if err := db.First(&stored, node.Id).Error; err != nil {
