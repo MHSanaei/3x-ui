@@ -123,7 +123,9 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 	needRestart := false
 	if len(attached) > 0 {
-		sub, subInserted, nr, err := s.bulkCreate(inboundSvc, attached)
+		importSvc := *s
+		importSvc.WriteOrigin = ClientWriteOriginLocalImport
+		sub, subInserted, nr, err := importSvc.bulkCreate(inboundSvc, attached)
 		if err != nil {
 			return result, needRestart, err
 		}
@@ -200,6 +202,7 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 		rec := client.ToRecord()
 		rec.LimitHwid = orphans[i].LimitHwid
+		stampNewClientProvenance(rec, ClientWriteOriginLocalImport, "", false)
 		if err := db.Create(rec).Error; err != nil {
 			skip(email, err.Error())
 			continue
