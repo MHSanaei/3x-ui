@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode, type TdHTMLAttributes } from 'react';
+import { useId, useMemo, useState, type ReactNode, type TdHTMLAttributes } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Badge,
@@ -357,6 +357,8 @@ type ConfigStatusFields = Pick<
 
 function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   const { t } = useTranslation();
+  const descriptionId = useId();
+  const [tooltipOpen, setTooltipOpen] = useState(false);
   const status = effectiveStatus(node);
   const xs = (node.xrayState || '').toLowerCase().trim();
   const reason = (node.xrayError || '').trim();
@@ -416,22 +418,35 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
     ];
   }
 
-  const ariaLabel = `${label}. ${details.join(' ')}`;
   return (
-    <Tooltip
-      trigger={['hover', 'focus', 'click']}
-      title={
-        <div>
-          {details.map((detail) => (
-            <div key={detail}>{detail}</div>
-          ))}
-        </div>
-      }
-    >
-      <Tag color={color} tabIndex={0} aria-label={ariaLabel}>
-        {label}
-      </Tag>
-    </Tooltip>
+    <>
+      <span id={descriptionId} hidden>
+        {details.join(' ')}
+      </span>
+      <Tooltip
+        id={`${descriptionId}-tooltip`}
+        trigger={['hover', 'focus', 'click']}
+        open={tooltipOpen}
+        onOpenChange={setTooltipOpen}
+        title={
+          <div>
+            {details.map((detail) => (
+              <div key={detail}>{detail}</div>
+            ))}
+          </div>
+        }
+      >
+        <Tag
+          color={color}
+          tabIndex={0}
+          role="img"
+          aria-label={label}
+          aria-describedby={tooltipOpen ? undefined : descriptionId}
+        >
+          {label}
+        </Tag>
+      </Tooltip>
+    </>
   );
 }
 

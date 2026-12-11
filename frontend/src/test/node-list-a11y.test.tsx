@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
@@ -97,7 +97,6 @@ describe('NodeList frozen errors on a disabled row', () => {
       xrayError: frozenXray,
       lastError: frozenProbe,
     });
-
     expect(screen.getByText('Disabled')).toBeTruthy();
     expect(screen.queryByRole('img', { name: `${frozenProbe} · ${frozenXray}` })).toBeNull();
     expect(screen.queryByRole('img', { name: frozenProbe })).toBeNull();
@@ -126,11 +125,60 @@ function configTag(label: string): HTMLElement {
   return screen.getByText(label);
 }
 
+function configSummary(label: string): string {
+  const status = screen.getByRole('img', { name: label });
+  const descriptionId = status.getAttribute('aria-describedby');
+  return `${label}. ${document.getElementById(descriptionId ?? '')?.textContent}`;
+}
+
 describe('NodeList configuration status', () => {
+  it('exposes report and pending details as a named, described focusable status', async () => {
+    const reason = 'config apply failed: stop timed out';
+    renderList({ ...onlineNode, xrayState: 'running', xrayError: reason, configDirty: true });
+
+    const status = screen.getByRole('img', {
+      name: 'Xray report',
+      description: `${reason} Configuration is waiting to sync.`,
+    });
+    const closedDescriptionId = status.getAttribute('aria-describedby');
+    expect(status.tabIndex).toBe(0);
+    fireEvent.focus(status);
+    expect((await screen.findByRole('tooltip')).textContent).toBe(
+      `${reason}Configuration is waiting to sync.`,
+    );
+    expect(
+      screen.getByRole('img', {
+        name: 'Xray report',
+        description: `${reason} Configuration is waiting to sync.`,
+      }),
+    ).toBe(status);
+    fireEvent.blur(status);
+    await waitFor(() => expect(status.getAttribute('aria-describedby')).toBe(closedDescriptionId));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('img', {
+          name: 'Xray report',
+          description: `${reason} Configuration is waiting to sync.`,
+        }),
+      ).toBe(status),
+    );
+  });
+
+  it('exposes paused sync and its queued work as a named, described status', () => {
+    renderList(pausedNode);
+
+    expect(
+      screen.getByRole('img', {
+        name: 'Config sync paused',
+        description: 'Configuration is waiting to sync.',
+      }),
+    ).toBeTruthy();
+  });
+
   it('scopes a clear queue to master sync without claiming runtime application', () => {
     renderList({ ...onlineNode, xrayState: 'running', configDirty: false });
 
-    expect(configTag('Master sync clear').getAttribute('aria-label')).toBe(
+    expect(configSummary('Master sync clear')).toBe(
       'Master sync clear. No configuration is waiting for master sync.',
     );
     expect(screen.queryByText('Up to date')).toBeNull();
@@ -140,16 +188,14 @@ describe('NodeList configuration status', () => {
     renderList({ ...onlineNode, xrayState: 'running' });
 
     expect(screen.queryByText('Master sync clear')).toBeNull();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe(
-      'Unknown. No sync state reported.',
-    );
+    expect(configSummary('Unknown')).toBe('Unknown. No sync state reported.');
   });
 
   it('shows the unmodified running-core report alongside pending master sync', () => {
     const reason = 'config apply failed: stop timed out';
     renderList({ ...onlineNode, xrayState: 'running', xrayError: reason, configDirty: true });
 
-    expect(configTag('Xray report').getAttribute('aria-label')).toBe(
+    expect(configSummary('Xray report')).toBe(
       `Xray report. ${reason} Configuration is waiting to sync.`,
     );
   });
@@ -180,7 +226,7 @@ describe('NodeList configuration status', () => {
     renderList({ ...onlineNode, configDirty: true });
 
     expect(screen.getByRole('button', { name: 'Online' })).toBeTruthy();
-    expect(configTag('Config sync pending').getAttribute('aria-label')).toBe(
+    expect(configSummary('Config sync pending')).toBe(
       'Config sync pending. Configuration is waiting to sync.',
     );
   });
@@ -189,7 +235,7 @@ describe('NodeList configuration status', () => {
     renderList({ ...onlineNode, xrayState: 'stop', configDirty: true });
 
     expect(screen.getByText('Online (Stopped)')).toBeTruthy();
-    expect(configTag('Config sync pending').getAttribute('aria-label')).toBe(
+    expect(configSummary('Config sync pending')).toBe(
       'Config sync pending. Configuration is waiting to sync.',
     );
   });
@@ -293,7 +339,7 @@ describe('NodeList configuration status', () => {
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBe(toggle);
     expect(screen.queryByText('Config sync pending')).toBeNull();
     expect(screen.queryByText('Config sync paused')).toBeNull();
-    expect(configTag('Master sync clear').getAttribute('aria-label')).toBe(
+    expect(configSummary('Master sync clear')).toBe(
       'Master sync clear. No configuration is waiting for master sync.',
     );
   });
@@ -301,7 +347,7 @@ describe('NodeList configuration status', () => {
   it('does not present a direct-master queue for a disabled dirty transitive node', () => {
     renderList({ ...pausedNode, transitive: true });
 
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node disabled.');
+    expect(configSummary('Unknown')).toBe('Unknown. Node disabled.');
     expect(screen.queryByText('Config sync paused')).toBeNull();
     expect(screen.queryByText('Config sync pending')).toBeNull();
     expect(screen.queryByText('Master sync clear')).toBeNull();
@@ -317,7 +363,7 @@ describe('NodeList configuration status', () => {
   it('keeps the online status affordance when the master sync queue is clear', () => {
     renderList({ ...onlineNode, xrayState: 'running', xrayError: '', configDirty: false });
 
-    expect(configTag('Master sync clear').getAttribute('aria-label')).toBe(
+    expect(configSummary('Master sync clear')).toBe(
       'Master sync clear. No configuration is waiting for master sync.',
     );
     const status = screen.getByRole('button', { name: 'Online' });
@@ -341,7 +387,7 @@ describe('NodeList configuration status', () => {
     expect(status?.className).not.toContain('node-status-healthy');
     expect(status?.querySelector('.xray-error-dot')).not.toBeNull();
     expect(screen.getByRole('img', { name: reason })).toBeTruthy();
-    expect(configTag('Xray report').getAttribute('aria-label')).toBe(
+    expect(configSummary('Xray report')).toBe(
       `Xray report. ${reason} Configuration is waiting to sync.`,
     );
   });
@@ -370,9 +416,7 @@ describe('NodeList configuration status', () => {
       xrayError: 'config apply failed: stop timed out',
     });
 
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe(
-      'Unknown. No sync state reported.',
-    );
+    expect(configSummary('Unknown')).toBe('Unknown. No sync state reported.');
     expect(screen.getByRole('img', { name: 'config apply failed: stop timed out' })).toBeTruthy();
   });
 
@@ -394,7 +438,7 @@ describe('NodeList configuration status', () => {
     renderList({ ...onlineNode, xrayState: 'stop', configDirty: false });
 
     expect(screen.getByText('Online (Stopped)')).toBeTruthy();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Stopped.');
+    expect(configSummary('Unknown')).toBe('Unknown. Stopped.');
   });
 
   it('opens the running-core report on keyboard focus', async () => {
@@ -411,7 +455,7 @@ describe('NodeList configuration status', () => {
   it('marks an offline node as unknown and explains why', () => {
     renderList({ ...failing, lastError: '' });
 
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node offline.');
+    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
   });
 
   // "unknown" is the GORM default and the unavailableDescendant fallback: the row shows
@@ -419,16 +463,14 @@ describe('NodeList configuration status', () => {
   it('does not explain a row showing Unknown with the offline reason', () => {
     renderList({ ...onlineNode, status: 'unknown' });
 
-    expect(
-      screen.getByText('Unknown', { selector: '[aria-label]' }).getAttribute('aria-label'),
-    ).toBe('Unknown. No Xray state reported.');
+    expect(configSummary('Unknown')).toBe('Unknown. No Xray state reported.');
   });
 
   it('keeps the master pending fact for an offline node', () => {
     renderList({ ...failing, lastError: '', configDirty: true });
 
     expect(screen.getByRole('button', { name: 'Offline' })).toBeTruthy();
-    expect(configTag('Config sync pending').getAttribute('aria-label')).toBe(
+    expect(configSummary('Config sync pending')).toBe(
       'Config sync pending. Configuration is waiting to sync.',
     );
   });
@@ -437,14 +479,14 @@ describe('NodeList configuration status', () => {
     renderList({ ...onlineNode, enable: false, xrayState: 'running', configDirty: false });
 
     expect(screen.getByText('Disabled')).toBeTruthy();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node disabled.');
+    expect(configSummary('Unknown')).toBe('Unknown. Node disabled.');
   });
 
   it('blames the missing probe, not the disable, when a disabled row shows Offline', () => {
     renderList({ ...failing, enable: false, lastError: '' });
 
     expect(screen.getByRole('button', { name: 'Offline' })).toBeTruthy();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node offline.');
+    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
   });
 
   it('keeps queued work accessible when sync is paused for a disabled node', async () => {
@@ -452,7 +494,7 @@ describe('NodeList configuration status', () => {
 
     expect(screen.getByText('Disabled')).toBeTruthy();
     const tag = configTag('Config sync paused');
-    expect(tag.getAttribute('aria-label')).toBe(
+    expect(configSummary(tag.textContent ?? '')).toBe(
       'Config sync paused. Configuration is waiting to sync.',
     );
     expect(screen.queryByText('Config sync pending')).toBeNull();
@@ -472,9 +514,7 @@ describe('NodeList configuration status', () => {
       configDirty: false,
     });
 
-    expect(configTag('Xray report').getAttribute('aria-label')).toBe(
-      `Xray report. ${reason} Read-only sub-node.`,
-    );
+    expect(configSummary('Xray report')).toBe(`Xray report. ${reason} Read-only sub-node.`);
   });
 
   // F1 parity: the stopped reason must resolve identically in the transitive ladder.
@@ -482,13 +522,13 @@ describe('NodeList configuration status', () => {
     renderList({ ...onlineNode, transitive: true, xrayState: 'stop' });
 
     expect(screen.getByText('Online (Stopped)')).toBeTruthy();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Stopped.');
+    expect(configSummary('Unknown')).toBe('Unknown. Stopped.');
   });
 
   it('marks a transitive sub-node without a reported Xray error as unknown', () => {
     renderList({ ...onlineNode, transitive: true, xrayState: 'running', configDirty: false });
 
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Read-only sub-node.');
+    expect(configSummary('Unknown')).toBe('Unknown. Read-only sub-node.');
   });
 
   // Heartbeat only probes enabled nodes, so a disabled sub-node keeps its last
@@ -505,7 +545,7 @@ describe('NodeList configuration status', () => {
 
     expect(screen.getByText('Disabled')).toBeTruthy();
     expect(screen.queryByText('Xray report')).toBeNull();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node disabled.');
+    expect(configSummary('Unknown')).toBe('Unknown. Node disabled.');
   });
 
   it('does not advertise the reported Xray state while a sub-node is disabled', async () => {
@@ -520,7 +560,7 @@ describe('NodeList configuration status', () => {
 
     expect(screen.getByText('Disabled')).toBeTruthy();
     const tag = configTag('Unknown');
-    expect(tag.getAttribute('aria-label')).toBe('Unknown. Node disabled.');
+    expect(configSummary(tag.textContent ?? '')).toBe('Unknown. Node disabled.');
     fireEvent.focus(tag);
     expect((await screen.findByRole('tooltip')).textContent).toBe('Node disabled.');
   });
@@ -536,7 +576,7 @@ describe('NodeList configuration status', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Offline' })).toBeTruthy();
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node offline.');
+    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
   });
 
   it('does not present a stale forwarded Xray error state in the offline status tooltip', async () => {
@@ -565,13 +605,13 @@ describe('NodeList configuration status', () => {
       configDirty: false,
     });
 
-    expect(configTag('Unknown').getAttribute('aria-label')).toBe('Unknown. Node offline.');
+    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
   });
 
   it('shows the explicit clear queue without inferring a running Xray state', () => {
     renderList({ ...onlineNode, configDirty: false });
 
-    expect(configTag('Master sync clear').getAttribute('aria-label')).toBe(
+    expect(configSummary('Master sync clear')).toBe(
       'Master sync clear. No configuration is waiting for master sync.',
     );
   });
