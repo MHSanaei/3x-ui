@@ -3147,5 +3147,10 @@
       "trafficRemaining": "3x-ui 剩余流量",
       "trafficQuotaUnset": "未配置额度"
     }
+  },
+  "unsavedChanges": {
+    "title": "未保存的更改",
+    "description": "您有尚未保存的更改。确定要离开此页面并丢弃吗？",
+    "leave": "离开"
   }
 }

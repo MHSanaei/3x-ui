@@ -3147,5 +3147,10 @@
       "trafficRemaining": "3x-ui 残りの通信量",
       "trafficQuotaUnset": "上限未設定"
     }
+  },
+  "unsavedChanges": {
+    "title": "未保存の変更",
+    "description": "保存されていない変更があります。このページを離れて破棄しますか？",
+    "leave": "離れる"
   }
 }

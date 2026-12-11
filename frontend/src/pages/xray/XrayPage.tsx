@@ -19,8 +19,10 @@ import {
 
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useUnsavedChangesGuard, type NavigationPredicate } from '@/hooks/useUnsavedChangesGuard';
 import { useXraySetting } from '@/hooks/useXraySetting';
 import type { XraySettingsValue } from '@/hooks/useXraySetting';
+import { XRAY_ROUTE_PATHS } from '@/routes/panelRoutes';
 import AppSidebar from '@/layouts/AppSidebar';
 import { JsonEditor } from '@/components/form';
 import { setMessageInstance } from '@/utils/messageBus';
@@ -86,6 +88,19 @@ export default function XrayPage() {
   const [advSettings, setAdvSettings] = useState<AdvKey>('xraySetting');
   const location = useLocation();
   const navigate = useNavigate();
+  const shouldBlockNavigation = useCallback<NavigationPredicate>(
+    ({ currentLocation, nextLocation }) =>
+      currentLocation.pathname !== nextLocation.pathname &&
+      !(
+        XRAY_ROUTE_PATHS.has(currentLocation.pathname) &&
+        XRAY_ROUTE_PATHS.has(nextLocation.pathname)
+      ),
+    [],
+  );
+  const unsavedModalHolder = useUnsavedChangesGuard({
+    dirty: !saveDisabled,
+    shouldBlock: shouldBlockNavigation,
+  });
   const pathSection =
     location.pathname === '/outbound'
       ? 'outbound'
@@ -313,6 +328,7 @@ export default function XrayPage() {
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
+      {unsavedModalHolder}
       <Layout className={pageClass}>
         <AppSidebar />
 

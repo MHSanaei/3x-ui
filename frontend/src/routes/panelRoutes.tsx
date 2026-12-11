@@ -52,6 +52,10 @@ export const PANEL_ROUTES: PanelRoute[] = [
 
 export const PANEL_ROUTE_PATHS = PANEL_ROUTES.map((route) => route.path);
 
+export const XRAY_ROUTE_PATHS = new Set(
+  PANEL_ROUTES.filter((route) => route.component === XrayPage).map((route) => route.path),
+);
+
 export const PANEL_TITLE_KEYS: Record<string, string> = Object.fromEntries(
   PANEL_ROUTES.map((route) => [route.path, route.titleKey]),
 );

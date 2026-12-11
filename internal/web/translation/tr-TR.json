@@ -3147,5 +3147,10 @@
       "trafficRemaining": "3x-ui kalan trafik",
       "trafficQuotaUnset": "Kota yapılandırılmamış"
     }
+  },
+  "unsavedChanges": {
+    "title": "Kaydedilmemiş değişiklikler",
+    "description": "Kaydedilmemiş değişiklikleriniz var. Bu sayfadan ayrılıp değişiklikleri silmek istiyor musunuz?",
+    "leave": "Ayrıl"
   }
 }
