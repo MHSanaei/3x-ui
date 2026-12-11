@@ -239,6 +239,14 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL legacy report membership scoping
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeAttachedEmailSubsetScopesCandidates|LegacyNodeReportsKeepValidAttachedEmails)$' -count=1 -v | tee /tmp/postgres-legacy-report-scope.log
+          for test in TestNodeAttachedEmailSubsetScopesCandidates TestLegacyNodeReportsKeepValidAttachedEmails; do
+            grep -q "^--- PASS: $test " /tmp/postgres-legacy-report-scope.log
+          done
+
       - name: PostgreSQL node client push ordering
         run: |
           set -o pipefail

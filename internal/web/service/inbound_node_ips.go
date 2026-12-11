@@ -497,7 +497,10 @@ func scopeNodeClientIps(db *gorm.DB, node *model.Node, trees map[string]map[stri
 		delete(allowed, panelGuid)
 	}
 	var candidates []string
-	for _, perEmail := range trees {
+	for guid, perEmail := range trees {
+		if _, ok := allowed[guid]; !ok {
+			continue
+		}
 		for email := range perEmail {
 			candidates = append(candidates, email)
 		}

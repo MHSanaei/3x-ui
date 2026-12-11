@@ -2298,8 +2298,6 @@ func reportedOwnOnlineTotal(snap *runtime.TrafficSnapshot, nodeGuid string) int 
 	return len(distinct)
 }
 
-// keepAttachedOnlineEmails cuts a node's online report to the clients linked to its inbounds,
-// once each per GUID, into fresh slices so the reported ones are not pinned.
 func snapshotOnlineEmails(snap *runtime.TrafficSnapshot) []string {
 	var emails []string
 	emails = append(emails, snap.OnlineEmails...)
@@ -2309,6 +2307,8 @@ func snapshotOnlineEmails(snap *runtime.TrafficSnapshot) []string {
 	return emails
 }
 
+// keepAttachedOnlineEmails cuts a node's online report to the clients linked to its inbounds,
+// once each per GUID, into fresh slices so the reported ones are not pinned.
 func keepAttachedOnlineEmails(snap *runtime.TrafficSnapshot, attached map[string]struct{}) {
 	keep := func(emails []string) []string {
 		var kept []string
