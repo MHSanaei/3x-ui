@@ -28,14 +28,14 @@ type XraySettingController struct {
 	XrayService                 service.XrayService
 	WarpService                 integration.WarpService
 	NordService                 integration.NordService
-	PiaService                  integration.PiaService
+	PiaService                  *integration.PiaService
 	OutboundSubscriptionService service.OutboundSubscriptionService
 	GeodataService              service.GeodataService
 }
 
 // NewXraySettingController creates a new XraySettingController and initializes its routes.
 func NewXraySettingController(g *gin.RouterGroup) *XraySettingController {
-	a := &XraySettingController{PiaService: *integration.NewPiaService()}
+	a := &XraySettingController{PiaService: integration.NewPiaService()}
 	a.initRouter(g)
 	return a
 }

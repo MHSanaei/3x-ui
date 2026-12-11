@@ -2502,7 +2502,11 @@
         "outboundUpdated": "PIA outbound updated",
         "addedServers": "Added servers",
         "alreadyAdded": "This server is already in the outbound list. Use {reset} to renew its key.",
-        "provisionFailed": "Could not build the PIA outbound. Try again."
+        "provisionFailed": "Could not build the PIA outbound. Try again.",
+        "renewalNotice": "With server credential encryption enabled, your PIA password is stored encrypted so expiring tokens renew automatically.",
+        "automaticRenewal": "Automatic renewal",
+        "renewalEnabled": "Enabled (encrypted credentials)",
+        "renewalSignIn": "Sign in again with server credential encryption enabled"
       },
       "tabBalancerSettings": "Balancer Settings",
       "tabObservatory": "Observatory",

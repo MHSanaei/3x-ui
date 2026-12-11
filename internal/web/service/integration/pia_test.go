@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,6 +78,9 @@ func TestPiaLoginStoresTokenAndHidesItFromData(t *testing.T) {
 	stored, err := svc.GetPia()
 	if err != nil || !strings.Contains(stored, "tokentokentokentoken12") {
 		t.Fatalf("token must be stored in settings: %q err=%v", stored, err)
+	}
+	if view.AutoRenew || strings.Contains(stored, "TEST-PIA-PASSWORD-MUST-NOT-LEAK") {
+		t.Fatalf("password persisted with NODE_TOKEN_ENCRYPTION off: autoRenew=%v stored=%q", view.AutoRenew, stored)
 	}
 }
 
@@ -244,8 +248,11 @@ func TestPiaLoginEncryptsTokenWhenRequired(t *testing.T) {
 	if !nodetoken.IsEncrypted(parsed.Token) {
 		t.Fatalf("token at rest is not encrypted: %q", parsed.Token)
 	}
+	if !nodetoken.IsEncrypted(parsed.Password) || strings.Contains(stored, "password-long-enough") {
+		t.Fatalf("PIA password is not encrypted at rest: %q", parsed.Password)
+	}
 	data, err := svc.GetPiaData()
-	if err != nil || data == nil || data.AccountHint != "p1****67" {
+	if err != nil || data == nil || data.AccountHint != "p1****67" || !data.AutoRenew {
 		t.Fatalf("data: %+v err=%v", data, err)
 	}
 	raw, _ := json.Marshal(data)
@@ -368,5 +375,136 @@ func TestPiaReencryptsTokenToActiveKey(t *testing.T) {
 	}
 	if strings.Contains(after, "tokentokentokentoken12") {
 		t.Fatalf("plaintext leaked after rotation: %s", after)
+	}
+}
+
+type renewingPiaAuth struct {
+	calls int
+	err   error
+}
+
+func (f *renewingPiaAuth) Authenticate(context.Context, string, []byte) (piaprotocol.Token, error) {
+	f.calls++
+	return piaprotocol.Token{Value: []byte("new-renewed-pia-token"), ExpiresAt: time.Now().Add(24 * time.Hour)}, f.err
+}
+
+type rejectFirstPiaRegistrar struct {
+	fakePiaRegistrar
+	rejected []string
+}
+
+func (f *rejectFirstPiaRegistrar) RegisterKey(ctx context.Context, server piaprotocol.WireGuardServer, token string, pub string) (piaprotocol.Registration, error) {
+	if len(f.rejected) == 0 {
+		f.rejected = append(f.rejected, token)
+		return piaprotocol.Registration{}, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "token rejected")
+	}
+	return f.fakePiaRegistrar.RegisterKey(ctx, server, token, pub)
+}
+
+func expirePiaToken(t *testing.T, svc *PiaService) {
+	t.Helper()
+	stored, err := svc.loadStored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.TokenExpiresAt = time.Now().Add(-time.Hour).Unix()
+	if err := svc.saveStored(*stored); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPiaRenewsExpiredEncryptedCredentialsOnce(t *testing.T) {
+	svc := setupPiaService(t)
+	enablePiaTokenEncryption(t)
+	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+		t.Fatal(err)
+	}
+	expirePiaToken(t, svc)
+	auth := &renewingPiaAuth{}
+	svc.Auth = auth
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			view, err := svc.GetPiaData()
+			if err != nil || view == nil || !view.AutoRenew {
+				t.Errorf("expired encrypted account did not renew: view=%+v err=%v", view, err)
+			}
+		})
+	}
+	wg.Wait()
+	if auth.calls != 1 {
+		t.Fatalf("concurrent expiry caused %d renewals, want 1", auth.calls)
+	}
+	if _, err := svc.AddKey("useast1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.Registrar.(*fakePiaRegistrar).token; got != "new-renewed-pia-token" {
+		t.Fatalf("registration used token %q, want the renewed one", got)
+	}
+	raw, _ := svc.GetPia()
+	if strings.Contains(raw, "password-long-enough") || strings.Contains(raw, "new-renewed-pia-token") {
+		t.Fatalf("renewal leaked credentials to settings: %s", raw)
+	}
+}
+
+func TestPiaRenewalFailurePreservesEncryptedAccount(t *testing.T) {
+	svc := setupPiaService(t)
+	enablePiaTokenEncryption(t)
+	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+		t.Fatal(err)
+	}
+	expirePiaToken(t, svc)
+	before, _ := svc.GetPia()
+	svc.Auth = &renewingPiaAuth{err: piaprotocol.NewError(piaprotocol.CodeAuthenticationUnavailable, "PIA unavailable")}
+	if _, err := svc.GetPiaData(); piaprotocol.CodeOf(err) != piaprotocol.CodeAuthenticationUnavailable {
+		t.Fatalf("renewal failure was hidden: %v", err)
+	}
+	if _, err := svc.AddKey("useast1"); piaprotocol.CodeOf(err) != piaprotocol.CodeAuthenticationUnavailable {
+		t.Fatalf("addKey with failed renewal: %v", err)
+	}
+	if after, _ := svc.GetPia(); before != after {
+		t.Fatal("a temporary renewal failure changed the saved account")
+	}
+	if n := svc.Registrar.(*fakePiaRegistrar).n; n != 0 {
+		t.Fatalf("failed renewal still registered %d keys with a stale token", n)
+	}
+}
+
+func TestPiaRejectedTokenIsRenewedAndRetriedOnce(t *testing.T) {
+	svc := setupPiaService(t)
+	enablePiaTokenEncryption(t)
+	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+		t.Fatal(err)
+	}
+	reg := &rejectFirstPiaRegistrar{}
+	svc.Registrar = reg
+	auth := &renewingPiaAuth{}
+	svc.Auth = auth
+	key, err := svc.AddKey("useast1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.Endpoint != "198.51.100.10:1337" {
+		t.Fatalf("endpoint %q", key.Endpoint)
+	}
+	if len(reg.rejected) != 1 || reg.rejected[0] != "tokentokentokentoken12" || auth.calls != 1 || reg.token != "new-renewed-pia-token" || reg.n != 1 {
+		t.Fatalf("want one rejection of the old token, one renewal, one retry with the new token: rejected=%v renewals=%d retryToken=%q registrations=%d", reg.rejected, auth.calls, reg.token, reg.n)
+	}
+}
+
+func TestPiaRejectedTokenWithoutSavedPasswordIsNotRetried(t *testing.T) {
+	svc := setupPiaService(t)
+	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+		t.Fatal(err)
+	}
+	reg := &rejectFirstPiaRegistrar{}
+	svc.Registrar = reg
+	auth := &renewingPiaAuth{}
+	svc.Auth = auth
+	if _, err := svc.AddKey("useast1"); piaprotocol.CodeOf(err) != piaprotocol.CodeTokenRejected {
+		t.Fatalf("token-only account must surface the rejection: %v", err)
+	}
+	if auth.calls != 0 || reg.n != 0 {
+		t.Fatalf("token-only account renewed=%d registered=%d, want 0 and 0", auth.calls, reg.n)
 	}
 }

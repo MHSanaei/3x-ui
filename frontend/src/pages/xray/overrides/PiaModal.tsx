@@ -30,6 +30,7 @@ interface PiaModalProps {
 interface PiaAccount {
   username?: string;
   accountHint?: string;
+  autoRenew?: boolean;
 }
 
 interface PiaCountry {
@@ -327,6 +328,7 @@ export default function PiaModal({
               wrapperCol={{ md: { span: 18 } }}
               className="mt-20"
             >
+              <p>{t('pages.xray.pia.renewalNotice')}</p>
               <FormField name="username" label={t('pages.xray.pia.username')}>
                 <Input placeholder={t('pages.xray.pia.username')} autoComplete="username" />
               </FormField>
@@ -353,6 +355,16 @@ export default function PiaModal({
                   <tr className="row-odd">
                     <td>{t('pages.xray.pia.account')}</td>
                     <td>{piaData.accountHint || piaData.username}</td>
+                  </tr>
+                  <tr>
+                    <td>{t('pages.xray.pia.automaticRenewal')}</td>
+                    <td data-testid="pia-auto-renew">
+                      {t(
+                        piaData.autoRenew
+                          ? 'pages.xray.pia.renewalEnabled'
+                          : 'pages.xray.pia.renewalSignIn',
+                      )}
+                    </td>
                   </tr>
                 </tbody>
               </table>

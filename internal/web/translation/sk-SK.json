@@ -2502,7 +2502,11 @@
         "outboundUpdated": "Výstup PIA bol aktualizovaný",
         "addedServers": "Pridané servery",
         "alreadyAdded": "Tento server už je v zozname výstupov. Na obnovenie jeho kľúča použite {reset}.",
-        "provisionFailed": "Nepodarilo sa vytvoriť výstup PIA. Skúste to znova."
+        "provisionFailed": "Nepodarilo sa vytvoriť výstup PIA. Skúste to znova.",
+        "renewalNotice": "Keď je zapnuté šifrovanie prihlasovacích údajov servera, heslo PIA sa ukladá šifrované, aby sa expirujúce tokeny obnovovali automaticky.",
+        "automaticRenewal": "Automatické obnovenie",
+        "renewalEnabled": "Zapnuté (šifrované prihlasovacie údaje)",
+        "renewalSignIn": "Prihláste sa znova so zapnutým šifrovaním prihlasovacích údajov servera"
       },
       "tabBalancerSettings": "Nastavenia vyvažovania",
       "tabObservatory": "Kontrola dostupnosti",

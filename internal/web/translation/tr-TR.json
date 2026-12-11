@@ -2375,7 +2375,11 @@
         "outboundUpdated": "PIA çıkışı güncellendi",
         "addedServers": "Eklenen sunucular",
         "alreadyAdded": "Bu sunucu zaten çıkış listesinde. Anahtarı yenilemek için {reset} kullanın.",
-        "provisionFailed": "PIA çıkışı oluşturulamadı. Yeniden deneyin."
+        "provisionFailed": "PIA çıkışı oluşturulamadı. Yeniden deneyin.",
+        "renewalNotice": "Sunucu kimlik bilgisi şifrelemesi etkinken PIA parolanız şifreli saklanır, böylece süresi dolan belirteçler otomatik yenilenir.",
+        "automaticRenewal": "Otomatik yenileme",
+        "renewalEnabled": "Etkin (şifreli kimlik bilgileri)",
+        "renewalSignIn": "Sunucu kimlik bilgisi şifrelemesini etkinleştirip yeniden oturum açın"
       },
       "tabBalancerSettings": "Dengeleyici Ayarları",
       "tabObservatory": "Gözlemci",
