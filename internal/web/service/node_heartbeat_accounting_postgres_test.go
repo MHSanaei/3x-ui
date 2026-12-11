@@ -863,27 +863,38 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 			t.Run(order, func(t *testing.T) {
 				db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "lock-ip.db"))
 				startSerializedWriter(t)
-				// Add a second client so detaching scheduledSharedEmail does not trigger the zero-client degraded guard.
+				// Seed keepEmail (existing IP row) and attachedMissingEmail (still attached, no IP row).
 				const keepEmail = "keep-ip-lock@fixture"
-				keepUUID := "33333333-3333-4333-8333-333333333333"
-				keepRecord := model.ClientRecord{Email: keepEmail, UUID: keepUUID, Enable: true}
-				if err := db.Create(&keepRecord).Error; err != nil {
-					t.Fatal(err)
+				const keepUUID = "33333333-3333-4333-8333-333333333333"
+				const attachedMissingEmail = "attached-missing-ip@fixture"
+				const attachedMissingUUID = "44444444-4444-4444-8444-444444444444"
+				for _, extra := range []struct {
+					email, uuid string
+					seedIP      bool
+				}{
+					{keepEmail, keepUUID, true},
+					{attachedMissingEmail, attachedMissingUUID, false},
+				} {
+					rec := model.ClientRecord{Email: extra.email, UUID: extra.uuid, Enable: true}
+					if err := db.Create(&rec).Error; err != nil {
+						t.Fatal(err)
+					}
+					if err := db.Create(&model.ClientInbound{InboundId: inbounds[0].Id, ClientId: rec.Id}).Error; err != nil {
+						t.Fatal(err)
+					}
+					if err := db.Create(&xray.ClientTraffic{InboundId: inbounds[0].Id, Email: extra.email, Enable: true, Up: 10, Down: 10}).Error; err != nil {
+						t.Fatal(err)
+					}
+					if extra.seedIP {
+						if err := db.Create(&model.InboundClientIps{
+							ClientEmail: extra.email,
+							Ips:         marshalIps(t, model.ClientIpEntry{IP: "192.0.2.1", Timestamp: time.Now().Unix() - 10}),
+						}).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
 				}
-				if err := db.Create(&model.ClientInbound{InboundId: inbounds[0].Id, ClientId: keepRecord.Id}).Error; err != nil {
-					t.Fatal(err)
-				}
-				if err := db.Create(&xray.ClientTraffic{InboundId: inbounds[0].Id, Email: keepEmail, Enable: true, Up: 10, Down: 10}).Error; err != nil {
-					t.Fatal(err)
-				}
-				if err := db.Create(&model.InboundClientIps{
-					ClientEmail: keepEmail,
-					Ips:         marshalIps(t, model.ClientIpEntry{IP: "192.0.2.1", Timestamp: time.Now().Unix() - 10}),
-				}).Error; err != nil {
-					t.Fatal(err)
-				}
-				// scheduledSharedEmail intentionally has NO inbound_client_ips row so flatNodeIPBindings takes FOR KEY SHARE OF c, ci.
-				if err := db.Model(node).Update("uptime_secs", uint64(100)).Error; err != nil {
+				if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("uptime_secs", uint64(100)).Error; err != nil {
 					t.Fatal(err)
 				}
 				sampled, err := (&NodeService{}).GetById(node.Id)
@@ -900,17 +911,26 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				// Snapshot detaches scheduledSharedEmail (triggers DELETE FROM client_inbounds) while keeping keepEmail.
-				keepSettings := fmt.Sprintf(`{"clients":[{"email":%q,"id":%q,"enable":true}]}`, keepEmail, keepUUID)
+				// Snapshot detaches scheduledSharedEmail while keeping keepEmail and attachedMissingEmail.
+				keepSettings := fmt.Sprintf(`{"clients":[{"email":%q,"id":%q,"enable":true},{"email":%q,"id":%q,"enable":true}]}`,
+					keepEmail, keepUUID, attachedMissingEmail, attachedMissingUUID)
 				snap := scheduledSharedSnapshot(inbounds, "detach-rev", 100, 100)
 				snap.Inbounds[0].Settings = keepSettings
-				snap.Inbounds[0].ClientStats = []xray.ClientTraffic{{Email: keepEmail, Up: 20, Down: 20, Enable: true}}
+				snap.Inbounds[0].ClientStats = []xray.ClientTraffic{
+					{Email: keepEmail, Up: 20, Down: 20, Enable: true},
+					{Email: attachedMissingEmail, Up: 20, Down: 20, Enable: true},
+				}
 				snap.Inbounds[1].Settings = keepSettings
-				snap.Inbounds[1].ClientStats = []xray.ClientTraffic{{Email: keepEmail, Up: 20, Down: 20, Enable: true}}
+				snap.Inbounds[1].ClientStats = []xray.ClientTraffic{
+					{Email: keepEmail, Up: 20, Down: 20, Enable: true},
+					{Email: attachedMissingEmail, Up: 20, Down: 20, Enable: true},
+				}
 
-				freshIP := marshalIps(t, model.ClientIpEntry{IP: "192.0.2.99", Timestamp: time.Now().Unix()})
+				nowSec := time.Now().Unix()
+				freshIP := marshalIps(t, model.ClientIpEntry{IP: "192.0.2.99", Timestamp: nowSec})
 				ipRows := []model.InboundClientIps{
 					{ClientEmail: keepEmail, Ips: freshIP},
+					{ClientEmail: attachedMissingEmail, Ips: freshIP},
 					{ClientEmail: scheduledSharedEmail, Ips: freshIP},
 				}
 
@@ -943,7 +963,7 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 					}
 					t.Cleanup(func() { _ = db.Callback().Delete().Remove(hook) })
 				} else {
-					// Pause IP report after flatNodeIPBindings locks c, ci, n and before commit.
+					// Pause IP report after flatNodeIPBindings locks nodes, clients, links and stages missing row.
 					if err := db.Callback().Create().After("gorm:create").Register(hook, func(tx *gorm.DB) {
 						if tx.Statement.Context.Value(nodeIPLockReportKey{}) != nil && tx.Statement.Table == "inbound_client_ips" {
 							pauseOnce.Do(func() {
@@ -963,6 +983,7 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 
 				mergeDone := make(chan error, 1)
 				ipDone := make(chan error, 1)
+				var mergeErr, ipErr error
 				var wg sync.WaitGroup
 				defer func() {
 					unblock()
@@ -971,14 +992,15 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 
 				startMerge := func() {
 					wg.Go(func() {
-						_, err := svc.MergeScheduledNodeTraffic(mergeCtx, sampled, snap, svc.BeginNodeOnlinePoll(sampled.Id),
+						_, mergeErr = svc.MergeScheduledNodeTraffic(mergeCtx, sampled, snap, svc.BeginNodeOnlinePoll(sampled.Id),
 							time.Now(), move, stamp, false, nil)
-						mergeDone <- err
+						mergeDone <- mergeErr
 					})
 				}
 				startIP := func() {
 					wg.Go(func() {
-						ipDone <- svc.MergePolledNodeClientIps(ipCtx, sampled, ipRows)
+						ipErr = svc.MergePolledNodeClientIps(ipCtx, sampled, ipRows)
+						ipDone <- ipErr
 					})
 				}
 
@@ -989,38 +1011,63 @@ func TestNodeAccountingLockOrderAndMaintenancePostgres(t *testing.T) {
 						t.Fatal(ev.Err)
 					}
 					startIP()
-					// Wait until IP reporter blocks on merge's node lock (proving no deadlock cycle).
-					_, waiterPID, _ := waitForHeartbeatCommitOrBlock(t, ctx, db, ev.PID, ipDone)
-					if waiterPID != 0 {
-						t.Logf("[%s] IP reporter pid=%d waiting cleanly on merge pid=%d", order, waiterPID, ev.PID)
+					committedFirst, waiterPID, earlyErr := waitForHeartbeatCommitOrBlock(t, ctx, db, ev.PID, ipDone)
+					if committedFirst || waiterPID == 0 {
+						t.Fatalf("[%s] expected IP reporter to wait on merge pid=%d: committedFirst=%t err=%v", order, ev.PID, committedFirst, earlyErr)
 					}
 					unblock()
 				} else {
 					startIP()
-					ev := waitNodeIPTestValue(t, ctx, paused, "IP report locked c, ci, n and staged missing row")
+					ev := waitNodeIPTestValue(t, ctx, paused, "IP report locked nodes, clients, links and staged missing row")
 					if ev.Err != nil {
 						t.Fatal(ev.Err)
 					}
 					startMerge()
-					_, waiterPID, _ := waitForHeartbeatCommitOrBlock(t, ctx, db, ev.PID, mergeDone)
-					if waiterPID != 0 {
-						t.Logf("[%s] merge pid=%d waiting cleanly on IP report pid=%d", order, waiterPID, ev.PID)
+					committedFirst, waiterPID, earlyErr := waitForHeartbeatCommitOrBlock(t, ctx, db, ev.PID, mergeDone)
+					if committedFirst || waiterPID == 0 {
+						t.Fatalf("[%s] expected merge to wait on IP reporter pid=%d: committedFirst=%t err=%v", order, ev.PID, committedFirst, earlyErr)
 					}
 					unblock()
 				}
 
 				wg.Wait()
-				for label, ch := range map[string]chan error{"merge": mergeDone, "ip": ipDone} {
-					select {
-					case err := <-ch:
-						var pgErr *pgconn.PgError
-						if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
-							t.Fatalf("%s hit PostgreSQL deadlock 40P01: %s", label, pgErr.Detail)
-						}
-						if err != nil {
-							t.Fatalf("%s failed: %v", label, err)
-						}
-					default:
+				for label, err := range map[string]error{"merge": mergeErr, "ip": ipErr} {
+					var pgErr *pgconn.PgError
+					if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+						t.Fatalf("%s hit PostgreSQL deadlock 40P01: %s", label, pgErr.Detail)
+					}
+					if err != nil {
+						t.Fatalf("%s failed: %v", label, err)
+					}
+				}
+
+				// Existing surviving IP row must keep both the prior and newly merged entries.
+				keepGot, keepExists := readClientIps(t, keepEmail)
+				if !keepExists || keepGot["192.0.2.1"] == 0 || keepGot["192.0.2.99"] == 0 {
+					t.Fatalf("[%s] surviving IP union corrupted: exists=%t got=%v", order, keepExists, keepGot)
+				}
+				if order == "merge_first" {
+					// Under early node lock, missing rows were omitted without resurrecting detached client.
+					if got, exists := readClientIps(t, scheduledSharedEmail); exists {
+						t.Fatalf("[merge_first] detached client IP resurrected: %v", got)
+					}
+					if got, exists := readClientIps(t, attachedMissingEmail); exists {
+						t.Fatalf("[merge_first] expected contended missing row omission before recovery: %v", got)
+					}
+					// Next uncontended IP report must recover the still-attached missing row and keep detached excluded.
+					if err := svc.MergePolledNodeClientIps(ctx, sampled, ipRows); err != nil {
+						t.Fatalf("[merge_first] recovery IP report failed: %v", err)
+					}
+					if got, exists := readClientIps(t, attachedMissingEmail); !exists || got["192.0.2.99"] == 0 {
+						t.Fatalf("[merge_first] still-attached missing IP did not recover: exists=%t got=%v", exists, got)
+					}
+					if got, exists := readClientIps(t, scheduledSharedEmail); exists {
+						t.Fatalf("[merge_first] detached client IP resurrected on recovery report: %v", got)
+					}
+				} else {
+					// In ip_first, IP report committed before detach; subsequent report must keep surviving rows valid.
+					if got, exists := readClientIps(t, attachedMissingEmail); !exists || got["192.0.2.99"] == 0 {
+						t.Fatalf("[ip_first] still-attached missing IP was not persisted: exists=%t got=%v", exists, got)
 					}
 				}
 			})
@@ -1492,6 +1539,86 @@ func TestNodeHeartbeatEnrollmentCancelAndProgressPostgres(t *testing.T) {
 		<-mergeDone
 		if mergeErr != nil {
 			t.Fatalf("peer A merge failed: %v", mergeErr)
+		}
+	})
+
+	t.Run("out_of_order_delayed_heartbeat_and_manual_probe_postgres", func(t *testing.T) {
+		db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "hb-order-pg.db"))
+		process := useOnlineTestProcess(t)
+		baseTS := time.Now().Unix()
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
+			"last_heartbeat": baseTS + 10, "uptime_secs": uint64(500), "latency_ms": 15,
+			"scheme": "http", "address": "127.0.0.1", "port": 2053, "base_path": "/",
+			"api_token": "token", "allow_private_address": true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		sampled, err := (&NodeService{}).GetById(node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		poll := process.BeginNodeOnlinePoll(sampled.Id)
+		poll.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
+
+		// Delayed older scheduled and manual probes must be rejected atomically without side effects.
+		for _, manual := range []bool{false, true} {
+			patch := HeartbeatPatch{
+				Status: "offline", Guid: "stale-guid", LastHeartbeat: baseTS + 5, UptimeSecs: 10, LastError: "delayed",
+			}
+			var updated bool
+			if manual {
+				updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), sampled, patch)
+			} else {
+				updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, patch)
+			}
+			if err != nil || updated {
+				t.Fatalf("manual=%t stale probe overwrote newer heartbeat: updated=%t err=%v", manual, updated, err)
+			}
+		}
+		var row model.Node
+		if err := db.Take(&row, sampled.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.Status != "online" || row.Guid != sampled.Guid || row.LastHeartbeat != baseTS+10 || row.UptimeSecs != 500 {
+			t.Fatalf("stale probe corrupted node row: %+v", row)
+		}
+		if !slices.Equal(process.GetOnlineClients(), []string{scheduledSharedEmail}) {
+			t.Fatalf("stale probe invalidated online polls: %v", process.GetOnlineClients())
+		}
+
+		// Newer observation with lower uptime is an actual reboot and must persist and invalidate.
+		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 15, UptimeSecs: 8, LatencyMs: 12,
+		})
+		if err != nil || !updated {
+			t.Fatalf("actual reboot heartbeat rejected: updated=%t err=%v", updated, err)
+		}
+		if got := process.GetOnlineClients(); len(got) != 0 {
+			t.Fatalf("actual reboot did not invalidate online polls: %v", got)
+		}
+
+		// Manual probe on an intentionally disabled node succeeds while binding matches, then fences edits.
+		if err := (&NodeService{}).SetEnable(sampled.Id, false); err != nil {
+			t.Fatal(err)
+		}
+		disabledSample, err := (&NodeService{}).GetById(sampled.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabledSample, HeartbeatPatch{
+			Status: "online", Guid: disabledSample.Guid, LastHeartbeat: baseTS + 20, LatencyMs: 9, UptimeSecs: 13,
+		})
+		if err != nil || !updated {
+			t.Fatalf("disabled node manual probe failed: updated=%t err=%v", updated, err)
+		}
+		if err := db.Model(&model.Node{}).Where("id = ?", sampled.Id).Update("address", "192.0.2.99").Error; err != nil {
+			t.Fatal(err)
+		}
+		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabledSample, HeartbeatPatch{
+			Status: "offline", LastHeartbeat: baseTS + 25, LastError: "old-endpoint",
+		})
+		if err != nil || updated {
+			t.Fatalf("stale manual probe overwrote edited disabled node: updated=%t err=%v", updated, err)
 		}
 	})
 }

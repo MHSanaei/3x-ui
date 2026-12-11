@@ -806,6 +806,20 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	if len(stamps) > 0 {
 		authority = stamps[0]
 	}
+	runFencedUsage := func() (bool, error) {
+		if replay != nil && replay.retrying {
+			return false, ErrStaleNodeAccountingSnapshot
+		}
+		metrics, lockedScope, currentScope, err := mergeFencedNodeUsage(ctx, db, sampledNode, snap, authority, poll, observedAt)
+		if err != nil {
+			return false, err
+		}
+		authority.metrics = metrics
+		if authority.matchesCleanPhase(lockedScope) {
+			authority.observedFresh(currentScope)
+		}
+		return false, nil
+	}
 	if authority != nil {
 		authority.metrics = nil
 		reset, err := authority.lockReset()
@@ -814,18 +828,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		}
 		defer reset()
 		if !authority.MayAdopt() {
-			if replay != nil && replay.retrying {
-				return false, ErrStaleNodeAccountingSnapshot
-			}
-			metrics, lockedScope, currentScope, err := mergeFencedNodeUsage(ctx, db, sampledNode, snap, authority, poll, observedAt)
-			if err != nil {
-				return false, err
-			}
-			authority.metrics = metrics
-			if authority.matchesCleanPhase(lockedScope) {
-				authority.observedFresh(currentScope)
-			}
-			return false, nil
+			return runFencedUsage()
 		}
 	}
 
@@ -872,15 +875,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			if rollbackErr != nil {
 				return false, rollbackErr
 			}
-			metrics, lockedScope, currentScope, err := mergeFencedNodeUsage(ctx, db, sampledNode, snap, authority, poll, observedAt)
-			if err != nil {
-				return false, err
-			}
-			authority.metrics = metrics
-			if authority.matchesCleanPhase(lockedScope) {
-				authority.observedFresh(currentScope)
-			}
-			return false, nil
+			return runFencedUsage()
 		}
 		readDB = tx
 		nodeLockedInTx = true
@@ -895,18 +890,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				return false, ErrIneligibleNodeSnapshot
 			}
 			if !authority.permitsConfig(nodeRow) {
-				if replay != nil && replay.retrying {
-					return false, ErrStaleNodeAccountingSnapshot
-				}
-				metrics, lockedScope, currentScope, err := mergeFencedNodeUsage(ctx, db, sampledNode, snap, authority, poll, observedAt)
-				if err != nil {
-					return false, err
-				}
-				authority.metrics = metrics
-				if authority.matchesCleanPhase(lockedScope) {
-					authority.observedFresh(currentScope)
-				}
-				return false, nil
+				return runFencedUsage()
 			}
 		}
 	}

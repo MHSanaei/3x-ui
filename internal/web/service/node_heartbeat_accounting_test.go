@@ -150,4 +150,74 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatal("SetInboundSubSortIndex did not mark node dirty")
 		}
 	})
+
+	t.Run("out_of_order_manual_and_scheduled_probes_and_disabled_manual_test", func(t *testing.T) {
+		db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "sqlite-hb-order.db"))
+		process := useOnlineTestProcess(t)
+		baseTS := time.Now().Unix()
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Updates(map[string]any{
+			"last_heartbeat": baseTS + 10, "uptime_secs": uint64(500), "scheme": "http",
+			"address": "127.0.0.1", "port": 2053, "base_path": "/", "api_token": "token", "allow_private_address": true,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		sampled, err := (&NodeService{}).GetById(node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		poll := process.BeginNodeOnlinePoll(sampled.Id)
+		poll.Publish(process, map[string][]string{sampled.Guid: {scheduledSharedEmail}}, nil, sampled.Guid, 1, time.Now(), "")
+
+		// Delayed older probes (scheduled and manual) are rejected atomically without side effects.
+		for _, manual := range []bool{false, true} {
+			patch := HeartbeatPatch{Status: "offline", Guid: "old-guid", LastHeartbeat: baseTS + 5, UptimeSecs: 2}
+			var updated bool
+			if manual {
+				updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), sampled, patch)
+			} else {
+				updated, err = (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, patch)
+			}
+			if err != nil || updated {
+				t.Fatalf("manual=%t stale probe accepted: updated=%t err=%v", manual, updated, err)
+			}
+		}
+		if !slices.Equal(process.GetOnlineClients(), []string{scheduledSharedEmail}) {
+			t.Fatalf("stale probe cleared online clients: %v", process.GetOnlineClients())
+		}
+
+		// Newer observation with lower uptime is a real reboot and invalidates online polls.
+		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: baseTS + 15, UptimeSecs: 3,
+		})
+		if err != nil || !updated {
+			t.Fatalf("reboot probe rejected: updated=%t err=%v", updated, err)
+		}
+		if got := process.GetOnlineClients(); len(got) != 0 {
+			t.Fatalf("reboot probe kept stale online clients: %v", got)
+		}
+
+		// Disabled node accepts manual probe for matching binding and rejects after endpoint change.
+		if err := (&NodeService{}).SetEnable(sampled.Id, false); err != nil {
+			t.Fatal(err)
+		}
+		disabled, err := (&NodeService{}).GetById(sampled.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabled, HeartbeatPatch{
+			Status: "online", Guid: disabled.Guid, LastHeartbeat: baseTS + 20, UptimeSecs: 8,
+		})
+		if err != nil || !updated {
+			t.Fatalf("disabled manual probe failed: updated=%t err=%v", updated, err)
+		}
+		if err := db.Model(&model.Node{}).Where("id = ?", sampled.Id).Update("port", 2099).Error; err != nil {
+			t.Fatal(err)
+		}
+		updated, err = (&NodeService{}).UpdateHeartbeatForManualProbe(t.Context(), disabled, HeartbeatPatch{
+			Status: "offline", LastHeartbeat: baseTS + 25,
+		})
+		if err != nil || updated {
+			t.Fatalf("edited disabled node accepted stale manual probe: updated=%t err=%v", updated, err)
+		}
+	})
 }

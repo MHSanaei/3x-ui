@@ -637,3 +637,145 @@ func TestNodeHeartbeatDelayedWriteRespectsEnrollmentCancelAndIndependentPeer(t *
 		t.Fatalf("stale enrollment published presence: %+v", obsA)
 	}
 }
+
+func TestNodeHeartbeatJobBoundedLanesAndStaleProbeOrder(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "hb-lanes.db"))
+	db := database.GetDB()
+	p := xray.NewTestProcess(nil, "")
+	t.Cleanup(service.SetXrayProcessForTest(p))
+	service.StartTrafficWriter()
+	t.Cleanup(service.StopTrafficWriter)
+
+	newPeer := func(guid, email string) model.Node {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+			if r.Header.Get(xray.NodeOnlineHeader) == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"success": true,
+					"obj":     map[string]any{"panelGuid": guid, "uptime": 200},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true, "obj": map[string]string{"panelGuid": guid},
+				"nodeOnline": xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+					guid: {Emails: []string{email}, Active: []string{"tag-" + guid}},
+				}},
+			})
+		}))
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := model.Node{
+			Name: guid, Enable: true, Status: "online", Guid: guid, Scheme: u.Scheme,
+			Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true,
+		}
+		if err := db.Create(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		ib := model.Inbound{UserId: 1, NodeID: &n.Id, Tag: "tag-" + guid, Enable: true}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := (&service.ClientService{}).SyncInbound(db, ib.Id, []model.Client{{Email: email, Enable: true}}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	peerA := newPeer("lane-a", "email-a")
+	peerB := newPeer("lane-b", "email-b")
+	peerC := newPeer("lane-c", "email-c")
+
+	// Occupy both bounded lanes with peerA and peerB; peerC waits queued until one lane frees.
+	blockedA, blockedB := make(chan struct{}), make(chan struct{})
+	releaseA, releaseB := make(chan struct{}), make(chan struct{})
+	unblockA := sync.OnceFunc(func() { close(releaseA) })
+	unblockB := sync.OnceFunc(func() { close(releaseB) })
+	var onceA, onceB sync.Once
+	const hook = "test:pause_bounded_lanes"
+	if err := db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table != "nodes" {
+			return
+		}
+		// Match by updated GUID so only peerA and peerB pause while peerC commits freely.
+		updates, _ := tx.Statement.Dest.(map[string]any)
+		switch updates["guid"] {
+		case peerA.Guid:
+			onceA.Do(func() {
+				close(blockedA)
+				select {
+				case <-releaseA:
+				case <-tx.Statement.Context.Done():
+					tx.AddError(tx.Statement.Context.Err())
+				}
+			})
+		case peerB.Guid:
+			onceB.Do(func() {
+				close(blockedB)
+				select {
+				case <-releaseB:
+				case <-tx.Statement.Context.Done():
+					tx.AddError(tx.Statement.Context.Err())
+				}
+			})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		unblockA()
+		unblockB()
+		_ = db.Callback().Update().Remove(hook)
+	})
+
+	j := NewNodeHeartbeatJob()
+	j.limit = 2
+	t.Cleanup(j.Close)
+	j.Run()
+
+	for name, ch := range map[string]chan struct{}{"peerA": blockedA, "peerB": blockedB} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not occupy bounded lane", name)
+		}
+	}
+	// While both lanes are occupied, peerC must remain queued (not yet fresh).
+	if obsC := p.GetNodeOnlineObservations(time.Now())[peerC.Id]; obsC.Status == "fresh" {
+		t.Fatalf("queued peerC completed while all %d lanes were occupied: %+v", j.limit, obsC)
+	}
+
+	// Free one lane: queued peerC must drain and publish fresh presence even while peerB stays paused.
+	unblockA()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if obsC := p.GetNodeOnlineObservations(time.Now())[peerC.Id]; obsC.Status == "fresh" && obsC.Synced == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if obsC := p.GetNodeOnlineObservations(time.Now())[peerC.Id]; obsC.Status != "fresh" || obsC.Synced != 1 {
+		t.Fatalf("queued peerC did not drain after one lane freed: %+v", obsC)
+	}
+	unblockB()
+	_ = db.Callback().Update().Remove(hook)
+
+	// Stale probe arriving behind a newer stored last_heartbeat must skip status callback and presence.
+	if err := db.Model(&model.Node{}).Where("id = ?", peerA.Id).Update("last_heartbeat", time.Now().Unix()+60).Error; err != nil {
+		t.Fatal(err)
+	}
+	var staleStatus atomic.Int32
+	j.probe(t.Context(), &peerA, j.generation, func(service.HeartbeatPatch) { staleStatus.Add(1) })
+	if staleStatus.Load() != 0 {
+		t.Fatalf("stale older probe emitted %d status callbacks", staleStatus.Load())
+	}
+}

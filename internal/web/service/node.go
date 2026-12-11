@@ -906,24 +906,32 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 }
 
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
-	_, err := s.updateHeartbeat(context.Background(), id, nil, p)
+	_, err := s.updateHeartbeat(context.Background(), id, nil, false, p)
 	return err
 }
 
 func (s *NodeService) UpdateHeartbeatContext(ctx context.Context, id int, p HeartbeatPatch) error {
-	_, err := s.updateHeartbeat(ctx, id, nil, p)
+	_, err := s.updateHeartbeat(ctx, id, nil, false, p)
 	return err
 }
 
-// UpdateHeartbeatForEnrollment persists telemetry only while sampled still owns the row.
+// UpdateHeartbeatForEnrollment persists scheduled telemetry while sampled stays enabled and bound.
 func (s *NodeService) UpdateHeartbeatForEnrollment(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
 	if sampled == nil {
 		return false, errors.New("sampled node is required")
 	}
-	return s.updateHeartbeat(ctx, sampled.Id, sampled, p)
+	return s.updateHeartbeat(ctx, sampled.Id, sampled, true, p)
 }
 
-func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, p HeartbeatPatch) (bool, error) {
+// UpdateHeartbeatForManualProbe persists manual test telemetry while sampled keeps its binding.
+func (s *NodeService) UpdateHeartbeatForManualProbe(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
+	if sampled == nil {
+		return false, errors.New("sampled node is required")
+	}
+	return s.updateHeartbeat(ctx, sampled.Id, sampled, false, p)
+}
+
+func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
 	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
 	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
 	var old model.Node
@@ -937,11 +945,18 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		}
 		storedToken = old.ApiToken
 		decryptToken(&old)
-		if !runtime.SameNodeEnrollment(sampled, &old) {
+		matches := runtime.SameNodeBinding(sampled, &old)
+		if requireEnabled {
+			matches = runtime.SameNodeEnrollment(sampled, &old)
+		}
+		if !matches {
+			return false, nil
+		}
+		if p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat {
 			return false, nil
 		}
 	} else if p.Guid != "" || p.Status == "online" {
-		if err := db.Select("guid", "uptime_secs", "status", "panel_version").First(&old, id).Error; err != nil {
+		if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
 			return false, err
 		}
 	}
@@ -978,7 +993,15 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		updates["guid"] = p.Guid
 	}
 	if sampled != nil {
-		res := nodeEnrollmentWhere(db, old, storedToken).Updates(updates)
+		q := nodeBindingWhere(db, old, storedToken)
+		if requireEnabled {
+			q = q.Where("enable = ?", true)
+		}
+		if p.LastHeartbeat > 0 {
+			// Reject delayed older probes atomically; equal-second updates remain allowed.
+			q = q.Where("COALESCE(last_heartbeat, 0) <= ?", p.LastHeartbeat)
+		}
+		res := q.Updates(updates)
 		if res.Error != nil {
 			return false, res.Error
 		}
@@ -1070,15 +1093,19 @@ func (s *NodeService) ClearNodeDirty(id int, dirtyAt int64) error {
 		Update("config_dirty", false).Error
 }
 
-func nodeEnrollmentWhere(db *gorm.DB, current model.Node, storedToken string) *gorm.DB {
+func nodeBindingWhere(db *gorm.DB, current model.Node, storedToken string) *gorm.DB {
 	// Compare the stored binding at write time. Heartbeat telemetry can change concurrently.
 	return db.Model(&model.Node{}).
-		Where("id = ? AND created_at = ? AND enable = ?", current.Id, current.CreatedAt, true).
+		Where("id = ? AND created_at = ? AND enable = ?", current.Id, current.CreatedAt, current.Enable).
 		Where("COALESCE(scheme, '') = ? AND COALESCE(address, '') = ? AND port = ? AND COALESCE(base_path, '') = ?",
 			current.Scheme, current.Address, current.Port, current.BasePath).
 		Where("COALESCE(api_token, '') = ? AND COALESCE(allow_private_address, false) = ?", storedToken, current.AllowPrivateAddress).
 		Where("COALESCE(tls_verify_mode, '') = ? AND COALESCE(pinned_cert_sha256, '') = ? AND COALESCE(outbound_tag, '') = ?",
 			current.TlsVerifyMode, current.PinnedCertSha256, current.OutboundTag)
+}
+
+func nodeEnrollmentWhere(db *gorm.DB, current model.Node, storedToken string) *gorm.DB {
+	return nodeBindingWhere(db, current, storedToken).Where("enable = ?", true)
 }
 
 // SetDownNotified changes the persisted notification flag for the sampled enrollment.
