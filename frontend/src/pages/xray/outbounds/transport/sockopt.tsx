@@ -13,8 +13,17 @@ import {
 
 import { ADDRESS_PORT_STRATEGY_OPTIONS } from '../outbound-form-constants';
 
+export interface DialerProxyOption {
+  value: string;
+  label: string;
+}
+
 interface SockoptFormProps {
   outboundTags?: string[];
+  // Replaces outboundTags as the choices, for dials that resolve against something else.
+  dialerProxyOptions?: DialerProxyOption[];
+  dialerProxyPlaceholder?: string;
+  dialerProxyHint?: string;
   // Only valid where outboundTags is the set the dial actually resolves against.
   warnMissingDialerProxy?: boolean;
   showDomainStrategy?: boolean;
@@ -24,6 +33,9 @@ interface SockoptFormProps {
 // this field rather than letting two controls fight over one value.
 export default function SockoptForm({
   outboundTags,
+  dialerProxyOptions,
+  dialerProxyPlaceholder,
+  dialerProxyHint,
   warnMissingDialerProxy = false,
   showDomainStrategy = true,
 }: SockoptFormProps) {
@@ -42,9 +54,12 @@ export default function SockoptForm({
     !!dialerProxy &&
     !!outboundTags &&
     !outboundTags.includes(dialerProxy);
-  const dialerProxyOptions = Array.from(
-    new Set([...(outboundTags ?? []), dialerProxy].filter(Boolean)),
-  ).map((tg) => ({ value: tg, label: tg }));
+  const knownOptions =
+    dialerProxyOptions ?? (outboundTags ?? []).map((tg) => ({ value: tg, label: tg }));
+  const selectOptions =
+    dialerProxy && !knownOptions.some((option) => option.value === dialerProxy)
+      ? [...knownOptions, { value: dialerProxy, label: dialerProxy }]
+      : knownOptions;
   return (
     <>
       <Form.Item label={t('pages.xray.outboundForm.sockopts')} htmlFor={`${uid}-sockopt`}>
@@ -64,7 +79,7 @@ export default function SockoptForm({
           <FormField
             label={t('pages.inbounds.form.dialerProxy')}
             name={['streamSettings', 'sockopt', 'dialerProxy']}
-            tooltip={t('pages.xray.outboundForm.dialerProxyHint')}
+            tooltip={dialerProxyHint ?? t('pages.xray.outboundForm.dialerProxyHint')}
             extra={
               dialerProxyMissing && (
                 <Typography.Text type="warning">
@@ -76,8 +91,11 @@ export default function SockoptForm({
             <Select
               allowClear
               showSearch
-              placeholder={t('pages.xray.outboundForm.dialerProxyPlaceholder')}
-              options={dialerProxyOptions}
+              optionFilterProp="label"
+              placeholder={
+                dialerProxyPlaceholder ?? t('pages.xray.outboundForm.dialerProxyPlaceholder')
+              }
+              options={selectOptions}
             />
           </FormField>
           {showDomainStrategy && (

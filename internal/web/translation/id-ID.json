@@ -2756,7 +2756,9 @@
         "badTag": "Tag tidak valid",
         "badVlessRoute": "Masukkan satu angka antara 0 dan 65535"
       },
-      "dragToReorder": "Seret untuk mengurutkan ulang {name}"
+      "dragToReorder": "Seret untuk mengurutkan ulang {name}",
+      "dialerProxyPlaceholder": "Pilih host untuk dirantai",
+      "dialerProxyHint": "Hubungkan host ini melalui host lain di panel ini untuk membuat rantai proxy. Pada langganan JSON, pelanggan tanpa akun pada inbound host tersebut tidak menerima host ini; tautan mentah dan Clash mengabaikan rantai dan terhubung langsung. Kosongkan untuk terhubung langsung."
     },
     "sponsors": {
       "title": "Sponsor",

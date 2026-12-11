@@ -1372,7 +1372,9 @@
         "badTag": "Invalid tag",
         "badVlessRoute": "Enter a single number between 0 and 65535"
       },
-      "dragToReorder": "Drag to reorder {name}"
+      "dragToReorder": "Drag to reorder {name}",
+      "dialerProxyPlaceholder": "Select a host to chain through",
+      "dialerProxyHint": "Dial this host through another host of this panel to build a proxy chain. In JSON subscriptions, a subscriber without an account on that host's inbound does not get this host; raw links and Clash ignore the chain and connect directly. Leave empty to connect directly."
     },
     "nodes": {
       "configSyncPending": "Config sync pending",
