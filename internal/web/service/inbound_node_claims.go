@@ -45,7 +45,7 @@ type nodeClaimInputs struct {
 	sharesSubID  map[string]struct{}
 }
 
-func readNodeClaimInputs(snap *runtime.TrafficSnapshot) nodeClaimInputs {
+func readNodeClaimInputsCached(snap *runtime.TrafficSnapshot, cache *nodeSettingsCache) nodeClaimInputs {
 	inputs := nodeClaimInputs{
 		subIDByEmail: map[string]string{},
 		refused:      map[string]string{},
@@ -57,27 +57,24 @@ func readNodeClaimInputs(snap *runtime.TrafficSnapshot) nodeClaimInputs {
 		if snapIb == nil {
 			continue
 		}
-		_, entries, ok := splitSettingsClients(snapIb.Settings)
-		if !ok {
+		raw := cache.rawMeta(snapIb.Settings)
+		if !raw.ok {
 			continue
 		}
-		for _, entry := range entries {
-			c, ok := readSettingsClient(entry)
-			if !ok || c.Email == "" {
+		for _, m := range raw.meta {
+			if !m.ok || m.email == "" {
 				continue
 			}
-			if c.Email != strings.TrimSpace(c.Email) {
-				inputs.refused[c.Email] = "its email carries surrounding white space"
+			if m.email != strings.TrimSpace(m.email) {
+				inputs.refused[m.email] = "its email carries surrounding white space"
 				continue
 			}
-			if _, seen := inputs.subIDByEmail[c.Email]; !seen {
-				var subID string
-				_ = json.Unmarshal(c.SubID, &subID)
-				inputs.subIDByEmail[c.Email] = subID
-				if first, taken := firstEmailBySub[subID]; subID != "" && taken && !strings.EqualFold(first, c.Email) {
-					inputs.sharesSubID[c.Email] = struct{}{}
-				} else if subID != "" && !taken {
-					firstEmailBySub[subID] = c.Email
+			if _, seen := inputs.subIDByEmail[m.email]; !seen {
+				inputs.subIDByEmail[m.email] = m.subID
+				if first, taken := firstEmailBySub[m.subID]; m.subID != "" && taken && !strings.EqualFold(first, m.email) {
+					inputs.sharesSubID[m.email] = struct{}{}
+				} else if m.subID != "" && !taken {
+					firstEmailBySub[m.subID] = m.email
 				}
 			}
 		}
@@ -226,31 +223,88 @@ func clientLinkScopes(tx *gorm.DB, nodeID int, ids []int) (map[int]clientLinkSco
 	return scopes, nil
 }
 
-// apply rewrites a snapshot inbound's settings to what this node may claim.
-func (c *nodeClientClaims) apply(settings string) string {
+func (c *nodeClientClaims) settingsClaim(email string) (refused bool, shared *model.ClientRecord, subID string, keepSubID bool) {
+	_, refused = c.refused[email]
+	if !refused {
+		shared = c.shared[email]
+		if shared == nil {
+			subID, keepSubID = c.storedSubID[email]
+		}
+	}
+	return
+}
+
+// applyCached rewrites a snapshot inbound's settings to what this node may claim.
+func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache) string {
 	if len(c.refused) == 0 && len(c.shared) == 0 && len(c.storedSubID) == 0 {
+		return settings
+	}
+	raw := cache.rawMeta(settings)
+	if !raw.ok {
+		return settings
+	}
+	decodedClients := cache.entryClients(settings)
+	needsRewrite := false
+	for i, m := range raw.meta {
+		if !m.ok || m.email == "" {
+			continue
+		}
+		refused, shared, _, keepSubID := c.settingsClaim(m.email)
+		if refused {
+			needsRewrite = true
+			break
+		}
+		if shared != nil {
+			var reported *model.Client
+			if i < len(decodedClients) {
+				reported = &decodedClients[i]
+			}
+			if reported == nil || sharedRecordWouldChange(shared, reported) {
+				needsRewrite = true
+				break
+			}
+		} else if keepSubID {
+			needsRewrite = true
+			break
+		}
+	}
+	if !needsRewrite {
 		return settings
 	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok {
 		return settings
 	}
+	metaAligned := len(raw.meta) == len(entries)
 	changed := false
 	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		sc, ok := readSettingsClient(entry)
-		if !ok || sc.Email == "" {
+	for i, entry := range entries {
+		var email string
+		var entryOK bool
+		if metaAligned {
+			m := raw.meta[i]
+			email, entryOK = m.email, m.ok
+		} else {
+			sc, scOK := readSettingsClient(entry)
+			email, entryOK = sc.Email, scOK
+		}
+		if !entryOK || email == "" {
 			kept = append(kept, entry)
 			continue
 		}
-		if _, refused := c.refused[sc.Email]; refused {
+		refused, shared, subID, keepSubID := c.settingsClaim(email)
+		if refused {
 			changed = true
 			continue
 		}
 		var override map[string]json.RawMessage
-		if rec, shared := c.shared[sc.Email]; shared {
-			override = sharedClientEntry(rec, entry)
-		} else if subID, keep := c.storedSubID[sc.Email]; keep {
+		if shared != nil {
+			var reported *model.Client
+			if i < len(decodedClients) {
+				reported = &decodedClients[i]
+			}
+			override = sharedClientEntryDecoded(shared, entry, reported)
+		} else if keepSubID {
 			if json.Unmarshal(entry, &override) == nil {
 				override["subId"], _ = json.Marshal(subID)
 			}
@@ -274,14 +328,17 @@ func (c *nodeClientClaims) apply(settings string) string {
 	return out
 }
 
-// sharedClientEntry is nil when the node's entry already agrees with the record on every
-// master-owned value, so an honest node's differing timestamps cause no re-push.
-func sharedClientEntry(rec *model.ClientRecord, nodeEntry json.RawMessage) map[string]json.RawMessage {
-	var reported model.Client
-	if json.Unmarshal(nodeEntry, &reported) != nil {
-		return nil
+// sharedClientEntryDecoded is nil when the node's entry already agrees with the record on
+// every master-owned value, so an honest node's differing timestamps cause no re-push.
+func sharedClientEntryDecoded(rec *model.ClientRecord, nodeEntry json.RawMessage, reported *model.Client) map[string]json.RawMessage {
+	if reported == nil {
+		var decoded model.Client
+		if json.Unmarshal(nodeEntry, &decoded) != nil {
+			return nil
+		}
+		reported = &decoded
 	}
-	if !sharedRecordWouldChange(rec, &reported) {
+	if !sharedRecordWouldChange(rec, reported) {
 		return nil
 	}
 	var fromRecord, fromNode map[string]json.RawMessage
@@ -355,21 +412,21 @@ func logOversizeNodeInbounds(nodeID int, tags map[string]string) {
 	reportedOversizeInbounds.Store(nodeID, tags)
 }
 
-// usageOnlyIn lists, lowercased as the stats merge keys them, the usage-only emails a
-// snapshot inbound's own settings carry.
-func (c *nodeClientClaims) usageOnlyIn(settings string) map[string]struct{} {
+// usageOnlyInCached lists, lowercased as the stats merge keys them, the usage-only emails
+// a snapshot inbound's own settings carry.
+func (c *nodeClientClaims) usageOnlyInCached(settings string, cache *nodeSettingsCache) map[string]struct{} {
 	out := map[string]struct{}{}
 	if len(c.usageOnly) == 0 {
 		return out
 	}
-	_, entries, ok := splitSettingsClients(settings)
-	if !ok {
+	raw := cache.rawMeta(settings)
+	if !raw.ok {
 		return out
 	}
-	for _, entry := range entries {
-		if sc, ok := readSettingsClient(entry); ok {
-			if _, only := c.usageOnly[sc.Email]; only {
-				out[strings.ToLower(sc.Email)] = struct{}{}
+	for _, m := range raw.meta {
+		if m.ok {
+			if _, only := c.usageOnly[m.email]; only {
+				out[strings.ToLower(m.email)] = struct{}{}
 			}
 		}
 	}
