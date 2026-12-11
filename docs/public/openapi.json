@@ -7870,8 +7870,7 @@
               }
             }
           }
-        },
-        "security": []
+        }
       }
     },
     "/logout": {
@@ -8028,8 +8027,7 @@
               }
             }
           }
-        },
-        "security": []
+        }
       }
     },
     "/panel/api/inbounds/list": {

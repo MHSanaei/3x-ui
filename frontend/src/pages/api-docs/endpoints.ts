@@ -234,7 +234,6 @@ export const sections: readonly Section[] = [
         body: '{\n  "username": "admin",\n  "password": "admin",\n  "twoFactorCode": "123456"\n}',
         response: '{\n  "success": true,\n  "msg": "Logged in successfully"\n}',
         errorResponse: '{\n  "success": false,\n  "msg": "Wrong username or password"\n}',
-        security: [],
       },
       {
         method: 'POST',
@@ -264,7 +263,6 @@ export const sections: readonly Section[] = [
         summary:
           'Returns whether 2FA is enabled on the panel — used by the login page to decide whether to show the OTP field.',
         response: '{\n  "success": true,\n  "obj": false\n}',
-        security: [],
       },
     ],
   },
