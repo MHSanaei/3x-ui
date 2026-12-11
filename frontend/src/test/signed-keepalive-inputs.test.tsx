@@ -131,19 +131,20 @@ describe('signed keep-alive inputs', () => {
     expect(screen.getByTestId(name).textContent).toBe('-1');
   });
 
-  it('keeps a negative value in the shared Host sockopt editor', async () => {
+  it('preserves TCP Fast Open when editing a signed Host sockopt override', async () => {
     const payload = { xraySetting: { outbounds: [{ tag: 'direct', protocol: 'freedom' }] } };
     vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', JSON.stringify(payload)));
-    const onChange = vi.fn();
+    const onChange = vi.fn<(next: string) => void>();
 
-    renderWithProviders(<HostSockoptForm value='{"tcpKeepAliveIdle":-1}' onChange={onChange} />);
+    renderWithProviders(
+      <HostSockoptForm value='{"tcpFastOpen":true,"tcpKeepAliveIdle":-1}' onChange={onChange} />,
+    );
 
     typeAndBlur('TCP keep-alive idle (s)', '-2');
 
     await vi.waitFor(() => {
-      expect(onChange).toHaveBeenCalled();
+      const last = onChange.mock.lastCall?.[0];
+      expect(JSON.parse(last ?? '{}')).toMatchObject({ tcpFastOpen: true, tcpKeepAliveIdle: -2 });
     });
-    const last = onChange.mock.calls.at(-1)?.[0] as string;
-    expect(JSON.parse(last)).toMatchObject({ tcpKeepAliveIdle: -2 });
   });
 });
