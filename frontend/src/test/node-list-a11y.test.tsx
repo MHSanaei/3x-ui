@@ -445,8 +445,8 @@ describe('NodeList configuration status', () => {
     expect(screen.getByRole('img', { name: `probe timed out · ${reason}` })).toBeTruthy();
   });
 
-  // Sanctioned behavior change (review F1): the core reported "stop", so the reason names
-  // it ("Stopped.") instead of claiming that no Xray state was reported.
+  // The core reported "stop", so the reason names it ("Stopped.")
+  // instead of claiming that no Xray state was reported.
   it('keeps the stopped status label and treats the configuration as unknown', () => {
     renderList({ ...onlineNode, xrayState: 'stop', configDirty: false });
 
@@ -531,7 +531,7 @@ describe('NodeList configuration status', () => {
     expect(screen.queryByText('Config sync pending')).toBeNull();
   });
 
-  // F1 parity: the stopped reason must resolve identically in the transitive ladder.
+  // The stopped reason must resolve identically in the transitive ladder.
   it('names the stopped core for a transitive sub-node exactly like for a direct node', () => {
     renderList({ ...onlineNode, transitive: true, xrayState: 'stop' });
 
