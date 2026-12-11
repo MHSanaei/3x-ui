@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -399,20 +402,64 @@ func (s *InboundService) PruneStaleClientIps() error {
 	return pruneStaleNodeClientIps(cutoff)
 }
 
-// nodeAttachedEmails is every client linked to one of the node's inbounds here: what a
-// node reports about any other client (online state, source IPs) is not its to report.
-func nodeAttachedEmails(db *gorm.DB, nodeID int) (map[string]struct{}, error) {
-	var emails []string
-	err := db.Table("clients").
-		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
-		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
-		Where("inbounds.node_id = ?", nodeID).
-		Distinct().Pluck("clients.email", &emails).Error
+// nodeAttachedEmailSubset checks exact reported identities in one statement.
+func nodeAttachedEmailSubset(db *gorm.DB, nodeID int, candidates []string) (map[string]struct{}, error) {
+	if len(candidates) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	postgres := db.Name() == database.DialectPostgres
+	wanted := make(map[string]struct{}, len(candidates))
+	binarySQLite := false
+	for _, email := range candidates {
+		if strings.IndexByte(email, 0) >= 0 || !utf8.ValidString(email) {
+			// PostgreSQL text cannot contain these bytes; SQLite may already store them.
+			if postgres {
+				continue
+			}
+			binarySQLite = true
+		}
+		wanted[email] = struct{}{}
+	}
+	if len(wanted) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	emails := make([]string, 0, len(wanted))
+	for email := range wanted {
+		if binarySQLite {
+			email = hex.EncodeToString([]byte(email))
+		}
+		emails = append(emails, email)
+	}
+	encoded, err := json.Marshal(emails)
+	if err != nil {
+		return nil, err
+	}
+	source := "SELECT value FROM json_each(?)"
+	switch {
+	case postgres:
+		source = "SELECT value FROM json_array_elements_text(CAST(? AS json))"
+	case binarySQLite:
+		source = "SELECT CAST(unhex(value) AS TEXT) FROM json_each(?)"
+	}
+	emails = emails[:0]
+	err = db.Table("clients").
+		Where("clients.email IN ("+source+")", string(encoded)).
+		Where(`EXISTS (
+			SELECT 1 FROM client_inbounds
+			JOIN inbounds ON inbounds.id = client_inbounds.inbound_id
+			WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = ?
+		)`, nodeID).
+		Pluck("clients.email", &emails).Error
+	if err != nil {
+		return nil, err
+	}
 	attached := make(map[string]struct{}, len(emails))
 	for _, email := range emails {
-		attached[email] = struct{}{}
+		if _, exact := wanted[email]; exact {
+			attached[email] = struct{}{}
+		}
 	}
-	return attached, err
+	return attached, nil
 }
 
 // MergeNodeClientIps merges one node's flat client-IP report, cut to the node's clients.
