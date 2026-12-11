@@ -682,3 +682,175 @@ func TestNodePresenceReplacementDoesNotDropItsFirstQueuedPoll(t *testing.T) {
 		t.Fatalf("replacement process lost the first publication: %v", live)
 	}
 }
+
+func TestNodePresenceExpiredOwnPreservesAuthorizedRelay(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "presence-relay-expiry.db"))
+	p := useOnlineTestProcess(t)
+	startSerializedWriter(t)
+	svc := &InboundService{}
+	node := model.Node{Id: 1, Name: "parent-relay", Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online", Guid: "parent"}
+	seedNodeRow(t, db, &node)
+	createNodeInboundWithClient(t, db, node.Id, "n1-own", 42521, "own-user")
+	createNodeInboundWithClient(t, db, node.Id, "child-inbound", 42522, "child-user")
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", "child-inbound").Update("origin_node_guid", "child").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	publish := func(report *xray.NodeOnlineReport, sent time.Time) NodePresenceAttempt {
+		t.Helper()
+		poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, report, sent)
+		if err != nil {
+			t.Fatalf("PublishNodePresence: %v (%+v)", err, attempt)
+		}
+		return attempt
+	}
+
+	// 1. Establish fresh baseline for own + authorized descendant.
+	baseSent := time.Now().Truncate(time.Millisecond)
+	baseAttempt := publish(&xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+		"parent": {Emails: []string{"own-user", "unattached"}, Active: []string{"own"}},
+		"child":  {AgeMs: 1000, Emails: []string{"child-user"}, Active: []string{"child-inbound"}},
+	}}, baseSent)
+	if baseAttempt.Outcome != xray.PresenceComplete {
+		t.Fatalf("baseline outcome = %s", baseAttempt.Outcome)
+	}
+	baseline := p.GetNodeOnlineObservations(time.Now())[node.Id]
+	if baseline.Status != "fresh" || baseline.ObservedAt != baseSent.UnixMilli() || baseline.Total != 2 {
+		t.Fatalf("baseline observation = %+v", baseline)
+	}
+
+	// 2. Expired complete own + unauthorized younger host must not mutate baseline or leak unauthorized origin.
+	unauth := publish(&xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+		"parent":  {AgeMs: xray.NodeOnlineMaxAge.Milliseconds(), Emails: []string{"own-user"}, Active: []string{"own"}},
+		"unbound": {AgeMs: 0, Emails: []string{"child-user"}, Active: []string{"child-inbound"}},
+	}}, time.Now())
+	if unauth.Outcome != xray.PresenceExpired {
+		t.Fatalf("expired own + unauthorized host outcome = %s, want %s", unauth.Outcome, xray.PresenceExpired)
+	}
+	if after := p.GetNodeOnlineObservations(time.Now())[node.Id]; after != baseline {
+		t.Fatalf("expired own + unauthorized host mutated baseline: got=%+v want=%+v", after, baseline)
+	}
+	if total := p.GetNodeOnlineTotals()[node.Id]; total != 2 {
+		t.Fatalf("expired own + unauthorized host mutated own total: %d", total)
+	}
+	if forwarded := p.NodeOnlineReport("master", time.Now(), 30_000); len(forwarded.Hosts["unbound"].Emails) != 0 {
+		t.Fatalf("unauthorized host leaked into relay report: %+v", forwarded)
+	}
+
+	// 3. Expired complete own before prepare + fresh authorized descendant keeps only descendant live.
+	preExp := publish(&xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+		"parent":  {AgeMs: xray.NodeOnlineMaxAge.Milliseconds(), Emails: []string{"own-user"}, Active: []string{"own"}},
+		"child":   {AgeMs: 2000, Emails: []string{"child-user"}, Active: []string{"child-inbound"}},
+		"unbound": {AgeMs: 0, Emails: []string{"own-user"}, Active: []string{"own"}},
+	}}, time.Now())
+	if preExp.Outcome != xray.PresenceExpired {
+		t.Fatalf("expired complete own + fresh child outcome = %s, want %s", preExp.Outcome, xray.PresenceExpired)
+	}
+	if live := p.GetOnlineClients(); !slices.Equal(live, []string{"child-user"}) {
+		t.Fatalf("live clients after pre-prepare own expiry = %v, want [child-user]", live)
+	}
+	if act := p.GetMergedActiveInboundTrees(); len(act) != 1 || !slices.Equal(act["child"], []string{"child-inbound"}) {
+		t.Fatalf("active trees after pre-prepare own expiry = %+v", act)
+	}
+	if _, leaked := p.GetNodeOnlineTotals()[node.Id]; leaked {
+		t.Fatalf("stale own total stayed live with fresh child: %+v", p.GetNodeOnlineTotals())
+	}
+	if view := p.GetNodeOnlineObservations(time.Now())[node.Id]; view.Status != "stale" || view.Failure != "unavailable" || view.ObservedAt != baseline.ObservedAt || view.Total != baseline.Total {
+		t.Fatalf("display observation after pre-prepare own expiry = %+v", view)
+	}
+	relayed := p.NodeOnlineReport("master", time.Now(), 30_000)
+	if _, leakedParent := relayed.Hosts["parent"]; leakedParent {
+		t.Fatalf("expired parent leaked into relayed report: %+v", relayed)
+	}
+	if _, leakedUnbound := relayed.Hosts["unbound"]; leakedUnbound {
+		t.Fatalf("unauthorized origin leaked into relayed report: %+v", relayed)
+	}
+	if childHost, ok := relayed.Hosts["child"]; !ok || childHost.AgeMs < 2000 || !slices.Equal(childHost.Emails, []string{"child-user"}) {
+		t.Fatalf("authorized child relay missing or refreshed: %+v", relayed)
+	}
+
+	// 4. Expired complete own while queued + fresh authorized child preserves child without own data.
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	holder := make(chan error, 1)
+	go func() {
+		holder <- submitTrafficWriteBackground(func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	waitTrafficWriterSignal(t, entered, "holder did not acquire writer")
+
+	queuedPoll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type pubRes struct {
+		attempt NodePresenceAttempt
+		err     error
+	}
+	queuedCh := make(chan pubRes, 1)
+	go func() {
+		a, e := svc.PublishNodePresence(t.Context(), &node, queuedPoll, node.Guid, &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+			"parent": {AgeMs: xray.NodeOnlineMaxAge.Milliseconds() - 60, Emails: []string{"own-user"}, Active: []string{"own"}},
+			"child":  {AgeMs: 1000, Emails: []string{"child-user"}, Active: []string{"child-inbound"}},
+		}}, time.Now())
+		queuedCh <- pubRes{a, e}
+	}()
+	for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < 1 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	time.Sleep(80 * time.Millisecond)
+	unblock()
+	qRes := <-queuedCh
+	if err := waitTrafficWriterErr(t, holder); err != nil {
+		t.Fatal(err)
+	}
+	if qRes.err != nil || qRes.attempt.Outcome != xray.PresenceExpired {
+		t.Fatalf("queued own expiry + fresh child = %+v, err=%v", qRes.attempt, qRes.err)
+	}
+	if live := p.GetOnlineClients(); !slices.Equal(live, []string{"child-user"}) {
+		t.Fatalf("live clients after queued own expiry = %v, want [child-user]", live)
+	}
+	if _, leaked := p.GetNodeOnlineTotals()[node.Id]; leaked {
+		t.Fatalf("stale own total stayed live after queued expiry: %+v", p.GetNodeOnlineTotals())
+	}
+
+	// 5. Missing own + fresh child -> unavailable; partial own + fresh child -> partial; true empty -> complete zero.
+	missing := publish(&xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+		"child": {AgeMs: 500, Emails: []string{"child-user"}, Active: []string{"child-inbound"}},
+	}}, time.Now())
+	if missing.Outcome != xray.PresenceUnavailable {
+		t.Fatalf("missing own + fresh child = %s, want %s", missing.Outcome, xray.PresenceUnavailable)
+	}
+	if _, leaked := p.GetNodeOnlineTotals()[node.Id]; leaked {
+		t.Fatal("missing own leaked live own total")
+	}
+
+	partial := publish(&xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+		"parent": {Emails: []string{"own-user"}, Active: []string{"own", xray.PartialInboundActivityTag}},
+		"child":  {AgeMs: 500, Emails: []string{"child-user"}, Active: []string{"child-inbound"}},
+	}}, time.Now())
+	if partial.Outcome != xray.PresencePartial {
+		t.Fatalf("partial own + fresh child = %s, want %s", partial.Outcome, xray.PresencePartial)
+	}
+
+	emptySent := time.Now().Truncate(time.Millisecond)
+	empty := publish(&xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+		"parent": {Emails: []string{}, Active: []string{}},
+	}}, emptySent)
+	if empty.Outcome != xray.PresenceComplete {
+		t.Fatalf("true empty own = %s, want %s", empty.Outcome, xray.PresenceComplete)
+	}
+	if view := p.GetNodeOnlineObservations(time.Now())[node.Id]; view.Status != "fresh" || view.Total != 0 || view.ObservedAt != emptySent.UnixMilli() {
+		t.Fatalf("true empty observation = %+v", view)
+	}
+	if act, ok := p.GetMergedActiveInboundTrees()["parent"]; !ok || act == nil || len(act) != 0 {
+		t.Fatalf("true empty active slice lost: %#v (ok=%t)", act, ok)
+	}
+}

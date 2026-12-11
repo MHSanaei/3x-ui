@@ -488,5 +488,10 @@ func TestNodeHeartbeatPresenceSplitBudgetAndSourceDeadline(t *testing.T) {
 		if !j.broadcast {
 			t.Fatal("completed presence publication did not mark websocket view dirty")
 		}
+		j.broadcast = false
+		j.recordPresenceAttempt(&n, j.generation, service.NodePresenceAttempt{Phase: "publish", Outcome: xray.PresenceExpired})
+		if !j.broadcast {
+			t.Fatal("expired presence attempt with relay/display update did not mark websocket view dirty")
+		}
 	})
 }

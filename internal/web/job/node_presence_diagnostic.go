@@ -114,7 +114,7 @@ func (j *NodeHeartbeatJob) recordPresenceAttempt(n *model.Node, generation uint6
 		j.dispatch.Unlock()
 		return
 	}
-	if a.Outcome == xray.PresenceComplete || a.Outcome == xray.PresencePartial || a.Outcome == xray.PresenceUnavailable {
+	if a.Outcome == xray.PresenceComplete || a.Outcome == xray.PresencePartial || a.Outcome == xray.PresenceUnavailable || a.Outcome == xray.PresenceExpired {
 		j.broadcast = true
 	}
 	level, state := h.presence.observe(now, a)

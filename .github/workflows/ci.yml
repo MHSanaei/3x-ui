@@ -413,6 +413,7 @@ jobs:
             TestNodePresenceSurvivesPostgresAccountingFailure
             TestNodePresenceWriterFence
             TestNodePresenceFairAdmissionAndHardening
+            TestNodePresenceExpiredOwnPreservesAuthorizedRelay
             TestNodePresenceReplacementDoesNotDropItsFirstQueuedPoll
             TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting
           )

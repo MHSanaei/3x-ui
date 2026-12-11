@@ -113,9 +113,6 @@ func (poll NodeOnlinePoll) publishPresenceLocked(p *Process, tree, active map[st
 	id := poll.nodeID
 	now := time.Now()
 	expired := !observedAt.IsZero() && now.Sub(observedAt) >= nodeOnlineFreshFor
-	if failure == "" && expired {
-		return PresenceExpired
-	}
 	freshTree, freshActive, freshTimes, liveAt := filterFreshPresenceHosts(tree, active, hostTimes, now)
 	if expired && len(freshTimes) == 0 {
 		return PresenceExpired

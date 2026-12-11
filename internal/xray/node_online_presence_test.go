@@ -84,17 +84,20 @@ func TestNodePresencePublicationOutcomes(t *testing.T) {
 	baseline := p.GetNodeOnlineObservations(freshNow)[1]
 	past := freshNow.Add(-NodeOnlineMaxAge)
 
-	// An aged-out complete report must return PresenceExpired before mutating trees or observations.
-	expiredTree := map[string][]string{"peer": {"old"}, "relay": {"live"}}
-	expiredTimes := map[string]time.Time{"peer": past, "relay": freshNow}
-	if got := next.PublishPresence(p, expiredTree, active, "peer", 9, freshNow, expiredTimes, false); got != PresenceExpired {
-		t.Fatalf("expired at publication = %s", got)
+	// An aged-out own-only report must return PresenceExpired without mutating trees or observations.
+	expiredTree := map[string][]string{"peer": {"old"}}
+	expiredTimes := map[string]time.Time{"peer": past}
+	if got := next.PublishPresence(p, expiredTree, active, "peer", 9, past, expiredTimes, false); got != PresenceExpired {
+		t.Fatalf("expired own-only at publication = %s", got)
 	}
 	if view := p.GetNodeOnlineObservations(freshNow)[1]; view != baseline {
-		t.Fatalf("expired report mutated prior observation: got=%+v want=%+v", view, baseline)
+		t.Fatalf("expired own-only report mutated prior observation: got=%+v want=%+v", view, baseline)
 	}
 	if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "current" {
-		t.Fatalf("expired report mutated live tree: %+v", live)
+		t.Fatalf("expired own-only report mutated live tree: %+v", live)
+	}
+	if total := p.GetNodeOnlineTotals()[1]; total != 1 {
+		t.Fatalf("expired own-only report mutated live own total: %d", total)
 	}
 	// Capability fencing must remain active even after an expired modern report.
 	legacyPoll := p.BeginNodeOnlinePoll(1)
@@ -117,24 +120,38 @@ func TestNodePresencePublicationOutcomes(t *testing.T) {
 	if len(mergedActive["relay"]) != 1 || mergedActive["relay"][0] != "in-2" {
 		t.Fatalf("fresh relayed host missing from active tree: %+v", mergedActive)
 	}
-	for _, own := range []struct {
+	// Both complete and partial expired own reports preserve a fresh authorized relay without leaking own data.
+	for _, tc := range []struct {
+		name    string
 		at      time.Time
+		partial bool
 		outcome NodePresenceOutcome
-	}{{past, PresenceExpired}, {time.Time{}, PresenceUnavailable}} {
+	}{
+		{"complete_expired_own", past, false, PresenceExpired},
+		{"partial_expired_own", past, true, PresenceExpired},
+		{"missing_own", time.Time{}, true, PresenceUnavailable},
+	} {
 		poll := p.BeginNodeOnlinePresencePoll(1)
-		relayTree := map[string][]string{"relay": {"new-relay"}}
+		relayTree := map[string][]string{"peer": {"stale-own"}, "relay": {"new-relay"}}
+		relayActive := map[string][]string{"peer": {"in-1"}, "relay": {"in-2"}}
 		relayTimes := map[string]time.Time{"relay": freshNow}
-		if got := poll.PublishPresence(p, relayTree, map[string][]string{"relay": {"in-2"}}, "peer", 9, own.at, relayTimes, true); got != own.outcome {
-			t.Fatalf("relay-only publication with own sample at %v = %s", own.at, got)
+		if !tc.at.IsZero() {
+			relayTimes["peer"] = tc.at
+		}
+		if got := poll.PublishPresence(p, relayTree, relayActive, "peer", 9, tc.at, relayTimes, tc.partial); got != tc.outcome {
+			t.Fatalf("%s = %s, want %s", tc.name, got, tc.outcome)
 		}
 		if _, found := p.GetNodeOnlineTotals()[1]; found {
-			t.Fatal("fresh relay kept an expired or missing own total live")
+			t.Fatalf("%s: fresh relay kept an expired or missing own total live", tc.name)
 		}
 		if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "new-relay" {
-			t.Fatalf("fresh relay identities lost or contaminated: %v", live)
+			t.Fatalf("%s: fresh relay identities lost or contaminated: %v", tc.name, live)
+		}
+		if act := p.GetMergedActiveInboundTrees(); len(act) != 1 || len(act["relay"]) != 1 || act["relay"][0] != "in-2" {
+			t.Fatalf("%s: active inbound tree = %+v", tc.name, act)
 		}
 		if after := p.GetNodeOnlineObservations(freshNow)[1]; after.ObservedAt != baseline.ObservedAt || after.Total != baseline.Total || after.Failure != "unavailable" {
-			t.Fatalf("partial relay did not retain the last-known own observation: %+v", after)
+			t.Fatalf("%s: did not retain last-known own observation: %+v", tc.name, after)
 		}
 		next = poll
 	}
