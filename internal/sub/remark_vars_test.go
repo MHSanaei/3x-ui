@@ -215,12 +215,13 @@ func hostRemarkService(template string) (*SubService, *model.Inbound, model.Clie
 	return s, inbound, client
 }
 
-// With no template configured, genHostRemark falls back to the inbound remark,
-// host and email joined by "-".
-func TestGenHostRemark_NoTemplate_Fallback(t *testing.T) {
+// With no global template the host remark is the whole config name — the host
+// row owns the name of the config it serves; an empty remark keeps the
+// inbound-email fallback.
+func TestGenHostRemark_NoTemplate_HostRemarkIsTheName(t *testing.T) {
 	s, inbound, client := hostRemarkService("")
-	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "DE-Relay-john@example.com" {
-		t.Fatalf("genHostRemark = %q, want %q", got, "DE-Relay-john@example.com")
+	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "Relay" {
+		t.Fatalf("genHostRemark = %q, want the host remark alone", got)
 	}
 	if got := s.genHostRemark(inbound, client, "", ""); got != "DE-john@example.com" {
 		t.Fatalf("genHostRemark (no host remark) = %q, want %q", got, "DE-john@example.com")
@@ -297,8 +298,8 @@ func TestGenHostRemark_VariableHostRemarkIsTheName(t *testing.T) {
 	if got := s.genHostRemark(inbound, client, "✅ {{USERNAME}} | ⏳ {{DAYS_LEFT}}d", ""); got != "✅ john@example.com | ⏳ 10d" {
 		t.Fatalf("variable host remark = %q, want %q", got, "✅ john@example.com | ⏳ 10d")
 	}
-	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "DE-Relay-john@example.com" {
-		t.Fatalf("plain host remark = %q, want %q", got, "DE-Relay-john@example.com")
+	if got := s.genHostRemark(inbound, client, "Relay", ""); got != "Relay" {
+		t.Fatalf("plain host remark = %q, want the remark alone", got)
 	}
 	if got := s.genHostRemark(inbound, client, "{{TELEGRAM_ID}}", ""); got != "DE-john@example.com" {
 		t.Fatalf("empty expansion = %q, want %q", got, "DE-john@example.com")

@@ -48,8 +48,8 @@ func TestGetSubs_WireGuardAdvertisesHostEndpoints(t *testing.T) {
 	}
 	parts := splitLinkLines(strings.Join(links, "\n"))
 	want := []struct{ host, remark string }{
-		{"wg.example.com:443", "wg-in-CDN-A-" + email},
-		{"wg2.example.com:51820", "wg-in-CDN-B-" + email},
+		{"wg.example.com:443", "CDN-A"},
+		{"wg2.example.com:51820", "CDN-B"},
 	}
 	if len(parts) != len(want) {
 		t.Fatalf("links = %d, want %d: %v", len(parts), len(want), parts)
@@ -86,7 +86,7 @@ func TestGetSubs_AmneziaWGAdvertisesHostEndpoint(t *testing.T) {
 		t.Fatalf("links = %d, want 1: %v", len(parts), parts)
 	}
 	conf := decodeAmneziaWGSubLink(t, parts[0])
-	for _, line := range []string{"Endpoint = awg.example.com:8443", "# awg-in-CDN-" + email, "PrivateKey = " + clientPriv} {
+	for _, line := range []string{"Endpoint = awg.example.com:8443", "# CDN", "PrivateKey = " + clientPriv} {
 		if !strings.Contains(conf, line) {
 			t.Fatalf("config missing %q\n%s", line, conf)
 		}

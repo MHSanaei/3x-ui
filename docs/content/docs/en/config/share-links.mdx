@@ -75,10 +75,12 @@ expand to the tokens above: `{USERNAME}` (the email), `{DATA_USAGE}` /
 `{DATA_LEFT}` / `{DATA_LIMIT}`, `{DATA_*_BYTES}`, and `{UPLOAD}` / `{DOWNLOAD}`.
 
 A host row's own remark accepts the same variables and fills them in per client.
-It follows the same rules as the global template: usage tokens render once (the
-client's first body link) and are stripped from later links, QR/display views
-and the info node, and segments that would show `∞` for an unlimited client are
-dropped.
+With no global template set, the host remark **is the config name as written** —
+the host row owns the name of the config it serves; add `{{USERNAME}}` to
+distinguish clients on the same host. It follows the same rules as the global
+template: usage tokens render once (the client's first body link) and are
+stripped from later links, QR/display views and the info node, and segments
+that would show `∞` for an unlimited client are dropped.
 
 <Callout type="info">
   Usage tokens (traffic, days, status) appear in the subscription **body** but

@@ -744,7 +744,7 @@ func (s *SubService) expandHostRemark(hostRemark string, ctx remarkContext, remo
 }
 
 // genHostRemark builds one host endpoint's remark for a client: template-driven
-// with a global template, otherwise a variable host remark is the config name.
+// with a global template, otherwise the host remark itself is the config name.
 func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, hostRemark string, transport string) string {
 	if s.remarkTemplate != "" {
 		return s.genTemplatedRemark(inbound, client, hostRemark, transport)
@@ -755,7 +755,7 @@ func (s *SubService) genHostRemark(inbound *model.Inbound, client model.Client, 
 		remove = displayRemoveTokens
 	}
 	expanded := s.expandHostRemark(hostRemark, ctx, remove)
-	if expanded != hostRemark && strings.TrimSpace(expanded) != "" {
+	if strings.TrimSpace(expanded) != "" {
 		return expanded
 	}
 	return fallbackRemark(inbound.Remark, expanded, client.Email)
