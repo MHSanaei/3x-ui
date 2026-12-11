@@ -393,3 +393,105 @@ func TestNodeHeartbeatRenegotiatesPresenceWithoutRestart(t *testing.T) {
 		t.Fatalf("legacy snapshot overrode the restored presence source: %+v", got)
 	}
 }
+
+func TestNodeHeartbeatPresenceSplitBudgetAndSourceDeadline(t *testing.T) {
+	t.Run("publish_context_caps_at_source_age", func(t *testing.T) {
+		sent := time.Now()
+		nearExpired := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+			"peer": {AgeMs: xray.NodeOnlineMaxAge.Milliseconds() - 300},
+		}}
+		ctx, cancel := presencePublishContext(t.Context(), sent, nearExpired, nodeHeartbeatPresencePublishTimeout)
+		defer cancel()
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("publish context missing deadline")
+		}
+		want := sent.Add(300 * time.Millisecond)
+		if deadline.After(want.Add(5 * time.Millisecond)) {
+			t.Fatalf("publish deadline %v exceeded original source expiry %v", deadline, want)
+		}
+		// Fresh report gets the full publish budget independent of the 1.5s HTTP budget.
+		fresh := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+			"peer": {AgeMs: 0},
+		}}
+		freshCtx, cancelFresh := presencePublishContext(t.Context(), sent, fresh, nodeHeartbeatPresencePublishTimeout)
+		defer cancelFresh()
+		freshDeadline, ok := freshCtx.Deadline()
+		if !ok || time.Until(freshDeadline) <= nodeHeartbeatPresenceTimeout {
+			t.Fatalf("fresh report did not receive separate publish budget: remaining=%v", time.Until(freshDeadline))
+		}
+	})
+
+	t.Run("slow_http_still_publishes_with_fresh_budget", func(t *testing.T) {
+		dbtest.InitDB(t, filepath.Join(t.TempDir(), "split-budget.db"))
+		db := database.GetDB()
+		p := xray.NewTestProcess(nil, "")
+		t.Cleanup(service.SetXrayProcessForTest(p))
+		service.StartTrafficWriter()
+		t.Cleanup(service.StopTrafficWriter)
+
+		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set(xray.NodeOnlineHeader, xray.NodeOnlineVersion)
+			if r.Header.Get(xray.NodeOnlineHeader) == "" {
+				_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"peer"}}`))
+				return
+			}
+			// Simulate an HTTP response consuming ~150ms before publication begins.
+			select {
+			case <-time.After(150 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true, "obj": map[string]string{"panelGuid": "peer"},
+				"nodeOnline": xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+					"peer": {AgeMs: 200, Emails: []string{"present"}, Active: []string{"test"}},
+				}},
+			})
+		}))
+		t.Cleanup(peer.Close)
+		u, err := url.Parse(peer.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := model.Node{Enable: true, Status: "online", Guid: "peer", Scheme: u.Scheme, Address: u.Hostname(), Port: port, BasePath: "/", ApiToken: "fixture", AllowPrivateAddress: true}
+		if err := db.Create(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+		ib := model.Inbound{UserId: 1, NodeID: &n.Id, Tag: "test", Enable: true}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := (&service.ClientService{}).SyncInbound(db, ib.Id, []model.Client{{Email: "present", Enable: true}}); err != nil {
+			t.Fatal(err)
+		}
+		j := NewNodeHeartbeatJob()
+		t.Cleanup(j.Close)
+		j.generation = database.ConnectionGeneration()
+		j.health[n.Id] = &nodeHealth{enrollment: &n, ctx: t.Context(), cancel: func() {}}
+
+		if patch := j.probe(t.Context(), &n, j.generation, nil); patch.Status != "online" {
+			t.Fatalf("probe failed: %+v", patch)
+		}
+		obs := p.GetNodeOnlineObservations(time.Now())[n.Id]
+		if obs.Status != "fresh" || obs.Synced != 1 || obs.Total != 1 {
+			t.Fatalf("split-budget presence observation = %+v", obs)
+		}
+		if age := time.Since(time.UnixMilli(obs.ObservedAt)); age < 200*time.Millisecond {
+			t.Fatalf("original source AgeMs was bumped instead of preserved: age=%v", age)
+		}
+		if !j.broadcast {
+			t.Fatal("completed presence publication did not mark websocket view dirty")
+		}
+		j.broadcast = false
+		j.recordPresenceAttempt(&n, j.generation, service.NodePresenceAttempt{Phase: "publish", Outcome: xray.PresenceExpired})
+		if !j.broadcast {
+			t.Fatal("expired presence attempt with relay/display update did not mark websocket view dirty")
+		}
+	})
+}
