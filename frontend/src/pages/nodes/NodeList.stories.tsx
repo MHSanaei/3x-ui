@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, within } from 'storybook/test';
+import { expect, fireEvent, within } from 'storybook/test';
 import { ConfigProvider } from 'antd';
 import { useState } from 'react';
 import type { NodeRecord } from '@/schemas/node';
@@ -15,6 +15,14 @@ const counts = {
   onlineCount: 210,
 };
 const noop = () => {};
+
+function chooseStatusFilter(doc: Document, label: string) {
+  const option = Array.from(doc.querySelectorAll('.ant-select-item-option')).find(
+    (item) => !item.closest('.ant-select-dropdown-hidden') && item.textContent?.trim() === label,
+  );
+  if (!option) throw new Error(`status filter option not found: ${label}`);
+  fireEvent.click(option);
+}
 
 function Fixture({ rtl }: { rtl?: boolean }) {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -75,6 +83,7 @@ function Fixture({ rtl }: { rtl?: boolean }) {
       name: 'Standby',
       status: 'online',
       enable: false,
+      configDirty: true,
       telemetry: { sampledAt: now, cpuPct: 100, tcpCount: 9 },
     },
   ];
@@ -111,6 +120,9 @@ export const Desktop: Story = {
     const canvas = within(canvasElement);
     await expect(canvas.getByText('7,100')).toBeVisible();
     await expect(canvas.getByRole('img', { name: '210 Online' })).toBeVisible();
+    const standby = canvas.getByRole('row', { name: /Standby/ });
+    await expect(within(standby).getByText('Config sync paused')).toBeVisible();
+    await expect(within(standby).queryByText('Config sync pending')).toBeNull();
     const edge = canvas.getByRole('row', { name: /Finland edge/ });
     const link = within(edge).getByRole('link', { name: 'Open' });
     await expect(link).toHaveAttribute('href', 'https://[2001:db8::3]:2053/edge/');
@@ -131,6 +143,20 @@ export const Desktop: Story = {
       }
       container.style.width = '';
     }
+    const narrow = canvas.getByRole('region', { name: 'Nodes' });
+    narrow.style.width = '360px';
+    await expect(narrow.scrollWidth).toBeLessThanOrEqual(narrow.clientWidth + 1);
+    narrow.style.width = '';
+    const filter = canvas.getByRole('combobox', { name: 'Status' });
+    fireEvent.mouseDown(filter);
+    chooseStatusFilter(canvasElement.ownerDocument, 'Disabled');
+    await expect(canvas.getByRole('rowheader', { name: 'Standby' })).toBeVisible();
+    await expect(canvas.queryByText('Finland edge')).toBeNull();
+    await expect(
+      within(canvas.getByRole('row', { name: /Standby/ })).getByText('Config sync paused'),
+    ).toBeVisible();
+    fireEvent.mouseDown(filter);
+    chooseStatusFilter(canvasElement.ownerDocument, 'All statuses');
     await userEvent.type(input, 'Frankfurt');
     await expect(canvas.queryByText('Finland edge')).toBeNull();
     await expect(canvas.getByRole('rowheader', { name: 'Frankfurt' })).toBeVisible();
@@ -138,4 +164,13 @@ export const Desktop: Story = {
   },
 };
 
-export const RTL: Story = { args: { rtl: true }, globals: { theme: 'light' } };
+export const RTL: Story = {
+  args: { rtl: true },
+  globals: { theme: 'light' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const standby = canvas.getByRole('row', { name: /Standby/ });
+    await expect(within(standby).getByText('Config sync paused')).toBeVisible();
+    await expect(within(standby).queryByText('Config sync pending')).toBeNull();
+  },
+};

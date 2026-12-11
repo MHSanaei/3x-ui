@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "Очікується синхронізація конфігурації",
+      "configSyncPaused": "Синхронізацію конфігурації призупинено",
       "restartXray": "Перезапустити Xray",
       "restartPanel": "Перезапустити панель",
       "restartConfirmTitle": "Перезапустити {name}?",

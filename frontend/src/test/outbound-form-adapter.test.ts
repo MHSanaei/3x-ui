@@ -819,6 +819,7 @@ describe('outbound-form-adapter: xhttp xmux toggle', () => {
           maxConnections: '1',
           hMaxRequestTimes: '1',
           hMaxReusableSecs: '1',
+          hKeepAlivePeriod: -2,
         },
       },
     },
@@ -847,6 +848,7 @@ describe('outbound-form-adapter: xhttp xmux toggle', () => {
       maxConnections: '1',
       hMaxRequestTimes: '1',
       hMaxReusableSecs: '1',
+      hKeepAlivePeriod: -2,
     });
   });
 

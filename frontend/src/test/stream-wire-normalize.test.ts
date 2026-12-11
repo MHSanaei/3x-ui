@@ -609,6 +609,58 @@ describe('inbound formValuesToWirePayload integration', () => {
   });
 });
 
+describe('signed keep-alive wire payloads', () => {
+  it('saves negative inbound sockopt and XMUX values as exact numbers', () => {
+    const values = {
+      remark: 'signed',
+      enable: true,
+      port: 443,
+      listen: '0.0.0.0',
+      tag: 'signed-443',
+      expiryTime: 0,
+      sniffing: { enabled: false },
+      up: 0,
+      down: 0,
+      total: 0,
+      trafficReset: 'never',
+      lastTrafficResetTime: 0,
+      nodeId: null,
+      protocol: 'vless',
+      settings: { clients: [], decryption: 'none' },
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: {
+          path: '/app',
+          mode: 'auto',
+          enableXmux: true,
+          xmux: { hKeepAlivePeriod: -1 },
+        },
+        sockopt: { tcpKeepAliveIdle: -1, tcpKeepAliveInterval: -2 },
+      },
+    } as unknown as InboundFormValues;
+
+    const stream = JSON.parse(formValuesToWirePayload(values).streamSettings) as {
+      sockopt: Record<string, unknown>;
+      xhttpSettings: { xmux: Record<string, unknown> };
+    };
+    expect(stream.sockopt.tcpKeepAliveIdle).toBe(-1);
+    expect(stream.sockopt.tcpKeepAliveInterval).toBe(-2);
+    expect(stream.xhttpSettings.xmux.hKeepAlivePeriod).toBe(-1);
+  });
+
+  it('saves a negative outbound sockopt value as an exact number', () => {
+    const wire = outboundToWire({
+      protocol: 'freedom',
+      tag: 'direct',
+      settings: {},
+      streamSettings: { sockopt: { tcpKeepAliveIdle: -1 } },
+    } as Parameters<typeof outboundToWire>[0]);
+
+    expect(wire.streamSettings).toMatchObject({ sockopt: { tcpKeepAliveIdle: -1 } });
+  });
+});
+
 describe('freedom outbound sockopt wire payload', () => {
   it('preserves happyEyeballs on direct freedom outbound', () => {
     const wire = outboundToWire({
@@ -637,5 +689,24 @@ describe('freedom outbound sockopt wire payload', () => {
         },
       },
     });
+  });
+});
+
+describe('signed keep-alive normalization', () => {
+  it('keeps negative sockopt values and drops only exact zeros', () => {
+    expect(
+      normalizeSockoptForWire({ tcpKeepAliveIdle: -1, tcpKeepAliveInterval: -2 }),
+    ).toMatchObject({ tcpKeepAliveIdle: -1, tcpKeepAliveInterval: -2 });
+    expect(
+      normalizeSockoptForWire({ tcpKeepAliveIdle: 0, tcpKeepAliveInterval: 0 }),
+    ).toBeUndefined();
+  });
+
+  it.each(['inbound', 'outbound'] as const)('keeps a signed XMUX period on %s', (side) => {
+    const out = normalizeXhttpForWire(
+      { path: '/up', enableXmux: true, xmux: { hKeepAlivePeriod: -1 } },
+      side,
+    );
+    expect(out.xmux).toMatchObject({ hKeepAlivePeriod: -1 });
   });
 });

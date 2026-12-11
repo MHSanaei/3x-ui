@@ -1249,6 +1249,7 @@
     },
     "nodes": {
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
+      "configSyncPaused": "Yapılandırma eşitlemesi duraklatıldı",
       "restartXray": "Xray yeniden başlat",
       "restartPanel": "Paneli yeniden başlat",
       "restartConfirmTitle": "{name} yeniden başlatılsın mı?",
