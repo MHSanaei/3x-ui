@@ -641,7 +641,7 @@ export function useInbounds(summaryMode = false) {
 
   const loadLastOnline = useCallback(() => {
     void queryClient
-      .fetchQuery({ queryKey: keys.clients.lastOnline(), queryFn: fetchLastOnlineMap })
+      .query({ queryKey: keys.clients.lastOnline(), queryFn: fetchLastOnlineMap })
       .catch(() => {});
   }, [queryClient]);
 

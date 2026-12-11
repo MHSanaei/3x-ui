@@ -13625,6 +13625,59 @@
         }
       }
     },
+    "/panel/api/clients/retireReplica": {
+      "post": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Conditionally retire an unattached master-owned replica matching the frozen original identity and master GUID.",
+        "operationId": "post_panel_api_clients_retireReplica",
+        "description": "Internal node-sync endpoint. Requires the authenticated node push header and verifies durable upstream ownership, frozen client identity, zero surviving memberships, and runtime absence before retiring the replica row. Independently owned, imported, locally claimed, changed, or attached clients are retained with a typed conflict outcome.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "email": "alice@example.com",
+                "identity": "<sha256-hex>",
+                "masterGuid": "<master-panel-guid>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "retireOutcome": "applied",
+                    "nodePending": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/clients/{email}/attach": {
       "post": {
         "tags": [
@@ -14460,6 +14513,89 @@
                   "success": true,
                   "obj": {
                     "deleted": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/unattachedAudit": {
+      "get": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Read-only bounded keyset audit of unattached client records classified by durable provenance.",
+        "operationId": "get_panel_api_clients_unattachedAudit",
+        "description": "Returns redacted per-client provenance diagnostics (no raw emails or credentials) and aggregate reason counts, separating unknown historical unattached rows from proven managed replicas, sync-orphan marks, and explicit local/imported records.",
+        "parameters": [
+          {
+            "name": "afterId",
+            "in": "query",
+            "required": false,
+            "description": "Keyset cursor returning unattached clients with id greater than afterId.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum items to return per page (default 200, max 1000).",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "includeSummary",
+            "in": "query",
+            "required": false,
+            "description": "Include aggregate classification counts and retirement diagnostics (defaults to true when afterId is 0, false on subsequent pages).",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "items": [],
+                    "nextCursor": 0,
+                    "hasMore": false,
+                    "summary": {
+                      "totalUnattached": 0,
+                      "enabledCount": 0,
+                      "withTrafficCount": 0,
+                      "countsByClass": {
+                        "confirmed_managed_replica": 0,
+                        "sync_orphan_marked": 0,
+                        "explicit_local_or_import": 0,
+                        "unknown_historical": 0
+                      },
+                      "countsByReason": {},
+                      "formerPeerTracked": 0,
+                      "pendingReplicaRetirements": 0,
+                      "quarantinedRetirementsByReason": {}
+                    }
                   }
                 }
               }

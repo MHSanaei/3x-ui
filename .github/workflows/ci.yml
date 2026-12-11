@@ -239,6 +239,14 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL legacy report membership scoping
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeAttachedEmailSubsetScopesCandidates|LegacyNodeReportsKeepValidAttachedEmails)$' -count=1 -v | tee /tmp/postgres-legacy-report-scope.log
+          for test in TestNodeAttachedEmailSubsetScopesCandidates TestLegacyNodeReportsKeepValidAttachedEmails; do
+            grep -q "^--- PASS: $test " /tmp/postgres-legacy-report-scope.log
+          done
+
       - name: PostgreSQL node client push ordering
         run: |
           set -o pipefail
@@ -473,11 +481,14 @@ jobs:
           set -o pipefail
           test "$XUI_DB_TYPE" = postgres
           test -n "$XUI_DB_DSN"
-          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce)
+          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce TestRetireManagedReplica_DirectMembershipInsertPostgres)
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-delete-recovery.log
           for test in "${tests[@]}"; do
             grep -q -- "^--- PASS: $test " /tmp/postgres-node-delete-recovery.log
+          done
+          for order in true false; do
+            grep -q -- "^    --- PASS: TestRetireManagedReplica_DirectMembershipInsertPostgres/insert_first_$order " /tmp/postgres-node-delete-recovery.log
           done
 
       - name: PostgreSQL node merge contention
@@ -880,7 +891,7 @@ jobs:
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
-              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations"],
+              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
               "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
@@ -890,7 +901,7 @@ jobs:
               ],
           }
           postgres = {
-              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations"],
+              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
               "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
@@ -904,6 +915,7 @@ jobs:
               "TestNodeMixedCreateConverges",
               "TestNodeMixedOrphanCleanupPreservesDeferredAttach",
               "TestNodeMixedBulkDeleteRecreationAccounting",
+              "TestNodeReplicaLifecycleRetiresDetachedManagedClients",
               "TestEnabledAliasDeleteRemovesLiveVLESSUser",
               "TestNodeMixedCRUDAndAccountingAfterRestart",
           ]

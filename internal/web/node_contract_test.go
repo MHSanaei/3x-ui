@@ -659,6 +659,27 @@ func TestMasterNodeContract(t *testing.T) {
 					}
 					return nil
 				}, nil},
+				{"Conditional replica retirement advertises capability and verifies absent targets without treating unavailable runtime as complete", []string{"SupportsConditionalReplicaRetire", "RetireManagedReplica"}, func() error {
+					if supported, err := master.SupportsConditionalReplicaRetire(ctx, false); err != nil || !supported {
+						return fmt.Errorf("receiver did not advertise conditional replica retirement: supported=%t err=%w", supported, err)
+					}
+					masterGuid, guidErr := (&service.SettingService{}).GetPanelGuid()
+					if guidErr != nil {
+						return fmt.Errorf("panel guid: %w", guidErr)
+					}
+					result, err := master.RetireManagedReplica(ctx, runtime.RetireReplicaRequest{
+						Email:      "c2",
+						Identity:   strings.Repeat("a", 64),
+						MasterGuid: masterGuid,
+					})
+					if err != nil {
+						return fmt.Errorf("retire absent replica: %w", err)
+					}
+					if !result.DownstreamPending {
+						return fmt.Errorf("replica absence verified without runtime inspection: %+v", result)
+					}
+					return nil
+				}, nil},
 				{"DelInbound removes the inbound", []string{"DelInbound"}, func() error {
 					return master.DelInbound(ctx, masterInbound("updated", false))
 				}, func(t *testing.T) {

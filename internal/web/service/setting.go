@@ -28,6 +28,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/reflect_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/totp"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray/dnsconf"
 )
@@ -934,22 +935,70 @@ func (s *SettingService) GetSecret() ([]byte, error) {
 	return []byte(secret), err
 }
 
+func init() {
+	runtime.SetMasterGuidProvider(func() string {
+		guid, err := (&SettingService{}).GetPanelGuid()
+		if err != nil {
+			return ""
+		}
+		return guid
+	})
+}
+
 // GetPanelGuid returns this panel's stable self-identifier, persisting a
 // freshly generated UUID on first read. It is the globally stable node
 // identity used to attribute online clients and inbounds to the physical
 // node that hosts them across a chain of nodes (#4983), where per-panel
 // autoincrement node ids are meaningless one hop away.
 func (s *SettingService) GetPanelGuid() (string, error) {
-	guid, err := s.getString("panelGuid")
+	db := database.GetDB()
+	val, found, err := settingsCache.get(db, "panelGuid")
 	if err != nil {
 		return "", err
 	}
-	if guid == defaultValueMap["panelGuid"] {
-		if saveErr := s.saveSetting("panelGuid", guid); saveErr != nil {
-			logger.Warning("save panelGuid failed:", saveErr)
-		}
+	if found && strings.TrimSpace(val) != "" {
+		return strings.TrimSpace(val), nil
+	}
+	guid := defaultValueMap["panelGuid"]
+	if guid == "" {
+		guid = uuid.NewString()
+	}
+	if saveErr := s.saveSetting("panelGuid", guid); saveErr != nil {
+		logger.Warning("save panelGuid failed:", saveErr)
 	}
 	return guid, nil
+}
+
+// GetPanelGuidInTx reads or initializes panelGuid inside tx without caching
+// uncommitted state so a rolled-back transaction never poisons settingsCache.
+func (s *SettingService) GetPanelGuidInTx(tx *gorm.DB) (string, error) {
+	if db := database.GetDB(); db != nil {
+		if entry, _, ok := settingsCache.lookup(db, "panelGuid", time.Now()); ok && entry.found && strings.TrimSpace(entry.value) != "" {
+			return strings.TrimSpace(entry.value), nil
+		}
+	}
+	var setting model.Setting
+	err := tx.Select("id", "value").Where("key = ?", "panelGuid").Take(&setting).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	if val := strings.TrimSpace(setting.Value); val != "" {
+		return val, nil
+	}
+	val := defaultValueMap["panelGuid"]
+	if val == "" {
+		val = uuid.NewString()
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := tx.Create(&model.Setting{Key: "panelGuid", Value: val}).Error; err != nil {
+			return "", err
+		}
+	} else {
+		if err := tx.Model(&model.Setting{}).Where("id = ?", setting.Id).Update("value", val).Error; err != nil {
+			return "", err
+		}
+	}
+	return val, nil
 }
 
 func (s *SettingService) SetBasePath(basePath string) error {
