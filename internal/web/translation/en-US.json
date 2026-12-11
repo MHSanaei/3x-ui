@@ -755,6 +755,7 @@
         "scanRescan": "Rescan",
         "spiderX": "SpiderX",
         "spiderXHint": "Per-client seed — the panel derives a unique spx path for each client from it; regenerate to rotate everyone's paths",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY requires the Shadowsocks network to be TCP only. Native UDP is not protected by REALITY.",
         "getNewCert": "Get New Cert",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",

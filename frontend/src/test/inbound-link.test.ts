@@ -1035,6 +1035,23 @@ describe('genShadowsocksLink', () => {
       expect(link).toMatchSnapshot();
     });
   }
+
+  it('omits REALITY instead of emitting a downgraded ss link', () => {
+    const [, raw] = fixturesForProtocol('shadowsocks')[0];
+    const typed = InboundSchema.parse(raw);
+    const inbound = {
+      ...typed,
+      streamSettings: { ...typed.streamSettings, security: 'reality' as const },
+    } as unknown as typeof typed;
+    expect(
+      genShadowsocksLink({
+        inbound,
+        address: 'example.test',
+        port: typed.port,
+        clientPassword: 'client-pass',
+      }),
+    ).toBe('');
+  });
 });
 
 describe('IPv6 bracket wrapping in share-link authority', () => {

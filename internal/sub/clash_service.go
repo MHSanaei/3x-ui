@@ -426,6 +426,10 @@ func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound,
 		workingStream := cloneStreamForExternalProxy(stream)
 
 		forceTls, _ := extPrxy["forceTls"].(string)
+		// Never downgrade a protected SS entry to plaintext for a host override.
+		if inbound.Protocol == model.Shadowsocks && stream["security"] == "reality" && forceTls == "none" {
+			continue
+		}
 		switch forceTls {
 		case "tls":
 			if workingStream["security"] != "tls" {
@@ -1326,6 +1330,9 @@ func (s *SubClashService) applySecurity(proxy map[string]any, security string, s
 		}
 		return true
 	case "reality":
+		if proxy["type"] == "ss" {
+			return false
+		}
 		proxy["tls"] = true
 		realitySettings, _ := stream["realitySettings"].(map[string]any)
 		if realitySettings == nil {

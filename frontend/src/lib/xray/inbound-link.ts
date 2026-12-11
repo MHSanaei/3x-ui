@@ -761,6 +761,8 @@ export function genShadowsocksLink(input: GenShadowsocksLinkInput): string {
   const settings = inbound.settings;
 
   const security = forceTls === 'same' ? stream.security : forceTls;
+  // No supported ss:// client imports REALITY; never emit a plaintext downgrade.
+  if (stream.security === 'reality') return '';
   const params = new URLSearchParams();
   params.set('type', stream.network ?? 'tcp');
 

@@ -869,6 +869,9 @@ func canonicalizeStreamNetworkKey(streamSettings string) string {
 // validateInboundBuildInput refuses what xray-core's in-process build would expand without
 // bound; certificate paths are checked only where this host is the one opening them.
 func validateInboundBuildInput(inbound *model.Inbound) error {
+	if err := validateShadowsocksReality(inbound); err != nil {
+		return err
+	}
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
 		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
@@ -880,6 +883,34 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 	}
 	if err := xray.CheckInboundCertFiles([]byte(inbound.StreamSettings)); err != nil {
 		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundTLSInvalid)
+	}
+	return nil
+}
+
+// validateShadowsocksReality keeps the opt-in combination to the one real-core
+// path proven safe: RAW/TCP with the Shadowsocks listener restricted to TCP.
+func validateShadowsocksReality(inbound *model.Inbound) error {
+	if inbound == nil || inbound.Protocol != model.Shadowsocks {
+		return nil
+	}
+	var stream struct {
+		Network  string `json:"network"`
+		Security string `json:"security"`
+	}
+	if json.Unmarshal([]byte(inbound.StreamSettings), &stream) != nil || stream.Security != "reality" {
+		return nil
+	}
+	if stream.Network != "" && stream.Network != "tcp" {
+		return wirecodec.WithInboundConfigRejection(common.NewError("Shadowsocks REALITY requires the RAW/TCP transport"), wirecodec.InboundValidationFailed)
+	}
+	var settings struct {
+		Network string `json:"network"`
+	}
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil {
+		return nil
+	}
+	if settings.Network != "tcp" {
+		return wirecodec.WithInboundConfigRejection(common.NewError(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`), wirecodec.InboundValidationFailed)
 	}
 	return nil
 }
