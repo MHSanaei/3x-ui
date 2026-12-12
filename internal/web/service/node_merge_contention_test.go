@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -143,7 +144,7 @@ func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
 		email := fmt.Sprintf("batch-%d@x", index)
 		rows[index] = xray.ClientTraffic{
 			Email: email, Enable: index%2 == 0, Up: database.TrafficMax - 10, Down: 3,
-			LastOnline: 50, LastSubFetch: 1234, ExpiryTime: int64(index%3-1) * 1000,
+			LastOnline: 50, LastSubFetch: 1234, ResetCount: 2, ResetMax: 7, ExpiryTime: int64(index%3-1) * 1000,
 		}
 		stats := xray.ClientTraffic{
 			Email: email, Enable: true, Total: int64(index + 100), ExpiryTime: 2000,
@@ -156,6 +157,8 @@ func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
 	writes[11].stats.Enable = false
 	writes[15].renewed = true
 	writes[15].canon = nodeTrafficCounter{Up: 150, Down: 90}
+	writes[106].stats.Email = rows[105].Email
+	writes[107].stats.Email = "missing@x"
 	if err := db.CreateInBatches(rows, 40).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -190,31 +193,144 @@ func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
 			t.Fatalf("batch differs for row %d: %+v, want %+v", index, got[index], want[index])
 		}
 	}
+	for _, index := range []int{1, 2, 9, 10, 12, 105, 106, 107} {
+		row := got[index]
+		if row.LastSubFetch != 1234 || row.ResetCount != 2 || row.ResetMax != 7 || row.Enable != rows[index].Enable {
+			t.Fatalf("unrelated state changed for row %d: %+v", index, row)
+		}
+	}
+	if got[9].Up != database.TrafficMax-1 || got[10].Up != database.TrafficMax || got[12].Up != database.TrafficMax ||
+		got[1].ExpiryTime != 2000 || got[2].ExpiryTime != 1000 || got[12].ExpiryTime != 2000 ||
+		got[1].LastOnline != 50 || got[105].LastOnline != 106 || got[105].Down != 17 || got[106].Down != 3 || got[107].Down != 3 {
+		t.Fatal("clamp, expiry, timestamp or duplicate at batch boundary changed")
+	}
+}
+
+func TestNodeTrafficBatchLockOrderPostgres(t *testing.T) {
+	if config.GetDBKind() != database.DialectPostgres {
+		t.Skip("requires PostgreSQL row locks")
+	}
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "batch-locks.db"))
+	const count = 180
+	rows := make([]xray.ClientTraffic, count)
+	writes := make([]nodeClientTrafficWrite, count)
+	for index := range rows {
+		rows[index] = xray.ClientTraffic{Email: fmt.Sprintf("lock-%03d@x", index), Enable: true}
+		writes[count-1-index] = nodeClientTrafficWrite{stats: rows[index], deltaUp: 7, deltaDown: 11}
+	}
+	if err := db.CreateInBatches(rows, 40).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer cancel()
+	blocker := db.WithContext(ctx).Begin()
+	defer blocker.Rollback()
+	var pid int
+	if err := blocker.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+		t.Fatal(err)
+	}
+	const middle = 45
+	if err := blocker.Exec("UPDATE client_traffics SET last_sub_fetch = 1234 WHERE email = ?", writes[middle].stats.Email).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	workers.Go(func() {
+		done <- db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SET LOCAL lock_timeout = '10s'").Error; err != nil {
+				return err
+			}
+			return applyNodeTrafficWrites(tx, writes, 1000)
+		})
+	})
+	if finished, _, err := waitForHeartbeatCommitOrBlock(t, ctx, db, pid, done); finished {
+		t.Fatalf("batch exited before middle row was released: %v", err)
+	}
+	lock := func(index int) error {
+		return db.WithContext(ctx).Exec("SELECT id FROM client_traffics WHERE email = ? FOR UPDATE NOWAIT", writes[index].stats.Email).Error
+	}
+	var state interface{ SQLState() string }
+	if err := lock(middle - 1); !errors.As(err, &state) || state.SQLState() != "55P03" {
+		t.Fatalf("preceding row was not locked by batch: %v", err)
+	}
+	if err := lock(middle + 1); err != nil {
+		t.Fatalf("later row already locked: %v", err)
+	}
+	if err := blocker.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitOrphanResult(t, done); err != nil {
+		t.Fatal(err)
+	}
+	var updated int64
+	if err := db.Model(&xray.ClientTraffic{}).Where("up = 7 AND down = 11").Count(&updated).Error; err != nil || updated != count {
+		t.Fatalf("exact updates = %d, want %d: %v", updated, count, err)
+	}
+	if got := readTraffic(t, db, writes[middle].stats.Email).LastSubFetch; got != 1234 {
+		t.Fatalf("concurrent subscription timestamp = %d, want 1234", got)
+	}
 }
 
 func TestNodeMergeRollsBackConfigTrafficAndBaselineOnLateWriteFailure(t *testing.T) {
-	if config.GetDBKind() == database.DialectPostgres {
-		t.Skip("uses a SQLite trigger to fail the final traffic update")
-	}
 	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "rollback.db"))
-	node := &model.Node{Name: "late-traffic-rollback", Enable: true}
+	startSerializedWriter(t)
+	node := &model.Node{Name: "late-traffic-rollback", Guid: "late-peer", Enable: true, Status: "online", InboundsAdoptedAt: 1}
 	seedNodeRow(t, db, node)
-	svc := &InboundService{}
+	svc, fence := &InboundService{}, &NodeConfigFence{}
 	const email = "late-traffic@x"
-	snapshot := func(up, quota int64) *runtime.TrafficSnapshot {
-		settings := fmt.Sprintf(`{"clients":[{"email":%q,"enable":true,"totalGB":%d}]}`, email, quota)
-		return snapshotWithClients(t, "late-write", settings, xray.ClientTraffic{Email: email, Up: up, Enable: true, Total: quota})
+	const count = 184
+	published := 0
+	merge := func(up, quota int64) error {
+		clients := make([]model.Client, count)
+		stats := make([]xray.ClientTraffic, count)
+		for index := range clients {
+			key := fmt.Sprintf("early-%03d@x", index)
+			if index == count-1 {
+				key = email
+			}
+			clients[index] = model.Client{Email: key, Enable: true, TotalGB: quota}
+			stats[index] = xray.ClientTraffic{Email: key, Up: up, Enable: true, Total: quota}
+		}
+		clients[180].Enable, stats[180].Enable = false, false
+		clients[180].ExpiryTime, stats[180].ExpiryTime = 1, 1
+		snap := snapshotWithClients(t, "late-write", clientsSettings(t, clients), stats...)
+		snap.StructuralRevision = fmt.Sprint(quota)
+		snap.Inbounds[0].Id = 1
+		return runScheduledAccounting(t, svc, fence, node, snap, func(*runtime.TrafficSnapshot) { published++ })
 	}
-	if _, err := svc.SetRemoteTraffic(node.Id, snapshot(100, 1000), false, false); err != nil {
+	if err := merge(100, 1000); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`CREATE TRIGGER fail_late_traffic BEFORE UPDATE OF up ON client_traffics
+	trigger := `CREATE TRIGGER fail_late_traffic BEFORE UPDATE OF up ON client_traffics
 		WHEN NEW.email = 'late-traffic@x' AND NEW.up > OLD.up
-		BEGIN SELECT RAISE(ABORT, 'injected late traffic failure'); END`).Error; err != nil {
+		BEGIN
+			SELECT RAISE(ABORT, 'earlier batches missing') WHERE (SELECT count(*) FROM client_traffics WHERE up = 130) < 180;
+			SELECT RAISE(ABORT, 'injected late traffic failure');
+		END`
+	drop := "DROP TRIGGER fail_late_traffic"
+	if db.Name() == database.DialectPostgres {
+		if err := db.Exec(`CREATE FUNCTION fail_late_write() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				IF (SELECT count(*) FROM client_traffics WHERE up = 130) < 180 THEN
+					RAISE EXCEPTION 'earlier batches missing';
+				END IF;
+				RAISE EXCEPTION 'injected late traffic failure';
+			END $$`).Error; err != nil {
+			t.Fatal(err)
+		}
+		trigger = `CREATE TRIGGER fail_late_traffic BEFORE UPDATE OF up ON client_traffics
+			FOR EACH ROW WHEN (NEW.email = 'late-traffic@x' AND NEW.up > OLD.up) EXECUTE FUNCTION fail_late_write()`
+		drop += " ON client_traffics"
+	}
+	if err := db.Exec(trigger).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SetRemoteTraffic(node.Id, snapshot(130, 2000), false, false); err == nil || !strings.Contains(err.Error(), "injected late traffic failure") {
+	if err := merge(130, 2000); err == nil || !strings.Contains(err.Error(), "injected late traffic failure") {
 		t.Fatalf("merge failure=%v, want triggered write failure", err)
+	}
+	if published != 1 {
+		t.Fatalf("publication count after failed merge = %d, want 1", published)
 	}
 	assertState := func(up, quota int64) {
 		t.Helper()
@@ -227,17 +343,29 @@ func TestNodeMergeRollsBackConfigTrafficAndBaselineOnLateWriteFailure(t *testing
 		if baseline.Up != up || traffic.Up != up || traffic.Total != quota || record.TotalGB != quota {
 			t.Fatalf("inconsistent merge: baseline=%d up=%d traffic quota=%d record quota=%d", baseline.Up, traffic.Up, traffic.Total, record.TotalGB)
 		}
+		var matched int64
+		err := db.Table("client_traffics AS ct").
+			Joins("JOIN clients AS c ON c.email = ct.email").
+			Joins("JOIN node_client_traffics AS base ON base.email = ct.email AND base.node_id = ?", node.Id).
+			Where("ct.up = ? AND base.up = ? AND ct.total = ? AND c.total_gb = ?", up, up, quota, quota).
+			Count(&matched).Error
+		if err != nil || matched != count {
+			t.Fatalf("consistent rows = %d, want %d: %v", matched, count, err)
+		}
 	}
 	assertState(100, 1000)
-	if err := db.Exec("DROP TRIGGER fail_late_traffic").Error; err != nil {
+	if err := db.Exec(drop).Error; err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := svc.SetRemoteTraffic(node.Id, snapshot(130, 2000), false, false); err != nil {
+		if err := merge(130, 2000); err != nil {
 			t.Fatal(err)
 		}
 	}
 	assertState(130, 2000)
+	if published != 3 {
+		t.Fatalf("publication count after fresh polls = %d, want 3", published)
+	}
 }
 
 // restrictedSettingsCache has pinned nothing a test parses, so each blob takes the

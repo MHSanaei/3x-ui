@@ -408,6 +408,8 @@ func (write nodeClientTrafficWrite) apply(tx *gorm.DB, now int64) error {
 	).Error
 }
 
+// End a batch before a repeated key or special lifecycle change so the next
+// write sees the preceding result, just as it would with individual updates.
 func applyNodeTrafficWrites(tx *gorm.DB, writes []nodeClientTrafficWrite, now int64) error {
 	const batchSize = sqliteMaxVars / 10
 	seen := make(map[string]struct{}, min(batchSize, len(writes)))
@@ -437,6 +439,8 @@ func applyNodeTrafficWrites(tx *gorm.DB, writes []nodeClientTrafficWrite, now in
 	return nil
 }
 
+// Enabled input preserves the master's enable flag. PostgreSQL prelocks the
+// targets in snapshot order before the update can visit them in plan order.
 func applyEnabledNodeTrafficBatch(tx *gorm.DB, batch []nodeClientTrafficWrite) error {
 	const row = "(CAST(? AS INT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT))"
 	args := make([]any, 0, len(batch)*10)

@@ -204,6 +204,8 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 	}
 }
 
+// Only entry into a callback spends a turn. Skip canceled requests from this
+// backlog without chasing refills. Shutdown instead counts every dequeue.
 func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
 	backlog := len(queue)
 	if first != nil && first.run() {

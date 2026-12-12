@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -101,11 +100,7 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs) (*nod
 	}
 	// SQLite's LOWER folds ASCII only, so a non-ASCII capital is matched by its spellings too.
 	var records []model.ClientRecord
-	batchSize := sqlInChunk
-	if tx.Name() == database.DialectPostgres {
-		batchSize = 8192
-	}
-	for _, batch := range chunkStrings(EmailSpellings(reported), batchSize) {
+	for _, batch := range chunkStrings(EmailSpellings(reported), sqlInChunk) {
 		var rows []model.ClientRecord
 		if err := tx.Where("LOWER(email) IN ? OR email IN ?", batch, batch).Find(&rows).Error; err != nil {
 			return nil, err
