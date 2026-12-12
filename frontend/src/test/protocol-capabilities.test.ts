@@ -72,3 +72,30 @@ describe('protocol capability predicates', () => {
     }
   }
 });
+
+describe('Shadowsocks REALITY capability', () => {
+  const reality = (network: string | undefined, ssNetwork: string | undefined) =>
+    canEnableReality({
+      protocol: 'shadowsocks',
+      settings: { network: ssNetwork },
+      streamSettings: { network, security: 'none' },
+    });
+
+  it('requires both the RAW transport and a TCP-only Shadowsocks listener', () => {
+    expect(reality('tcp', 'tcp')).toBe(true);
+    expect(reality('tcp', 'tcp,udp')).toBe(false);
+    expect(reality('tcp', 'udp')).toBe(false);
+    expect(reality('tcp', undefined)).toBe(false);
+    expect(reality('ws', 'tcp')).toBe(false);
+    expect(reality('grpc', 'tcp')).toBe(false);
+  });
+
+  it('does not change plain or TLS Shadowsocks', () => {
+    expect(canEnableTls({ protocol: 'shadowsocks', streamSettings: { network: 'tcp' } })).toBe(
+      true,
+    );
+    expect(canEnableReality({ protocol: 'shadowsocks', settings: { network: 'tcp,udp' } })).toBe(
+      false,
+    );
+  });
+});

@@ -764,6 +764,8 @@
         "scanRescan": "Пересканировать",
         "spiderX": "SpiderX",
         "spiderXHint": "Сид на клиента — панель формирует из него уникальный путь spx для каждого клиента; перегенерируйте, чтобы обновить пути всех",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY требует, чтобы сеть Shadowsocks была только TCP. Родной UDP не защищается REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY распространяется только через JSON-подписку Xray. Экспорт ss://, QR, Clash/Mihomo и другие URI пропускает этот inbound вместо понижения защиты.",
         "getNewCert": "Получить новый сертификат",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
