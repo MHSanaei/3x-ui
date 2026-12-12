@@ -76,7 +76,11 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 	if incoming.ForwardedPorts != "" {
 		row.ForwardedPorts = incoming.ForwardedPorts
 	}
-	row.SubID = incoming.SubID
+	// Create and Update never store a blank subId, so a blank one is a legacy
+	// inbound entry; taking it would cut the client's subscription link.
+	if strings.TrimSpace(incoming.SubID) != "" {
+		row.SubID = incoming.SubID
+	}
 	row.LimitIP = incoming.LimitIP
 	row.TotalGB = incoming.TotalGB
 	row.ExpiryTime = incoming.ExpiryTime
