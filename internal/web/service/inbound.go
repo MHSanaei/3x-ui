@@ -892,28 +892,45 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 // validateShadowsocksReality keeps the opt-in combination to the one real-core
 // path proven safe: RAW/TCP with the Shadowsocks listener restricted to TCP.
 func validateShadowsocksReality(inbound *model.Inbound) error {
+	_, err := shadowsocksRealityProtection(inbound)
+	return err
+}
+
+// ShadowsocksRealityProtected reports whether the inbound effectively uses
+// Shadowsocks REALITY, including stored forms that fail the canonical contract.
+func ShadowsocksRealityProtected(inbound *model.Inbound) bool {
+	protected, _ := shadowsocksRealityProtection(inbound)
+	return protected
+}
+
+// shadowsocksRealityProtection detects effective REALITY with core semantics,
+// then requires the canonical lowercase projection every export path understands.
+func shadowsocksRealityProtection(inbound *model.Inbound) (bool, error) {
 	if inbound == nil || inbound.Protocol != model.Shadowsocks || inbound.StreamSettings == "" {
-		return nil
+		return false, nil
 	}
 	stream, err := decodeUniqueTopLevelObject([]byte(inbound.StreamSettings), "network", "method", "security")
 	if err != nil {
-		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks streamSettings: %v", err), wirecodec.InboundValidationFailed)
+		return false, shadowsocksRealityRejection("invalid Shadowsocks streamSettings: %v", err)
 	}
 	securityRaw, hasSecurity := stream["security"]
 	if !hasSecurity || jsonNullValue(securityRaw) {
-		return nil
+		return false, nil
 	}
 	security, err := jsonStringValue(securityRaw)
 	if err != nil {
-		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks streamSettings security: %v", err), wirecodec.InboundValidationFailed)
+		return false, shadowsocksRealityRejection("invalid Shadowsocks streamSettings security: %v", err)
 	}
 	// xray-core lowercases security but does not trim it; match that exactly.
 	switch strings.ToLower(security) {
 	case "", "none", "tls":
-		return nil
+		return false, nil
 	case "reality":
 	default:
-		return wirecodec.WithInboundConfigRejection(common.NewErrorf("unknown Shadowsocks streamSettings security %q", security), wirecodec.InboundValidationFailed)
+		return false, shadowsocksRealityRejection("unknown Shadowsocks streamSettings security %q", security)
+	}
+	if err := canonicalShadowsocksReality([]byte(inbound.StreamSettings)); err != nil {
+		return true, err
 	}
 	// StreamConfig.Build gives Method precedence over Network; null means absent.
 	transportRaw, hasTransport := stream["method"]
@@ -926,23 +943,53 @@ func validateShadowsocksReality(inbound *model.Inbound) error {
 	if hasTransport {
 		transport, err := jsonStringValue(transportRaw)
 		if err != nil || !isTCPTransport(transport) {
-			return wirecodec.WithInboundConfigRejection(common.NewError("Shadowsocks REALITY requires the RAW/TCP transport"), wirecodec.InboundValidationFailed)
+			return true, shadowsocksRealityRejection("Shadowsocks REALITY requires the RAW/TCP transport")
 		}
 	}
 	settings, err := decodeUniqueTopLevelObject([]byte(inbound.Settings), "network")
 	if err != nil {
-		return wirecodec.WithInboundConfigRejection(common.NewErrorf("invalid Shadowsocks settings: %v", err), wirecodec.InboundValidationFailed)
+		return true, shadowsocksRealityRejection("invalid Shadowsocks settings: %v", err)
 	}
 	networkRaw, ok := settings["network"]
 	if !ok || jsonNullValue(networkRaw) {
 		// NetworkList.Build defaults a nil list to TCP; absent/null is safe.
-		return nil
+		return true, nil
 	}
 	network, err := jsonStringValue(networkRaw)
 	if err != nil || !strings.EqualFold(network, "tcp") {
-		return wirecodec.WithInboundConfigRejection(common.NewError(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`), wirecodec.InboundValidationFailed)
+		return true, shadowsocksRealityRejection(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`)
+	}
+	return true, nil
+}
+
+// canonicalShadowsocksReality rejects protected streams that exports cannot
+// project safely: alias keys/values or anything but one REALITY object.
+func canonicalShadowsocksReality(streamSettings []byte) error {
+	values, err := scanTopLevelValues(streamSettings, "security", "realitySettings")
+	if err != nil {
+		return shadowsocksRealityRejection("invalid Shadowsocks streamSettings: %v", err)
+	}
+	security, ok := values["security"]
+	if !ok || security.key != "security" {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires the lowercase "security" field`)
+	}
+	value, err := jsonStringValue(security.value)
+	if err != nil || value != "reality" {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires "security":"reality" (lowercase)`)
+	}
+	block, ok := values["realitysettings"]
+	if !ok || block.key != "realitySettings" {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires a lowercase "realitySettings" object`)
+	}
+	var object map[string]json.RawMessage
+	if jsonNullValue(block.value) || json.Unmarshal(block.value, &object) != nil || object == nil {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires a non-null "realitySettings" object`)
 	}
 	return nil
+}
+
+func shadowsocksRealityRejection(format string, args ...any) error {
+	return wirecodec.WithInboundConfigRejection(common.NewErrorf(format, args...), wirecodec.InboundValidationFailed)
 }
 
 func isTCPTransport(network string) bool {
@@ -958,9 +1005,28 @@ func ValidateShadowsocksReality(inbound *model.Inbound) error {
 	return validateShadowsocksReality(inbound)
 }
 
+// topLevelValue keeps the original key spelling so protected configs can
+// require the canonical lowercase form every export path understands.
+type topLevelValue struct {
+	key   string
+	value json.RawMessage
+}
+
 // decodeUniqueTopLevelObject rejects duplicate watched keys so a last-wins
 // decode cannot wash out an unsafe value. Only watched keys are returned.
 func decodeUniqueTopLevelObject(raw []byte, watched ...string) (map[string]json.RawMessage, error) {
+	values, err := scanTopLevelValues(raw, watched...)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]json.RawMessage, len(values))
+	for key, value := range values {
+		out[key] = value.value
+	}
+	return out, nil
+}
+
+func scanTopLevelValues(raw []byte, watched ...string) (map[string]topLevelValue, error) {
 	if !json.Valid(raw) {
 		return nil, errors.New("invalid JSON")
 	}
@@ -976,7 +1042,7 @@ func decodeUniqueTopLevelObject(raw []byte, watched ...string) (map[string]json.
 	for _, key := range watched {
 		watch[strings.ToLower(key)] = struct{}{}
 	}
-	out := make(map[string]json.RawMessage, len(watched))
+	out := make(map[string]topLevelValue, len(watched))
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
@@ -997,7 +1063,7 @@ func decodeUniqueTopLevelObject(raw []byte, watched ...string) (map[string]json.
 		if _, exists := out[canonical]; exists {
 			return nil, fmt.Errorf("ambiguous duplicate %q", key)
 		}
-		out[canonical] = value
+		out[canonical] = topLevelValue{key: key, value: value}
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, err

@@ -12,6 +12,7 @@ import (
 func TestValidateShadowsocksReality(t *testing.T) {
 	cases := []struct {
 		name, protocol, settings, stream, wantErr string
+		noBlock                                   bool
 	}{
 		{
 			name: "tcp only", protocol: "shadowsocks",
@@ -194,13 +195,71 @@ func TestValidateShadowsocksReality(t *testing.T) {
 			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
 			stream:   `{"network":"tcp","security":"tls"}`,
 		},
+		{
+			name: "uppercase security key rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","Security":"reality","realitySettings":{}}`,
+			wantErr:  `lowercase "security"`,
+		},
+		{
+			name: "uppercase security value rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"REALITY","realitySettings":{}}`,
+			wantErr:  `"security":"reality"`,
+		},
+		{
+			name: "reality block alias rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"reality","RealitySettings":{}}`,
+			wantErr:  `lowercase "realitySettings"`,
+			noBlock:  true,
+		},
+		{
+			name: "missing reality block rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"reality"}`,
+			wantErr:  `"realitySettings"`,
+			noBlock:  true,
+		},
+		{
+			name: "null reality block rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"reality","realitySettings":null}`,
+			wantErr:  `"realitySettings"`,
+		},
+		{
+			name: "non-object reality block rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"reality","realitySettings":"x"}`,
+			wantErr:  `"realitySettings"`,
+		},
+		{
+			name: "duplicate reality block alias rejected", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream:   `{"network":"tcp","security":"reality","realitySettings":{},"RealitySettings":{}}`,
+			wantErr:  "ambiguous",
+		},
+		{
+			name: "plain security key alias unchanged", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
+			stream:   `{"network":"tcp","Security":"none"}`,
+		},
+		{
+			name: "tls security key alias unchanged", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
+			stream:   `{"network":"tcp","Security":"tls"}`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			stream := tc.stream
+			if !tc.noBlock && strings.Contains(stream, `"security":"reality"`) && !strings.Contains(stream, "realitySettings") {
+				stream = strings.TrimSuffix(stream, "}") + `,"realitySettings":{"settings":{}}}`
+			}
 			inbound := &model.Inbound{
 				Protocol:       model.Protocol(tc.protocol),
 				Settings:       tc.settings,
-				StreamSettings: tc.stream,
+				StreamSettings: stream,
 			}
 			err := validateInboundBuildInput(inbound)
 			if tc.wantErr == "" {
@@ -288,6 +347,37 @@ func TestShadowsocksRealityBuildsConfigAndRejectsUDP(t *testing.T) {
 	if err := db.Model(&model.Inbound{}).Where("tag = ?", nodeUnsafe.Tag).Count(&rows).Error; err != nil || rows != 0 {
 		t.Fatalf("rejected node receive left %d rows, err=%v", rows, err)
 	}
+
+	noncanonical := *in
+	noncanonical.Id = 0
+	noncanonical.Tag = "ss-reality-alias"
+	noncanonical.Port = 28449
+	noncanonical.StreamSettings = strings.Replace(reality, `"security"`, `"Security"`, 1)
+	if _, _, err := (&InboundService{}).AddInbound(&noncanonical); err == nil || !strings.Contains(err.Error(), `lowercase "security"`) {
+		t.Fatalf("noncanonical AddInbound error = %v, want lowercase security rejection", err)
+	}
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", noncanonical.Tag).Count(&rows).Error; err != nil || rows != 0 {
+		t.Fatalf("rejected alias AddInbound left %d rows, err=%v", rows, err)
+	}
+
+	badAliasUpdate := *in
+	badAliasUpdate.StreamSettings = strings.Replace(reality, `"security"`, `"Security"`, 1)
+	if _, _, err := (&InboundService{}).UpdateInbound(&badAliasUpdate); err == nil || !strings.Contains(err.Error(), `lowercase "security"`) {
+		t.Fatalf("noncanonical UpdateInbound error = %v, want lowercase security rejection", err)
+	}
+	if err := db.First(&stored, in.Id).Error; err != nil || stored.StreamSettings != reality {
+		t.Fatalf("rejected alias update changed stream settings: %s (err=%v)", stored.StreamSettings, err)
+	}
+
+	nodeAlias := noncanonical
+	nodeAlias.Tag = "ss-reality-node-alias"
+	nodeAlias.Port = 28450
+	if _, _, err := (&InboundService{FromNodeSync: true}).AddInbound(&nodeAlias); err == nil || !strings.Contains(err.Error(), `lowercase "security"`) {
+		t.Fatalf("noncanonical node receive error = %v, want lowercase security rejection", err)
+	}
+	if err := db.Model(&model.Inbound{}).Where("tag = ?", nodeAlias.Tag).Count(&rows).Error; err != nil || rows != 0 {
+		t.Fatalf("rejected alias node receive left %d rows, err=%v", rows, err)
+	}
 }
 
 func TestBuildInboundForNodePushPreservesShadowsocksReality(t *testing.T) {
@@ -331,6 +421,14 @@ func TestGetXrayConfigSkipsInvalidShadowsocksReality(t *testing.T) {
 	if err := db.Create(invalid).Error; err != nil {
 		t.Fatalf("seed invalid row: %v", err)
 	}
+	noncanonical := *invalid
+	noncanonical.Id = 0
+	noncanonical.Tag = "noncanonical-ss-reality"
+	noncanonical.Port = 28451
+	noncanonical.StreamSettings = strings.Replace(invalid.StreamSettings, `"security"`, `"Security"`, 1)
+	if err := db.Create(&noncanonical).Error; err != nil {
+		t.Fatalf("seed noncanonical row: %v", err)
+	}
 	cfg, err := (&XrayService{}).GetXrayConfig()
 	if err != nil {
 		t.Fatalf("GetXrayConfig: %v", err)
@@ -344,6 +442,9 @@ func TestGetXrayConfigSkipsInvalidShadowsocksReality(t *testing.T) {
 	}
 	if seen[invalid.Tag] {
 		t.Fatal("invalid Shadowsocks REALITY inbound was published")
+	}
+	if seen[noncanonical.Tag] {
+		t.Fatal("noncanonical Shadowsocks REALITY inbound was published")
 	}
 	var count int64
 	if err := db.Model(&model.Inbound{}).Where("id = ?", invalid.Id).Count(&count).Error; err != nil || count != 1 {

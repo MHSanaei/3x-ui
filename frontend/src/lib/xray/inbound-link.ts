@@ -742,6 +742,17 @@ export interface GenShadowsocksLinkInput {
   externalProxy?: ExternalProxyEntry | null;
 }
 
+// Pre-existing rows may carry aliases the backend now rejects; never emit a
+// plaintext downgrade for any effective REALITY form.
+function hasShadowsocksRealityStream(stream: Record<string, unknown>): boolean {
+  const entries = Object.entries(stream);
+  const security = entries.find(([key]) => key.toLowerCase() === 'security')?.[1];
+  return (
+    (typeof security === 'string' && security.toLowerCase() === 'reality') ||
+    entries.some(([key]) => key.toLowerCase() === 'realitysettings')
+  );
+}
+
 // Shadowsocks share link: base64(method:clientPw) for legacy SS, and
 // percent-encoded method:serverPw:clientPw for 2022-blake3 (SIP022).
 export function genShadowsocksLink(input: GenShadowsocksLinkInput): string {
@@ -762,7 +773,7 @@ export function genShadowsocksLink(input: GenShadowsocksLinkInput): string {
 
   const security = forceTls === 'same' ? stream.security : forceTls;
   // No supported ss:// client imports REALITY; never emit a plaintext downgrade.
-  if (stream.security === 'reality') return '';
+  if (hasShadowsocksRealityStream(stream as unknown as Record<string, unknown>)) return '';
   const params = new URLSearchParams();
   params.set('type', stream.network ?? 'tcp');
 

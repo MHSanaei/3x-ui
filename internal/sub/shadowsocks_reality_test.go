@@ -130,6 +130,61 @@ func TestShadowsocksRealityHostOverrides(t *testing.T) {
 	}
 }
 
+func TestShadowsocksRealityCanonicalExportContract(t *testing.T) {
+	const (
+		sentinel  = "server-only-sentinel"
+		canonical = `{"network":"tcp","security":"reality","realitySettings":{"dest":"` + sentinel + `:443","privateKey":"` + sentinel + `","serverNames":["example.com"],"shortIds":["abcd1234"],"settings":{"publicKey":"client-public","fingerprint":"chrome","spiderX":"/seed","mldsa65Verify":"mldsa-verify"}}}`
+	)
+	cases := []struct {
+		name, stream string
+		protected    bool
+	}{
+		{"canonical", canonical, true},
+		{"security value case", strings.Replace(canonical, `"security":"reality"`, `"security":"REALITY"`, 1), false},
+		{"security key case", strings.Replace(canonical, `"security"`, `"Security"`, 1), false},
+		{"reality key case", strings.Replace(canonical, `"realitySettings"`, `"RealitySettings"`, 1), false},
+		{"missing reality block", `{"network":"tcp","security":"reality"}`, false},
+		{"duplicate reality block", `{"network":"tcp","security":"reality","realitySettings":{"settings":{"publicKey":"client-public"}},"RealitySettings":{"privateKey":"` + sentinel + `"}}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound := &model.Inbound{
+				Id: 1, Listen: "203.0.113.1", Port: 8443, Protocol: model.Shadowsocks,
+				Settings:       `{"method":"aes-256-gcm","password":"server-pass","clients":[{"email":"user@example.com","password":"client-pass"}]}`,
+				StreamSettings: tc.stream,
+			}
+			client := model.Client{Email: "user@example.com", Password: "client-pass"}
+			jsonSvc := NewSubJsonService("", "", "", "", nil)
+			outbounds := jsonSvc.getConfig(&SubService{}, inbound, client, "203.0.113.1")
+			link := (&SubService{}).genShadowsocksLink(inbound, "user@example.com")
+			proxies := (&SubClashService{}).getProxies(&SubService{}, inbound, client, "203.0.113.1")
+
+			if link != "" {
+				t.Fatalf("protected Shadowsocks link = %q, want omitted", link)
+			}
+			if len(proxies) != 0 {
+				t.Fatalf("Clash exposed %d protected proxies", len(proxies))
+			}
+			if !tc.protected {
+				if len(outbounds) != 0 {
+					t.Fatalf("noncanonical protected config produced %d JSON outbounds", len(outbounds))
+				}
+				return
+			}
+			if len(outbounds) != 1 {
+				t.Fatalf("canonical protected config produced %d JSON outbounds, want one", len(outbounds))
+			}
+			raw := string(outbounds[0])
+			if strings.Contains(raw, sentinel) || strings.Contains(raw, "privateKey") {
+				t.Fatalf("canonical JSON leaked server-only REALITY fields: %s", raw)
+			}
+			if !strings.Contains(raw, "client-public") || !strings.Contains(raw, "reality") {
+				t.Fatalf("canonical JSON lost client REALITY fields: %s", raw)
+			}
+		})
+	}
+}
+
 func TestShadowsocksRealityExportRejectsUnsafeConfig(t *testing.T) {
 	inbound := &model.Inbound{
 		Id: 1, Listen: "203.0.113.1", Port: 8443, Protocol: model.Shadowsocks,

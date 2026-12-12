@@ -391,7 +391,7 @@ func (s *SubClashService) getProxies(subReq *SubService, inbound *model.Inbound,
 	}
 	stream := s.streamData(inbound.StreamSettings)
 	// No supported Clash/Mihomo consumer imports Shadowsocks REALITY.
-	if inbound.Protocol == model.Shadowsocks && stream["security"] == "reality" {
+	if inbound.Protocol == model.Shadowsocks && service.ShadowsocksRealityProtected(inbound) {
 		return nil
 	}
 	// For node-managed inbounds the Clash proxy "server" must be the

@@ -1618,12 +1618,12 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 		applyFinalMaskParams(finalmask, params)
 	}
 
-	security, _ := stream["security"].(string)
 	// No supported SIP002/SIP022 client imports Shadowsocks REALITY; a plain
-	// link would silently drop the protection.
-	if security == "reality" {
+	// link would silently drop the protection. Detect aliases too.
+	if service.ShadowsocksRealityProtected(inbound) {
 		return ""
 	}
+	security, _ := stream["security"].(string)
 	if security == "tls" {
 		applyShareTLSParams(stream, params)
 	}
