@@ -2705,7 +2705,7 @@
         "allowInsecure": "رد کردن بررسی گواهی TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "یک مقدار مسیر VLESS (0 تا 65535) که در UUID جاسازی می‌شود، مثلاً 443. برای هیچ‌کدام خالی بگذارید.",
         "mihomoX25519": "فقط Mihomo: دست‌دهی REALITY با X25519 ساده و بدون ML-KEM (support-x25519mlkem768: false). برای سرورهایی با Xray-core قدیمی‌تر از 26.9.8 که به ML-KEM نیاز ندارند.",
-        "remark": "یک برچسب ساده برای این میزبان. برای درج آن در نام کانفیگ‌ها از {{HOST}} در قالب نام (Remark Template) استفاده کنید."
+        "remark": "نام این میزبان که از طریق {{HOST}} در قالب نام (Remark Template) نمایش داده می‌شود. از متغیرهای هر کاربر پشتیبانی می‌کند — با دکمهٔ کد، {{USERNAME}}، {{DAYS_LEFT}} و موارد دیگر را درج کنید."
       },
       "remarkVars": {
         "title": "متغیرهای قالب",
@@ -2717,7 +2717,7 @@
           "time": "زمان و وضعیت",
           "connection": "اتصال"
         },
-        "descEMAIL": "ایمیل کاربر",
+        "descEMAIL": "ایمیل کاربر — همان نام کاربری مشتری",
         "descINBOUND": "نام خود اینباند (نام کانفیگ)",
         "descHOST": "نام میزبان",
         "descID": "UUID کاربر",
@@ -2742,6 +2742,8 @@
         "descJALALI_EXPIRE_DATE": "تاریخ انقضا در تقویم جلالی (YYYY/MM/DD)",
         "descEXPIRE_UNIX": "انقضا به‌صورت مهر زمانی Unix (ثانیه)",
         "descCREATED_UNIX": "زمان ایجاد به‌صورت مهر زمانی Unix (ثانیه)",
+        "descVALID_THROUGH_DATE": "آخرین روزی که مشتری می‌تواند وصل بماند (انقضا شامل روز آخر)",
+        "descVALID_THROUGH_UNIX": "آخرین لحظهٔ قابل اتصال به‌صورت تایم‌استمپ یونیکس (ثانیه)",
         "descRESET_DAYS": "دورهٔ بازنشانی ترافیک به روز",
         "descRESET_DAY": "روز ماه برای تمدید تقویمی",
         "descPROTOCOL": "پروتکل اینباند (VLESS، VMess، Trojan، …)",

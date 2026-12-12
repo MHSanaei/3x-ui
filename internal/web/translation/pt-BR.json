@@ -2742,6 +2742,8 @@
         "descJALALI_EXPIRE_DATE": "Data de expiração no calendário Jalali (AAAA/MM/DD)",
         "descEXPIRE_UNIX": "Expiração como timestamp Unix (segundos)",
         "descCREATED_UNIX": "Data de criação como timestamp Unix (segundos)",
+        "descVALID_THROUGH_DATE": "Last day the client can connect (expiry counted inclusive)",
+        "descVALID_THROUGH_UNIX": "Last connectable moment as a Unix timestamp (seconds)",
         "descRESET_DAYS": "Período de redefinição de tráfego em dias",
         "descRESET_DAY": "Dia do mês em que é renovado",
         "descPROTOCOL": "Protocolo da entrada (VLESS, VMess, Trojan, …)",

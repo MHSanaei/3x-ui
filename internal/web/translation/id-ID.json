@@ -2742,6 +2742,8 @@
         "descJALALI_EXPIRE_DATE": "Tanggal kedaluwarsa dalam kalender Jalali (YYYY/MM/DD)",
         "descEXPIRE_UNIX": "Kedaluwarsa sebagai timestamp Unix (detik)",
         "descCREATED_UNIX": "Waktu pembuatan sebagai timestamp Unix (detik)",
+        "descVALID_THROUGH_DATE": "Last day the client can connect (expiry counted inclusive)",
+        "descVALID_THROUGH_UNIX": "Last connectable moment as a Unix timestamp (seconds)",
         "descRESET_DAYS": "Periode reset trafik dalam hari",
         "descRESET_DAY": "Tanggal perpanjangan setiap bulan",
         "descPROTOCOL": "Protokol inbound (VLESS, VMess, Trojan, …)",

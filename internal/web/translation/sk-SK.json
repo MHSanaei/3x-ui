@@ -1357,6 +1357,8 @@
         "descJALALI_EXPIRE_DATE": "Dátum skončenia platnosti v kalendári Jalali (YYYY/MM/DD)",
         "descEXPIRE_UNIX": "Koniec platnosti ako časová značka Unix (sekundy)",
         "descCREATED_UNIX": "Čas vytvorenia ako časová značka Unix (sekundy)",
+        "descVALID_THROUGH_DATE": "Last day the client can connect (expiry counted inclusive)",
+        "descVALID_THROUGH_UNIX": "Last connectable moment as a Unix timestamp (seconds)",
         "descRESET_DAYS": "Interval nulovania spotreby v dňoch",
         "descRESET_DAY": "Deň mesačného kalendárneho obnovenia",
         "descPROTOCOL": "Protokol vstupu (VLESS, VMess, Trojan, …)",
