@@ -548,6 +548,13 @@ export default function GroupsPage() {
     return classes.join(' ');
   }, [isDark, isUltra]);
 
+  const emptyState = (
+    <div className="card-empty">
+      <TagsOutlined aria-hidden style={{ fontSize: 32, marginBottom: 8 }} />
+      <div>{t('noData')}</div>
+    </div>
+  );
+
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
@@ -642,97 +649,89 @@ export default function GroupsPage() {
                       {isMobile ? (
                         <Spin aria-live="off" spinning={loading}>
                           <div className="group-cards">
-                            {groups.length === 0 ? (
-                              <div className="card-empty">
-                                <TagsOutlined
-                                  aria-hidden
-                                  style={{ fontSize: 32, marginBottom: 8 }}
-                                />
-                                <div>{t('noData')}</div>
-                              </div>
-                            ) : (
-                              groups.map((row) => (
-                                <div key={row.name} className="group-card">
-                                  <div className="group-card-head">
-                                    <div className="group-card-title">
-                                      <Tag color="geekblue" className="group-card-name">
-                                        {row.name}
-                                      </Tag>
-                                    </div>
-                                    <div className="group-card-actions">
-                                      <Tooltip title={t('pages.groups.hostRules')}>
-                                        <Button
-                                          aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
-                                          size="small"
-                                          type="text"
-                                          style={{ fontSize: 16 }}
-                                          icon={<PartitionOutlined aria-hidden />}
-                                          onClick={() => openHostRulesFor(row)}
-                                        />
-                                      </Tooltip>
-                                      <Tooltip title={t('pages.groups.editGroup')}>
-                                        <Button
-                                          aria-label={`${t('pages.groups.editGroup')}: ${row.name}`}
-                                          size="small"
-                                          type="text"
-                                          style={{ fontSize: 16 }}
-                                          icon={<EditOutlined aria-hidden />}
-                                          onClick={() => openEdit(row)}
-                                        />
-                                      </Tooltip>
-                                      <Dropdown
-                                        trigger={['click']}
-                                        placement="bottomRight"
-                                        menu={{ items: rowActions(row) }}
-                                      >
-                                        <Button
-                                          aria-label={`${t('more')}: ${row.name}`}
-                                          size="small"
-                                          type="text"
-                                          style={{ fontSize: 16 }}
-                                          icon={<MoreOutlined aria-hidden />}
-                                        />
-                                      </Dropdown>
-                                    </div>
-                                  </div>
-
-                                  <dl className="group-card-stats">
-                                    <div>
-                                      <dt>{t('pages.groups.clientCount')}</dt>
-                                      <dd>{row.clientCount || 0}</dd>
-                                    </div>
-                                    <div>
-                                      <dt>{t('pages.groups.hostRules')}</dt>
-                                      <dd>
-                                        <Button
-                                          aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
-                                          type="link"
-                                          size="small"
-                                          className="group-card-link"
-                                          onClick={() => openHostRulesFor(row)}
+                            {groups.length === 0
+                              ? emptyState
+                              : groups.map((row) => (
+                                  <div key={row.name} className="group-card">
+                                    <div className="group-card-head">
+                                      <div className="group-card-title">
+                                        <Tag color="geekblue" className="group-card-name">
+                                          {row.name}
+                                        </Tag>
+                                      </div>
+                                      <div className="group-card-actions">
+                                        <Tooltip title={t('pages.groups.hostRules')}>
+                                          <Button
+                                            aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
+                                            size="small"
+                                            type="text"
+                                            style={{ fontSize: 16 }}
+                                            icon={<PartitionOutlined aria-hidden />}
+                                            onClick={() => openHostRulesFor(row)}
+                                          />
+                                        </Tooltip>
+                                        <Tooltip title={t('pages.groups.editGroup')}>
+                                          <Button
+                                            aria-label={`${t('pages.groups.editGroup')}: ${row.name}`}
+                                            size="small"
+                                            type="text"
+                                            style={{ fontSize: 16 }}
+                                            icon={<EditOutlined aria-hidden />}
+                                            onClick={() => openEdit(row)}
+                                          />
+                                        </Tooltip>
+                                        <Dropdown
+                                          trigger={['click']}
+                                          placement="bottomRight"
+                                          menu={{ items: rowActions(row) }}
                                         >
-                                          {row.hostGroupIds?.length || 0}
-                                        </Button>
-                                      </dd>
+                                          <Button
+                                            aria-label={`${t('more')}: ${row.name}`}
+                                            size="small"
+                                            type="text"
+                                            style={{ fontSize: 16 }}
+                                            icon={<MoreOutlined aria-hidden />}
+                                          />
+                                        </Dropdown>
+                                      </div>
                                     </div>
-                                    <div>
-                                      <dt>{t('pages.groups.trafficUsed')}</dt>
-                                      <dd>{SizeFormatter.sizeFormat(row.trafficUsed || 0)}</dd>
-                                      <dd className="group-card-traffic">
-                                        <span title={t('pages.groups.upload')}>
-                                          <ArrowUpOutlined aria-hidden />
-                                          {SizeFormatter.sizeFormat(row.up || 0)}
-                                        </span>
-                                        <span title={t('pages.groups.download')}>
-                                          <ArrowDownOutlined aria-hidden />
-                                          {SizeFormatter.sizeFormat(row.down || 0)}
-                                        </span>
-                                      </dd>
-                                    </div>
-                                  </dl>
-                                </div>
-                              ))
-                            )}
+
+                                    <dl className="group-card-stats">
+                                      <div>
+                                        <dt>{t('pages.groups.clientCount')}</dt>
+                                        <dd>{row.clientCount || 0}</dd>
+                                      </div>
+                                      <div>
+                                        <dt>{t('pages.groups.hostRules')}</dt>
+                                        <dd>
+                                          <Button
+                                            aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
+                                            type="link"
+                                            size="small"
+                                            className="group-card-link"
+                                            onClick={() => openHostRulesFor(row)}
+                                          >
+                                            {row.hostGroupIds?.length || 0}
+                                          </Button>
+                                        </dd>
+                                      </div>
+                                      <div>
+                                        <dt>{t('pages.groups.trafficUsed')}</dt>
+                                        <dd>{SizeFormatter.sizeFormat(row.trafficUsed || 0)}</dd>
+                                        <dd className="group-card-traffic">
+                                          <span title={t('pages.groups.upload')}>
+                                            <ArrowUpOutlined aria-hidden />
+                                            {SizeFormatter.sizeFormat(row.up || 0)}
+                                          </span>
+                                          <span title={t('pages.groups.download')}>
+                                            <ArrowDownOutlined aria-hidden />
+                                            {SizeFormatter.sizeFormat(row.down || 0)}
+                                          </span>
+                                        </dd>
+                                      </div>
+                                    </dl>
+                                  </div>
+                                ))}
                           </div>
                         </Spin>
                       ) : (
@@ -744,17 +743,7 @@ export default function GroupsPage() {
                           pagination={false}
                           loading={loading}
                           scroll={{ x: 'max-content' }}
-                          locale={{
-                            emptyText: (
-                              <div className="card-empty">
-                                <TagsOutlined
-                                  aria-hidden
-                                  style={{ fontSize: 32, marginBottom: 8 }}
-                                />
-                                <div>{t('noData')}</div>
-                              </div>
-                            ),
-                          }}
+                          locale={{ emptyText: emptyState }}
                         />
                       )}
                     </Card>

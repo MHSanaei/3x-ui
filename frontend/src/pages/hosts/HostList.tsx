@@ -229,7 +229,7 @@ export default function HostList(props: HostListProps) {
 
   const renderTags = (h: HostRecord) =>
     h.tags && h.tags.length > 0 ? (
-      <Space size={[0, 4]} wrap>
+      <Space size={[6, 4]} wrap>
         {h.tags.map((tag) => (
           <Tag key={tag} color="blue">
             {tag}
