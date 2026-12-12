@@ -218,6 +218,9 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 }
 
 func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Config, error) {
+	if ctx := db.Statement.Context; ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	templateConfig, err := getStringSetting(db, "xrayTemplateConfig")
 	if err != nil {
 		return nil, err
@@ -254,6 +257,9 @@ func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Co
 	slices.SortFunc(inbounds, func(a, b *model.Inbound) int { return cmp.Compare(a.Id, b.Id) })
 	excludedClients, excludedInbounds := 0, 0
 	for _, inbound := range inbounds {
+		if ctx := db.Statement.Context; ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if !inbound.Enable {
 			continue
 		}
