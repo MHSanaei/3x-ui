@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { buildSpec } from '../../scripts/build-openapi.mjs';
@@ -11,6 +14,7 @@ interface OpenApiSchema {
   required?: string[];
   properties?: Record<string, OpenApiSchema>;
   items?: OpenApiSchema;
+  anyOf?: OpenApiSchema[];
 }
 
 interface OpenApiParameter {
@@ -255,5 +259,39 @@ describe('generated OpenAPI runtime contracts', () => {
       'remaining',
     ]);
     expect(operation(path, 'head')).toBeDefined();
+  });
+
+  it('marks only credential-free routes as public', () => {
+    expect(operation('/csrf-token', 'get').security).toEqual([]);
+    expect(operation('/sponsors', 'get').security).toEqual([]);
+    // CSRFMiddleware needs the session cookie, so these keep the global requirement.
+    expect(operation('/login', 'post').security).toBeUndefined();
+    expect(operation('/getTwoFactorEnable', 'post').security).toBeUndefined();
+    expect(operation('/logout', 'post').security).toBeUndefined();
+  });
+
+  it('lists every metric a node records in the node history parameter', () => {
+    const goSource = readFileSync(
+      resolve(process.cwd(), '..', 'internal/web/service/metric_history.go'),
+      'utf8',
+    );
+    const keys = goSource.match(/var NodeMetricKeys = \[\]string\{([^}]*)\}/)?.[1];
+    const recorded = [...(keys ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(recorded.length).toBeGreaterThan(0);
+    const metric = operation(
+      '/panel/api/nodes/history/{id}/{metric}/{bucket}',
+      'get',
+    ).parameters?.find((p) => p.name === 'metric');
+    const documented = metric?.description.replace(/\.$/, '').split(' | ');
+    expect(documented).toEqual(recorded);
+  });
+
+  it('documents optional object references as nullable with an anyOf null branch', () => {
+    expect(spec.components.schemas.BulkAdjustResult.properties?.externalLinks).toEqual({
+      anyOf: [
+        { $ref: '#/components/schemas/BulkExternalLinksResult' },
+        { type: 'object', nullable: true, enum: [null] },
+      ],
+    });
   });
 });
