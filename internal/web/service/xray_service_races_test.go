@@ -269,12 +269,17 @@ func TestRestartXray_SkipsUnchangedConfigEvenWhenPendingRestartArmed(t *testing.
 	svc := &XrayService{}
 
 	t.Run("dropSessions false keeps unchanged core and preserves pending flag", func(t *testing.T) {
+		const stale = "stale apply failure: address already in use"
+		xrayState.holdBack(stale)
 		svc.SetToNeedRestartFrom(XrayOriginConfigChange)
 		if err := svc.restartXrayFrom(false, XrayOriginPendingRestart, XrayOriginConfigChange, false); err != nil {
 			t.Fatalf("restartXrayFrom: %v", err)
 		}
 		if currentXrayProcess() != first || !first.IsRunning() {
 			t.Fatal("unchanged config restarted the running core because pendingXrayRestart was set")
+		}
+		if reason := (&XrayService{}).GetHeldBackConfig(); reason != "" {
+			t.Fatalf("held-back reason %q survived the unchanged-config path of restartXrayFrom", reason)
 		}
 		if trigger := pendingXrayRestart.Load(); trigger == nil || *trigger != XrayOriginConfigChange {
 			t.Fatalf("pendingXrayRestart = %v, want %q preserved for next tick", trigger, XrayOriginConfigChange)

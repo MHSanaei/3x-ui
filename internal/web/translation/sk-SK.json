@@ -1377,6 +1377,18 @@
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
       "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",
+      "configState": {
+        "title": "Konfigurácia",
+        "masterSyncClear": "Synchronizácia z hlavného panelu je čistá",
+        "xrayReport": "Hlásenie Xray",
+        "masterSyncClearTip": "Žiadna konfigurácia nečaká na synchronizáciu z hlavného panelu.",
+        "pendingTip": "Konfigurácia čaká na synchronizáciu.",
+        "disabledTip": "Uzol je vypnutý.",
+        "offlineTip": "Uzol je offline.",
+        "subNodeTip": "Poduzol iba na čítanie.",
+        "noStateTip": "Stav Xray nebol nahlásený.",
+        "noSyncStateTip": "Stav synchronizácie nebol nahlásený."
+      },
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",
       "restartConfirmTitle": "Reštartovať {name}?",

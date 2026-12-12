@@ -106,6 +106,13 @@ func (s *xrayLifecycle) heldBackReason() string {
 	return s.heldBack
 }
 
+// clearHeldBack forgets the current reason the running core serves its previous config.
+func (s *xrayLifecycle) clearHeldBack() {
+	s.mu.Lock()
+	s.heldBack = ""
+	s.mu.Unlock()
+}
+
 func (s *xrayLifecycle) storeResult(process *xray.Process, result string) {
 	s.mu.Lock()
 	if s.process == process && s.result == "" {
@@ -1805,6 +1812,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	// can predate the write behind it, so restarting an unchanged core gains nothing.
 	if !isForce && !requiresCutoff && !authLost && configUnchanged {
 		logger.Debug("It does not need to restart Xray")
+		xrayState.clearHeldBack()
 		return repairUnavailableTuicRelays(process, xrayConfig)
 	}
 
@@ -1886,6 +1894,11 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		invalidateTuicRelayReadiness(xrayConfig)
 		exited, stopErr := s.stopAndCheckCoreExit(process)
 		if !exited {
+			// Only a stale desired config is held back: an unchanged-config restart
+			// failure is a stop failure, not an apply failure.
+			if !configUnchanged {
+				xrayState.holdBack(fmt.Sprintf("config apply failed: %v", stopErr))
+			}
 			event.StopResult = "failed"
 			event.Event, event.Reason = "restart_failed", "stop_failed"
 			return stopErr
@@ -2022,6 +2035,14 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	defer func() {
 		if applyErr != nil {
 			s.SetToNeedReconcile()
+			// Only an inactive desired config is a held-back apply; a repair
+			// failure on the already-active config is retried without flip-flop.
+			if !process.GetConfig().Equals(newCfg) {
+				xrayState.holdBack(fmt.Sprintf("config apply failed: %v", applyErr))
+			}
+		}
+		if outcome == hotApplied {
+			xrayState.clearHeldBack()
 		}
 	}()
 	oldCfg := process.GetConfig()

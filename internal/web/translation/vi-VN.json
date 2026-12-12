@@ -1250,6 +1250,18 @@
     "nodes": {
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
       "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
+      "configState": {
+        "title": "Cấu hình",
+        "masterSyncClear": "Hàng đợi đồng bộ chính trống",
+        "xrayReport": "Báo cáo Xray",
+        "masterSyncClearTip": "Không có cấu hình đang chờ đồng bộ từ bảng điều khiển chính.",
+        "pendingTip": "Cấu hình chờ đồng bộ.",
+        "disabledTip": "Nút đã tắt.",
+        "offlineTip": "Nút ngoại tuyến.",
+        "subNodeTip": "Nút con chỉ đọc.",
+        "noStateTip": "Chưa báo cáo trạng thái Xray.",
+        "noSyncStateTip": "Chưa có báo cáo trạng thái đồng bộ."
+      },
       "restartXray": "Khởi động lại Xray",
       "restartPanel": "Khởi động lại bảng điều khiển",
       "restartConfirmTitle": "Khởi động lại {name}?",

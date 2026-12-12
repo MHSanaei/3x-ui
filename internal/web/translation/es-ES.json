@@ -1250,6 +1250,18 @@
     "nodes": {
       "configSyncPending": "Sincronización de configuración pendiente",
       "configSyncPaused": "Sincronización de configuración en pausa",
+      "configState": {
+        "title": "Configuración",
+        "masterSyncClear": "Sin sincronización pendiente del panel principal",
+        "xrayReport": "Informe de Xray",
+        "masterSyncClearTip": "No hay configuración pendiente de sincronizar desde el panel principal.",
+        "pendingTip": "Configuración pendiente de sincronización.",
+        "disabledTip": "Nodo deshabilitado.",
+        "offlineTip": "Nodo sin conexión.",
+        "subNodeTip": "Subnodo de solo lectura.",
+        "noStateTip": "Estado de Xray no informado.",
+        "noSyncStateTip": "No se informó del estado de sincronización."
+      },
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar panel",
       "restartConfirmTitle": "¿Reiniciar {name}?",

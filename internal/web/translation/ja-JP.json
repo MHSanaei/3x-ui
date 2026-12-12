@@ -1250,6 +1250,18 @@
     "nodes": {
       "configSyncPending": "設定の同期を保留中",
       "configSyncPaused": "設定の同期を一時停止中",
+      "configState": {
+        "title": "設定",
+        "masterSyncClear": "マスター同期の待機なし",
+        "xrayReport": "Xray の報告",
+        "masterSyncClearTip": "マスター同期を待つ設定はありません。",
+        "pendingTip": "設定の同期待ちです。",
+        "disabledTip": "ノードは無効です。",
+        "offlineTip": "ノードはオフラインです。",
+        "subNodeTip": "読み取り専用サブノード。",
+        "noStateTip": "Xray の状態は未報告です。",
+        "noSyncStateTip": "同期状態は報告されていません。"
+      },
       "restartXray": "Xrayを再起動",
       "restartPanel": "パネルを再起動",
       "restartConfirmTitle": "{name}を再起動しますか？",

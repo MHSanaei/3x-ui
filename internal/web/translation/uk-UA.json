@@ -1250,6 +1250,18 @@
     "nodes": {
       "configSyncPending": "Очікується синхронізація конфігурації",
       "configSyncPaused": "Синхронізацію конфігурації призупинено",
+      "configState": {
+        "title": "Конфігурація",
+        "masterSyncClear": "Черга головної панелі порожня",
+        "xrayReport": "Повідомлення Xray",
+        "masterSyncClearTip": "Немає конфігурації, що очікує синхронізації з головною панеллю.",
+        "pendingTip": "Конфігурація очікує синхронізації.",
+        "disabledTip": "Вузол вимкнено.",
+        "offlineTip": "Вузол не в мережі.",
+        "subNodeTip": "Дочірній вузол лише для читання.",
+        "noStateTip": "Стан Xray не повідомлено.",
+        "noSyncStateTip": "Стан синхронізації не повідомлено."
+      },
       "restartXray": "Перезапустити Xray",
       "restartPanel": "Перезапустити панель",
       "restartConfirmTitle": "Перезапустити {name}?",

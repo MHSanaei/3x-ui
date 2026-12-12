@@ -1250,6 +1250,18 @@
     "nodes": {
       "configSyncPending": "مزامنة الإعدادات معلّقة",
       "configSyncPaused": "مزامنة الإعدادات متوقفة مؤقتًا",
+      "configState": {
+        "title": "الإعدادات",
+        "masterSyncClear": "لا توجد مزامنة معلقة مع اللوحة الرئيسية",
+        "xrayReport": "تقرير Xray",
+        "masterSyncClearTip": "لا توجد إعدادات تنتظر المزامنة مع اللوحة الرئيسية.",
+        "pendingTip": "الإعدادات بانتظار المزامنة.",
+        "disabledTip": "العقدة معطّلة.",
+        "offlineTip": "العقدة غير متصلة.",
+        "subNodeTip": "عقدة فرعية للقراءة فقط.",
+        "noStateTip": "لم تُبلَّغ حالة Xray.",
+        "noSyncStateTip": "لم يتم الإبلاغ عن حالة المزامنة."
+      },
       "restartXray": "إعادة تشغيل Xray",
       "restartPanel": "إعادة تشغيل اللوحة",
       "restartConfirmTitle": "إعادة تشغيل {name}؟",

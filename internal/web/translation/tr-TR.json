@@ -1250,6 +1250,18 @@
     "nodes": {
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
       "configSyncPaused": "Yapılandırma eşitlemesi duraklatıldı",
+      "configState": {
+        "title": "Yapılandırma",
+        "masterSyncClear": "Ana panel eşitleme kuyruğu boş",
+        "xrayReport": "Xray bildirimi",
+        "masterSyncClearTip": "Ana panel eşitlemesini bekleyen yapılandırma yok.",
+        "pendingTip": "Yapılandırma eşitleme bekliyor.",
+        "disabledTip": "Düğüm devre dışı.",
+        "offlineTip": "Düğüm çevrimdışı.",
+        "subNodeTip": "Salt okunur alt düğüm.",
+        "noStateTip": "Xray durumu bildirilmedi.",
+        "noSyncStateTip": "Eşitleme durumu bildirilmedi."
+      },
       "restartXray": "Xray yeniden başlat",
       "restartPanel": "Paneli yeniden başlat",
       "restartConfirmTitle": "{name} yeniden başlatılsın mı?",

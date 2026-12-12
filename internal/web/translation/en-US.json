@@ -1377,6 +1377,18 @@
     "nodes": {
       "configSyncPending": "Config sync pending",
       "configSyncPaused": "Config sync paused",
+      "configState": {
+        "title": "Configuration",
+        "masterSyncClear": "Master sync clear",
+        "xrayReport": "Xray report",
+        "masterSyncClearTip": "No configuration is waiting for master sync.",
+        "pendingTip": "Configuration is waiting to sync.",
+        "disabledTip": "Node disabled.",
+        "offlineTip": "Node offline.",
+        "subNodeTip": "Read-only sub-node.",
+        "noStateTip": "No Xray state reported.",
+        "noSyncStateTip": "No sync state reported."
+      },
       "restartXray": "Restart Xray",
       "restartPanel": "Restart Panel",
       "restartConfirmTitle": "Restart {name}?",

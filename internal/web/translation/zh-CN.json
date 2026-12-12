@@ -1250,6 +1250,18 @@
     "nodes": {
       "configSyncPending": "配置等待同步",
       "configSyncPaused": "配置同步已暂停",
+      "configState": {
+        "title": "配置",
+        "masterSyncClear": "主面板同步队列为空",
+        "xrayReport": "Xray 报告",
+        "masterSyncClearTip": "没有配置等待从主面板同步。",
+        "pendingTip": "配置等待同步。",
+        "disabledTip": "节点已停用。",
+        "offlineTip": "节点离线。",
+        "subNodeTip": "只读子节点。",
+        "noStateTip": "未报告 Xray 状态。",
+        "noSyncStateTip": "未报告同步状态。"
+      },
       "restartXray": "重启 Xray",
       "restartPanel": "重启面板",
       "restartConfirmTitle": "重启 {name}？",
