@@ -93,6 +93,7 @@ const BulkDetachInboundsModal = lazy(() => import('./BulkDetachInboundsModal'));
 const TextModal = lazy(() => import('@/components/feedback/TextModal'));
 const PromptModal = lazy(() => import('@/components/feedback/PromptModal'));
 import { ClientInboundChips, ClientRowActions } from './RowCells';
+import { isRowInfoClick } from './rowClick';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
 import { emptyFilters, activeFilterCount } from './filters';
@@ -703,7 +704,15 @@ export default function ClientsPage() {
     }
   }
 
+  // Info, QR and edit wait for the full record; every other dialog the page opens
+  // drops that wait first, so a slow answer never opens over or after it.
+  const detailIntent = useRef(0);
+  const dropPendingDetail = () => {
+    detailIntent.current++;
+  };
+
   function onAdd() {
+    dropPendingDetail();
     setFormMode('add');
     setEditingClient(null);
     setEditingAttachedIds([]);
@@ -716,10 +725,12 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
-      setFormMode('edit');
+      const intent = ++detailIntent.current;
       // Paged list omits per-client secrets to keep the row payload tiny;
       // edit needs them, so fetch the full record first.
       const full = await hydrate(row.email);
+      if (intent !== detailIntent.current) return;
+      setFormMode('edit');
       const merged: ClientRecord = full ? { ...row, ...full.client } : { ...row };
       setEditingClient(merged);
       const ids = full?.inboundIds ?? (Array.isArray(row.inboundIds) ? row.inboundIds : []);
@@ -735,6 +746,7 @@ export default function ClientsPage() {
     (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      dropPendingDetail();
       modal.confirm({
         title: t('pages.clients.deleteConfirmTitle', { email: row.email }),
         content: t('pages.clients.deleteConfirmContent'),
@@ -759,6 +771,7 @@ export default function ClientsPage() {
         messageApi.warning(t('pages.clients.resetNotPossible'));
         return;
       }
+      dropPendingDetail();
       modal.confirm({
         title: `${t('pages.inbounds.resetTraffic')} — ${row.email}`,
         content: t('pages.inbounds.resetTrafficContent'),
@@ -777,7 +790,9 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      const intent = ++detailIntent.current;
       const full = await hydrate(row.email);
+      if (intent !== detailIntent.current) return;
       setInfoClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setInfoOpen(true);
@@ -789,7 +804,9 @@ export default function ClientsPage() {
     async (email: string) => {
       const row = rowsByEmail.current.get(email);
       if (!row) return;
+      const intent = ++detailIntent.current;
       const full = await hydrate(row.email);
+      if (intent !== detailIntent.current) return;
       setQrClient(full ? { ...row, ...full.client, inboundIds: full.inboundIds } : row);
       setViewingTunnelAllowedIPs(full?.tunnelAllowedIPs ?? {});
       setQrOpen(true);
@@ -996,6 +1013,7 @@ export default function ClientsPage() {
   function onBulkDelete() {
     const emails = [...selectedRowKeys];
     if (emails.length === 0) return;
+    dropPendingDetail();
     modal.confirm({
       title: t('pages.clients.bulkDeleteConfirmTitle', { count: emails.length }),
       content: t('pages.clients.bulkDeleteConfirmContent'),
@@ -1077,6 +1095,9 @@ export default function ClientsPage() {
     if (pag?.pageSize) setPageSizeChoice(pag.pageSize);
   };
 
+  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
+  const actionsHidden = hiddenColumns.includes('actions');
+
   const baseColumns = useMemo<ColumnsType<ClientRecord>>(
     () => [
       {
@@ -1145,8 +1166,21 @@ export default function ClientsPage() {
         width: 180,
         render: (_v, record) => (
           <div className="email-cell">
-            <span className="email" title={record.email}>
-              {record.email}
+            <span className="email-line">
+              <span className="email" title={record.email}>
+                {record.email}
+              </span>
+              {/* A row click is mouse-only; with the actions hidden this is the keyboard path. */}
+              {actionsHidden && (
+                <Button
+                  type="text"
+                  size="small"
+                  className="email-cell-info"
+                  icon={<InfoCircleOutlined aria-hidden />}
+                  aria-label={t('pages.clients.clientInfo')}
+                  onClick={() => onShowInfo(record.email)}
+                />
+              )}
             </span>
             {record.subId && (
               <span className="sub" title={record.subId}>
@@ -1271,10 +1305,9 @@ export default function ClientsPage() {
       datepicker,
       trafficDiff,
       clientSpeed,
+      actionsHidden,
     ],
   );
-
-  const [hiddenColumns, setHiddenColumns] = useHiddenClientColumns();
 
   const columnOptions = useMemo(() => clientColumnOptions(baseColumns), [baseColumns]);
   const columns = useMemo(
@@ -1290,6 +1323,15 @@ export default function ClientsPage() {
       return '';
     },
     [clientBucket],
+  );
+
+  const onRow = useCallback<NonNullable<TableProps<ClientRecord>['onRow']>>(
+    (record) => ({
+      onClick: (e) => {
+        if (isRowInfoClick(e)) onShowInfo(record.email);
+      },
+    }),
+    [onShowInfo],
   );
 
   const tablePagination = {
@@ -1462,6 +1504,7 @@ export default function ClientsPage() {
                             trigger={['click']}
                             placement="bottomRight"
                             menu={{
+                              onClick: dropPendingDetail,
                               items:
                                 selectedRowKeys.length > 0
                                   ? [
@@ -1759,6 +1802,7 @@ export default function ClientsPage() {
                           rowKey="email"
                           rowSelection={rowSelection}
                           rowClassName={rowClassName}
+                          onRow={onRow}
                           pagination={tablePagination}
                           size="small"
                           scroll={{ x: 'max-content' }}
@@ -1824,7 +1868,15 @@ export default function ClientsPage() {
                               if (bucket === 'depleted' || bucket === 'expiring')
                                 cardClass.push(`is-${bucket}`);
                               return (
-                                <div key={row.email} className={cardClass.join(' ')}>
+                                // Mouse shortcut only: the card's info button stays the keyboard path.
+                                // oxlint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events
+                                <div
+                                  key={row.email}
+                                  className={cardClass.join(' ')}
+                                  onClick={(e) => {
+                                    if (isRowInfoClick(e)) onShowInfo(row.email);
+                                  }}
+                                >
                                   <div className="card-head">
                                     <Checkbox
                                       checked={selectedRowKeys.includes(row.email)}

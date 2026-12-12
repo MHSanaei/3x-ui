@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ConfigProvider } from 'antd';
 import i18next from 'i18next';
-import { expect, waitFor, within } from 'storybook/test';
+import { expect, fireEvent, waitFor, within } from 'storybook/test';
 import { MemoryRouter } from 'react-router';
 
 import { ThemeProvider } from '@/hooks/useTheme';
@@ -389,5 +389,332 @@ export const DesktopLayoutFitRTL: Story = {
     const canvas = within(canvasElement);
     await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
     await assertTableFitsWithoutOverflow(canvasElement);
+  },
+};
+
+const detailRequests: { email: string; release: () => void }[] = [];
+const detailEmails = () => detailRequests.map((request) => request.email);
+const [ACTIVE, EXPIRING, DEPLETED, DISABLED] = WORST_CASE_CLIENTS.map((client) => client.email) as [
+  string,
+  string,
+  string,
+  string,
+];
+
+// Detail requests stay pending until the play releases them, so the order the
+// server answers in is the test's to choose.
+function mockRowClickApi(mobile: boolean, hiddenColumns: string[] = []) {
+  const cleanupApi = mockWorstCaseClientsApi(true);
+  localStorage.setItem('clientsHiddenColumns', JSON.stringify(hiddenColumns));
+  detailRequests.length = 0;
+  const listFetch = window.fetch;
+  window.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (!url.pathname.startsWith(api + '/get/')) return listFetch(input, init);
+    const email = decodeURIComponent(url.pathname.slice((api + '/get/').length));
+    const client = WORST_CASE_CLIENTS.find((record) => record.email === email)!;
+    return new Promise((resolve) => {
+      detailRequests.push({
+        email,
+        release: () =>
+          resolve(
+            Response.json({
+              success: true,
+              msg: '',
+              obj: { client, inboundIds: client.inboundIds, tunnelAllowedIPs: {} },
+            }),
+          ),
+      });
+    });
+  };
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (query) => {
+    const list = originalMatchMedia.call(window, query);
+    if (query !== '(max-width: 768px)') return list;
+    return Object.defineProperty(list, 'matches', { value: mobile });
+  };
+  return () => {
+    window.matchMedia = originalMatchMedia;
+    cleanupApi();
+  };
+}
+
+function releaseDetail(email: string) {
+  for (const request of detailRequests.filter((pending) => pending.email === email)) {
+    request.release();
+  }
+}
+
+// A stale answer that is wrongly applied lands within a render or two; this
+// gives it that time before the play asserts it did not.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+const dialogTitles = () =>
+  Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap'))
+    .filter((wrap) => getComputedStyle(wrap).display !== 'none')
+    .map(
+      (wrap) => wrap.querySelector('.ant-modal-title, .ant-modal-confirm-title')?.textContent ?? '',
+    );
+
+async function expectOnlyDialog(title: string) {
+  await waitFor(() => expect(dialogTitles()).toEqual([title]));
+}
+
+async function closeDialogs() {
+  for (const close of Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-close'))) {
+    close.click();
+  }
+  await waitFor(() => expect(dialogTitles()).toEqual([]));
+}
+
+const infoTitle = (email: string) => `Client Information — ${email}`;
+
+export const DesktopRowClickOpensTheClickedClient: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
+    await canvas.findByText(ACTIVE);
+
+    await userEvent.click(canvas.getByText(ACTIVE));
+    await expect(detailEmails()).toEqual([ACTIVE]);
+    releaseDetail(ACTIVE);
+    await expectOnlyDialog(infoTitle(ACTIVE));
+    await closeDialogs();
+
+    await userEvent.click(
+      within(rowOf(EXPIRING)).getByRole('button', { name: 'Client Information' }),
+    );
+    await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
+    releaseDetail(EXPIRING);
+    await expectOnlyDialog(infoTitle(EXPIRING));
+    await closeDialogs();
+
+    const row = rowOf(ACTIVE);
+    await userEvent.click(within(row).getByRole('checkbox'));
+    await userEvent.click(row.querySelector<HTMLElement>('.ant-table-selection-column')!);
+    await userEvent.click(row.querySelector<HTMLElement>('.client-traffic-cell')!);
+    await userEvent.click(within(row).getByText('+3'));
+    await userEvent.click(
+      await within(document.body).findByText('Shadowsocks-2022-Tokyo-Relay', {
+        selector: '.ant-popover *',
+      }),
+    );
+    await userEvent.click(within(row).getByRole('button', { name: WORST_CASE_GROUPS[0] }));
+    await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
+
+    // The enable switch reads the full record too, then saves it without the info.
+    await userEvent.click(within(rowOf(ACTIVE)).getByRole('switch'));
+    await waitFor(() => expect(detailEmails()).toEqual([ACTIVE, EXPIRING, ACTIVE]));
+    releaseDetail(ACTIVE);
+    await settle();
+    await expect(dialogTitles()).toEqual([]);
+  },
+};
+
+export const DesktopRowClickKeepsSelectingText: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(ACTIVE);
+    const selection = document.getSelection()!;
+
+    selection.selectAllChildren(canvas.getByText(ACTIVE));
+    fireEvent.click(canvas.getByText(ACTIVE));
+    await expect(detailEmails()).toEqual([]);
+
+    selection.selectAllChildren(canvas.getByText(EXPIRING));
+    fireEvent.click(canvas.getByText(ACTIVE));
+    await expect(detailEmails()).toEqual([ACTIVE]);
+    selection.removeAllRanges();
+  },
+};
+
+export const DesktopOnlyTheLatestDetailRequestIsShown: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
+    await canvas.findByText(ACTIVE);
+
+    await userEvent.click(canvas.getByText(ACTIVE));
+    await userEvent.click(canvas.getByText(EXPIRING));
+    releaseDetail(EXPIRING);
+    await expectOnlyDialog(infoTitle(EXPIRING));
+    releaseDetail(ACTIVE);
+    await settle();
+    await expect(dialogTitles()).toEqual([infoTitle(EXPIRING)]);
+    await closeDialogs();
+
+    detailRequests.length = 0;
+    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(within(rowOf(DEPLETED)).getByRole('button', { name: 'QR Code' }));
+    await expect(detailEmails()).toEqual([DEPLETED]);
+    releaseDetail(DEPLETED);
+    await expectOnlyDialog(`QR Code — ${DEPLETED}`);
+    await closeDialogs();
+
+    await userEvent.click(canvas.getByText(ACTIVE));
+    await userEvent.click(within(rowOf(DISABLED)).getByRole('button', { name: 'QR Code' }));
+    releaseDetail(DISABLED);
+    await expectOnlyDialog(`QR Code — ${DISABLED}`);
+    releaseDetail(ACTIVE);
+    await settle();
+    await expect(dialogTitles()).toEqual([`QR Code — ${DISABLED}`]);
+    await closeDialogs();
+
+    await userEvent.click(canvas.getByText(EXPIRING));
+    await userEvent.click(canvas.getByRole('button', { name: 'Add Clients' }));
+    await expectOnlyDialog('Add Client');
+    releaseDetail(EXPIRING);
+    await settle();
+    await expect(dialogTitles()).toEqual(['Add Client']);
+  },
+};
+
+export const DesktopConfirmationsDropAPendingDetail: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const screen = within(document.body);
+    const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
+    await canvas.findByText(ACTIVE);
+
+    await userEvent.click(canvas.getByText(ACTIVE));
+    await userEvent.click(within(rowOf(EXPIRING)).getByRole('button', { name: /reset traffic/i }));
+    await expectOnlyDialog(`Reset Traffic — ${EXPIRING}`);
+    releaseDetail(ACTIVE);
+    await settle();
+    await expect(dialogTitles()).toEqual([`Reset Traffic — ${EXPIRING}`]);
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(dialogTitles()).toEqual([]));
+    await settle();
+    await expect(dialogTitles()).toEqual([]);
+
+    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(within(rowOf(DEPLETED)).getByRole('button', { name: 'Delete' }));
+    const confirm = await screen.findByRole('dialog');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(dialogTitles()).toEqual([]));
+    releaseDetail(DEPLETED);
+    await settle();
+    await expect(dialogTitles()).toEqual([]);
+  },
+};
+
+export const DesktopToolbarDialogsDropAPendingDetail: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const screen = within(document.body);
+    const rowOf = (email: string) => canvas.getByRole('row', { name: new RegExp(email) });
+    await canvas.findByText(ACTIVE);
+    const toolbar = within(canvasElement.querySelector<HTMLElement>('.card-toolbar')!);
+    // The info modal mounts lazily; opening it once keeps a late open inside settle().
+    await userEvent.click(canvas.getByText(ACTIVE));
+    releaseDetail(ACTIVE);
+    await expectOnlyDialog(infoTitle(ACTIVE));
+    await closeDialogs();
+    await userEvent.click(within(rowOf(ACTIVE)).getByRole('checkbox'));
+
+    await userEvent.click(canvas.getByText(EXPIRING));
+    await userEvent.click(toolbar.getByRole('button', { name: /^more$/i }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /attach/i }));
+    await expectOnlyDialog('Attach 1 client(s) to inbound(s)');
+    releaseDetail(EXPIRING);
+    await settle();
+    await expect(dialogTitles()).toEqual(['Attach 1 client(s) to inbound(s)']);
+    await closeDialogs();
+
+    await userEvent.click(canvas.getByText(DEPLETED));
+    await userEvent.click(toolbar.getByRole('button', { name: 'Delete' }));
+    await expectOnlyDialog('Delete 1 clients?');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(dialogTitles()).toEqual([]));
+    releaseDetail(DEPLETED);
+    await settle();
+    await expect(dialogTitles()).toEqual([]);
+  },
+};
+
+export const DesktopInfoStaysKeyboardReachableWithActionsHidden: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1920} />,
+  beforeEach: () => mockRowClickApi(false, ['actions']),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(ACTIVE);
+    const row = canvas.getByRole('row', { name: new RegExp(ACTIVE) });
+    within(row).getByRole('button', { name: 'Client Information' }).focus();
+    await userEvent.keyboard('{Enter}');
+    await expect(detailEmails()).toEqual([ACTIVE]);
+    releaseDetail(ACTIVE);
+    await expectOnlyDialog(infoTitle(ACTIVE));
+  },
+};
+
+export const MobileCardClickOpensTheClickedClient: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={390} />,
+  beforeEach: () => mockRowClickApi(true),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const screen = within(document.body);
+    const cardOf = (email: string) => canvas.getByText(email).closest<HTMLElement>('.client-card')!;
+    await canvas.findByText(ACTIVE);
+
+    await userEvent.click(within(cardOf(ACTIVE)).getByText(WORST_CASE_CLIENTS[0]!.comment));
+    await expect(detailEmails()).toEqual([ACTIVE]);
+    releaseDetail(ACTIVE);
+    await expectOnlyDialog(infoTitle(ACTIVE));
+    await closeDialogs();
+
+    await userEvent.click(
+      within(cardOf(EXPIRING)).getByRole('button', { name: 'Client Information' }),
+    );
+    await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
+    releaseDetail(EXPIRING);
+    await expectOnlyDialog(infoTitle(EXPIRING));
+    await closeDialogs();
+
+    const card = cardOf(ACTIVE);
+    await userEvent.click(within(card).getByRole('checkbox'));
+    await userEvent.click(card.querySelector<HTMLElement>('.client-traffic-cell')!);
+    await expect(detailEmails()).toEqual([ACTIVE, EXPIRING]);
+
+    await userEvent.click(within(cardOf(ACTIVE)).getByRole('button', { name: /^more$/i }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /QR Code/ }));
+    releaseDetail(ACTIVE);
+    await expectOnlyDialog(`QR Code — ${ACTIVE}`);
+    await settle();
+    await expect(dialogTitles()).toEqual([`QR Code — ${ACTIVE}`]);
+    await closeDialogs();
+
+    await userEvent.click(within(cardOf(ACTIVE)).getByRole('button', { name: /^more$/i }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Edit/ }));
+    releaseDetail(ACTIVE);
+    await expectOnlyDialog('Edit Client');
+    await settle();
+    await expect(dialogTitles()).toEqual(['Edit Client']);
+    await closeDialogs();
+
+    const requestsBeforeDelete = detailEmails().length;
+    await userEvent.click(within(cardOf(ACTIVE)).getByRole('button', { name: /^more$/i }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }));
+    await screen.findByRole('button', { name: 'Cancel' });
+    await expect(detailEmails()).toHaveLength(requestsBeforeDelete);
+    await expect(dialogTitles().some((title) => title.startsWith('Client Information'))).toBe(
+      false,
+    );
   },
 };

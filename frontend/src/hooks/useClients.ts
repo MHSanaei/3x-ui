@@ -342,12 +342,20 @@ export function useClients(options: UseClientsOptions = {}) {
     await invalidateAll();
   }, [invalidateAll]);
 
-  const hydrate = useCallback(async (email: string): Promise<ClientHydrate | null> => {
-    if (!email) return null;
-    const msg = await HttpUtil.get(clientManagementPath('get', email));
-    if (!msg?.success || !msg.obj) return null;
-    const validated = parseMsg(msg, ClientHydrateSchema, 'clients/get');
-    return validated.obj;
+  // A double click, or info then QR on one client, shares the request in flight
+  // instead of fetching the same record twice; nothing is kept once it settles.
+  const pendingHydrates = useRef(new Map<string, Promise<ClientHydrate | null>>());
+  const hydrate = useCallback((email: string): Promise<ClientHydrate | null> => {
+    if (!email) return Promise.resolve(null);
+    const pending = pendingHydrates.current.get(email);
+    if (pending) return pending;
+    const request = (async () => {
+      const msg = await HttpUtil.get(clientManagementPath('get', email));
+      if (!msg?.success || !msg.obj) return null;
+      return parseMsg(msg, ClientHydrateSchema, 'clients/get').obj;
+    })().finally(() => pendingHydrates.current.delete(email));
+    pendingHydrates.current.set(email, request);
+    return request;
   }, []);
 
   const createMut = useMutation({
