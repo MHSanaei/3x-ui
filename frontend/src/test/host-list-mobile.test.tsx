@@ -1,4 +1,5 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
 import { describe, expect, it, vi } from 'vitest';
 
 import HostList from '@/pages/hosts/HostList';
@@ -82,8 +83,8 @@ describe('HostList mobile card layout', () => {
     expect(cards[0].textContent).toContain('+1');
     expect(cards[0].textContent).toContain('VLESS Main');
     expect(cards[0].textContent).toContain('tls');
-    expect(cards[0].textContent).toContain('eu');
-    expect(cards[0].textContent).toContain('fast');
+    expect(within(cards[0] as HTMLElement).getByText('eu')).toBeInTheDocument();
+    expect(within(cards[0] as HTMLElement).getByText('fast')).toBeInTheDocument();
 
     expect(cards[1].textContent).toContain('Backup US');
     expect(cards[1].textContent).toContain('same');
@@ -106,17 +107,25 @@ describe('HostList mobile card layout', () => {
     expect(cards[0].classList.contains('is-selected')).toBe(true);
     expect(cards[1].classList.contains('is-selected')).toBe(false);
 
-    // Toggle second card checkbox adds it to selection.
     fireEvent.click(screen.getByRole('checkbox', { name: 'Backup US' }));
-    expect(onSelectionChange).toHaveBeenLastCalledWith(['h1', 'h2']);
+    expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith(['h1', 'h2']);
 
-    // Select all selects every host.
+    onSelectionChange.mockClear();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
-    expect(onSelectionChange).toHaveBeenLastCalledWith(['h1', 'h2']);
+    expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith(['h1', 'h2']);
 
-    // Toggle enable switch calls onToggleEnable with next boolean.
     fireEvent.click(screen.getByRole('switch', { name: 'Enable: Primary EU' }));
     expect(onToggleEnable).toHaveBeenCalledWith(sampleHosts[0], false);
+  });
+
+  it('clears the selection from the select-all checkbox when every host is selected', () => {
+    const onSelectionChange = vi.fn();
+    renderWithProviders(
+      <HostList {...makeProps({ selectedGroupIds: ['h1', 'h2'], onSelectionChange })} />,
+    );
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
+    expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith([]);
   });
 
   it('renders semantic keyboard-accessible buttons for +N overflow popovers', () => {
@@ -158,7 +167,7 @@ describe('HostList mobile card layout', () => {
 
   it('renders an empty state when there are no hosts on mobile', () => {
     renderWithProviders(<HostList {...makeProps({ hosts: [] })} />);
-    expect(screen.getByText('Nothing here yet')).not.toBeNull();
+    expect(screen.getByText('Nothing here yet')).toBeInTheDocument();
     expect(document.querySelector('.host-card')).toBeNull();
     expect(document.querySelector('.card-bulk-bar')).toBeNull();
   });

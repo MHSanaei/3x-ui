@@ -2,9 +2,8 @@
   width: 100%;
 }
 
-/* card-toolbar and card-empty are shared with other list pages whose CSS is
-   lazily loaded — declare scoped rules here so direct /groups visits render
-   styled on first load. */
+/* The global card-toolbar/card-empty rules live in lazily loaded page CSS;
+   scope a copy here so a direct /groups visit renders styled. */
 .groups-card .card-toolbar {
   display: flex;
   align-items: center;

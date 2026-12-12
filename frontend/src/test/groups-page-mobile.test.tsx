@@ -90,11 +90,11 @@ describe('GroupsPage responsive layout', () => {
     expect(cards[0].textContent).toContain('2.00 KB');
     expect(cards[0].textContent).toContain('3.00 KB');
 
-    // Row-scoped accessible names distinguish mobile card controls.
-    expect(screen.getByRole('button', { name: 'more: vip-users' })).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'more: trial' })).not.toBeNull();
+    const moreLabels = screen
+      .getAllByRole('button', { name: /^more: / })
+      .map((button) => button.getAttribute('aria-label'));
+    expect(moreLabels).toEqual(['more: vip-users', 'more: trial']);
 
-    // Edit action opens the edit dialog for the group.
     fireEvent.click(screen.getByRole('button', { name: 'Edit group: vip-users' }));
     await screen.findByRole('dialog');
   });
