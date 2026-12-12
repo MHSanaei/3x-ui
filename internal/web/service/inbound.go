@@ -889,6 +889,22 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 	return nil
 }
 
+// ShadowsocksRealityState is the one export-facing classification: ordinary
+// Shadowsocks, valid protected Shadowsocks, or untrustworthy/ambiguous input.
+type ShadowsocksRealityState int
+
+const (
+	ShadowsocksRealityOrdinary ShadowsocksRealityState = iota
+	ShadowsocksRealityProtected
+	ShadowsocksRealityInvalid
+)
+
+// ClassifyShadowsocksReality detects effective REALITY with core semantics and
+// requires the canonical lowercase projection every export path understands.
+func ClassifyShadowsocksReality(inbound *model.Inbound) (ShadowsocksRealityState, error) {
+	return shadowsocksRealityProtection(inbound)
+}
+
 // validateShadowsocksReality keeps the opt-in combination to the one real-core
 // path proven safe: RAW/TCP with the Shadowsocks listener restricted to TCP.
 func validateShadowsocksReality(inbound *model.Inbound) error {
@@ -896,41 +912,32 @@ func validateShadowsocksReality(inbound *model.Inbound) error {
 	return err
 }
 
-// ShadowsocksRealityProtected reports whether the inbound effectively uses
-// Shadowsocks REALITY, including stored forms that fail the canonical contract.
-func ShadowsocksRealityProtected(inbound *model.Inbound) bool {
-	protected, _ := shadowsocksRealityProtection(inbound)
-	return protected
-}
-
-// shadowsocksRealityProtection detects effective REALITY with core semantics,
-// then requires the canonical lowercase projection every export path understands.
-func shadowsocksRealityProtection(inbound *model.Inbound) (bool, error) {
+func shadowsocksRealityProtection(inbound *model.Inbound) (ShadowsocksRealityState, error) {
 	if inbound == nil || inbound.Protocol != model.Shadowsocks || inbound.StreamSettings == "" {
-		return false, nil
+		return ShadowsocksRealityOrdinary, nil
 	}
 	stream, err := decodeUniqueTopLevelObject([]byte(inbound.StreamSettings), "network", "method", "security")
 	if err != nil {
-		return false, shadowsocksRealityRejection("invalid Shadowsocks streamSettings: %v", err)
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("invalid Shadowsocks streamSettings: %v", err)
 	}
 	securityRaw, hasSecurity := stream["security"]
 	if !hasSecurity || jsonNullValue(securityRaw) {
-		return false, nil
+		return ShadowsocksRealityOrdinary, nil
 	}
 	security, err := jsonStringValue(securityRaw)
 	if err != nil {
-		return false, shadowsocksRealityRejection("invalid Shadowsocks streamSettings security: %v", err)
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("invalid Shadowsocks streamSettings security: %v", err)
 	}
 	// xray-core lowercases security but does not trim it; match that exactly.
 	switch strings.ToLower(security) {
 	case "", "none", "tls":
-		return false, nil
+		return ShadowsocksRealityOrdinary, nil
 	case "reality":
 	default:
-		return false, shadowsocksRealityRejection("unknown Shadowsocks streamSettings security %q", security)
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("unknown Shadowsocks streamSettings security %q", security)
 	}
 	if err := canonicalShadowsocksReality([]byte(inbound.StreamSettings)); err != nil {
-		return true, err
+		return ShadowsocksRealityInvalid, err
 	}
 	// StreamConfig.Build gives Method precedence over Network; null means absent.
 	transportRaw, hasTransport := stream["method"]
@@ -943,23 +950,23 @@ func shadowsocksRealityProtection(inbound *model.Inbound) (bool, error) {
 	if hasTransport {
 		transport, err := jsonStringValue(transportRaw)
 		if err != nil || !isTCPTransport(transport) {
-			return true, shadowsocksRealityRejection("Shadowsocks REALITY requires the RAW/TCP transport")
+			return ShadowsocksRealityInvalid, shadowsocksRealityRejection("Shadowsocks REALITY requires the RAW/TCP transport")
 		}
 	}
 	settings, err := decodeUniqueTopLevelObject([]byte(inbound.Settings), "network")
 	if err != nil {
-		return true, shadowsocksRealityRejection("invalid Shadowsocks settings: %v", err)
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("invalid Shadowsocks settings: %v", err)
 	}
 	networkRaw, ok := settings["network"]
 	if !ok || jsonNullValue(networkRaw) {
 		// NetworkList.Build defaults a nil list to TCP; absent/null is safe.
-		return true, nil
+		return ShadowsocksRealityProtected, nil
 	}
 	network, err := jsonStringValue(networkRaw)
 	if err != nil || !strings.EqualFold(network, "tcp") {
-		return true, shadowsocksRealityRejection(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`)
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`)
 	}
-	return true, nil
+	return ShadowsocksRealityProtected, nil
 }
 
 // canonicalShadowsocksReality rejects protected streams that exports cannot
@@ -998,11 +1005,6 @@ func isTCPTransport(network string) bool {
 
 func jsonNullValue(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-}
-
-// ValidateShadowsocksReality exposes the canonical admission rule to export.
-func ValidateShadowsocksReality(inbound *model.Inbound) error {
-	return validateShadowsocksReality(inbound)
 }
 
 // topLevelValue keeps the original key spelling so protected configs can

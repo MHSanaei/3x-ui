@@ -240,6 +240,11 @@ func TestValidateShadowsocksReality(t *testing.T) {
 			wantErr:  "ambiguous",
 		},
 		{
+			name: "inactive reality settings unchanged", protocol: "shadowsocks",
+			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
+			stream:   `{"network":"tcp","security":"none","realitySettings":{"privateKey":"legacy"}}`,
+		},
+		{
 			name: "plain security key alias unchanged", protocol: "shadowsocks",
 			settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
 			stream:   `{"network":"tcp","Security":"none"}`,
@@ -270,6 +275,48 @@ func TestValidateShadowsocksReality(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestClassifyShadowsocksRealityStates(t *testing.T) {
+	cases := []struct {
+		name, settings, stream string
+		state                  ShadowsocksRealityState
+		wantErr                bool
+	}{
+		{
+			name: "ordinary", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
+			stream: `{"network":"tcp","security":"none"}`, state: ShadowsocksRealityOrdinary,
+		},
+		{
+			name: "ordinary with inactive reality", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp,udp"}`,
+			stream: `{"network":"tcp","security":"none","realitySettings":{"privateKey":"legacy"}}`, state: ShadowsocksRealityOrdinary,
+		},
+		{
+			name: "protected", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream: `{"network":"tcp","security":"reality","realitySettings":{"settings":{}}}`, state: ShadowsocksRealityProtected,
+		},
+		{
+			name: "duplicate security", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream: `{"network":"tcp","security":"none","security":"reality","realitySettings":{}}`, state: ShadowsocksRealityInvalid, wantErr: true,
+		},
+		{
+			name: "duplicate security alias", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream: `{"network":"tcp","Security":"reality","security":"none","realitySettings":{}}`, state: ShadowsocksRealityInvalid, wantErr: true,
+		},
+		{
+			name: "noncanonical protected", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream: `{"network":"tcp","Security":"reality","realitySettings":{}}`, state: ShadowsocksRealityInvalid, wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound := &model.Inbound{Protocol: model.Shadowsocks, Settings: tc.settings, StreamSettings: tc.stream}
+			state, err := ClassifyShadowsocksReality(inbound)
+			if state != tc.state || (err != nil) != tc.wantErr {
+				t.Fatalf("classify = %v, err=%v; want %v, wantErr=%v", state, err, tc.state, tc.wantErr)
 			}
 		})
 	}

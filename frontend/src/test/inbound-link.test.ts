@@ -1059,7 +1059,6 @@ describe('genShadowsocksLink', () => {
     const aliases: Array<Record<string, unknown>> = [
       { network: 'tcp', Security: 'reality' },
       { network: 'tcp', security: 'REALITY' },
-      { network: 'tcp', RealitySettings: { settings: { publicKey: 'p' } } },
     ];
     for (const streamSettings of aliases) {
       const inbound = { ...typed, streamSettings } as unknown as typeof typed;
@@ -1072,6 +1071,30 @@ describe('genShadowsocksLink', () => {
         }),
       ).toBe('');
     }
+  });
+
+  it('keeps ordinary Shadowsocks with inactive REALITY settings', () => {
+    const [, raw] = fixturesForProtocol('shadowsocks')[0];
+    const typed = InboundSchema.parse(raw);
+    const clientPassword =
+      (raw as { settings: { clients?: Array<{ password: string }> } }).settings.clients?.[0]
+        ?.password ?? '';
+    const inbound = {
+      ...typed,
+      streamSettings: {
+        ...typed.streamSettings,
+        security: 'none' as const,
+        realitySettings: { settings: { publicKey: 'unused' } },
+      },
+    } as unknown as typeof typed;
+    expect(
+      genShadowsocksLink({
+        inbound,
+        address: 'example.test',
+        port: typed.port,
+        clientPassword,
+      }),
+    ).not.toBe('');
   });
 });
 

@@ -1599,6 +1599,11 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 	if inbound.Protocol != model.Shadowsocks {
 		return ""
 	}
+	// ONE classification per link; protected and ambiguous rows never emit a URI.
+	if state, err := service.ClassifyShadowsocksReality(inbound); err != nil ||
+		state != service.ShadowsocksRealityOrdinary {
+		return ""
+	}
 	address := s.resolveInboundAddress(inbound)
 	stream := unmarshalStreamSettings(inbound.StreamSettings)
 	client, ok := s.clientForLink(inbound, email)
@@ -1618,11 +1623,6 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 		applyFinalMaskParams(finalmask, params)
 	}
 
-	// No supported SIP002/SIP022 client imports Shadowsocks REALITY; a plain
-	// link would silently drop the protection. Detect aliases too.
-	if service.ShadowsocksRealityProtected(inbound) {
-		return ""
-	}
 	security, _ := stream["security"].(string)
 	if security == "tls" {
 		applyShareTLSParams(stream, params)

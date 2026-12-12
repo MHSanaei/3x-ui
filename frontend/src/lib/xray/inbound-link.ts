@@ -742,14 +742,14 @@ export interface GenShadowsocksLinkInput {
   externalProxy?: ExternalProxyEntry | null;
 }
 
-// Pre-existing rows may carry aliases the backend now rejects; never emit a
-// plaintext downgrade for any effective REALITY form.
+// Pre-existing rows may carry aliases the backend rejects; an inactive REALITY
+// block with ordinary security is still a valid legacy ss link.
 function hasShadowsocksRealityStream(stream: Record<string, unknown>): boolean {
-  const entries = Object.entries(stream);
-  const security = entries.find(([key]) => key.toLowerCase() === 'security')?.[1];
-  return (
-    (typeof security === 'string' && security.toLowerCase() === 'reality') ||
-    entries.some(([key]) => key.toLowerCase() === 'realitysettings')
+  return Object.entries(stream).some(
+    ([key, value]) =>
+      key.toLowerCase() === 'security' &&
+      typeof value === 'string' &&
+      value.toLowerCase() === 'reality',
   );
 }
 
