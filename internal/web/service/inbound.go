@@ -984,7 +984,7 @@ func canonicalShadowsocksReality(streamSettings []byte) error {
 	if err != nil || value != "reality" {
 		return shadowsocksRealityRejection(`Shadowsocks REALITY requires "security":"reality" (lowercase)`)
 	}
-	block, ok := values["realitysettings"]
+	block, ok := values["realitySettings"]
 	if !ok || block.key != "realitySettings" {
 		return shadowsocksRealityRejection(`Shadowsocks REALITY requires a lowercase "realitySettings" object`)
 	}
@@ -1040,10 +1040,6 @@ func scanTopLevelValues(raw []byte, watched ...string) (map[string]topLevelValue
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
 		return nil, errors.New("not a JSON object")
 	}
-	watch := make(map[string]struct{}, len(watched))
-	for _, key := range watched {
-		watch[strings.ToLower(key)] = struct{}{}
-	}
 	out := make(map[string]topLevelValue, len(watched))
 	for dec.More() {
 		keyTok, err := dec.Token()
@@ -1058,8 +1054,8 @@ func scanTopLevelValues(raw []byte, watched ...string) (map[string]topLevelValue
 		if err := dec.Decode(&value); err != nil {
 			return nil, err
 		}
-		canonical := strings.ToLower(key)
-		if _, ok := watch[canonical]; !ok {
+		canonical, ok := watchedField(watched, key)
+		if !ok {
 			continue
 		}
 		if _, exists := out[canonical]; exists {
@@ -1074,6 +1070,17 @@ func scanTopLevelValues(raw []byte, watched ...string) (map[string]topLevelValue
 		return nil, errors.New("trailing data")
 	}
 	return out, nil
+}
+
+// watchedField matches like encoding/json field lookup (Unicode case folding)
+// while keeping the caller's canonical spelling as the result key.
+func watchedField(watched []string, key string) (string, bool) {
+	for _, field := range watched {
+		if strings.EqualFold(field, key) {
+			return field, true
+		}
+	}
+	return "", false
 }
 
 func jsonStringValue(raw json.RawMessage) (string, error) {

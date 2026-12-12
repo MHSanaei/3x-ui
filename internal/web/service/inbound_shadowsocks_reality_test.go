@@ -280,6 +280,37 @@ func TestValidateShadowsocksReality(t *testing.T) {
 	}
 }
 
+func TestScanTopLevelValuesMatchesJSONFieldFolding(t *testing.T) {
+	values, err := scanTopLevelValues(
+		[]byte(`{"ſecurity":"reality","networK":"tcp","metHod":"ws","realitySettingſ":{"settings":{}}}`),
+		"network", "method", "security", "realitySettings",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"security":        "ſecurity",
+		"network":         "networK",
+		"method":          "metHod",
+		"realitySettings": "realitySettingſ",
+	}
+	for key, spelling := range want {
+		entry, ok := values[key]
+		if !ok || entry.key != spelling {
+			t.Fatalf("watched %q = %#v, want original spelling %q", key, entry, spelling)
+		}
+	}
+
+	for _, duplicate := range []string{
+		`{"security":"none","ſecurity":"reality"}`,
+		`{"realitySettings":{},"realitySettingſ":{}}`,
+	} {
+		if _, err := scanTopLevelValues([]byte(duplicate), "security", "realitySettings"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+			t.Fatalf("duplicate %s error = %v, want ambiguous", duplicate, err)
+		}
+	}
+}
+
 func TestClassifyShadowsocksRealityStates(t *testing.T) {
 	cases := []struct {
 		name, settings, stream string
@@ -309,6 +340,14 @@ func TestClassifyShadowsocksRealityStates(t *testing.T) {
 		{
 			name: "noncanonical protected", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
 			stream: `{"network":"tcp","Security":"reality","realitySettings":{}}`, state: ShadowsocksRealityInvalid, wantErr: true,
+		},
+		{
+			name: "unicode security field", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream: `{"network":"tcp","ſecurity":"reality","realitySettings":{"settings":{}}}`, state: ShadowsocksRealityInvalid, wantErr: true,
+		},
+		{
+			name: "unicode duplicate security", settings: `{"method":"aes-256-gcm","password":"p","network":"tcp"}`,
+			stream: `{"network":"tcp","security":"none","ſecurity":"reality","realitySettings":{}}`, state: ShadowsocksRealityInvalid, wantErr: true,
 		},
 	}
 	for _, tc := range cases {

@@ -1059,6 +1059,7 @@ describe('genShadowsocksLink', () => {
     const aliases: Array<Record<string, unknown>> = [
       { network: 'tcp', Security: 'reality' },
       { network: 'tcp', security: 'REALITY' },
+      { network: 'tcp', ſecurity: 'reality' },
     ];
     for (const streamSettings of aliases) {
       const inbound = { ...typed, streamSettings } as unknown as typeof typed;

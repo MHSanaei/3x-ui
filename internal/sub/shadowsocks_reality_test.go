@@ -189,6 +189,7 @@ func TestShadowsocksRealityAmbiguousStreamOmitsAllExports(t *testing.T) {
 	cases := map[string]string{
 		"duplicate security":       `{"network":"tcp","security":"none","security":"reality","realitySettings":{"settings":{}}}`,
 		"duplicate security alias": `{"network":"tcp","Security":"reality","security":"none","realitySettings":{"settings":{}}}`,
+		"unicode security field":   `{"network":"tcp","ſecurity":"reality","realitySettings":{"settings":{}}}`,
 	}
 	for name, stream := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -212,17 +213,25 @@ func TestShadowsocksRealityAmbiguousStreamOmitsAllExports(t *testing.T) {
 }
 
 func TestShadowsocksRealityInactiveSettingsKeepOrdinaryExports(t *testing.T) {
+	const sentinel = "server-only-sentinel"
 	inbound := &model.Inbound{
 		Id: 1, Listen: "203.0.113.1", Port: 8443, Protocol: model.Shadowsocks,
-		Settings:       `{"method":"aes-256-gcm","password":"server-pass","clients":[{"email":"user@example.com","password":"client-pass"}]}`,
-		StreamSettings: `{"network":"tcp","security":"none","realitySettings":{"privateKey":"legacy"}}`,
+		Settings: `{"method":"aes-256-gcm","password":"server-pass","clients":[{"email":"user@example.com","password":"client-pass"}]}`,
+		StreamSettings: `{"network":"tcp","security":"none",` +
+			`"realitySettings":{"privateKey":"` + sentinel + `","dest":"` + sentinel + `:443"},` +
+			`"RealitySettingſ":{"privateKey":"` + sentinel + `-alias"}}`,
 	}
 	client := model.Client{Email: "user@example.com", Password: "client-pass"}
 	if link := (&SubService{}).genShadowsocksLink(inbound, "user@example.com"); link == "" {
 		t.Fatal("ordinary Shadowsocks lost its share link because an inactive REALITY block remained")
 	}
-	if outbounds := NewSubJsonService("", "", "", "", nil).getConfig(&SubService{}, inbound, client, "203.0.113.1"); len(outbounds) != 1 {
+	outbounds := NewSubJsonService("", "", "", "", nil).getConfig(&SubService{}, inbound, client, "203.0.113.1")
+	if len(outbounds) != 1 {
 		t.Fatalf("ordinary Shadowsocks produced %d JSON outbounds, want one", len(outbounds))
+	}
+	raw := string(outbounds[0])
+	if strings.Contains(raw, sentinel) || strings.Contains(strings.ToLower(raw), "realitysettings") {
+		t.Fatalf("ordinary JSON kept inactive REALITY server fields: %s", raw)
 	}
 	if proxies := (&SubClashService{}).getProxies(&SubService{}, inbound, client, "203.0.113.1"); len(proxies) != 1 {
 		t.Fatalf("ordinary Shadowsocks produced %d Clash proxies, want one", len(proxies))

@@ -742,14 +742,14 @@ export interface GenShadowsocksLinkInput {
   externalProxy?: ExternalProxyEntry | null;
 }
 
-// Pre-existing rows may carry aliases the backend rejects; an inactive REALITY
+// Match encoding/json's Unicode case-folded field lookup; an inactive REALITY
 // block with ordinary security is still a valid legacy ss link.
+const SECURITY_FIELD = /^security$/iu;
+
 function hasShadowsocksRealityStream(stream: Record<string, unknown>): boolean {
   return Object.entries(stream).some(
     ([key, value]) =>
-      key.toLowerCase() === 'security' &&
-      typeof value === 'string' &&
-      value.toLowerCase() === 'reality',
+      SECURITY_FIELD.test(key) && typeof value === 'string' && value.toLowerCase() === 'reality',
   );
 }
 

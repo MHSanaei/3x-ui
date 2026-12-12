@@ -730,13 +730,18 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 
 func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, client model.Client, host string) []json_util.RawMessage {
 	var newJsonArray []json_util.RawMessage
+	ssState := service.ShadowsocksRealityInvalid
 	if inbound.Protocol == model.Shadowsocks {
 		state, err := service.ClassifyShadowsocksReality(inbound)
 		if err != nil || (state != service.ShadowsocksRealityOrdinary && state != service.ShadowsocksRealityProtected) {
 			return nil
 		}
+		ssState = state
 	}
 	stream := s.streamData(inbound.StreamSettings, subKey(client))
+	if inbound.Protocol == model.Shadowsocks && ssState == service.ShadowsocksRealityOrdinary {
+		dropInactiveShadowsocksReality(stream)
+	}
 
 	// When externalProxy is empty the JSON config falls back to a
 	// synthetic one whose `dest` is the host the client connects to.
@@ -871,6 +876,16 @@ func (s *SubJsonService) getConfig(subReq *SubService, inbound *model.Inbound, c
 	}
 
 	return newJsonArray
+}
+
+// dropInactiveShadowsocksReality keeps server-only REALITY blocks out of an
+// ordinary SS client stream; protected rows keep their sanitized projection.
+func dropInactiveShadowsocksReality(stream map[string]any) {
+	for key := range stream {
+		if strings.EqualFold(key, "realitySettings") {
+			delete(stream, key)
+		}
+	}
 }
 
 func (s *SubJsonService) streamData(stream string, clientKey string) map[string]any {
