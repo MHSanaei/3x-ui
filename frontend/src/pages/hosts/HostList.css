@@ -20,6 +20,13 @@
   border-bottom: 2px solid var(--ant-color-primary) !important;
 }
 
+.host-card.host-drop-before {
+  box-shadow: 0 -2px 0 0 var(--ant-color-primary);
+}
+.host-card.host-drop-after {
+  box-shadow: 0 2px 0 0 var(--ant-color-primary);
+}
+
 .host-remark-cell {
   display: flex;
   flex-direction: column;
@@ -73,4 +80,135 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
+}
+
+.host-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.hosts-card .card-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 8px;
+}
+
+.hosts-card .bulk-count {
+  font-size: 12px;
+  background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
+  color: var(--ant-color-primary);
+  padding: 1px 8px;
+  border-radius: 10px;
+}
+
+.host-card {
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--ant-color-fill-quaternary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.host-card.is-selected {
+  border-color: var(--ant-color-primary);
+  background: color-mix(in srgb, var(--ant-color-primary) 6%, transparent);
+}
+
+.host-card.is-disabled {
+  opacity: 0.72;
+}
+
+.host-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.host-card-title {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+  flex: 1;
+  min-width: 0;
+}
+
+.host-card-title .host-remark,
+.host-card-title .host-desc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.host-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.host-card-fields {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+  padding-inline-start: 2px;
+}
+
+.host-card-fields dt {
+  color: var(--ant-color-text-tertiary);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.host-card-fields dd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+.host-card-fields .host-endpoint {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.host-card-fields .ant-tag {
+  margin: 0;
+  max-width: 100%;
+  height: auto;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.host-overflow-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+@media (max-width: 768px) {
+  .hosts-page .ant-card-head {
+    padding: 0 12px;
+    min-height: 44px;
+  }
+
+  .hosts-page .ant-card-head-title,
+  .hosts-page .ant-card-extra {
+    padding: 8px 0;
+  }
+
+  .hosts-page .ant-card-body {
+    padding: 8px;
+  }
 }
