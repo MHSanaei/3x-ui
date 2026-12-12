@@ -905,23 +905,40 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 	return results, nil
 }
 
+var ErrStaleNodeHeartbeat = errors.New("node changed or received a newer heartbeat while probing")
+
+const maxHeartbeatCASAttempts = 3
+
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
-	db := database.GetDB()
-	var old model.Node
-	if p.Guid != "" || p.Status == "online" {
-		if err := db.Select("guid", "uptime_secs", "status", "panel_version").First(&old, id).Error; err != nil {
-			return err
-		}
+	_, err := s.updateHeartbeat(context.Background(), id, nil, false, p)
+	return err
+}
+
+// UpdateHeartbeatForEnrollment persists scheduled telemetry while sampled stays enabled and bound.
+func (s *NodeService) UpdateHeartbeatForEnrollment(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
+	if sampled == nil {
+		return false, errors.New("sampled node is required")
 	}
-	// Map updates bypass GORM field serializers. Encode the availability list
-	// explicitly so it survives list requests and panel restarts.
+	return s.updateHeartbeat(ctx, sampled.Id, sampled, true, p)
+}
+
+// UpdateHeartbeatForManualProbe persists manual test telemetry while sampled keeps its binding.
+func (s *NodeService) UpdateHeartbeatForManualProbe(ctx context.Context, sampled *model.Node, p HeartbeatPatch) (bool, error) {
+	if sampled == nil {
+		return false, errors.New("sampled node is required")
+	}
+	return s.updateHeartbeat(ctx, sampled.Id, sampled, false, p)
+}
+
+func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *model.Node, requireEnabled bool, p HeartbeatPatch) (bool, error) {
+	// Map updates bypass GORM field serializers. Encode availability explicitly.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
 	if err != nil {
-		return err
+		return false, err
 	}
 	telemetry, err := json.Marshal(p.Telemetry)
 	if err != nil {
-		return err
+		return false, err
 	}
 	updates := map[string]any{
 		"unavailable_metrics": string(unavailable),
@@ -940,14 +957,67 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 		"xray_state":          p.XrayState,
 		"xray_error":          p.XrayError,
 	}
-	// Only learn the GUID; never clear a known one if an old-build node (or a
-	// failed probe) reports none, so the stable identity survives blips.
+	// Only learn the GUID; never clear a known one if an old build reports none.
 	if p.Guid != "" {
 		updates["guid"] = p.Guid
-		s.warnOnDuplicateGuid(id, p.Guid)
 	}
-	if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-		return err
+	// Skip implicit transaction wrappers so a single UPDATE returns clean context cancellation.
+	db := database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true})
+	var old model.Node
+	if sampled != nil {
+		updated := false
+		for range maxHeartbeatCASAttempts {
+			old = model.Node{}
+			if err := db.Take(&old, sampled.Id).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			storedToken := old.ApiToken
+			decryptToken(&old)
+			matches := runtime.SameNodeBinding(sampled, &old)
+			if requireEnabled {
+				matches = runtime.SameNodeEnrollment(sampled, &old)
+			}
+			if !matches || (p.LastHeartbeat > 0 && p.LastHeartbeat < old.LastHeartbeat) {
+				return false, nil
+			}
+			// CAS the preceding transition fields so side effects compare against the exact predecessor.
+			q := nodeBindingWhere(db, old, storedToken).Where(
+				"COALESCE(guid, '') = ? AND COALESCE(uptime_secs, 0) = ? AND COALESCE(status, '') = ? AND COALESCE(panel_version, '') = ? AND COALESCE(last_heartbeat, 0) = ?",
+				old.Guid, old.UptimeSecs, old.Status, old.PanelVersion, old.LastHeartbeat,
+			)
+			if requireEnabled {
+				q = q.Where("enable = ?", true)
+			}
+			if p.LastHeartbeat > 0 {
+				q = q.Where("COALESCE(last_heartbeat, 0) <= ?", p.LastHeartbeat)
+			}
+			res := q.Updates(updates)
+			if res.Error != nil {
+				return false, res.Error
+			}
+			if res.RowsAffected != 0 {
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			return false, nil
+		}
+	} else {
+		if p.Guid != "" || p.Status == "online" {
+			if err := db.Select("guid", "uptime_secs", "status", "panel_version", "last_heartbeat").First(&old, id).Error; err != nil {
+				return false, err
+			}
+		}
+		if err := db.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return false, err
+		}
+	}
+	if p.Guid != "" {
+		s.warnOnDuplicateGuid(id, p.Guid)
 	}
 	peerChanged := p.Guid != "" && (old.Guid != p.Guid || (p.UptimeSecs > 0 && p.UptimeSecs < old.UptimeSecs))
 	if p.Status != "online" || peerChanged {
@@ -972,7 +1042,7 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 			nodeMetrics.append(nodeMetricKey(id, "netDown"), now, float64(p.NetDown))
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // warnedDupGuid remembers the (nodeID -> guid) pairs already warned about so a
@@ -1028,6 +1098,21 @@ func (s *NodeService) ClearNodeDirty(id int, dirtyAt int64) error {
 		Update("config_dirty", false).Error
 }
 
+func nodeBindingWhere(db *gorm.DB, current model.Node, storedToken string) *gorm.DB {
+	// Compare the stored binding at write time. Heartbeat telemetry can change concurrently.
+	return db.Model(&model.Node{}).
+		Where("id = ? AND created_at = ? AND enable = ?", current.Id, current.CreatedAt, current.Enable).
+		Where("COALESCE(scheme, '') = ? AND COALESCE(address, '') = ? AND port = ? AND COALESCE(base_path, '') = ?",
+			current.Scheme, current.Address, current.Port, current.BasePath).
+		Where("COALESCE(api_token, '') = ? AND COALESCE(allow_private_address, false) = ?", storedToken, current.AllowPrivateAddress).
+		Where("COALESCE(tls_verify_mode, '') = ? AND COALESCE(pinned_cert_sha256, '') = ? AND COALESCE(outbound_tag, '') = ?",
+			current.TlsVerifyMode, current.PinnedCertSha256, current.OutboundTag)
+}
+
+func nodeEnrollmentWhere(db *gorm.DB, current model.Node, storedToken string) *gorm.DB {
+	return nodeBindingWhere(db, current, storedToken).Where("enable = ?", true)
+}
+
 // SetDownNotified changes the persisted notification flag for the sampled enrollment.
 func (s *NodeService) SetDownNotified(ctx context.Context, sampled *model.Node, notified bool) (bool, error) {
 	db := database.GetDB().WithContext(ctx)
@@ -1043,15 +1128,7 @@ func (s *NodeService) SetDownNotified(ctx context.Context, sampled *model.Node, 
 	if !runtime.SameNodeEnrollment(sampled, &current) {
 		return false, nil
 	}
-	// Compare the stored binding at write time. Heartbeat telemetry can change concurrently.
-	result := db.Model(&model.Node{}).
-		Where("id = ? AND created_at = ? AND enable = ?", current.Id, current.CreatedAt, true).
-		Where("COALESCE(scheme, '') = ? AND COALESCE(address, '') = ? AND port = ? AND COALESCE(base_path, '') = ?",
-			current.Scheme, current.Address, current.Port, current.BasePath).
-		Where("COALESCE(api_token, '') = ? AND COALESCE(allow_private_address, false) = ?", storedToken, current.AllowPrivateAddress).
-		Where("COALESCE(tls_verify_mode, '') = ? AND COALESCE(pinned_cert_sha256, '') = ? AND COALESCE(outbound_tag, '') = ?",
-			current.TlsVerifyMode, current.PinnedCertSha256, current.OutboundTag).
-		Update("down_notified", notified)
+	result := nodeEnrollmentWhere(db, current, storedToken).Update("down_notified", notified)
 	return result.RowsAffected != 0, result.Error
 }
 

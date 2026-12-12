@@ -517,6 +517,10 @@ jobs:
             TestScheduledSnapshotKeepsCanonicalSharedCounter
             TestScheduledSnapshotPreservesLegacyCounterEpoch
             TestScheduledSnapshotPostgresDoesNotReplayFencedUsage
+            TestNodeAccountingHeartbeatConflictPostgres
+            TestNodeAccountingEarlyWindowConflictAndAuthorityPostgres
+            TestNodeAccountingLockOrderAndMaintenancePostgres
+            TestNodeHeartbeatEnrollmentCancelAndProgressPostgres
           )
           pattern=$(IFS='|'; echo "${required[*]}")
           go test -p=1 ./internal/web/service ./internal/web/job -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-scheduled.log
