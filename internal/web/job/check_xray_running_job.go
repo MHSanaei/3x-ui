@@ -3,6 +3,7 @@
 package job
 
 import (
+	"errors"
 	"math/rand/v2"
 	"time"
 
@@ -42,6 +43,10 @@ func (j *CheckXrayRunningJob) Run() {
 }
 
 func (j *CheckXrayRunningJob) check(now func() time.Time, crashed bool, restart func() error) {
+	j.checkWithAdmission(now, crashed, restart, j.xrayService.HasRetryAdmissionBackoff)
+}
+
+func (j *CheckXrayRunningJob) checkWithAdmission(now func() time.Time, crashed bool, restart func() error, hasSharedBackoff func() bool) {
 	if !crashed {
 		j.checkTime = 0
 		if j.healthySince.IsZero() {
@@ -59,11 +64,17 @@ func (j *CheckXrayRunningJob) check(now func() time.Time, crashed bool, restart 
 	}
 	err := restart()
 	j.checkTime = 0
+	if errors.Is(err, service.ErrXrayCandidateDeferred) {
+		return
+	}
+	if err != nil {
+		logger.Error("Restart xray failed:", err)
+		if hasSharedBackoff != nil && hasSharedBackoff() {
+			return
+		}
+	}
 	base := time.Second << min(j.failedAttempts+1, 6)
 	delay := min(base+rand.N(time.Second), xrayWatchdogMaxDelay)
 	j.failedAttempts = min(j.failedAttempts+1, 6)
 	j.nextAttempt = now().Add(delay)
-	if err != nil {
-		logger.Error("Restart xray failed:", err)
-	}
 }

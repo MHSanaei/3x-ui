@@ -1619,9 +1619,20 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 	return s.restartXrayFromForDropGen(isForce, origin, trigger, dropSessions, 0, false)
 }
 
+func bypassBuildRetryAdmission(isForce bool, origin XrayOrigin, dropSessions bool, process *xray.Process) bool {
+	return isForce || dropSessions ||
+		origin == XrayOriginInboundMoveCompleted || origin == XrayOriginDatabaseRestore ||
+		xrayState.hotStateUnconfirmed() || xrayState.pendingRecovery() != nil ||
+		sessionCutoffFor(process)
+}
+
 func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger XrayOrigin, dropSessions bool, dropTargetGen uint64, skipWhenDropCovered bool) error {
 	if !isForce && isManuallyStopped.Load() {
 		return nil
+	}
+	if !bypassBuildRetryAdmission(isForce, origin, dropSessions, currentXrayProcess()) &&
+		xrayState.deferBeforeBuild(database.ConnectionGeneration(), time.Now()) {
+		return ErrXrayCandidateDeferred
 	}
 	// Committed traffic maintenance can take the Xray lock to update the live snapshot.
 	if _, _, err := s.inboundService.AddTraffic(nil, nil); err != nil {
@@ -1699,6 +1710,10 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	xrayConfig := preConfig
 	var err error
 	if xrayConfig == nil {
+		if !bypassBuildRetryAdmission(isForce, origin, dropSessions, previous) &&
+			xrayState.deferBeforeBuild(generation, time.Now()) {
+			return ErrXrayCandidateDeferred
+		}
 		xrayConfig, err = s.GetXrayConfig()
 	}
 	if err != nil {
@@ -1714,6 +1729,9 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 				}
 				err = errors.Join(err, stopErr)
 			}
+		}
+		if event.StopResult != "failed" {
+			xrayState.rejectBuildFailure(err, generation, time.Now())
 		}
 		event.Event, event.Reason = "config_rejected", "invalid_config"
 		return err
@@ -1746,14 +1764,16 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	candidateStartFailed := false
 	if !isForce && !unconfirmed && !liveCutoff && !authLost &&
 		xrayState.deferCandidate(xrayConfig, generation, wasRunning && !requiresCutoff, time.Now()) {
-		return errXrayCandidateDeferred
+		return ErrXrayCandidateDeferred
 	}
 	defer func() {
 		switch {
 		case event.Event == "config_rejected" && event.Reason == "bind_conflict":
 			// The bind guard already preserves the core. An external listener
 			// can release the port without changing any config or tracked file.
-		case retErr != nil:
+		case retErr != nil && event.StopResult != "failed":
+			// Failed stops are excluded so a stuck core is retried instead of cooling down.
+			// A restart that still succeeds falls through to clearCandidateRejection below.
 			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", candidateStartFailed, time.Now())
 		case event.Event == "started" || event.Event == "restarted" || event.Event == "hot_applied" || configUnchanged:
 			xrayState.clearCandidateRejection()
@@ -2371,14 +2391,14 @@ func (s *XrayService) ApplyPendingRestart() {
 	}
 	skipWhenDropCovered := pending == nil && !reconcile
 	if err := s.restartXrayFromForDropGen(false, origin, trigger, depleted, dropTargetGen, skipWhenDropCovered); err != nil {
-		if !errors.Is(err, errXrayCandidateDeferred) {
+		if !errors.Is(err, ErrXrayCandidateDeferred) {
 			logger.Error("reconcile xray failed:", err)
 		}
 		if depleted && sessionDropStillUncovered(dropTargetGen) {
 			markSessionDropPending()
 		}
 		if pending != nil {
-			pendingXrayRestart.CompareAndSwap(nil, pending)
+			pendingXrayRestart.Store(pending)
 		}
 		if reconcile {
 			s.SetToNeedReconcile()

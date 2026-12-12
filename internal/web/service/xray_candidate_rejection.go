@@ -20,12 +20,24 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
-var errXrayCandidateDeferred = errors.New("Xray candidate is still deferred after a failed apply")
+// ErrXrayCandidateDeferred reports that an automatic Xray apply was deferred by shared retry admission.
+var ErrXrayCandidateDeferred = errors.New("Xray candidate is still deferred after a failed apply")
+
+var errXrayCandidateDeferred = ErrXrayCandidateDeferred
 
 // xrayRestoredCandidateRetries bounds how often a failed start may interrupt a recovered core.
 const xrayRestoredCandidateRetries = 2
 
+type xrayRejectionKind uint8
+
+const (
+	xrayRejectionCandidate xrayRejectionKind = iota
+	xrayRejectionConfigBuild
+	xrayRejectionDBTransient
+)
+
 type xrayCandidateRejection struct {
+	kind          xrayRejectionKind
 	config        *xray.Config
 	generation    uint64
 	dependencies  [32]byte
@@ -35,7 +47,48 @@ type xrayCandidateRejection struct {
 	environmental bool
 }
 
+func (s *xrayLifecycle) deferBeforeBuild(generation uint64, now time.Time) bool {
+	s.mu.RLock()
+	rejected := s.rejection
+	s.mu.RUnlock()
+	if rejected == nil || rejected.config != nil || rejected.generation != generation || !now.Before(rejected.retryAt) {
+		return false
+	}
+	return rejected.dependencies == xrayCandidateDependencies(nil)
+}
+
+func (s *xrayLifecycle) rejectBuildFailure(err error, generation uint64, now time.Time) {
+	kind := xrayRejectionConfigBuild
+	if retryableXrayRecoveryDBError(err) {
+		kind = xrayRejectionDBTransient
+	}
+	dependencies := xrayCandidateDependencies(nil)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	attempts := 1
+	if last := s.rejection; last != nil && last.config == nil &&
+		last.kind == kind && last.generation == generation && last.dependencies == dependencies {
+		attempts = min(last.attempts+1, 6)
+	}
+	delay := min((time.Second<<attempts)+rand.N(time.Second), time.Minute)
+	s.rejection = &xrayCandidateRejection{
+		kind: kind, generation: generation, dependencies: dependencies,
+		attempts: attempts, retryAt: now.Add(delay),
+	}
+}
+
+// HasRetryAdmissionBackoff reports whether shared retry admission currently tracks
+// an active rejection backoff without a pending crash recovery.
+func (s *XrayService) HasRetryAdmissionBackoff() bool {
+	xrayState.mu.RLock()
+	defer xrayState.mu.RUnlock()
+	return xrayState.rejection != nil && xrayState.recovery == nil
+}
+
 func (s *xrayLifecycle) deferCandidate(config *xray.Config, generation uint64, keepServing bool, now time.Time) bool {
+	if config == nil {
+		return false
+	}
 	s.mu.RLock()
 	rejected := s.rejection
 	s.mu.RUnlock()
@@ -71,13 +124,13 @@ func (s *xrayLifecycle) rejectCandidate(config *xray.Config, generation uint64, 
 	snapshot.InboundConfigs = slices.Clone(config.InboundConfigs)
 	delay := min((time.Second<<attempts)+rand.N(time.Second), time.Minute)
 	s.rejection = &xrayCandidateRejection{
-		config: &snapshot, generation: generation, dependencies: dependencies,
+		kind: xrayRejectionCandidate, config: &snapshot, generation: generation, dependencies: dependencies,
 		attempts: attempts, retryAt: now.Add(delay), restored: restored, environmental: environmental,
 	}
 }
 
 func (r *xrayCandidateRejection) sameConfig(config *xray.Config, generation uint64) bool {
-	if r == nil || r.generation != generation || !r.config.Equals(config) {
+	if r == nil || r.config == nil || config == nil || r.generation != generation || !r.config.Equals(config) {
 		return false
 	}
 	for i, ib := range config.InboundConfigs {
@@ -90,6 +143,9 @@ func (r *xrayCandidateRejection) sameConfig(config *xray.Config, generation uint
 }
 
 func (r *xrayCandidateRejection) matches(config *xray.Config, generation uint64) bool {
+	if r == nil || r.config == nil || config == nil {
+		return false
+	}
 	return r.sameConfig(config, generation) && r.dependencies == xrayCandidateDependencies(config)
 }
 
@@ -112,17 +168,19 @@ func xrayCandidateDependencies(config *xray.Config) [32]byte {
 	}
 	asset("geoip.dat")
 	asset("geosite.dat")
-	scan := func(raw []byte) {
-		var value any
-		if json.Unmarshal(raw, &value) == nil {
-			collectXrayCandidateFiles(value, paths, asset)
+	if config != nil {
+		scan := func(raw []byte) {
+			var value any
+			if json.Unmarshal(raw, &value) == nil {
+				collectXrayCandidateFiles(value, paths, asset)
+			}
 		}
-	}
-	for _, raw := range [][]byte{config.RouterConfig, config.DNSConfig, config.Transport, config.OutboundConfigs} {
-		scan(raw)
-	}
-	for _, inbound := range config.InboundConfigs {
-		scan(inbound.StreamSettings)
+		for _, raw := range [][]byte{config.RouterConfig, config.DNSConfig, config.Transport, config.OutboundConfigs} {
+			scan(raw)
+		}
+		for _, inbound := range config.InboundConfigs {
+			scan(inbound.StreamSettings)
+		}
 	}
 	sum := sha256.New()
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
@@ -172,7 +230,7 @@ func collectXrayCandidateFiles(value any, paths map[string]struct{}, asset func(
 func (s *xrayLifecycle) protectRecoveredCore(generation uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.rejection != nil && s.rejection.generation == generation {
+	if s.rejection != nil && s.rejection.config != nil && s.rejection.generation == generation {
 		copy := *s.rejection
 		copy.restored = true
 		s.rejection = &copy
