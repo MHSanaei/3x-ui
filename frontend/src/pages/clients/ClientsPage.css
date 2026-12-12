@@ -207,10 +207,12 @@
   }
 }
 
+/* The Client column takes the width the other columns leave: its lines claim none
+   of their own (width 0, min-width 100%) and truncate at whatever the cell gets. */
 .email-cell {
   display: flex;
   flex-direction: column;
-  min-width: 0;
+  min-width: 140px;
 }
 
 .email-cell .email {
@@ -218,7 +220,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 164px;
+  width: 0;
+  min-width: 100%;
 }
 
 .email-cell .sub {
@@ -228,7 +231,13 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 164px;
+  width: 0;
+  min-width: 100%;
+}
+
+/* Translated status and relative-expiry labels wrap at spaces instead of widening the table. */
+.clients-page .client-label-col .ant-tag {
+  white-space: normal;
 }
 
 .client-cards {
