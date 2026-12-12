@@ -22,8 +22,10 @@ import {
   EditOutlined,
   GlobalOutlined,
   HolderOutlined,
+  ImportOutlined,
   MoreOutlined,
   PlusOutlined,
+  TagOutlined,
 } from '@ant-design/icons';
 
 import type { HostRecord } from '@/api/queries/useHostsQuery';
@@ -126,7 +128,10 @@ export default function HostList(props: HostListProps) {
     },
   });
 
-  const renderEndpoint = (h: HostRecord) => {
+  const renderEndpoint = (
+    h: HostRecord,
+    renderAddress = (addr: string) => <Tag key={addr}>{addr}</Tag>,
+  ) => {
     const addrs = h.hosts?.filter((a) => a.trim() !== '') || [];
     if (addrs.length === 0)
       return <Tag color="orange">{t('pages.hosts.fields.inheritAddress') || 'inherits'}</Tag>;
@@ -134,9 +139,7 @@ export default function HostList(props: HostListProps) {
     const overflow = addrs.slice(1);
     return (
       <>
-        {visible.map((addr) => (
-          <Tag key={addr}>{addr}</Tag>
-        ))}
+        {visible.map(renderAddress)}
         {overflow.length > 0 && (
           <Popover
             trigger="click"
@@ -514,32 +517,31 @@ export default function HostList(props: HostListProps) {
                         </div>
                       </div>
 
-                      <div className="host-card-stats">
-                        <div className="host-stat-row">
-                          <span className="host-stat-label">
-                            {t('pages.hosts.fields.endpoint')}
-                          </span>
-                          <div className="host-stat-value">{renderEndpoint(h)}</div>
-                        </div>
-                        <div className="host-stat-row">
-                          <span className="host-stat-label">{t('pages.hosts.fields.inbound')}</span>
-                          <div className="host-stat-value">{renderInbounds(h)}</div>
-                        </div>
-                        <div className="host-stat-row">
-                          <span className="host-stat-label">
-                            {t('pages.hosts.fields.security')}
-                          </span>
-                          <div className="host-stat-value">
-                            <Tag>{h.security || 'same'}</Tag>
-                          </div>
-                        </div>
+                      <dl className="host-card-fields">
+                        <dt title={t('pages.hosts.fields.endpoint')}>
+                          <GlobalOutlined aria-label={t('pages.hosts.fields.endpoint')} />
+                        </dt>
+                        <dd>
+                          {renderEndpoint(h, (addr) => (
+                            <span key={addr} className="host-endpoint">
+                              {addr}
+                            </span>
+                          ))}
+                          <Tag title={t('pages.hosts.fields.security')}>{h.security || 'same'}</Tag>
+                        </dd>
+                        <dt title={t('pages.hosts.fields.inbound')}>
+                          <ImportOutlined aria-label={t('pages.hosts.fields.inbound')} />
+                        </dt>
+                        <dd>{renderInbounds(h)}</dd>
                         {h.tags && h.tags.length > 0 && (
-                          <div className="host-stat-row">
-                            <span className="host-stat-label">{t('pages.hosts.fields.tags')}</span>
-                            <div className="host-stat-value">{renderTags(h)}</div>
-                          </div>
+                          <>
+                            <dt title={t('pages.hosts.fields.tags')}>
+                              <TagOutlined aria-label={t('pages.hosts.fields.tags')} />
+                            </dt>
+                            <dd>{renderTags(h)}</dd>
+                          </>
                         )}
-                      </div>
+                      </dl>
                     </div>
                   );
                 })}

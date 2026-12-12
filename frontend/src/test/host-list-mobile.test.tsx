@@ -90,6 +90,29 @@ describe('HostList mobile card layout', () => {
     expect(cards[1].textContent).toContain('same');
   });
 
+  it('names every icon-only card row by its field', () => {
+    renderWithProviders(<HostList {...makeProps()} />);
+
+    const rows = (card: HTMLElement) =>
+      Array.from(card.querySelectorAll('.host-card-fields dt')).map((dt) => [
+        dt.getAttribute('title'),
+        within(dt as HTMLElement)
+          .getByRole('img')
+          .getAttribute('aria-label'),
+        dt.nextElementSibling?.textContent,
+      ]);
+    const [first, second] = Array.from(document.querySelectorAll<HTMLElement>('.host-card'));
+    expect(rows(first)).toEqual([
+      ['Endpoint', 'Endpoint', 'eu.example.com+1tls'],
+      ['Inbounds', 'Inbounds', 'VLESS Main+1'],
+      ['Tags', 'Tags', 'eufast'],
+    ]);
+    expect(rows(second)).toEqual([
+      ['Endpoint', 'Endpoint', 'Inheritssame'],
+      ['Inbounds', 'Inbounds', 'VLESS Main'],
+    ]);
+  });
+
   it('supports select-all, per-card selection, and enable switch on mobile', () => {
     const onSelectionChange = vi.fn();
     const onToggleEnable = vi.fn();

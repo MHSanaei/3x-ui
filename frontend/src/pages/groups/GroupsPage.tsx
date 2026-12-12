@@ -696,47 +696,40 @@ export default function GroupsPage() {
                                     </div>
                                   </div>
 
-                                  <div className="group-card-meta">
-                                    <div className="group-card-stat">
-                                      <span className="group-card-label">
-                                        {t('pages.groups.clientCount')}
-                                      </span>
-                                      <span className="group-card-value">
-                                        {row.clientCount || 0}
-                                      </span>
+                                  <dl className="group-card-stats">
+                                    <div>
+                                      <dt>{t('pages.groups.clientCount')}</dt>
+                                      <dd>{row.clientCount || 0}</dd>
                                     </div>
-                                    <div className="group-card-stat">
-                                      <span className="group-card-label">
-                                        {t('pages.groups.hostRules')}
-                                      </span>
-                                      <Button
-                                        aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
-                                        type="link"
-                                        size="small"
-                                        className="group-card-link"
-                                        onClick={() => openHostRulesFor(row)}
-                                      >
-                                        {row.hostGroupIds?.length || 0}
-                                      </Button>
+                                    <div>
+                                      <dt>{t('pages.groups.hostRules')}</dt>
+                                      <dd>
+                                        <Button
+                                          aria-label={`${t('pages.groups.hostRules')}: ${row.name}`}
+                                          type="link"
+                                          size="small"
+                                          className="group-card-link"
+                                          onClick={() => openHostRulesFor(row)}
+                                        >
+                                          {row.hostGroupIds?.length || 0}
+                                        </Button>
+                                      </dd>
                                     </div>
-                                  </div>
-
-                                  <div className="group-card-foot">
-                                    <span className="group-card-traffic">
-                                      <span title={t('pages.groups.upload')}>
-                                        <ArrowUpOutlined aria-hidden />{' '}
-                                        {SizeFormatter.sizeFormat(row.up || 0)}
-                                      </span>
-                                      <span title={t('pages.groups.download')}>
-                                        <ArrowDownOutlined aria-hidden />{' '}
-                                        {SizeFormatter.sizeFormat(row.down || 0)}
-                                      </span>
-                                    </span>
-                                    <span className="group-card-total">
-                                      {t('pages.groups.trafficUsed')}:{' '}
-                                      {SizeFormatter.sizeFormat(row.trafficUsed || 0)}
-                                    </span>
-                                  </div>
+                                    <div>
+                                      <dt>{t('pages.groups.trafficUsed')}</dt>
+                                      <dd>{SizeFormatter.sizeFormat(row.trafficUsed || 0)}</dd>
+                                      <dd className="group-card-traffic">
+                                        <span title={t('pages.groups.upload')}>
+                                          <ArrowUpOutlined aria-hidden />
+                                          {SizeFormatter.sizeFormat(row.up || 0)}
+                                        </span>
+                                        <span title={t('pages.groups.download')}>
+                                          <ArrowDownOutlined aria-hidden />
+                                          {SizeFormatter.sizeFormat(row.down || 0)}
+                                        </span>
+                                      </dd>
+                                    </div>
+                                  </dl>
                                 </div>
                               ))
                             )}

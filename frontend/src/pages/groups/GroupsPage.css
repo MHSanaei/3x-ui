@@ -36,12 +36,12 @@
   background: var(--ant-color-fill-quaternary);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .group-card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
@@ -71,61 +71,41 @@
   flex-shrink: 0;
 }
 
-.group-card-meta {
+.group-card-stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 12px;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 1.4fr);
+  gap: 8px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 
-.group-card-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.group-card-label {
+.group-card-stats dt {
   font-size: 11px;
   color: var(--ant-color-text-secondary);
 }
 
-.group-card-value {
-  font-size: 13px;
+.group-card-stats dd {
+  margin: 0;
+  font-size: 15px;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.group-card-stats .group-card-traffic {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ant-color-text-secondary);
 }
 
 .group-card-link {
   padding-inline: 0;
   height: auto;
-  line-height: 1.4;
-  width: fit-content;
+  font-size: 15px;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.group-card-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--ant-color-border-secondary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.group-card-traffic {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ant-color-text-secondary);
-}
-
-.group-card-total {
-  color: var(--ant-color-text);
-  font-weight: 500;
+  line-height: 1.5;
 }
 
 @media (max-width: 768px) {

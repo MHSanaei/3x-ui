@@ -111,7 +111,7 @@
   background: var(--ant-color-fill-quaternary);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .host-card.is-selected {
@@ -125,7 +125,7 @@
 
 .host-card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
 }
 
@@ -151,38 +151,36 @@
   flex-shrink: 0;
 }
 
-.host-card-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--ant-color-border-secondary);
+.host-card-fields {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+  padding-inline-start: 2px;
 }
 
-.host-stat-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+.host-card-fields dt {
+  color: var(--ant-color-text-tertiary);
+  font-size: 14px;
+  line-height: 22px;
 }
 
-.host-stat-label {
-  font-size: 11px;
-  color: var(--ant-color-text-secondary);
-  min-width: 78px;
-  flex-shrink: 0;
-  padding-top: 2px;
-}
-
-.host-stat-value {
+.host-card-fields dd {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 4px 6px;
   min-width: 0;
-  flex: 1;
+  margin: 0;
 }
 
-.host-stat-value .ant-tag {
+.host-card-fields .host-endpoint {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.host-card-fields .ant-tag {
   margin: 0;
   max-width: 100%;
   height: auto;
