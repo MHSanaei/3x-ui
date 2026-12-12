@@ -338,8 +338,13 @@ func (a *NodeController) probe(c *gin.Context) {
 	} else {
 		patch.Status = "online"
 	}
-	if err := a.nodeService.UpdateHeartbeat(id, patch); err != nil {
+	updated, err := a.nodeService.UpdateHeartbeatForManualProbe(c.Request.Context(), n, patch)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.test"), err)
+		return
+	}
+	if !updated {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.test"), service.ErrStaleNodeHeartbeat)
 		return
 	}
 	jsonObj(c, patch.ToUI(probeErr == nil), nil)

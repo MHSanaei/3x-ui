@@ -348,10 +348,15 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 		end()
 		return patch
 	}
-	updErr := j.nodeService.UpdateHeartbeat(n.Id, patch)
+	updated, updErr := j.nodeService.UpdateHeartbeatForEnrollment(parent, n, patch)
 	end()
 	if updErr != nil {
-		logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
+		if parent.Err() == nil {
+			logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
+		}
+		return patch
+	}
+	if !updated {
 		return patch
 	}
 	if status != nil {

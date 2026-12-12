@@ -1974,8 +1974,7 @@ func (s *InboundService) SetInboundSubSortIndex(id int, index int) error {
 		return nil
 	}
 
-	db := database.GetDB()
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("sub_sort_index", index).Error; err != nil {
 			return err
