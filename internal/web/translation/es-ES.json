@@ -108,7 +108,8 @@
     "support": "Soporte",
     "qrTitle": "Escanea. Importa. Conéctate.",
     "qrHint": "Escanéalo con tu aplicación cliente. Mantén este código en privado.",
-    "saveQr": "Guardar QR"
+    "saveQr": "Guardar QR",
+    "devices": "Dispositivos"
   },
   "menu": {
     "theme": "Tema",
@@ -1854,6 +1855,8 @@
       "subHwidRejectWithConfigDesc": "Devolver HTTP 200 con un nodo no funcional en lugar de 404 si falta el HWID o se alcanza el límite de dispositivos. Las aplicaciones compatibles pueden reemplazar los nodos guardados al actualizar; las configuraciones copiadas siguen siendo válidas. Eliminar un dispositivo libera una plaza, pero no lo bloquea permanentemente.",
       "subInfoNodeEnable": "Configuración de información separada / Nodo ficticio",
       "subInfoNodeEnableDesc": "Si está activado, la información de tráfico y días restantes se muestra en un nodo SOCKS ficticio arriba, y las suscripciones caducadas o agotadas devuelven solo el estado.",
+      "subShowDevices": "Mostrar dispositivos en la página de suscripción",
+      "subShowDevicesDesc": "Muestra la tarjeta de dispositivos con las direcciones IP de conexión recientes en la página de suscripción. Desactivado por defecto; actívelo solo si los suscriptores deben ver desde dónde se usa su cuenta.",
       "subExpiredTemplate": "Plantilla de expirado",
       "subExpiredTemplateDesc": "Plantilla para el nodo ficticio cuando la suscripción ha expirado.",
       "subTrafficDepletedTemplate": "Plantilla de tráfico agotado",

@@ -108,7 +108,8 @@
     "support": "Suporte",
     "qrTitle": "Escaneie. Importe. Conecte.",
     "qrHint": "Escaneie com seu aplicativo cliente. Mantenha este código em sigilo.",
-    "saveQr": "Salvar QR"
+    "saveQr": "Salvar QR",
+    "devices": "Dispositivos"
   },
   "menu": {
     "theme": "Tema",
@@ -1854,6 +1855,8 @@
       "subHwidRejectWithConfigDesc": "Retornar HTTP 200 com um nó sem conexão em vez de 404 quando faltar o HWID ou o limite de dispositivos for atingido. Aplicativos compatíveis podem substituir os nós salvos ao atualizar; configurações copiadas continuam válidas. Excluir um dispositivo libera uma vaga, mas não o bloqueia permanentemente.",
       "subInfoNodeEnable": "Configuração de informações separada / Nó fictício",
       "subInfoNodeEnableDesc": "Quando ativado, observações e tráfego/dias restantes são exibidos em uma configuração SOCKS fictícia no topo, e assinaturas expiradas/esgotadas retornam apenas o status.",
+      "subShowDevices": "Mostrar dispositivos na página de assinatura",
+      "subShowDevicesDesc": "Exibe o cartão de dispositivos com os endereços IP das conexões recentes na página de assinatura. Desativado por padrão; ative apenas se os assinantes devem ver de onde a conta é usada.",
       "subExpiredTemplate": "Modelo expirado",
       "subExpiredTemplateDesc": "Modelo para a configuração fictícia quando a assinatura expirou.",
       "subTrafficDepletedTemplate": "Modelo de tráfego esgotado",

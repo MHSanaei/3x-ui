@@ -21,6 +21,7 @@ interface SubPageData {
   links?: string[];
   emails?: string[];
   linkRemarks?: string[];
+  devices?: Array<{ ip?: string; lastSeen?: string | number }>;
   datepicker?: 'gregorian' | 'jalalian';
   announce?: string;
   downloadByte?: string | number;

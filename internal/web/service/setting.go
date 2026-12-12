@@ -92,6 +92,7 @@ var defaultValueMap = map[string]string{
 	"remarkTemplate":              DefaultRemarkTemplate,
 	"subShowIdentityOnAllLinks":   "false",
 	"subInfoNodeEnable":           "false",
+	"subShowDevices":              "false",
 	"subHwidRejectWithConfig":     "false",
 	"mcpEnable":                   "false",
 	"subHostSortMode":             "inbound-first",
@@ -880,6 +881,10 @@ func (s *SettingService) GetSubShowIdentityOnAllLinks() (bool, error) {
 
 func (s *SettingService) GetSubInfoNodeEnable() (bool, error) {
 	return s.getBool("subInfoNodeEnable")
+}
+
+func (s *SettingService) GetSubShowDevices() (bool, error) {
+	return s.getBool("subShowDevices")
 }
 
 func (s *SettingService) GetSubHwidRejectWithConfig() (bool, error) {

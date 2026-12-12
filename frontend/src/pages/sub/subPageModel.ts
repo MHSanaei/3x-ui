@@ -91,3 +91,36 @@ export function buildSubApps({
     ],
   };
 }
+
+export interface SubDevice {
+  ip: string;
+  lastSeenMs: number;
+}
+
+// The Go side already sorts, dedupes, caps and validates the list; this only
+// coerces the shape, so older panel images and malformed rows degrade to [].
+export function devicesFromPayload(raw: unknown): SubDevice[] {
+  if (!Array.isArray(raw)) return [];
+  const devices: SubDevice[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { ip, lastSeen } = entry as Record<string, unknown>;
+    if (typeof ip !== 'string' || ip === '') continue;
+    if (typeof lastSeen !== 'number' || !Number.isFinite(lastSeen) || lastSeen <= 0) continue;
+    devices.push({ ip, lastSeenMs: lastSeen * 1000 });
+  }
+  return devices;
+}
+
+/** Renders a last-seen timestamp as the page language's relative time. */
+export function formatRelative(lastSeenMs: number, now: number, lang: string): string {
+  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'auto' });
+  const diffMs = lastSeenMs - now;
+  const minute = 60_000;
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  if (Math.abs(diffMs) < minute) return rtf.format(Math.round(diffMs / 1000), 'second');
+  if (Math.abs(diffMs) < hour) return rtf.format(Math.round(diffMs / minute), 'minute');
+  if (Math.abs(diffMs) < day) return rtf.format(Math.round(diffMs / hour), 'hour');
+  return rtf.format(Math.round(diffMs / day), 'day');
+}

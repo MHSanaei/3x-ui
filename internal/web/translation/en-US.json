@@ -108,7 +108,8 @@
     "support": "Support",
     "qrTitle": "Scan. Import. Connect.",
     "qrHint": "Scan with your client app. Keep this code private.",
-    "saveQr": "Save QR"
+    "saveQr": "Save QR",
+    "devices": "Devices"
   },
   "menu": {
     "theme": "Theme",
@@ -1981,6 +1982,8 @@
       "subHwidRejectWithConfigDesc": "Return HTTP 200 with a non-working node instead of 404 when HWID is missing or the device limit is reached. Compatible apps can replace saved nodes on update; copied configs remain valid. Deleting a device frees a slot and does not permanently ban it.",
       "subInfoNodeEnable": "Separate Info Config / Dummy Node",
       "subInfoNodeEnableDesc": "When enabled, remarks and remaining traffic/days are served as a separate dummy SOCKS config at the top, and expired/depleted subscriptions return only the status config.",
+      "subShowDevices": "Show Devices on Sub Page",
+      "subShowDevicesDesc": "Show the device card listing recent connection IP addresses on the subscription page. Off by default; enable only if subscribers should see where their account is used from.",
       "subExpiredTemplate": "Expired Template",
       "subExpiredTemplateDesc": "Template for the dummy config when the subscriber account has expired.",
       "subTrafficDepletedTemplate": "Traffic Depleted Template",

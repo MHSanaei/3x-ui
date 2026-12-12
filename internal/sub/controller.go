@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
@@ -33,7 +37,21 @@ const (
 	subPageFormatRaw   = "raw"
 	subPageFormatJSON  = "json"
 	subPageFormatClash = "clash"
+
+	// The sub page device card never lists more than this many addresses.
+	maxSubPageDevices = 20
+
+	// Above this many addresses a sub's device scan is skipped entirely: the
+	// tracker query would stall a page render for shared/huge subscriptions.
+	maxSubPageDeviceEmails = 500
 )
+
+// subDevice is one address on the sub page's device card; lastSeen is unix
+// seconds, matching the payload's `expire` field.
+type subDevice struct {
+	IP       string `json:"ip"`
+	LastSeen int64  `json:"lastSeen"`
+}
 
 // writeSubError translates a service-layer result into an HTTP response.
 // A nil error with no rows means the subId doesn't match anything (deleted
@@ -725,11 +743,8 @@ func (a *SUBController) serveSubPage(c *gin.Context, basePath string, page PageD
 	c.Data(http.StatusOK, "text/html; charset=utf-8", out)
 }
 
-// subPageContext builds the shared view-model map: the template context for
-// custom sub themes, the window.__SUB_PAGE_DATA__ payload the SPA reads, and
-// (without links) the ?format=info JSON body. The panel's "Calendar Type"
-// setting decides whether dates render Gregorian or Jalali — surfaced here so
-// consumers match the rest of the panel without a round-trip.
+// subPageContext builds the template context, the SPA's window.__SUB_PAGE_DATA__
+// payload and the ?format=info JSON body, dates in the panel's calendar type.
 func (a *SUBController) subPageContext(page PageData) map[string]any {
 	datepicker, _ := a.settingService.GetDatepicker()
 	if datepicker == "" {
@@ -738,7 +753,7 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 	subUpdates, _ := a.settingService.GetSubUpdates()
 	updateHours, _ := strconv.Atoi(subUpdates)
 
-	return map[string]any{
+	data := map[string]any{
 		"sId":           page.SId,
 		"enabled":       page.Enabled,
 		"isOnline":      page.IsOnline,
@@ -765,6 +780,62 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 		"datepicker":    datepicker,
 		"announce":      page.SubAnnounce,
 	}
+	// A sub link is a shared bearer secret, so connection IPs ship only when
+	// the admin explicitly opted the device card in.
+	if showDevices, _ := a.settingService.GetSubShowDevices(); showDevices {
+		data["devices"] = a.recentDevices(page.Emails)
+	}
+	return data
+}
+
+// recentDevices merges the IP-limit tracker's rows for the subscription's
+// emails into the newest-first list; unreadable or invalid rows are dropped.
+func (a *SUBController) recentDevices(emails []string) []subDevice {
+	// Scanning a huge subscription's rows would stall every page render.
+	if len(emails) == 0 || len(emails) > maxSubPageDeviceEmails {
+		return nil
+	}
+	var rows []model.InboundClientIps
+	if err := database.GetDB().
+		Where("client_email IN ?", emails).
+		Find(&rows).Error; err != nil {
+		return nil
+	}
+	seen := make(map[string]int64)
+	for _, row := range rows {
+		var entries []model.ClientIpEntry
+		if json.Unmarshal([]byte(row.Ips), &entries) != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.Timestamp <= 0 {
+				continue
+			}
+			ip := net.ParseIP(entry.IP)
+			if ip == nil {
+				continue
+			}
+			// Canonical form so IPv6 spellings dedupe to one device.
+			key := ip.String()
+			if prev, ok := seen[key]; !ok || entry.Timestamp > prev {
+				seen[key] = entry.Timestamp
+			}
+		}
+	}
+	out := make([]subDevice, 0, len(seen))
+	for ip, ts := range seen {
+		out = append(out, subDevice{IP: ip, LastSeen: ts})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LastSeen != out[j].LastSeen {
+			return out[i].LastSeen > out[j].LastSeen
+		}
+		return out[i].IP < out[j].IP
+	})
+	if len(out) > maxSubPageDevices {
+		out = out[:maxSubPageDevices]
+	}
+	return out
 }
 
 func (a *SUBController) enforceHwid(c *gin.Context, format hwidResponseFormat) bool {

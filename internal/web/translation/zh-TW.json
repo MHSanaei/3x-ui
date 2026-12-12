@@ -108,7 +108,8 @@
     "support": "支援",
     "qrTitle": "掃描。匯入。連線。",
     "qrHint": "使用用戶端應用程式掃描。請勿外洩此 QR 碼。",
-    "saveQr": "儲存 QR 碼"
+    "saveQr": "儲存 QR 碼",
+    "devices": "裝置"
   },
   "menu": {
     "theme": "主題",
@@ -1854,6 +1855,8 @@
       "subHwidRejectWithConfigDesc": "缺少 HWID 或達到裝置上限時，回傳 HTTP 200 和無法使用的節點，而非 404。相容的應用程式可在更新時取代已儲存的節點；已複製的設定仍然有效。刪除裝置會釋出名額，但不會永久封鎖該裝置。",
       "subInfoNodeEnable": "獨立資訊配置 / 提示節點",
       "subInfoNodeEnableDesc": "啟用後，備註及剩餘流量/天數將作為單獨的 SOCKS 提示配置顯示在頂部；過期或流量耗盡時僅返回狀態提示。",
+      "subShowDevices": "在訂閱頁顯示裝置",
+      "subShowDevicesDesc": "在訂閱頁顯示裝置卡片，列出最近的連線 IP 位址。預設關閉；僅在希望訂閱者查看帳號使用地點時開啟。",
       "subExpiredTemplate": "過期提示範本",
       "subExpiredTemplateDesc": "使用者訂閱過期時提示配置的備註範本。",
       "subTrafficDepletedTemplate": "流量耗盡範本",
