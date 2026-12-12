@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -512,6 +513,168 @@ func (ctx *writerAdmissionTestContext) Done() <-chan struct{} {
 	return ctx.Context.Done()
 }
 
+func TestTrafficWriterCanceledBacklogLeavesRefillForNextTurn(t *testing.T) {
+	queue := make(chan *trafficWriteRequest, 2)
+	live := &trafficWriteRequest{apply: func() error { return nil }, done: make(chan error, 1)}
+	head := &trafficWriteRequest{skipped: true, done: make(chan error, 1)}
+	head.apply = func() error {
+		queue <- live
+		return context.Canceled
+	}
+	tail := &trafficWriteRequest{skipped: true, apply: func() error { return context.Canceled }, done: make(chan error, 1)}
+	queue <- head
+	queue <- tail
+
+	if servePresenceTurn(queue, nil) {
+		t.Fatal("canceled backlog or its refill consumed the current turn")
+	}
+	for _, canceled := range []*trafficWriteRequest{head, tail} {
+		if err := waitTrafficWriterErr(t, canceled.done); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled completion: %v", err)
+		}
+	}
+	if !servePresenceTurn(queue, nil) {
+		t.Fatal("live refill lost its next turn")
+	}
+	if err := waitTrafficWriterErr(t, live.done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTrafficWriterCanceledPresenceWhileWaitingForApply(t *testing.T) {
+	startSerializedWriter(t)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	twApplyMu.Lock()
+	unlock := sync.OnceFunc(twApplyMu.Unlock)
+	defer unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	admitting := &writerAdmissionTestContext{Context: ctx, entered: make(chan struct{})}
+	var late atomic.Bool
+	result := make(chan error, 1)
+	workers.Go(func() {
+		result <- submitTrafficWriteOnLane(admitting, func() error {
+			late.Store(true)
+			return nil
+		}, writerPresence)
+	})
+	waitTrafficWriterSignal(t, admitting.entered, "presence did not enter admission")
+	twAdmission.pending.Wait()
+	deadline := time.Now().Add(3 * time.Second)
+	for trafficWriterQueueLen() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("idle writer did not dequeue presence")
+		}
+		runtime.Gosched()
+	}
+	cancel()
+	if err := waitTrafficWriterErr(t, result); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation before apply: %v", err)
+	}
+	var completed []chan error
+	var calls atomic.Int32
+	for _, lane := range []trafficWriteLane{writerPresence, writerAdmin, writerAccounting} {
+		done := make(chan error, 1)
+		completed = append(completed, done)
+		workers.Go(func() {
+			done <- submitTrafficWriteOnLane(t.Context(), func() error {
+				calls.Add(1)
+				return nil
+			}, lane)
+		})
+	}
+	awaitOrphanQueue(t, len(completed))
+	unlock()
+	for _, done := range completed {
+		if err := waitTrafficWriterErr(t, done); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if late.Load() || calls.Load() != 3 {
+		t.Fatalf("late canceled write=%v, live calls=%d", late.Load(), calls.Load())
+	}
+}
+
+func TestTrafficWriterPresenceTurnRequiresCallbackEntry(t *testing.T) {
+	for _, scenario := range []string{"canceled", "live", "error", "panic", "cancel_after_entry"} {
+		t.Run(scenario, func(t *testing.T) {
+			startSerializedWriter(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			var workers sync.WaitGroup
+			defer workers.Wait()
+			defer unblock()
+			holder := make(chan error, 1)
+			workers.Go(func() {
+				holder <- submitTrafficWriteBackground(func() error {
+					close(entered)
+					<-release
+					return nil
+				})
+			})
+			waitTrafficWriterSignal(t, entered, "accounting did not start")
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var order []string
+			first := make(chan error, 1)
+			workers.Go(func() {
+				first <- submitTrafficWriteOnLane(ctx, func() error {
+					order = append(order, "first")
+					switch scenario {
+					case "error":
+						return context.Canceled
+					case "panic":
+						panic("presence failed")
+					case "cancel_after_entry":
+						cancel()
+						return ctx.Err()
+					}
+					return nil
+				}, writerPresence)
+			})
+			awaitOrphanQueue(t, 1)
+			if scenario == "canceled" {
+				cancel()
+				if err := waitTrafficWriterErr(t, first); !errors.Is(err, context.Canceled) {
+					t.Fatalf("queued cancellation: %v", err)
+				}
+			}
+			second, accounting := make(chan error, 1), make(chan error, 1)
+			workers.Go(func() {
+				second <- submitTrafficWriteOnLane(t.Context(), func() error {
+					order = append(order, "second")
+					return nil
+				}, writerPresence)
+			})
+			workers.Go(func() {
+				accounting <- submitTrafficWriteBackground(func() error {
+					order = append(order, "accounting")
+					return nil
+				})
+			})
+			awaitOrphanQueue(t, 3)
+			unblock()
+			for _, done := range []chan error{holder, second, accounting} {
+				if err := waitTrafficWriterErr(t, done); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{"second", "accounting"}
+			if scenario != "canceled" {
+				if err := waitTrafficWriterErr(t, first); (err == nil) != (scenario == "live") {
+					t.Fatalf("first result: %v", err)
+				}
+				want = []string{"first", "accounting", "second"}
+			}
+			if !slices.Equal(order, want) {
+				t.Fatalf("order = %v, want %v", order, want)
+			}
+		})
+	}
+}
+
 func TestTrafficWriterPresenceFairAdmissionAndCancellation(t *testing.T) {
 	startSerializedWriter(t)
 	started, release := make(chan struct{}), make(chan struct{})
@@ -558,6 +721,19 @@ func TestTrafficWriterPresenceFairAdmissionAndCancellation(t *testing.T) {
 		}
 	}
 
+	headCtx, cancelHead := context.WithCancel(t.Context())
+	head := make(chan error, 1)
+	go func() {
+		head <- submitTrafficWriteOnLane(headCtx, func() error {
+			record("canceled-head")
+			return nil
+		}, writerPresence)
+	}()
+	awaitOrphanQueue(t, len(adminDone)+len(bgDone)+1)
+	cancelHead()
+	if err := waitTrafficWriterErr(t, head); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled head: %v", err)
+	}
 	p1, p2 := make(chan error, 1), make(chan error, 1)
 	for i, done := range []chan error{p1, p2} {
 		label := fmt.Sprintf("presence-%d", i+1)
@@ -575,11 +751,7 @@ func TestTrafficWriterPresenceFairAdmissionAndCancellation(t *testing.T) {
 			return nil
 		}, writerPresence)
 	}()
-	for deadline := time.Now().Add(3 * time.Second); len(twPresenceQueue) < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-	}
-	if len(twPresenceQueue) != 3 {
-		t.Fatalf("presence queue len = %d, want 3", len(twPresenceQueue))
-	}
+	awaitOrphanQueue(t, len(adminDone)+len(bgDone)+4)
 	cancelNode3()
 	if err := waitTrafficWriterErr(t, p3); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled presence = %v, want context.Canceled", err)

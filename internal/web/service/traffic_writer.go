@@ -29,8 +29,9 @@ const (
 )
 
 type trafficWriteRequest struct {
-	apply func() error
-	done  chan error
+	apply   func() error
+	done    chan error
+	skipped bool
 }
 
 type trafficWriterAdmission struct {
@@ -152,7 +153,7 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 		if ctx.Err() != nil {
 			return
 		}
-		if adminStreak >= trafficWriterPresenceAdminBudget && serveQueuedTrafficWrite(presence) {
+		if adminStreak >= trafficWriterPresenceAdminBudget && servePresenceTurn(presence, nil) {
 			adminStreak, presenceTurn = 0, false
 			continue
 		}
@@ -169,7 +170,7 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 			preferAccounting, presenceTurn = true, true
 			continue
 		}
-		if presenceTurn && serveQueuedTrafficWrite(presence) {
+		if presenceTurn && servePresenceTurn(presence, nil) {
 			presenceTurn = false
 			continue
 		}
@@ -190,8 +191,9 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 				adminStreak++
 			}
 		case req := <-presence:
-			req.done <- safeApply(req.apply)
-			presenceTurn = false
+			if servePresenceTurn(presence, req) {
+				presenceTurn = false
+			}
 		case req := <-bgQueue:
 			req.done <- safeApply(req.apply)
 			preferAccounting, presenceTurn = false, true
@@ -202,10 +204,30 @@ func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *t
 	}
 }
 
+// Only entry into a callback spends a turn. Skip canceled requests from this
+// backlog without chasing refills. Shutdown instead counts every dequeue.
+func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
+	backlog := len(queue)
+	if first != nil && first.run() {
+		return true
+	}
+	for range backlog {
+		if (<-queue).run() {
+			return true
+		}
+	}
+	return false
+}
+
+func (req *trafficWriteRequest) run() bool {
+	req.done <- safeApply(req.apply)
+	return !req.skipped
+}
+
 func serveQueuedTrafficWrite(queue <-chan *trafficWriteRequest) bool {
 	select {
 	case req := <-queue:
-		req.done <- safeApply(req.apply)
+		req.run()
 		return true
 	default:
 		return false
@@ -364,12 +386,14 @@ func submitTrafficWriteOnLane(requestCtx context.Context, fn func() error, lane 
 	}
 	defer end()
 	var started atomic.Bool
-	req := &trafficWriteRequest{apply: func() error {
+	req := &trafficWriteRequest{done: make(chan error, 1)}
+	req.apply = func() error {
 		if !started.CompareAndSwap(false, true) || requestCtx.Err() != nil {
+			req.skipped = true
 			return requestCtx.Err()
 		}
 		return fn()
-	}, done: make(chan error, 1)}
+	}
 
 	queued, err := enqueueTrafficWrite(requestCtx, req, lane)
 	if err != nil {

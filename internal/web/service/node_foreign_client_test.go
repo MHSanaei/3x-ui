@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +12,57 @@ import (
 
 	"gorm.io/gorm"
 )
+
+func TestNodeClaimOwnershipAcrossSpellingBatches(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "claim-batches.db"))
+	seedNodeRow(t, db, &model.Node{Id: 1, Name: "owner", Enable: true})
+	master := seedMasterInbound(t, db, "master", 41000,
+		`{"email":"Иван@x","subId":"taken","enable":true},{"email":"Other@x","enable":true}`)
+	createNodeInbound(t, db, 1, "owned", 41001)
+	const count = 8200
+	records := make([]model.ClientRecord, count)
+	inputs := nodeClaimInputs{subIDByEmail: map[string]string{
+		"Other@x": "", "other@x": "", "Иван@x": "", "иван@x": "", "new@x": "taken",
+	}, refused: make(map[string]string)}
+	for index := range records {
+		email := fmt.Sprintf("own-%05d@x", index)
+		records[index] = model.ClientRecord{Email: email, SubID: fmt.Sprintf("stored-%d", index), Enable: true}
+		inputs.subIDByEmail[email] = "taken"
+	}
+	if err := db.CreateInBatches(records, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	owned := nodeInboundID(t, db, "owned")
+	links := make([]model.ClientInbound, count)
+	for index, record := range records {
+		links[index] = model.ClientInbound{InboundId: owned, ClientId: record.Id}
+	}
+	shared := records[count-1]
+	links = append(links, model.ClientInbound{InboundId: master.Id, ClientId: shared.Id})
+	if err := db.CreateInBatches(links, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	claims, err := loadNodeClientClaims(db, 1, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records[:count-1] {
+		if claims.storedSubID[record.Email] != record.SubID {
+			t.Fatalf("lost stored subscription for %s", record.Email)
+		}
+	}
+	if row := claims.shared[shared.Email]; row == nil || row.Id != shared.Id {
+		t.Fatal("shared identity lost")
+	}
+	for _, email := range []string{"Other@x", "other@x", "Иван@x", "иван@x", "new@x"} {
+		if claims.refused[email] == "" {
+			t.Fatalf("accepted foreign identity or subscription: %s", email)
+		}
+	}
+	if len(claims.refused) != 5 || len(claims.usageOnly) != 2 {
+		t.Fatalf("refused=%d usage-only=%d", len(claims.refused), len(claims.usageOnly))
+	}
+}
 
 func readClientUUID(t *testing.T, db *gorm.DB, email string) string {
 	t.Helper()
