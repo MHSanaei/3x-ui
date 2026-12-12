@@ -755,6 +755,8 @@
         "scanRescan": "Preveriť znova",
         "spiderX": "SpiderX",
         "spiderXHint": "Z tejto počiatočnej hodnoty panel odvodí jedinečnú cestu spx každého klienta. Nová hodnota zmení cesty všetkým klientom.",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY vyžaduje, aby sieť Shadowsocks bola iba TCP. Natívne UDP nie je chránené REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY sa distribuuje iba cez JSON odber Xray. Exporty ss://, QR, Clash/Mihomo a iné URI tento inbound vynechajú namiesto zníženia ochrany.",
         "getNewCert": "Získať nový certifikát",
         "mldsa65Seed": "Počiatočná hodnota mldsa65",
         "mldsa65Verify": "Overovací kľúč mldsa65",
