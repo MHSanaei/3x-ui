@@ -3,6 +3,7 @@ package sub
 import (
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -189,5 +190,400 @@ func TestMetadataForSubRequestUsesStableClientIdentity(t *testing.T) {
 	}
 	if metadata.Announce != "Subscription sub-123" {
 		t.Fatalf("Announce = %q", metadata.Announce)
+	}
+}
+
+func TestMetadataForSubRequestSkipsUnnecessaryClientLookups(t *testing.T) {
+	t.Run("skips DB when Happ AutoDetect is disabled", func(t *testing.T) {
+		a := &SUBController{
+			happConfig: HappConfig{
+				AutoDetect:  false,
+				NewUrl:      "https://new.example.com/sub/{{EMAIL}}",
+				FallbackUrl: "https://backup.example.com/sub/{{EMAIL}}",
+			},
+		}
+		metadata := a.metadataForSubRequest(func() *SubService {
+			t.Fatal("metadataForSubRequest loaded client context even though Happ AutoDetect is disabled")
+			return nil
+		}, "sub-123", "")
+
+		if metadata.HappNewURL != "" || metadata.HappFallbackURL != "" {
+			t.Fatalf("got HappNewURL=%q HappFallbackURL=%q, want both empty", metadata.HappNewURL, metadata.HappFallbackURL)
+		}
+	})
+
+	t.Run("skips DB for non-Happ client even when Happ templates use EMAIL", func(t *testing.T) {
+		a := &SUBController{
+			happConfig: HappConfig{
+				AutoDetect:  true,
+				NewUrl:      "https://new.example.com/sub/{{EMAIL}}",
+				FallbackUrl: "https://backup.example.com/sub/{{TELEGRAM_ID}}",
+			},
+		}
+		metadata := a.metadataForSubRequestForClient(func() *SubService {
+			t.Fatal("metadataForSubRequestForClient loaded client context for non-Happ request")
+			return nil
+		}, "sub-123", "", false)
+
+		if metadata.HappNewURL != "" || metadata.HappFallbackURL != "" {
+			t.Fatalf("got HappNewURL=%q HappFallbackURL=%q, want both empty for non-Happ", metadata.HappNewURL, metadata.HappFallbackURL)
+		}
+	})
+
+	t.Run("skips DB when templates only need request SUB_ID", func(t *testing.T) {
+		a := &SUBController{
+			subTitle: "Sub {{SUB_ID}}",
+			happConfig: HappConfig{
+				AutoDetect:  true,
+				NewUrl:      "https://new.example.com/sub/{{SUB_ID}}",
+				FallbackUrl: "https://backup.example.com/sub/{{SUB_ID}}?id={{SUB_ID}}",
+			},
+		}
+		metadata := a.metadataForSubRequestForClient(func() *SubService {
+			t.Fatal("metadataForSubRequestForClient hit DB even though only {{SUB_ID}} was referenced")
+			return nil
+		}, "sub 123/a", "", true)
+
+		if metadata.Title != "Sub sub 123/a" {
+			t.Fatalf("Title = %q", metadata.Title)
+		}
+		if metadata.HappNewURL != "https://new.example.com/sub/sub%20123%2Fa" {
+			t.Fatalf("HappNewURL = %q, want path-escaped SUB_ID", metadata.HappNewURL)
+		}
+		if metadata.HappFallbackURL != "https://backup.example.com/sub/sub%20123%2Fa?id=sub+123%2Fa" {
+			t.Fatalf("HappFallbackURL = %q, want path+query contextual escaping", metadata.HappFallbackURL)
+		}
+	})
+}
+
+func TestRenderHappMigrationURLContextualEscapingAndValidation(t *testing.T) {
+	data := subPlaceholderData{
+		SubID: "sub/1",
+		Context: remarkContext{client: model.Client{
+			Email: "john doe+vip/1@example.com",
+			ID:    "abcdef12-3456-7890-abcd-ef1234567890",
+			SubID: "sub/1",
+			TgID:  0,
+		}},
+		HasCtx: true,
+	}
+
+	tests := []struct {
+		name   string
+		tmpl   string
+		want   string
+		wantOK bool
+	}{
+		{
+			name:   "path uses PathEscape and query uses QueryEscape",
+			tmpl:   "https://next.example.com/u/{{EMAIL}}/{{SUB_ID}}?email={{EMAIL}}&sub={{SUB_ID}}",
+			want:   "https://next.example.com/u/john%20doe+vip%2F1@example.com/sub%2F1?email=john+doe%2Bvip%2F1%40example.com&sub=sub%2F1",
+			wantOK: true,
+		},
+		{
+			name:   "plain fragment uses PathEscape and query fragment uses QueryEscape",
+			tmpl:   "https://next.example.com/sub/{{SUB_ID}}#Name?email={{EMAIL}}",
+			want:   "https://next.example.com/sub/sub%2F1#Name?email=john+doe%2Bvip%2F1%40example.com",
+			wantOK: true,
+		},
+		{
+			name:   "empty resolved token fails closed",
+			tmpl:   "https://next.example.com/sub/{{TELEGRAM_ID}}",
+			wantOK: false,
+		},
+		{
+			name:   "unknown token fails closed",
+			tmpl:   "https://next.example.com/sub/{{INBOUND}}",
+			wantOK: false,
+		},
+		{
+			name:   "single-brace token fails closed",
+			tmpl:   "https://next.example.com/sub/{subId}",
+			wantOK: false,
+		},
+		{
+			name:   "control character fails closed",
+			tmpl:   "https://next.example.com/sub/{{SUB_ID}}\r\nX-Evil: 1",
+			wantOK: false,
+		},
+		{
+			name:   "bracketed IPv6 with port renders validly",
+			tmpl:   "https://[2001:db8::1]:443/sub/{{SUB_ID}}",
+			want:   "https://[2001:db8::1]:443/sub/sub%2F1",
+			wantOK: true,
+		},
+		{
+			name:   "unbracketed IPv6 with port fails closed",
+			tmpl:   "https://2001:db8::1:443/sub/{{SUB_ID}}",
+			wantOK: false,
+		},
+		{
+			name:   "bracketed non-IPv6 host fails closed",
+			tmpl:   "https://[next.example.com]/sub/{{SUB_ID}}",
+			wantOK: false,
+		},
+		{
+			name:   "malformed percent-encoding in query fails closed",
+			tmpl:   "https://next.example.com/sub/{{SUB_ID}}?a=%ZZ",
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := renderHappMigrationURL(tc.tmpl, data)
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("renderHappMigrationURL(%q) = (%q, %v), want (%q, %v)", tc.tmpl, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+// Regression for #7416: New-Url and Fallback-Url must render per-subscriber
+// placeholders across raw, JSON, and Clash responses while New-Domain stays global.
+func TestHappMigrationHeadersAcrossFormats(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	seedInfoEndpointSub(t, "sub-alpha", "alpha user+1@example.com")
+	seedInfoEndpointSub(t, "sub-beta", "beta@example.com")
+
+	var alphaRec model.ClientRecord
+	if err := database.GetDB().Where("sub_id = ?", "sub-alpha").First(&alphaRec).Error; err != nil {
+		t.Fatalf("load alpha client: %v", err)
+	}
+	alphaRec.TgID = 777
+	if err := database.GetDB().Save(&alphaRec).Error; err != nil {
+		t.Fatalf("update alpha tg_id: %v", err)
+	}
+
+	t.Run("New-Domain emitted across raw, JSON, and Clash when New-Url is unset", func(t *testing.T) {
+		domainRouter := gin.New()
+		NewSUBController(domainRouter.Group("/"),
+			WithSUBJsonEnabled(true),
+			WithSUBClashEnabled(true),
+			WithSUBHappConfig(HappConfig{
+				AutoDetect:  true,
+				ProviderId:  "pid-1",
+				NewDomain:   "next.example.com",
+				FallbackUrl: "https://fallback.example.com/sub/{{SUB_ID}}",
+			}),
+		)
+		for _, path := range []string{"/sub/sub-alpha", "/json/sub-alpha", "/clash/sub-alpha"} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Host = "sub.example.com"
+			req.Header.Set("User-Agent", "Happ/3.22.0 (Android)")
+			resp := httptest.NewRecorder()
+			domainRouter.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s status = %d, want 200", path, resp.Code)
+			}
+			if got := resp.Header().Get("New-Domain"); got != "next.example.com" {
+				t.Fatalf("%s New-Domain = %q, want next.example.com", path, got)
+			}
+			if got := resp.Header().Get("Fallback-Url"); got != "https://fallback.example.com/sub/sub-alpha" {
+				t.Fatalf("%s Fallback-Url = %q", path, got)
+			}
+		}
+	})
+
+	happCfg := HappConfig{
+		AutoDetect:  true,
+		ProviderId:  "pid-1",
+		NewDomain:   "mirror.example.com",
+		NewUrl:      "https://next.example.com/sub/{{SUB_ID}}?email={{EMAIL}}&id={{ID}}&short={{SHORT_ID}}&tg={{TELEGRAM_ID}}",
+		FallbackUrl: "https://fallback.example.com/sub/{{SUB_ID}}",
+	}
+	router := gin.New()
+	NewSUBController(router.Group("/"),
+		WithSUBJsonEnabled(true),
+		WithSUBClashEnabled(true),
+		WithSUBHappConfig(happCfg),
+	)
+
+	wantAlphaNewURL := "https://next.example.com/sub/sub-alpha?email=alpha+user%2B1%40example.com&id=" + alphaRec.UUID + "&short=" + alphaRec.UUID[:8] + "&tg=777"
+
+	for _, path := range []string{"/sub/sub-alpha", "/json/sub-alpha", "/clash/sub-alpha"} {
+		t.Run("Happ receives rendered New-Url and omits New-Domain on "+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Host = "sub.example.com"
+			req.Header.Set("User-Agent", "Happ/3.22.0 (Android)")
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body=%s", resp.Code, resp.Body.String())
+			}
+			if _, present := resp.Header()["New-Domain"]; present {
+				t.Fatalf("New-Domain must be omitted when New-Url is emitted, got %q", resp.Header().Get("New-Domain"))
+			}
+			if got := resp.Header().Get("New-Url"); got != wantAlphaNewURL {
+				t.Fatalf("New-Url = %q, want %q", got, wantAlphaNewURL)
+			}
+			if got := resp.Header().Get("Fallback-Url"); got != "https://fallback.example.com/sub/sub-alpha" {
+				t.Fatalf("Fallback-Url = %q, want %q", got, "https://fallback.example.com/sub/sub-alpha")
+			}
+		})
+	}
+
+	t.Run("subscriber with empty TELEGRAM_ID fails closed on New-Url while keeping Fallback-Url", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/sub/sub-beta", nil)
+		req.Host = "sub.example.com"
+		req.Header.Set("User-Agent", "Happ/3.22.0 (iOS)")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.Code)
+		}
+		if _, present := resp.Header()["New-Url"]; present {
+			t.Fatalf("New-Url must be omitted when TELEGRAM_ID is empty, got %q", resp.Header().Get("New-Url"))
+		}
+		if got := resp.Header().Get("New-Domain"); got != "mirror.example.com" {
+			t.Fatalf("New-Domain = %q, want mirror.example.com when New-Url is omitted", got)
+		}
+		if got := resp.Header().Get("Fallback-Url"); got != "https://fallback.example.com/sub/sub-beta" {
+			t.Fatalf("Fallback-Url = %q, want %q", got, "https://fallback.example.com/sub/sub-beta")
+		}
+	})
+
+	t.Run("non-Happ client receives none of the migration headers", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/sub/sub-alpha", nil)
+		req.Host = "sub.example.com"
+		req.Header.Set("User-Agent", "v2rayNG/1.8.5")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.Code)
+		}
+		for _, hdr := range []string{"New-Domain", "New-Url", "Fallback-Url"} {
+			if _, present := resp.Header()[hdr]; present {
+				t.Fatalf("%s emitted to non-Happ client", hdr)
+			}
+		}
+	})
+
+	t.Run("static New-Url and Fallback-Url stay backward compatible", func(t *testing.T) {
+		staticRouter := gin.New()
+		NewSUBController(staticRouter.Group("/"), WithSUBHappConfig(HappConfig{
+			AutoDetect:  true,
+			NewUrl:      "https://static.example.com/sub/fixed",
+			FallbackUrl: "https://backup.example.com/sub/fixed",
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/sub/sub-alpha", nil)
+		req.Host = "sub.example.com"
+		req.Header.Set("User-Agent", "Happ/3.22.0 (Android)")
+		resp := httptest.NewRecorder()
+		staticRouter.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.Code)
+		}
+		if got := resp.Header().Get("New-Url"); got != "https://static.example.com/sub/fixed" {
+			t.Fatalf("New-Url = %q", got)
+		}
+		if got := resp.Header().Get("Fallback-Url"); got != "https://backup.example.com/sub/fixed" {
+			t.Fatalf("Fallback-Url = %q", got)
+		}
+	})
+}
+
+func TestHappMigrationHeadersConcurrentRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	seedInfoEndpointSub(t, "conc-a", "alice one@example.com")
+	seedInfoEndpointSub(t, "conc-b", "bob two@example.com")
+
+	router := gin.New()
+	NewSUBController(router.Group("/"),
+		WithSUBJsonEnabled(true),
+		WithSUBClashEnabled(true),
+		WithSUBHappConfig(HappConfig{
+			AutoDetect:  true,
+			NewUrl:      "https://next.example.com/sub/{{SUB_ID}}?email={{EMAIL}}",
+			FallbackUrl: "https://backup.example.com/sub/{{SUB_ID}}",
+		}),
+	)
+
+	type probe struct {
+		path         string
+		ua           string
+		wantNewURL   string
+		wantFallback string
+	}
+	probes := []probe{
+		{"/sub/conc-a", "Happ/3.22.0 (Android)", "https://next.example.com/sub/conc-a?email=alice+one%40example.com", "https://backup.example.com/sub/conc-a"},
+		{"/json/conc-b", "Happ/3.22.0 (iOS)", "https://next.example.com/sub/conc-b?email=bob+two%40example.com", "https://backup.example.com/sub/conc-b"},
+		{"/clash/conc-a", "Happ/3.22.0 (Android)", "https://next.example.com/sub/conc-a?email=alice+one%40example.com", "https://backup.example.com/sub/conc-a"},
+		{"/sub/conc-b", "v2rayNG/1.8.5", "", ""},
+	}
+
+	const workers = 24
+	errCh := make(chan string, workers*2)
+	var wg sync.WaitGroup
+	for i := range workers {
+		p := probes[i%len(probes)]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, p.path, nil)
+			req.Host = "sub.example.com"
+			req.Header.Set("User-Agent", p.ua)
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				errCh <- p.path + ": non-200"
+				return
+			}
+			if got := resp.Header().Get("New-Url"); got != p.wantNewURL {
+				errCh <- p.path + " New-Url=" + got + " want=" + p.wantNewURL
+			}
+			if got := resp.Header().Get("Fallback-Url"); got != p.wantFallback {
+				errCh <- p.path + " Fallback-Url=" + got + " want=" + p.wantFallback
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Error(msg)
+	}
+}
+
+func TestServerInitRouterWiresHappMigrationSettings(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initSubDB(t)
+	seedInfoEndpointSub(t, "wired-sub", "wired@example.com")
+
+	settingSvc := &service.SettingService{}
+	all, err := settingSvc.GetAllSetting()
+	if err != nil {
+		t.Fatalf("GetAllSetting: %v", err)
+	}
+	all.SubHappAutoDetect = true
+	all.SubHappNewDomain = "migrated.example.com"
+	all.SubHappFallbackUrl = "https://backup.example.com/sub/{{SUB_ID}}"
+	if err := settingSvc.UpdateAllSetting(all, service.SecretClears{}); err != nil {
+		t.Fatalf("UpdateAllSetting: %v", err)
+	}
+
+	router, err := (&Server{}).initRouter()
+	if err != nil {
+		t.Fatalf("initRouter: %v", err)
+	}
+	subPath, err := settingSvc.GetSubPath()
+	if err != nil {
+		t.Fatalf("GetSubPath: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, subPath+"wired-sub", nil)
+	req.Host = "sub.example.com"
+	req.Header.Set("User-Agent", "Happ/3.22.0 (Android)")
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", resp.Code, resp.Body.String())
+	}
+	if got := resp.Header().Get("New-Domain"); got != "migrated.example.com" {
+		t.Fatalf("New-Domain = %q, want %q", got, "migrated.example.com")
+	}
+	if got := resp.Header().Get("Fallback-Url"); got != "https://backup.example.com/sub/wired-sub" {
+		t.Fatalf("Fallback-Url = %q, want %q", got, "https://backup.example.com/sub/wired-sub")
 	}
 }

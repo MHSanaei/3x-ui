@@ -174,3 +174,45 @@ func TestCheckValidPublicIPOverride(t *testing.T) {
 		}
 	}
 }
+
+// Happ's New-Domain header is documented as a bare domain name, so schemes, ports,
+// paths, invalid DNS labels and control characters must be refused before save.
+func TestCheckValidNormalizesHappNewDomain(t *testing.T) {
+	const wantPrefix = "Happ new domain must be a bare domain name without scheme, port or path: "
+	tests := []struct {
+		name, in, want string
+		wantErr        bool
+	}{
+		{"empty", "", "", false},
+		{"spaces only", "   ", "", false},
+		{"capitals, spaces and root dot", " New.Example.COM. ", "new.example.com", false},
+		{"IPv4", "203.0.113.10", "203.0.113.10", false},
+		{"scheme rejected", "https://new.example.com", "", true},
+		{"port rejected", "new.example.com:2096", "", true},
+		{"IPv6 rejected", "[2001:db8::1]", "", true},
+		{"path rejected", "new.example.com/sub", "", true},
+		{"empty label rejected", "new..example.com", "", true},
+		{"leading hyphen rejected", "-bad.example.com", "", true},
+		{"single label rejected", "localhost", "", true},
+		{"CRLF rejected", "new.example.com\r\nX-Evil: 1", "", true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &AllSetting{WebPort: 2053, SubPort: 2096, SubHappNewDomain: tc.in}
+			err := s.CheckValid()
+			if tc.wantErr {
+				if err == nil || err.Error() != wantPrefix+tc.in {
+					t.Fatalf("CheckValid(%q) error = %v, want %q", tc.in, err, wantPrefix+tc.in)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CheckValid(%q): unexpected error %v", tc.in, err)
+			}
+			if s.SubHappNewDomain != tc.want {
+				t.Errorf("CheckValid(%q) saved %q, want %q", tc.in, s.SubHappNewDomain, tc.want)
+			}
+		})
+	}
+}

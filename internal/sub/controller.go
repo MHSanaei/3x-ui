@@ -482,7 +482,7 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 		basePath = "/"
 	}
 	basePathStr := basePath.(string)
-	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
+	metadata := a.metadataForSubRequestForClient(func() *SubService { return subReq }, subId, "", false)
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
 	return page, true
@@ -565,8 +565,8 @@ func (a *SUBController) subs(c *gin.Context) {
 
 		// Add headers
 		header := subReq.subscriptionUserinfo(traffic)
-		metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, builtinProfileURL(c, scheme, hostWithPort))
-		a.ApplyCommonHeaders(c, header, a.updateInterval, metadata.Title, metadata.SupportURL, metadata.ProfileURL, metadata.Announce, a.subEnableRouting, a.subRoutingRules, a.subHideSettings)
+		metadata := a.metadataForSubRequestForClient(func() *SubService { return subReq }, subId, builtinProfileURL(c, scheme, hostWithPort), a.isHappManaged(c))
+		a.applySubscriptionHeaders(c, header, metadata)
 
 		// Incy's profile rides the raw body; other clients must not see that line (#6062).
 		if !loon && IsIncyClient(userAgent) && a.subIncyEnableRouting && a.subIncyRoutingRules != "" {
@@ -907,13 +907,13 @@ func (a *SUBController) serveJsonBody(c *gin.Context, alwaysReturnArray bool, co
 		return false
 	}
 	var subReq *SubService
-	metadata := a.metadataForSubRequest(func() *SubService {
+	metadata := a.metadataForSubRequestForClient(func() *SubService {
 		if subReq == nil {
 			subReq = a.subService.ForRequest(host)
 		}
 		return subReq
-	}, subId, builtinProfileURL(c, scheme, hostWithPort))
-	a.ApplyCommonHeaders(c, header, a.updateInterval, metadata.Title, metadata.SupportURL, metadata.ProfileURL, metadata.Announce, a.subEnableRouting, a.subRoutingRules, a.subHideSettings)
+	}, subId, builtinProfileURL(c, scheme, hostWithPort), a.isHappManaged(c))
+	a.applySubscriptionHeaders(c, header, metadata)
 	if rawDownload {
 		c.Writer.Header().Set("Content-Disposition", `attachment; filename="subscription.json"`)
 	}
@@ -971,13 +971,13 @@ func (a *SUBController) serveClashBody(c *gin.Context, rawDownload bool, legacy 
 		return false
 	}
 	var subReq *SubService
-	metadata := a.metadataForSubRequest(func() *SubService {
+	metadata := a.metadataForSubRequestForClient(func() *SubService {
 		if subReq == nil {
 			subReq = a.subService.ForRequest(host)
 		}
 		return subReq
-	}, subId, builtinProfileURL(c, scheme, hostWithPort))
-	a.ApplyCommonHeaders(c, header, a.updateInterval, metadata.Title, metadata.SupportURL, metadata.ProfileURL, metadata.Announce, a.subEnableRouting, a.subRoutingRules, a.subHideSettings)
+	}, subId, builtinProfileURL(c, scheme, hostWithPort), a.isHappManaged(c))
+	a.applySubscriptionHeaders(c, header, metadata)
 	if rawDownload {
 		c.Writer.Header().Set("Content-Disposition", `attachment; filename="subscription.yaml"`)
 	} else if metadata.Title != "" {
@@ -998,6 +998,35 @@ func builtinProfileURL(c *gin.Context, scheme, hostWithPort string) string {
 	return profileURL
 }
 
+func (a *SUBController) isHappManaged(c *gin.Context) bool {
+	return a.happConfig.AutoDetect && c != nil && c.Request != nil && IsHappClient(c.GetHeader("User-Agent"))
+}
+
+// happConfigForRequest derives a per-request HappConfig without mutating a.happConfig,
+// keeping global defaults separate from subscriber-resolved migration URLs.
+func (a *SUBController) happConfigForRequest(metadata renderedSubMetadata) HappConfig {
+	cfg := a.happConfig
+	cfg.NewUrl = metadata.HappNewURL
+	cfg.FallbackUrl = metadata.HappFallbackURL
+	return cfg
+}
+
+func (a *SUBController) applySubscriptionHeaders(c *gin.Context, header string, metadata renderedSubMetadata) {
+	a.applyCommonHeadersWithHapp(
+		c,
+		header,
+		a.updateInterval,
+		metadata.Title,
+		metadata.SupportURL,
+		metadata.ProfileURL,
+		metadata.Announce,
+		a.subEnableRouting,
+		a.subRoutingRules,
+		a.subHideSettings,
+		a.happConfigForRequest(metadata),
+	)
+}
+
 // ApplyCommonHeaders sets common HTTP headers for subscription responses including user info, update interval, and profile title.
 func (a *SUBController) ApplyCommonHeaders(
 	c *gin.Context,
@@ -1010,6 +1039,34 @@ func (a *SUBController) ApplyCommonHeaders(
 	profileEnableRouting bool,
 	profileRoutingRules string,
 	profileHideSettings bool,
+) {
+	a.applyCommonHeadersWithHapp(
+		c,
+		header,
+		updateInterval,
+		profileTitle,
+		profileSupportUrl,
+		profileUrl,
+		profileAnnounce,
+		profileEnableRouting,
+		profileRoutingRules,
+		profileHideSettings,
+		a.happConfig,
+	)
+}
+
+func (a *SUBController) applyCommonHeadersWithHapp(
+	c *gin.Context,
+	header,
+	updateInterval,
+	profileTitle string,
+	profileSupportUrl string,
+	profileUrl string,
+	profileAnnounce string,
+	profileEnableRouting bool,
+	profileRoutingRules string,
+	profileHideSettings bool,
+	happCfg HappConfig,
 ) {
 	c.Writer.Header().Set("Subscription-Userinfo", header)
 	c.Writer.Header().Set("Profile-Update-Interval", updateInterval)
@@ -1042,7 +1099,7 @@ func (a *SUBController) ApplyCommonHeaders(
 	}
 	// The off values undo a previously pushed setting, so they ride the same
 	// opt-in as every other Happ header rather than reaching every Happ client.
-	happManaged := a.happConfig.AutoDetect && c.Request != nil && IsHappClient(c.GetHeader("User-Agent"))
+	happManaged := happCfg.AutoDetect && c.Request != nil && IsHappClient(c.GetHeader("User-Agent"))
 	if profileEnableRouting {
 		c.Writer.Header().Set("Routing-Enable", "true")
 	} else if happManaged {
@@ -1057,6 +1114,6 @@ func (a *SUBController) ApplyCommonHeaders(
 		c.Writer.Header().Set("Hide-Settings", "0")
 	}
 
-	ApplyHappHeaders(c, a.happConfig, happManaged)
+	ApplyHappHeaders(c, happCfg, happManaged)
 	ApplyIncyHeaders(c, a.incyConfig, a.incyConfig.AutoDetect && incyClient)
 }

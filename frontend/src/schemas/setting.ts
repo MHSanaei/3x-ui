@@ -118,6 +118,7 @@ export const AllSettingFieldsSchema = z
     subHideSettings: z.boolean().optional(),
     subHappAutoDetect: z.boolean().optional(),
     subHappProviderId: z.string().optional(),
+    subHappNewDomain: z.string().optional(),
     subHappNewUrl: z.string().optional(),
     subHappFallbackUrl: z.string().optional(),
     subHappSubInfoColor: z.string().optional(),

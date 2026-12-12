@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 )
 
 var happUserAgentRegex = regexp.MustCompile(`(?i)\bhapp\b`)
@@ -13,6 +15,7 @@ var happUserAgentRegex = regexp.MustCompile(`(?i)\bhapp\b`)
 type HappConfig struct {
 	AutoDetect          bool
 	ProviderId          string
+	NewDomain           string
 	NewUrl              string
 	FallbackUrl         string
 	SubInfoColor        string
@@ -54,11 +57,20 @@ func ApplyHappHeaders(c *gin.Context, cfg HappConfig, isHapp bool) {
 	if cfg.ProviderId != "" {
 		c.Writer.Header().Set("ProviderID", strings.TrimSpace(cfg.ProviderId))
 	}
-	if cfg.NewUrl != "" {
-		c.Writer.Header().Set("New-Url", strings.TrimSpace(cfg.NewUrl))
+	emittedNewURL := false
+	if newUrl, err := common.ValidateHappMigrationURL(cfg.NewUrl); err == nil && newUrl != "" {
+		c.Writer.Header().Set("New-Url", newUrl)
+		emittedNewURL = true
 	}
-	if cfg.FallbackUrl != "" {
-		c.Writer.Header().Set("Fallback-Url", strings.TrimSpace(cfg.FallbackUrl))
+	// Happ docs do not define precedence when both New-Url and New-Domain appear together;
+	// omit New-Domain whenever a full replacement New-Url is emitted.
+	if !emittedNewURL {
+		if newDomain, err := common.NormalizeHappNewDomain(cfg.NewDomain); err == nil && newDomain != "" {
+			c.Writer.Header().Set("New-Domain", newDomain)
+		}
+	}
+	if fallbackUrl, err := common.ValidateHappMigrationURL(cfg.FallbackUrl); err == nil && fallbackUrl != "" {
+		c.Writer.Header().Set("Fallback-Url", fallbackUrl)
 	}
 	if text := sanitizeHeaderValue(cfg.SubInfoText); text != "" {
 		color := strings.TrimSpace(cfg.SubInfoColor)

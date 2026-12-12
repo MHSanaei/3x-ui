@@ -85,6 +85,14 @@ Clash 格式自动识别默认使用 `(?i)(clash|mihomo|rabbit-hole)` 匹配器�
 
 内置订阅页会公开订阅地址和节点配置，Happ 加密订阅也不例外；请在确定需要提供这些内容时开启。
 
+### Happ 迁移与备用响应头
+
+在 **设置 → 订阅 → Happ → 迁移与应用管理** 中（需启用 `subHappAutoDetect` 并配置 Happ `Provider ID`），面板可在 Raw、JSON 和 Clash 订阅响应中向 Happ 客户端发送迁移和备用响应头：
+
+- **`New-Domain`**（`subHappNewDomain`）— 仅填域名（不含协议、端口和路径，例如 `new.example.com`），符合 Happ 文档中的 `new-domain: [domain]`。Happ 仅替换域名并保留地址的其余部分；如需更改端口、协议或路径，请使用 `New-Url`。由于 Happ 文档未规定同时返回两者时的优先级，当请求下发 `New-Url` 时，3x-ui 不会同时发送 `New-Domain`。
+- **`New-Url`**（`subHappNewUrl`）— 完整的 `http://` 或 `https://` 新订阅 URL。支持客户端身份令牌（`{{EMAIL}}`、`{{ID}}`、`{{SHORT_ID}}`、`{{SUB_ID}}`、`{{TELEGRAM_ID}}`）并按路径和查询参数上下文分别进行 URL 转义，例如 `https://new.example.com/sub/{{SUB_ID}}`。若某个客户端的令牌解析为空或生成无效 URL，则跳过该响应头。
+- **`Fallback-Url`**（`subHappFallbackUrl`）— 主订阅地址不可达时使用的备用 `http://` 或 `https://` 订阅 URL，支持与 `New-Url` 相同的令牌、上下文转义与安全校验。
+
 ## 自定义页面模板
 
 将 `subThemeDir` 指向一个包含自定义信息页模板的文件夹，即可为 HTML 订阅页面定制品牌。每条链接上的客户端备注完全支持模板化 —— 参见[分享链接 → 备注变量](/docs/config/share-links#remark-template-variables)。
