@@ -27,6 +27,117 @@
   display: inline-block;
 }
 
+/* Auto layout widens the table to fit an unbreakable ID, so the ellipsis
+   above never applied and long values pushed the modal off narrow screens. */
+.client-info-table {
+  table-layout: fixed;
+}
+
+/* Fixed layout no longer widens the label column, so a long translation wraps in it. */
+.client-info-table td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Antd tags never wrap, so a long email, group or inbound name ran past its cell;
+   the copyable IDs keep their single-line ellipsis and full-value title instead. */
+.client-info-table .ant-tag:not(.info-large-tag),
+.chips-stack .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.info-copy-value {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  vertical-align: top;
+}
+
+.info-copy-value .info-large-tag {
+  min-width: 0;
+}
+
+.info-copy-value .ant-btn {
+  flex-shrink: 0;
+}
+
+.last-seen-date {
+  white-space: nowrap;
+}
+
+.client-info-body {
+  container-type: inline-size;
+}
+
+/* Keyed to the modal's own width, which shrinks below 640px on phones. */
+@container (max-width: 480px) {
+  /* A grid sizes the label column to the longest label in any locale and caps it,
+     where a fixed table needs one guessed width that either wraps or wastes room. */
+  .client-info-table {
+    display: block;
+  }
+
+  .client-info-table > tbody {
+    display: grid;
+    grid-template-columns: fit-content(40%) minmax(0, 1fr);
+    column-gap: 10px;
+  }
+
+  .client-info-table tr {
+    display: contents;
+  }
+
+  .info-table.client-info-table td {
+    padding-inline: 0;
+  }
+
+  .info-table.client-info-table td:first-child {
+    width: auto;
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .client-info-table .last-seen {
+    display: block;
+    margin: 4px 0 0;
+  }
+
+  .last-seen-item {
+    display: block;
+  }
+
+  .last-seen-separator {
+    display: none;
+  }
+
+  /* The protocol tags and buttons left the remark a few characters, so every
+     share link on a phone read the same; the remark takes its own line. */
+  .client-info-body .link-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .client-info-body .link-row-actions {
+    margin-inline-start: auto;
+  }
+
+  .client-info-body .link-row-title {
+    order: 1;
+    flex-basis: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.info-comment-tag {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .hint {
   font-size: 12px;
   opacity: 0.55;
