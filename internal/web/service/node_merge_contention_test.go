@@ -99,14 +99,20 @@ func TestNodeMergeBatchesBaselinesForActiveClients(t *testing.T) {
 	if _, err := svc.SetRemoteTraffic(node.Id, snapshot(107), false, false); err != nil {
 		t.Fatal(err)
 	}
-	writes := 0
+	writes, trafficUpdates := 0, 0
 	for _, sql := range trace.statements {
+		if strings.Contains(strings.ToUpper(sql), "UPDATE CLIENT_TRAFFICS") {
+			trafficUpdates++
+		}
 		if strings.HasPrefix(strings.ToUpper(sql), "INSERT INTO") && strings.Contains(sql, "node_client_traffics") {
 			writes++
 		}
 	}
 	if writes != 1 {
 		t.Errorf("baseline upserts=%d for %d changed clients, want one", writes, clients)
+	}
+	if trafficUpdates != 1 {
+		t.Errorf("traffic updates=%d for %d changed clients, want one", trafficUpdates, clients)
 	}
 	if _, err := svc.SetRemoteTraffic(node.Id, snapshot(107), false, false); err != nil {
 		t.Fatal(err)
@@ -124,6 +130,64 @@ func TestNodeMergeBatchesBaselinesForActiveClients(t *testing.T) {
 		}
 		if traffic := readTraffic(t, db, row.Email); traffic.Up != 107 {
 			t.Errorf("%s stored up=%d, want one 7-byte delta on top of adoption", row.Email, traffic.Up)
+		}
+	}
+}
+
+func TestNodeTrafficBatchesPreserveSequentialUpdates(t *testing.T) {
+	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "batch-parity.db"))
+	const count = 201
+	rows := make([]xray.ClientTraffic, count)
+	var writes []nodeClientTrafficWrite
+	for index := range rows {
+		email := fmt.Sprintf("batch-%d@x", index)
+		rows[index] = xray.ClientTraffic{
+			Email: email, Enable: index%2 == 0, Up: database.TrafficMax - 10, Down: 3,
+			LastOnline: 50, LastSubFetch: 1234, ExpiryTime: int64(index%3-1) * 1000,
+		}
+		stats := xray.ClientTraffic{
+			Email: email, Enable: true, Total: int64(index + 100), ExpiryTime: 2000,
+			Reset: index % 10, ResetDay: index % 28, ResetWeekday: index % 7, LastOnline: int64(index),
+		}
+		writes = append(writes, nodeClientTrafficWrite{stats: stats, deltaUp: int64(index), deltaDown: 7})
+	}
+	writes[5].stats.Email = rows[3].Email
+	writes[8].frozen = true
+	writes[11].stats.Enable = false
+	writes[15].renewed = true
+	writes[15].canon = nodeTrafficCounter{Up: 150, Down: 90}
+	if err := db.CreateInBatches(rows, 40).Error; err != nil {
+		t.Fatal(err)
+	}
+	read := func(tx *gorm.DB) []xray.ClientTraffic {
+		t.Helper()
+		var result []xray.ClientTraffic
+		if err := tx.Order("id").Find(&result).Error; err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	for _, write := range writes {
+		if err := write.apply(tx, 1500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := read(tx)
+	if err := tx.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return applyNodeTrafficWrites(tx, writes, 1500) }); err != nil {
+		t.Fatal(err)
+	}
+	got := read(db)
+	if len(got) != len(want) {
+		t.Fatalf("batch changed row count: %d vs %d", len(got), len(want))
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("batch differs for row %d: %+v, want %+v", index, got[index], want[index])
 		}
 	}
 }
@@ -822,7 +886,11 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 	p := useOnlineTestProcess(t)
 
 	const fgEmail = "fg-barrier@x"
-	if err := db.Create(&model.ClientRecord{Email: fgEmail, Enable: true}).Error; err != nil {
+	client := model.ClientRecord{Email: fgEmail, Enable: true, SubID: "fg-barrier"}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&client, client.Id).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&xray.ClientTraffic{Email: fgEmail, Enable: true, Up: 900, Down: 800}).Error; err != nil {
@@ -831,6 +899,34 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	type peerSample struct {
+		node   model.Node
+		report *xray.NodeOnlineReport
+		poll   NodePresencePoll
+	}
+	var peers [2]peerSample
+	prior := time.Now().Add(-time.Second)
+	for index := range peers {
+		peer := &peers[index]
+		guid := fmt.Sprintf("quiet-%d", index)
+		peer.node = model.Node{Id: index + 2, Name: guid, Guid: guid, Address: "127.0.0.1", Port: 2097 + index, Enable: true, Status: "online"}
+		seedNodeRow(t, db, &peer.node)
+		createNodeInboundWithClient(t, db, peer.node.Id, guid, 42501+index, guid)
+		peer.report = &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
+			guid: {AgeMs: 100, Emails: []string{guid}, Active: []string{guid}},
+		}}
+		initial, err := svc.BeginNodePresencePoll(ctx, peer.node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempt, err := svc.PublishNodePresence(ctx, &peer.node, initial, guid, peer.report, prior); err != nil || attempt.Outcome != xray.PresenceComplete {
+			t.Fatalf("initial presence: %+v, err=%v", attempt, err)
+		}
+		peer.poll, err = svc.BeginNodePresencePoll(ctx, peer.node.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	poll, err := svc.BeginNodePresencePoll(ctx, node.Id)
 	if err != nil {
 		t.Fatal(err)
@@ -867,9 +963,18 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 
 	snap.Inbounds[0].ClientStats[0].Up = 200
 	snap.Inbounds[0].ClientStats[0].Down = 300
+	authority, err := (&NodeConfigFence{}).Capture(ctx, &node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move, err := ReadNodeMovePollStamp(ctx, node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	online := svc.BeginNodeOnlinePoll(node.Id)
 	mergeErrCh := make(chan error, 1)
 	workers.Go(func() {
-		_, err := svc.mergeNodeTraffic(ctx, 1, snap, false, false, nil, nil, time.Now(), nil)
+		_, err := svc.MergeScheduledNodeTraffic(ctx, &node, snap, online, time.Now(), move, authority, false, nil)
 		mergeErrCh <- err
 	})
 
@@ -892,6 +997,28 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 	default:
 	}
 
+	sent := time.Now()
+	expired := make(chan NodePresenceAttempt, 1)
+	workers.Go(func() {
+		short, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer stop()
+		peer := &peers[0]
+		attempt, _ := svc.PublishNodePresence(short, &peer.node, peer.poll, peer.node.Guid, peer.report, sent)
+		expired <- attempt
+	})
+	awaitOrphanQueue(t, 2)
+	if attempt := awaitOrphanResult(t, expired); attempt.Phase != "writer_wait" || attempt.Outcome != "deadline" || attempt.Matched != 1 || attempt.Recheck != 0 || attempt.Publish != 0 {
+		t.Fatalf("expected expiry before recheck: %+v", attempt)
+	}
+	live := make(chan NodePresenceAttempt, 1)
+	workers.Go(func() {
+		budget, stop := context.WithTimeout(ctx, 4*time.Second)
+		defer stop()
+		peer := &peers[1]
+		attempt, _ := svc.PublishNodePresence(budget, &peer.node, peer.poll, peer.node.Guid, peer.report, sent)
+		live <- attempt
+	})
+	awaitOrphanQueue(t, 3)
 	presDone := make(chan error, 1)
 	workers.Go(func() {
 		report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
@@ -904,6 +1031,12 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 		presDone <- err
 	})
 
+	awaitOrphanQueue(t, 4)
+	observedAt := time.Now().UnixMilli()
+	identity := SubscriptionFetchIdentity{ClientID: client.Id, Revision: client.SnapshotRevision, SubID: client.SubID, Email: client.Email}
+	if QueueSubscriptionFetch(ctx, database.ConnectionGeneration(), []SubscriptionFetchIdentity{identity}, observedAt, 0) != client.Id {
+		t.Fatal("subscription touch rejected")
+	}
 	unlock()
 	if err := awaitOrphanResult(t, mergeErrCh); err != nil {
 		t.Fatalf("merge failed: %v", err)
@@ -914,8 +1047,25 @@ func TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence(t *testing.T
 	if err := awaitOrphanResult(t, presDone); err != nil {
 		t.Fatalf("presence publication failed: %v", err)
 	}
+	if attempt := awaitOrphanResult(t, live); attempt.Outcome != xray.PresenceComplete || !attempt.SampleAt.Equal(sent.Add(-100*time.Millisecond)) {
+		t.Fatalf("healthy peer missed publication: %+v", attempt)
+	}
+	observations := p.GetNodeOnlineObservations(prior.Add(xray.NodeOnlineMaxAge))
+	if old := observations[peers[0].node.Id]; old.Status != "stale" || old.ObservedAt != prior.Add(-100*time.Millisecond).UnixMilli() {
+		t.Fatalf("expired queued report refreshed prior sample: %+v", old)
+	}
+	if fresh := observations[peers[1].node.Id]; fresh.Status != "fresh" || fresh.ObservedAt != sent.Add(-100*time.Millisecond).UnixMilli() {
+		t.Fatalf("independent peer lost original sample: %+v", fresh)
+	}
 	assertUpDown(t, readTraffic(t, db, "alias-client"), 200, 300, "merge committed after barrier")
 	assertUpDown(t, readTraffic(t, db, fgEmail), 0, 0, "foreground reset committed after merge")
+	if got := readTraffic(t, db, fgEmail).LastSubFetch; got != observedAt {
+		t.Fatalf("last subscription fetch = %d, want %d", got, observedAt)
+	}
+	var baseline model.NodeClientTraffic
+	if err := db.Where("node_id = ? AND email = ?", node.Id, "alias-client").First(&baseline).Error; err != nil || baseline.Up != 200 || baseline.Down != 300 {
+		t.Fatalf("unexpected baseline: %+v, err=%v", baseline, err)
+	}
 	if obs := p.GetNodeOnlineObservations(time.Now())[node.Id]; obs.Status != "fresh" || obs.Synced != 1 || obs.Total != 1 {
 		t.Fatalf("expected fresh presence observation after merge release, got %+v", obs)
 	}

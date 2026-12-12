@@ -408,6 +408,62 @@ func (write nodeClientTrafficWrite) apply(tx *gorm.DB, now int64) error {
 	).Error
 }
 
+func applyNodeTrafficWrites(tx *gorm.DB, writes []nodeClientTrafficWrite, now int64) error {
+	const batchSize = sqliteMaxVars / 10
+	seen := make(map[string]struct{}, min(batchSize, len(writes)))
+	for len(writes) > 0 {
+		clear(seen)
+		for _, write := range writes[:min(batchSize, len(writes))] {
+			if write.renewed || write.frozen || !write.stats.Enable {
+				break
+			}
+			if _, duplicate := seen[write.stats.Email]; duplicate {
+				break
+			}
+			seen[write.stats.Email] = struct{}{}
+		}
+		if len(seen) < 2 {
+			if err := writes[0].apply(tx, now); err != nil {
+				return err
+			}
+			writes = writes[1:]
+			continue
+		}
+		if err := applyEnabledNodeTrafficBatch(tx, writes[:len(seen)]); err != nil {
+			return err
+		}
+		writes = writes[len(seen):]
+	}
+	return nil
+}
+
+func applyEnabledNodeTrafficBatch(tx *gorm.DB, batch []nodeClientTrafficWrite) error {
+	const row = "(CAST(? AS INT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT))"
+	args := make([]any, 0, len(batch)*10)
+	for index, write := range batch {
+		stats := write.stats
+		args = append(args, index, stats.Email, write.deltaUp, write.deltaDown, stats.Total,
+			stats.ExpiryTime, stats.Reset, stats.ResetDay, stats.ResetWeekday, stats.LastOnline)
+	}
+	source := "changes"
+	if tx.Name() == database.DialectPostgres {
+		source = `(SELECT changes.* FROM changes JOIN client_traffics AS target ON target.email = changes.address
+			ORDER BY changes.seq FOR NO KEY UPDATE OF target)`
+	}
+	query := fmt.Sprintf(`
+WITH changes(seq, address, du, dd, quota, expiry, period, day_of_month, day_of_week, seen) AS (VALUES %s)
+UPDATE client_traffics SET
+  up = %s, down = %s, enable = enable, total = usage.quota, expiry_time = %s,
+  reset = usage.period, reset_day = usage.day_of_month, reset_weekday = usage.day_of_week, last_online = %s
+FROM %s AS usage WHERE client_traffics.email = usage.address`,
+		strings.Repeat(row+",", len(batch)-1)+row,
+		strings.Replace(database.ClampedAddExpr("up"), "?", "usage.du", 1),
+		strings.Replace(database.ClampedAddExpr("down"), "?", "usage.dd", 1),
+		strings.Replace(database.ClientTrafficExpiryMergeExpr(), "?", "usage.expiry", 1),
+		database.GreatestExpr("last_online", "usage.seen"), source)
+	return tx.Exec(query, args...).Error
+}
+
 // mergeActivationExpiry: master absolute wins; node may only activate when
 // master is unset/duration. Node auto-renew goes through nodeClientRenewed.
 func mergeActivationExpiry(existing, node int64) int64 {
@@ -1926,10 +1982,8 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 	}
 	// Client reconciliation used the planned traffic values in memory. Lock
 	// the existing traffic rows only now, in snapshot order, before commit.
-	for _, write := range trafficWrites {
-		if err := write.apply(tx, now); err != nil {
-			return false, err
-		}
+	if err := applyNodeTrafficWrites(tx, trafficWrites, now); err != nil {
+		return false, err
 	}
 	for _, emails := range chunkStrings(slices.Sorted(maps.Keys(activatedEmails)), sqlInChunk) {
 		if err := liftActivatedClientRecordExpiries(tx.Model(&model.ClientRecord{}).Where("email IN ?", emails)); err != nil {
