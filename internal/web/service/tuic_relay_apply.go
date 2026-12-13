@@ -149,7 +149,7 @@ func repairUnavailableTuicRelays(process *xray.Process, cfg *xray.Config) error 
 		return nil
 	}
 	api := &xray.XrayAPI{}
-	if err := api.Init(process.GetAPIPort()); err != nil {
+	if err := api.InitForProcess(process.GetAPIPort(), process); err != nil {
 		(&XrayService{}).SetToNeedReconcile()
 		return err
 	}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	webruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -41,8 +43,9 @@ var (
 type xrayLifecycle struct {
 	mu                   sync.RWMutex
 	process              *xray.Process
-	launching            *xray.Process // recovery child whose launch precedes publication
+	launching            *xray.Process // child being verified or awaiting confirmed reap
 	result               string
+	lastErr              error
 	recovery             *xrayRecoveryCandidate
 	rejection            *xrayCandidateRejection
 	buildFailure         *xrayBuildFailure
@@ -51,7 +54,9 @@ type xrayLifecycle struct {
 	revocationClearedGen uint64
 	unconfirmed          bool
 	// heldBack is why the running core still serves the previous config.
-	heldBack string
+	heldBack      string
+	startupCancel context.CancelFunc
+	stopSeq       uint64
 }
 
 func (s *xrayLifecycle) snapshot() (*xray.Process, string) {
@@ -60,14 +65,134 @@ func (s *xrayLifecycle) snapshot() (*xray.Process, string) {
 	return s.process, s.result
 }
 
+func (s *xrayLifecycle) lastError() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastErr
+}
+
 func (s *xrayLifecycle) replace(process *xray.Process) {
 	s.mu.Lock()
+	prev := s.process
 	s.process = process
+	if s.launching == process {
+		s.launching = nil
+	}
 	s.result = ""
+	s.lastErr = nil
 	s.recovery = nil
 	s.unconfirmed = false
 	s.heldBack = ""
 	s.mu.Unlock()
+	if prev != nil && prev != process {
+		prev.Retire()
+		webruntime.RetireLocalAPI(prev)
+	}
+}
+
+func (s *xrayLifecycle) setLaunching(process *xray.Process) {
+	s.mu.Lock()
+	s.launching = process
+	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) launchingProcess() *xray.Process {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.launching
+}
+
+func (s *xrayLifecycle) hasUnreapedLaunching() bool {
+	s.mu.RLock()
+	child := s.launching
+	s.mu.RUnlock()
+	return child != nil && child.IsRunning()
+}
+
+func (s *xrayLifecycle) clearLaunching(process *xray.Process) {
+	if process == nil || process.IsRunning() {
+		return
+	}
+	s.mu.Lock()
+	if s.launching == process && !process.IsRunning() {
+		s.launching = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) promoteLaunching(process *xray.Process) {
+	s.replace(process)
+}
+
+func (s *xrayLifecycle) recordFailedLaunch(process *xray.Process, err error) {
+	diag := ""
+	if process != nil {
+		diag = sanitizeXrayDiagnostic(process.GetResult())
+	}
+	if diag == "" && err != nil {
+		diag = sanitizeXrayDiagnostic(err.Error())
+	}
+	s.mu.Lock()
+	if s.process == nil || !s.process.IsRunning() {
+		s.result = diag
+		s.lastErr = err
+	}
+	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) beginStartupContext(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.mu.Lock()
+	s.startupCancel = cancel
+	s.mu.Unlock()
+	return ctx, func() {
+		s.mu.Lock()
+		s.startupCancel = nil
+		s.mu.Unlock()
+		cancel()
+	}
+}
+
+func (s *xrayLifecycle) cancelStartup() {
+	s.mu.RLock()
+	cancel := s.startupCancel
+	s.mu.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *xrayLifecycle) requestStop() uint64 {
+	s.mu.Lock()
+	s.stopSeq++
+	seq := s.stopSeq
+	isManuallyStopped.Store(true)
+	cancel := s.startupCancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return seq
+}
+
+func (s *xrayLifecycle) currentStopSeq() uint64 {
+	s.mu.RLock()
+	seq := s.stopSeq
+	s.mu.RUnlock()
+	return seq
+}
+
+func (s *xrayLifecycle) activeCleanupProcess() *xray.Process {
+	s.mu.RLock()
+	proc, launching := s.process, s.launching
+	s.mu.RUnlock()
+	if proc != nil && proc.IsRunning() {
+		return proc
+	}
+	if launching != nil && launching.IsRunning() {
+		return launching
+	}
+	return proc
 }
 
 func (s *xrayLifecycle) hotStateUnconfirmed() bool {
@@ -125,6 +250,8 @@ func currentXrayProcess() *xray.Process {
 	return process
 }
 
+var errXrayAuthorityChanged = errors.New("Xray authorization changed during startup")
+
 // ErrXrayNotRunning reports an operation that requires a running core when xray is stopped.
 var ErrXrayNotRunning = xray.ErrXrayNotRunning
 
@@ -158,7 +285,7 @@ func XrayProcess() *xray.Process {
 func (s *XrayService) GetXrayErr() error {
 	process := currentXrayProcess()
 	if process == nil {
-		return nil
+		return xrayState.lastError()
 	}
 
 	err := process.GetErr()
@@ -1479,7 +1606,7 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 		s.trafficProcess = process
 	}
 	apiPort := process.GetAPIPort()
-	if err := s.trafficAPI.Init(apiPort); err != nil {
+	if err := s.trafficAPI.InitForProcess(apiPort, process); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
 		return nil, nil, nil, err
 	}
@@ -1491,7 +1618,7 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 		return nil, nil, nil, err
 	}
 	// A restarted core can reuse this port between the family RPCs.
-	if currentXrayProcess() != process {
+	if currentXrayProcess() != process || process.Retired() {
 		return nil, nil, nil, errors.New("Xray process changed during traffic collection")
 	}
 	return traffic, clientTraffic, process, nil
@@ -1519,7 +1646,7 @@ func (s *XrayService) GetOnlineUsersWithProcess() ([]xray.OnlineUser, bool, *xra
 		return nil, false, process, nil
 	}
 	var api xray.XrayAPI
-	if err := api.Init(process.GetAPIPort()); err != nil {
+	if err := api.InitForProcess(process.GetAPIPort(), process); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
 		return nil, false, nil, err
 	}
@@ -1527,7 +1654,7 @@ func (s *XrayService) GetOnlineUsersWithProcess() ([]xray.OnlineUser, bool, *xra
 
 	users, err := api.GetOnlineUsers()
 	// A restarted core can reuse this port while the RPC is in flight.
-	if currentXrayProcess() != process || !process.IsRunning() {
+	if currentXrayProcess() != process || process.Retired() || !process.IsRunning() {
 		return nil, false, nil, errors.New("Xray process changed during online-users query")
 	}
 	if err != nil {
@@ -1570,7 +1697,7 @@ func (s *XrayService) GetBalancersStatus(tags []string) ([]BalancerStatus, error
 		return statuses, nil
 	}
 	var api xray.XrayAPI
-	if err := api.Init(process.GetAPIPort()); err != nil {
+	if err := api.InitForProcess(process.GetAPIPort(), process); err != nil {
 		return nil, err
 	}
 	defer api.Close()
@@ -1603,7 +1730,7 @@ func (s *XrayService) OverrideBalancer(tag, target string) error {
 		return ErrXrayNotRunning
 	}
 	var api xray.XrayAPI
-	if err := api.Init(process.GetAPIPort()); err != nil {
+	if err := api.InitForProcess(process.GetAPIPort(), process); err != nil {
 		return err
 	}
 	defer api.Close()
@@ -1618,7 +1745,7 @@ func (s *XrayService) TestRoute(req xray.RouteTestRequest) (*xray.RouteTestResul
 		return nil, ErrXrayNotRunning
 	}
 	var api xray.XrayAPI
-	if err := api.Init(process.GetAPIPort()); err != nil {
+	if err := api.InitForProcess(process.GetAPIPort(), process); err != nil {
 		return nil, err
 	}
 	defer api.Close()
@@ -1666,6 +1793,7 @@ func (s *XrayService) restartXrayFrom(isForce bool, origin, trigger XrayOrigin, 
 }
 
 func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger XrayOrigin, dropSessions bool, dropTargetGen uint64, skipWhenDropCovered bool) error {
+	startStopSeq := xrayState.currentStopSeq()
 	if !isForce && isManuallyStopped.Load() {
 		return nil
 	}
@@ -1683,6 +1811,9 @@ func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger Xr
 	}
 	lock.Lock()
 	defer lock.Unlock()
+	if isForce && xrayState.currentStopSeq() != startStopSeq {
+		return nil
+	}
 	if dropSessions && dropTargetGen > 0 && !sessionDropStillUncovered(dropTargetGen) {
 		if skipWhenDropCovered {
 			oldPID, _ := currentXrayProcess().LifecycleState()
@@ -1693,18 +1824,25 @@ func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger Xr
 		dropSessions = false
 	}
 	if skipWhenDropCovered {
-		if previous := currentXrayProcess(); previous == nil || !previous.IsRunning() {
+		if previous := currentXrayProcess(); (previous == nil || !previous.IsRunning()) && !xrayState.hasUnreapedLaunching() {
 			return nil
 		}
 	}
 	preDropGen := sessionDropRequestedGen.Load()
-	return s.restartXrayFromLocked(isForce, origin, trigger, dropSessions, preDropGen, nil)
+	return s.restartXrayFromLockedWithStopSeq(isForce, origin, trigger, dropSessions, preDropGen, nil, startStopSeq)
 }
 
 const xrayStartupWindow = 250 * time.Millisecond
 
-func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config) (retErr error) {
+func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config) error {
+	return s.restartXrayFromLockedWithStopSeq(isForce, origin, trigger, dropSessions, preDropGen, preConfig, xrayState.currentStopSeq())
+}
+
+func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, trigger XrayOrigin, dropSessions bool, preDropGen uint64, preConfig *xray.Config, startStopSeq uint64) (retErr error) {
 	logger.Debug("restart Xray, force:", isForce)
+	if isForce && xrayState.currentStopSeq() != startStopSeq {
+		return nil
+	}
 	if !isForce && isManuallyStopped.Load() {
 		return nil
 	}
@@ -1724,6 +1862,12 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		_, event.Exit = previous.LifecycleState()
 		event.Log(event.Event == "start_failed" || event.Event == "recovery_deferred" || event.Event == "restored" || event.Event == "apply_failed" || event.Event == "config_rejected" || event.StopResult == "failed")
 	}()
+
+	if reaped, reapErr := s.reapUnreapedLaunchingLocked(); !reaped {
+		event.StopResult = "failed"
+		event.Event, event.Reason = "restart_failed", "stop_failed"
+		return reapErr
+	}
 
 	generation := database.ConnectionGeneration()
 	// Only a live request counts: a bare generation gap belongs to a restart
@@ -1821,6 +1965,9 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		case event.Event == "config_rejected" && event.Reason == "bind_conflict":
 			// The bind guard already preserves the core. An external listener
 			// can release the port without changing any config or tracked file.
+		case event.StopResult == "failed" || (event.Event == "apply_failed" && event.Reason == "tuic_relay_unready") ||
+			errors.Is(retErr, ErrXrayNotRunning) || errors.Is(retErr, ErrDatabaseRestoring) || errors.Is(retErr, errXrayAuthorityChanged):
+			// Do not quarantine a failed stop cleanup, a degraded TUIC relay, or a superseded startup.
 		case retErr != nil:
 			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", candidateStartFailed, xrayNow())
 		case event.Event == "started" || event.Event == "restarted" || event.Event == "hot_applied" || configUnchanged:
@@ -1997,36 +2144,143 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	}
 	invalidateTuicRelayReadiness(xrayConfig)
 	process = xray.NewProcess(xrayConfig)
-	xrayState.replace(process)
-	err = process.Start()
-	if err == nil {
-		err = process.CheckStartup(xrayStartupWindow)
+	authorityCheck := func() error {
+		if isManuallyStopped.Load() || xrayState.currentStopSeq() != startStopSeq {
+			return ErrXrayNotRunning
+		}
+		if database.ConnectionGeneration() != generation || databaseRestoring() {
+			return ErrDatabaseRestoring
+		}
+		if sessionDropRequestedGen.Load() > preDropGen || xrayState.currentRevocationGen() > buildRevocationGen {
+			s.SetToNeedReconcile()
+			return errXrayAuthorityChanged
+		}
+		return nil
 	}
+	stopFailed, err := s.startAndVerifyCandidate(process, nil, authorityCheck)
 	event.NewPID, _ = process.LifecycleState()
 	if err != nil {
-		event.Event = "start_failed"
-		candidateStartFailed = true
-		if recoveryAllowed && priorConfig != nil {
-			pending = &xrayRecoveryCandidate{config: priorConfig, generation: generation}
+		if stopFailed {
+			event.StopResult = "failed"
+			event.Event, event.Reason = "restart_failed", "stop_failed"
+			return err
 		}
-		if pending != nil {
-			if _, recoveryErr := s.attemptXrayRecovery(pending, &event); recoveryErr != nil {
-				err = errors.Join(err, recoveryErr)
+		event.Event = "start_failed"
+		if errors.Is(err, ErrXrayNotRunning) || errors.Is(err, ErrDatabaseRestoring) || errors.Is(err, errXrayAuthorityChanged) {
+			event.Reason = "authority_changed"
+			return err
+		}
+		candidateStartFailed = true
+		if !isManuallyStopped.Load() && xrayState.currentStopSeq() == startStopSeq &&
+			database.ConnectionGeneration() == generation &&
+			sessionDropRequestedGen.Load() <= preDropGen &&
+			xrayState.currentRevocationGen() <= buildRevocationGen {
+			if recoveryAllowed && priorConfig != nil {
+				pending = &xrayRecoveryCandidate{config: priorConfig, generation: generation}
+			}
+			if pending != nil {
+				if _, recoveryErr := s.attemptXrayRecovery(pending, &event); recoveryErr != nil {
+					err = errors.Join(err, recoveryErr)
+				}
 			}
 		}
+		return err
+	}
+	if curEpoch, _ := xrayState.currentBuildState(); curEpoch != buildEpoch {
+		s.SetToNeedReconcile()
+	}
+	markSessionDropCovered(preDropGen)
+	xrayState.clearRevocationUpTo(buildRevocationGen)
+	if applySeq > 0 {
+		xrayLastCompletedSeq.Store(applySeq)
+	}
+
+	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
+		// Retain the verified core so reconcile repairs the degraded TUIC relay without restarting Xray.
+		event.Event, event.Reason = "apply_failed", "tuic_relay_unready"
+		xrayState.holdBack("Xray started, but a TUIC relay is not ready")
+		s.SetToNeedReconcile()
 		return err
 	}
 	event.Event = "started"
 	if event.StopResult == "stopped" {
 		event.Event = "restarted"
 	}
-	markSessionDropCovered(preDropGen)
-
-	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
-		return err
-	}
 
 	return nil
+}
+
+// reapUnreapedLaunchingLocked ensures any prior failed launching child exits before a new launch.
+func (s *XrayService) reapUnreapedLaunchingLocked() (bool, error) {
+	child := xrayState.launchingProcess()
+	if child == nil {
+		return true, nil
+	}
+	if !child.IsRunning() {
+		xrayState.clearLaunching(child)
+		return true, nil
+	}
+	exited, err := s.stopAndCheckCoreExit(child)
+	if exited {
+		xrayState.clearLaunching(child)
+		return true, nil
+	}
+	xrayState.holdBack("previous failed Xray process has not exited")
+	return false, err
+}
+
+// startAndVerifyCandidate tracks candidate as launching before OS start, verifies readiness and
+// authority, and either promotes atomically or stops and reaps before returning.
+func (s *XrayService) startAndVerifyCandidate(candidate *xray.Process, fence func(func() error) error, authorityCheck func() error) (stopFailed bool, err error) {
+	dbCtx, cancelDB := databaseWorkContext(xrayStartupReadinessTimeout + 10*time.Second)
+	defer cancelDB()
+	verifyCtx, finishVerify := xrayState.beginStartupContext(dbCtx)
+	defer finishVerify()
+
+	wrappedFence := func(launch func() error) error {
+		xrayState.setLaunching(candidate)
+		return launch()
+	}
+	if fence != nil {
+		wrappedFence = func(launch func() error) error {
+			return fence(func() error {
+				xrayState.setLaunching(candidate)
+				return launch()
+			})
+		}
+	}
+	err = candidate.StartFenced(wrappedFence)
+	if err == nil {
+		err = s.verifyXrayStartup(verifyCtx, candidate)
+		dbCanceled := errors.Is(dbCtx.Err(), context.Canceled)
+		if errors.Is(err, context.Canceled) {
+			if authorityCheck != nil {
+				if authErr := authorityCheck(); authErr != nil {
+					err = authErr
+				}
+			}
+			if errors.Is(err, context.Canceled) && dbCanceled {
+				err = ErrDatabaseRestoring
+			}
+		}
+	}
+	if err == nil && authorityCheck != nil {
+		err = authorityCheck()
+	}
+	if err == nil {
+		xrayState.promoteLaunching(candidate)
+		return false, nil
+	}
+	if candidate.IsRunning() {
+		exited, stopErr := s.stopAndCheckCoreExit(candidate)
+		if !exited {
+			xrayState.holdBack("new Xray process failed startup verification and could not be stopped")
+			return true, errors.Join(err, stopErr)
+		}
+	}
+	xrayState.clearLaunching(candidate)
+	xrayState.recordFailedLaunch(candidate, err)
+	return false, err
 }
 
 func retainsPriorXrayConfig(desired, prior *xray.Config) bool {
@@ -2059,6 +2313,10 @@ func retainsPriorXrayConfig(desired, prior *xray.Config) bool {
 // stopAndCheckCoreExit confirms that cmd.Wait has reaped the core before
 // callers replace it or acknowledge that its sessions have been closed.
 func (s *XrayService) stopAndCheckCoreExit(process *xray.Process) (bool, error) {
+	if process != nil {
+		process.Retire()
+		webruntime.RetireLocalAPI(process)
+	}
 	stop := s.stopCore
 	if stop == nil {
 		stop = (*xray.Process).Stop
@@ -2132,7 +2390,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 	// A dedicated client: trafficAPI may be in use by traffic polling on other
 	// service instances and is reset around restarts.
 	hotAPI := xray.XrayAPI{}
-	if err := hotAPI.Init(apiPort); err != nil {
+	if err := hotAPI.InitForProcess(apiPort, process); err != nil {
 		*failure = hotApplyFailure{step: "api_init", err: err}
 		if len(diff.TuicRelayChanges) > 0 {
 			return hotAPIUnavailable, err
@@ -2358,6 +2616,8 @@ func (s *XrayService) StopXray() error {
 
 // StopXrayFrom records the outcome of a stop initiated by the panel.
 func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
+	// Signal stop and cancel any in-flight startup probe before waiting on the lifecycle lock.
+	xrayState.requestStop()
 	lock.Lock()
 	defer lock.Unlock()
 	isManuallyStopped.Store(true)
@@ -2366,23 +2626,48 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 	stopRevGen := xrayState.currentRevocationGen()
 	logger.Debug("Attempting to stop Xray...")
 	process := currentXrayProcess()
-	if process == nil || !process.IsRunning() {
+	launching := xrayState.launchingProcess()
+	procRunning := process != nil && process.IsRunning()
+	launchRunning := launching != nil && launching != process && launching.IsRunning()
+	if !procRunning && !launchRunning {
+		if launching != nil {
+			xrayState.clearLaunching(launching)
+		}
 		xrayState.clearRevocationUpTo(stopRevGen)
 		return ErrXrayNotRunning
 	}
 	start := time.Now()
-	exited, err := s.stopAndCheckCoreExit(process)
-	if exited {
+	var err error
+	var primary *xray.Process
+	if procRunning {
+		primary = process
+		if _, stopErr := s.stopAndCheckCoreExit(process); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
+	}
+	if launchRunning {
+		if primary == nil {
+			primary = launching
+		}
+		exited, stopErr := s.stopAndCheckCoreExit(launching)
+		if exited {
+			xrayState.clearLaunching(launching)
+		} else {
+			err = errors.Join(err, stopErr)
+		}
+	}
+	stillRunning := (process != nil && process.IsRunning()) || (launching != nil && launching.IsRunning())
+	if !stillRunning {
 		xrayState.clearRevocationUpTo(stopRevGen)
 	}
-	pid, exit := process.LifecycleState()
+	pid, exit := primary.LifecycleState()
 	event := xray.LifecycleEvent{
 		Event: "stopped", Origin: string(origin), Reason: "stop_requested", OldPID: pid,
 		Duration: time.Since(start), Exit: exit, HotApply: "not_attempted",
 	}
 	if err != nil {
 		event.Event = "stop_failed"
-		if process.IsRunning() {
+		if primary.IsRunning() {
 			event.NewPID = pid
 		}
 	}
@@ -2447,8 +2732,13 @@ func (s *XrayService) ApplyPendingRestart() {
 	pending := pendingXrayRestart.Swap(nil)
 	consumedDepletion, dropTargetGen := consumePendingSessionDrop()
 	minSupersedingSeq := xrayApplySeq.Load()
-	depleted := consumedDepletion && s.IsXrayRunning()
+	depleted := consumedDepletion && (s.IsXrayRunning() || xrayState.hasUnreapedLaunching())
 	if pending == nil && !reconcile && !depleted {
+		if xrayState.hasUnreapedLaunching() {
+			lock.Lock()
+			_, _ = s.reapUnreapedLaunchingLocked()
+			lock.Unlock()
+		}
 		return
 	}
 	origin := XrayOriginConfigChange

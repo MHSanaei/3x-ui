@@ -18,6 +18,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -518,8 +519,8 @@ func TestPersistentStartFailureKeepsTheRestoredCore(t *testing.T) {
 		t.Skip("the fake core is a shell script")
 	}
 	_, first := setupDepletionCoreFixture(t, "env-persistent@fixture")
-	core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
-		`if grep -q 'env-persistent-added' "$2"; then exit 23; fi; exec sleep 60`, 1)
+	core := testxray.CoreScriptWithPreStart("26.10.21", true,
+		`if grep -q 'env-persistent-added' "$2"; then exit 23; fi`)
 	replaceFixtureXray(t, core)
 	seedInboundConflict(t, "env-persistent-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
 		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)

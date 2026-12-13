@@ -18,6 +18,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -131,7 +132,7 @@ func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(binPath), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo 'Xray 26.10.21 (Xray, Penetrates Everything.)'; exit 0; fi\ncase \" $* \" in *\" -test \"*) exit 0 ;; esac\nexec sleep 60\n"
+		script := testxray.CoreScript("26.10.21", true)
 		if err := os.WriteFile(binPath, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}

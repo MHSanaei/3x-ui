@@ -253,7 +253,7 @@ func TestRestartXrayReportsEarlyExitAfterPreflight(t *testing.T) {
 	}
 	_, first := setupDepletionCoreFixture(t, "preflight-early-exit")
 	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
-	exitsOnStart := strings.Replace(fakeXrayCore("99.0.0", true), "exec sleep 60", "exit 23", 1)
+	exitsOnStart := testxray.CoreScriptWithPreStart("99.0.0", true, "exit 23")
 	if err := os.WriteFile(candidate, []byte(exitsOnStart), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +465,7 @@ func prepareXrayRecoveryTest(t *testing.T) (*model.Inbound, *xray.Process) {
 		t.Fatal(err)
 	}
 	candidate := filepath.Join(filepath.Dir(xray.GetBinaryPath()), "candidate")
-	rejectAddition := strings.Replace(fakeXrayCore("99.0.0", true), "exec sleep 60", `if grep -q 'recovery-added-inbound' "$2"; then exit 23; fi; exec sleep 60`, 1)
+	rejectAddition := testxray.CoreScriptWithPreStart("99.0.0", true, `if grep -q 'recovery-added-inbound' "$2"; then exit 23; fi`)
 	if err := os.WriteFile(candidate, []byte(rejectAddition), 0o700); err != nil {
 		t.Fatal(err)
 	}

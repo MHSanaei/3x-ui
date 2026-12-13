@@ -40,11 +40,16 @@ func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, even
 	recovered, err := s.restoreAdditiveXrayConfig(candidate)
 	switch {
 	case recovered != nil:
-		event.Event, event.Reason = "restored", "candidate_start_failed"
 		event.NewPID, _ = recovered.LifecycleState()
-		xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
 		xrayState.protectRecoveredCore(candidate.generation)
 		s.SetToNeedReconcile()
+		if err != nil {
+			event.Event, event.Reason = "apply_failed", "tuic_relay_unready"
+			xrayState.holdBack("previous authorized inbounds were restored, but a TUIC relay is not ready")
+		} else {
+			event.Event, event.Reason = "restored", "candidate_start_failed"
+			xrayState.holdBack("candidate failed to start; previous authorized inbounds were restored")
+		}
 	case retryableXrayRecoveryDBError(err):
 		err = errors.Join(errXrayRecoveryDBUnavailable, err)
 		xrayState.setPendingRecovery(candidate)
@@ -58,6 +63,9 @@ func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, even
 // restoreAdditiveXrayConfig only restores prior handlers still authorized by
 // desired state. Revalidate after preflight and fence the final process launch.
 func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate) (*xray.Process, error) {
+	if reaped, reapErr := s.reapUnreapedLaunchingLocked(); !reaped {
+		return nil, fmt.Errorf("restore Xray: %w", reapErr)
+	}
 	end, allowed := BeginDatabaseWork()
 	if !allowed {
 		return nil, ErrDatabaseRestoring
@@ -83,34 +91,26 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 		return nil, errors.New("Xray refused the recovery config")
 	}
 
-	var recovery, launching *xray.Process
-	defer func() {
-		if launching != nil {
-			xrayState.mu.Lock()
-			if xrayState.launching == launching {
-				xrayState.launching = nil
+	startStopSeq := xrayState.currentStopSeq()
+	restored := xray.NewProcess(prior)
+	launched := false
+	fence := func(launch func() error) error {
+		return withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
+			revision, err := xrayRecoveryRevision(conn)
+			if err != nil {
+				return err
 			}
-			xrayState.mu.Unlock()
-		}
-	}()
-	err := withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
-		revision, err := xrayRecoveryRevision(conn)
-		if err != nil {
-			return err
-		}
-		// Use the pinned connection for the fresh read, including on a one-slot pool.
-		desired, err := s.readXrayRecoveryConfig(conn)
-		if err != nil {
-			return err
-		}
-		if !retainsPriorXrayConfig(desired, prior) {
-			return nil
-		}
-		if s.beforeRecoveryCommit != nil {
-			s.beforeRecoveryCommit()
-		}
-		restored := xray.NewProcess(prior)
-		if err := restored.StartFenced(func(launch func() error) error {
+			// Use the pinned connection for the fresh read, including on a one-slot pool.
+			desired, err := s.readXrayRecoveryConfig(conn)
+			if err != nil {
+				return err
+			}
+			if !retainsPriorXrayConfig(desired, prior) {
+				return nil
+			}
+			if s.beforeRecoveryCommit != nil {
+				s.beforeRecoveryCommit()
+			}
 			tx := conn.Begin()
 			if tx.Error != nil {
 				return tx.Error
@@ -144,6 +144,9 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			if pendingXraySessionDrop.Load() || (dropGen != 0 && sessionDropStillUncovered(dropGen)) {
 				return errXrayRecoveryStale
 			}
+			if isManuallyStopped.Load() || xrayState.currentStopSeq() != startStopSeq {
+				return ErrXrayNotRunning
+			}
 			// The database token detects writes across the pool. When it changes,
 			// check the effective config again using the same transaction that
 			// excludes its writers through launch. Traffic and unrelated commits
@@ -163,29 +166,55 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			if err := checkXrayRecoveryCutoffs(tx); err != nil {
 				return err
 			}
-			launching = restored
-			xrayState.mu.Lock()
-			xrayState.launching = launching
-			xrayState.mu.Unlock()
+			launched = true
 			return launch()
-		}); err != nil {
+		})
+	}
+	authorityCheck := func() error {
+		if isManuallyStopped.Load() || xrayState.currentStopSeq() != startStopSeq {
+			return ErrXrayNotRunning
+		}
+		if databaseRestoring() {
+			return ErrDatabaseRestoring
+		}
+		if candidate.generation != database.ConnectionGeneration() {
+			return errXrayRecoveryStale
+		}
+		dropGen := sessionDropRequestedGen.Load()
+		if pendingXraySessionDrop.Load() || (dropGen != 0 && sessionDropStillUncovered(dropGen)) {
+			return errXrayRecoveryStale
+		}
+		return withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
+			fresh, err := s.readXrayRecoveryConfig(conn)
+			if err != nil {
+				return err
+			}
+			if !retainsPriorXrayConfig(fresh, prior) {
+				return errXrayRecoveryStale
+			}
+			return checkXrayRecoveryCutoffs(conn)
+		})
+	}
+	// Run StartFenced directly first when recovery decides not to launch (retainsPriorXrayConfig false).
+	_, err := s.startAndVerifyCandidate(restored, func(launch func() error) error {
+		if err := fence(launch); err != nil {
 			return err
 		}
-		recovery = restored
+		if !launched {
+			return errXrayRecoveryNotNeeded
+		}
 		return nil
-	})
+	}, authorityCheck)
+	if errors.Is(err, errXrayRecoveryNotNeeded) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("restore Xray: %w", err)
 	}
-	if recovery == nil {
-		return nil, nil
-	}
-	if err := recovery.CheckStartup(xrayStartupWindow); err != nil {
-		return nil, fmt.Errorf("restore Xray: %w", err)
-	}
-	xrayState.replace(recovery)
-	return recovery, publishTuicRelayReadiness(prior)
+	return restored, publishTuicRelayReadiness(prior)
 }
+
+var errXrayRecoveryNotNeeded = errors.New("Xray recovery skipped because prior config is no longer retained")
 
 func checkXrayRecoveryCutoffs(tx *gorm.DB) error {
 	ctx, cancel := context.WithTimeout(tx.Statement.Context, xrayRecoveryReadWait)

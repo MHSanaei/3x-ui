@@ -71,6 +71,13 @@ func BeginDatabaseWork() (func(), bool) {
 	return beginDatabaseWork(false)
 }
 
+func databaseRestoring() bool {
+	databaseWork.Lock()
+	restoring := databaseWork.drained != nil || !database.RuntimeMaintenanceAvailable()
+	databaseWork.Unlock()
+	return restoring
+}
+
 func beginDatabaseWork(writer bool) (func(), bool) {
 	databaseWork.Lock()
 	defer databaseWork.Unlock()
@@ -119,6 +126,7 @@ func pauseDatabaseWork(ctx context.Context) error {
 	if cancelDrain != nil {
 		cancelDrain()
 	}
+	xrayState.cancelStartup()
 
 	started := time.Now()
 	select {

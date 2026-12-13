@@ -385,3 +385,161 @@ func sendManagedTrafficProbe(t *testing.T, clientID uuid.UUID, proxyPort, origin
 		t.Fatalf("origin response = %q, err=%v", body, err)
 	}
 }
+
+func TestManagedXrayVerifiedStartupVariantsAndSamePortFence(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to run real-core Stage B verification")
+	}
+	setupConflictDB(t)
+	resetXrayAdmissionGlobals(t)
+	dir := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	if err := os.Symlink(bin, filepath.Join(dir, xray.GetBinaryName())); err != nil {
+		t.Fatal(err)
+	}
+	restore := SetXrayProcessForTest(nil)
+	t.Cleanup(func() {
+		if current := currentXrayProcess(); current != nil {
+			_ = current.Stop()
+		}
+		isManuallyStopped.Store(false)
+		restore()
+	})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "traffic fixture")
+	}))
+	t.Cleanup(origin.Close)
+	originPort := origin.Listener.Addr().(*net.TCPAddr).Port
+
+	apiPort := freeLoopbackPort(t)
+	vlessPort := freeLoopbackPort(t)
+	socksUDPPort := freeLoopbackPort(t)
+	dokUDPPort := freeLoopbackPort(t)
+	wildcardPort := freeLoopbackPort(t)
+	allowedID, deniedID := uuid.New(), uuid.New()
+
+	cfg := &xray.Config{
+		LogConfig:       []byte(`{"loglevel":"warning"}`),
+		API:             []byte(`{"tag":"api","services":["HandlerService","LoggerService","StatsService"]}`),
+		Stats:           []byte(`{}`),
+		Policy:          []byte(`{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}},"system":{"statsInboundUplink":true,"statsInboundDownlink":true}}`),
+		RouterConfig:    []byte(`{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]}`),
+		OutboundConfigs: []byte(`[{"protocol":"freedom","tag":"direct","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}]`),
+		InboundConfigs: []xray.InboundConfig{
+			{
+				Listen: []byte(`"127.0.0.1"`), Port: apiPort, Tag: "api", Protocol: "dokodemo-door",
+				Settings: []byte(`{"address":"127.0.0.1"}`),
+			},
+			{
+				Listen: []byte(`"127.0.0.1"`), Port: vlessPort, Tag: "vless-tcp", Protocol: "vless",
+				Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"allowed@stageb.test"}]}`, allowedID.String()),
+			},
+			{
+				Listen: []byte(`"127.0.0.1"`), Port: socksUDPPort, Tag: "socks-udp", Protocol: "socks",
+				Settings: []byte(`{"auth":"noauth","udp":true,"ip":"127.0.0.1"}`),
+			},
+			{
+				Listen: []byte(`"127.0.0.1"`), Port: dokUDPPort, Tag: "dok-tcp-udp", Protocol: "dokodemo-door",
+				Settings: []byte(`{"address":"127.0.0.1","port":53,"network":"tcp,udp"}`),
+			},
+			{
+				Port: wildcardPort, Tag: "vless-wildcard", Protocol: "vless",
+				Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"allowed@stageb.test"}]}`, allowedID.String()),
+			},
+		},
+	}
+	// Include IPv6 loopback listener when IPv6 loopback is available in the test environment.
+	if ln6, err := net.Listen("tcp6", "[::1]:0"); err == nil {
+		v6Port := ln6.Addr().(*net.TCPAddr).Port
+		_ = ln6.Close()
+		cfg.InboundConfigs = append(cfg.InboundConfigs, xray.InboundConfig{
+			Listen: []byte(`"::1"`), Port: v6Port, Tag: "vless-v6", Protocol: "vless",
+			Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"allowed@stageb.test"}]}`, allowedID.String()),
+		})
+	}
+
+	svc := &XrayService{}
+	apply := func(c *xray.Config) time.Duration {
+		t.Helper()
+		start := time.Now()
+		lock.Lock()
+		err := svc.restartXrayFromLocked(true, XrayOriginManual, "", false, 0, c)
+		lock.Unlock()
+		if err != nil {
+			t.Fatalf("managed real-core restart failed: %v", err)
+		}
+		return time.Since(start)
+	}
+
+	firstLatency := apply(cfg)
+	firstProc := currentXrayProcess()
+	if firstProc == nil || !firstProc.IsRunning() || firstProc.PID() <= 0 {
+		t.Fatal("real pinned Xray process was not verified and published")
+	}
+	t.Logf("pinned Xray 26.11.9 verified cold start latency (TCP+UDP+API+IPv6): %s (pid=%d)", firstLatency, firstProc.PID())
+
+	// Allowed credential succeeds; denied credential fails against real Xray core.
+	sendManagedTrafficProbe(t, allowedID, vlessPort, originPort)
+	deniedConn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(vlessPort)), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = deniedConn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+	_, _ = deniedConn.Write(append(managedVLESSHeader(deniedID, originPort), "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"...))
+	var respBuf [32]byte
+	if n, rErr := deniedConn.Read(respBuf[:]); rErr == nil && n > 0 {
+		t.Fatalf("denied credential received %d bytes from real Xray core", n)
+	}
+	_ = deniedConn.Close()
+
+	// Readiness probe must not reset stats or inject synthetic probe users; first traffic accounts from zero.
+	traffics, clientTraffics, gotProc, err := svc.GetXrayTrafficWithProcess()
+	if err != nil || gotProc != firstProc {
+		t.Fatalf("GetXrayTrafficWithProcess = (procMatch=%v, err=%v)", gotProc == firstProc, err)
+	}
+	var allowedBytes int64
+	for _, ct := range clientTraffics {
+		if ct.Email == "allowed@stageb.test" {
+			allowedBytes += ct.Up + ct.Down
+		} else {
+			t.Fatalf("unexpected synthetic user in traffic stats: %q", ct.Email)
+		}
+	}
+	if allowedBytes <= 0 || len(traffics) == 0 {
+		t.Fatalf("first traffic after verified startup was not accounted: allowedBytes=%d traffics=%d", allowedBytes, len(traffics))
+	}
+
+	// Real same-port replacement fencing: open a process-bound API client on firstProc, replace with secondProc on exact same API port.
+	var staleAPI xray.XrayAPI
+	if err := staleAPI.InitForProcess(apiPort, firstProc); err != nil {
+		t.Fatalf("InitForProcess(firstProc): %v", err)
+	}
+	defer staleAPI.Close()
+	if err := staleAPI.ProbeReadOnly(t.Context(), true, true, "api"); err != nil {
+		t.Fatalf("initial process-bound RPC on firstProc: %v", err)
+	}
+
+	secondLatency := apply(cfg)
+	secondProc := currentXrayProcess()
+	if secondProc == nil || secondProc == firstProc || secondProc.PID() == firstProc.PID() || secondProc.GetAPIPort() != apiPort {
+		t.Fatalf("same-port replacement did not produce a distinct real Xray process on port %d", apiPort)
+	}
+	t.Logf("pinned Xray 26.11.9 verified same-port replacement latency: %s (old_pid=%d -> new_pid=%d)", secondLatency, firstProc.PID(), secondProc.PID())
+
+	// Old process-bound transport MUST NOT reach the replacement real Xray process on the same port.
+	if err := staleAPI.ProbeReadOnly(t.Context(), true, true, "api"); err == nil {
+		t.Fatal("stale process-bound API client reached replacement real Xray process on same port")
+	}
+	// Fresh transport bound to secondProc succeeds and allowed credential still serves traffic.
+	var freshAPI xray.XrayAPI
+	if err := freshAPI.InitForProcess(apiPort, secondProc); err != nil {
+		t.Fatalf("InitForProcess(secondProc): %v", err)
+	}
+	defer freshAPI.Close()
+	if err := freshAPI.ProbeReadOnly(t.Context(), true, true, "api"); err != nil {
+		t.Fatalf("fresh process-bound RPC on secondProc: %v", err)
+	}
+	sendManagedTrafficProbe(t, allowedID, vlessPort, originPort)
+}

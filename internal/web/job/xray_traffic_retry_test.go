@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -494,23 +495,11 @@ func TestXrayTrafficRunPublishesPresenceBeforeBumpClientsLastOnline(t *testing.T
 		}
 	}
 
-	fake, _, port := startTrafficRetryStats(t)
+	fake, _, backendPort := startTrafficRetryStats(t)
 	fake.mu.Lock()
 	fake.onlineUsers = []*stats.UserStat{{Email: "idle-conn@example"}}
 	fake.mu.Unlock()
-	if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript("26.10.21", true)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &xray.Config{
-		InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
-		OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
-	}
-	core := xray.NewTestProcess(cfg, filepath.Join(dir, "core.json"))
-	if err := core.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = core.Stop() })
-	t.Cleanup(service.SetXrayProcessForTest(core))
+	core, _ := startTrafficRetryCoreFixture(t, backendPort, "core")
 
 	bumpEntered := make(chan struct{})
 	releaseBump := make(chan struct{})
@@ -592,16 +581,29 @@ func TestXrayTrafficRunPublishesPresenceBeforeBumpClientsLastOnline(t *testing.T
 	}
 }
 
-func startTrafficRetryCoreFixture(t *testing.T, port int, name string) *xray.Process {
+func freeJobLoopbackPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func startTrafficRetryCoreFixture(t *testing.T, backendPort int, name string) (*xray.Process, int) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", dir)
 	t.Setenv("XUI_LOG_FOLDER", dir)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", net.JoinHostPort("127.0.0.1", strconv.Itoa(backendPort)))
 	if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript("26.10.21", true)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	apiPort := freeJobLoopbackPort(t)
 	cfg := &xray.Config{
-		InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
+		InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: apiPort, Protocol: "dokodemo-door"}},
 		OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
 	}
 	core := xray.NewTestProcess(cfg, filepath.Join(dir, name+".json"))
@@ -610,7 +612,19 @@ func startTrafficRetryCoreFixture(t *testing.T, port int, name string) *xray.Pro
 	}
 	t.Cleanup(func() { _ = core.Stop() })
 	t.Cleanup(service.SetXrayProcessForTest(core))
-	return core
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if sockets, err := xray.ProcessListeningSockets(core.PID()); err == nil {
+			for _, s := range sockets {
+				if s.Listening && int(s.LocalPort) == apiPort {
+					return core, apiPort
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("fake core did not bind API port %d", apiPort)
+	return core, apiPort
 }
 
 func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testing.T) {
@@ -634,11 +648,11 @@ func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testin
 				t.Fatal(err)
 			}
 		}
-		fake, _, port := startTrafficRetryStats(t)
+		fake, _, backendPort := startTrafficRetryStats(t)
 		fake.mu.Lock()
 		fake.extraClients = []string{"both@example"}
 		fake.mu.Unlock()
-		core := startTrafficRetryCoreFixture(t, port, "core")
+		core, port := startTrafficRetryCoreFixture(t, backendPort, "core")
 		now := time.Now().Truncate(time.Millisecond)
 		job := NewXrayTrafficJob()
 		job.clockFn = func() time.Time { return now }
@@ -844,8 +858,9 @@ func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testin
 		_, fake, oldCore, job, now, port := setup(t)
 		*now = now.Add(30 * time.Second)
 
-		// Start replacement core sharing the same gRPC API port before swapping mid-RPC.
+		// Start replacement core sharing the same configured API port while oldCore holds the socket.
 		dir := t.TempDir()
+		t.Setenv("TESTXRAY_NO_API", "1")
 		replacement := xray.NewTestProcess(&xray.Config{
 			InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
 			OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
@@ -856,20 +871,21 @@ func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testin
 		t.Cleanup(func() { _ = replacement.Stop() })
 
 		var swapped atomic.Bool
-		var restoreReplacement func()
+		var restoreReplacement atomic.Pointer[func()]
 		fake.mu.Lock()
 		fake.onlineUsers = []*stats.UserStat{{Email: "conn@example"}}
 		fake.onOnlineQuery = func() {
 			if swapped.CompareAndSwap(false, true) {
-				restoreReplacement = service.SetXrayProcessForTest(replacement)
+				fn := service.SetXrayProcessForTest(replacement)
+				restoreReplacement.Store(&fn)
 			}
 		}
 		fake.mu.Unlock()
 
 		fake.counter.Store(200)
 		job.Run()
-		if restoreReplacement != nil {
-			defer restoreReplacement()
+		if fn := restoreReplacement.Load(); fn != nil {
+			defer (*fn)()
 		}
 		if !swapped.Load() {
 			t.Fatal("GetUsersStats callback did not execute")

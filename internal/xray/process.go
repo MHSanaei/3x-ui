@@ -223,8 +223,10 @@ type process struct {
 	logWriter             *LogWriter
 	exitErr               error
 	startTime             time.Time
-
-	intentionalStop atomic.Bool
+	intentionalStop       atomic.Bool
+	retired               atomic.Bool
+	retireMu              sync.Mutex
+	retireHooks           []func()
 }
 
 // OnlineAPISupport describes whether the running Xray core implements the
@@ -306,6 +308,66 @@ func (p *process) IsRunning() bool {
 		}
 	}
 	return true
+}
+
+// Done returns the channel closed after cmd.Wait reaps the child, or nil if unstarted.
+func (p *process) Done() <-chan struct{} {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	done := p.done
+	p.mu.RUnlock()
+	return done
+}
+
+// PID returns the launched OS process ID, or 0 before start.
+func (p *process) PID() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	pid := p.pid
+	p.mu.RUnlock()
+	return pid
+}
+
+// Retired reports whether this process has been retired from serving new RPCs.
+func (p *process) Retired() bool {
+	if p == nil {
+		return true
+	}
+	return p.retired.Load()
+}
+
+// Retire marks this process retired and runs any registered transport cleanup hooks once.
+func (p *process) Retire() {
+	if p == nil {
+		return
+	}
+	p.retired.Store(true)
+	p.retireMu.Lock()
+	hooks := p.retireHooks
+	p.retireHooks = nil
+	p.retireMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
+}
+
+// OnRetire registers fn to run when this process retires, or runs it immediately if already retired.
+func (p *process) OnRetire(fn func()) {
+	if p == nil || fn == nil {
+		return
+	}
+	p.retireMu.Lock()
+	if p.retired.Load() {
+		p.retireMu.Unlock()
+		fn()
+		return
+	}
+	p.retireHooks = append(p.retireHooks, fn)
+	p.retireMu.Unlock()
 }
 
 // CheckStartup observes the child for a short startup window. It detects early
@@ -1270,7 +1332,10 @@ func (p *process) setExitErr(err error) {
 }
 
 func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
-	defer close(done)
+	defer func() {
+		p.Retire()
+		close(done)
+	}()
 
 	err := cmd.Wait()
 	p.mu.Lock()
@@ -1309,6 +1374,7 @@ func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
 
 // Stop terminates the running Xray process.
 func (p *process) Stop() error {
+	p.Retire()
 	if !p.IsRunning() {
 		return ErrXrayNotRunning
 	}

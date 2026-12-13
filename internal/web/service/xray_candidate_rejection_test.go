@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
+	statsService "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	webruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -46,16 +48,19 @@ func TestRestartXrayClosesUnconfirmedHotStateWhenPreflightFails(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
-	inbound, first := setupDepletionCoreFixture(t, "hot-state-failure@fixture")
-	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", first.GetAPIPort()))
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var removed, added atomic.Int32
+	var expectedTag atomic.Pointer[string]
 	core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
 		switch request := req.(type) {
+		case *statsService.SysStatsRequest:
+			return &statsService.SysStatsResponse{}, nil
 		case *command.RemoveInboundRequest:
-			if request.Tag != inbound.Tag {
+			want := expectedTag.Load()
+			if want == nil || request.Tag != *want {
 				return nil, fmt.Errorf("unexpected removal %q", request.Tag)
 			}
 			removed.Add(1)
@@ -68,8 +73,12 @@ func TestRestartXrayClosesUnconfirmedHotStateWhenPreflightFails(t *testing.T) {
 		}
 	}))
 	command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+	statsService.RegisterStatsServiceServer(core, statsService.UnimplementedStatsServiceServer{})
 	go func() { _ = core.Serve(listener) }()
 	t.Cleanup(core.Stop)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+	inbound, first := setupDepletionCoreFixture(t, "hot-state-failure@fixture")
+	expectedTag.Store(&inbound.Tag)
 	replaceFixtureXray(t, fakeXrayCore("99.0.0", false))
 	candidate := *first.GetConfig()
 	candidate.InboundConfigs = slices.Clone(candidate.InboundConfigs)
@@ -181,8 +190,8 @@ func TestRestoredCoreExitLiftsCandidateQuarantine(t *testing.T) {
 			if err := os.WriteFile(marker, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
-				fmt.Sprintf(`if grep -q 'quarantine-added' "$2" && [ -e %q ]; then exit 23; fi; exec sleep 60`, marker), 1)
+			core := testxray.CoreScriptWithPreStart("26.10.21", true,
+				fmt.Sprintf(`if grep -q 'quarantine-added' "$2" && [ -e %q ]; then exit 23; fi`, marker))
 			replaceFixtureXray(t, core)
 			seedInboundConflict(t, "quarantine-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
 				`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
@@ -226,8 +235,8 @@ func TestRestoredCandidateRetriesAfterAnEnvironmentalFailureClears(t *testing.T)
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
-		fmt.Sprintf(`if grep -q 'env-retry-added' "$2" && [ -e %q ]; then exit 23; fi; exec sleep 60`, marker), 1)
+	core := testxray.CoreScriptWithPreStart("26.10.21", true,
+		fmt.Sprintf(`if grep -q 'env-retry-added' "$2" && [ -e %q ]; then exit 23; fi`, marker))
 	replaceFixtureXray(t, core)
 	seedInboundConflict(t, "env-retry-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
 		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
@@ -805,8 +814,8 @@ func TestBuildFailurePreservesCandidateQuarantineAndRetryBudget(t *testing.T) {
 	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
-		fmt.Sprintf(`if grep -q 'preserve-q-added' "$2" && [ -e %q ]; then exit 23; fi; exec sleep 60`, marker), 1)
+	core := testxray.CoreScriptWithPreStart("26.10.21", true,
+		fmt.Sprintf(`if grep -q 'preserve-q-added' "$2" && [ -e %q ]; then exit 23; fi`, marker))
 	replaceFixtureXray(t, core)
 	seedInboundConflict(t, "preserve-q-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
 		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
@@ -1451,12 +1460,13 @@ func TestFailedLocalRevocationLiftsBuildCooldownAndRevokesCredential(t *testing.
 
 			// 8. A newer revocation committed during an older apply survives that apply's completion.
 			newerID := addLiveClient("newer-revoke@fixture", "99999999-9999-4999-8999-999999999999")
+			beforeOlderSeq := xrayApplySeq.Load()
 			var pausedOlder atomic.Bool
 			olderInBuild := make(chan struct{}, 1)
 			releaseOlder := make(chan struct{})
 			const pauseCB = "test:pause_older_apply_after_clients"
 			if err := db.Callback().Query().After("gorm:query").Register(pauseCB, func(tx *gorm.DB) {
-				if tx.Statement != nil && tx.Statement.Table == "clients" && pausedOlder.CompareAndSwap(false, true) {
+				if xrayApplySeq.Load() > beforeOlderSeq && tx.Statement != nil && tx.Statement.Table == "outbound_subscriptions" && pausedOlder.CompareAndSwap(false, true) {
 					olderInBuild <- struct{}{}
 					<-releaseOlder
 				}

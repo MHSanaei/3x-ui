@@ -1,0 +1,210 @@
+package xray
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+
+	statsService "github.com/xtls/xray-core/app/stats/command"
+	"google.golang.org/grpc"
+)
+
+type probeStatsServer struct {
+	statsService.UnimplementedStatsServiceServer
+}
+
+func (probeStatsServer) GetSysStats(context.Context, *statsService.SysStatsRequest) (*statsService.SysStatsResponse, error) {
+	return &statsService.SysStatsResponse{Uptime: 1}, nil
+}
+
+func TestVerifyConnectedTCPPeerOwnership(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX child process helper required")
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+
+	client, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	serverConn := <-accepted
+	defer serverConn.Close()
+
+	localAddr := client.LocalAddr().(*net.TCPAddr)
+	remoteAddr := client.RemoteAddr().(*net.TCPAddr)
+	if err := VerifyConnectedTCPPeer(os.Getpid(), localAddr, remoteAddr); err != nil {
+		t.Fatalf("VerifyConnectedTCPPeer(self) = %v, want nil", err)
+	}
+
+	foreign := exec.Command("sh", "-c", "exec sleep 30")
+	if err := foreign.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = foreign.Process.Kill()
+		_ = foreign.Wait()
+	})
+
+	err = VerifyConnectedTCPPeer(foreign.Process.Pid, localAddr, remoteAddr)
+	if !errors.Is(err, ErrXrayEndpointOwnership) {
+		t.Fatalf("VerifyConnectedTCPPeer(foreign) = %v, want ErrXrayEndpointOwnership", err)
+	}
+}
+
+func TestProcessListeningSocketsCoversTCPUDPIPv6AndUnix(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux /proc socket inspection test")
+	}
+	tcp4, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp4.Close()
+	tcp4Port := uint16(tcp4.Addr().(*net.TCPAddr).Port)
+
+	udp4, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp4.Close()
+	udp4Port := uint16(udp4.LocalAddr().(*net.UDPAddr).Port)
+
+	unixPath := filepath.Join(t.TempDir(), "probe.sock")
+	unixLn, err := net.Listen("unix", unixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unixLn.Close()
+
+	var tcp6Port uint16
+	if tcp6, err := net.Listen("tcp6", "[::1]:0"); err == nil {
+		defer tcp6.Close()
+		tcp6Port = uint16(tcp6.Addr().(*net.TCPAddr).Port)
+	}
+
+	sockets, err := ProcessListeningSockets(os.Getpid())
+	if err != nil {
+		t.Fatalf("ProcessListeningSockets: %v", err)
+	}
+	var gotTCP4, gotUDP4, gotUnix, gotTCP6 bool
+	for _, s := range sockets {
+		if !s.Listening {
+			continue
+		}
+		if (s.Network == "tcp" || s.Network == "tcp6") && s.LocalPort == tcp4Port && s.LocalIP.Unmap() == netip.MustParseAddr("127.0.0.1") {
+			gotTCP4 = true
+		}
+		if (s.Network == "udp" || s.Network == "udp6") && s.LocalPort == udp4Port && s.LocalIP.Unmap() == netip.MustParseAddr("127.0.0.1") {
+			gotUDP4 = true
+		}
+		if s.Network == "unix" && s.UnixPath == unixPath {
+			gotUnix = true
+		}
+		if tcp6Port != 0 && s.Network == "tcp6" && s.LocalPort == tcp6Port && s.LocalIP == netip.MustParseAddr("::1") {
+			gotTCP6 = true
+		}
+	}
+	if !gotTCP4 || !gotUDP4 || !gotUnix || (tcp6Port != 0 && !gotTCP6) {
+		t.Fatalf("missing listening socket(s): tcp4=%v udp4=%v unix=%v tcp6=%v (wantTCP6=%v)",
+			gotTCP4, gotUDP4, gotUnix, gotTCP6, tcp6Port != 0)
+	}
+}
+
+func TestXrayAPIInitForProcessFencesForeignAndRetiredProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX child process helper required")
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	srv := grpc.NewServer()
+	statsService.RegisterStatsServiceServer(srv, probeStatsServer{})
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+
+	t.Run("foreign PID on API port is rejected", func(t *testing.T) {
+		binDir := t.TempDir()
+		t.Setenv("XUI_BIN_FOLDER", binDir)
+		t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+		script := "#!/bin/sh\ncase \"$*\" in\n-version) echo 'Xray 26.10.21 (fake)' ;;\n'-c '*) exec sleep 30 ;;\n*) exit 0 ;;\nesac\n"
+		if err := os.WriteFile(GetBinaryPath(), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		child := NewProcess(&Config{InboundConfigs: []InboundConfig{{Tag: "api", Port: port}}})
+		if err := child.StartFenced(nil); err != nil {
+			t.Fatalf("start foreign child: %v", err)
+		}
+		t.Cleanup(func() { _ = child.Stop() })
+
+		var api XrayAPI
+		if err := api.InitForProcess(port, child); err != nil {
+			t.Fatalf("InitForProcess: %v", err)
+		}
+		defer api.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		err := api.ProbeReadOnly(ctx, true, false, "api")
+		if !errors.Is(err, ErrXrayEndpointOwnership) {
+			t.Fatalf("ProbeReadOnly against foreign listener = %v, want ErrXrayEndpointOwnership", err)
+		}
+	})
+
+	t.Run("concurrent retirement closes transport without data race", func(t *testing.T) {
+		proc := NewProcess(&Config{InboundConfigs: []InboundConfig{{Tag: "api", Port: port}}})
+		var api XrayAPI
+		if err := api.InitForProcess(port, proc); err != nil {
+			t.Fatalf("InitForProcess: %v", err)
+		}
+		defer api.Close()
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := api.ProbeReadOnly(ctx, true, false, "api"); err != nil {
+			t.Fatalf("initial ProbeReadOnly: %v", err)
+		}
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 10 {
+					c, done := context.WithTimeout(t.Context(), 200*time.Millisecond)
+					_ = api.ProbeReadOnly(c, true, false, "api")
+					done()
+				}
+			}()
+		}
+		proc.Retire()
+		wg.Wait()
+
+		c2, done2 := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer done2()
+		if err := api.ProbeReadOnly(c2, true, false, "api"); err == nil {
+			t.Fatal("retired process transport still delivered RPC")
+		}
+	})
+}
