@@ -1453,6 +1453,12 @@ func stripDisabledRules(routerCfg json_util.RawMessage) json_util.RawMessage {
 
 // GetXrayTraffic fetches the current traffic statistics from the running Xray process.
 func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
+	traffic, clientTraffic, _, err := s.GetXrayTrafficWithProcess()
+	return traffic, clientTraffic, err
+}
+
+// GetXrayTrafficWithProcess fetches traffic and returns the exact producing process.
+func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
 	s.trafficMu.Lock()
 	defer s.trafficMu.Unlock()
 
@@ -1460,7 +1466,7 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	if process == nil || !process.IsRunning() {
 		err := ErrXrayNotRunning
 		logger.Debug("Attempted to fetch Xray traffic, but Xray is not running:", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if s.trafficProcess != process {
 		s.trafficAPI.ResetTrafficForManagedProcess()
@@ -1469,20 +1475,20 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	apiPort := process.GetAPIPort()
 	if err := s.trafficAPI.Init(apiPort); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer s.trafficAPI.Close()
 
 	traffic, clientTraffic, err := s.trafficAPI.GetTraffic()
 	if err != nil {
 		logger.Debug("Failed to fetch Xray traffic:", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// A restarted core can reuse this port between the family RPCs.
 	if currentXrayProcess() != process {
-		return nil, nil, errors.New("Xray process changed during traffic collection")
+		return nil, nil, nil, errors.New("Xray process changed during traffic collection")
 	}
-	return traffic, clientTraffic, nil
+	return traffic, clientTraffic, process, nil
 }
 
 // GetOnlineUsers returns connection-based online users (email + source IPs)
@@ -1493,35 +1499,45 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 // core as unsupported until the next restart, while transient errors leave the
 // capability undecided so a flaky poll can't lock in legacy mode.
 func (s *XrayService) GetOnlineUsers() ([]xray.OnlineUser, bool, error) {
+	users, ok, _, err := s.GetOnlineUsersWithProcess()
+	return users, ok, err
+}
+
+// GetOnlineUsersWithProcess queries connection-based online users and returns the verified process.
+func (s *XrayService) GetOnlineUsersWithProcess() ([]xray.OnlineUser, bool, *xray.Process, error) {
 	process := currentXrayProcess()
 	if process == nil || !process.IsRunning() {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if process.OnlineAPISupport() == xray.OnlineAPIUnsupported {
-		return nil, false, nil
+		return nil, false, process, nil
 	}
 	var api xray.XrayAPI
 	if err := api.Init(process.GetAPIPort()); err != nil {
 		logger.Debug("Failed to initialize Xray API:", err)
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	defer api.Close()
 
 	users, err := api.GetOnlineUsers()
+	// A restarted core can reuse this port while the RPC is in flight.
+	if currentXrayProcess() != process || !process.IsRunning() {
+		return nil, false, nil, errors.New("Xray process changed during online-users query")
+	}
 	if err != nil {
 		if xray.IsUnimplementedErr(err) {
 			process.SetOnlineAPISupport(xray.OnlineAPIUnsupported)
 			logger.Info("xray core does not support the online-stats API; falling back to traffic-delta onlines and access-log IP limit")
-			return nil, false, nil
+			return nil, false, process, nil
 		}
 		logger.Debug("Failed to fetch Xray online users:", err)
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	if process.OnlineAPISupport() == xray.OnlineAPIUnknown {
 		process.SetOnlineAPISupport(xray.OnlineAPISupported)
 		logger.Info("xray core supports the online-stats API; using connection-based onlines and access-log-free IP limit")
 	}
-	return users, true, nil
+	return users, true, process, nil
 }
 
 // BalancerStatus is the live view of one balancer for the panel UI. Running

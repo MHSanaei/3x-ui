@@ -651,7 +651,7 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		onlineStarted = time.Now()
 	}
 	snapshot.OnlineTree = a.inboundService.GetOnlineClientsByGuid()
-	if len(snapshot.OnlineTree) == 0 {
+	if len(snapshot.OnlineTree) == 0 && a.inboundService.HasFreshXrayOnlineSample() {
 		snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
 	}
 	snapshot.ActiveInboundTree = a.inboundService.GetActiveInboundsByGuid()

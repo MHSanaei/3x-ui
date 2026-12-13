@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -44,9 +45,17 @@ func TestInboundOnlineAvailabilityDistinguishesEmptyFromMissing(t *testing.T) {
 	assertEmpty(svc.GetOnlineClientsByGuid(), guid)
 	assertEmpty(svc.GetActiveInboundsByGuid(), guid)
 
+	// Out-of-order older samples must not rewind a fresh process.
+	now := time.Now().UnixMilli()
+	process.RecordXrayOnlineSample([]string{"older@example"}, []string{"older"}, now-onlineGracePeriodMs, onlineGracePeriodMs)
+	if !svc.HasFreshXrayOnlineSample() {
+		t.Fatal("out-of-order stale sample rewound an already fresh Xray sample")
+	}
+
 	// A recently observed sidecar remains attributable while the Xray sample
 	// is stale. The reserved tag marks this as a partial report.
-	now := time.Now().UnixMilli()
+	process = xray.NewTestProcess(nil, "")
+	xrayState.replace(process)
 	process.RecordXrayOnlineSample([]string{"xray@example"}, []string{"xray"}, now-onlineGracePeriodMs, onlineGracePeriodMs)
 	svc.RefreshLocalOnlineClients([]string{"sidecar@example"}, []string{"sidecar"})
 	if got := svc.GetOnlineClientsByGuid()[guid]; !slices.Equal(got, []string{"sidecar@example"}) {
@@ -82,5 +91,100 @@ func TestInboundOnlineAvailabilityDistinguishesEmptyFromMissing(t *testing.T) {
 	}
 	if _, ok := svc.GetActiveInboundsByGuid()["remote"]; ok {
 		t.Fatal("remote timeout must remove the stale active-inbound result")
+	}
+}
+
+func TestInboundOnlineExpiryAndMasterPresenceRejection(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("online_expiry_master")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	db := initNodeSnapshotDB(t, t.TempDir()+"/presence.db")
+	svc := &InboundService{}
+
+	// Flat GetOnlineClients must age out expired local entries without another poll.
+	staleCore := xray.NewTestProcess(nil, "")
+	t.Cleanup(SetXrayProcessForTest(staleCore))
+	oldAt := time.Now().Add(-25 * time.Second).UnixMilli()
+	staleCore.RecordXrayOnlineSample([]string{"expired@example"}, []string{"in-old"}, oldAt, onlineGracePeriodMs)
+	if got := svc.GetOnlineClients(); len(got) != 0 {
+		t.Fatalf("GetOnlineClients retained expired local client without new poll: %v", got)
+	}
+
+	// Master validates truthful AgeMs from a delayed local traffic sample (T0 committed at T0+10s).
+	masterCore := useOnlineTestProcess(t)
+	node := model.Node{Id: 1, Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online", Guid: "peer-1"}
+	seedNodeRow(t, db, &node)
+	createNodeInboundWithClient(t, db, node.Id, "n1-in1", 42511, "active@example")
+
+	peerCore := xray.NewTestProcess(nil, "")
+	now := time.Now().Truncate(time.Millisecond)
+	t0 := now.Add(-10 * time.Second)
+	peerCore.RecordXrayOnlineObservations(xray.XrayOnlineSample{
+		TrafficEmails:      []string{"active@example"},
+		TrafficInboundTags: []string{"in1"},
+		TrafficAt:          t0.UnixMilli(),
+		HasTrafficCoverage: true,
+		ConnectionEmails:   []string{"active@example"},
+		ConnectionAt:       now.UnixMilli(),
+		HasConnections:     true,
+	}, now.UnixMilli(), onlineGracePeriodMs)
+
+	poll, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report10 := peerCore.NodeOnlineReport(node.Guid, now, onlineGracePeriodMs)
+	attempt10, err := svc.PublishNodePresence(t.Context(), &node, poll, node.Guid, &report10, now)
+	if err != nil || attempt10.Outcome != xray.PresenceComplete {
+		t.Fatalf("at T0+10s publish = %+v, %v, want PresenceComplete", attempt10, err)
+	}
+	obs := masterCore.GetNodeOnlineObservations(now)[node.Id]
+	if obs.ObservedAt != t0.UnixMilli() {
+		t.Fatalf("master ObservedAt = %d, want original T0 %d", obs.ObservedAt, t0.UnixMilli())
+	}
+
+	// At T0+15s the sample reaches NodeOnlineMaxAge and master must reject it as expired.
+	peerCore15 := xray.NewTestProcess(nil, "")
+	t0Expired := now.Add(-xray.NodeOnlineMaxAge)
+	peerCore15.RecordXrayOnlineObservations(xray.XrayOnlineSample{
+		TrafficEmails:      []string{"active@example"},
+		TrafficInboundTags: []string{"in1"},
+		TrafficAt:          t0Expired.UnixMilli(),
+		HasTrafficCoverage: true,
+		ConnectionEmails:   []string{"active@example"},
+		ConnectionAt:       now.UnixMilli(),
+		HasConnections:     true,
+	}, now.UnixMilli(), onlineGracePeriodMs)
+	report15 := peerCore15.NodeOnlineReport(node.Guid, now, onlineGracePeriodMs)
+	poll2, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt15, err := svc.PublishNodePresence(t.Context(), &node, poll2, node.Guid, &report15, now)
+	if err != nil || attempt15.Outcome != xray.PresenceExpired {
+		t.Fatalf("at T0+15s publish = %+v, %v, want PresenceExpired", attempt15, err)
+	}
+
+	// When traffic is 25s old, even with a fresh connection signal, peer report omits own host.
+	stalePeer := xray.NewTestProcess(nil, "")
+	stalePeer.RecordXrayOnlineObservations(xray.XrayOnlineSample{
+		TrafficEmails:      []string{"active@example"},
+		TrafficInboundTags: []string{"in1"},
+		TrafficAt:          now.Add(-25 * time.Second).UnixMilli(),
+		HasTrafficCoverage: true,
+		ConnectionEmails:   []string{"active@example"},
+		ConnectionAt:       now.UnixMilli(),
+		HasConnections:     true,
+	}, now.UnixMilli(), onlineGracePeriodMs)
+	report25 := stalePeer.NodeOnlineReport(node.Guid, now, onlineGracePeriodMs)
+	poll3, err := svc.BeginNodePresencePoll(t.Context(), node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt25, err := svc.PublishNodePresence(t.Context(), &node, poll3, node.Guid, &report25, now)
+	if err != nil || attempt25.Outcome != xray.PresenceUnavailable {
+		t.Fatalf("at T0+25s publish = %+v, %v, want PresenceUnavailable", attempt25, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -108,4 +109,72 @@ func TestNodeHeartbeatPresenceServingSizeLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTrafficSnapshotDoesNotLeakExpiredOrConnectionOnlyPresence(t *testing.T) {
+	router := newInboundInfoTestRouter(t)
+	guid := (&service.ServerService{}).CurrentStatus().PanelGuid
+	if guid == "" {
+		t.Fatal("test panel has no GUID")
+	}
+
+	fetch := func() runtime.TrafficSnapshot {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/panel/api/inbounds/trafficSnapshot", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("trafficSnapshot status = %d, want 200", rec.Code)
+		}
+		var reply struct {
+			Success bool                    `json:"success"`
+			Obj     runtime.TrafficSnapshot `json:"obj"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || !reply.Success {
+			t.Fatalf("decode trafficSnapshot: success=%t err=%v", reply.Success, err)
+		}
+		return reply.Obj
+	}
+
+	now := time.Now().UnixMilli()
+	t.Run("expired xray sample omits online tree and leaves OnlineEmails nil", func(t *testing.T) {
+		p := xray.NewTestProcess(nil, "")
+		t.Cleanup(service.SetXrayProcessForTest(p))
+		p.RecordXrayOnlineSample([]string{"stale@example"}, []string{"in-1"}, now-25_000, 20_000)
+
+		snap := fetch()
+		if len(snap.OnlineTree) != 0 || snap.OnlineEmails != nil || len(snap.ActiveInboundTree) != 0 {
+			t.Fatalf("expired sample escaped via snapshot: tree=%v emails=%#v active=%v", snap.OnlineTree, snap.OnlineEmails, snap.ActiveInboundTree)
+		}
+	})
+
+	t.Run("connection-only without fresh traffic coverage leaves OnlineEmails nil", func(t *testing.T) {
+		p := xray.NewTestProcess(nil, "")
+		t.Cleanup(service.SetXrayProcessForTest(p))
+		p.RecordXrayOnlineObservations(xray.XrayOnlineSample{
+			TrafficEmails:      []string{"old@example"},
+			TrafficInboundTags: []string{"in-1"},
+			TrafficAt:          now - 25_000,
+			HasTrafficCoverage: true,
+			ConnectionEmails:   []string{"conn@example"},
+			ConnectionAt:       now,
+			HasConnections:     true,
+		}, now, 20_000)
+
+		snap := fetch()
+		if len(snap.OnlineTree) != 0 || snap.OnlineEmails != nil || len(snap.ActiveInboundTree) != 0 {
+			t.Fatalf("connection-only sample escaped as complete snapshot: tree=%v emails=%#v active=%v", snap.OnlineTree, snap.OnlineEmails, snap.ActiveInboundTree)
+		}
+	})
+
+	t.Run("fresh xray sample populates OnlineTree under panel guid", func(t *testing.T) {
+		p := xray.NewTestProcess(nil, "")
+		t.Cleanup(service.SetXrayProcessForTest(p))
+		p.RecordXrayOnlineSample([]string{"live@example"}, []string{"in-1"}, now, 20_000)
+
+		snap := fetch()
+		if got := snap.OnlineTree[guid]; len(got) != 1 || got[0] != "live@example" || snap.OnlineEmails != nil {
+			t.Fatalf("fresh sample snapshot = tree:%v emails:%#v", snap.OnlineTree, snap.OnlineEmails)
+		}
+	})
 }
