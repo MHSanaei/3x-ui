@@ -182,8 +182,28 @@ describe('OutboundsTab bulk delete', () => {
     fireEvent.click(checkboxOf('proxy-b'));
     expect(screen.getByText('1 selected')).toBeTruthy();
 
+    const original = control.current;
     fireEvent.click(within(rowByTag('proxy-b')).getByRole('button', { name: 'more' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Move to top/ }));
+
+    await waitFor(() => expect(control.apply).toHaveBeenCalledTimes(1));
+    const reorder = control.apply.mock.calls[0][0] as (
+      prev: XraySettingsValue | null,
+    ) => XraySettingsValue | null;
+
+    const reordered = reorder(original) as XraySettingsValue;
+    expect(outboundTags(reordered)).toEqual(['proxy-b', 'proxy-a', '_bl_bal1', 'proxy-c']);
+
+    const newer = {
+      ...original,
+      routing: { ...original.routing, domainStrategy: 'IPIfNonMatch' },
+    } as XraySettingsValue;
+    expect(reorder(newer)).toBe(newer);
+
+    const deepEqual = JSON.parse(JSON.stringify(original)) as XraySettingsValue;
+    expect(deepEqual).not.toBe(original);
+    expect(reorder(deepEqual)).toBe(deepEqual);
+
     expect(screen.getByText('1 selected')).toBeTruthy();
     control.apply.mockClear();
 

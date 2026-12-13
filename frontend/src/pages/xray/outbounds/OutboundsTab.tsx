@@ -310,7 +310,7 @@ export default function OutboundsTab({
       if (!templateSettings) return;
       const clone = JSON.parse(JSON.stringify(templateSettings)) as XraySettingsValue;
       mutator(clone);
-      setTemplateSettings(clone);
+      setTemplateSettings((prev) => (prev === templateSettings ? clone : prev));
       setSelection((prev) =>
         prev && prev.template === templateSettings ? { template: clone, tags: prev.tags } : prev,
       );
