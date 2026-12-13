@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Olá",
       "title": "Bem-vindo",
       "loginAgain": "Sua sessão expirou, faça login novamente",
       "toasts": {
