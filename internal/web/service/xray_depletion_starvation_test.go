@@ -333,7 +333,7 @@ func TestReceiverDepletionAdmissionCancellationAndZeroSideWork(t *testing.T) {
 		}
 	})
 
-	t.Run("cancellation_during_get_xray_config_aborts_before_replacement", func(t *testing.T) {
+	t.Run("restore_drain_and_shutdown_cancel_admitted_op_before_replacement", func(t *testing.T) {
 		setupConflictDB(t)
 		db := database.GetDB()
 		ib := &model.Inbound{
@@ -344,20 +344,189 @@ func TestReceiverDepletionAdmissionCancellationAndZeroSideWork(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		reqCtx, cancel := context.WithCancel(t.Context())
+		// Panel shutdown cancels databaseWorkContext inside getXrayConfig before replacement.
+		srvCtx, cancelSrv := context.WithCancel(t.Context())
+		SetServerContext(srvCtx)
+		t.Cleanup(func() { ClearServerContext(srvCtx) })
+
+		opCtx, cancelOp := databaseWorkContext(5 * time.Second)
+		defer cancelOp()
 		const hook = "test:cancel_inside_get_xray_config"
 		if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
 			if tx.Statement != nil && tx.Statement.Table == "inbounds" {
-				cancel()
+				cancelSrv()
 			}
 		}); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
 
-		if _, err := (&XrayService{}).getXrayConfig(db.WithContext(reqCtx), false); !errors.Is(err, context.Canceled) {
-			t.Fatalf("getXrayConfig err = %v, want context.Canceled", err)
+		if _, err := (&XrayService{}).getXrayConfig(db.WithContext(opCtx), false); !errors.Is(err, context.Canceled) {
+			t.Fatalf("getXrayConfig on panel shutdown err = %v, want context.Canceled", err)
 		}
+
+		// Restore drain also cancels databaseWorkContext immediately without waiting for timeout.
+		ClearServerContext(srvCtx)
+		drainCtx, cancelDrain := databaseWorkContext(5 * time.Second)
+		defer cancelDrain()
+		if err := pauseDatabaseWork(t.Context()); err != nil {
+			t.Fatalf("pauseDatabaseWork: %v", err)
+		}
+		t.Cleanup(resumeDatabaseWork)
+		if !errors.Is(drainCtx.Err(), context.Canceled) {
+			t.Fatalf("drainCtx.Err() = %v, want context.Canceled after pauseDatabaseWork", drainCtx.Err())
+		}
+		resumeDatabaseWork()
+	})
+
+	t.Run("slow_admitted_op_survives_short_caller_timeout_and_subsequent_retry_settles", func(t *testing.T) {
+		setupConflictDB(t)
+		db := database.GetDB()
+		ib := &model.Inbound{
+			UserId: 1, Tag: "slow-admitted", Port: freeLoopbackPort(t), Enable: true, Protocol: model.VLESS,
+			Settings: clientsSettings(t, []model.Client{{Email: "slow@test", Enable: false, ID: "00000000-0000-4000-8000-000000000405"}}),
+		}
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		limited := &countingListener{Listener: network.NewLimitListener(rawLn, 6, 6)}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enteredOnce sync.Once
+		var admittedDone atomic.Int32
+		var serverSvc ServerService
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/panel/api/server/dropDepletedSessions", func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Emails []string `json:"emails"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if err := r.Context().Err(); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"success":false,"msg":%q,"obj":null}`, err.Error())
+				return
+			}
+			// Simulate an admitted slow operation outliving the short caller HTTP timeout.
+			if !remoteDepletionInFlight.CompareAndSwap(false, true) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"success":false,"msg":%q,"obj":null,"code":%q}`, ErrDepletionReceiverBusy.Error(), wirecodec.DepletionReceiverBusyCode)
+				return
+			}
+			defer remoteDepletionInFlight.Store(false)
+			opCtx, cancelOp := databaseWorkContext(remoteDepletionProcessTimeout)
+			defer cancelOp()
+			enteredOnce.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-opCtx.Done():
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"success":false,"msg":%q,"obj":null}`, opCtx.Err().Error())
+				return
+			}
+			if _, err := (&XrayService{}).getXrayConfig(db.WithContext(opCtx), false); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"success":false,"msg":%q,"obj":null}`, err.Error())
+				return
+			}
+			admittedDone.Add(1)
+			if reqErr := r.Context().Err(); reqErr != nil {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"success":false,"msg":%q,"obj":null}`, reqErr.Error())
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"success":true}`)
+		})
+		mux.HandleFunc("/panel/api/server/status", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"success":true}`)
+		})
+		srv := &http.Server{Handler: mux}
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			_ = srv.Serve(limited)
+		}()
+		t.Cleanup(func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutCtx)
+			<-serveDone
+		})
+
+		baseURL := fmt.Sprintf("http://%s", rawLn.Addr().String())
+		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+		defer client.CloseIdleConnections()
+
+		// Deliberately short 60ms caller timeout while admitted receiver stays paused.
+		shortCtx, cancelShort := context.WithTimeout(t.Context(), 60*time.Millisecond)
+		defer cancelShort()
+		slowDone := make(chan error, 1)
+		startedAt := time.Now()
+		go func() {
+			req, _ := http.NewRequestWithContext(shortCtx, http.MethodPost, baseURL+"/panel/api/server/dropDepletedSessions", strings.NewReader(`{"emails":["slow@test"]}`))
+			resp, err := client.Do(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			slowDone <- err
+		}()
+		<-entered
+		if err := <-slowDone; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("short caller err = %v, want context.DeadlineExceeded", err)
+		}
+
+		// While the single admitted operation finishes, duplicate depletion gets BUSY and status stays healthy.
+		dupResp, err := client.Post(baseURL+"/panel/api/server/dropDepletedSessions", "application/json", strings.NewReader(`{"emails":["slow@test"]}`))
+		if err != nil {
+			t.Fatalf("duplicate depletion failed: %v", err)
+		}
+		var dupEnv struct {
+			Success bool   `json:"success"`
+			Code    string `json:"code"`
+		}
+		_ = json.NewDecoder(dupResp.Body).Decode(&dupEnv)
+		_ = dupResp.Body.Close()
+		if dupEnv.Success || dupEnv.Code != wirecodec.DepletionReceiverBusyCode {
+			t.Fatalf("duplicate envelope = %+v, want DEPLETION_RECEIVER_BUSY", dupEnv)
+		}
+		hbResp, err := client.Get(baseURL + "/panel/api/server/status")
+		if err != nil || hbResp.StatusCode != http.StatusOK {
+			t.Fatalf("unrelated status probe failed while slow depletion ran: resp=%v err=%v", hbResp, err)
+		}
+		_ = hbResp.Body.Close()
+
+		// Release barrier: admitted operation finishes cleanly despite earlier caller disconnect.
+		close(release)
+		for deadline := time.Now().Add(2 * time.Second); admittedDone.Load() == 0 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		}
+		if admittedDone.Load() != 1 {
+			t.Fatalf("admitted slow op did not complete after caller timeout: count=%d", admittedDone.Load())
+		}
+		for deadline := time.Now().Add(2 * time.Second); (remoteDepletionInFlight.Load() || limited.openConns.Load() > 0) && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		}
+		if remoteDepletionInFlight.Load() || limited.openConns.Load() != 0 {
+			t.Fatalf("post-completion state: inFlight=%t openConns=%d, want false / 0", remoteDepletionInFlight.Load(), limited.openConns.Load())
+		}
+		// Subsequent strict and legacy calls succeed immediately now that contention cleared.
+		if err := serverSvc.ConfirmDepletionCutoffContext(t.Context(), []string{"slow@test"}); err != nil {
+			t.Fatalf("subsequent strict confirm err = %v", err)
+		}
+		if err := serverSvc.DropDepletedSessionsContext(t.Context(), []string{"slow@test"}); err != nil {
+			t.Fatalf("subsequent legacy confirm err = %v", err)
+		}
+		t.Logf("slow admitted op completed and unwound in %v (peak_open_conns=%d)", time.Since(startedAt), limited.peakConns.Load())
 	})
 
 	t.Run("admission_released_after_error_and_panic_unwind", func(t *testing.T) {

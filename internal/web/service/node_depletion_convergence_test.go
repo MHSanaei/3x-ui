@@ -1360,3 +1360,198 @@ func TestModernRemoteDepletionErrorClassificationAndMixedVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestDepletionRearmBoundsAndZeroHotPathSQL(t *testing.T) {
+	db := setupDepletionConvergenceDB(t, "depletion_rearm_bounds")
+	const (
+		emailPending = "pending-future@example.test"
+		emailOrdFail = "ordinary-fail@example.test"
+		emailBusy    = "busy-peer@example.test"
+		guid         = "rearm-bounds-guid"
+	)
+
+	var mode atomic.Int32 // 0=pending, 1=busy, 2=ok
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapDepletionCutoff)
+		switch r.URL.Path {
+		case "/panel/api/inbounds/catalog":
+			fmt.Fprint(w, `{"success":true,"obj":[]}`)
+		case "/panel/api/server/dropDepletedSessions":
+			switch mode.Load() {
+			case 0:
+				fmt.Fprintf(w, `{"success":false,"msg":%q,"obj":null,"code":%q}`,
+					ErrDepletionDesiredStatePending.Error(), wirecodec.DepletionDesiredStatePendingCode)
+			case 1:
+				fmt.Fprintf(w, `{"success":false,"msg":%q,"obj":null,"code":%q}`,
+					ErrDepletionReceiverBusy.Error(), wirecodec.DepletionReceiverBusyCode)
+			default:
+				fmt.Fprint(w, `{"success":true}`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(receiver.Close)
+
+	port := receiver.Listener.Addr().(*net.TCPAddr).Port
+	node := model.Node{
+		Name: "rearm-bounds-node", Scheme: "http", Address: "127.0.0.1", Port: port,
+		Enable: true, Status: "online", AllowPrivateAddress: true, Guid: guid, ApiToken: "test",
+		ConfigDirty: true, ConfigDirtyAt: time.Now().UnixMilli(),
+	}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	ib := nodeInbound(t, node.Id, freeLoopbackPort(t), []model.Client{
+		{Email: emailPending, Enable: false, ID: "00000000-0000-4000-8000-000000000501"},
+		{Email: emailOrdFail, Enable: false, ID: "00000000-0000-4000-8000-000000000502"},
+		{Email: emailBusy, Enable: false, ID: "00000000-0000-4000-8000-000000000503"},
+	})
+	if err := db.Model(&model.ClientRecord{}).Where("email IN ?", []string{emailPending, emailOrdFail, emailBusy}).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	dbGen := database.ConnectionGeneration()
+
+	var pendingSQL atomic.Int32
+	const sqlHook = "test:count_rearm_pending_sql"
+	countFn := func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "node_pending_depletions" {
+			pendingSQL.Add(1)
+		}
+	}
+	_ = db.Callback().Update().Before("gorm:update").Register(sqlHook, countFn)
+	_ = db.Callback().Query().Before("gorm:query").Register(sqlHook, countFn)
+	t.Cleanup(func() {
+		_ = db.Callback().Update().Remove(sqlHook)
+		_ = db.Callback().Query().Remove(sqlHook)
+	})
+
+	// 1. Unrelated dirty push with no pending-state deferral executes 0 SQL.
+	pendingSQL.Store(0)
+	rearmDeferredInboundDepletion(t.Context(), node.Id, ib.Id, dbGen)
+	rearmDeferredNodeDepletion(t.Context(), node.Id, dbGen)
+	if got := pendingSQL.Load(); got != 0 {
+		t.Fatalf("re-arm without deferral executed %d SQL queries, want 0", got)
+	}
+
+	// 2. Repeated DEPLETION_RECEIVER_BUSY sets no re-arm hint and runs 0 re-arm SQL.
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return queueRemoteDepletion(tx, map[int][]string{node.Id: {emailBusy}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mode.Store(1)
+	if err := deliverRemoteDepletion(t.Context(), db, node.Id, time.Now().UnixMilli()); !errors.Is(err, runtime.ErrDepletionReceiverBusy) {
+		t.Fatalf("busy delivery err = %v, want ErrDepletionReceiverBusy", err)
+	}
+	var busyBefore model.NodePendingDepletion
+	if err := db.Where("node_id = ? AND email = ?", node.Id, emailBusy).First(&busyBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	pendingSQL.Store(0)
+	rearmDeferredInboundDepletion(t.Context(), node.Id, ib.Id, dbGen)
+	rearmDeferredNodeDepletion(t.Context(), node.Id, dbGen)
+	if got := pendingSQL.Load(); got != 0 {
+		t.Fatalf("re-arm after busy response executed %d SQL queries, want 0", got)
+	}
+	var busyAfter model.NodePendingDepletion
+	if err := db.Where("node_id = ? AND email = ?", node.Id, emailBusy).First(&busyAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	if busyAfter.LastAttemptAt != busyBefore.LastAttemptAt {
+		t.Fatalf("busy row anchor changed from %d to %d", busyBefore.LastAttemptAt, busyAfter.LastAttemptAt)
+	}
+	if err := db.Where("node_id = ?", node.Id).Delete(&model.NodePendingDepletion{}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Future pending anchor vs ordinary recent failure (last_attempt_at <= now):
+	// canceled ctx runs 0 SQL, and active re-arm resets ONLY the future anchor.
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return queueRemoteDepletion(tx, map[int][]string{node.Id: {emailPending}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mode.Store(0)
+	if err := deliverRemoteDepletion(t.Context(), db, node.Id, time.Now().UnixMilli()); !errors.Is(err, runtime.ErrDepletionDesiredStatePending) {
+		t.Fatalf("pending delivery err = %v, want ErrDepletionDesiredStatePending", err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		return queueRemoteDepletion(tx, map[int][]string{node.Id: {emailOrdFail}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recentAttempt := time.Now().Add(-time.Second).UnixMilli()
+	if err := db.Model(&model.NodePendingDepletion{}).
+		Where("node_id = ? AND email = ?", node.Id, emailOrdFail).
+		Update("last_attempt_at", recentAttempt).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pendingSQL.Store(0)
+	rearmDeferredInboundDepletion(canceledCtx, node.Id, ib.Id, dbGen)
+	rearmDeferredNodeDepletion(canceledCtx, node.Id, dbGen)
+	if got := pendingSQL.Load(); got != 0 {
+		t.Fatalf("canceled re-arm executed %d SQL queries, want 0", got)
+	}
+
+	rearmDeferredInboundDepletion(t.Context(), node.Id, ib.Id, dbGen)
+	var ordRow, futRow model.NodePendingDepletion
+	if err := db.Where("node_id = ? AND email = ?", node.Id, emailOrdFail).First(&ordRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("node_id = ? AND email = ?", node.Id, emailPending).First(&futRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ordRow.LastAttemptAt != recentAttempt {
+		t.Fatalf("ordinary recent failure anchor was reset: got %d, want %d", ordRow.LastAttemptAt, recentAttempt)
+	}
+	if futRow.LastAttemptAt != 0 {
+		t.Fatalf("future pending anchor was not re-armed: got %d, want 0", futRow.LastAttemptAt)
+	}
+	// Hint was pruned as soon as the last future row was re-armed; subsequent pushes do 0 SQL.
+	pendingSQL.Store(0)
+	rearmDeferredInboundDepletion(t.Context(), node.Id, ib.Id, dbGen)
+	rearmDeferredNodeDepletion(t.Context(), node.Id, dbGen)
+	if got := pendingSQL.Load(); got != 0 {
+		t.Fatalf("post-rearm pushes executed %d SQL queries, want 0", got)
+	}
+
+	// 4. Settlement prunes hint; expired or wrong-DB-generation hints self-delete with 0 SQL.
+	mode.Store(0)
+	if err := deliverRemoteDepletion(t.Context(), db, node.Id, time.Now().UnixMilli()); !errors.Is(err, runtime.ErrDepletionDesiredStatePending) {
+		t.Fatalf("re-defer err = %v", err)
+	}
+	mode.Store(2)
+	if err := deliverRemoteDepletion(t.Context(), db, node.Id, time.Now().Add(time.Minute).UnixMilli()); err != nil {
+		t.Fatalf("settlement err = %v", err)
+	}
+	pendingSQL.Store(0)
+	rearmDeferredInboundDepletion(t.Context(), node.Id, ib.Id, dbGen)
+	rearmDeferredNodeDepletion(t.Context(), node.Id, dbGen)
+	if got := pendingSQL.Load(); got != 0 {
+		t.Fatalf("post-settlement pushes executed %d SQL queries, want 0", got)
+	}
+
+	recordDeferredDepletionHint(node.Id, dbGen, time.Now().Add(-time.Second).UnixMilli())
+	pendingSQL.Store(0)
+	rearmDeferredInboundDepletion(t.Context(), node.Id, ib.Id, dbGen)
+	if got := pendingSQL.Load(); got != 0 {
+		t.Fatalf("expired hint executed %d SQL queries, want 0", got)
+	}
+	if _, loaded := deferredDepletionNodes.Load(node.Id); loaded {
+		t.Fatal("expired hint was not cleaned up")
+	}
+
+	recordDeferredDepletionHint(node.Id, dbGen+99, time.Now().Add(time.Minute).UnixMilli())
+	pendingSQL.Store(0)
+	rearmDeferredNodeDepletion(t.Context(), node.Id, dbGen)
+	if got := pendingSQL.Load(); got != 0 {
+		t.Fatalf("stale dbGeneration hint executed %d SQL queries, want 0", got)
+	}
+	if _, loaded := deferredDepletionNodes.Load(node.Id); loaded {
+		t.Fatal("stale dbGeneration hint was not cleaned up")
+	}
+}

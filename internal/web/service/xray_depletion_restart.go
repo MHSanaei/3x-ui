@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -31,6 +32,10 @@ var (
 
 	// remoteDepletionInFlight admits at most one remote depletion handler at a time (#7547).
 	remoteDepletionInFlight atomic.Bool
+
+	// Bounds a single admitted remote depletion beyond the master's 4s RPC budget
+	// while remaining below HTTP WriteTimeout (30s) and restore drain (60s).
+	remoteDepletionProcessTimeout = 25 * time.Second
 )
 
 type remoteSessionDrop struct {
@@ -182,27 +187,31 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 		return ErrDepletionReceiverBusy
 	}
 	lock.Unlock()
+	// Decouple the single admitted operation from short caller disconnects so slow nodes
+	// still complete the cutoff, while respecting panel shutdown, DB restore, and a hard bound.
+	opCtx, cancelOp := databaseWorkContext(remoteDepletionProcessTimeout)
+	defer cancelOp()
 	if !isManuallyStopped.Load() && s.IsXrayRunning() {
-		if _, _, err := s.inboundService.AddTrafficContext(ctx, nil, nil); err != nil {
+		if _, _, err := s.inboundService.AddTrafficContext(opCtx, nil, nil); err != nil {
 			if requireInactive || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
 			logger.Warning("traffic maintenance before Xray depletion drop failed:", err)
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := opCtx.Err(); err != nil {
 		return err
 	}
 	if !lock.TryLock() {
 		return ErrDepletionReceiverBusy
 	}
 	defer lock.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := opCtx.Err(); err != nil {
 		return err
 	}
 	previous := currentXrayProcess()
 	if previous == nil || !previous.IsRunning() {
-		return nil
+		return ctx.Err()
 	}
 	var err error
 	if isManuallyStopped.Load() {
@@ -210,9 +219,12 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 			err = stopErr
 		}
 	} else {
-		err = s.dropDepletedSessionsLocked(ctx, previous, normalized, requireInactive)
+		err = s.dropDepletedSessionsLocked(opCtx, previous, normalized, requireInactive)
 	}
-	if err == nil || errors.Is(err, errDepletionDesiredStatePending) ||
+	if err == nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, errDepletionDesiredStatePending) ||
 		errors.Is(err, ErrDepletionReceiverBusy) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err

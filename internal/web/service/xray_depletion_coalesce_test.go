@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
 )
 
 func setupDepletionCoreFixture(t *testing.T, email string) (*model.Inbound, *xray.Process) {
@@ -632,8 +633,8 @@ func TestDepletionCancellationDuringStartedReplacementCompletesSafely(t *testing
 		stoppedOld.Store(true)
 		return proc.Stop()
 	}}
-	if err := svc.dropDepletedSessionsContext(reqCtx, []string{email}, true); err != nil {
-		t.Fatalf("started replacement abandoned on client cancel: %v", err)
+	if err := svc.dropDepletedSessionsContext(reqCtx, []string{email}, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller err = %v, want context.Canceled (never acknowledge canceled caller)", err)
 	}
 	if !stoppedOld.Load() {
 		t.Fatal("stopCore was not invoked")
@@ -648,6 +649,85 @@ func TestDepletionCancellationDuringStartedReplacementCompletesSafely(t *testing
 	// Master replay after lost acknowledgement must succeed idempotently without a second restart.
 	if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil || XrayProcess() != after {
 		t.Fatalf("idempotent replay after lost ack failed or restarted core: %v", err)
+	}
+}
+
+func TestDepletionSlowAdmittedReceiverReplacesCoreAfterCallerTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	for _, tc := range []struct {
+		name            string
+		requireInactive bool
+	}{
+		{name: "modern_strict", requireInactive: true},
+		{name: "legacy_client_depletion", requireInactive: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const email = "slow-cutoff-real@test"
+			inbound, previous := setupDepletionCoreFixture(t, email)
+			disableClientInInbound(t, inbound, email)
+
+			db := database.GetDB()
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			const hook = "test:slow_get_xray_config_barrier"
+			if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == "inbounds" && remoteDepletionInFlight.Load() {
+					once.Do(func() {
+						close(entered)
+						<-release
+					})
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+				_ = db.Callback().Query().Remove(hook)
+			})
+
+			svc := &XrayService{}
+			shortCtx, cancelShort := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancelShort()
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- svc.dropDepletedSessionsContext(shortCtx, []string{email}, tc.requireInactive)
+			}()
+			<-entered
+			<-shortCtx.Done()
+
+			// Concurrent retry while admitted op is still working must fail fast without queuing.
+			if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); !errors.Is(err, ErrDepletionReceiverBusy) {
+				t.Fatalf("concurrent cutoff err = %v, want ErrDepletionReceiverBusy", err)
+			}
+
+			// Release barrier: admitted op completes core replacement despite expired caller context.
+			close(release)
+			if err := <-errCh; !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expired caller err = %v, want context.DeadlineExceeded", err)
+			}
+			after := XrayProcess()
+			if after == previous || previous.IsRunning() || after == nil || !after.IsRunning() {
+				t.Fatal("slow admitted receiver failed to replace core and cut depleted session after caller timeout")
+			}
+			if remoteDepletionInFlight.Load() {
+				t.Fatal("remoteDepletionInFlight remained set after slow completion")
+			}
+
+			// Subsequent strict retry confirms immediately without a second core replacement.
+			if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil {
+				t.Fatalf("post-cutoff strict retry err = %v", err)
+			}
+			if XrayProcess() != after {
+				t.Fatal("strict retry unnecessarily replaced already-converged core")
+			}
+		})
 	}
 }
 

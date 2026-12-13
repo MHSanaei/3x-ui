@@ -439,27 +439,30 @@ func TestDropDepletedSessionsEnvelopeCodes(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("fake xray core script requires POSIX shell")
 		}
-		t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+		binDir := t.TempDir()
+		t.Setenv("XUI_BIN_FOLDER", binDir)
 		t.Setenv("XUI_LOG_FOLDER", t.TempDir())
-		const fakeCore = "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo 'Xray 26.10.21'; exit 0; fi\ntrap 'exit 0' TERM INT\nwhile :; do sleep 1; done\n"
-		if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeCore), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(binDir, xray.GetBinaryName()), []byte(testxray.CoreScript("26.10.21", true)), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
+		db := database.GetDB()
+		apiPort := freeControllerTestPort(t)
+		if err := db.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Delete(&model.Setting{}).Error; err != nil {
 			t.Fatal(err)
 		}
-		port := ln.Addr().(*net.TCPAddr).Port
-		_ = ln.Close()
+		tpl := fmt.Sprintf(`{"api":{"services":["HandlerService","LoggerService","StatsService"],"tag":"api"},"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1"},"tag":"api"}],"outbounds":[{"protocol":"freedom","tag":"direct"}],"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}},"routing":{"rules":[{"inboundTag":["api"],"outboundTag":"api","type":"field"}]},"stats":{}}`, apiPort)
+		if err := db.Create(&model.Setting{Key: "xrayTemplateConfig", Value: tpl}).Error; err != nil {
+			t.Fatal(err)
+		}
 
 		const email = "still-active@example.test"
 		client := model.Client{Email: email, Enable: true, ID: "00000000-0000-4000-8000-000000000201"}
 		settingsRaw, _ := json.Marshal(map[string]any{"clients": []model.Client{client}, "decryption": "none"})
 		ib := &model.Inbound{
-			UserId: 1, Tag: "ctrl-depletion", Port: port, Enable: true, Protocol: model.VLESS,
+			UserId: 1, Tag: "ctrl-depletion", Port: freeControllerTestPort(t), Enable: true, Protocol: model.VLESS,
 			Settings: string(settingsRaw), StreamSettings: `{"network":"tcp"}`,
 		}
-		if err := database.GetDB().Create(ib).Error; err != nil {
+		if err := db.Create(ib).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := (&service.ClientService{}).SyncInbound(nil, ib.Id, []model.Client{client}); err != nil {
@@ -470,24 +473,35 @@ func TestDropDepletedSessionsEnvelopeCodes(t *testing.T) {
 			t.Fatalf("start fake core: %v", err)
 		}
 		t.Cleanup(func() { _ = xraySvc.StopXray() })
+		before := service.XrayProcess()
+		if before == nil || !before.IsRunning() {
+			t.Fatal("fake core did not start")
+		}
 
 		status, env := postCtx(t, t.Context(), "/panel/api/server/dropDepletedSessions", fmt.Sprintf(`{"guid":%q,"emails":[%q]}`, guid, email))
 		if status != http.StatusOK || env["success"] != false || env["code"] != wirecodec.DepletionDesiredStatePendingCode {
 			t.Fatalf("pending response = status %d %v, want code %s", status, env, wirecodec.DepletionDesiredStatePendingCode)
 		}
+		if service.XrayProcess() != before {
+			t.Fatal("pending cutoff unexpectedly replaced running core")
+		}
 
 		client.Enable = false
 		disabledRaw, _ := json.Marshal(map[string]any{"clients": []model.Client{client}, "decryption": "none"})
-		if err := database.GetDB().Model(ib).Update("settings", string(disabledRaw)).Error; err != nil {
+		if err := db.Model(ib).Update("settings", string(disabledRaw)).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", false).Error; err != nil {
+		if err := db.Model(&model.ClientRecord{}).Where("email = ?", email).Update("enable", false).Error; err != nil {
 			t.Fatal(err)
 		}
 
 		status, env = postCtx(t, t.Context(), "/panel/api/server/dropDepletedSessions", fmt.Sprintf(`{"guid":%q,"emails":[%q]}`, guid, email))
 		if status != http.StatusOK || env["success"] != true || env["code"] != nil {
 			t.Fatalf("confirmed response = status %d %v, want success without code", status, env)
+		}
+		after := service.XrayProcess()
+		if after == before || after == nil || !after.IsRunning() {
+			t.Fatal("confirmed cutoff did not replace running core")
 		}
 	})
 }
