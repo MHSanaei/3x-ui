@@ -1200,7 +1200,11 @@
       "fieldLimitHwid": "HWID 上限",
       "fieldAdTag": "廣告標籤",
       "fieldGroup": "分組",
-      "changes": "變更"
+      "changes": "變更",
+      "smproxyPlain": "Ordinary link",
+      "smproxyOpen": "Open SMProxy",
+      "smproxyError": "Could not create an encrypted SMProxy link. Retry; no plain link was substituted.",
+      "smproxyDisabled": "Enable SMProxy encrypted imports in Subscription settings to use crypt2."
     },
     "groups": {
       "name": "名稱",
@@ -2099,7 +2103,16 @@
       "wechatReportTime": "報告時間",
       "wechatReportTimeDesc": "使用 Cron 運算式或 @daily 等預設。",
       "wechatEvents": "事件警報",
-      "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。"
+      "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。",
+      "smproxyDetect": "SMProxy response headers",
+      "smproxyDetectHint": "Send selected headers only to requests whose User-Agent starts with SMProxy/. Does not impersonate another app or bypass HWID.",
+      "smproxyCrypt": "Allow encrypted SMProxy import links",
+      "smproxyCryptHint": "Plain import stays the default. Users may explicitly choose local crypt2; subscription URLs are never sent to an encryption service.",
+      "smproxyHeadersHint": "Add only the overrides you need. Remove a row to omit its header; an explicit empty/off value is preserved. Provider-restricted features require your own active Provider ID. Traffic and HWID statuses come from the panel, not these overrides.",
+      "smproxyHeaderName": "Header",
+      "smproxyHeaderValue": "Value",
+      "smproxyHeaderAdd": "Add header",
+      "smproxyDocumentation": "SMProxy header documentation"
     },
     "xray": {
       "save": "儲存",

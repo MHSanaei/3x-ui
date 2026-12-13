@@ -40,16 +40,18 @@ func parseInboundIdsQuery(raw string) []int {
 }
 
 type ClientController struct {
-	clientService  service.ClientService
-	inboundService service.InboundService
-	xrayService    service.XrayService
-	settingService service.SettingService
-	happGenerator  service.HappLinkGenerator
+	clientService    service.ClientService
+	inboundService   service.InboundService
+	xrayService      service.XrayService
+	settingService   service.SettingService
+	happGenerator    service.HappLinkGenerator
+	smproxyGenerator service.SMProxyLinkGenerator
 }
 
 func NewClientController(g *gin.RouterGroup) *ClientController {
 	a := &ClientController{}
 	a.happGenerator = service.NewHappService(&a.clientService, &a.settingService)
+	a.smproxyGenerator = service.NewSMProxyService(&a.clientService, &a.settingService)
 	a.initRouter(g)
 	return a
 }
@@ -71,6 +73,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/subLinks/lookup", a.lookupSubLinkIdentities)
 	g.GET("/links/:email", a.getClientLinks)
 	g.POST("/happLink/:id", a.generateHappLink)
+	g.POST("/smproxyLink/:id", a.generateSMProxyLink)
 
 	g.POST("/add", a.create)
 	g.POST("/renewalPreview", a.renewalPreview)

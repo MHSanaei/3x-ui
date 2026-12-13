@@ -70,6 +70,17 @@ describe('useClients query gating', () => {
     expect(result.current.subSettings.happLinkEnable).toBe(want);
   });
 
+  it.each([
+    ['missing', {}, false],
+    ['false', { subSMProxyLinkEnable: false }, false],
+    ['true', { subSMProxyLinkEnable: true }, true],
+  ])('maps a %s SMProxy gate to the import dialog setting', async (_name, defaults, want) => {
+    mockPanel(defaults);
+    const { result } = renderHook(() => useClients(), { wrapper: wrapperFor() });
+    await waitFor(() => expect(result.current.settingsReady).toBe(true));
+    expect(result.current.subSettings.subSMProxyLinkEnable).toBe(want);
+  });
+
   it('does not fetch the list until the page supplies a query', async () => {
     const pagedUrls = mockPanel({ pageSize: 25 });
     const { result } = renderHook(() => useClients(), { wrapper: wrapperFor() });

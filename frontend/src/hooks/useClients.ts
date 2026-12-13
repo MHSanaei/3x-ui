@@ -48,6 +48,7 @@ const JSON_HEADERS = { headers: { 'Content-Type': 'application/json' } } as cons
 interface SubSettings {
   enable: boolean;
   happLinkEnable: boolean;
+  subSMProxyLinkEnable: boolean;
   subURI: string;
   subJsonURI: string;
   subJsonEnable: boolean;
@@ -267,6 +268,7 @@ export function useClients(options: UseClientsOptions = {}) {
     () => ({
       enable: !!defaults.subEnable,
       happLinkEnable: defaults.happLinkEnable === true,
+      subSMProxyLinkEnable: defaults.subSMProxyLinkEnable === true,
       subURI: (defaults.subURI as string) || '',
       subJsonURI: (defaults.subJsonURI as string) || '',
       subJsonEnable: !!defaults.subJsonEnable,
@@ -277,6 +279,7 @@ export function useClients(options: UseClientsOptions = {}) {
     [
       defaults.subEnable,
       defaults.happLinkEnable,
+      defaults.subSMProxyLinkEnable,
       defaults.subURI,
       defaults.subJsonURI,
       defaults.subJsonEnable,

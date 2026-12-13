@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/smproxy"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
@@ -255,6 +257,12 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		SubIncyRoutingRules = ""
 	}
 
+	smproxyCfg := SMProxyConfig{}
+	smproxyCfg.AutoDetect, _ = s.settingService.GetSubSMProxyAutoDetect()
+	smproxyCfg.LinkEnable, _ = s.settingService.GetSubSMProxyLinkEnable()
+	if raw, err := s.settingService.GetSubSMProxyHeaders(); err == nil {
+		smproxyCfg.Headers, _ = smproxy.ParseHeaders(raw)
+	}
 	happCfg := HappConfig{}
 	happCfg.AutoDetect, _ = s.settingService.GetSubHappAutoDetect()
 	happCfg.ProviderId, _ = s.settingService.GetSubHappProviderId()
@@ -398,6 +406,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 		WithSUBHideSettings(SubHideSettings),
 		WithSUBHappConfig(happCfg),
 		WithSUBIncyConfig(incyCfg),
+		WithSUBSMProxyConfig(smproxyCfg),
 		WithSUBIncyEnableRouting(SubIncyEnableRouting),
 		WithSUBIncyRoutingRules(SubIncyRoutingRules),
 		WithSUBRateLimit(subRateLimiterInst, subRateTrustedCIDRs),

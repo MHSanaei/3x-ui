@@ -45,12 +45,16 @@ export interface SubAppSource {
   subUrl: string;
   sId: string;
   subTitle: string;
+  smproxyEncryptedLink?: string;
+  smproxyCryptSelected?: boolean;
 }
 
 export function buildSubApps({
   subUrl,
   sId,
   subTitle,
+  smproxyEncryptedLink,
+  smproxyCryptSelected,
 }: SubAppSource): Record<AppPlatform, SubApp[]> {
   const encSub = encodeURIComponent(subUrl);
   const profileName = encodeURIComponent(subTitle || sId);
@@ -64,6 +68,10 @@ export function buildSubApps({
     url: `sing-box://import-remote-profile?url=${encSub}#${profileName}`,
   };
   const v2raytun = { name: 'V2RayTun', url: `v2raytun://import/${subUrl}` };
+  const smproxy = {
+    name: 'SMProxy',
+    url: smproxyCryptSelected ? smproxyEncryptedLink || '' : `smproxy://add?url=${encSub}`,
+  };
   const happ = { name: 'Happ', url: `happ://add/${subUrl}` };
   const incy = { name: 'Incy', url: `incy://add/${subUrl}` };
   const rocketSource = `${subUrl}${subUrl.includes('?') ? '&' : '?'}flag=shadowrocket`;
@@ -77,6 +85,7 @@ export function buildSubApps({
       v2raytun,
       happ,
       incy,
+      smproxy,
     ],
     ios: [
       {
@@ -88,6 +97,7 @@ export function buildSubApps({
       v2raytun,
       happ,
       incy,
+      smproxy,
     ],
   };
 }

@@ -20,6 +20,7 @@ import { catTabLabel } from './catTabLabel';
 import { sanitizePath, normalizePath } from './uriPath';
 import HappSettingsContent from './HappSettingsContent';
 import IncySettingsContent from './IncySettingsContent';
+import SMProxySettingsContent from './SMProxySettingsContent';
 import { remoteSourceBadge } from './subscriptionShared';
 
 interface SubscriptionGeneralTabProps {
@@ -40,12 +41,23 @@ export default function SubscriptionGeneralTab({
   const { isMobile } = useMediaQuery();
   // Keep the URL semantic while mapping to the legacy numeric key used by these inner tabs.
   const initialTab =
-    searchParams.get('subscriptionTab') === 'happ' ? HAPP_SETTINGS_TAB : PANEL_SETTINGS_TAB;
+    searchParams.get('subscriptionTab') === 'smproxy'
+      ? 'smproxy'
+      : searchParams.get('subscriptionTab') === 'happ'
+        ? HAPP_SETTINGS_TAB
+        : PANEL_SETTINGS_TAB;
 
   return (
     <Tabs
       defaultActiveKey={initialTab}
       items={[
+        {
+          key: 'smproxy',
+          label: catTabLabel(<CompassOutlined aria-hidden />, 'SMProxy', isMobile),
+          children: (
+            <SMProxySettingsContent allSetting={allSetting} updateSetting={updateSetting} />
+          ),
+        },
         {
           key: '1',
           label: catTabLabel(

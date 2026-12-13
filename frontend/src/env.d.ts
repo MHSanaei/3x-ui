@@ -12,6 +12,9 @@ interface SubPageData {
   expire?: string | number;
   lastOnline?: string | number;
   subUrl?: string;
+  smproxyLinkEnable?: boolean;
+  smproxyEncryptedLink?: string;
+  smproxyCryptSelected?: boolean;
   subJsonUrl?: string;
   subClashUrl?: string;
   subFormat?: 'raw' | 'json' | 'clash';

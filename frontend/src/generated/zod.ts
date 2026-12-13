@@ -201,6 +201,9 @@ export const AllSettingSchema = z.object({
   subRateLimit: z.number().int().min(1).max(1000),
   subRateLimitEnable: z.boolean(),
   subRoutingRules: z.string(),
+  subSMProxyAutoDetect: z.boolean(),
+  subSMProxyHeaders: z.string(),
+  subSMProxyLinkEnable: z.boolean(),
   subShowIdentityOnAllLinks: z.boolean(),
   subSupportUrl: z.string(),
   subThemeDir: z.string(),
@@ -419,6 +422,9 @@ export const AllSettingViewSchema = z.object({
   subRateLimit: z.number().int().min(1).max(1000),
   subRateLimitEnable: z.boolean(),
   subRoutingRules: z.string(),
+  subSMProxyAutoDetect: z.boolean(),
+  subSMProxyHeaders: z.string(),
+  subSMProxyLinkEnable: z.boolean(),
   subShowIdentityOnAllLinks: z.boolean(),
   subSupportUrl: z.string(),
   subThemeDir: z.string(),
@@ -1697,6 +1703,11 @@ export const RemoteInboundOptionSchema = z.object({
   tag: z.string(),
 });
 export type RemoteInboundOption = z.infer<typeof RemoteInboundOptionSchema>;
+
+export const SMProxyLinkResultSchema = z.object({
+  encryptedLink: z.string(),
+});
+export type SMProxyLinkResult = z.infer<typeof SMProxyLinkResultSchema>;
 
 export const ServerSettingsSchema = z.object({
   clientAllowedIPs: z.string().optional(),

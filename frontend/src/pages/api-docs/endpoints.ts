@@ -2595,6 +2595,14 @@ export const sections: readonly Section[] = [
         responseSchema: 'HappLinkResult',
       },
       {
+        method: 'POST',
+        path: '/panel/api/clients/smproxyLink/:id',
+        summary:
+          'Generate a fresh local SMProxy crypt2 import URL when explicitly enabled in settings. Requires the existing panel session or bearer authentication. Rechecks the current client subscription source and gate after encryption; no external service, plaintext fallback or response caching.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Stable client record ID.' }],
+        responseSchema: 'SMProxyLinkResult',
+      },
+      {
         method: 'GET',
         path: '/panel/api/clients/links/:email',
         summary:

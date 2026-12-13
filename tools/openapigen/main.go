@@ -122,6 +122,7 @@ func run(root, outDir string) error {
 				"NetworkTrafficSelection",
 				"Status",
 				"HappLinkResult",
+				"SMProxyLinkResult",
 				"ClientSlim",
 				"ClientNodeApplyResponse",
 				"ClientNodeApplyOutcome",

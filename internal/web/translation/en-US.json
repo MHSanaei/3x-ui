@@ -1200,7 +1200,11 @@
       "fieldLimitHwid": "HWID limit",
       "fieldAdTag": "Ad tag",
       "fieldGroup": "Group",
-      "changes": "Changes"
+      "changes": "Changes",
+      "smproxyPlain": "Ordinary link",
+      "smproxyOpen": "Open SMProxy",
+      "smproxyError": "Could not create an encrypted SMProxy link. Retry; no plain link was substituted.",
+      "smproxyDisabled": "Enable SMProxy encrypted imports in Subscription settings to use crypt2."
     },
     "groups": {
       "name": "Name",
@@ -2226,7 +2230,16 @@
       "wechatReportTime": "Report schedule",
       "wechatReportTimeDesc": "Use a cron expression or a preset such as @daily.",
       "wechatEvents": "Event alerts",
-      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds."
+      "wechatEventsDesc": "Choose which panel events send WeChat notifications and set the alert thresholds.",
+      "smproxyDetect": "SMProxy response headers",
+      "smproxyDetectHint": "Send selected headers only to requests whose User-Agent starts with SMProxy/. Does not impersonate another app or bypass HWID.",
+      "smproxyCrypt": "Allow encrypted SMProxy import links",
+      "smproxyCryptHint": "Plain import stays the default. Users may explicitly choose local crypt2; subscription URLs are never sent to an encryption service.",
+      "smproxyHeadersHint": "Add only the overrides you need. Remove a row to omit its header; an explicit empty/off value is preserved. Provider-restricted features require your own active Provider ID. Traffic and HWID statuses come from the panel, not these overrides.",
+      "smproxyHeaderName": "Header",
+      "smproxyHeaderValue": "Value",
+      "smproxyHeaderAdd": "Add header",
+      "smproxyDocumentation": "SMProxy header documentation"
     },
     "xray": {
       "save": "Save",

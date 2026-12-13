@@ -53,6 +53,9 @@ export class AllSetting {
   twoFactorToken = '';
   xrayTemplateConfig = '';
   happLinkEnable = false;
+  subSMProxyAutoDetect = false;
+  subSMProxyLinkEnable = false;
+  subSMProxyHeaders = '[]';
   subEnable = true;
   subJsonEnable = false;
   subJsonAutoDetect = false;

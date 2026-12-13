@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Segmented } from 'antd';
+import { Alert, Button, Segmented } from 'antd';
 import { AndroidOutlined, AppleOutlined } from '@ant-design/icons';
 
 import { APP_ICONS } from './appIcons';
@@ -49,7 +49,31 @@ export default function SubAppsTab({ apps, initialPlatform, onOpen }: SubAppsTab
           <div key={app.name} className="sub-row">
             <AppIcon name={app.name} />
             <span className="sub-app-name">{app.name}</span>
-            <Button type="primary" size="small" onClick={() => onOpen(app.url)}>
+            {app.name === 'SMProxy' &&
+            (window.__SUB_PAGE_DATA__?.smproxyLinkEnable ||
+              window.__SUB_PAGE_DATA__?.smproxyCryptSelected) ? (
+              <Button
+                size="small"
+                onClick={() => {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set('html', '1');
+                  if (window.__SUB_PAGE_DATA__?.smproxyCryptSelected)
+                    url.searchParams.delete('smproxy');
+                  else url.searchParams.set('smproxy', 'crypt2');
+                  window.location.href = url.href;
+                }}
+              >
+                {window.__SUB_PAGE_DATA__?.smproxyCryptSelected
+                  ? t('pages.clients.smproxyPlain')
+                  : 'crypt2'}
+              </Button>
+            ) : null}
+            {app.name === 'SMProxy' &&
+            window.__SUB_PAGE_DATA__?.smproxyCryptSelected &&
+            !app.url ? (
+              <Alert type="error" title={t('pages.clients.smproxyError')} />
+            ) : null}
+            <Button disabled={!app.url} type="primary" size="small" onClick={() => onOpen(app.url)}>
               {t('add')}
             </Button>
           </div>

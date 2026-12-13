@@ -177,6 +177,9 @@ export interface AllSetting {
   subRateLimit: number;
   subRateLimitEnable: boolean;
   subRoutingRules: string;
+  subSMProxyAutoDetect: boolean;
+  subSMProxyHeaders: string;
+  subSMProxyLinkEnable: boolean;
   subShowIdentityOnAllLinks: boolean;
   subSupportUrl: string;
   subThemeDir: string;
@@ -394,6 +397,9 @@ export interface AllSettingView {
   subRateLimit: number;
   subRateLimitEnable: boolean;
   subRoutingRules: string;
+  subSMProxyAutoDetect: boolean;
+  subSMProxyHeaders: string;
+  subSMProxyLinkEnable: boolean;
   subShowIdentityOnAllLinks: boolean;
   subSupportUrl: string;
   subThemeDir: string;
@@ -1567,6 +1573,10 @@ export interface RemoteInboundOption {
   protocol: Protocol;
   remark: string;
   tag: string;
+}
+
+export interface SMProxyLinkResult {
+  encryptedLink: string;
 }
 
 export interface ServerSettings {

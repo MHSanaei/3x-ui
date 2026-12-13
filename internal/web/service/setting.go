@@ -22,6 +22,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/smproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
@@ -122,6 +123,9 @@ var defaultValueMap = map[string]string{
 	"wechatMemory":                "80",
 	"twoFactorEnable":             "false",
 	"twoFactorToken":              "",
+	"subSMProxyAutoDetect":        "false",
+	"subSMProxyLinkEnable":        "false",
+	"subSMProxyHeaders":           "[]",
 	"happLinkEnable":              "false",
 	"subEnable":                   "true",
 	"subJsonEnable":               "false",
@@ -1873,6 +1877,9 @@ type SecretClears struct {
 }
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears SecretClears) error {
+	if _, err := smproxy.ParseHeaders(allSetting.SubSMProxyHeaders); err != nil {
+		return err
+	}
 	preserveTrafficSelection := allSetting.NetworkTrafficMode == ""
 	if seconds := allSetting.TrafficInformInterval; seconds != 0 && !validExternalTrafficInformInterval(seconds) {
 		return errors.New("external traffic inform interval must be between 5 and 3600 seconds")
@@ -2270,24 +2277,25 @@ func (s *SettingService) GetPanelSubscriptionLinks(host string) (PanelSubscripti
 func (s *SettingService) GetDefaultSettings(host string) (any, error) {
 	type settingFunc func() (any, error)
 	settings := map[string]settingFunc{
-		"expireDiff":       func() (any, error) { return s.GetExpireDiff() },
-		"trafficDiff":      func() (any, error) { return s.GetTrafficDiff() },
-		"pageSize":         func() (any, error) { return s.GetPageSize() },
-		"defaultCert":      func() (any, error) { return s.GetCertFile() },
-		"defaultKey":       func() (any, error) { return s.GetKeyFile() },
-		"tgBotEnable":      func() (any, error) { return s.GetTgbotEnabled() },
-		"subThemeDir":      func() (any, error) { return s.GetSubThemeDir() },
-		"happLinkEnable":   func() (any, error) { return s.GetHappLinkEnable() },
-		"subClashEnable":   func() (any, error) { return s.GetSubClashEnable() },
-		"subTitle":         func() (any, error) { return s.GetSubTitle() },
-		"subClashURI":      func() (any, error) { return s.GetSubClashURI() },
-		"datepicker":       func() (any, error) { return s.GetDatepicker() },
-		"ipLimitEnable":    func() (any, error) { return s.GetIpLimitEnable() },
-		"accessLogEnable":  func() (any, error) { return s.GetAccessLogEnable() },
-		"webDomain":        func() (any, error) { return s.GetWebDomain() },
-		"subDomain":        func() (any, error) { return s.GetSubDomain() },
-		"devChannelEnable": func() (any, error) { return s.GetDevChannelEnable() },
-		"isDevBuild":       func() (any, error) { return config.IsDevBuild(), nil },
+		"expireDiff":           func() (any, error) { return s.GetExpireDiff() },
+		"trafficDiff":          func() (any, error) { return s.GetTrafficDiff() },
+		"pageSize":             func() (any, error) { return s.GetPageSize() },
+		"defaultCert":          func() (any, error) { return s.GetCertFile() },
+		"defaultKey":           func() (any, error) { return s.GetKeyFile() },
+		"tgBotEnable":          func() (any, error) { return s.GetTgbotEnabled() },
+		"subThemeDir":          func() (any, error) { return s.GetSubThemeDir() },
+		"subSMProxyLinkEnable": func() (any, error) { return s.GetSubSMProxyLinkEnable() },
+		"happLinkEnable":       func() (any, error) { return s.GetHappLinkEnable() },
+		"subClashEnable":       func() (any, error) { return s.GetSubClashEnable() },
+		"subTitle":             func() (any, error) { return s.GetSubTitle() },
+		"subClashURI":          func() (any, error) { return s.GetSubClashURI() },
+		"datepicker":           func() (any, error) { return s.GetDatepicker() },
+		"ipLimitEnable":        func() (any, error) { return s.GetIpLimitEnable() },
+		"accessLogEnable":      func() (any, error) { return s.GetAccessLogEnable() },
+		"webDomain":            func() (any, error) { return s.GetWebDomain() },
+		"subDomain":            func() (any, error) { return s.GetSubDomain() },
+		"devChannelEnable":     func() (any, error) { return s.GetDevChannelEnable() },
+		"isDevBuild":           func() (any, error) { return config.IsDevBuild(), nil },
 	}
 
 	result := make(map[string]any)
@@ -2350,4 +2358,16 @@ func (s *SettingService) GetFactoryDefaults() map[string]string {
 		}
 	}
 	return result
+}
+
+func (s *SettingService) GetSubSMProxyAutoDetect() (bool, error) {
+	return s.getBool("subSMProxyAutoDetect")
+}
+
+func (s *SettingService) GetSubSMProxyLinkEnable() (bool, error) {
+	return s.getBool("subSMProxyLinkEnable")
+}
+
+func (s *SettingService) GetSubSMProxyHeaders() (string, error) {
+	return s.getString("subSMProxyHeaders")
 }

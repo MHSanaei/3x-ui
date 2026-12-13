@@ -165,6 +165,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "subRateLimit": 1,
     "subRateLimitEnable": false,
     "subRoutingRules": "",
+    "subSMProxyAutoDetect": false,
+    "subSMProxyHeaders": "",
+    "subSMProxyLinkEnable": false,
     "subShowIdentityOnAllLinks": false,
     "subSupportUrl": "",
     "subThemeDir": "",
@@ -381,6 +384,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "subRateLimit": 1,
     "subRateLimitEnable": false,
     "subRoutingRules": "",
+    "subSMProxyAutoDetect": false,
+    "subSMProxyHeaders": "",
+    "subSMProxyLinkEnable": false,
     "subShowIdentityOnAllLinks": false,
     "subSupportUrl": "",
     "subThemeDir": "",
@@ -1856,6 +1862,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "protocol": "vless",
     "remark": "VLESS-443",
     "tag": "in-443"
+  },
+  "SMProxyLinkResult": {
+    "encryptedLink": "smproxy://crypt2/example"
   },
   "ServerSettings": {
     "clientAllowedIPs": "",

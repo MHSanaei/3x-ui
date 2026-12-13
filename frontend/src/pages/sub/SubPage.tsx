@@ -58,7 +58,13 @@ const heroData = {
   datepicker: subData.datepicker || 'gregorian',
 };
 
-const apps = buildSubApps({ subUrl, sId, subTitle });
+const apps = buildSubApps({
+  subUrl,
+  sId,
+  subTitle,
+  smproxyEncryptedLink: subData.smproxyEncryptedLink,
+  smproxyCryptSelected: subData.smproxyCryptSelected,
+});
 const initialPlatform = detectPlatform(navigator.userAgent);
 const RTL_LANGUAGES = new Set(['fa-IR', 'ar-EG']);
 

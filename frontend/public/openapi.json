@@ -566,6 +566,16 @@
           "subRoutingRules": {
             "type": "string"
           },
+          "subSMProxyAutoDetect": {
+            "description": "SMProxy integration is opt-in; untouched panels emit no SMProxy overrides.",
+            "type": "boolean"
+          },
+          "subSMProxyHeaders": {
+            "type": "string"
+          },
+          "subSMProxyLinkEnable": {
+            "type": "boolean"
+          },
           "subShowIdentityOnAllLinks": {
             "type": "boolean"
           },
@@ -866,6 +876,9 @@
           "subRateLimit",
           "subRateLimitEnable",
           "subRoutingRules",
+          "subSMProxyAutoDetect",
+          "subSMProxyHeaders",
+          "subSMProxyLinkEnable",
           "subShowIdentityOnAllLinks",
           "subSupportUrl",
           "subThemeDir",
@@ -1479,6 +1492,16 @@
           "subRoutingRules": {
             "type": "string"
           },
+          "subSMProxyAutoDetect": {
+            "description": "SMProxy integration is opt-in; untouched panels emit no SMProxy overrides.",
+            "type": "boolean"
+          },
+          "subSMProxyHeaders": {
+            "type": "string"
+          },
+          "subSMProxyLinkEnable": {
+            "type": "boolean"
+          },
           "subShowIdentityOnAllLinks": {
             "type": "boolean"
           },
@@ -1789,6 +1812,9 @@
           "subRateLimit",
           "subRateLimitEnable",
           "subRoutingRules",
+          "subSMProxyAutoDetect",
+          "subSMProxyHeaders",
+          "subSMProxyLinkEnable",
           "subShowIdentityOnAllLinks",
           "subSupportUrl",
           "subThemeDir",
@@ -6943,6 +6969,18 @@
           "protocol",
           "remark",
           "tag"
+        ],
+        "type": "object"
+      },
+      "SMProxyLinkResult": {
+        "properties": {
+          "encryptedLink": {
+            "example": "smproxy://crypt2/example",
+            "type": "string"
+          }
+        },
+        "required": [
+          "encryptedLink"
         ],
         "type": "object"
       },
@@ -17378,6 +17416,55 @@
                   "success": true,
                   "obj": {
                     "encryptedLink": "happ://crypt5/example"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/clients/smproxyLink/{id}": {
+      "post": {
+        "tags": [
+          "Clients"
+        ],
+        "summary": "Generate a fresh local SMProxy crypt2 import URL when explicitly enabled in settings. Requires the existing panel session or bearer authentication. Rechecks the current client subscription source and gate after encryption; no external service, plaintext fallback or response caching.",
+        "operationId": "post_panel_api_clients_smproxyLink_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Stable client record ID.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/SMProxyLinkResult"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "encryptedLink": "smproxy://crypt2/example"
                   }
                 }
               }

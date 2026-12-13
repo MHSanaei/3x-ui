@@ -1,3 +1,4 @@
+import SMProxyImportPanel from './SMProxyImportPanel';
 import { useClientWireguardDevices } from '@/hooks/useClientWireguardDevices';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,6 +31,7 @@ import type { HostRecord } from '@/schemas/api/host';
 interface SubSettings {
   enable: boolean;
   happLinkEnable?: boolean;
+  subSMProxyLinkEnable?: boolean;
   subURI: string;
   subJsonURI: string;
   subJsonEnable: boolean;
@@ -436,6 +438,20 @@ function ClientQrModalContent({
         ),
       });
     }
+    if (subLink && clientId)
+      out.push({
+        key: 'smproxy',
+        label: 'SMProxy',
+        children: (
+          <SMProxyImportPanel
+            key={`${clientId}\0${subLink}\0${subSettings.subSMProxyLinkEnable ? '1' : '0'}\0${open}`}
+            open={open}
+            clientId={clientId}
+            source={subLink}
+            enabled={subSettings.subSMProxyLinkEnable === true}
+          />
+        ),
+      });
     if (subJsonLink) {
       out.push({
         key: 'subJson',
@@ -533,6 +549,9 @@ function ClientQrModalContent({
     return out;
   }, [
     subLink,
+    open,
+    clientId,
+    subSettings.subSMProxyLinkEnable,
     subJsonLink,
     variant,
     happLink,

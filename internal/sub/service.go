@@ -3416,32 +3416,35 @@ func searchHost(headers any) string {
 // PageData is a view model for subpage.html
 // PageData contains data for rendering the subscription information page.
 type PageData struct {
-	Host          string
-	BasePath      string
-	SId           string
-	Enabled       bool
-	IsOnline      bool
-	Download      string
-	Upload        string
-	Total         string
-	Used          string
-	Remained      string
-	Expire        int64
-	LastOnline    int64
-	Datepicker    string
-	DownloadByte  int64
-	UploadByte    int64
-	TotalByte     int64
-	SubUrl        string
-	SubJsonUrl    string
-	SubClashUrl   string
-	Format        string
-	SubTitle      string
-	SubSupportUrl string
-	SubAnnounce   string
-	Result        []string
-	Emails        []string
-	LinkRemarks   []string
+	SMProxyLinkEnable    bool
+	SMProxyEncryptedLink string
+	SMProxyCryptSelected bool
+	Host                 string
+	BasePath             string
+	SId                  string
+	Enabled              bool
+	IsOnline             bool
+	Download             string
+	Upload               string
+	Total                string
+	Used                 string
+	Remained             string
+	Expire               int64
+	LastOnline           int64
+	Datepicker           string
+	DownloadByte         int64
+	UploadByte           int64
+	TotalByte            int64
+	SubUrl               string
+	SubJsonUrl           string
+	SubClashUrl          string
+	Format               string
+	SubTitle             string
+	SubSupportUrl        string
+	SubAnnounce          string
+	Result               []string
+	Emails               []string
+	LinkRemarks          []string
 }
 
 // ResolveRequest extracts scheme, host, and header information from an HTTP request.

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/smproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/cronspec"
 )
@@ -171,6 +172,11 @@ type AllSetting struct {
 	SubThemeDir           string `json:"subThemeDir" form:"subThemeDir"`
 	SubHideSettings       bool   `json:"subHideSettings" form:"subHideSettings"`
 
+	// SMProxy integration is opt-in; untouched panels emit no SMProxy overrides.
+	SubSMProxyAutoDetect bool   `json:"subSMProxyAutoDetect" form:"subSMProxyAutoDetect"`
+	SubSMProxyLinkEnable bool   `json:"subSMProxyLinkEnable" form:"subSMProxyLinkEnable"`
+	SubSMProxyHeaders    string `json:"subSMProxyHeaders" form:"subSMProxyHeaders"`
+
 	// Happ client customization settings (app-management / routing / UX).
 	SubHappAutoDetect          bool   `json:"subHappAutoDetect" form:"subHappAutoDetect"`
 	SubHappProviderId          string `json:"subHappProviderId" form:"subHappProviderId"`
@@ -330,6 +336,9 @@ func normalizeDomain(name, value string) (string, error) {
 }
 
 func (s *AllSetting) CheckValid() error {
+	if _, err := smproxy.ParseHeaders(s.SubSMProxyHeaders); err != nil {
+		return err
+	}
 	for _, d := range []struct {
 		name  string
 		value *string

@@ -540,6 +540,16 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRoutingRules": {
         "type": "string"
       },
+      "subSMProxyAutoDetect": {
+        "description": "SMProxy integration is opt-in; untouched panels emit no SMProxy overrides.",
+        "type": "boolean"
+      },
+      "subSMProxyHeaders": {
+        "type": "string"
+      },
+      "subSMProxyLinkEnable": {
+        "type": "boolean"
+      },
       "subShowIdentityOnAllLinks": {
         "type": "boolean"
       },
@@ -840,6 +850,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRateLimit",
       "subRateLimitEnable",
       "subRoutingRules",
+      "subSMProxyAutoDetect",
+      "subSMProxyHeaders",
+      "subSMProxyLinkEnable",
       "subShowIdentityOnAllLinks",
       "subSupportUrl",
       "subThemeDir",
@@ -1453,6 +1466,16 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRoutingRules": {
         "type": "string"
       },
+      "subSMProxyAutoDetect": {
+        "description": "SMProxy integration is opt-in; untouched panels emit no SMProxy overrides.",
+        "type": "boolean"
+      },
+      "subSMProxyHeaders": {
+        "type": "string"
+      },
+      "subSMProxyLinkEnable": {
+        "type": "boolean"
+      },
       "subShowIdentityOnAllLinks": {
         "type": "boolean"
       },
@@ -1763,6 +1786,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "subRateLimit",
       "subRateLimitEnable",
       "subRoutingRules",
+      "subSMProxyAutoDetect",
+      "subSMProxyHeaders",
+      "subSMProxyLinkEnable",
       "subShowIdentityOnAllLinks",
       "subSupportUrl",
       "subThemeDir",
@@ -6917,6 +6943,18 @@ export const SCHEMAS: Record<string, unknown> = {
       "protocol",
       "remark",
       "tag"
+    ],
+    "type": "object"
+  },
+  "SMProxyLinkResult": {
+    "properties": {
+      "encryptedLink": {
+        "example": "smproxy://crypt2/example",
+        "type": "string"
+      }
+    },
+    "required": [
+      "encryptedLink"
     ],
     "type": "object"
   },

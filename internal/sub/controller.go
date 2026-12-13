@@ -22,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/smproxy"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -69,6 +70,7 @@ type SUBController struct {
 	subHideSettings     bool
 	happConfig          HappConfig
 	incyConfig          IncyConfig
+	smproxyConfig       SMProxyConfig
 
 	subIncyEnableRouting bool
 	subIncyRoutingRules  string
@@ -138,6 +140,7 @@ type subControllerConfig struct {
 	subHideSettings  bool
 	happConfig       HappConfig
 	incyConfig       IncyConfig
+	smproxyConfig    SMProxyConfig
 
 	subIncyEnableRouting bool
 	subIncyRoutingRules  string
@@ -289,6 +292,10 @@ func WithSUBHappConfig(value HappConfig) SUBControllerOption {
 	return func(config *subControllerConfig) { config.happConfig = value }
 }
 
+func WithSUBSMProxyConfig(value SMProxyConfig) SUBControllerOption {
+	return func(config *subControllerConfig) { config.smproxyConfig = value }
+}
+
 func WithSUBIncyConfig(value IncyConfig) SUBControllerOption {
 	return func(config *subControllerConfig) { config.incyConfig = value }
 }
@@ -334,6 +341,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		subHideSettings:     config.subHideSettings,
 		happConfig:          config.happConfig,
 		incyConfig:          config.incyConfig,
+		smproxyConfig:       config.smproxyConfig,
 
 		subIncyEnableRouting: config.subIncyEnableRouting,
 		subIncyRoutingRules:  config.subIncyRoutingRules,
@@ -485,6 +493,11 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
+	page.SMProxyLinkEnable = a.smproxyConfig.LinkEnable
+	page.SMProxyCryptSelected = c.Query("smproxy") == "crypt2"
+	if page.SMProxyCryptSelected && page.SMProxyLinkEnable {
+		page.SMProxyEncryptedLink, _ = smproxy.EncryptImportURL(page.SubUrl)
+	}
 	return page, true
 }
 
@@ -547,7 +560,7 @@ func (a *SUBController) subs(c *gin.Context) {
 	subReq.fetchObservation = a.fetchCursors.observe(subId)
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = true
-	subReq.omitServerDescription = !IsHappClient(userAgent) && !IsIncyClient(userAgent)
+	subReq.omitServerDescription = !IsHappClient(userAgent) && !IsIncyClient(userAgent) && !IsSMProxyClient(userAgent)
 	subReq.ss2022Base64Userinfo = IsShadowrocketClient(userAgent)
 	subs, _, _, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
@@ -739,31 +752,34 @@ func (a *SUBController) subPageContext(page PageData) map[string]any {
 	updateHours, _ := strconv.Atoi(subUpdates)
 
 	return map[string]any{
-		"sId":           page.SId,
-		"enabled":       page.Enabled,
-		"isOnline":      page.IsOnline,
-		"download":      page.Download,
-		"upload":        page.Upload,
-		"total":         page.Total,
-		"used":          page.Used,
-		"remained":      page.Remained,
-		"expire":        page.Expire,
-		"lastOnline":    page.LastOnline,
-		"downloadByte":  page.DownloadByte,
-		"uploadByte":    page.UploadByte,
-		"totalByte":     page.TotalByte,
-		"subUrl":        page.SubUrl,
-		"subJsonUrl":    page.SubJsonUrl,
-		"subClashUrl":   page.SubClashUrl,
-		"subFormat":     page.Format,
-		"subTitle":      page.SubTitle,
-		"subSupportUrl": page.SubSupportUrl,
-		"subUpdates":    updateHours,
-		"links":         page.Result,
-		"emails":        page.Emails,
-		"linkRemarks":   page.LinkRemarks,
-		"datepicker":    datepicker,
-		"announce":      page.SubAnnounce,
+		"sId":                  page.SId,
+		"enabled":              page.Enabled,
+		"isOnline":             page.IsOnline,
+		"download":             page.Download,
+		"upload":               page.Upload,
+		"total":                page.Total,
+		"used":                 page.Used,
+		"remained":             page.Remained,
+		"expire":               page.Expire,
+		"lastOnline":           page.LastOnline,
+		"downloadByte":         page.DownloadByte,
+		"uploadByte":           page.UploadByte,
+		"totalByte":            page.TotalByte,
+		"subUrl":               page.SubUrl,
+		"smproxyLinkEnable":    page.SMProxyLinkEnable,
+		"smproxyEncryptedLink": page.SMProxyEncryptedLink,
+		"smproxyCryptSelected": page.SMProxyCryptSelected,
+		"subJsonUrl":           page.SubJsonUrl,
+		"subClashUrl":          page.SubClashUrl,
+		"subFormat":            page.Format,
+		"subTitle":             page.SubTitle,
+		"subSupportUrl":        page.SubSupportUrl,
+		"subUpdates":           updateHours,
+		"links":                page.Result,
+		"emails":               page.Emails,
+		"linkRemarks":          page.LinkRemarks,
+		"datepicker":           datepicker,
+		"announce":             page.SubAnnounce,
 	}
 }
 
@@ -1059,4 +1075,5 @@ func (a *SUBController) ApplyCommonHeaders(
 
 	ApplyHappHeaders(c, a.happConfig, happManaged)
 	ApplyIncyHeaders(c, a.incyConfig, a.incyConfig.AutoDetect && incyClient)
+	ApplySMProxyHeaders(c, a.smproxyConfig)
 }
