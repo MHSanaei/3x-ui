@@ -1,3 +1,7 @@
+.clients-page .ant-table-tbody > tr > td.client-actions-cell {
+  padding-inline: 4px;
+}
+
 .clients-page .ant-pagination-options-size-changer,
 .clients-page .ant-pagination-options-size-changer .ant-select-selector {
   min-width: 100px;

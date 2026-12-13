@@ -422,3 +422,26 @@ export const DesktopLayoutFitRTL: Story = {
     await assertTableFitsWithoutOverflow(canvasElement);
   },
 };
+
+export const MobileCloneMenu: Story = {
+  parameters: {
+    a11y: { context: '.ant-dropdown-menu' },
+    layout: 'fullscreen',
+    viewport: {
+      options: { mobile390: { name: 'Mobile 390', styles: { width: '390px', height: '844px' } } },
+    },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false } },
+  beforeEach: () => mockWorstCaseClientsApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const email = await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    const card = email.closest<HTMLElement>('.client-card');
+    expect(card).not.toBeNull();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+    await userEvent.click(within(card!).getByRole('button', { name: /^more$/i }));
+    const body = within(canvasElement.ownerDocument.body);
+    const clone = await body.findByRole('menuitem', { name: 'Clone' });
+    await waitFor(() => expect(clone).toBeVisible());
+  },
+};

@@ -25,11 +25,8 @@ interface ClientRowActionsProps {
   onDelete: (email: string) => void;
 }
 
-// Six Tooltip-wrapped buttons per row, none of which depend on traffic. Left
-// inline they re-ran rc-tooltip's alignment machinery for every visible row on
-// every traffic push — 150 Tooltips on a 25-row page, five seconds apart.
-// Keyed on the email rather than the row object, because a push replaces the row
-// object of every client whose counters moved; the page resolves the live row.
+// Keep actions keyed by email so traffic pushes do not realign every row tooltip.
+// The page resolves the live row when an operator invokes an action.
 export const ClientRowActions = memo(function ClientRowActions({
   email,
   onShowQr,
@@ -41,7 +38,7 @@ export const ClientRowActions = memo(function ClientRowActions({
 }: ClientRowActionsProps) {
   const { t } = useTranslation();
   return (
-    <Space size={4}>
+    <Space size={0}>
       <Tooltip title={t('pages.clients.qrCode')}>
         <Button
           size="small"

@@ -238,14 +238,9 @@ export function resolveTotalBytes(
   return gbToBytes(displayedGB);
 }
 
-// Carries over what describes how a client is used (limits, expiry, renewal,
-// group, flow, inbound attachments). Identity, credentials, keys, the Telegram id
-// and per-client addresses are left to the fresh values the form generates.
-function cloneSeed(
-  source: ClientRecord,
-  inboundIds: number[],
-  externalLinks: ExternalLink[],
-): Partial<Values> {
+const MTPROTO_AD_TAG = /^[0-9a-fA-F]{32}$/;
+
+function clientPolicySeed(source: ClientRecord, attachedIds: number[]) {
   const et = Number(source.expiryTime) || 0;
   return {
     flow: source.flow || '',
@@ -269,8 +264,12 @@ function cloneSeed(
     delayedStart: et < 0,
     delayedDays: et < 0 ? Math.round(et / -86400000) : 0,
     expiryDate: et > 0 ? et : 0,
-    inboundIds: [...inboundIds],
-    externalLinks: toExternalLinkRows(externalLinks),
+    inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
+    clientHostRuleIds: [
+      ...new Set((source.clientHostRuleIds || []).filter((id) => Number.isInteger(id) && id > 0)),
+    ],
+    wgKeepAlive: source.keepAlive,
+    adTag: source.adTag || '',
   };
 }
 
@@ -377,8 +376,8 @@ export default function ClientFormModal({
     if (!open) return;
 
     if (isEdit && client) {
-      const et = Number(client.expiryTime) || 0;
-      const seedIds = Array.isArray(attachedIds) ? attachedIds : [];
+      const policies = clientPolicySeed(client, attachedIds);
+      const seedIds = policies.inboundIds;
       const attachedWireguardId = seedIds.find((id) => wireguardIds.has(id));
       const attachedAmneziawgId = seedIds.find((id) => amneziawgIds.has(id));
       const wgTunnelIPs =
@@ -392,32 +391,9 @@ export default function ClientFormModal({
         uuid: client.uuid || '',
         password: client.password || '',
         auth: client.auth || '',
-        flow: client.flow || '',
-        security:
-          !client.security || client.security === 'none' || client.security === 'zero'
-            ? 'auto'
-            : client.security,
+        ...policies,
         reverseTag: client.reverse?.tag || '',
-        clientHostRuleIds: [
-          ...new Set(
-            (client.clientHostRuleIds || []).filter((id) => Number.isInteger(id) && id > 0),
-          ),
-        ],
-        totalGB: bytesToGB(client.totalGB || 0),
-        reset: Number(client.reset) || 0,
-        resetDay: Number(client.resetDay) || 0,
-        resetWeekday: Number(client.resetWeekday) || 0,
-        resetMax: Number(client.resetMax) || 0,
-        trafficReset: (client.trafficReset as ClientFormValues['trafficReset']) || 'never',
-        trafficResetDay: Number(client.trafficResetDay) || 1,
-        limitIp: client.limitIp || 0,
-        limitHwid: client.limitHwid || 0,
-        wgDeviceLimit: client.wgDeviceLimit || 5,
         tgId: Number(client.tgId) || 0,
-        group: client.group || '',
-        comment: client.comment || '',
-        enable: !!client.enable,
-        inboundIds: Array.isArray(attachedIds) ? [...attachedIds] : [],
         externalLinks: toExternalLinkRows(attachedExternalLinks),
         wgPrivateKey: client.privateKey || '',
         wgPublicKey: client.publicKey || '',
@@ -425,24 +401,28 @@ export default function ClientFormModal({
         wgAllowedIPs: wgTunnelIPs ?? client.allowedIPs ?? '',
         awgAllowedIPs: awgTunnelIPs ?? client.allowedIPs ?? '',
         awgForwardedPorts: client.forwardedPorts || '',
-        wgKeepAlive: client.keepAlive,
         secret: client.secret || '',
-        adTag: client.adTag || '',
       };
-      if (et < 0) {
-        seed.delayedStart = true;
-        seed.delayedDays = Math.round(et / -86400000);
-        seed.expiryDate = 0;
-      } else {
-        seed.delayedStart = false;
-        seed.delayedDays = 0;
-        seed.expiryDate = et > 0 ? et : 0;
-      }
       methods.reset(seed);
       void loadIps();
       void loadHwids();
     } else {
       const wgKeypair = Wireguard.generateKeypair();
+      let policies: Partial<Values> = {};
+      if (cloneOf) {
+        const source = clientPolicySeed(cloneOf, attachedIds);
+        const keepAliveSchema = source.inboundIds.some((id) => wireguardIds.has(id))
+          ? OptionalNumericKeepAliveInputSchema
+          : OptionalAmneziaWGKeepAliveInputSchema;
+        const keepAlive = keepAliveSchema.safeParse(source.wgKeepAlive);
+        policies = {
+          ...source,
+          wgKeepAlive: keepAlive.success
+            ? (keepAlive.data ?? EMPTY.wgKeepAlive)
+            : EMPTY.wgKeepAlive,
+          adTag: MTPROTO_AD_TAG.test(source.adTag.trim()) ? source.adTag : '',
+        };
+      }
       methods.reset({
         ...EMPTY,
         email: RandomUtil.randomLowerAndNum(10),
@@ -452,7 +432,7 @@ export default function ClientFormModal({
         auth: RandomUtil.randomLowerAndNum(16),
         wgPrivateKey: wgKeypair.privateKey,
         wgPublicKey: wgKeypair.publicKey,
-        ...(cloneOf ? cloneSeed(cloneOf, attachedIds, attachedExternalLinks) : {}),
+        ...policies,
       });
     }
 
@@ -799,7 +779,8 @@ export default function ClientFormModal({
     const expiryTime = values.delayedStart
       ? -86400000 * (Number(values.delayedDays) || 0)
       : values.expiryDate || 0;
-    const totalBytes = resolveTotalBytes(client ? (client.totalGB ?? 0) : null, values.totalGB);
+    const originalBytes = (isEdit ? client : cloneOf)?.totalGB ?? null;
+    const totalBytes = resolveTotalBytes(originalBytes, values.totalGB);
     const clientPayload: Record<string, unknown> = {
       email: values.email.trim(),
       subId: values.subId,
@@ -876,7 +857,7 @@ export default function ClientFormModal({
 
     if (showMtproto) {
       const adTag = values.adTag.trim();
-      if (adTag !== '' && !/^[0-9a-fA-F]{32}$/.test(adTag)) {
+      if (adTag !== '' && !MTPROTO_AD_TAG.test(adTag)) {
         messageApi.error(t('pages.inbounds.form.mtgAdTagInvalid'));
         return;
       }
