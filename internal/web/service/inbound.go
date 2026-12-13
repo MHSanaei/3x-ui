@@ -2795,17 +2795,16 @@ func inboundUpdateRevokesAccess(before, after *model.Inbound, beforeClients, aft
 			return false
 		}
 	}
-	type clientKey struct{ email, id, password, auth, publicKey string }
-	keyOf := func(c *model.Client) clientKey {
-		if email := strings.ToLower(strings.TrimSpace(c.Email)); email != "" {
-			return clientKey{email: email}
-		}
-		return clientKey{id: c.ID, password: c.Password, auth: c.Auth, publicKey: c.PublicKey}
-	}
-	nextEnabled := make(map[clientKey]*model.Client, len(afterClients))
+	nextByEmail := make(map[string]*model.Client, len(afterClients))
+	var blankEnabled []*model.Client
 	for i := range afterClients {
-		if afterClients[i].Enable {
-			nextEnabled[keyOf(&afterClients[i])] = &afterClients[i]
+		if !afterClients[i].Enable {
+			continue
+		}
+		if email := strings.ToLower(strings.TrimSpace(afterClients[i].Email)); email != "" {
+			nextByEmail[email] = &afterClients[i]
+		} else {
+			blankEnabled = append(blankEnabled, &afterClients[i])
 		}
 	}
 	for i := range beforeClients {
@@ -2813,8 +2812,21 @@ func inboundUpdateRevokesAccess(before, after *model.Inbound, beforeClients, aft
 		if !oldC.Enable {
 			continue
 		}
-		newC, ok := nextEnabled[keyOf(oldC)]
-		if !ok || clientEditRevokesAccess(oldC, newC) {
+		if email := strings.ToLower(strings.TrimSpace(oldC.Email)); email != "" {
+			newC, ok := nextByEmail[email]
+			if !ok || clientEditRevokesAccess(oldC, newC) {
+				return true
+			}
+			continue
+		}
+		matched := false
+		for _, cand := range blankEnabled {
+			if !clientEditRevokesAccess(oldC, cand) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return true
 		}
 	}
