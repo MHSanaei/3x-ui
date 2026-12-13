@@ -95,6 +95,76 @@ describe('Clients page clone actions', () => {
     },
   );
 
+  it.each([
+    { description: 'missing inbound IDs', action: 'Clone', obj: { client: rows[0]! } },
+    { description: 'missing client', action: 'Edit', obj: { inboundIds: [4] } },
+    {
+      description: 'invalid inbound IDs',
+      action: 'Clone',
+      obj: { client: rows[0]!, inboundIds: [4, 'invalid'] },
+    },
+  ] as const)(
+    'rejects a successful $action response with $description',
+    async ({ action, obj }) => {
+      renderPage(async () => new Msg(true, '', obj));
+      fireEvent.click(await rowAction(0, action));
+      expect(await screen.findByText('Something went wrong')).toBeTruthy();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    },
+  );
+
+  it('keeps the active clone cancellable when a later Edit response is malformed', async () => {
+    renderPage(async (email) =>
+      email === rows[0]!.email ? hydrated(rows[0]!) : new Msg(true, '', { client: rows[1]! }),
+    );
+    fireEvent.click(await rowAction(0, 'Clone'));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.click(await rowAction(1, 'Edit'));
+    expect(await screen.findByText('Something went wrong')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(quota(dialog)).toBe('10.71');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('accepts null inbound IDs and a legacy numeric keepalive from a successful response', async () => {
+    renderPage(
+      async () =>
+        new Msg(true, '', {
+          client: { ...rows[0]!, totalGB: exactQuota, keepAlive: 70_000 },
+          inboundIds: null,
+        }),
+    );
+    fireEvent.click(await rowAction(0, 'Clone'));
+    const dialog = await screen.findByRole('dialog');
+    expect(quota(dialog)).toBe('10.71');
+    expect(within(dialog).queryByRole('button', { name: 'Remove vless-4' })).toBeNull();
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
+
+  it.each(['Add', 'Edit', 'Clone'] as const)(
+    'ignores a malformed response after a newer %s intent',
+    async (latest) => {
+      const older = deferHydration();
+      renderPage(async (email) => (email === rows[0]!.email ? older.promise : hydrated(rows[1]!)));
+      fireEvent.click(await rowAction(0, 'Clone'));
+      fireEvent.click(
+        latest === 'Add'
+          ? screen.getByRole('button', { name: 'Add Clients' })
+          : await rowAction(1, latest),
+      );
+      const dialog = await screen.findByRole('dialog');
+      expect(quota(dialog)).toBe(latest === 'Add' ? '0' : '10.71');
+
+      await act(async () => older.resolve(new Msg(true, '', { client: rows[0]! })));
+      expect(screen.getByRole('dialog')).toBe(dialog);
+      expect(screen.queryByText('Something went wrong')).toBeNull();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    },
+  );
+
   it('uses the latest clone and creates it with the quota shown by that hydrated source', async () => {
     const first = deferHydration();
     const second = deferHydration();

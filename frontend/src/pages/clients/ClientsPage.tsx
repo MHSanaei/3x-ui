@@ -721,16 +721,15 @@ export default function ClientsPage() {
       if (!row) return;
       const intent = formIntent.current;
       const id = ++intent.latest;
-      const full = await hydrate(email).catch(() => null);
+      const full = await hydrate(email, true).catch(() => null);
       if (id !== intent.latest) return;
       if (!full) {
         messageApi.error(t('somethingWentWrong'));
         return;
       }
 
-      intent.active = id;
       const attachedIds = [...full.inboundIds];
-      setFormSession(
+      const nextSession: typeof formSession =
         mode === 'edit'
           ? {
               id,
@@ -740,8 +739,10 @@ export default function ClientsPage() {
               externalLinks: full.externalLinks,
               tunnelAllowedIPs: full.tunnelAllowedIPs,
             }
-          : { id, mode: 'add', client: null, cloneOf: full.client, attachedIds },
-      );
+          : { id, mode: 'add', client: null, cloneOf: full.client, attachedIds };
+
+      intent.active = id;
+      setFormSession(nextSession);
       setFormOpen(true);
     },
     [hydrate, messageApi, t],
