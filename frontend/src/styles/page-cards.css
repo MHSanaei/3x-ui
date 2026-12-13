@@ -177,6 +177,10 @@
   flex-shrink: 0;
 }
 
+.row-action-trigger {
+  cursor: pointer;
+}
+
 .tag-name {
   overflow: hidden;
   text-overflow: ellipsis;
