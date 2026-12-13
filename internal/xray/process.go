@@ -226,7 +226,8 @@ type process struct {
 	intentionalStop       atomic.Bool
 	retired               atomic.Bool
 	retireMu              sync.Mutex
-	retireHooks           []func()
+	nextRetireID          uint64
+	retireHooks           map[uint64]func()
 }
 
 // OnlineAPISupport describes whether the running Xray core implements the
@@ -355,19 +356,40 @@ func (p *process) Retire() {
 	}
 }
 
-// OnRetire registers fn to run when this process retires, or runs it immediately if already retired.
-func (p *process) OnRetire(fn func()) {
+// OnRetire registers fn to run when this process retires and returns an unregister function.
+func (p *process) OnRetire(fn func()) func() {
 	if p == nil || fn == nil {
-		return
+		return func() {}
 	}
 	p.retireMu.Lock()
 	if p.retired.Load() {
 		p.retireMu.Unlock()
 		fn()
-		return
+		return func() {}
 	}
-	p.retireHooks = append(p.retireHooks, fn)
+	if p.retireHooks == nil {
+		p.retireHooks = make(map[uint64]func())
+	}
+	id := p.nextRetireID
+	p.nextRetireID++
+	p.retireHooks[id] = fn
 	p.retireMu.Unlock()
+	return func() {
+		p.retireMu.Lock()
+		delete(p.retireHooks, id)
+		p.retireMu.Unlock()
+	}
+}
+
+// RetireHookCount reports active retire subscriptions for leak verification in tests.
+func (p *process) RetireHookCount() int {
+	if p == nil {
+		return 0
+	}
+	p.retireMu.Lock()
+	n := len(p.retireHooks)
+	p.retireMu.Unlock()
+	return n
 }
 
 // CheckStartup observes the child for a short startup window. It detects early
@@ -1374,8 +1396,8 @@ func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
 
 // Stop terminates the running Xray process.
 func (p *process) Stop() error {
-	p.Retire()
 	if !p.IsRunning() {
+		p.Retire()
 		return ErrXrayNotRunning
 	}
 	p.intentionalStop.Store(true)
@@ -1386,6 +1408,7 @@ func (p *process) Stop() error {
 	cmd := p.cmd
 	p.mu.RUnlock()
 	if cmd == nil || cmd.Process == nil {
+		p.Retire()
 		return ErrXrayNotRunning
 	}
 
@@ -1403,17 +1426,26 @@ func (p *process) Stop() error {
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}
-		return p.waitForExit(xrayForceStopTimeout)
+		err := p.waitForExit(xrayForceStopTimeout)
+		if err == nil {
+			p.Retire()
+		}
+		return err
 	}
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
-			return p.waitForExit(xrayForceStopTimeout)
+			err = p.waitForExit(xrayForceStopTimeout)
+			if err == nil {
+				p.Retire()
+			}
+			return err
 		}
 		return err
 	}
 
 	if err := p.waitForExit(xrayGracefulStopTimeout); err == nil {
+		p.Retire()
 		return nil
 	}
 
@@ -1421,7 +1453,11 @@ func (p *process) Stop() error {
 	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
-	return p.waitForExit(xrayForceStopTimeout)
+	err := p.waitForExit(xrayForceStopTimeout)
+	if err == nil {
+		p.Retire()
+	}
+	return err
 }
 
 func (p *process) waitForExit(timeout time.Duration) error {

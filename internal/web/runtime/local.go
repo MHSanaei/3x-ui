@@ -283,8 +283,8 @@ func (l *Local) PrepareAddInbound(ib *model.Inbound) (func() error, error) {
 					return xray.ErrXrayNotRunning
 				}
 			}
-			// An Unavailable reply may follow an applied add; never replay into a replacement core.
-			return withAPIForProcess(port, process, resolve, resolve == nil, func(api *xray.XrayAPI) error {
+			// An Unavailable reply retries only if the exact same non-retired process still owns port.
+			return withAPIForProcess(port, process, resolve, true, func(api *xray.XrayAPI) error {
 				err := add(api)
 				if err == nil && (resolve == nil || (!process.Retired() && resolve(port) == process)) {
 					if l.deps.InboundApplied != nil {

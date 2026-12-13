@@ -105,6 +105,9 @@ func useFreeXrayAPIPort(t *testing.T) {
 
 func startFakeCore(t *testing.T) *xray.Process {
 	t.Helper()
+	if prev := currentXrayProcess(); prev != nil && prev.IsRunning() {
+		_ = prev.Stop()
+	}
 	cfg, err := (&XrayService{}).GetXrayConfig()
 	if err != nil {
 		t.Fatalf("GetXrayConfig: %v", err)
@@ -113,6 +116,7 @@ func startFakeCore(t *testing.T) *xray.Process {
 	if err := p.Start(); err != nil {
 		t.Fatalf("start fake core: %v", err)
 	}
+	waitForTestProcessAPIPort(t, p, p.GetAPIPort())
 	restore := SetXrayProcessForTest(p)
 	t.Cleanup(func() {
 		if current := XrayProcess(); current != nil {

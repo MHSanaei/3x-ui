@@ -112,6 +112,7 @@ func (s *xrayLifecycle) noteLocalRevocation() {
 	s.mu.Lock()
 	s.configEpoch++
 	s.revocationGen++
+	s.startupCanceled = true
 	cancel := s.startupCancel
 	s.mu.Unlock()
 	if cancel != nil {
@@ -159,9 +160,14 @@ func (s *xrayLifecycle) urgentLifecycleState(previous *xray.Process) bool {
 	running := previous != nil && previous.IsRunning()
 	s.mu.RLock()
 	launching := s.launching
+	stopUnconfirmed := s.stopUnconfirmed
 	urgent := s.unconfirmed || s.recovery != nil || (running && s.revocationGen > s.revocationClearedGen)
 	s.mu.RUnlock()
-	return urgent || (launching != nil && launching.IsRunning()) || sessionCutoffFor(launching)
+	return urgent ||
+		(launching != nil && launching.IsRunning()) ||
+		(stopUnconfirmed != nil && stopUnconfirmed.IsRunning()) ||
+		sessionCutoffFor(launching) ||
+		sessionCutoffFor(stopUnconfirmed)
 }
 
 func (s *xrayLifecycle) deferBeforeBuild(generation uint64, now time.Time) (time.Time, bool) {

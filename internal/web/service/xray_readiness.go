@@ -14,19 +14,22 @@ import (
 )
 
 var (
-	xrayStartupReadinessTimeout = 5 * time.Second
+	// Bounded cancelable readiness budget covering large configs/geodata while canceling
+	// immediately on child exit, manual stop, session cutoff, revocation, or DB restore.
+	xrayStartupReadinessTimeout = 15 * time.Second
 	xrayStartupPollInitial      = 15 * time.Millisecond
 	xrayStartupPollMax          = 100 * time.Millisecond
 )
 
 type xrayExpectedListener struct {
-	tag      string
-	listen   string
-	port     uint16
-	tcp      bool
-	udp      bool
-	v6Only   bool
-	unixPath string
+	tag        string
+	listen     string
+	port       uint16
+	tcp        bool
+	udp        bool
+	v6Only     bool
+	unixPath   string
+	unixPadded bool
 }
 
 type xrayAPISpec struct {
@@ -82,12 +85,15 @@ func expectedXrayListeners(cfg *xray.Config) []xrayExpectedListener {
 	out := make([]xrayExpectedListener, 0, len(cfg.InboundConfigs))
 	for i := range cfg.InboundConfigs {
 		ib := &cfg.InboundConfigs[i]
+		if isNonListeningHandler(ib.Protocol) {
+			continue
+		}
 		listen := strings.TrimSpace(configListen(ib.Listen))
-		if strings.HasPrefix(listen, "/") || strings.HasPrefix(listen, "@") {
-			key := "unix:" + listen
+		if unixPath, padded, isUnix := normalizeExpectedUnixListen(listen); isUnix {
+			key := fmt.Sprintf("unix:%t:%s", padded, unixPath)
 			if _, ok := seen[key]; !ok {
 				seen[key] = len(out)
-				out = append(out, xrayExpectedListener{tag: ib.Tag, unixPath: listen})
+				out = append(out, xrayExpectedListener{tag: ib.Tag, unixPath: unixPath, unixPadded: padded})
 			}
 			continue
 		}
@@ -119,30 +125,96 @@ func expectedXrayListeners(cfg *xray.Config) []xrayExpectedListener {
 	return out
 }
 
+func isNonListeningHandler(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "tun", "freedom", "blackhole", "dns", "loopback":
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeExpectedUnixListen mirrors xray-core system_listener.go unix path normalization.
+func normalizeExpectedUnixListen(listen string) (path string, padded, ok bool) {
+	if strings.HasPrefix(listen, "@@") {
+		return listen[1:], true, true
+	}
+	if strings.HasPrefix(listen, "@") {
+		return listen, false, true
+	}
+	if strings.HasPrefix(listen, "/") {
+		if base, _, hasPerm := strings.Cut(listen, ","); hasPerm {
+			listen = base
+		}
+		return filepath.Clean(listen), false, true
+	}
+	return "", false, false
+}
+
+// expectedStartupTransports derives sockets Xray binds at startup, excluding on-demand UDP.
 func expectedStartupTransports(ib *xray.InboundConfig) transportBits {
-	switch ib.Protocol {
+	if isXHTTP3Only(string(ib.StreamSettings)) {
+		return transportUDP
+	}
+	switch strings.ToLower(strings.TrimSpace(ib.Protocol)) {
 	case "socks", "mixed":
 		// Xray binds only TCP at startup for socks/mixed; UDP ASSOCIATE sockets open on demand.
 		return transportTCP
 	case "dokodemo-door":
-		if n, ok := settingsField(string(ib.Settings), "network").(string); ok && n != "" {
-			var bits transportBits
-			for part := range strings.SplitSeq(n, ",") {
-				switch strings.TrimSpace(strings.ToLower(part)) {
-				case "tcp":
-					bits |= transportTCP
-				case "udp":
-					bits |= transportUDP
-				}
-			}
-			if bits != 0 {
-				return bits
-			}
+		return parseCSVTransports(settingsField(string(ib.Settings), "network"), transportTCP)
+	case "tunnel":
+		if n := settingsField(string(ib.Settings), "allowedNetwork"); n != nil {
+			return parseCSVTransports(n, transportTCP)
 		}
-		return transportTCP
+		return parseCSVTransports(settingsField(string(ib.Settings), "network"), transportTCP)
 	default:
 		return configTransports(ib)
 	}
+}
+
+// isXHTTP3Only mirrors xray-core splithttp/hub.go: TLS ALPN ["h3"] binds UDP only.
+func isXHTTP3Only(streamSettings string) bool {
+	if streamSettings == "" {
+		return false
+	}
+	var ss struct {
+		Network     string `json:"network"`
+		Security    string `json:"security"`
+		TLSSettings struct {
+			ALPN []string `json:"alpn"`
+		} `json:"tlsSettings"`
+	}
+	if json.Unmarshal([]byte(streamSettings), &ss) != nil {
+		return false
+	}
+	netName := strings.ToLower(strings.TrimSpace(ss.Network))
+	if netName != "xhttp" && netName != "splithttp" {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(ss.Security), "tls") {
+		return false
+	}
+	return len(ss.TLSSettings.ALPN) == 1 && ss.TLSSettings.ALPN[0] == "h3"
+}
+
+func parseCSVTransports(raw any, fallback transportBits) transportBits {
+	n, ok := raw.(string)
+	if !ok || strings.TrimSpace(n) == "" {
+		return fallback
+	}
+	var bits transportBits
+	for part := range strings.SplitSeq(n, ",") {
+		switch strings.TrimSpace(strings.ToLower(part)) {
+		case "tcp":
+			bits |= transportTCP
+		case "udp":
+			bits |= transportUDP
+		}
+	}
+	if bits == 0 {
+		return fallback
+	}
+	return bits
 }
 
 func normalizeExpectedListen(listen string) string {
@@ -165,7 +237,7 @@ func normalizeExpectedListen(listen string) string {
 func missingExpectedListener(owned []xray.OwnedSocket, expected []xrayExpectedListener) string {
 	for _, want := range expected {
 		if want.unixPath != "" {
-			if !hasOwnedUnixListener(owned, want.unixPath) {
+			if !hasOwnedUnixListener(owned, want) {
 				return fmt.Sprintf("unix listener %s (%s) not bound by child", want.unixPath, want.tag)
 			}
 			continue
@@ -180,16 +252,25 @@ func missingExpectedListener(owned []xray.OwnedSocket, expected []xrayExpectedLi
 	return ""
 }
 
-func hasOwnedUnixListener(owned []xray.OwnedSocket, wantPath string) bool {
-	cleaned := wantPath
-	if strings.HasPrefix(wantPath, "/") {
-		cleaned = filepath.Clean(wantPath)
-	}
+func hasOwnedUnixListener(owned []xray.OwnedSocket, want xrayExpectedListener) bool {
 	for _, s := range owned {
 		if s.Network != "unix" || !s.Listening {
 			continue
 		}
-		if s.UnixPath == wantPath || s.UnixPath == cleaned {
+		if want.unixPadded {
+			if s.UnixPath == want.unixPath {
+				return true
+			}
+			if strings.HasPrefix(s.UnixPath, want.unixPath) &&
+				strings.Trim(s.UnixPath[len(want.unixPath):], "@") == "" {
+				return true
+			}
+			continue
+		}
+		if s.UnixPath == want.unixPath {
+			return true
+		}
+		if strings.HasPrefix(want.unixPath, "/") && filepath.Clean(s.UnixPath) == want.unixPath {
 			return true
 		}
 	}
@@ -233,14 +314,14 @@ func hasOwnedInetListener(owned []xray.OwnedSocket, want xrayExpectedListener, u
 
 // verifyXrayStartup verifies child liveness, owned listeners, and a read-only API RPC on a
 // child-owned socket within one bounded cancelable deadline.
-func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Process) error {
+func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Process, strictOwnership bool) (string, error) {
 	if candidate == nil {
-		return errors.New("Xray process did not start")
+		return "", errors.New("Xray process did not start")
 	}
 	done := candidate.Done()
 	pid := candidate.PID()
 	if done == nil || pid <= 0 {
-		return errors.New("Xray process did not start")
+		return "", errors.New("Xray process did not start")
 	}
 
 	deadlineCtx, cancel := context.WithTimeout(ctx, xrayStartupReadinessTimeout)
@@ -252,80 +333,132 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 
 	// Valid custom outbound-only configs have no API and no listeners to probe.
 	if apiSpec.port == 0 && len(listeners) == 0 {
-		return waitXrayLiveness(deadlineCtx, candidate, done, xrayStartupWindow)
+		if strictOwnership {
+			return "", errors.New("Xray recovery unverified: config has no API or inbound listeners")
+		}
+		if err := waitXrayLiveness(deadlineCtx, candidate, done, xrayStartupWindow); err != nil {
+			return "", err
+		}
+		return "no API or inbound listeners to verify", nil
+	}
+
+	var probeAPI *xray.XrayAPI
+	defer func() {
+		if probeAPI != nil {
+			probeAPI.Close()
+		}
+	}()
+	resetProbeAPI := func() {
+		if probeAPI != nil {
+			probeAPI.Close()
+			probeAPI = nil
+		}
 	}
 
 	delay := xrayStartupPollInitial
 	lastReason := "waiting for child listeners"
+	ownershipUnavailable := false
 	for {
 		select {
 		case <-done:
-			return errors.New("Xray exited during startup")
+			return "", errors.New("Xray exited during startup")
 		case <-deadlineCtx.Done():
-			return formatStartupFailure(ctx, deadlineCtx, lastReason)
+			return "", formatStartupFailure(ctx, deadlineCtx, lastReason)
 		default:
 		}
 
-		owned, err := xray.ProcessListeningSockets(pid)
-		if err != nil {
-			if !candidate.IsRunning() {
-				return errors.New("Xray exited during startup")
-			}
-			if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
-				return fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(err.Error()))
-			}
-			lastReason = sanitizeXrayDiagnostic(err.Error())
-		} else if missing := missingExpectedListener(owned, listeners); missing != "" {
-			lastReason = missing
-		} else if apiSpec.port > 0 {
-			probeErr := probeXrayAPIReadiness(deadlineCtx, candidate, apiSpec)
-			if probeErr == nil {
+		listenersOK := true
+		if !ownershipUnavailable {
+			owned, err := xray.ProcessListeningSockets(pid)
+			if err != nil {
 				if !candidate.IsRunning() {
-					return errors.New("Xray exited during startup")
+					return "", errors.New("Xray exited during startup")
 				}
-				return nil
+				if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+					if strictOwnership {
+						return "", fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(err.Error()))
+					}
+					ownershipUnavailable = true
+				} else {
+					listenersOK = false
+					lastReason = sanitizeXrayDiagnostic(err.Error())
+				}
+			} else if missing := missingExpectedListener(owned, listeners); missing != "" {
+				listenersOK = false
+				lastReason = missing
 			}
-			if errors.Is(probeErr, xray.ErrXrayEndpointOwnership) {
-				lastReason = "API endpoint is owned by a different process"
-			} else if errors.Is(probeErr, xray.ErrSocketOwnershipUnavailable) {
-				if !candidate.IsRunning() {
-					return errors.New("Xray exited during startup")
+		}
+
+		if listenersOK {
+			if apiSpec.port > 0 {
+				if probeAPI == nil {
+					api := &xray.XrayAPI{}
+					var initErr error
+					if ownershipUnavailable {
+						initErr = api.Init(apiSpec.port)
+					} else {
+						initErr = api.InitForProcess(apiSpec.port, candidate)
+					}
+					if initErr != nil {
+						lastReason = sanitizeXrayDiagnostic(initErr.Error())
+					} else {
+						probeAPI = api
+					}
 				}
-				return fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(probeErr.Error()))
+				if probeAPI != nil {
+					probeCtx, probeCancel := context.WithTimeout(deadlineCtx, time.Second)
+					probeErr := probeAPI.ProbeReadOnly(probeCtx, apiSpec.hasStats, apiSpec.hasHandler, apiSpec.handlerTag)
+					probeCancel()
+					if probeErr == nil {
+						if !candidate.IsRunning() {
+							return "", errors.New("Xray exited during startup")
+						}
+						if ownershipUnavailable {
+							return "Xray started, but OS socket ownership verification is unavailable", nil
+						}
+						return "", nil
+					}
+					if errors.Is(probeErr, xray.ErrXrayEndpointOwnership) {
+						resetProbeAPI()
+						lastReason = "API endpoint is owned by a different process"
+					} else if errors.Is(probeErr, xray.ErrSocketOwnershipUnavailable) {
+						if !candidate.IsRunning() {
+							return "", errors.New("Xray exited during startup")
+						}
+						if strictOwnership {
+							return "", fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(probeErr.Error()))
+						}
+						ownershipUnavailable = true
+						resetProbeAPI()
+						lastReason = "OS socket ownership verification unavailable; retrying read-only API probe"
+					} else {
+						lastReason = "API readiness probe failed"
+					}
+				}
 			} else {
-				lastReason = "API readiness probe failed"
+				// Valid custom config without an API inbound: confirm stability after listeners bind.
+				if err := waitXrayLiveness(deadlineCtx, candidate, done, 25*time.Millisecond); err != nil {
+					return "", err
+				}
+				if ownershipUnavailable {
+					return "Xray started, but OS socket ownership verification is unavailable", nil
+				}
+				return "", nil
 			}
-		} else {
-			// Valid custom config without an API inbound: confirm stability after listeners bind.
-			if err := waitXrayLiveness(deadlineCtx, candidate, done, 25*time.Millisecond); err != nil {
-				return err
-			}
-			return nil
 		}
 
 		timer := time.NewTimer(delay)
 		select {
 		case <-done:
 			timer.Stop()
-			return errors.New("Xray exited during startup")
+			return "", errors.New("Xray exited during startup")
 		case <-deadlineCtx.Done():
 			timer.Stop()
-			return formatStartupFailure(ctx, deadlineCtx, lastReason)
+			return "", formatStartupFailure(ctx, deadlineCtx, lastReason)
 		case <-timer.C:
 		}
 		delay = min(delay*2, xrayStartupPollMax)
 	}
-}
-
-func probeXrayAPIReadiness(ctx context.Context, candidate *xray.Process, spec xrayAPISpec) error {
-	probeCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	api := &xray.XrayAPI{}
-	if err := api.InitForProcess(spec.port, candidate); err != nil {
-		return err
-	}
-	defer api.Close()
-	return api.ProbeReadOnly(probeCtx, spec.hasStats, spec.hasHandler, spec.handlerTag)
 }
 
 func waitXrayLiveness(ctx context.Context, candidate *xray.Process, done <-chan struct{}, window time.Duration) error {

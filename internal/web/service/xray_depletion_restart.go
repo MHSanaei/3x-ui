@@ -99,6 +99,13 @@ func sessionDropStillUncovered(targetGen uint64) bool {
 	}
 	sessionDropMu.Lock()
 	defer sessionDropMu.Unlock()
+	return sessionDropStillUncoveredLocked(targetGen)
+}
+
+func sessionDropStillUncoveredLocked(targetGen uint64) bool {
+	if targetGen == 0 {
+		return true
+	}
 	return targetGen > sessionDropCoveredGen.Load()
 }
 
@@ -132,7 +139,7 @@ func queueLocalDepletionRestart(batch *trafficMutationBatch) {
 // ApplyPendingDepletionRestart drops sessions for a committed local depletion batch.
 func (s *XrayService) ApplyPendingDepletionRestart() {
 	ok, targetGen := consumePendingSessionDrop()
-	if !ok || (!s.IsXrayRunning() && !xrayState.hasUnreapedLaunching()) {
+	if !ok || (!s.IsXrayRunning() && !xrayState.hasUnreapedChild()) {
 		return
 	}
 	if err := s.restartXrayFromForDropGen(false, XrayOriginClientDepletion, "", true, targetGen, true); err != nil {
@@ -212,7 +219,7 @@ func (s *XrayService) dropDepletedSessionsContext(ctx context.Context, emails []
 	}
 	previous := currentXrayProcess()
 	if previous == nil || !previous.IsRunning() {
-		if reaped, reapErr := s.reapUnreapedLaunchingLocked(); !reaped {
+		if reaped, _, reapErr := s.reapUnreapedChildrenLocked(); !reaped {
 			return reapErr
 		}
 		return ctx.Err()

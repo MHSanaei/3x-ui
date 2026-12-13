@@ -75,23 +75,14 @@ type XrayAPI struct {
 	RoutingServiceClient *routerService.RoutingServiceClient
 	grpcClient           *grpc.ClientConn
 	connMu               sync.Mutex
-	conns                map[net.Conn]struct{}
+	connGen              uint64
+	boundProc            *Process
+	unregRetire          func()
 	closed               bool
 	lastDialErr          error
 	isConnected          bool
 	StatsLastValues      map[string]int64
 	statsBaselined       map[string]bool
-}
-
-type trackedConn struct {
-	net.Conn
-	onClose func(net.Conn)
-	once    sync.Once
-}
-
-func (c *trackedConn) Close() error {
-	c.once.Do(func() { c.onClose(c.Conn) })
-	return c.Conn.Close()
 }
 
 func getRequiredUserString(user map[string]any, key string) (string, error) {
@@ -135,6 +126,13 @@ func (x *XrayAPI) InitForProcess(apiPort int, proc *Process) error {
 	if proc != nil && proc.Retired() {
 		return ErrXrayNotRunning
 	}
+	// Release any previous connection and retire subscription when re-initializing a reused client.
+	x.CloseConn()
+
+	x.connMu.Lock()
+	x.connGen++
+	myGen := x.connGen
+	x.connMu.Unlock()
 
 	addr := fmt.Sprintf("127.0.0.1:%d", apiPort)
 	opts := []grpc.DialOption{
@@ -142,7 +140,7 @@ func (x *XrayAPI) InitForProcess(apiPort int, proc *Process) error {
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxStatsReplyBytes)),
 	}
 	if proc != nil {
-		opts = append(opts, grpc.WithContextDialer(x.processBoundDialer(proc)))
+		opts = append(opts, grpc.WithContextDialer(x.processBoundDialer(proc, myGen)))
 	}
 	conn, err := grpc.NewClient(addr, opts...)
 	if err != nil {
@@ -151,6 +149,7 @@ func (x *XrayAPI) InitForProcess(apiPort int, proc *Process) error {
 
 	x.connMu.Lock()
 	x.grpcClient = conn
+	x.boundProc = proc
 	x.closed = false
 	x.lastDialErr = nil
 	x.connMu.Unlock()
@@ -169,12 +168,34 @@ func (x *XrayAPI) InitForProcess(apiPort int, proc *Process) error {
 	x.RoutingServiceClient = &rsClient
 
 	if proc != nil {
-		proc.OnRetire(x.CloseConn)
+		unreg := proc.OnRetire(func() { x.closeConnIfGen(myGen, conn) })
+		x.connMu.Lock()
+		if x.connGen == myGen && !x.closed && x.grpcClient == conn {
+			x.unregRetire = unreg
+			x.connMu.Unlock()
+		} else {
+			x.connMu.Unlock()
+			unreg()
+		}
 	}
 	return nil
 }
 
-func (x *XrayAPI) processBoundDialer(proc *Process) func(context.Context, string) (net.Conn, error) {
+// IsConnectedFor reports whether x holds an active, unretired transport bound to proc.
+func (x *XrayAPI) IsConnectedFor(proc *Process) bool {
+	x.connMu.Lock()
+	ok := !x.closed && x.grpcClient != nil && x.boundProc == proc
+	x.connMu.Unlock()
+	if !ok {
+		return false
+	}
+	if proc != nil && (proc.Retired() || (proc.PID() > 0 && !proc.IsRunning())) {
+		return false
+	}
+	return true
+}
+
+func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Context, string) (net.Conn, error) {
 	return func(ctx context.Context, addr string) (net.Conn, error) {
 		if proc.Retired() {
 			return nil, ErrXrayNotRunning
@@ -184,9 +205,9 @@ func (x *XrayAPI) processBoundDialer(proc *Process) func(context.Context, string
 			return nil, ErrXrayNotRunning
 		}
 		x.connMu.Lock()
-		alreadyClosed := x.closed
+		stale := x.closed || x.connGen != gen
 		x.connMu.Unlock()
-		if alreadyClosed {
+		if stale {
 			return nil, ErrXrayNotRunning
 		}
 		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
@@ -199,54 +220,60 @@ func (x *XrayAPI) processBoundDialer(proc *Process) func(context.Context, string
 			if err := verifyConnectedPeerWithSettle(ctx, proc, pid, localTCP, remoteTCP); err != nil {
 				_ = conn.Close()
 				x.connMu.Lock()
-				x.lastDialErr = err
+				if x.connGen == gen {
+					x.lastDialErr = err
+				}
 				x.connMu.Unlock()
 				return nil, err
 			}
 		}
 		x.connMu.Lock()
-		if x.closed || proc.Retired() {
-			x.lastDialErr = ErrXrayNotRunning
+		if x.closed || x.connGen != gen || proc.Retired() {
+			if x.connGen == gen {
+				x.lastDialErr = ErrXrayNotRunning
+			}
 			x.connMu.Unlock()
 			_ = conn.Close()
 			return nil, ErrXrayNotRunning
 		}
 		x.lastDialErr = nil
-		if x.conns == nil {
-			x.conns = make(map[net.Conn]struct{})
-		}
-		x.conns[conn] = struct{}{}
 		x.connMu.Unlock()
-		return &trackedConn{Conn: conn, onClose: func(c net.Conn) {
-			x.connMu.Lock()
-			delete(x.conns, c)
-			x.connMu.Unlock()
-		}}, nil
+		return conn, nil
 	}
 }
 
+const maxPeerOwnershipSettle = 500 * time.Millisecond
+
 func verifyConnectedPeerWithSettle(ctx context.Context, proc *Process, pid int, localTCP, remoteTCP *net.TCPAddr) error {
+	deadline := time.Now().Add(maxPeerOwnershipSettle)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	delay := 5 * time.Millisecond
 	var err error
-	for attempt := range 5 {
+	for {
 		if proc.Retired() || !proc.IsRunning() {
 			return ErrXrayNotRunning
 		}
+		peerOwnershipScans.Add(1)
 		err = VerifyConnectedTCPPeer(pid, localTCP, remoteTCP)
 		if err == nil || errors.Is(err, ErrSocketOwnershipUnavailable) {
 			return err
 		}
-		if attempt == 4 {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return err
 		}
-		timer := time.NewTimer(10 * time.Millisecond)
+		wait := min(delay, remaining)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return err
 		case <-timer.C:
 		}
+		delay = min(delay*2, 50*time.Millisecond)
 	}
-	return err
 }
 
 func (x *XrayAPI) wrapDialErr(err error) error {
@@ -307,19 +334,33 @@ func (x *XrayAPI) ResetTrafficForManagedProcess() {
 	}
 }
 
-// CloseConn tears down the underlying gRPC connection and sockets safely during concurrent RPCs.
+func (x *XrayAPI) closeConnIfGen(gen uint64, conn *grpc.ClientConn) {
+	x.connMu.Lock()
+	var unreg func()
+	if x.connGen == gen && x.grpcClient == conn {
+		x.closed = true
+		unreg = x.unregRetire
+		x.unregRetire = nil
+	}
+	x.connMu.Unlock()
+	if unreg != nil {
+		unreg()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+// CloseConn tears down the active gRPC transport and unregisters its retire hook safely.
 func (x *XrayAPI) CloseConn() {
 	x.connMu.Lock()
 	x.closed = true
 	gc := x.grpcClient
-	conns := make([]net.Conn, 0, len(x.conns))
-	for c := range x.conns {
-		conns = append(conns, c)
-	}
-	clear(x.conns)
+	unreg := x.unregRetire
+	x.unregRetire = nil
 	x.connMu.Unlock()
-	for _, c := range conns {
-		_ = c.Close()
+	if unreg != nil {
+		unreg()
 	}
 	if gc != nil {
 		_ = gc.Close()

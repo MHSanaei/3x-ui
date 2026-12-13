@@ -18,6 +18,25 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+func waitForTestProcessAPIPort(t *testing.T, proc *xray.Process, port int) {
+	t.Helper()
+	if port <= 0 {
+		return
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if sockets, err := xray.ProcessListeningSockets(proc.PID()); err == nil {
+			for _, s := range sockets {
+				if s.Listening && int(s.LocalPort) == port {
+					return
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("fake core (pid=%d) did not bind API port %d", proc.PID(), port)
+}
+
 type stubXrayStatsServer struct {
 	statscommand.UnimplementedStatsServiceServer
 }
@@ -64,13 +83,14 @@ func TestXrayServiceAPIMutexConcurrentCallsRaceFree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen gRPC: %v", err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
 	srv := grpc.NewServer()
 	statscommand.RegisterStatsServiceServer(srv, stubXrayStatsServer{})
 	routercommand.RegisterRoutingServiceServer(srv, stubXrayRoutingServer{})
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(srv.Stop)
 
+	port := freeLoopbackPort(t)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
 	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.11.9", true)), 0o755); err != nil {
@@ -84,6 +104,7 @@ func TestXrayServiceAPIMutexConcurrentCallsRaceFree(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatalf("proc.Start: %v", err)
 	}
+	waitForTestProcessAPIPort(t, proc, port)
 	restore := SetXrayProcessForTest(proc)
 	t.Cleanup(func() {
 		lock.Lock()
@@ -144,7 +165,6 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen gRPC: %v", err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
 	srv := grpc.NewServer()
 	routercommand.RegisterRoutingServiceServer(srv, stubXrayRoutingServer{
 		onBalancerInfo: func(ctx context.Context, _ *routercommand.GetBalancerInfoRequest) {
@@ -161,6 +181,8 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 		srv.Stop()
 	})
 
+	port := freeLoopbackPort(t)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
 	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
 	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.11.9", true)), 0o755); err != nil {
@@ -174,6 +196,7 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatalf("proc.Start: %v", err)
 	}
+	waitForTestProcessAPIPort(t, proc, port)
 	restore := SetXrayProcessForTest(proc)
 	t.Cleanup(func() {
 		lock.Lock()

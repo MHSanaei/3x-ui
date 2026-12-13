@@ -63,7 +63,7 @@ func (s *XrayService) attemptXrayRecovery(candidate *xrayRecoveryCandidate, even
 // restoreAdditiveXrayConfig only restores prior handlers still authorized by
 // desired state. Revalidate after preflight and fence the final process launch.
 func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate) (*xray.Process, error) {
-	if reaped, reapErr := s.reapUnreapedLaunchingLocked(); !reaped {
+	if reaped, _, reapErr := s.reapUnreapedChildrenLocked(); !reaped {
 		return nil, fmt.Errorf("restore Xray: %w", reapErr)
 	}
 	end, allowed := BeginDatabaseWork()
@@ -92,6 +92,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	}
 
 	startStopSeq := xrayState.currentStopSeq()
+	startRevocationGen := xrayState.currentRevocationGen()
 	restored := xray.NewProcess(prior)
 	launched := false
 	fence := func(launch func() error) error {
@@ -144,6 +145,9 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			if pendingXraySessionDrop.Load() || (dropGen != 0 && sessionDropStillUncovered(dropGen)) {
 				return errXrayRecoveryStale
 			}
+			if xrayState.currentRevocationGen() > startRevocationGen {
+				return errXrayRecoveryStale
+			}
 			if isManuallyStopped.Load() || xrayState.currentStopSeq() != startStopSeq {
 				return ErrXrayNotRunning
 			}
@@ -170,18 +174,11 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			return launch()
 		})
 	}
-	authorityCheck := func() error {
-		if isManuallyStopped.Load() || xrayState.currentStopSeq() != startStopSeq {
-			return ErrXrayNotRunning
-		}
+	postVerify := func() error {
 		if databaseRestoring() {
 			return ErrDatabaseRestoring
 		}
 		if candidate.generation != database.ConnectionGeneration() {
-			return errXrayRecoveryStale
-		}
-		dropGen := sessionDropRequestedGen.Load()
-		if pendingXraySessionDrop.Load() || (dropGen != 0 && sessionDropStillUncovered(dropGen)) {
 			return errXrayRecoveryStale
 		}
 		return withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
@@ -195,8 +192,15 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			return checkXrayRecoveryCutoffs(conn)
 		})
 	}
+	auth := xrayLaunchAuthority{
+		stopSeq:       startStopSeq,
+		generation:    candidate.generation,
+		revocationGen: startRevocationGen,
+		recovery:      true,
+		checkRevoke:   true,
+	}
 	// Run StartFenced directly first when recovery decides not to launch (retainsPriorXrayConfig false).
-	_, err := s.startAndVerifyCandidate(restored, func(launch func() error) error {
+	_, _, err := s.startAndVerifyCandidate(restored, true, func(launch func() error) error {
 		if err := fence(launch); err != nil {
 			return err
 		}
@@ -204,7 +208,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			return errXrayRecoveryNotNeeded
 		}
 		return nil
-	}, authorityCheck)
+	}, postVerify, auth)
 	if errors.Is(err, errXrayRecoveryNotNeeded) {
 		return nil, nil
 	}

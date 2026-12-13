@@ -76,7 +76,10 @@ func main() {
 	}
 	skipTag := os.Getenv("TESTXRAY_SKIP_LISTENER_TAG")
 	noAPI := os.Getenv("TESTXRAY_NO_API") == "1"
+	acceptDelayMS, _ := strconv.Atoi(os.Getenv("TESTXRAY_ACCEPT_DELAY_MS"))
 
+	ctx := context.Background()
+	var lc net.ListenConfig
 	boundTCP := map[string]struct{}{}
 	boundUDP := map[string]struct{}{}
 	var closers []func()
@@ -95,10 +98,14 @@ func main() {
 			_ = json.Unmarshal(ib.Listen, &listen)
 		}
 		if strings.HasPrefix(listen, "/") || strings.HasPrefix(listen, "@") {
-			if strings.HasPrefix(listen, "/") {
-				_ = os.Remove(listen)
+			unixAddr := listen
+			if strings.HasPrefix(unixAddr, "/") {
+				if base, _, ok := strings.Cut(unixAddr, ","); ok {
+					unixAddr = base
+				}
+				_ = os.Remove(unixAddr)
 			}
-			ln, err := net.Listen("unix", listen)
+			ln, err := lc.Listen(ctx, "unix", unixAddr)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "unix bind:", err)
 				os.Exit(23)
@@ -121,14 +128,17 @@ func main() {
 			if _, ok := boundTCP[hostPort]; ok {
 				continue
 			}
-			ln, err := net.Listen("tcp", hostPort)
+			ln, err := lc.Listen(ctx, "tcp", hostPort)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "api bind:", err)
 				os.Exit(23)
 			}
 			boundTCP[hostPort] = struct{}{}
+			if acceptDelayMS > 0 {
+				ln = &delayedAcceptListener{Listener: ln, delay: time.Duration(acceptDelayMS) * time.Millisecond}
+			}
 			if fwd := os.Getenv("TESTXRAY_API_FORWARD_ADDR"); fwd != "" {
-				go serveTCPForward(ln, fwd)
+				go serveTCPForward(ctx, ln, fwd)
 				closers = append(closers, func() { _ = ln.Close() })
 				continue
 			}
@@ -143,7 +153,7 @@ func main() {
 		hostPort := net.JoinHostPort(listen, strconv.Itoa(ib.Port))
 		if needTCP {
 			if _, ok := boundTCP[hostPort]; !ok {
-				ln, err := net.Listen("tcp", hostPort)
+				ln, err := lc.Listen(ctx, "tcp", hostPort)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, "tcp bind:", err)
 					os.Exit(23)
@@ -154,7 +164,7 @@ func main() {
 		}
 		if needUDP {
 			if _, ok := boundUDP[hostPort]; !ok {
-				pc, err := net.ListenPacket("udp", hostPort)
+				pc, err := lc.ListenPacket(ctx, "udp", hostPort)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, "udp bind:", err)
 					os.Exit(23)
@@ -165,17 +175,25 @@ func main() {
 		}
 	}
 
-	sigs := make(chan os.Signal, 2)
+	// Preserve default OS SIGTERM termination so lifecycle logs observe signal=terminated.
 	if os.Getenv("TESTXRAY_IGNORE_SIGTERM") == "1" {
 		signal.Ignore(syscall.SIGTERM)
-		signal.Notify(sigs, syscall.SIGINT)
-	} else {
-		signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	}
-	<-sigs
+	select {}
 }
 
-func serveTCPForward(ln net.Listener, target string) {
+type delayedAcceptListener struct {
+	net.Listener
+	delay time.Duration
+}
+
+func (l *delayedAcceptListener) Accept() (net.Conn, error) {
+	time.Sleep(l.delay)
+	return l.Listener.Accept()
+}
+
+func serveTCPForward(ctx context.Context, ln net.Listener, target string) {
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	for {
 		in, err := ln.Accept()
 		if err != nil {
@@ -183,7 +201,7 @@ func serveTCPForward(ln net.Listener, target string) {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
-			out, err := net.DialTimeout("tcp", target, 2*time.Second)
+			out, err := dialer.DialContext(ctx, "tcp", target)
 			if err != nil {
 				return
 			}
@@ -202,31 +220,39 @@ func inboundProtoTransports(protocol string, settingsRaw, streamRaw json.RawMess
 	case "wireguard", "hysteria", "masque":
 		return false, true
 	case "socks", "mixed":
-		tcp = true
-		var s struct {
-			UDP bool `json:"udp"`
-		}
-		if json.Unmarshal(settingsRaw, &s) == nil && s.UDP {
-			udp = true
-		}
-		return tcp, udp
+		return true, false
 	case "dokodemo-door", "tunnel", "shadowsocks":
 		var s struct {
-			Network string `json:"network"`
+			Network        string `json:"network"`
+			AllowedNetwork string `json:"allowedNetwork"`
 		}
-		if json.Unmarshal(settingsRaw, &s) == nil && s.Network != "" {
-			netStr := strings.ToLower(s.Network)
-			return strings.Contains(netStr, "tcp"), strings.Contains(netStr, "udp")
+		if json.Unmarshal(settingsRaw, &s) == nil {
+			netStr := s.AllowedNetwork
+			if netStr == "" {
+				netStr = s.Network
+			}
+			if netStr != "" {
+				netStr = strings.ToLower(netStr)
+				return strings.Contains(netStr, "tcp"), strings.Contains(netStr, "udp")
+			}
 		}
 		return true, false
 	default:
 		var st struct {
-			Network string `json:"network"`
+			Network     string `json:"network"`
+			Security    string `json:"security"`
+			TLSSettings struct {
+				ALPN []string `json:"alpn"`
+			} `json:"tlsSettings"`
 		}
 		if json.Unmarshal(streamRaw, &st) == nil {
 			switch strings.ToLower(st.Network) {
 			case "kcp", "mkcp", "quic", "hysteria":
 				return false, true
+			case "xhttp", "splithttp":
+				if strings.EqualFold(st.Security, "tls") && len(st.TLSSettings.ALPN) == 1 && st.TLSSettings.ALPN[0] == "h3" {
+					return false, true
+				}
 			}
 		}
 		return true, false

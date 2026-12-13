@@ -3,6 +3,7 @@
 package testxray
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,7 +32,7 @@ func FakeCoreBinary() (string, error) {
 			binName += ".exe"
 		}
 		out := filepath.Join(os.TempDir(), binName)
-		cmd := exec.Command("go", "build", "-o", out, srcDir)
+		cmd := exec.CommandContext(context.Background(), "go", "build", "-o", out, srcDir)
 		cmd.Dir = filepath.Dir(file)
 		if combined, err := cmd.CombinedOutput(); err != nil {
 			fakeBinErr = fmt.Errorf("build testxray fakecore: %w: %s", err, string(combined))

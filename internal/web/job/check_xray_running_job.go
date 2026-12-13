@@ -37,6 +37,7 @@ const (
 // Run confirms the core is down before restarting it. A short-lived child
 // does not reset the retry delay.
 func (j *CheckXrayRunningJob) Run() {
+	j.xrayService.ReapUnreapedXray()
 	j.check(time.Now, j.xrayService.DidXrayCrash(), func() error {
 		return j.xrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)
 	})

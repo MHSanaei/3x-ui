@@ -4,13 +4,20 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync/atomic"
 )
 
 // ErrXrayEndpointOwnership reports that an API or listener endpoint is owned by a different process.
 var (
 	ErrXrayEndpointOwnership      = errors.New("Xray endpoint is not owned by the expected child process")
 	ErrSocketOwnershipUnavailable = errors.New("process socket ownership inspection is unavailable")
+	peerOwnershipScans            atomic.Uint64
 )
+
+// PeerOwnershipScanCount reports total peer-ownership kernel scans performed.
+func PeerOwnershipScanCount() uint64 {
+	return peerOwnershipScans.Load()
+}
 
 // OwnedSocket describes one socket owned by a running OS process.
 type OwnedSocket struct {

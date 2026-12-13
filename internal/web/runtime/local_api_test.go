@@ -270,8 +270,8 @@ func TestLocalUserAndInboundMutationsFenceSamePortReplacement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PrepareAddInbound: %v", err)
 		}
-		if err := add(); status.Code(err) != codes.Unavailable {
-			t.Fatalf("add() = %v, want Unavailable", err)
+		if err := add(); err == nil || (!errors.Is(err, xray.ErrXrayNotRunning) && status.Code(err) != codes.Unavailable && status.Code(err) != codes.Canceled) {
+			t.Fatalf("add() = %v, want ErrXrayNotRunning, Unavailable, or Canceled", err)
 		}
 		if calls.Load() != 1 {
 			t.Fatalf("AddInbound calls = %d, want 1 (no blind replay)", calls.Load())

@@ -207,4 +207,44 @@ func TestXrayAPIInitForProcessFencesForeignAndRetiredProcess(t *testing.T) {
 			t.Fatal("retired process transport still delivered RPC")
 		}
 	})
+
+	t.Run("retire hooks unregister on close and old retire cannot close successor", func(t *testing.T) {
+		oldProc := NewProcess(&Config{InboundConfigs: []InboundConfig{{Tag: "api", Port: port}}})
+		newProc := NewProcess(&Config{InboundConfigs: []InboundConfig{{Tag: "api", Port: port}}})
+		for range 10 {
+			var tmp XrayAPI
+			if err := tmp.InitForProcess(port, oldProc); err != nil {
+				t.Fatalf("InitForProcess: %v", err)
+			}
+			tmp.Close()
+		}
+		if got := oldProc.RetireHookCount(); got != 0 {
+			t.Fatalf("RetireHookCount after closing ephemeral clients = %d, want 0", got)
+		}
+
+		// Reused XrayAPI (like trafficAPI): re-init to newProc, then retire oldProc.
+		var reused XrayAPI
+		if err := reused.InitForProcess(port, oldProc); err != nil {
+			t.Fatalf("InitForProcess(old): %v", err)
+		}
+		if err := reused.InitForProcess(port, newProc); err != nil {
+			t.Fatalf("InitForProcess(new): %v", err)
+		}
+		if got := oldProc.RetireHookCount(); got != 0 {
+			t.Fatalf("oldProc RetireHookCount after re-init = %d, want 0", got)
+		}
+		oldProc.Retire()
+		if !reused.IsConnectedFor(newProc) {
+			t.Fatal("retiring old process closed successor connection on reused XrayAPI")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := reused.ProbeReadOnly(ctx, true, false, "api"); err != nil {
+			t.Fatalf("ProbeReadOnly on successor after oldProc.Retire(): %v", err)
+		}
+		reused.Close()
+		if got := newProc.RetireHookCount(); got != 0 {
+			t.Fatalf("newProc RetireHookCount after Close = %d, want 0", got)
+		}
+	})
 }

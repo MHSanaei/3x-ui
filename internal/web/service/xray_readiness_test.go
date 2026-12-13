@@ -51,14 +51,28 @@ func setupStageBReadinessFixture(t *testing.T, script string) (*XrayService, int
 	}
 	apiPort := parseXrayAPISpec(cfg).port
 	restore := SetXrayProcessForTest(nil)
+	origDropPending := pendingXraySessionDrop.Load()
+	origDropReq := sessionDropRequestedGen.Load()
+	origDropCov := sessionDropCoveredGen.Load()
+	origDropProc := pendingDropProcess.Load()
 	t.Cleanup(func() {
 		if child := xrayState.launchingProcess(); child != nil {
 			_ = child.Stop()
 			xrayState.clearLaunching(child)
 		}
+		if stuck := xrayState.stopUnconfirmedProcess(); stuck != nil {
+			_ = stuck.Stop()
+			xrayState.clearStopUnconfirmed(stuck)
+		}
 		if p := currentXrayProcess(); p != nil {
 			_ = p.Stop()
 		}
+		sessionDropMu.Lock()
+		pendingXraySessionDrop.Store(origDropPending)
+		sessionDropRequestedGen.Store(origDropReq)
+		sessionDropCoveredGen.Store(origDropCov)
+		pendingDropProcess.Store(origDropProc)
+		sessionDropMu.Unlock()
 		isManuallyStopped.Store(false)
 		restore()
 	})
@@ -308,12 +322,13 @@ func TestStartFencedPostLaunchErrorReapsChildAndRetainsOnFailedStop(t *testing.T
 
 	t.Run("post-launch fence error stops and reaps child", func(t *testing.T) {
 		cand := xray.NewProcess(cfg)
-		stopFailed, startErr := svc.startAndVerifyCandidate(cand, func(launch func() error) error {
+		auth := xrayLaunchAuthority{stopSeq: xrayState.currentStopSeq(), generation: database.ConnectionGeneration()}
+		stopFailed, _, startErr := svc.startAndVerifyCandidate(cand, false, func(launch func() error) error {
 			if err := launch(); err != nil {
 				return err
 			}
 			return errors.New("post-launch fence failure")
-		}, nil)
+		}, nil, auth)
 		if stopFailed || startErr == nil {
 			t.Fatalf("startAndVerifyCandidate = (stopFailed=%v, err=%v), want (false, error)", stopFailed, startErr)
 		}
@@ -330,12 +345,13 @@ func TestStartFencedPostLaunchErrorReapsChildAndRetainsOnFailedStop(t *testing.T
 			_ = cand.Stop()
 			xrayState.clearLaunching(cand)
 		})
-		stopFailed, startErr := svc.startAndVerifyCandidate(cand, func(launch func() error) error {
+		auth := xrayLaunchAuthority{stopSeq: xrayState.currentStopSeq(), generation: database.ConnectionGeneration()}
+		stopFailed, _, startErr := svc.startAndVerifyCandidate(cand, false, func(launch func() error) error {
 			if err := launch(); err != nil {
 				return err
 			}
 			return errors.New("post-launch fence failure")
-		}, nil)
+		}, nil, auth)
 		if !stopFailed || startErr == nil {
 			t.Fatalf("startAndVerifyCandidate = (stopFailed=%v, err=%v), want (true, error)", stopFailed, startErr)
 		}
@@ -622,5 +638,247 @@ func TestStartupSanitizesFailedChildDiagnostics(t *testing.T) {
 	}
 	if got := sanitizeXrayDiagnostic("bind: address already in use\nstack trace"); got != "bind: address already in use" {
 		t.Fatalf("sanitizeXrayDiagnostic = %q, want first line only", got)
+	}
+}
+
+func TestExpectedXrayListenersPinnedCoreSemantics(t *testing.T) {
+	cfg := &xray.Config{
+		InboundConfigs: []xray.InboundConfig{
+			{Tag: "xhttp-h3", Port: 20443, Protocol: "vless", StreamSettings: []byte(`{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3"]}}`)},
+			{Tag: "xhttp-h2h3", Port: 20444, Protocol: "vless", StreamSettings: []byte(`{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3","h2"]}}`)},
+			{Tag: "unix-perm", Listen: []byte(`"/dev/shm/xui.sock,0666"`), Protocol: "vless"},
+			{Tag: "unix-abs", Listen: []byte(`"@xui-abs"`), Protocol: "vless"},
+			{Tag: "unix-pad", Listen: []byte(`"@@xui-pad"`), Protocol: "vless"},
+			{Tag: "socks-udp", Port: 20445, Protocol: "socks", Settings: []byte(`{"auth":"noauth","udp":true}`)},
+			{Tag: "tun-nonlisten", Port: 20446, Protocol: "tun"},
+		},
+	}
+	got := expectedXrayListeners(cfg)
+	byTag := make(map[string]xrayExpectedListener, len(got))
+	for _, l := range got {
+		byTag[l.tag] = l
+	}
+	if _, hasTun := byTag["tun-nonlisten"]; hasTun {
+		t.Fatal("non-listening tun handler was required as a bound socket")
+	}
+	if h3 := byTag["xhttp-h3"]; h3.tcp || !h3.udp {
+		t.Fatalf("xhttp-h3 transports = (tcp=%v, udp=%v), want (false, true)", h3.tcp, h3.udp)
+	}
+	if h2h3 := byTag["xhttp-h2h3"]; !h2h3.tcp || h2h3.udp {
+		t.Fatalf("xhttp-h2h3 transports = (tcp=%v, udp=%v), want (true, false)", h2h3.tcp, h2h3.udp)
+	}
+	if socks := byTag["socks-udp"]; !socks.tcp || socks.udp {
+		t.Fatalf("socks-udp transports = (tcp=%v, udp=%v), want (true, false)", socks.tcp, socks.udp)
+	}
+	owned := []xray.OwnedSocket{
+		{Network: "unix", UnixPath: "/dev/shm/xui.sock", Listening: true},
+		{Network: "unix", UnixPath: "@xui-abs", Listening: true},
+		{Network: "unix", UnixPath: "@xui-pad" + strings.Repeat("@", 99), Listening: true},
+	}
+	for _, tag := range []string{"unix-perm", "unix-abs", "unix-pad"} {
+		if !hasOwnedUnixListener(owned, byTag[tag]) {
+			t.Fatalf("unix listener %s (%+v) did not match /proc/net/unix entry", tag, byTag[tag])
+		}
+	}
+}
+
+func TestAtomicPromotionBarriersBeforePublishAndDuringRecoveryRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	for _, barrier := range []string{"stop", "revoke", "cutoff"} {
+		t.Run("normal_before_promote_"+barrier, func(t *testing.T) {
+			svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+			svc.beforePromoteLaunching = func() {
+				switch barrier {
+				case "stop":
+					xrayState.requestStop()
+				case "revoke":
+					xrayState.noteLocalRevocation()
+				case "cutoff":
+					markSessionDropPending()
+				}
+			}
+			err := svc.RestartXray(true)
+			if err == nil {
+				t.Fatalf("barrier %s before promotion allowed stale publication", barrier)
+			}
+			if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
+				t.Fatalf("barrier %s left child published or unreaped", barrier)
+			}
+		})
+	}
+
+	t.Run("recovery_revocation_during_post_readiness_db_read", func(t *testing.T) {
+		svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+		seedInboundConflict(t, "rec-base", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+			`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+		if err := svc.RestartXray(true); err != nil {
+			t.Fatalf("seed base: %v", err)
+		}
+		priorCfg := currentXrayProcess().GetConfig()
+		seedInboundConflict(t, "rec-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+			`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+		_ = currentXrayProcess().Stop()
+
+		// Fire a revocation right before atomic recovery promotion (after fresh DB read).
+		svc.beforePromoteLaunching = func() {
+			xrayState.noteLocalRevocation()
+		}
+		got, err := svc.restoreAdditiveXrayConfig(&xrayRecoveryCandidate{
+			config:     priorCfg,
+			generation: database.ConnectionGeneration(),
+		})
+		if got != nil || err == nil {
+			t.Fatalf("recovery promoted stale core across late revocation: got=%v err=%v", got, err)
+		}
+		if xrayState.launchingProcess() != nil {
+			t.Fatal("rejected recovery child was not reaped")
+		}
+	})
+}
+
+func TestSteadyStateTrafficAndOnlinePollsZeroOwnershipScansAndBoundedHooks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	statsService.RegisterStatsServiceServer(srv, steadyStateStatsServer{})
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", ln.Addr().String())
+	svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("start core: %v", err)
+	}
+	proc := currentXrayProcess()
+	// Warm both persistent transports (traffic + shared read-only).
+	if _, _, p, err := svc.GetXrayTrafficWithProcess(); err != nil || p != proc {
+		t.Fatalf("warm traffic poll: procMatch=%v err=%v", p == proc, err)
+	}
+	if _, ok, p, err := svc.GetOnlineUsersWithProcess(); err != nil || !ok || p != proc {
+		t.Fatalf("warm online poll: ok=%v procMatch=%v err=%v", ok, p == proc, err)
+	}
+	scansAfterWarm := xray.PeerOwnershipScanCount()
+	hooksAfterWarm := proc.RetireHookCount()
+
+	for range 15 {
+		if _, _, p, err := svc.GetXrayTrafficWithProcess(); err != nil || p != proc {
+			t.Fatalf("steady traffic poll: procMatch=%v err=%v", p == proc, err)
+		}
+		if _, ok, p, err := svc.GetOnlineUsersWithProcess(); err != nil || !ok || p != proc {
+			t.Fatalf("steady online poll: ok=%v procMatch=%v err=%v", ok, p == proc, err)
+		}
+	}
+	if got := xray.PeerOwnershipScanCount(); got != scansAfterWarm {
+		t.Fatalf("steady-state polls triggered %d peer-ownership kernel scans, want 0", got-scansAfterWarm)
+	}
+	if got := proc.RetireHookCount(); got != hooksAfterWarm || got > 2 {
+		t.Fatalf("RetireHookCount grew across steady polls: got %d (after warm %d), want <= 2", got, hooksAfterWarm)
+	}
+}
+
+type steadyStateStatsServer struct {
+	statsService.UnimplementedStatsServiceServer
+}
+
+func (steadyStateStatsServer) GetSysStats(context.Context, *statsService.SysStatsRequest) (*statsService.SysStatsResponse, error) {
+	return &statsService.SysStatsResponse{Uptime: 1}, nil
+}
+
+func (steadyStateStatsServer) QueryStats(context.Context, *statsService.QueryStatsRequest) (*statsService.QueryStatsResponse, error) {
+	return &statsService.QueryStatsResponse{}, nil
+}
+
+func (steadyStateStatsServer) GetUsersStats(context.Context, *statsService.GetUsersStatsRequest) (*statsService.GetUsersStatsResponse, error) {
+	return &statsService.GetUsersStatsResponse{}, nil
+}
+
+func TestSlowAcceptSettlesWithinDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	// Exceeds the old fixed ~40ms settle loop; deadline-bounded settle must accept cleanly.
+	t.Setenv("TESTXRAY_ACCEPT_DELAY_MS", "90")
+	svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("slow-accept child (>40ms) failed readiness: %v", err)
+	}
+	if !svc.IsXrayRunning() || currentXrayProcess() == nil {
+		t.Fatal("slow-accept child was not published")
+	}
+}
+
+func TestFailedStopOfPublishedCoreAndStopSeqSerialization(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("seed published core: %v", err)
+	}
+	published := currentXrayProcess()
+
+	// Failed stop of previously published core: no healthy report, accounting preserved, unchanged config cannot bypass reap.
+	var blockStop atomic.Bool
+	blockStop.Store(true)
+	svc.stopCore = func(p *xray.Process) error {
+		if blockStop.Load() {
+			return errors.New("simulated stop failure")
+		}
+		return p.Stop()
+	}
+	if err := svc.RestartXray(true); err == nil {
+		t.Fatal("RestartXray succeeded despite failed stop")
+	}
+	if svc.IsXrayRunning() {
+		t.Fatal("IsXrayRunning reported healthy while previous core failed to stop")
+	}
+	if !published.IsRunning() || currentXrayProcess() != published || published.Retired() {
+		t.Fatal("failed stop lost or prematurely retired the still-serving core")
+	}
+	if _, _, gotProc, err := svc.GetXrayTrafficWithProcess(); err != nil || gotProc != published {
+		t.Fatalf("traffic accounting broke on still-serving unstopped core: procMatch=%v err=%v", gotProc == published, err)
+	}
+	// Unchanged-config restart must NOT treat the unstopped core as healthy.
+	if err := svc.RestartXray(false); err == nil {
+		t.Fatal("unchanged-config restart treated unstopped core as healthy")
+	}
+	if !xrayState.urgentLifecycleState(currentXrayProcess()) {
+		t.Fatal("unreaped failed stop did not stay urgent across cooldown")
+	}
+	// Even under manual stop, ReapUnreapedXray retries stop until reaped without starting a new core.
+	xrayState.requestStop()
+	svc.ReapUnreapedXray()
+	if !published.IsRunning() {
+		t.Fatal("blocked stop exited unexpectedly")
+	}
+	blockStop.Store(false)
+	svc.ReapUnreapedXray()
+	if published.IsRunning() || xrayState.hasUnreapedStop() {
+		t.Fatal("ReapUnreapedXray did not reap stuck core after stop unblocked")
+	}
+	if !isManuallyStopped.Load() {
+		t.Fatal("ReapUnreapedXray cleared manual stop")
+	}
+	// Serialized stopSeq check: stale force restart cannot erase a newer requestStop.
+	staleSeq := xrayState.currentStopSeq() - 1
+	if xrayState.tryBeginRestart(true, staleSeq) {
+		t.Fatal("stale force stopSeq bypassed newer requestStop")
+	}
+	if !isManuallyStopped.Load() {
+		t.Fatal("stale force restart overwrote isManuallyStopped")
+	}
+	// Fresh manual restart succeeds cleanly after reap.
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("fresh launch after reap: %v", err)
+	}
+	if !svc.IsXrayRunning() || currentXrayProcess() == published {
+		t.Fatal("fresh launch after reap did not publish new healthy core")
 	}
 }

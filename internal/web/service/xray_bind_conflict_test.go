@@ -387,8 +387,9 @@ func TestRestartIgnoresACutoffRequestedForAReplacedCore(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("the fake core is a shell script")
 	}
-	startBindConflictFixture(t)
+	_, heldFirst, _ := startBindConflictFixture(t)
 	gen := markSessionDropPending()
+	_ = heldFirst.Close()
 	restarted := startFakeCore(t)
 	held, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {

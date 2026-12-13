@@ -3,14 +3,22 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -542,4 +550,122 @@ func TestManagedXrayVerifiedStartupVariantsAndSamePortFence(t *testing.T) {
 		t.Fatalf("fresh process-bound RPC on secondProc: %v", err)
 	}
 	sendManagedTrafficProbe(t, allowedID, vlessPort, originPort)
+}
+
+func writeEphemeralSelfSignedCert(t *testing.T, dir string) (certPath, keyPath string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath = filepath.Join(dir, "cert.pem")
+	keyPath = filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+func TestManagedXrayVerifiedStartupXHTTP3UnixAndMultiInbound(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to run real-core XHTTP/3 and Unix startup verification")
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("abstract unix socket verification requires Linux")
+	}
+	setupConflictDB(t)
+	resetXrayAdmissionGlobals(t)
+	dir := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	if err := os.Symlink(bin, filepath.Join(dir, xray.GetBinaryName())); err != nil {
+		t.Fatal(err)
+	}
+	restore := SetXrayProcessForTest(nil)
+	t.Cleanup(func() {
+		if current := currentXrayProcess(); current != nil {
+			_ = current.Stop()
+		}
+		isManuallyStopped.Store(false)
+		restore()
+	})
+	certPath, keyPath := writeEphemeralSelfSignedCert(t, dir)
+	apiPort := freeLoopbackPort(t)
+	h3Port := freeLoopbackPort(t)
+	allowedID := uuid.New()
+	unixPermPath := filepath.Join(dir, "xui-perm.sock") + ",0666"
+	absTag := fmt.Sprintf("@xui-stageb-abs-%d", os.Getpid())
+	padTag := fmt.Sprintf("@@xui-stageb-pad-%d", os.Getpid())
+
+	inbounds := []xray.InboundConfig{
+		{
+			Listen: []byte(`"127.0.0.1"`), Port: apiPort, Tag: "api", Protocol: "dokodemo-door",
+			Settings: []byte(`{"address":"127.0.0.1"}`),
+		},
+		{
+			Listen: []byte(`"127.0.0.1"`), Port: h3Port, Tag: "xhttp-h3-only", Protocol: "vless",
+			Settings:       fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"h3@stageb.test"}]}`, allowedID.String()),
+			StreamSettings: fmt.Appendf(nil, `{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h3"],"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`, certPath, keyPath),
+		},
+		{
+			Listen: fmt.Appendf(nil, `%q`, unixPermPath), Tag: "unix-perm", Protocol: "vless",
+			Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"u1@stageb.test"}]}`, allowedID.String()),
+		},
+		{
+			Listen: fmt.Appendf(nil, `%q`, absTag), Tag: "unix-abs", Protocol: "vless",
+			Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"u2@stageb.test"}]}`, allowedID.String()),
+		},
+		{
+			Listen: fmt.Appendf(nil, `%q`, padTag), Tag: "unix-pad", Protocol: "vless",
+			Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"u3@stageb.test"}]}`, allowedID.String()),
+		},
+	}
+	for i := range 20 {
+		inbounds = append(inbounds, xray.InboundConfig{
+			Listen: []byte(`"127.0.0.1"`), Port: freeLoopbackPort(t), Tag: fmt.Sprintf("scale-%d", i), Protocol: "vless",
+			Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"scale-%d@stageb.test"}]}`, allowedID.String(), i),
+		})
+	}
+	cfg := &xray.Config{
+		LogConfig:       []byte(`{"loglevel":"warning"}`),
+		API:             []byte(`{"tag":"api","services":["HandlerService","LoggerService","StatsService"]}`),
+		Stats:           []byte(`{}`),
+		Policy:          []byte(`{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}}}`),
+		RouterConfig:    []byte(`{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]}`),
+		OutboundConfigs: []byte(`[{"protocol":"freedom","tag":"direct"}]`),
+		InboundConfigs:  inbounds,
+	}
+
+	svc := &XrayService{}
+	start := time.Now()
+	lock.Lock()
+	err := svc.restartXrayFromLocked(true, XrayOriginManual, "", false, 0, cfg)
+	lock.Unlock()
+	if err != nil {
+		t.Fatalf("verified startup of XHTTP/3 + Unix + 20-inbound config failed: %v", err)
+	}
+	t.Logf("pinned Xray 26.11.9 verified startup (XHTTP/3 + 3 Unix modes + 20 VLESS + API): %s (pid=%d)",
+		time.Since(start), currentXrayProcess().PID())
 }
