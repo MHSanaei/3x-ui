@@ -26,6 +26,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	webruntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -516,12 +517,24 @@ func setTestXrayClock(t *testing.T, start time.Time) (*atomic.Int64, func(time.D
 
 func resetXrayAdmissionGlobals(t *testing.T) {
 	t.Helper()
+	origAsset, hadAsset := os.LookupEnv("XRAY_LOCATION_ASSET")
+	origLower, hadLower := os.LookupEnv("xray.location.asset")
 	stopped := isManuallyStopped.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
 	reconcile := isNeedXrayReconcile.Swap(false)
 	sessionDrop := pendingXraySessionDrop.Swap(false)
 	xrayState.clearCandidateRejection()
 	t.Cleanup(func() {
+		if hadAsset {
+			_ = os.Setenv("XRAY_LOCATION_ASSET", origAsset)
+		} else {
+			_ = os.Unsetenv("XRAY_LOCATION_ASSET")
+		}
+		if hadLower {
+			_ = os.Setenv("xray.location.asset", origLower)
+		} else {
+			_ = os.Unsetenv("xray.location.asset")
+		}
 		isManuallyStopped.Store(stopped)
 		pendingXrayRestart.Store(pending)
 		isNeedXrayReconcile.Store(reconcile)
@@ -712,6 +725,7 @@ func TestBuildAndTransientDBFailuresEnterSharedRetryAdmission(t *testing.T) {
 		running := currentXrayProcess()
 		enterCooldown := func() {
 			t.Helper()
+			xrayState.clearBuildFailure()
 			if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
 				t.Fatal(err)
 			}
@@ -1023,15 +1037,38 @@ func TestBuildFailureCooldownBypassStopRetryAndConcurrency(t *testing.T) {
 			t.Fatalf("superseded caller resurrected pending=%v reconcile=%v", pendingXrayRestart.Load(), isNeedXrayReconcile.Load())
 		}
 
-		// Case 2: Caller B started its config build BEFORE Caller A swapped newer pending intent.
+		// Case 2: Caller B's real locked build starts BEFORE Caller A swaps newer pending intent.
 		beforeRestartLockAcquire.Store(nil)
 		if err := (&XraySettingService{}).SaveXraySetting(minimalValidXrayTemplate); err != nil {
 			t.Fatal(err)
 		}
 		xrayState.clearCandidateRejection()
-		beforeSeq := xrayApplySeq.Load()
-		// Simulate an in-flight apply whose GetXrayConfig began before Caller A swaps pending.
-		inFlightSeq := xrayApplySeq.Add(1)
+		db := database.GetDB()
+		var blockedBuild atomic.Bool
+		buildStarted := make(chan struct{}, 1)
+		releaseBuild := make(chan struct{})
+		const cb = "test:pause_inflight_build"
+		if err := db.Callback().Query().After("gorm:query").Register(cb, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "settings" &&
+				slices.Contains(tx.Statement.Vars, any("xrayTemplateConfig")) &&
+				blockedBuild.CompareAndSwap(false, true) {
+				buildStarted <- struct{}{}
+				<-releaseBuild
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Query().Remove(cb) })
+
+		var buildErr error
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buildErr = svc.RestartXray(false)
+		}()
+		<-buildStarted
+
+		// Commit a broken template and queue newer pending intent while Caller B still holds lock.
 		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
 			t.Fatal(err)
 		}
@@ -1052,13 +1089,13 @@ func TestBuildFailureCooldownBypassStopRetryAndConcurrency(t *testing.T) {
 			svc.ApplyPendingRestart()
 		}()
 		<-entered
-		// The older in-flight build completes now (seq == minSupersedingSeq).
-		if inFlightSeq <= beforeSeq {
-			t.Fatal("apply seq did not advance")
-		}
-		xrayLastCompletedSeq.Store(inFlightSeq)
+		// Let Caller B finish its older build, then release Caller A to fail on the newer broken config.
+		close(releaseBuild)
 		close(release)
 		wg.Wait()
+		if buildErr != nil {
+			t.Fatalf("older in-flight apply = %v, want nil", buildErr)
+		}
 		if trigger := pendingXrayRestart.Load(); trigger == nil || *trigger != XrayOriginTrafficAccounting {
 			t.Fatalf("older apply suppressed re-arm of newer pending trigger: got %v", trigger)
 		}
@@ -1071,6 +1108,7 @@ func TestBuildFailureCooldownBypassStopRetryAndConcurrency(t *testing.T) {
 		xraySvc := &XrayService{}
 		enterCooldown := func() {
 			t.Helper()
+			xrayState.clearBuildFailure()
 			if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
 				t.Fatal(err)
 			}
@@ -1111,4 +1149,338 @@ func TestBuildFailureCooldownBypassStopRetryAndConcurrency(t *testing.T) {
 			t.Fatal("deleting WireGuard device stayed behind stale build cooldown")
 		}
 	})
+}
+
+func configHasSubstring(cfg *xray.Config, needle string) bool {
+	if cfg == nil {
+		return false
+	}
+	raw, err := json.Marshal(cfg)
+	return err == nil && strings.Contains(string(raw), needle)
+}
+
+func TestFailedLocalRevocationLiftsBuildCooldownAndRevokesCredential(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	for _, tc := range []struct {
+		name            string
+		withLiveRuntime bool
+	}{
+		{name: "no_push_and_runtimeFor_error", withLiveRuntime: false},
+		{name: "failed_live_RemoveUser_and_DelInbound", withLiveRuntime: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound, _ := setupDepletionCoreFixture(t, "revoke-disable@fixture")
+			resetXrayAdmissionGlobals(t)
+			if err := (&SettingService{}).saveSetting(restartOnDepletedKey, "false"); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = setTestXrayClock(t, time.Unix(90_000, 0))
+
+			xraySvc := &XrayService{}
+			if tc.withLiveRuntime {
+				mgr := webruntime.NewManager(webruntime.LocalDeps{APIPort: xraySvc.GetXrayAPIPort})
+				webruntime.SetManager(mgr)
+				t.Cleanup(func() { webruntime.SetManager(nil) })
+			} else {
+				webruntime.SetManager(nil)
+			}
+
+			db := database.GetDB()
+			var failDB atomic.Bool
+			const cb = "test:revocation_transient_db_err"
+			if err := db.Callback().Query().Before("gorm:query").Register(cb, func(tx *gorm.DB) {
+				if failDB.Load() {
+					tx.AddError(driver.ErrBadConn)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Callback().Query().Remove(cb) })
+
+			inboundSvc := &InboundService{}
+			clientSvc := &ClientService{}
+
+			enterRecoveredBuildCooldown := func() {
+				t.Helper()
+				failDB.Store(true)
+				err := xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)
+				failDB.Store(false)
+				if !errors.Is(err, driver.ErrBadConn) {
+					t.Fatalf("seed transient DB cooldown = %v, want driver.ErrBadConn", err)
+				}
+				xrayState.mu.Lock()
+				xrayState.buildFailure.retryAt = xrayNow().Add(time.Minute)
+				xrayState.mu.Unlock()
+				if _, preBuild := XrayPreBuildDeferral(xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)); !preBuild {
+					t.Fatal("expected active pre-build cooldown after DB recovery")
+				}
+			}
+
+			addLiveClient := func(email, id string) string {
+				t.Helper()
+				payload := &model.Inbound{Id: inbound.Id, Settings: clientsSettings(t, []model.Client{{Email: email, ID: id, Enable: true}})}
+				if _, err := clientSvc.AddInboundClient(inboundSvc, payload); err != nil {
+					t.Fatalf("seed client %s: %v", email, err)
+				}
+				if err := xraySvc.RestartXray(true); err != nil {
+					t.Fatalf("apply seeded client %s: %v", email, err)
+				}
+				if !configHasSubstring(currentXrayProcess().GetConfig(), email) {
+					t.Fatalf("running core does not serve seeded client %s", email)
+				}
+				var ib model.Inbound
+				if err := db.First(&ib, inbound.Id).Error; err != nil {
+					t.Fatal(err)
+				}
+				clients, err := ParseInboundSettingsClients(ib.Settings)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range clients {
+					if c.Email == email {
+						return c.ID
+					}
+				}
+				t.Fatalf("stored client %s not found in inbound settings", email)
+				return ""
+			}
+
+			// 1. Single-client disable with failed live RemoveUser lifts cooldown and drops credential.
+			disableID := addLiveClient("single-disable@fixture", "11111111-1111-4111-8111-111111111111")
+			enterRecoveredBuildCooldown()
+			needRestart, err := clientSvc.UpdateInboundClient(inboundSvc, &model.Inbound{
+				Id:       inbound.Id,
+				Settings: clientsSettings(t, []model.Client{{Email: "single-disable@fixture", ID: disableID, Enable: false}}),
+			}, "single-disable@fixture")
+			if err != nil || !needRestart {
+				t.Fatalf("UpdateInboundClient disable = (needRestart=%v, err=%v), want (true, nil)", needRestart, err)
+			}
+			xraySvc.SetToNeedRestart()
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), "single-disable@fixture") {
+				t.Fatal("disabled client remained authorized behind active build cooldown")
+			}
+
+			// 2. Credential rotation with failed live RemoveUser lifts cooldown and replaces old UUID.
+			oldUUID := addLiveClient("rotate-cred@fixture", "22222222-2222-4222-8222-222222222222")
+			const newUUID = "33333333-3333-4333-8333-333333333333"
+			enterRecoveredBuildCooldown()
+			needRestart, err = clientSvc.UpdateInboundClient(inboundSvc, &model.Inbound{
+				Id:       inbound.Id,
+				Settings: clientsSettings(t, []model.Client{{Email: "rotate-cred@fixture", ID: newUUID, Enable: true}}),
+			}, "rotate-cred@fixture")
+			if err != nil || !needRestart {
+				t.Fatalf("UpdateInboundClient rotate = (needRestart=%v, err=%v), want (true, nil)", needRestart, err)
+			}
+			xraySvc.SetToNeedRestart()
+			xraySvc.ApplyPendingRestart()
+			cfg := currentXrayProcess().GetConfig()
+			if configHasSubstring(cfg, oldUUID) || !configHasSubstring(cfg, newUUID) {
+				t.Fatal("rotated credential was not applied during active build cooldown")
+			}
+
+			// 3. Single-client delete with failed live RemoveUser lifts cooldown and removes client.
+			_ = addLiveClient("single-delete@fixture", "44444444-4444-4444-8444-444444444444")
+			enterRecoveredBuildCooldown()
+			needRestart, err = clientSvc.DelInboundClientByEmail(inboundSvc, inbound.Id, "single-delete@fixture", false, true)
+			if err != nil || !needRestart {
+				t.Fatalf("DelInboundClientByEmail = (needRestart=%v, err=%v), want (true, nil)", needRestart, err)
+			}
+			xraySvc.SetToNeedRestart()
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), "single-delete@fixture") {
+				t.Fatal("deleted client remained authorized behind active build cooldown")
+			}
+
+			// 4. Multi-inbound ClientService.Update disable with failed live RemoveUser lifts cooldown.
+			multiUUID := addLiveClient("multi-disable@fixture", "55555555-5555-4555-8555-555555555555")
+			rec, err := clientSvc.GetRecordByEmail(db, "multi-disable@fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			enterRecoveredBuildCooldown()
+			needRestart, err = clientSvc.Update(inboundSvc, rec.Id, model.Client{Email: "multi-disable@fixture", ID: multiUUID, Enable: false}, 0)
+			if err != nil || !needRestart {
+				t.Fatalf("ClientService.Update disable = (needRestart=%v, err=%v), want (true, nil)", needRestart, err)
+			}
+			xraySvc.SetToNeedRestart()
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), "multi-disable@fixture") {
+				t.Fatal("multi-inbound disabled client remained authorized behind active build cooldown")
+			}
+
+			// 5. Traffic-depletion RemoveUser and DisableInbound with restartOnDepleted=false lift cooldown.
+			_ = addLiveClient("deplete-remove@fixture", "66666666-6666-4666-8666-666666666666")
+			if err := db.Model(&xray.ClientTraffic{}).Where("email = ?", "deplete-remove@fixture").Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			enterRecoveredBuildCooldown()
+			batch := &trafficMutationBatch{localPlans: []trafficLocalApplyPlan{{action: trafficRemoveUser, inbound: *inbound, email: "deplete-remove@fixture"}}}
+			if !inboundSvc.applyTrafficMutationBatch(batch) {
+				t.Fatal("failed trafficRemoveUser did not request restart")
+			}
+			xraySvc.SetToNeedRestartFrom(XrayOriginTrafficAccounting)
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), "deplete-remove@fixture") {
+				t.Fatal("depleted client remained authorized behind active build cooldown")
+			}
+
+			// 6. Negative checks: non-revoking failures, unchanged settings, cosmetic edits, and non-egress node edits keep cooldown active.
+			enterRecoveredBuildCooldown()
+			addBatch := &trafficMutationBatch{localPlans: []trafficLocalApplyPlan{{action: trafficAddUser, inbound: *inbound, client: map[string]any{"email": "non-revoke@fixture", "id": "77777777-7777-4777-8777-777777777777"}}}}
+			_ = inboundSvc.applyTrafficMutationBatch(addBatch)
+			if _, preBuild := XrayPreBuildDeferral(xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)); !preBuild {
+				t.Fatal("ordinary AddUser failure lifted active build cooldown")
+			}
+
+			curTpl, err := (&SettingService{}).GetXrayConfigTemplate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := (&SettingService{}).saveSetting("xrayTemplateConfig", curTpl); err != nil {
+				t.Fatal(err)
+			}
+			if _, preBuild := XrayPreBuildDeferral(xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)); !preBuild {
+				t.Fatal("saving unchanged xrayTemplateConfig lifted active build cooldown")
+			}
+
+			node := &model.Node{Name: "unchanged-egress", Address: "198.51.100.20", Port: 2053, Scheme: "https", ApiToken: "tok", Enable: true, OutboundTag: "direct"}
+			if err := db.Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+			nodeEdit := *node
+			nodeEdit.Remark = "cosmetic-remark"
+			if err := (&NodeService{}).Update(node.Id, &nodeEdit); err != nil {
+				t.Fatal(err)
+			}
+			if _, preBuild := XrayPreBuildDeferral(xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)); !preBuild {
+				t.Fatal("cosmetic NodeService.Update with unchanged OutboundTag lifted active build cooldown")
+			}
+
+			var ibRow model.Inbound
+			if err := db.First(&ibRow, inbound.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			ibRow.Remark = "cosmetic-inbound-remark"
+			if _, _, err := inboundSvc.UpdateInbound(&ibRow); err != nil {
+				t.Fatal(err)
+			}
+			if _, preBuild := XrayPreBuildDeferral(xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)); !preBuild {
+				t.Fatal("cosmetic UpdateInbound remark edit lifted active build cooldown")
+			}
+
+			// trafficDisableInbound failure lifts cooldown and removes the disabled inbound from running config.
+			if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			disableBatch := &trafficMutationBatch{localPlans: []trafficLocalApplyPlan{{action: trafficDisableInbound, inbound: *inbound}}}
+			if !inboundSvc.applyTrafficMutationBatch(disableBatch) {
+				t.Fatal("failed trafficDisableInbound did not request restart")
+			}
+			xraySvc.SetToNeedRestartFrom(XrayOriginTrafficAccounting)
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), inbound.Tag) {
+				t.Fatal("disabled inbound remained served behind active build cooldown")
+			}
+		})
+	}
+}
+
+func TestDirectRestartXrayRecoversFromFirstTransientBuildFailureAndRespectsStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	setupDepletionCoreFixture(t, "direct-recover@fixture")
+	resetXrayAdmissionGlobals(t)
+	clockNanos, advance := setTestXrayClock(t, time.Unix(100_000, 0))
+	svc := &XrayService{}
+	if err := (&XraySettingService{}).SaveXraySetting(minimalValidXrayTemplate); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("seed running core: %v", err)
+	}
+	before := currentXrayProcess()
+
+	const debugTemplate = `{"log":{"loglevel":"debug"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
+	if err := (&XraySettingService{}).SaveXraySetting(debugTemplate); err != nil {
+		t.Fatal(err)
+	}
+
+	db := database.GetDB()
+	var failDB atomic.Bool
+	failDB.Store(true)
+	var dbQueries atomic.Int32
+	const cb = "test:direct_restart_transient_db_err"
+	if err := db.Callback().Query().Before("gorm:query").Register(cb, func(tx *gorm.DB) {
+		dbQueries.Add(1)
+		if failDB.Load() {
+			tx.AddError(driver.ErrBadConn)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(cb) })
+
+	// First direct RestartXray(false) hits a real transient build error and arms reconcile-only.
+	if err := svc.RestartXray(false); !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("first direct RestartXray(false) = %v, want driver.ErrBadConn", err)
+	}
+	if !isNeedXrayReconcile.Load() || pendingXrayRestart.Load() != nil {
+		t.Fatalf("after first direct build failure: reconcile=%v pending=%v, want reconcile-only", isNeedXrayReconcile.Load(), pendingXrayRestart.Load())
+	}
+
+	// DB recovers with no second user request; ApplyPendingRestart defers until retryAt, then applies debug template.
+	failDB.Store(false)
+	dbQueries.Store(0)
+	advance(500 * time.Millisecond)
+	svc.ApplyPendingRestart()
+	if dbQueries.Load() != 0 || !isNeedXrayReconcile.Load() {
+		t.Fatalf("before retryAt: queries=%d reconcile=%v, want 0 and true", dbQueries.Load(), isNeedXrayReconcile.Load())
+	}
+	xrayState.mu.RLock()
+	retryAt := xrayState.buildFailure.retryAt
+	xrayState.mu.RUnlock()
+	clockNanos.Store(retryAt.UnixNano())
+	svc.ApplyPendingRestart()
+	after := currentXrayProcess()
+	if after == nil || after == before || !after.IsRunning() || isNeedXrayReconcile.Load() {
+		t.Fatalf("automatic recovery did not apply saved template: sameProc=%v running=%v reconcile=%v", after == before, after != nil && after.IsRunning(), isNeedXrayReconcile.Load())
+	}
+	if !strings.Contains(string(after.GetConfig().LogConfig), `"debug"`) {
+		t.Fatalf("recovered core config did not contain saved debug loglevel: %s", string(after.GetConfig().LogConfig))
+	}
+
+	// Concurrent StopXray across the check/re-arm boundary suppresses stale reconcile re-arm.
+	var paused atomic.Bool
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	hook := func() {
+		if paused.CompareAndSwap(false, true) {
+			entered <- struct{}{}
+			<-release
+		}
+	}
+	prevHook := beforeRestartLockAcquire.Swap(&hook)
+	t.Cleanup(func() { beforeRestartLockAcquire.Store(prevHook) })
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = svc.RestartXray(false)
+	}()
+	<-entered
+	if err := svc.StopXray(); err != nil {
+		t.Fatalf("StopXray during paused direct apply: %v", err)
+	}
+	failDB.Store(true)
+	close(release)
+	wg.Wait()
+	failDB.Store(false)
+	if isNeedXrayReconcile.Load() || pendingXrayRestart.Load() != nil || !isManuallyStopped.Load() {
+		t.Fatalf("stopped direct apply resurrected intent: reconcile=%v pending=%v stopped=%v", isNeedXrayReconcile.Load(), pendingXrayRestart.Load(), isManuallyStopped.Load())
+	}
 }

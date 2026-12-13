@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestWarpIntervalReportsClockPersistenceFailure(t *testing.T) {
@@ -104,10 +107,13 @@ func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", tmp)
 	t.Setenv("XUI_BIN_FOLDER", tmp)
+	// Isolate asset env vars so ensureXrayAssetLocation cannot leak tmp into geodata tests.
+	t.Setenv("XRAY_LOCATION_ASSET", tmp)
+	t.Setenv("xray.location.asset", tmp)
 	dbtest.InitDB(t, filepath.Join(tmp, "x-ui.db"))
-	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: "{ invalid json"}).Error; err != nil {
-		t.Fatal(err)
-	}
+
+	const baseTemplate = `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
+	const updatedTemplate = `{"log":{"loglevel":"debug"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
 
 	engine := gin.New()
 	engine.Use(func(c *gin.Context) {
@@ -115,18 +121,50 @@ func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
 		c.Next()
 	})
 	a := NewXraySettingController(engine.Group("/panel/api"))
+	t.Cleanup(func() {
+		_ = a.XrayService.StopXray()
+		_ = a.XrayService.IsNeedRestartAndSetFalse()
+	})
+
+	if runtime.GOOS != "windows" {
+		binPath := xray.GetBinaryPath()
+		if err := os.MkdirAll(filepath.Dir(binPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo 'Xray 26.10.21 (Xray, Penetrates Everything.)'; exit 0; fi\ncase \" $* \" in *\" -test \"*) exit 0 ;; esac\nexec sleep 60\n"
+		if err := os.WriteFile(binPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: baseTemplate}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := a.XrayService.RestartXray(true); err != nil || !a.XrayService.IsXrayRunning() {
+			t.Fatalf("seed running fake core: running=%v err=%v", a.XrayService.IsXrayRunning(), err)
+		}
+		if err := database.GetDB().Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Update("value", "{ invalid json").Error; err != nil {
+			t.Fatal(err)
+		}
+		service.InvalidateSettingKey("xrayTemplateConfig")
+	} else if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: "{ invalid json"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	a.XrayService.IsNeedRestartAndSetFalse()
 
 	// Seed shared build cooldown with no pre-existing pending flags.
-	if err := a.XrayService.RestartXray(true); err == nil || errors.Is(err, service.ErrXrayCandidateDeferred) {
-		t.Fatalf("initial build failure = %v, want real error", err)
+	if err := a.XrayService.RestartXrayFrom(false, service.XrayOriginWatchdog); err == nil || errors.Is(err, service.ErrXrayCandidateDeferred) {
+		if runtime.GOOS == "windows" {
+			if err := a.XrayService.RestartXray(true); err == nil || errors.Is(err, service.ErrXrayCandidateDeferred) {
+				t.Fatalf("initial build failure = %v, want real error", err)
+			}
+		} else {
+			t.Fatalf("initial build failure = %v, want real error", err)
+		}
 	}
 	if _, preBuild := service.XrayPreBuildDeferral(a.XrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)); !preBuild {
 		t.Fatal("second attempt was not pre-build deferred")
 	}
 
-	const validTemplate = `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
-	form := url.Values{"xraySetting": {validTemplate}}
+	form := url.Values{"xraySetting": {updatedTemplate}}
 	req := httptest.NewRequest(http.MethodPost, "/panel/api/xray/update", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
@@ -135,7 +173,19 @@ func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
 		t.Fatalf("POST /panel/api/xray/update = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Cooldown must be lifted immediately without waiting for retryAt.
+	if runtime.GOOS != "windows" {
+		if !a.XrayService.IsXrayRunning() {
+			t.Fatal("core stopped instead of applying saved template correction")
+		}
+		raw, err := os.ReadFile(xray.GetConfigPath())
+		if err != nil {
+			t.Fatalf("read applied xray config: %v", err)
+		}
+		if !strings.Contains(string(raw), `"debug"`) {
+			t.Fatalf("saved template correction was not applied to running core: %s", string(raw))
+		}
+		return
+	}
 	if _, preBuild := service.XrayPreBuildDeferral(a.XrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)); preBuild {
 		t.Fatal("saving a valid xrayTemplateConfig did not lift active pre-build cooldown")
 	}

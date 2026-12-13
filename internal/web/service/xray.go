@@ -1633,8 +1633,12 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	if isForce {
 		origin = XrayOriginManual
 	}
+	minSupersedingSeq := xrayApplySeq.Load()
 	err := s.RestartXrayFrom(isForce, origin)
-	if !isForce && errors.Is(err, ErrXrayCandidateDeferred) && !isManuallyStopped.Load() {
+	if !isForce && err != nil && !isManuallyStopped.Load() &&
+		(errors.Is(err, ErrXrayCandidateDeferred) || isXrayBuildFailureError(err)) &&
+		xrayLastCompletedSeq.Load() <= minSupersedingSeq &&
+		xrayState.pendingRecovery() == nil {
 		s.SetToNeedReconcile()
 	}
 	return err
@@ -1770,6 +1774,9 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		}
 		if event.StopResult != "failed" {
 			xrayState.recordBuildFailure(err, generation, buildEpoch, xrayNow())
+			if preConfig == nil {
+				err = &xrayBuildFailureError{err: err}
+			}
 		}
 		event.Event, event.Reason = "config_rejected", "invalid_config"
 		return err

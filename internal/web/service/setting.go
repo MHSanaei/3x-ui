@@ -490,13 +490,16 @@ func saveSettingOn(db *gorm.DB, key string, value string) error {
 	} else if err != nil {
 		return err
 	}
+	changed := setting.Value != value
 	setting.Key = key
 	setting.Value = value
 	if err := db.Save(&setting).Error; err != nil {
 		return err
 	}
 	InvalidateSettingKey(key)
-	noteXraySettingChange(key)
+	if changed {
+		noteXraySettingChange(key)
+	}
 	return nil
 }
 

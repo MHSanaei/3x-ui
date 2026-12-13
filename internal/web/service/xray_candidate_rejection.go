@@ -17,6 +17,7 @@ import (
 
 	"github.com/xtls/xray-core/common/platform"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -40,6 +41,25 @@ func XrayPreBuildDeferral(err error) (time.Time, bool) {
 		return deferred.retryAt, true
 	}
 	return time.Time{}, false
+}
+
+type xrayBuildFailureError struct {
+	err error
+}
+
+func (e *xrayBuildFailureError) Error() string { return e.err.Error() }
+func (e *xrayBuildFailureError) Unwrap() error { return e.err }
+
+func isXrayBuildFailureError(err error) bool {
+	_, ok := errors.AsType[*xrayBuildFailureError](err)
+	return ok
+}
+
+// noteLocalXrayRevocation lifts build cooldown after a committed local revocation fallback.
+func noteLocalXrayRevocation(inbound *model.Inbound) {
+	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
+		xrayState.noteConfigChange()
+	}
 }
 
 // xrayRestoredCandidateRetries bounds how often a failed start may interrupt a recovered core.

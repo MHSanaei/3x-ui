@@ -25,9 +25,7 @@ import (
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
 // client: it drops the credential only, so the restart is queued here, not left to a config diff.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
-	if inbound != nil && inbound.NodeID == nil {
-		xrayState.noteConfigChange()
-	}
+	noteLocalXrayRevocation(inbound)
 	on := restartAfterClientRemoval()
 	if on && removalLeavesXraySessions(inbound) {
 		markSessionDropPending()
@@ -86,6 +84,10 @@ func clientRuntimeConfigChanged(oldClient, newClient *model.Client) bool {
 		!wireguardDevicesEqual(oldClient.WireguardDevices, newClient.WireguardDevices)
 }
 
+func clientEditRevokesAccess(oldClient, newClient *model.Client) bool {
+	return oldClient.Enable && (!newClient.Enable || clientRuntimeConfigChanged(oldClient, newClient))
+}
+
 func isClientTrafficDisabled(db *gorm.DB, email string) (bool, error) {
 	if email == "" {
 		return false, nil
@@ -133,8 +135,8 @@ func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []strin
 				needRestart = true
 			}
 		}
-		if needRestart && ib != nil && ib.NodeID == nil {
-			xrayState.noteConfigChange()
+		if needRestart {
+			noteLocalXrayRevocation(ib)
 		}
 		return removedAny, needRestart
 	}
@@ -147,8 +149,8 @@ func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []strin
 			needRestart = true
 		}
 	}
-	if needRestart && ib != nil && ib.NodeID == nil {
-		xrayState.noteConfigChange()
+	if needRestart {
+		noteLocalXrayRevocation(ib)
 	}
 	return removedAny, needRestart
 }
@@ -449,6 +451,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	if len(removeEmails) > 0 {
 		rt, rterr := inboundSvc.runtimeFor(oldInbound)
 		if rterr != nil {
+			noteLocalXrayRevocation(oldInbound)
 			needRestart = true
 		} else {
 			removedAny, nr := localBatchRemoveUsers(rt, oldInbound, removeEmails)
@@ -1302,7 +1305,11 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	// serialized writer so a slow node call can't stall traffic accounting.
 	if len(oldEmail) > 0 {
 		if oldInbound.NodeID == nil {
+			revoking := clientEditRevokesAccess(&oldClients[clientIndex], &clients[0])
 			if !push {
+				if revoking {
+					noteLocalXrayRevocation(oldInbound)
+				}
 				needRestart = true
 			} else if oldInbound.Protocol == model.MTProto {
 				inboundSvc.applyLocalMtproto(oldInbound.Id)
@@ -1331,6 +1338,9 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 							logger.Debug("User is already deleted. Nothing to do more...")
 						} else {
 							logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
+							if revoking {
+								noteLocalXrayRevocation(oldInbound)
+							}
 							needRestart = true
 						}
 					}
@@ -1557,6 +1567,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				// Local inbound: a disabled client isn't in the running Xray, so only
 				// a live one (needApiDel) needs an API removal.
 				if !push {
+					noteLocalXrayRevocation(oldInbound)
 					needRestart = true
 				} else if err1 := rt.RemoveUser(context.Background(), oldInbound, email); err1 == nil {
 					logger.Debug("Client deleted on", rt.Name(), ":", email)
@@ -1565,6 +1576,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 					logger.Debug("User is already deleted. Nothing to do more...")
 				} else {
 					logger.Debug("Error in deleting client on", rt.Name(), ":", email)
+					noteLocalXrayRevocation(oldInbound)
 					needRestart = true
 				}
 			}
