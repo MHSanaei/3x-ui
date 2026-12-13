@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -416,4 +417,44 @@ func TestLocalUserAndInboundMutationsFenceSamePortReplacement(t *testing.T) {
 			t.Fatalf("VerifyClientAbsent = (absent=%v, err=%v), want (false, ErrXrayNotRunning)", absent, err)
 		}
 	})
+}
+
+func TestLocalConcurrentEvictionAndReadRaceFree(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	srv := grpc.NewServer()
+	command.RegisterHandlerServiceServer(srv, fakeHandlerServer{})
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+
+	proc := xray.NewProcess(&xray.Config{InboundConfigs: []xray.InboundConfig{{Tag: "vless-tag", Port: 12349, Protocol: "vless"}}})
+	local := NewLocal(LocalDeps{
+		APIPort:             func() int { return port },
+		UserMutationProcess: func(int) *xray.Process { return proc },
+	})
+	ib := &model.Inbound{Tag: "vless-tag", Protocol: model.VLESS}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 15 {
+				_ = local.RemoveUser(t.Context(), ib, "u@test")
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 15 {
+			if api, err := localAPIForProcess(port, proc); err == nil {
+				evictLocalAPIClient(api)
+			}
+		}
+	}()
+	wg.Wait()
+	RetireLocalAPI(proc)
 }

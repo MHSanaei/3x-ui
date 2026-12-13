@@ -102,8 +102,7 @@ func RetireLocalAPI(process *xray.Process) {
 	api.CloseConn()
 }
 
-// evictLocalAPIClient closes the pooled client so the next call dials a fresh connection, unless
-// another call already replaced the one that failed.
+// evictLocalAPIClient closes the pooled transport without racing concurrent RPC readers.
 func evictLocalAPIClient(api *xray.XrayAPI) {
 	localAPIMu.Lock()
 	if localAPIClient != api {
@@ -114,5 +113,5 @@ func evictLocalAPIClient(api *xray.XrayAPI) {
 	localAPIPort = 0
 	localAPIProcess = nil
 	localAPIMu.Unlock()
-	api.Close()
+	api.CloseConn()
 }

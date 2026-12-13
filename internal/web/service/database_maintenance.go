@@ -78,6 +78,16 @@ func databaseRestoring() bool {
 	return restoring
 }
 
+func serverContextErr() error {
+	databaseWork.Lock()
+	ctx := databaseWork.serverCtx
+	databaseWork.Unlock()
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
 func beginDatabaseWork(writer bool) (func(), bool) {
 	databaseWork.Lock()
 	defer databaseWork.Unlock()

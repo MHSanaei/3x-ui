@@ -381,5 +381,7 @@ func (s *xrayLifecycle) clearCandidateRejection() {
 	defer s.mu.Unlock()
 	s.rejection = nil
 	s.buildFailure = nil
-	s.heldBack = ""
+	if !s.ownershipUnverified {
+		s.heldBack = ""
+	}
 }

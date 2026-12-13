@@ -246,6 +246,7 @@ func restoreBackupBytes(t *testing.T, settings map[string]string, inbounds ...*m
 	t.Setenv("XUI_DB_FOLDER", t.TempDir())
 	path := config.GetDBPath()
 	dbtest.InitDB(t, path)
+	useFreeXrayAPIPort(t)
 	seedPanelSettings(t, settings)
 	for _, ib := range inbounds {
 		enable := ib.Enable

@@ -174,22 +174,25 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 			return launch()
 		})
 	}
-	postVerify := func() error {
+	postVerify := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if databaseRestoring() {
 			return ErrDatabaseRestoring
 		}
 		if candidate.generation != database.ConnectionGeneration() {
 			return errXrayRecoveryStale
 		}
-		return withXrayRecoveryConnection(db, func(conn *gorm.DB) error {
-			fresh, err := s.readXrayRecoveryConfig(conn)
+		return withXrayRecoveryConnectionCtx(ctx, db, func(conn *gorm.DB) error {
+			fresh, err := s.readXrayRecoveryConfigCtx(ctx, conn)
 			if err != nil {
 				return err
 			}
 			if !retainsPriorXrayConfig(fresh, prior) {
 				return errXrayRecoveryStale
 			}
-			return checkXrayRecoveryCutoffs(conn)
+			return checkXrayRecoveryCutoffs(conn.WithContext(ctx))
 		})
 	}
 	auth := xrayLaunchAuthority{
@@ -244,7 +247,11 @@ func checkXrayRecoveryCutoffs(tx *gorm.DB) error {
 }
 
 func (s *XrayService) readXrayRecoveryConfig(db *gorm.DB) (*xray.Config, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), xrayRecoveryReadWait)
+	return s.readXrayRecoveryConfigCtx(context.Background(), db)
+}
+
+func (s *XrayService) readXrayRecoveryConfigCtx(parent context.Context, db *gorm.DB) (*xray.Config, error) {
+	ctx, cancel := context.WithTimeout(parent, xrayRecoveryReadWait)
 	defer cancel()
 	config, err := s.getXrayConfig(db.WithContext(ctx), true)
 	if err != nil {
@@ -282,10 +289,14 @@ func retryableXrayRecoveryDBError(err error) bool {
 // A shorter SQLite busy timeout bounds BEGIN IMMEDIATE as well as requests
 // that are already waiting in the driver's busy handler.
 func withXrayRecoveryConnection(db *gorm.DB, work func(*gorm.DB) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	return withXrayRecoveryConnectionCtx(context.Background(), db, work)
+}
+
+func withXrayRecoveryConnectionCtx(parent context.Context, db *gorm.DB, work func(*gorm.DB) error) error {
+	ctx, cancel := context.WithTimeout(parent, time.Second)
 	defer cancel()
 	return db.WithContext(ctx).Connection(func(pinned *gorm.DB) error {
-		conn := pinned.WithContext(context.Background())
+		conn := pinned.WithContext(parent)
 		if conn.Name() != database.DialectSQLite {
 			return work(conn)
 		}

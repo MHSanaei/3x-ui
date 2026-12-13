@@ -19,6 +19,7 @@ var (
 	xrayStartupReadinessTimeout = 15 * time.Second
 	xrayStartupPollInitial      = 15 * time.Millisecond
 	xrayStartupPollMax          = 100 * time.Millisecond
+	processListeningSocketsFn   = xray.ProcessListeningSockets
 )
 
 type xrayExpectedListener struct {
@@ -314,14 +315,14 @@ func hasOwnedInetListener(owned []xray.OwnedSocket, want xrayExpectedListener, u
 
 // verifyXrayStartup verifies child liveness, owned listeners, and a read-only API RPC on a
 // child-owned socket within one bounded cancelable deadline.
-func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Process, strictOwnership bool) (string, error) {
+func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Process, strictOwnership bool) (bool, string, error) {
 	if candidate == nil {
-		return "", errors.New("Xray process did not start")
+		return false, "", errors.New("Xray process did not start")
 	}
 	done := candidate.Done()
 	pid := candidate.PID()
 	if done == nil || pid <= 0 {
-		return "", errors.New("Xray process did not start")
+		return false, "", errors.New("Xray process did not start")
 	}
 
 	deadlineCtx, cancel := context.WithTimeout(ctx, xrayStartupReadinessTimeout)
@@ -334,12 +335,12 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 	// Valid custom outbound-only configs have no API and no listeners to probe.
 	if apiSpec.port == 0 && len(listeners) == 0 {
 		if strictOwnership {
-			return "", errors.New("Xray recovery unverified: config has no API or inbound listeners")
+			return false, "", errors.New("Xray recovery unverified: config has no API or inbound listeners")
 		}
 		if err := waitXrayLiveness(deadlineCtx, candidate, done, xrayStartupWindow); err != nil {
-			return "", err
+			return false, "", err
 		}
-		return "no API or inbound listeners to verify", nil
+		return false, "no API or inbound listeners to verify", nil
 	}
 
 	var probeAPI *xray.XrayAPI
@@ -355,106 +356,87 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 		}
 	}
 
+	degradeWithoutOwnership := func(err error) (bool, string, error) {
+		if !candidate.IsRunning() {
+			return false, "", errors.New("Xray exited during startup")
+		}
+		if strictOwnership {
+			return false, "", fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(err.Error()))
+		}
+		// Never fall back to an unbound API dial; confirm child liveness and mark management degraded.
+		if waitErr := waitXrayLiveness(deadlineCtx, candidate, done, xrayStartupWindow); waitErr != nil {
+			return false, "", waitErr
+		}
+		return true, "Xray started, but OS socket ownership verification is unavailable; live API management disabled", nil
+	}
+
 	delay := xrayStartupPollInitial
 	lastReason := "waiting for child listeners"
-	ownershipUnavailable := false
 	for {
 		select {
 		case <-done:
-			return "", errors.New("Xray exited during startup")
+			return false, "", errors.New("Xray exited during startup")
 		case <-deadlineCtx.Done():
-			return "", formatStartupFailure(ctx, deadlineCtx, lastReason)
+			return false, "", formatStartupFailure(ctx, deadlineCtx, lastReason)
 		default:
 		}
 
-		listenersOK := true
-		if !ownershipUnavailable {
-			owned, err := xray.ProcessListeningSockets(pid)
-			if err != nil {
-				if !candidate.IsRunning() {
-					return "", errors.New("Xray exited during startup")
-				}
-				if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
-					if strictOwnership {
-						return "", fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(err.Error()))
-					}
-					ownershipUnavailable = true
+		owned, err := processListeningSocketsFn(pid)
+		if err != nil {
+			if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+				return degradeWithoutOwnership(err)
+			}
+			if !candidate.IsRunning() {
+				return false, "", errors.New("Xray exited during startup")
+			}
+			lastReason = sanitizeXrayDiagnostic(err.Error())
+		} else if missing := missingExpectedListener(owned, listeners); missing != "" {
+			lastReason = missing
+		} else if apiSpec.port > 0 {
+			if probeAPI == nil {
+				api := &xray.XrayAPI{}
+				if initErr := api.InitForProcess(apiSpec.port, candidate); initErr != nil {
+					lastReason = sanitizeXrayDiagnostic(initErr.Error())
 				} else {
-					listenersOK = false
-					lastReason = sanitizeXrayDiagnostic(err.Error())
+					probeAPI = api
 				}
-			} else if missing := missingExpectedListener(owned, listeners); missing != "" {
-				listenersOK = false
-				lastReason = missing
 			}
-		}
-
-		if listenersOK {
-			if apiSpec.port > 0 {
-				if probeAPI == nil {
-					api := &xray.XrayAPI{}
-					var initErr error
-					if ownershipUnavailable {
-						initErr = api.Init(apiSpec.port)
-					} else {
-						initErr = api.InitForProcess(apiSpec.port, candidate)
+			if probeAPI != nil {
+				probeCtx, probeCancel := context.WithTimeout(deadlineCtx, time.Second)
+				probeErr := probeAPI.ProbeReadOnly(probeCtx, apiSpec.hasStats, apiSpec.hasHandler, apiSpec.handlerTag)
+				probeCancel()
+				if probeErr == nil {
+					if !candidate.IsRunning() {
+						return false, "", errors.New("Xray exited during startup")
 					}
-					if initErr != nil {
-						lastReason = sanitizeXrayDiagnostic(initErr.Error())
-					} else {
-						probeAPI = api
-					}
+					return false, "", nil
 				}
-				if probeAPI != nil {
-					probeCtx, probeCancel := context.WithTimeout(deadlineCtx, time.Second)
-					probeErr := probeAPI.ProbeReadOnly(probeCtx, apiSpec.hasStats, apiSpec.hasHandler, apiSpec.handlerTag)
-					probeCancel()
-					if probeErr == nil {
-						if !candidate.IsRunning() {
-							return "", errors.New("Xray exited during startup")
-						}
-						if ownershipUnavailable {
-							return "Xray started, but OS socket ownership verification is unavailable", nil
-						}
-						return "", nil
-					}
-					if errors.Is(probeErr, xray.ErrXrayEndpointOwnership) {
-						resetProbeAPI()
-						lastReason = "API endpoint is owned by a different process"
-					} else if errors.Is(probeErr, xray.ErrSocketOwnershipUnavailable) {
-						if !candidate.IsRunning() {
-							return "", errors.New("Xray exited during startup")
-						}
-						if strictOwnership {
-							return "", fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(probeErr.Error()))
-						}
-						ownershipUnavailable = true
-						resetProbeAPI()
-						lastReason = "OS socket ownership verification unavailable; retrying read-only API probe"
-					} else {
-						lastReason = "API readiness probe failed"
-					}
+				if errors.Is(probeErr, xray.ErrXrayEndpointOwnership) {
+					resetProbeAPI()
+					lastReason = "API endpoint is owned by a different process"
+				} else if errors.Is(probeErr, xray.ErrSocketOwnershipUnavailable) {
+					resetProbeAPI()
+					return degradeWithoutOwnership(probeErr)
+				} else {
+					lastReason = "API readiness probe failed"
 				}
-			} else {
-				// Valid custom config without an API inbound: confirm stability after listeners bind.
-				if err := waitXrayLiveness(deadlineCtx, candidate, done, 25*time.Millisecond); err != nil {
-					return "", err
-				}
-				if ownershipUnavailable {
-					return "Xray started, but OS socket ownership verification is unavailable", nil
-				}
-				return "", nil
 			}
+		} else {
+			// Valid custom config without an API inbound: confirm stability after listeners bind.
+			if err := waitXrayLiveness(deadlineCtx, candidate, done, 25*time.Millisecond); err != nil {
+				return false, "", err
+			}
+			return false, "", nil
 		}
 
 		timer := time.NewTimer(delay)
 		select {
 		case <-done:
 			timer.Stop()
-			return "", errors.New("Xray exited during startup")
+			return false, "", errors.New("Xray exited during startup")
 		case <-deadlineCtx.Done():
 			timer.Stop()
-			return "", formatStartupFailure(ctx, deadlineCtx, lastReason)
+			return false, "", formatStartupFailure(ctx, deadlineCtx, lastReason)
 		case <-timer.C:
 		}
 		delay = min(delay*2, xrayStartupPollMax)

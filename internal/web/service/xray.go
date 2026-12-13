@@ -57,10 +57,11 @@ type xrayLifecycle struct {
 	revocationClearedGen uint64
 	unconfirmed          bool
 	// heldBack is why the running core still serves the previous config.
-	heldBack        string
-	startupCancel   context.CancelFunc
-	startupCanceled bool
-	stopSeq         uint64
+	heldBack            string
+	ownershipUnverified bool
+	startupCancel       context.CancelFunc
+	startupCanceled     bool
+	stopSeq             uint64
 }
 
 type xrayLaunchAuthority struct {
@@ -98,6 +99,7 @@ func (s *xrayLifecycle) replace(process *xray.Process) {
 	s.recovery = nil
 	s.unconfirmed = false
 	s.heldBack = ""
+	s.ownershipUnverified = false
 	s.mu.Unlock()
 	if prev != nil && prev != process {
 		prev.Retire()
@@ -153,11 +155,11 @@ func (s *xrayLifecycle) hasUnreapedStop() bool {
 	return child != nil && child.IsRunning()
 }
 
-func (s *xrayLifecycle) hasUnreapedLaunching() bool {
+func (s *xrayLifecycle) isOwnershipUnverified() bool {
 	s.mu.RLock()
-	child := s.launching
+	v := s.ownershipUnverified
 	s.mu.RUnlock()
-	return child != nil && child.IsRunning()
+	return v
 }
 
 func (s *xrayLifecycle) hasUnreapedChild() bool {
@@ -209,8 +211,8 @@ func (s *xrayLifecycle) checkLaunchAuthorityLocked(auth xrayLaunchAuthority) err
 	return nil
 }
 
-// tryPromoteLaunching atomically validates identity, liveness, and authority before publishing.
-func (s *xrayLifecycle) tryPromoteLaunching(candidate *xray.Process, auth xrayLaunchAuthority, unverifiedReason string) error {
+// tryPromoteLaunching atomically validates identity, liveness, authority, and ctx before publishing.
+func (s *xrayLifecycle) tryPromoteLaunching(ctx context.Context, candidate *xray.Process, auth xrayLaunchAuthority, ownershipUnverified bool, heldBackReason string) error {
 	sessionDropMu.Lock()
 	s.mu.Lock()
 	if s.launching != candidate || candidate == nil || !candidate.IsRunning() {
@@ -228,6 +230,16 @@ func (s *xrayLifecycle) tryPromoteLaunching(candidate *xray.Process, auth xrayLa
 		sessionDropMu.Unlock()
 		return context.Canceled
 	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		sessionDropMu.Unlock()
+		return err
+	}
+	if err := serverContextErr(); err != nil {
+		s.mu.Unlock()
+		sessionDropMu.Unlock()
+		return err
+	}
 	prev := s.process
 	s.process = candidate
 	s.launching = nil
@@ -236,7 +248,8 @@ func (s *xrayLifecycle) tryPromoteLaunching(candidate *xray.Process, auth xrayLa
 	s.lastErr = nil
 	s.recovery = nil
 	s.unconfirmed = false
-	s.heldBack = unverifiedReason
+	s.ownershipUnverified = ownershipUnverified
+	s.heldBack = heldBackReason
 	s.mu.Unlock()
 	sessionDropMu.Unlock()
 	if prev != nil && prev != candidate {
@@ -1746,6 +1759,9 @@ var (
 )
 
 func serviceReadAPIForProcess(port int, process *xray.Process) (*xray.XrayAPI, error) {
+	if xrayState.isOwnershipUnverified() {
+		return nil, xray.ErrSocketOwnershipUnavailable
+	}
 	if process == nil || process.Retired() {
 		return nil, ErrXrayNotRunning
 	}
@@ -1824,6 +1840,9 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 		s.trafficAPI.ResetTrafficForManagedProcess()
 		s.trafficProcess = process
 	}
+	if xrayState.isOwnershipUnverified() {
+		return nil, nil, nil, xray.ErrSocketOwnershipUnavailable
+	}
 	if !s.trafficAPI.IsConnectedFor(process) {
 		if err := s.trafficAPI.InitForProcess(process.GetAPIPort(), process); err != nil {
 			logger.Debug("Failed to initialize Xray API:", err)
@@ -1864,6 +1883,9 @@ func (s *XrayService) GetOnlineUsersWithProcess() ([]xray.OnlineUser, bool, *xra
 	}
 	if process.OnlineAPISupport() == xray.OnlineAPIUnsupported {
 		return nil, false, process, nil
+	}
+	if xrayState.isOwnershipUnverified() {
+		return nil, false, nil, xray.ErrSocketOwnershipUnavailable
 	}
 	api, err := serviceReadAPIForProcess(process.GetAPIPort(), process)
 	if err != nil {
@@ -2197,7 +2219,8 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			// The bind guard already preserves the core. An external listener
 			// can release the port without changing any config or tracked file.
 		case event.StopResult == "failed" || (event.Event == "apply_failed" && event.Reason == "tuic_relay_unready") ||
-			errors.Is(retErr, ErrXrayNotRunning) || errors.Is(retErr, ErrDatabaseRestoring) || errors.Is(retErr, errXrayAuthorityChanged):
+			errors.Is(retErr, ErrXrayNotRunning) || errors.Is(retErr, ErrDatabaseRestoring) ||
+			errors.Is(retErr, errXrayAuthorityChanged) || errors.Is(retErr, context.Canceled):
 			// Do not quarantine a failed stop cleanup, a degraded TUIC relay, or a superseded startup.
 		case retErr != nil:
 			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", candidateStartFailed, xrayNow())
@@ -2500,7 +2523,7 @@ func (s *XrayService) startAndVerifyCandidate(
 	candidate *xray.Process,
 	strictOwnership bool,
 	fence func(func() error) error,
-	postVerify func() error,
+	postVerify func(context.Context) error,
 	auth xrayLaunchAuthority,
 ) (stopFailed bool, unverifiedReason string, err error) {
 	dbCtx, cancelDB := databaseWorkContext(xrayStartupReadinessTimeout + 10*time.Second)
@@ -2520,32 +2543,36 @@ func (s *XrayService) startAndVerifyCandidate(
 			})
 		}
 	}
+	var ownershipUnverified bool
 	err = candidate.StartFenced(wrappedFence)
 	if err == nil {
-		unverifiedReason, err = s.verifyXrayStartup(verifyCtx, candidate, strictOwnership)
-		dbCanceled := errors.Is(dbCtx.Err(), context.Canceled)
-		if errors.Is(err, context.Canceled) {
+		ownershipUnverified, unverifiedReason, err = s.verifyXrayStartup(verifyCtx, candidate, strictOwnership)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			if authErr := xrayState.classifyCanceledAuthority(auth); authErr != nil {
 				err = authErr
-			} else if dbCanceled {
+			} else if errors.Is(dbCtx.Err(), context.Canceled) && databaseRestoring() {
 				err = ErrDatabaseRestoring
 			}
 		}
 	}
 	if err == nil && postVerify != nil {
-		err = postVerify()
+		err = postVerify(verifyCtx)
 	}
 	if err == nil && s.beforePromoteLaunching != nil {
 		s.beforePromoteLaunching()
 	}
 	if err == nil {
 		heldBackReason := ""
-		if strings.Contains(unverifiedReason, "socket ownership") {
+		if ownershipUnverified {
 			heldBackReason = unverifiedReason
 		}
-		err = xrayState.tryPromoteLaunching(candidate, auth, heldBackReason)
+		err = xrayState.tryPromoteLaunching(verifyCtx, candidate, auth, ownershipUnverified, heldBackReason)
 		if err == nil {
 			return false, unverifiedReason, nil
+		}
+		if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) &&
+			errors.Is(dbCtx.Err(), context.Canceled) && databaseRestoring() {
+			err = ErrDatabaseRestoring
 		}
 	}
 	if candidate.IsRunning() {
@@ -2666,7 +2693,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 		return hotUnsupported, nil
 	}
 	apiPort := process.GetAPIPort()
-	if apiPort <= 0 {
+	if apiPort <= 0 || xrayState.isOwnershipUnverified() {
 		if len(diff.TuicRelayChanges) > 0 {
 			return hotAPIUnavailable, errors.New("TUIC relay update requires the Xray HandlerService API")
 		}
@@ -3005,7 +3032,7 @@ func (s *XrayService) ReconcileNow() {
 // service-package import cycle.
 func (s *XrayService) GetXrayAPIPort() int {
 	process := currentXrayProcess()
-	if process == nil || !process.IsRunning() || xrayState.hasUnreapedStop() {
+	if process == nil || !process.IsRunning() || xrayState.hasUnreapedStop() || xrayState.isOwnershipUnverified() {
 		return 0
 	}
 	return process.GetAPIPort()

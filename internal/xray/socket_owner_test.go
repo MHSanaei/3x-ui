@@ -26,9 +26,6 @@ func (probeStatsServer) GetSysStats(context.Context, *statsService.SysStatsReque
 }
 
 func TestVerifyConnectedTCPPeerOwnership(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX child process helper required")
-	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +53,9 @@ func TestVerifyConnectedTCPPeerOwnership(t *testing.T) {
 	if err := VerifyConnectedTCPPeer(os.Getpid(), localAddr, remoteAddr); err != nil {
 		t.Fatalf("VerifyConnectedTCPPeer(self) = %v, want nil", err)
 	}
+	if runtime.GOOS == "windows" {
+		return
+	}
 
 	foreign := exec.Command("sh", "-c", "exec sleep 30")
 	if err := foreign.Start(); err != nil {
@@ -73,9 +73,6 @@ func TestVerifyConnectedTCPPeerOwnership(t *testing.T) {
 }
 
 func TestProcessListeningSocketsCoversTCPUDPIPv6AndUnix(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("linux /proc socket inspection test")
-	}
 	tcp4, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -90,12 +87,15 @@ func TestProcessListeningSocketsCoversTCPUDPIPv6AndUnix(t *testing.T) {
 	defer udp4.Close()
 	udp4Port := uint16(udp4.LocalAddr().(*net.UDPAddr).Port)
 
-	unixPath := filepath.Join(t.TempDir(), "probe.sock")
-	unixLn, err := net.Listen("unix", unixPath)
-	if err != nil {
-		t.Fatal(err)
+	var unixPath string
+	if runtime.GOOS == "linux" {
+		unixPath = filepath.Join(t.TempDir(), "probe.sock")
+		unixLn, err := net.Listen("unix", unixPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unixLn.Close()
 	}
-	defer unixLn.Close()
 
 	var tcp6Port uint16
 	if tcp6, err := net.Listen("tcp6", "[::1]:0"); err == nil {
@@ -118,16 +118,16 @@ func TestProcessListeningSocketsCoversTCPUDPIPv6AndUnix(t *testing.T) {
 		if (s.Network == "udp" || s.Network == "udp6") && s.LocalPort == udp4Port && s.LocalIP.Unmap() == netip.MustParseAddr("127.0.0.1") {
 			gotUDP4 = true
 		}
-		if s.Network == "unix" && s.UnixPath == unixPath {
+		if unixPath != "" && s.Network == "unix" && s.UnixPath == unixPath {
 			gotUnix = true
 		}
 		if tcp6Port != 0 && s.Network == "tcp6" && s.LocalPort == tcp6Port && s.LocalIP == netip.MustParseAddr("::1") {
 			gotTCP6 = true
 		}
 	}
-	if !gotTCP4 || !gotUDP4 || !gotUnix || (tcp6Port != 0 && !gotTCP6) {
-		t.Fatalf("missing listening socket(s): tcp4=%v udp4=%v unix=%v tcp6=%v (wantTCP6=%v)",
-			gotTCP4, gotUDP4, gotUnix, gotTCP6, tcp6Port != 0)
+	if !gotTCP4 || !gotUDP4 || (unixPath != "" && !gotUnix) || (tcp6Port != 0 && !gotTCP6) {
+		t.Fatalf("missing listening socket(s): tcp4=%v udp4=%v unix=%v (wantUnix=%v) tcp6=%v (wantTCP6=%v)",
+			gotTCP4, gotUDP4, gotUnix, unixPath != "", gotTCP6, tcp6Port != 0)
 	}
 }
 

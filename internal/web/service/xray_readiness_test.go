@@ -882,3 +882,97 @@ func TestFailedStopOfPublishedCoreAndStopSeqSerialization(t *testing.T) {
 		t.Fatal("fresh launch after reap did not publish new healthy core")
 	}
 }
+
+func TestOwnershipUnavailableDegradesSafelyAndFailsClosedOnRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	script := "#!/bin/sh\ncase \"$*\" in\n-version) echo 'Xray 26.10.21 (fake)' ;;\n'run -test -c '*) exit 0 ;;\n'-c '*) exec sleep 60 ;;\n*) exit 99 ;;\nesac\n"
+	svc, apiPort := setupStageBReadinessFixture(t, script)
+
+	// Run a foreign gRPC server on apiPort to prove ownership-unavailable never sends unbound RPCs.
+	var foreignCalls atomic.Int32
+	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", apiPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		foreignCalls.Add(1)
+		return handler(ctx, req)
+	}))
+	statsService.RegisterStatsServiceServer(srv, fakeProbeStatsServer{})
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+
+	prevSocketsFn := processListeningSocketsFn
+	processListeningSocketsFn = func(int) ([]xray.OwnedSocket, error) {
+		return nil, xray.ErrSocketOwnershipUnavailable
+	}
+	t.Cleanup(func() { processListeningSocketsFn = prevSocketsFn })
+
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("normal start under ownership-unavailable failed: %v", err)
+	}
+	if foreignCalls.Load() != 0 {
+		t.Fatalf("unbound probe contacted foreign listener %d time(s)", foreignCalls.Load())
+	}
+	if !strings.Contains(xrayState.heldBackReason(), "ownership verification is unavailable") {
+		t.Fatalf("heldBackReason = %q, want ownership-unavailable notice", xrayState.heldBackReason())
+	}
+	if gotPort := svc.GetXrayAPIPort(); gotPort != 0 {
+		t.Fatalf("GetXrayAPIPort() = %d, want 0 while ownership is unverified", gotPort)
+	}
+	if _, _, _, err := svc.GetXrayTrafficWithProcess(); !errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+		t.Fatalf("GetXrayTrafficWithProcess err = %v, want ErrSocketOwnershipUnavailable", err)
+	}
+	if _, _, _, err := svc.GetOnlineUsersWithProcess(); !errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+		t.Fatalf("GetOnlineUsersWithProcess err = %v, want ErrSocketOwnershipUnavailable", err)
+	}
+	if foreignCalls.Load() != 0 {
+		t.Fatalf("subsequent management calls reached foreign listener %d time(s)", foreignCalls.Load())
+	}
+	priorCfg := currentXrayProcess().GetConfig()
+	if err := svc.StopXray(); err != nil {
+		t.Fatalf("StopXray cleanup: %v", err)
+	}
+	isManuallyStopped.Store(false)
+
+	// Recovery MUST fail closed when ownership proof is unavailable.
+	seedInboundConflict(t, "rec-extra", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+	got, recErr := svc.restoreAdditiveXrayConfig(&xrayRecoveryCandidate{
+		config:     priorCfg,
+		generation: database.ConnectionGeneration(),
+	})
+	if got != nil || recErr == nil || !strings.Contains(recErr.Error(), "unverified") {
+		t.Fatalf("recovery under ownership-unavailable = (%v, %v), want (nil, unverified error)", got, recErr)
+	}
+	if xrayState.launchingProcess() != nil || currentXrayProcess() != nil && currentXrayProcess().IsRunning() {
+		t.Fatal("unverified recovery child was published or left unreaped")
+	}
+}
+
+func TestParentServerContextCancelBeforePromotePreventsPublication(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in requires POSIX /bin/sh")
+	}
+	svc, _ := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+	parentCtx, cancelParent := context.WithCancel(t.Context())
+	SetServerContext(parentCtx)
+	t.Cleanup(func() {
+		cancelParent()
+		ClearServerContext(parentCtx)
+	})
+
+	// Cancel parent server context right after readiness verification, immediately before promotion.
+	svc.beforePromoteLaunching = func() {
+		cancelParent()
+	}
+	err := svc.RestartXray(true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RestartXray after parent server cancel = %v, want context.Canceled", err)
+	}
+	if currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
+		t.Fatal("parent server context cancellation still published or leaked launching child")
+	}
+}
