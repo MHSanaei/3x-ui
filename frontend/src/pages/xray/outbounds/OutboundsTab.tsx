@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -72,27 +72,51 @@ import SubscriptionOutbounds from './SubscriptionOutbounds';
 
 const defaultOutboundSubscriptionUserAgent = '3x-ui-outbound-sub/1.0';
 
-function outboundTagCounts(
-  outbounds: ReadonlyArray<{ tag?: string }> | undefined,
-): Map<string, number> {
+const EMPTY_TAGS: ReadonlySet<string> = new Set();
+
+function outboundTagValue(outbound: unknown): string | null {
+  if (!outbound || typeof outbound !== 'object') return null;
+  const tag = (outbound as { tag?: unknown }).tag;
+  return typeof tag === 'string' && tag.trim() !== '' ? tag : null;
+}
+
+function outboundTagCounts(outbounds: unknown): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const outbound of outbounds || []) {
-    if (outbound.tag) counts.set(outbound.tag, (counts.get(outbound.tag) ?? 0) + 1);
+  if (!Array.isArray(outbounds)) return counts;
+  for (const outbound of outbounds) {
+    const tag = outboundTagValue(outbound);
+    if (tag !== null) counts.set(tag, (counts.get(tag) ?? 0) + 1);
   }
   return counts;
 }
 
+function isEligibleTag(tag: unknown, counts: ReadonlyMap<string, number>): boolean {
+  return (
+    typeof tag === 'string' &&
+    tag.trim() !== '' &&
+    !isBalancerLoopbackTag(tag) &&
+    counts.get(tag) === 1
+  );
+}
+
 function resolveTagTargets(settings: XraySettingsValue, tags: readonly string[]): number[] | null {
-  const counts = outboundTagCounts(settings.outbounds as { tag?: string }[] | undefined);
+  const outbounds = settings.outbounds;
+  if (!Array.isArray(outbounds)) return null;
+  const counts = new Map<string, number>();
+  const firstIndex = new Map<string, number>();
+  outbounds.forEach((outbound, index) => {
+    const tag = outboundTagValue(outbound);
+    if (tag === null) return;
+    counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    if (!firstIndex.has(tag)) firstIndex.set(tag, index);
+  });
   const seen = new Set<string>();
   const targets: number[] = [];
   for (const tag of tags) {
-    if (!tag || seen.has(tag) || counts.get(tag) !== 1) return null;
+    if (seen.has(tag) || !isEligibleTag(tag, counts)) return null;
     seen.add(tag);
-    const index = (settings.outbounds || []).findIndex(
-      (outbound) => (outbound as { tag?: string })?.tag === tag,
-    );
-    if (index < 0) return null;
+    const index = firstIndex.get(tag);
+    if (index === undefined) return null;
     targets.push(index);
   }
   return targets;
@@ -100,9 +124,13 @@ function resolveTagTargets(settings: XraySettingsValue, tags: readonly string[])
 
 interface BulkConfirmation {
   snapshot: XraySettingsValue;
-  snapshotKey: string;
   tags: string[];
   impact: DeletionImpact;
+}
+
+interface TagSelection {
+  template: XraySettingsValue;
+  tags: ReadonlySet<string>;
 }
 
 interface OutboundSub {
@@ -207,68 +235,63 @@ export default function OutboundsTab({
   }
 
   const outbounds = useMemo(
-    () => (templateSettings?.outbounds || []) as unknown as OutboundRow[],
+    () =>
+      (Array.isArray(templateSettings?.outbounds)
+        ? templateSettings.outbounds
+        : []) as unknown as OutboundRow[],
     [templateSettings?.outbounds],
   );
 
   const rows = useMemo(
     () =>
       outbounds
-        .map((o, i) => ({ ...o, key: i }))
-        .filter((o) => !isBalancerLoopbackTag(o.tag || '')),
+        .map((outbound, key) => ({ ...(outbound as Partial<OutboundRow>), key }))
+        .filter((row) => {
+          const tag = outboundTagValue(row);
+          return tag === null || !isBalancerLoopbackTag(tag);
+        }),
     [outbounds],
   );
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
 
   const tagCounts = useMemo(
-    () => outboundTagCounts((templateSettings?.outbounds || []) as { tag?: string }[]),
+    () => outboundTagCounts(templateSettings?.outbounds),
     [templateSettings?.outbounds],
   );
   const isSelectable = useCallback(
-    (row: OutboundRow) => Boolean(row.tag) && tagCounts.get(row.tag!) === 1,
+    (row: OutboundRow) => isEligibleTag(row.tag, tagCounts),
     [tagCounts],
   );
 
-  // Selection is kept by tag, not row index: moving or deleting a row shifts indices.
-  const [selectedTags, setSelectedTags] = useState<Set<string>>(() => new Set());
+  // Selection is bound to the template object it was made on, so a replaced
+  // draft cannot inherit checkboxes for rows that merely reuse a tag.
+  const [selection, setSelection] = useState<TagSelection | null>(null);
+  const selectedTags = selection?.template === templateSettings ? selection.tags : EMPTY_TAGS;
   const selectedRows = useMemo(
-    () => rows.filter((r) => r.tag && selectedTags.has(r.tag) && tagCounts.get(r.tag) === 1),
-    [rows, selectedTags, tagCounts],
+    () => rows.filter((row) => isSelectable(row) && selectedTags.has(row.tag ?? '')),
+    [isSelectable, rows, selectedTags],
   );
-  const forgetSelectedTag = useCallback((tag?: string) => {
-    if (!tag) return;
-    setSelectedTags((prev) => {
-      if (!prev.has(tag)) return prev;
-      const next = new Set(prev);
-      next.delete(tag);
-      return next;
-    });
-  }, []);
   const [bulkConfirmation, setBulkConfirmation] = useState<BulkConfirmation | null>(null);
-  const localTemplateRef = useRef<XraySettingsValue | null>(null);
 
-  // External template replacements reset selection, including a same-tag row.
-  useEffect(() => {
-    if (templateSettings === localTemplateRef.current) return;
-    // oxlint-disable-next-line react/set-state-in-effect -- selection belongs to the replaced template
-    setSelectedTags((prev) => (prev.size === 0 ? prev : new Set()));
-  }, [templateSettings]);
+  // A confirmation belongs to the desktop layout that opened it.
+  if (isMobile && bulkConfirmation) setBulkConfirmation(null);
 
   const bulkStale = bulkConfirmation !== null && templateSettings !== bulkConfirmation.snapshot;
 
   const dialerProxyTags = useMemo(() => {
     const tags = new Set<string>();
-    (templateSettings?.outbounds || []).forEach((o, i) => {
+    outbounds.forEach((o, i) => {
       if (i === editingIndex) return;
       if (isOutboundProtocol(o, 'blackhole')) return;
-      if (o?.tag) tags.add(o.tag);
+      const tag = outboundTagValue(o);
+      if (tag !== null) tags.add(tag);
     });
     for (const tag of subscriptionOutboundTags || []) {
       if (tag) tags.add(tag);
     }
     return [...tags];
-  }, [templateSettings?.outbounds, editingIndex, subscriptionOutboundTags]);
+  }, [outbounds, editingIndex, subscriptionOutboundTags]);
 
   const mutate = useCallback(
     (mutator: (next: XraySettingsValue) => void) => {
@@ -276,18 +299,32 @@ export default function OutboundsTab({
         if (!prev) return prev;
         const clone = JSON.parse(JSON.stringify(prev)) as XraySettingsValue;
         mutator(clone);
-        localTemplateRef.current = clone;
         return clone;
       });
     },
     [setTemplateSettings],
   );
 
+  const mutateKeepingSelection = useCallback(
+    (mutator: (next: XraySettingsValue) => void) => {
+      if (!templateSettings) return;
+      const clone = JSON.parse(JSON.stringify(templateSettings)) as XraySettingsValue;
+      mutator(clone);
+      setTemplateSettings(clone);
+      setSelection((prev) =>
+        prev && prev.template === templateSettings ? { template: clone, tags: prev.tags } : prev,
+      );
+    },
+    [setTemplateSettings, templateSettings],
+  );
+
   function openAdd() {
     setEditingOutbound(null);
     setEditingIndex(null);
     setExistingTags(
-      (templateSettings?.outbounds || []).map((o) => o?.tag).filter((tg): tg is string => !!tg),
+      outbounds
+        .map((outbound) => outboundTagValue(outbound))
+        .filter((tag): tag is string => tag !== null),
     );
     setModalOpen(true);
   }
@@ -298,22 +335,18 @@ export default function OutboundsTab({
   }
   function openEdit(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
-    setEditingOutbound((templateSettings?.outbounds || [])[target] as Record<string, unknown>);
+    setEditingOutbound(outbounds[target] as unknown as Record<string, unknown>);
     setEditingIndex(target);
     setExistingTags(
-      (templateSettings?.outbounds || [])
+      outbounds
         .filter((_, i) => i !== target)
-        .map((o) => o?.tag)
-        .filter((tg): tg is string => !!tg),
+        .map((outbound) => outboundTagValue(outbound))
+        .filter((tag): tag is string => tag !== null),
     );
     setModalOpen(true);
   }
   function onConfirm(outbound: Record<string, unknown>) {
     const newTag = typeof outbound.tag === 'string' ? outbound.tag : '';
-    const selectedOldTag =
-      editingIndex == null
-        ? undefined
-        : (templateSettings?.outbounds?.[editingIndex]?.tag as string | undefined);
     mutate((tt) => {
       if (!Array.isArray(tt.outbounds)) tt.outbounds = [];
       if (editingIndex == null) {
@@ -327,13 +360,11 @@ export default function OutboundsTab({
         }
       }
     });
-    if (selectedOldTag && selectedOldTag !== newTag) forgetSelectedTag(selectedOldTag);
     setModalOpen(false);
   }
 
   function confirmDelete(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
-    const tag = rowsRef.current[idx]?.tag;
     const impact = templateSettings
       ? planOutboundDeletion(templateSettings, target)
       : { rules: [], balancers: [], observatory: false, burst: false };
@@ -345,53 +376,51 @@ export default function OutboundsTab({
       cancelText: t('cancel'),
       onOk: () => {
         mutate((tt) => applyOutboundDeletion(tt, target));
-        forgetSelectedTag(tag);
       },
     });
   }
   function confirmBulkDelete() {
     if (!templateSettings) return;
-    const tags = selectedRows.map((row) => row.tag!).filter(Boolean);
-    const unique = new Set(tags);
-    if (unique.size !== tags.length || unique.size !== selectedTags.size) {
-      setSelectedTags(unique);
-      return;
-    }
+    const tags = selectedRows.map((row) => row.tag as string);
+    if (tags.length === 0) return;
     const targets = resolveTagTargets(templateSettings, tags);
     if (!targets) {
-      setSelectedTags(new Set());
+      setSelection(null);
       return;
     }
     setBulkConfirmation({
       snapshot: templateSettings,
-      snapshotKey: JSON.stringify(templateSettings),
       tags,
       impact: planOutboundsDeletion(templateSettings, targets),
     });
   }
   function applyBulkDelete() {
     const confirmation = bulkConfirmation;
-    if (!confirmation || templateSettings !== confirmation.snapshot) return;
-    const targets = resolveTagTargets(confirmation.snapshot, confirmation.tags);
-    if (!targets) {
+    if (!confirmation) return;
+    if (templateSettings !== confirmation.snapshot) {
+      messageApi.warning(t('pages.xray.outbound.bulkDeleteStale'));
       setBulkConfirmation(null);
       return;
     }
-    mutate((prev) => {
-      if (
-        !prev ||
-        (prev !== confirmation.snapshot && JSON.stringify(prev) !== confirmation.snapshotKey)
-      ) {
-        return prev;
-      }
-      applyOutboundsDeletion(prev, targets);
+    const targets = resolveTagTargets(confirmation.snapshot, confirmation.tags);
+    if (!targets || targets.length === 0) {
+      messageApi.warning(t('pages.xray.outbound.bulkDeleteStale'));
+      setBulkConfirmation(null);
+      setSelection(null);
+      return;
+    }
+    setTemplateSettings((prev) => {
+      if (prev !== confirmation.snapshot) return prev;
+      const clone = JSON.parse(JSON.stringify(prev)) as XraySettingsValue;
+      applyOutboundsDeletion(clone, targets);
+      return clone;
     });
     setBulkConfirmation(null);
-    setSelectedTags(new Set());
+    setSelection(null);
   }
   function setFirst(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
-    mutate((tt) => {
+    mutateKeepingSelection((tt) => {
       if (!tt.outbounds) return;
       const [moved] = tt.outbounds.splice(target, 1);
       tt.outbounds.unshift(moved);
@@ -401,7 +430,7 @@ export default function OutboundsTab({
     if (idx <= 0) return;
     const target = originalOutboundIndex(rowsRef.current, idx);
     const prev = originalOutboundIndex(rowsRef.current, idx - 1);
-    mutate((tt) => {
+    mutateKeepingSelection((tt) => {
       if (!tt.outbounds) return;
       [tt.outbounds[prev], tt.outbounds[target]] = [tt.outbounds[target], tt.outbounds[prev]];
     });
@@ -410,7 +439,7 @@ export default function OutboundsTab({
     if (idx >= rowsRef.current.length - 1) return;
     const target = originalOutboundIndex(rowsRef.current, idx);
     const next = originalOutboundIndex(rowsRef.current, idx + 1);
-    mutate((tt) => {
+    mutateKeepingSelection((tt) => {
       if (!tt.outbounds) return;
       [tt.outbounds[next], tt.outbounds[target]] = [tt.outbounds[target], tt.outbounds[next]];
     });
@@ -443,14 +472,6 @@ export default function OutboundsTab({
       messageApi.error(t('pages.xray.importInvalidJson'));
       return;
     }
-    const nextCounts = outboundTagCounts([
-      ...((templateSettings?.outbounds || []) as { tag?: string }[]),
-      ...(list as { tag?: string }[]),
-    ]);
-    setSelectedTags((prev) => {
-      const next = new Set([...prev].filter((tag) => nextCounts.get(tag) === 1));
-      return next.size === prev.size ? prev : next;
-    });
     mutate((tt) => {
       if (!Array.isArray(tt.outbounds)) tt.outbounds = [];
       tt.outbounds.push(...(list as never[]));
@@ -701,7 +722,7 @@ export default function OutboundsTab({
                     {t('pages.clients.selectedCount', { count: selectedRows.length })}
                   </Tag>
                   <Button danger icon={<DeleteOutlined aria-hidden />} onClick={confirmBulkDelete}>
-                    {!isMobile && t('pages.xray.outbound.bulkDelete')}
+                    {t('pages.xray.outbound.bulkDelete')}
                   </Button>
                 </>
               )}
@@ -805,12 +826,15 @@ export default function OutboundsTab({
             rowKey={(r) => r.key}
             rowSelection={{
               selectedRowKeys: selectedRows.map((r) => r.key),
-              onChange: (_keys, picked) =>
-                setSelectedTags(
-                  new Set(
-                    picked.filter((r) => isSelectable(r) && r.tag).map((r) => r.tag as string),
-                  ),
-                ),
+              onChange: (_keys, picked) => {
+                if (!templateSettings) return;
+                const tags = new Set(
+                  picked
+                    .filter((row) => isSelectable(row) && row.tag)
+                    .map((row) => row.tag as string),
+                );
+                setSelection(tags.size === 0 ? null : { template: templateSettings, tags });
+              },
               getCheckboxProps: (r) => ({ disabled: !isSelectable(r) }),
             }}
             pagination={false}
@@ -826,31 +850,33 @@ export default function OutboundsTab({
           />
         )}
 
-        <Modal
-          open={!isMobile && bulkConfirmation !== null}
-          title={
-            bulkConfirmation
-              ? t('pages.xray.outbound.bulkDeleteTitle', { count: bulkConfirmation.tags.length })
-              : ''
-          }
-          okText={t('delete')}
-          okType="danger"
-          cancelText={t('cancel')}
-          okButtonProps={{ disabled: bulkStale }}
-          onOk={applyBulkDelete}
-          onCancel={() => setBulkConfirmation(null)}
-          destroyOnHidden
-        >
-          {bulkStale && (
-            <Alert
-              type="warning"
-              showIcon
-              message={t('pages.xray.outbound.bulkDeleteStale')}
-              style={{ marginBottom: 12 }}
-            />
-          )}
-          {bulkConfirmation && <DeletionImpactList impact={bulkConfirmation.impact} />}
-        </Modal>
+        {!isMobile && (
+          <Modal
+            open={bulkConfirmation !== null}
+            title={
+              bulkConfirmation
+                ? t('pages.xray.outbound.bulkDeleteTitle', { count: bulkConfirmation.tags.length })
+                : ''
+            }
+            okText={t('delete')}
+            okType="danger"
+            cancelText={t('cancel')}
+            okButtonProps={{ disabled: bulkStale }}
+            onOk={applyBulkDelete}
+            onCancel={() => setBulkConfirmation(null)}
+            destroyOnHidden
+          >
+            {bulkStale && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('pages.xray.outbound.bulkDeleteStale')}
+                style={{ marginBottom: 12 }}
+              />
+            )}
+            {bulkConfirmation && <DeletionImpactList impact={bulkConfirmation.impact} />}
+          </Modal>
+        )}
 
         <OutboundFormModal
           open={modalOpen}

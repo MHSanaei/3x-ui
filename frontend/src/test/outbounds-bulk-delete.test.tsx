@@ -110,8 +110,12 @@ function dialogButton(dialog: HTMLElement, name: string): HTMLButtonElement {
   return within(dialog).getByRole('button', { name }) as HTMLButtonElement;
 }
 
+function outboundTags(value: XraySettingsValue): string[] {
+  return ((value.outbounds || []) as { tag?: string }[]).map((outbound) => outbound.tag ?? '');
+}
+
 describe('OutboundsTab bulk delete', () => {
-  it('deletes the selected outbounds in one edit and keeps the hidden loopback', async () => {
+  it('deletes the selected outbounds in one atomic draft update', async () => {
     const control = renderTab();
 
     expect(screen.queryByRole('button', { name: /Delete selected/ })).toBeNull();
@@ -128,16 +132,49 @@ describe('OutboundsTab bulk delete', () => {
     fireEvent.click(dialogButton(dialog, 'Delete'));
 
     await waitFor(() => expect(control.apply).toHaveBeenCalledTimes(1));
-    const updater = control.apply.mock.calls[0][0] as (
-      prev: XraySettingsValue,
-    ) => XraySettingsValue;
-    const next = updater(snapshot);
-    expect((next.outbounds as { tag: string }[]).map((o) => o.tag)).toEqual([
-      '_bl_bal1',
-      'proxy-b',
-    ]);
-    expect(next.routing!.rules).toEqual([]);
+    await waitFor(() => expect(outboundTags(control.current)).toEqual(['_bl_bal1', 'proxy-b']));
+    expect(control.current.routing!.rules).toEqual([]);
+    expect(control.current).not.toBe(snapshot);
     expect(settings.outbounds).toHaveLength(4);
+
+    const updater = control.apply.mock.calls[0][0] as (
+      prev: XraySettingsValue | null,
+    ) => XraySettingsValue | null;
+    const next = updater(snapshot) as XraySettingsValue;
+    expect(outboundTags(next)).toEqual(['_bl_bal1', 'proxy-b']);
+    expect(next.routing!.rules).toEqual([]);
+  });
+
+  it('rejects replacements that are not the exact confirmed snapshot', async () => {
+    const control = renderTab();
+    fireEvent.click(checkboxOf('proxy-a'));
+    const snapshot = control.current;
+    const dialog = await openBulkDialog();
+    fireEvent.click(dialogButton(dialog, 'Delete'));
+
+    await waitFor(() => expect(control.apply).toHaveBeenCalledTimes(1));
+    const updater = control.apply.mock.calls[0][0] as (
+      prev: XraySettingsValue | null,
+    ) => XraySettingsValue | null;
+
+    const reordered = {
+      ...snapshot,
+      outbounds: [...snapshot.outbounds!].reverse(),
+    } as XraySettingsValue;
+    expect(updater(reordered)).toBe(reordered);
+
+    const routingOnly = {
+      ...snapshot,
+      routing: { ...snapshot.routing, domainStrategy: 'IPIfNonMatch' },
+    } as XraySettingsValue;
+    expect(updater(routingOnly)).toBe(routingOnly);
+
+    const deepEqual = JSON.parse(JSON.stringify(snapshot)) as XraySettingsValue;
+    expect(deepEqual).not.toBe(snapshot);
+    expect(updater(deepEqual)).toBe(deepEqual);
+
+    const next = updater(snapshot) as XraySettingsValue;
+    expect(outboundTags(next)).toEqual(['_bl_bal1', 'proxy-b', 'proxy-c']);
   });
 
   it('keeps the selected tag when a local reorder happens before confirmation', async () => {
@@ -154,15 +191,14 @@ describe('OutboundsTab bulk delete', () => {
     const dialog = await openBulkDialog();
     fireEvent.click(dialogButton(dialog, 'Delete'));
     await waitFor(() => expect(control.apply).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(outboundTags(control.current)).toEqual(['proxy-a', '_bl_bal1', 'proxy-c']),
+    );
     const updater = control.apply.mock.calls[0][0] as (
-      prev: XraySettingsValue,
-    ) => XraySettingsValue;
-    const next = updater(snapshot);
-    expect((next.outbounds as { tag: string }[]).map((o) => o.tag)).toEqual([
-      'proxy-a',
-      '_bl_bal1',
-      'proxy-c',
-    ]);
+      prev: XraySettingsValue | null,
+    ) => XraySettingsValue | null;
+    const next = updater(snapshot) as XraySettingsValue;
+    expect(outboundTags(next)).toEqual(['proxy-a', '_bl_bal1', 'proxy-c']);
   });
 
   it('invalidates the confirmation when the template is reordered', async () => {
@@ -261,6 +297,43 @@ describe('OutboundsTab bulk delete', () => {
     expect(screen.queryByRole('button', { name: /Delete selected/ })).toBeNull();
   });
 
+  it('handles null and malformed outbound entries when selecting', () => {
+    renderTab({
+      outbounds: [
+        null,
+        undefined,
+        'broken',
+        42,
+        { tag: 42, protocol: 'vmess' },
+        { tag: 'ok', protocol: 'vmess' },
+      ],
+      routing: { rules: [], balancers: [] },
+    } as unknown as XraySettingsValue);
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('tr.ant-table-row'));
+    expect(rows).toHaveLength(6);
+    for (const row of rows.slice(0, 5)) {
+      expect((within(row).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true);
+    }
+    fireEvent.click(within(rows[5]).getByRole('checkbox'));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+  });
+
+  it('accepts padded tags exactly and rejects blank tags', () => {
+    renderTab({
+      outbounds: [
+        { tag: ' proxy ', protocol: 'vmess' },
+        { tag: '   ', protocol: 'vmess' },
+      ],
+      routing: { rules: [], balancers: [] },
+    } as unknown as XraySettingsValue);
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('tr.ant-table-row'));
+    expect((within(rows[1]).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(rows[0]).getByRole('checkbox'));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+  });
+
   it('disables duplicate tags and leaves them out of select-all', () => {
     renderTab({
       outbounds: [
@@ -321,11 +394,15 @@ describe('OutboundsTab bulk delete', () => {
     expect(dialogButton(dialog, 'Delete').disabled).toBe(false);
   });
 
-  it('hides desktop selection controls on mobile', async () => {
+  it('hides desktop controls on mobile and does not reopen the old confirmation', async () => {
     const control = renderTab();
     fireEvent.click(checkboxOf('proxy-a'));
     expect(screen.getByRole('button', { name: /Delete selected/ })).toBeTruthy();
+    await openBulkDialog();
     act(() => control.setIsMobile(true));
     expect(screen.queryByRole('button', { name: /Delete selected/ })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => control.setIsMobile(false));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
