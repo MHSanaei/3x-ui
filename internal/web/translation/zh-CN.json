@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "你好",
       "title": "欢迎",
       "loginAgain": "登录时效已过，请重新登录",
       "toasts": {

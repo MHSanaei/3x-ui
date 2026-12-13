@@ -60,39 +60,58 @@ afterEach(async () => {
 
 describe('LoginPage', () => {
   it('keeps the translated heading, input values, and focus stable while idle across past headline intervals', async () => {
-    await renderLoginPage(false);
-
-    const heading = screen.getByRole('heading', { level: 2 });
-    const headingBold = heading.querySelector('b');
-    const usernameInput = screen.getByPlaceholderText(enUS.username) as HTMLInputElement;
-    const passwordInput = screen.getByPlaceholderText(enUS.password) as HTMLInputElement;
-
-    expect(heading.textContent).toBe(i18next.t('pages.login.title'));
-    expect(heading.textContent).not.toBe(i18next.t('pages.login.hello'));
-
-    fireEvent.change(usernameInput, { target: { value: 'admin-user' } });
-    fireEvent.change(passwordInput, { target: { value: 's3cret-pass' } });
-    act(() => {
-      passwordInput.focus();
-    });
-    expect(document.activeElement).toBe(passwordInput);
-
     vi.useFakeTimers();
+    let view: ReturnType<typeof renderWithProviders> | undefined;
     try {
+      const postSpy = mockLoginEndpoints(false);
+      view = renderWithProviders(<LoginPage />);
+      expect(postSpy).toHaveBeenNthCalledWith(1, '/getTwoFactorEnable');
+
+      await act(async () => {
+        await postSpy.mock.results[0].value;
+      });
+
+      const title = i18next.t('pages.login.title');
+      const heading = screen.getByRole('heading', { level: 2 });
+      const headingBold = heading.querySelector('b');
+      const usernameInput = screen.getByPlaceholderText(enUS.username) as HTMLInputElement;
+      const passwordInput = screen.getByPlaceholderText(enUS.password) as HTMLInputElement;
+
+      expect(heading.textContent).toBe(title);
+      expect(headingBold).not.toBeNull();
+
+      fireEvent.change(usernameInput, { target: { value: 'admin-user' } });
+      fireEvent.change(passwordInput, { target: { value: 's3cret-pass' } });
+      act(() => {
+        passwordInput.focus();
+      });
+      expect(document.activeElement).toBe(passwordInput);
+
       // Advance past three previous 2000ms headline swap intervals.
       for (let step = 0; step < 3; step += 1) {
-        act(() => {
-          vi.advanceTimersByTime(2500);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2500);
         });
-        expect(heading.textContent).toBe(i18next.t('pages.login.title'));
-        expect(heading.textContent).not.toBe(i18next.t('pages.login.hello'));
-        expect(heading.querySelector('b')).toBe(headingBold);
-        expect(usernameInput.value).toBe('admin-user');
-        expect(passwordInput.value).toBe('s3cret-pass');
-        expect(document.activeElement).toBe(passwordInput);
+
+        const currentHeading = screen.getByRole('heading', { level: 2 });
+        const currentUsername = screen.getByPlaceholderText(enUS.username) as HTMLInputElement;
+        const currentPassword = screen.getByPlaceholderText(enUS.password) as HTMLInputElement;
+
+        expect(currentHeading.textContent).toBe(title);
+        expect(currentHeading).toBe(heading);
+        expect(currentHeading.querySelector('b')).toBe(headingBold);
+        expect(currentUsername).toBe(usernameInput);
+        expect(currentPassword).toBe(passwordInput);
+        expect(currentUsername.value).toBe('admin-user');
+        expect(currentPassword.value).toBe('s3cret-pass');
+        expect(document.activeElement).toBe(currentPassword);
       }
     } finally {
-      vi.useRealTimers();
+      try {
+        view?.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 
@@ -190,15 +209,23 @@ describe('LoginPage', () => {
     expect(root.classList.contains('is-dark')).toBe(true);
     expect(root.classList.contains('is-ultra')).toBe(false);
 
-    fireEvent.click(themeBtn);
-    expect(root.classList.contains('is-dark')).toBe(true);
-    expect(root.classList.contains('is-ultra')).toBe(true);
+    try {
+      fireEvent.click(themeBtn);
+      expect(root.classList.contains('is-dark')).toBe(true);
+      expect(root.classList.contains('is-ultra')).toBe(true);
 
-    fireEvent.click(themeBtn);
-    expect(localStorage.getItem('theme-mode')).toBe('system');
+      fireEvent.click(themeBtn);
+      expect(localStorage.getItem('theme-mode')).toBe('system');
 
-    fireEvent.click(themeBtn);
-    expect(root.classList.contains('is-dark')).toBe(false);
-    expect(root.classList.contains('is-ultra')).toBe(false);
+      fireEvent.click(themeBtn);
+      expect(root.classList.contains('is-dark')).toBe(false);
+      expect(root.classList.contains('is-ultra')).toBe(false);
+
+      fireEvent.click(themeBtn);
+      expect(root.classList.contains('is-dark')).toBe(true);
+      expect(root.classList.contains('is-ultra')).toBe(false);
+    } finally {
+      fireEvent.mouseLeave(themeBtn);
+    }
   });
 });
