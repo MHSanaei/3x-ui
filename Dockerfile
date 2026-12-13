@@ -7,6 +7,7 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
 COPY internal/web/translation /src/internal/web/translation
+COPY internal/smproxy/headers.json /src/internal/smproxy/headers.json
 RUN npm run build
 
 # ========================================================
