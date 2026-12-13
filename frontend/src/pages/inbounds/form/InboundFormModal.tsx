@@ -635,21 +635,27 @@ export default function InboundFormModal({
       );
       return;
     }
+    if (
+      parsed.data.protocol === Protocols.SHADOWSOCKS &&
+      parsed.data.streamSettings?.security === 'reality' &&
+      parsed.data.settings?.network !== 'tcp'
+    ) {
+      setActiveTab('protocol');
+      messageApi.error(t('pages.inbounds.form.shadowsocksRealityTcpOnly'));
+      return;
+    }
     setSaving(true);
     try {
-      // Persist an explicit removal before the backend checks the new decryption setting.
-      if (!isFallbackHost && hasStoredFallbacks && dbInbound) {
-        if (!(await saveFallbacks(dbInbound.id))) {
-          messageApi.error(t('pages.inbounds.fallbacks.saveFailed'));
-          return;
-        }
-      }
       const existingId = mode === 'edit' ? dbInbound?.id : savedInboundId.current;
       const payload = formValuesToWirePayload(parsed.data, { omitClients: !!existingId });
+      const clearFallbacks = !isFallbackHost && hasStoredFallbacks;
       const url = existingId
         ? `/panel/api/inbounds/update/${existingId}`
         : '/panel/api/inbounds/add';
-      const msg = await HttpUtil.post(url, payload);
+      const msg =
+        existingId && clearFallbacks
+          ? await HttpUtil.post(url, payload, { params: { clearFallbacks: true } })
+          : await HttpUtil.post(url, payload);
       if (msg?.success) {
         const obj = msg.obj as { id?: number; Id?: number } | null;
         const masterId = existingId ?? obj?.id ?? obj?.Id ?? 0;
@@ -1094,7 +1100,11 @@ export default function InboundFormModal({
   );
 
   const tlsOk = canEnableTls({ protocol, streamSettings: { network, security } });
-  const realityOk = canEnableReality({ protocol, streamSettings: { network, security } });
+  const realityOk = canEnableReality({
+    protocol,
+    settings: { network: typeof wSsNetwork === 'string' ? wSsNetwork : undefined },
+    streamSettings: { network, security },
+  });
   const tlsOnly = protocol === Protocols.HYSTERIA || protocol === Protocols.MASQUE;
 
   const securityTab = (
@@ -1114,6 +1124,12 @@ export default function InboundFormModal({
           {realityOk && <Radio.Button value="reality">Reality</Radio.Button>}
         </Radio.Group>
       </Form.Item>
+      {protocol === Protocols.SHADOWSOCKS && security === 'reality' && wSsNetwork !== 'tcp' && (
+        <Alert type="error" showIcon title={t('pages.inbounds.form.shadowsocksRealityTcpOnly')} />
+      )}
+      {protocol === Protocols.SHADOWSOCKS && security === 'reality' && wSsNetwork === 'tcp' && (
+        <Alert type="info" showIcon title={t('pages.inbounds.form.shadowsocksRealityJsonOnly')} />
+      )}
 
       {security === 'tls' && (
         <TlsForm

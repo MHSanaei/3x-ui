@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Merhaba",
       "title": "Hoş Geldiniz",
       "loginAgain": "Oturum süreniz doldu, lütfen tekrar giriş yapın.",
       "toasts": {
@@ -711,6 +710,8 @@
         "scanRescan": "Yeniden tara",
         "spiderX": "SpiderX",
         "spiderXHint": "İstemci başına tohum — panel bundan her istemci için benzersiz bir spx yolu türetir; herkesin yolunu döndürmek için yeniden üretin",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY, Shadowsocks ağının yalnızca TCP olmasını gerektirir. Yerel UDP REALITY tarafından korunmaz.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY yalnızca Xray JSON aboneliğiyle dağıtılır. ss://, QR, Clash/Mihomo ve diğer URI dışa aktarımları bu inbound'u düşürmeden atlar.",
         "getNewCert": "Yeni Sertifika Al",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Doğrula",
@@ -1249,6 +1250,7 @@
     },
     "nodes": {
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
+      "configSyncPaused": "Yapılandırma eşitlemesi duraklatıldı",
       "restartXray": "Xray yeniden başlat",
       "restartPanel": "Paneli yeniden başlat",
       "restartConfirmTitle": "{name} yeniden başlatılsın mı?",
@@ -2306,6 +2308,9 @@
         "targetStrategy": "Hedef Stratejisi",
         "modeRealDelay": "Gerçek gecikme",
         "testModeTooltip": "TCP: hızlı sadece arama (dial-only) testi. HTTP: Xray üzerinden tam istek. Gerçek gecikme: bağlantı kurulumu dahil toplam süre.",
+        "bulkDelete": "Seçilenleri sil",
+        "bulkDeleteTitle": "{count} giden bağlantı silinsin mi?",
+        "bulkDeleteStale": "Giden bağlantı listesi değişti. Seçimi gözden geçirip yeniden onaylayın.",
         "testAll": "Tümünü Test Et",
         "httpStatus": "HTTP durumu",
         "breakdownConnect": "Proxy bağlantısı",
@@ -2756,7 +2761,9 @@
         "badTag": "Geçersiz etiket",
         "badVlessRoute": "0 ile 65535 arasında tek bir sayı girin"
       },
-      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin"
+      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin",
+      "dialerProxyPlaceholder": "İstemci tarafındaki outbound etiketini girin",
+      "dialerProxyHint": "İstemcinin son yapılandırmasındaki outbound etiketini aynen girin. Panel bu outbound'u oluşturmaz veya doğrulamaz. Değeri kaldırmak için boş bırakın. Desteklenmeyen abonelik biçimleri veya protokoller bu seçeneği içermeyebilir."
     },
     "sponsors": {
       "title": "Sponsorlar",

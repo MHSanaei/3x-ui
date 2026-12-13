@@ -242,7 +242,12 @@ func stageMoveParticipantInbound(tx *gorm.DB, receipt *model.InboundMoveParticip
 	if err := tx.Omit("ClientStats").Create(&row).Error; err != nil {
 		return err
 	}
-	if err := (&ClientService{}).SyncInbound(tx, row.Id, payload.Clients); err != nil {
+	moveClientSvc := &ClientService{
+		FromNodeSync: strings.TrimSpace(receipt.CoordinatorGUID) != "",
+		MasterGuid:   strings.TrimSpace(receipt.CoordinatorGUID),
+		WriteOrigin:  ClientWriteOriginInternal,
+	}
+	if err := moveClientSvc.SyncInbound(tx, row.Id, payload.Clients); err != nil {
 		return err
 	}
 	if err := createMoveClientStats(tx, row.Id, payload.Clients); err != nil {
@@ -340,6 +345,7 @@ func guardMoveClientIdentities(tx *gorm.DB, clients []model.Client) error {
 			incoming := client.ToRecord()
 			incoming.Id, incoming.CreatedAt, incoming.UpdatedAt = record.Id, record.CreatedAt, record.UpdatedAt
 			incoming.Flow, incoming.Comment = record.Flow, record.Comment
+			incoming.ReplicaOwnerGuid, incoming.ReplicaProvenance = record.ReplicaOwnerGuid, record.ReplicaProvenance
 			record.SnapshotRevision = ""
 			if !reflect.DeepEqual(*incoming, record) {
 				return ErrMoveDestinationConflict

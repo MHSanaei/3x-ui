@@ -148,10 +148,13 @@ _openapi:
       title: 'Replace an inbound’s configuration. Body shape mirrors /add, but the
         inbound keeps its stored client list and enable flag: settings.clients
         and enable in the body are ignored. Manage clients through the
-        /panel/api/clients endpoints and toggle the inbound with /setEnable.
-        Remove effective fallback rules before enabling VLESS server
-        decryption.'
-      url: '#replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-remove-effective-fallback-rules-before-enabling-vless-server-decryption'
+        /panel/api/clients endpoints and toggle the inbound with /setEnable. Set
+        clearFallbacks=true to delete this inbound’s managed fallback rows
+        atomically when the new configuration cannot host fallbacks (Security
+        none, non-TCP transport, or active VLESS decryption). Raw
+        settings.fallbacks are still validated; master-push requests ignore the
+        flag.'
+      url: '#replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag'
     - depth: 2
       title: Toggle only the enable flag without serialising the whole settings JSON.
         Recommended for UI switches on large inbounds.
@@ -314,9 +317,12 @@ _openapi:
           inbound keeps its stored client list and enable flag: settings.clients
           and enable in the body are ignored. Manage clients through the
           /panel/api/clients endpoints and toggle the inbound with /setEnable.
-          Remove effective fallback rules before enabling VLESS server
-          decryption.'
-        id: replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-remove-effective-fallback-rules-before-enabling-vless-server-decryption
+          Set clearFallbacks=true to delete this inbound’s managed fallback rows
+          atomically when the new configuration cannot host fallbacks (Security
+          none, non-TCP transport, or active VLESS decryption). Raw
+          settings.fallbacks are still validated; master-push requests ignore
+          the flag.'
+        id: replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag
       - content: Toggle only the enable flag without serialising the whole settings
           JSON. Recommended for UI switches on large inbounds.
         id: toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds

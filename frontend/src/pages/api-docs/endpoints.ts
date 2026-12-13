@@ -247,6 +247,7 @@ export const sections: readonly Section[] = [
         summary:
           'Mint a CSRF token for the current session. The SPA replays it in the X-CSRF-Token header on unsafe requests. Bearer-token callers can skip this — the middleware short-circuits CSRF for authenticated API requests.',
         response: '{\n  "success": true,\n  "obj": "csrf-token-string"\n}',
+        security: [],
       },
       {
         method: 'GET',
@@ -254,6 +255,7 @@ export const sections: readonly Section[] = [
         summary:
           'Public. Active paid sponsor placements read from the project sponsors.json (cached for 1h); entries outside their from/until window are dropped. Logos are proxied by the panel at /sponsors/logo/{name}. Used by the login page and panel sponsor slots.',
         responseSchema: 'SponsorList',
+        security: [],
       },
       {
         method: 'POST',
@@ -543,8 +545,17 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/update/:id',
         summary:
-          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Remove effective fallback rules before enabling VLESS server decryption.',
-        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
+          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Set clearFallbacks=true to delete this inbound’s managed fallback rows atomically when the new configuration cannot host fallbacks (Security none, non-TCP transport, or active VLESS decryption). Raw settings.fallbacks are still validated; master-push requests ignore the flag.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' },
+          {
+            name: 'clearFallbacks',
+            in: 'query',
+            type: 'boolean',
+            optional: true,
+            desc: 'Explicit destructive opt-in. Deletes only this inbound’s managed fallback rows, in the same transaction as the update, when the target configuration cannot host fallbacks. Absent or false keeps legacy behavior; node-sync pushes ignore it.',
+          },
+        ],
         body: inboundBody,
       },
       {
@@ -1780,6 +1791,17 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/clients/retireReplica',
+        summary:
+          'Conditionally retire an unattached master-owned replica matching the frozen original identity and master GUID.',
+        description:
+          'Internal node-sync endpoint. Requires the authenticated node push header and verifies durable upstream ownership, frozen client identity, zero surviving memberships, and runtime absence before retiring the replica row. Independently owned, imported, locally claimed, changed, or attached clients are retained with a typed conflict outcome.',
+        body: '{\n  "email": "alice@example.com",\n  "identity": "<sha256-hex>",\n  "masterGuid": "<master-panel-guid>"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "retireOutcome": "applied",\n    "nodePending": false\n  }\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/clients/:email/attach',
         summary: 'Attach an existing client to one or more additional inbounds. Body is JSON.',
         description:
@@ -1943,6 +1965,39 @@ export const sections: readonly Section[] = [
         summary:
           'Delete every client that is not attached to any inbound, along with its traffic record, IP log, HWID devices, and external links. Useful for clearing clients left unattached after their inbounds were removed. Returns the deleted count. Cannot be undone.',
         response: '{\n  "success": true,\n  "obj": {\n    "deleted": 0\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/unattachedAudit',
+        summary:
+          'Read-only bounded keyset audit of unattached client records classified by durable provenance.',
+        description:
+          'Returns redacted per-client provenance diagnostics (no raw emails or credentials) and aggregate reason counts, separating unknown historical unattached rows from proven managed replicas, sync-orphan marks, and explicit local/imported records.',
+        params: [
+          {
+            name: 'afterId',
+            in: 'query',
+            type: 'integer',
+            desc: 'Keyset cursor returning unattached clients with id greater than afterId.',
+            optional: true,
+          },
+          {
+            name: 'limit',
+            in: 'query',
+            type: 'integer',
+            desc: 'Maximum items to return per page (default 200, max 1000).',
+            optional: true,
+          },
+          {
+            name: 'includeSummary',
+            in: 'query',
+            type: 'boolean',
+            desc: 'Include aggregate classification counts and retirement diagnostics (defaults to true when afterId is 0, false on subsequent pages).',
+            optional: true,
+          },
+        ],
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "items": [],\n    "nextCursor": 0,\n    "hasMore": false,\n    "summary": {\n      "totalUnattached": 0,\n      "enabledCount": 0,\n      "withTrafficCount": 0,\n      "countsByClass": {\n        "confirmed_managed_replica": 0,\n        "sync_orphan_marked": 0,\n        "explicit_local_or_import": 0,\n        "unknown_historical": 0\n      },\n      "countsByReason": {},\n      "formerPeerTracked": 0,\n      "pendingReplicaRetirements": 0,\n      "quarantinedRetirementsByReason": {}\n    }\n  }\n}',
       },
       {
         method: 'GET',
@@ -2701,7 +2756,7 @@ export const sections: readonly Section[] = [
           'Aggregated metric history for a node — same shape as /server/history, scoped to one node.',
         params: [
           { name: 'id', in: 'path', type: 'number', desc: 'Node ID.' },
-          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem.' },
+          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem | netUp | netDown.' },
           {
             name: 'bucket',
             in: 'path',

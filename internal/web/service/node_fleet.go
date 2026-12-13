@@ -147,7 +147,7 @@ func (s *NodeService) countNodeFleet(nodes []*model.Node, selfGUID string, overv
 	}
 	if overview {
 		if process := currentXrayProcess(); process != nil {
-			for _, email := range process.GetLocalOnlineClients() {
+			for _, email := range process.GetLocalOnlineClientsAt(time.Now().UnixMilli(), onlineGracePeriodMs) {
 				uniqueOnline[email] = struct{}{}
 			}
 		}

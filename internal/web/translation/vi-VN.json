@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Xin chào",
       "title": "Chào mừng",
       "loginAgain": "Thời hạn đăng nhập đã hết. Vui lòng đăng nhập lại.",
       "toasts": {
@@ -762,6 +761,8 @@
         "scanRescan": "Quét lại",
         "spiderX": "SpiderX",
         "spiderXHint": "Hạt giống theo từng client — bảng điều khiển suy ra đường dẫn spx riêng cho mỗi client từ đó; tạo lại để xoay đường dẫn của tất cả",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY yêu cầu mạng Shadowsocks chỉ dùng TCP. UDP gốc không được REALITY bảo vệ.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY chỉ được phân phối qua đăng ký JSON của Xray. Các xuất ss://, QR, Clash/Mihomo và URI khác sẽ bỏ qua inbound này thay vì hạ cấp bảo vệ.",
         "getNewCert": "Lấy chứng chỉ mới",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -1249,6 +1250,7 @@
     },
     "nodes": {
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
+      "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
       "restartXray": "Khởi động lại Xray",
       "restartPanel": "Khởi động lại bảng điều khiển",
       "restartConfirmTitle": "Khởi động lại {name}?",
@@ -2306,6 +2308,9 @@
         "targetStrategy": "Chiến lược đích",
         "modeRealDelay": "Độ trễ thực",
         "testModeTooltip": "TCP: probe dial nhanh. HTTP: yêu cầu đầy đủ qua xray. Độ trễ thực: tổng thời gian gồm cả thiết lập kết nối.",
+        "bulkDelete": "Xóa mục đã chọn",
+        "bulkDeleteTitle": "Xóa {count} outbound?",
+        "bulkDeleteStale": "Danh sách outbound đã thay đổi. Hãy xem lại lựa chọn và xác nhận lại.",
         "testAll": "Kiểm tra tất cả",
         "httpStatus": "Trạng thái HTTP",
         "breakdownConnect": "Kết nối proxy",
@@ -2756,7 +2761,9 @@
         "badTag": "Tag không hợp lệ",
         "badVlessRoute": "Nhập một số duy nhất từ 0 đến 65535"
       },
-      "dragToReorder": "Kéo để sắp xếp lại {name}"
+      "dragToReorder": "Kéo để sắp xếp lại {name}",
+      "dialerProxyPlaceholder": "Nhập thẻ outbound phía máy khách",
+      "dialerProxyHint": "Nhập chính xác thẻ outbound trong cấu hình cuối cùng của máy khách. Bảng điều khiển không tạo hoặc xác thực outbound này. Để trống để bỏ thiết lập. Định dạng đăng ký hoặc giao thức không được hỗ trợ có thể không mang theo tùy chọn này."
     },
     "sponsors": {
       "title": "Nhà tài trợ",

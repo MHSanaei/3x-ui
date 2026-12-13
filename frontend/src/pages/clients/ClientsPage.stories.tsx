@@ -9,6 +9,7 @@ import { MemoryRouter } from 'react-router';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { SizeFormatter } from '@/utils';
 import faIR from '../../../../internal/web/translation/fa-IR.json';
+import ruRU from '../../../../internal/web/translation/ru-RU.json';
 import ClientsPage from './ClientsPage';
 
 const api = '/panel/api/clients';
@@ -366,6 +367,36 @@ export const DesktopLayoutFitCollapsed1536: Story = {
     await expect(canvas.getByText('+3')).toBeVisible();
     const sider = canvasElement.querySelector<HTMLElement>('.ant-layout-sider');
     expect(sider?.getBoundingClientRect().width).toBeLessThanOrEqual(80);
+    await assertTableFitsWithoutOverflow(canvasElement);
+  },
+};
+
+// Russian carries the longest Enabled, Online and Duration labels of the panel's languages;
+// the lang cookie makes the relative expiry ("через 25 дней") Russian too, as in the panel.
+export const DesktopLayoutFitCollapsed1536Russian: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1536} />,
+  beforeEach: async () => {
+    const cleanupApi = mockWorstCaseClientsApi(false);
+    const originalLng = i18next.language;
+    const originalCookie = document.cookie.match(/(?:^|; )lang=([^;]*)/)?.[1];
+    if (!i18next.hasResourceBundle('ru-RU', 'translation')) {
+      i18next.addResourceBundle('ru-RU', 'translation', ruRU, true, true);
+    }
+    document.cookie = 'lang=ru-RU; path=/';
+    await i18next.changeLanguage('ru-RU');
+    return async () => {
+      await i18next.changeLanguage(originalLng);
+      document.cookie = originalCookie
+        ? `lang=${originalCookie}; path=/`
+        : 'lang=; path=/; max-age=0';
+      cleanupApi();
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    await expect(canvas.getByText(/^через \d+ дн/)).toBeVisible();
     await assertTableFitsWithoutOverflow(canvasElement);
   },
 };

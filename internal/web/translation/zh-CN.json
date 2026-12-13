@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "你好",
       "title": "欢迎",
       "loginAgain": "登录时效已过，请重新登录",
       "toasts": {
@@ -761,6 +760,8 @@
         "scanRescan": "重新扫描",
         "spiderX": "SpiderX",
         "spiderXHint": "按客户端的种子——面板据此为每个客户端派生唯一的 spx 路径；重新生成可轮换所有客户端的路径",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY 要求 Shadowsocks 网络仅使用 TCP。原生 UDP 不受 REALITY 保护。",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY 仅通过 Xray JSON 订阅分发。ss://、二维码、Clash/Mihomo 及其他 URI 导出会跳过此 inbound，而不会降级保护。",
         "getNewCert": "获取新证书",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -1249,6 +1250,7 @@
     },
     "nodes": {
       "configSyncPending": "配置等待同步",
+      "configSyncPaused": "配置同步已暂停",
       "restartXray": "重启 Xray",
       "restartPanel": "重启面板",
       "restartConfirmTitle": "重启 {name}？",
@@ -2306,6 +2308,9 @@
         "targetStrategy": "目标解析策略",
         "modeRealDelay": "真实延迟",
         "testModeTooltip": "TCP: 快速 dial-only 探测。HTTP: 通过 xray 的完整请求。真实延迟: 含建立连接的总耗时。",
+        "bulkDelete": "删除所选",
+        "bulkDeleteTitle": "删除 {count} 个出站？",
+        "bulkDeleteStale": "出站列表已更改。请检查选择并再次确认。",
         "testAll": "全部测试",
         "httpStatus": "HTTP 状态",
         "breakdownConnect": "代理连接",
@@ -2756,7 +2761,9 @@
         "badTag": "无效的标签",
         "badVlessRoute": "请输入 0 到 65535 之间的单个数字"
       },
-      "dragToReorder": "拖动以重新排列 {name}"
+      "dragToReorder": "拖动以重新排列 {name}",
+      "dialerProxyPlaceholder": "输入客户端出站标签",
+      "dialerProxyHint": "请输入客户端最终配置中的确切出站标签。面板不会创建或验证该出站。留空可取消设置。不受支持的订阅格式或协议可能不会包含此选项。"
     },
     "sponsors": {
       "title": "赞助商",

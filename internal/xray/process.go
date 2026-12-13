@@ -151,6 +151,7 @@ type process struct {
 	// snapshots — so a client connected solely to a remote node is not
 	// reported online on local inbounds.
 	onlineClients                 []string
+	localOnlineMinAt              int64
 	localXraySampleAt             int64
 	localSidecarLastOnline        map[string]int64
 	localSidecarInboundLastActive map[string]int64
@@ -161,6 +162,7 @@ type process struct {
 	// it with the inbound>>>tag stat lets the per-inbound view drop a
 	// multi-inbound client from inbounds that saw no traffic this window.
 	localActiveInbounds []string
+	localInboundMinAt   int64
 	// localLastOnline records, per email, the last time this panel's own
 	// xray reported traffic for it. RefreshLocalOnline rebuilds
 	// onlineClients from this map each tick, keeping the local online set
@@ -210,10 +212,17 @@ type process struct {
 	servedEmails           map[string]struct{}
 	servedEmailLimit       int
 	servedEmailsIncomplete bool
-	configPath             string // if set, use this path instead of GetConfigPath() and remove on Stop
-	logWriter              *LogWriter
-	exitErr                error
-	startTime              time.Time
+	// liveAuthorization is initialized on the first runtime credential edit
+	// and thereafter follows API results independently of the config snapshot.
+	liveAuthorization     runtimeAuthorization
+	authorizationRevision uint64
+	authorizationGrants   int
+	authorizationLimit    int
+	authorizationUnknown  bool
+	configPath            string // if set, use this path instead of GetConfigPath() and remove on Stop
+	logWriter             *LogWriter
+	exitErr               error
+	startTime             time.Time
 
 	intentionalStop atomic.Bool
 }
@@ -260,6 +269,7 @@ func newProcess(config *Config) *process {
 	return &process{
 		version:          "Unknown",
 		config:           config,
+		apiPort:          configAPIPort(config),
 		servedEmails:     emails,
 		servedEmailLimit: len(emails) + maxAdditionalServedEmails,
 		logWriter:        NewLogWriter(),
@@ -296,6 +306,28 @@ func (p *process) IsRunning() bool {
 		}
 	}
 	return true
+}
+
+// CheckStartup observes the child for a short startup window. It detects early
+// exits independently of whether starting the OS process succeeded.
+func (p *process) CheckStartup(window time.Duration) error {
+	p.mu.RLock()
+	done := p.done
+	p.mu.RUnlock()
+	if done == nil {
+		return errors.New("Xray process did not start")
+	}
+	timer := time.NewTimer(window)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return errors.New("Xray exited during startup")
+	case <-timer.C:
+		if !p.IsRunning() {
+			return errors.New("Xray exited during startup")
+		}
+		return nil
+	}
 }
 
 // GetErr returns the last error encountered by the Xray process.
@@ -344,6 +376,7 @@ func (p *Process) GetConfig() *Config {
 func (p *Process) SetConfig(config *Config) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// A hot diff can leave users added outside its snapshot untouched.
 	p.config = config
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(ClientEmails(config))
@@ -369,6 +402,11 @@ func (p *Process) RecordServedInbound(inbound *InboundConfig) {
 	defer p.mu.Unlock()
 	if !p.servedEmailsIncomplete {
 		p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+	}
+	for email, user := range handlerAuthorization(inbound) {
+		for _, key := range user.keys {
+			p.noteAuthorizationGrantLocked(inbound.Tag, email, key)
+		}
 	}
 }
 
@@ -428,6 +466,18 @@ func (p *process) recordServedEmailLocked(email string) {
 // reconcile compares against it instead of adding the tag a second time.
 func (p *Process) PutInbound(inbound *InboundConfig) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		if p.liveAuthorization != nil {
+			users := handlerAuthorization(inbound)
+			for email := range users {
+				p.bumpAuthorizationRevision(users, email)
+			}
+			prior := grantCount(p.liveAuthorization[inbound.Tag])
+			p.liveAuthorization[inbound.Tag] = users
+			p.adjustAuthorizationGrantsLocked(grantCount(users) - prior)
+		}
+		if !p.servedEmailsIncomplete {
+			p.mergeServedEmailsLocked(InboundClientEmails(inbound))
+		}
 		for i := range inbounds {
 			if inbounds[i].Tag == inbound.Tag {
 				inbounds[i] = *inbound
@@ -436,12 +486,12 @@ func (p *Process) PutInbound(inbound *InboundConfig) {
 		}
 		return append(inbounds, *inbound)
 	})
-	p.RecordServedInbound(inbound)
 }
 
 // DropInbound records that a runtime op removed the tag's inbound from the running core.
 func (p *Process) DropInbound(tag string) {
 	p.editInbounds(func(inbounds []InboundConfig) []InboundConfig {
+		p.forgetInboundAuthorizationLocked(tag)
 		return slices.DeleteFunc(inbounds, func(inbound InboundConfig) bool { return inbound.Tag == tag })
 	})
 }
@@ -532,8 +582,28 @@ func (p *Process) GetOnlineClients() []string {
 		return p.onlineClients
 	}
 
-	seen := make(map[string]struct{}, len(p.onlineClients))
-	out := make([]string, 0, len(p.onlineClients))
+	return p.mergeOnlineClientsLocked(p.onlineClients, time.Now())
+}
+
+// GetOnlineClientsAt returns live local and remote-node online emails at now.
+func (p *Process) GetOnlineClientsAt(now time.Time, graceMs int64) []string {
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+
+	ms := now.UnixMilli()
+	local := liveOnlineKeys(p.onlineClients, p.localLastOnline, p.localOnlineMinAt, ms, graceMs)
+	if len(p.nodeOnlineTrees) == 0 {
+		if len(local) == 0 && !p.hasFreshXrayOnlineSample(ms, graceMs) {
+			return nil
+		}
+		return local
+	}
+	return p.mergeOnlineClientsLocked(local, now)
+}
+
+func (p *Process) mergeOnlineClientsLocked(local []string, now time.Time) []string {
+	seen := make(map[string]struct{}, len(local))
+	out := make([]string, 0, len(local))
 	add := func(emails []string) {
 		for _, email := range emails {
 			if _, dup := seen[email]; dup {
@@ -543,8 +613,7 @@ func (p *Process) GetOnlineClients() []string {
 			out = append(out, email)
 		}
 	}
-	add(p.onlineClients)
-	now := time.Now()
+	add(local)
 	for id, tree := range p.nodeOnlineTrees {
 		if !p.nodeLiveAt(id, now) {
 			continue
@@ -556,6 +625,17 @@ func (p *Process) GetOnlineClients() []string {
 		}
 	}
 	return out
+}
+
+// GetLocalOnlineClientsAt returns local online emails still within graceMs at now.
+func (p *Process) GetLocalOnlineClientsAt(now, graceMs int64) []string {
+	p.onlineMu.RLock()
+	defer p.onlineMu.RUnlock()
+	live := liveOnlineKeys(p.onlineClients, p.localLastOnline, p.localOnlineMinAt, now, graceMs)
+	if len(live) == 0 {
+		return nil
+	}
+	return live
 }
 
 // GetLocalOnlineClients returns a copy of the emails online on THIS panel's own
@@ -665,7 +745,7 @@ func (p *Process) HasFreshXrayOnlineSample(now, graceMs int64) bool {
 }
 
 func (p *Process) hasFreshXrayOnlineSample(now, graceMs int64) bool {
-	return p.localXraySampleAt != 0 && now-p.localXraySampleAt < graceMs
+	return p.localXraySampleAt > 0 && graceMs > 0 && now-p.localXraySampleAt < graceMs
 }
 
 // LocalOnlineSnapshot reports the full window when Xray is fresh. Otherwise
@@ -674,7 +754,8 @@ func (p *Process) LocalOnlineSnapshot(now, graceMs int64) (emails, tags []string
 	p.onlineMu.RLock()
 	defer p.onlineMu.RUnlock()
 	if p.hasFreshXrayOnlineSample(now, graceMs) {
-		return slices.Clone(p.onlineClients), slices.Clone(p.localActiveInbounds)
+		return liveOnlineKeys(p.onlineClients, p.localLastOnline, p.localOnlineMinAt, now, graceMs),
+			liveOnlineKeys(p.localActiveInbounds, p.localInboundLastActive, p.localInboundMinAt, now, graceMs)
 	}
 	tags = recentOnlineObservations(p.localSidecarInboundLastActive, now, graceMs)
 	if len(tags) == 0 {
@@ -684,12 +765,58 @@ func (p *Process) LocalOnlineSnapshot(now, graceMs int64) (emails, tags []string
 	return emails, append(tags, PartialInboundActivityTag)
 }
 
+// XrayOnlineSample carries traffic and connection observations with original Unix ms timestamps.
+type XrayOnlineSample struct {
+	TrafficEmails      []string
+	TrafficInboundTags []string
+	TrafficAt          int64
+	HasTrafficCoverage bool
+	ConnectionEmails   []string
+	ConnectionAt       int64
+	HasConnections     bool
+}
+
 // RecordXrayOnlineSample records a successful poll, including an idle one.
 func (p *Process) RecordXrayOnlineSample(activeEmails, activeInboundTags []string, now, graceMs int64) {
+	p.RecordXrayOnlineObservations(XrayOnlineSample{
+		TrafficEmails:      activeEmails,
+		TrafficInboundTags: activeInboundTags,
+		TrafficAt:          now,
+		HasTrafficCoverage: true,
+	}, now, graceMs)
+}
+
+// RecordXrayOnlineObservations records timestamped Xray observations and prunes against now.
+func (p *Process) RecordXrayOnlineObservations(sample XrayOnlineSample, now, graceMs int64) {
+	if p == nil || now <= 0 || graceMs <= 0 {
+		return
+	}
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
-	p.localXraySampleAt = now
-	p.refreshLocalOnline(activeEmails, activeInboundTags, now, graceMs)
+
+	trafficValid := sample.HasTrafficCoverage && sample.TrafficAt > 0 && sample.TrafficAt <= now && now-sample.TrafficAt < graceMs
+	connValid := sample.HasConnections && sample.ConnectionAt > 0 && sample.ConnectionAt <= now && now-sample.ConnectionAt < graceMs
+	if !trafficValid && !connValid && len(p.localLastOnline) == 0 && len(p.localInboundLastActive) == 0 {
+		return
+	}
+
+	if trafficValid {
+		coverageAt := sample.TrafficAt
+		if connValid && sample.ConnectionAt < coverageAt {
+			coverageAt = sample.ConnectionAt
+		}
+		if coverageAt > p.localXraySampleAt {
+			p.localXraySampleAt = coverageAt
+		}
+		recordOnlineObservations(&p.localLastOnline, sample.TrafficEmails, sample.TrafficAt, now, graceMs)
+		recordOnlineObservations(&p.localInboundLastActive, sample.TrafficInboundTags, sample.TrafficAt, now, graceMs)
+	}
+	if connValid {
+		recordOnlineObservations(&p.localLastOnline, sample.ConnectionEmails, sample.ConnectionAt, now, graceMs)
+	}
+	pruneOnlineObservations(p.localLastOnline, now, graceMs)
+	pruneOnlineObservations(p.localInboundLastActive, now, graceMs)
+	p.rebuildLocalOnlineLocked()
 }
 
 // RefreshLocalOnline merges sidecar activity or prunes old observations without
@@ -697,28 +824,68 @@ func (p *Process) RecordXrayOnlineSample(activeEmails, activeInboundTags []strin
 func (p *Process) RefreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
-	refreshOnlineObservations(&p.localSidecarLastOnline, activeEmails, now, graceMs)
-	refreshOnlineObservations(&p.localSidecarInboundLastActive, activeInboundTags, now, graceMs)
-	p.refreshLocalOnline(activeEmails, activeInboundTags, now, graceMs)
+	recordOnlineObservations(&p.localSidecarLastOnline, activeEmails, now, now, graceMs)
+	pruneOnlineObservations(p.localSidecarLastOnline, now, graceMs)
+	recordOnlineObservations(&p.localSidecarInboundLastActive, activeInboundTags, now, now, graceMs)
+	pruneOnlineObservations(p.localSidecarInboundLastActive, now, graceMs)
+	recordOnlineObservations(&p.localLastOnline, activeEmails, now, now, graceMs)
+	pruneOnlineObservations(p.localLastOnline, now, graceMs)
+	recordOnlineObservations(&p.localInboundLastActive, activeInboundTags, now, now, graceMs)
+	pruneOnlineObservations(p.localInboundLastActive, now, graceMs)
+	p.rebuildLocalOnlineLocked()
 }
 
-func (p *Process) refreshLocalOnline(activeEmails, activeInboundTags []string, now, graceMs int64) {
-	refreshOnlineObservations(&p.localLastOnline, activeEmails, now, graceMs)
-	refreshOnlineObservations(&p.localInboundLastActive, activeInboundTags, now, graceMs)
-	p.onlineClients = slices.AppendSeq(make([]string, 0, len(p.localLastOnline)), maps.Keys(p.localLastOnline))
-	p.localActiveInbounds = slices.AppendSeq(make([]string, 0, len(p.localInboundLastActive)), maps.Keys(p.localInboundLastActive))
+func (p *Process) rebuildLocalOnlineLocked() {
+	p.onlineClients, p.localOnlineMinAt = snapshotOnlineKeys(p.localLastOnline)
+	p.localActiveInbounds, p.localInboundMinAt = snapshotOnlineKeys(p.localInboundLastActive)
 }
 
-func refreshOnlineObservations(last *map[string]int64, active []string, now, graceMs int64) {
-	if len(active) > 0 && *last == nil {
+func snapshotOnlineKeys(last map[string]int64) ([]string, int64) {
+	if len(last) == 0 {
+		return []string{}, 0
+	}
+	keys := make([]string, 0, len(last))
+	var minAt int64
+	first := true
+	for value, ts := range last {
+		keys = append(keys, value)
+		if first || ts < minAt {
+			minAt = ts
+			first = false
+		}
+	}
+	return keys, minAt
+}
+
+func liveOnlineKeys(cached []string, last map[string]int64, minAt, now, graceMs int64) []string {
+	if len(cached) == 0 {
+		return []string{}
+	}
+	if graceMs > 0 && now-minAt < graceMs {
+		return slices.Clone(cached)
+	}
+	return recentOnlineObservations(last, now, graceMs)
+}
+
+func recordOnlineObservations(last *map[string]int64, active []string, observedAt, now, graceMs int64) {
+	if len(active) == 0 || graceMs <= 0 || observedAt > now || now-observedAt >= graceMs {
+		return
+	}
+	if *last == nil {
 		*last = make(map[string]int64, len(active))
 	}
 	for _, value := range active {
-		if value != "" && value != PartialInboundActivityTag {
-			(*last)[value] = now
+		if value == "" || value == PartialInboundActivityTag {
+			continue
+		}
+		if prev, ok := (*last)[value]; !ok || observedAt > prev {
+			(*last)[value] = observedAt
 		}
 	}
-	maps.DeleteFunc(*last, func(_ string, ts int64) bool { return now-ts >= graceMs })
+}
+
+func pruneOnlineObservations(last map[string]int64, now, graceMs int64) {
+	maps.DeleteFunc(last, func(_ string, ts int64) bool { return now-ts >= graceMs })
 }
 
 func recentOnlineObservations(last map[string]int64, now, graceMs int64) []string {
@@ -777,6 +944,10 @@ func (p *Process) SetNodeOnlineTotal(nodeID, total int) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	p.setNodeOnlineTotal(nodeID, total)
+	if sample, ok := p.nodeOnlineSamples[nodeID]; ok && !sample.ownAt.IsZero() {
+		sample.ownAt = time.Time{}
+		p.nodeOnlineSamples[nodeID] = sample
+	}
 }
 
 func (p *Process) setNodeOnlineTotal(nodeID, total int) {
@@ -797,7 +968,8 @@ func (p *Process) GetNodeOnlineTotals() map[int]int {
 	out := make(map[int]int, len(p.nodeOnlineTotals))
 	now := time.Now()
 	for nodeID, total := range p.nodeOnlineTotals {
-		if p.nodeLiveAt(nodeID, now) {
+		ownAt := p.nodeOnlineSamples[nodeID].ownAt
+		if p.nodeLiveAt(nodeID, now) && (ownAt.IsZero() || now.Sub(ownAt) < nodeOnlineFreshFor) {
 			out[nodeID] = total
 		}
 	}
@@ -877,16 +1049,20 @@ func (p *Process) GetUptime() uint64 {
 
 // refreshAPIPort updates the API port from the inbound configs.
 func (p *process) refreshAPIPort() {
-	port := 0
-	for _, inbound := range p.config.InboundConfigs {
-		if inbound.Tag == "api" {
-			port = inbound.Port
-			break
+	p.mu.Lock()
+	p.apiPort = configAPIPort(p.config)
+	p.mu.Unlock()
+}
+
+func configAPIPort(config *Config) int {
+	if config != nil {
+		for _, inbound := range config.InboundConfigs {
+			if inbound.Tag == "api" {
+				return inbound.Port
+			}
 		}
 	}
-	p.mu.Lock()
-	p.apiPort = port
-	p.mu.Unlock()
+	return 0
 }
 
 // xrayCheckTimeout bounds `run -test`, which loads the config and its geo files but opens
@@ -896,6 +1072,16 @@ const xrayCheckTimeout = 30 * time.Second
 // CheckConfig runs the core at binaryPath in test mode against cfg. Updates call it first,
 // so a core that rejects cfg never replaces the running one.
 func CheckConfig(binaryPath string, cfg *Config) error {
+	return checkConfig(binaryPath, cfg, true)
+}
+
+// PreflightConfig runs the installed core's config test without retaining
+// process diagnostics, which can include configuration or credential details.
+func PreflightConfig(cfg *Config) error {
+	return checkConfig(GetBinaryPath(), cfg, false)
+}
+
+func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	// The test run builds every outbound. A kernel-TUN WireGuard one would add a second wg
 	// device and IPv6 policy rules to the host, and the run exits without removing the rules.
 	checked := *cfg
@@ -919,7 +1105,11 @@ func CheckConfig(binaryPath string, cfg *Config) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name()).CombinedOutput()
+	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
+	if !diagnostics {
+		return cmd.Run()
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}
@@ -943,10 +1133,22 @@ func (p *process) refreshVersion() {
 }
 
 // Start launches the Xray process with the current configuration.
-func (p *process) Start() (err error) {
+func (p *process) Start() error {
+	return p.StartFenced(nil)
+}
+
+// StartFenced lets recovery authorize config publication and OS process launch
+// together. Preparation and the subsequent version probe stay outside the fence.
+func (p *process) StartFenced(fence func(launch func() error) error) (err error) {
 	if p.IsRunning() {
 		return errors.New("xray is already running")
 	}
+	p.mu.Lock()
+	p.liveAuthorization = nil
+	p.authorizationGrants = 0
+	p.authorizationLimit = 0
+	p.authorizationUnknown = false
+	p.mu.Unlock()
 
 	defer func() {
 		if err != nil {
@@ -969,16 +1171,20 @@ func (p *process) Start() (err error) {
 	if p.configPath != "" {
 		configPath = p.configPath
 	}
-	err = writeFileAtomic(configPath, data, 0o600)
-	if err != nil {
-		return common.NewErrorf("Failed to write configuration file: %v", err)
+	launch := func() error {
+		if err := writeFileAtomic(configPath, data, 0o600); err != nil {
+			return common.NewErrorf("Failed to write configuration file: %v", err)
+		}
+		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
+		cmd.Stdout = p.logWriter
+		cmd.Stderr = p.logWriter
+		return p.startCommand(cmd)
 	}
-
-	cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
-	cmd.Stdout = p.logWriter
-	cmd.Stderr = p.logWriter
-
-	err = p.startCommand(cmd)
+	if fence == nil {
+		err = launch()
+	} else {
+		err = fence(launch)
+	}
 	if err != nil {
 		return err
 	}

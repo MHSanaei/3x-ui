@@ -18,6 +18,9 @@ export type GeoKind = z.infer<typeof GeoKindSchema>;
 export const MasterClientCertProviderSchema = z.unknown();
 export type MasterClientCertProvider = z.infer<typeof MasterClientCertProviderSchema>;
 
+export const MasterGuidProviderSchema = z.unknown();
+export type MasterGuidProvider = z.infer<typeof MasterGuidProviderSchema>;
+
 export const OnlineAPISupportSchema = z.number().int();
 export type OnlineAPISupport = z.infer<typeof OnlineAPISupportSchema>;
 
@@ -26,6 +29,9 @@ export type ProcessState = z.infer<typeof ProcessStateSchema>;
 
 export const ProtocolSchema = z.string();
 export type Protocol = z.infer<typeof ProtocolSchema>;
+
+export const ReplicaRetireConflictSchema = z.string();
+export type ReplicaRetireConflict = z.infer<typeof ReplicaRetireConflictSchema>;
 
 export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
 export type Row = z.infer<typeof RowSchema>;

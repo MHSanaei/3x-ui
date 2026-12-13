@@ -385,7 +385,7 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 		}
 		settings["accounts"] = []relayAccount{{User: strings.Repeat("x", 256), Pass: "secret"}}
 		invalid.Settings = mustJSON(t, settings)
-		err := applyTuicRelayReplacements(api, []xray.InboundReplacement{{Previous: &previous, Next: &invalid}})
+		err := applyTuicRelayReplacements(nil, api, []xray.InboundReplacement{{Previous: &previous, Next: &invalid}})
 		if err == nil || !strings.Contains(err.Error(), "credentials exceed SOCKS5 bounds") {
 			t.Fatalf("invalid replacement was not refused: %v", err)
 		}
@@ -425,7 +425,7 @@ func verifyTuicHotUserUpdates(t *testing.T, initial *xray.Config, apiPort int, i
 			}
 			after.InboundConfigs = append(after.InboundConfigs, ordinary)
 			diff, hot := xray.ComputeHotDiff(before, after)
-			if !hot || svc.restartToDropClients(diff) || applyTuicRelayReplacements(api, diff.TuicRelayChanges) != nil || applyXrayHotDiff(api, diff).step != "" {
+			if !hot || svc.restartToDropClients(diff) || applyTuicRelayReplacements(nil, api, diff.TuicRelayChanges) != nil || applyXrayHotDiff(api, diff).step != "" {
 				t.Fatalf("account update requires a core restart: hot=%t diff=%+v", hot, diff)
 			}
 			native, err := (&InboundService{}).DesiredTuicInstances()

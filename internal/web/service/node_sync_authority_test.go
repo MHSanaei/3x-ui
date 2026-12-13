@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -131,9 +132,9 @@ const (
 	scheduledSharedSettings = `{"clients":[{"email":"scheduled@fixture","id":"11111111-1111-4111-8111-111111111111","enable":true}]}`
 )
 
-func scheduledSharedFixture(t *testing.T) (*gorm.DB, *model.Node, []*model.Inbound) {
+func scheduledSharedFixture(t *testing.T, path string) (*gorm.DB, *model.Node, []*model.Inbound) {
 	t.Helper()
-	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "scheduled.db"))
+	db := initNodeSnapshotDB(t, path)
 	node := &model.Node{Id: 1, Name: "peer", Guid: "peer-guid", Enable: true, Status: "online", InboundsAdoptedAt: 1}
 	seedNodeRow(t, db, node)
 	record := model.ClientRecord{Email: scheduledSharedEmail, UUID: scheduledSharedUUID, Enable: true}
@@ -191,7 +192,7 @@ func runScheduledAccounting(t *testing.T, svc *InboundService, fence *NodeConfig
 func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 	for _, transport := range []string{"legacy", "negotiated"} {
 		t.Run(transport, func(t *testing.T) {
-			db, node, inbounds := scheduledSharedFixture(t)
+			db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "scheduled.db"))
 			process := useOnlineTestProcess(t)
 			fence := &NodeConfigFence{}
 			svc := &InboundService{}
@@ -365,7 +366,8 @@ func TestScheduledSnapshotKeepsCanonicalSharedCounter(t *testing.T) {
 func TestScheduledSnapshotPreservesLegacyCounterEpoch(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run(fmt.Sprintf("shared_%t", shared), func(t *testing.T) {
-			db, node, inbounds := scheduledSharedFixture(t)
+			path := filepath.Join(t.TempDir(), "scheduled.db")
+			db, node, inbounds := scheduledSharedFixture(t, path)
 			if !shared {
 				if err := db.Where("inbound_id = ?", inbounds[1].Id).Delete(&model.ClientInbound{}).Error; err != nil {
 					t.Fatal(err)
@@ -391,10 +393,31 @@ func TestScheduledSnapshotPreservesLegacyCounterEpoch(t *testing.T) {
 					t.Fatalf("baseline=%+v err=%v, want %d dipped=%t", row, err, counter, dipped)
 				}
 			}
+			if err := db.Model(&model.ClientInbound{}).Where("incarnation <> ''").UpdateColumn("incarnation", "").Error; err != nil {
+				t.Fatal(err)
+			}
 			merge(100, 100, false)
+			if err := database.InitDB(path); err != nil {
+				t.Fatal(err)
+			}
+			db = database.GetDB()
 			if err := (&NodeService{}).MarkNodeDirty(node.Id); err != nil {
 				t.Fatal(err)
 			}
+			first := scheduledSharedSnapshot(inbounds, "", 20, 20)
+			if !shared {
+				first.Inbounds = first.Inbounds[:1]
+			}
+			if err := runScheduledAccounting(t, svc, fence, node, first, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertUpDown(t, readTraffic(t, db, scheduledSharedEmail), 100, 100, "unproven dip after membership upgrade")
+			var baseline model.NodeClientTraffic
+			if err := db.Where("node_id = ? AND email = ?", node.Id, scheduledSharedEmail).Take(&baseline).Error; err != nil ||
+				baseline.Up != 100 || baseline.Down != 100 || baseline.DippedWhileFrozen {
+				t.Fatalf("upgrade changed prior counter evidence: baseline=%+v error=%v", baseline, err)
+			}
+			merge(100, 100, false)
 			if shared {
 				// Shrinking both rosters leaves a complete current observation,
 				// but its source differs from the one that set the baseline.
@@ -439,7 +462,7 @@ func TestScheduledSnapshotPreservesLegacyCounterEpoch(t *testing.T) {
 }
 
 func TestScheduledReconcileQueuesBehindForeground(t *testing.T) {
-	db, node, inbounds := scheduledSharedFixture(t)
+	db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "scheduled.db"))
 	StartTrafficWriter()
 	t.Cleanup(StopTrafficWriter)
 	type push struct{ path, settings string }
@@ -586,7 +609,7 @@ func TestScheduledSnapshotPostgresDoesNotReplayFencedUsage(t *testing.T) {
 	}
 	for _, startDirty := range []bool{false, true} {
 		t.Run(fmt.Sprintf("start_dirty_%t", startDirty), func(t *testing.T) {
-			db, node, inbounds := scheduledSharedFixture(t)
+			db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "scheduled.db"))
 			if err := runScheduledAccounting(t, &InboundService{}, &NodeConfigFence{}, node,
 				scheduledSharedSnapshot(inbounds, "rev", 100, 100), nil); err != nil {
 				t.Fatal(err)
@@ -597,6 +620,15 @@ func TestScheduledSnapshotPostgresDoesNotReplayFencedUsage(t *testing.T) {
 				}
 			}
 			calls := 0
+			dirtyDone := make(chan error, 1)
+			dirtyStarted := false
+			defer func() {
+				if dirtyStarted {
+					if err := <-dirtyDone; err != nil {
+						t.Errorf("concurrent dirty update failed: %v", err)
+					}
+				}
+			}()
 			const hook = "test:scheduled_accounting_conflict"
 			if err := db.Callback().Create().Before("gorm:create").Register(hook, func(tx *gorm.DB) {
 				if tx.Statement.Table != "node_client_traffics" {
@@ -604,15 +636,58 @@ func TestScheduledSnapshotPostgresDoesNotReplayFencedUsage(t *testing.T) {
 				}
 				calls++
 				if !startDirty && calls == 1 {
-					if err := db.Model(node).Update("config_dirty", true).Error; err != nil {
-						tx.AddError(err)
+					// Attempt 1 holds the early node row lock; stage the concurrent dirty write before rollback.
+					ev := nodeIPTestBackend(tx)
+					if ev.Err != nil {
+						tx.AddError(ev.Err)
+						return
+					}
+					dirtyStarted = true
+					go func() {
+						dirtyDone <- db.Model(node).Update("config_dirty", true).Error
+					}()
+					waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancelWait()
+					ticker := time.NewTicker(5 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						var waiter int
+						if qErr := db.WithContext(waitCtx).Raw(
+							`SELECT pid FROM pg_stat_activity WHERE pid <> ? AND ? = ANY(pg_blocking_pids(pid)) LIMIT 1`,
+							ev.PID, ev.PID,
+						).Scan(&waiter).Error; qErr != nil {
+							tx.AddError(qErr)
+							break
+						}
+						if waiter != 0 {
+							break
+						}
+						select {
+						case <-waitCtx.Done():
+							tx.AddError(waitCtx.Err())
+							goto injectConflict
+						case <-ticker.C:
+						}
 					}
 				}
+			injectConflict:
 				tx.AddError(&pgconn.PgError{Code: "40001"})
 			}); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = db.Callback().Create().Remove(hook) })
+			const waitHook = "test:scheduled_accounting_conflict_dirty_visible"
+			if err := db.Callback().Query().Before("gorm:query").Register(waitHook, func(tx *gorm.DB) {
+				if !startDirty && dirtyStarted && calls == 1 && tx.Statement.Table == "nodes" {
+					if err := <-dirtyDone; err != nil {
+						tx.AddError(err)
+					}
+					dirtyStarted = false
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Callback().Query().Remove(waitHook) })
 			err := runScheduledAccounting(t, &InboundService{}, &NodeConfigFence{}, node,
 				scheduledSharedSnapshot(inbounds, "rev", 110, 110), func(*runtime.TrafficSnapshot) {
 					t.Error("rolled-back metrics were published")

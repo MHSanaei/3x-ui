@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Halo",
       "title": "Selamat Datang",
       "loginAgain": "Sesi Anda telah berakhir, harap masuk kembali",
       "toasts": {
@@ -711,6 +710,8 @@
         "scanRescan": "Pindai ulang",
         "spiderX": "SpiderX",
         "spiderXHint": "Seed per-klien — panel menurunkan jalur spx unik untuk tiap klien darinya; regenerasi untuk merotasi jalur semua klien",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY mengharuskan jaringan Shadowsocks hanya TCP. UDP native tidak dilindungi REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY hanya didistribusikan melalui langganan JSON Xray. Ekspor ss://, QR, Clash/Mihomo, dan URI lain menghilangkan inbound ini alih-alih menurunkannya.",
         "getNewCert": "Dapatkan sertifikat baru",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -1249,6 +1250,7 @@
     },
     "nodes": {
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
+      "configSyncPaused": "Sinkronisasi konfigurasi dijeda",
       "restartXray": "Mulai ulang Xray",
       "restartPanel": "Mulai ulang panel",
       "restartConfirmTitle": "Mulai ulang {name}?",
@@ -2306,6 +2308,9 @@
         "targetStrategy": "Strategi Target",
         "modeRealDelay": "Delay nyata",
         "testModeTooltip": "TCP: probe dial-only cepat. HTTP: permintaan penuh via xray. Delay nyata: total waktu termasuk pembentukan koneksi.",
+        "bulkDelete": "Hapus yang dipilih",
+        "bulkDeleteTitle": "Hapus {count} outbound?",
+        "bulkDeleteStale": "Daftar outbound berubah. Tinjau pilihan dan konfirmasi lagi.",
         "testAll": "Tes semua",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Koneksi proxy",
@@ -2756,7 +2761,9 @@
         "badTag": "Tag tidak valid",
         "badVlessRoute": "Masukkan satu angka antara 0 dan 65535"
       },
-      "dragToReorder": "Seret untuk mengurutkan ulang {name}"
+      "dragToReorder": "Seret untuk mengurutkan ulang {name}",
+      "dialerProxyPlaceholder": "Masukkan tag outbound di sisi klien",
+      "dialerProxyHint": "Masukkan tag outbound yang persis sama dengan konfigurasi akhir klien. Panel tidak membuat atau memvalidasi outbound tersebut. Kosongkan untuk menghapus nilai. Format langganan atau protokol yang tidak didukung mungkin tidak menyertakan opsi ini."
     },
     "sponsors": {
       "title": "Sponsor",

@@ -1136,6 +1136,7 @@ export default function ClientsPage() {
         title: t('pages.clients.online'),
         key: 'online',
         width: 80,
+        className: 'client-label-col',
         render: (_v, record) => {
           const bucket = clientBucket(record);
           const lastOnline = record.traffic?.lastOnline ?? 0;
@@ -1166,7 +1167,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.client'),
         key: 'email',
-        width: 180,
+        // No width: this column absorbs what the others leave (see .email-cell).
         render: (_v, record) => (
           <div className="email-cell">
             <span className="email" title={record.email}>
@@ -1274,6 +1275,7 @@ export default function ClientsPage() {
         title: t('pages.clients.duration'),
         key: 'expiryTime',
         width: 94,
+        className: 'client-label-col',
         render: (_v, record) => (
           <Tooltip title={expiryLabel(record)}>
             <Tag color={expiryColor(record)}>
@@ -1785,7 +1787,7 @@ export default function ClientsPage() {
                           rowClassName={rowClassName}
                           pagination={tablePagination}
                           size="small"
-                          scroll={{ x: 'max-content' }}
+                          scroll={{ x: true }}
                           onChange={onTableChange}
                           locale={{
                             emptyText: (

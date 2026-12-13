@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Dobrý deň",
       "title": "Vitajte",
       "loginAgain": "Platnosť prihlásenia vypršala. Prihláste sa znova.",
       "toasts": {
@@ -755,6 +754,8 @@
         "scanRescan": "Preveriť znova",
         "spiderX": "SpiderX",
         "spiderXHint": "Z tejto počiatočnej hodnoty panel odvodí jedinečnú cestu spx každého klienta. Nová hodnota zmení cesty všetkým klientom.",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY vyžaduje, aby sieť Shadowsocks bola iba TCP. Natívne UDP nie je chránené REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY sa distribuuje iba cez JSON odber Xray. Exporty ss://, QR, Clash/Mihomo a iné URI tento inbound vynechajú namiesto zníženia ochrany.",
         "getNewCert": "Získať nový certifikát",
         "mldsa65Seed": "Počiatočná hodnota mldsa65",
         "mldsa65Verify": "Overovací kľúč mldsa65",
@@ -1372,10 +1373,13 @@
         "badTag": "Neplatná značka",
         "badVlessRoute": "Zadajte jedno číslo od 0 do 65535"
       },
-      "dragToReorder": "Presunutím zmeníte poradie {name}"
+      "dragToReorder": "Presunutím zmeníte poradie {name}",
+      "dialerProxyPlaceholder": "Zadajte značku outboundu na strane klienta",
+      "dialerProxyHint": "Zadajte presnú značku outboundu z konečnej konfigurácie klienta. Panel tento outbound nevytvára ani neoveruje. Ak chcete hodnotu odstrániť, nechajte pole prázdne. Nepodporované formáty odberu alebo protokoly nemusia túto možnosť prenášať."
     },
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
+      "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",
       "restartConfirmTitle": "Reštartovať {name}?",
@@ -2433,6 +2437,9 @@
         "targetStrategy": "Spôsob výberu cieľa",
         "modeRealDelay": "Skutočná odozva",
         "testModeTooltip": "TCP: rýchly test nadviazania spojenia. HTTP: celá požiadavka cez Xray. Skutočná odozva: celkový čas vrátane nadviazania spojenia.",
+        "bulkDelete": "Odstrániť vybrané",
+        "bulkDeleteTitle": "Odstrániť {count} odchádzajúcich pripojení?",
+        "bulkDeleteStale": "Zoznam odchádzajúcich pripojení sa zmenil. Skontrolujte výber a potvrďte znova.",
         "testAll": "Otestovať všetko",
         "httpStatus": "Stav HTTP",
         "breakdownConnect": "Pripojenie proxy",

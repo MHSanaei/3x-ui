@@ -18,7 +18,7 @@ import (
 
 var errClientAttachChanged = errors.New("client changed while attachment was in progress; reload it and retry")
 
-type clientAttachVersion struct {
+type clientRecordVersion struct {
 	ID               int
 	Email            string
 	SnapshotRevision string
@@ -30,18 +30,18 @@ type clientAttachVersion struct {
 type clientAttachBindings struct {
 	mu         sync.Mutex
 	generation uint64
-	versions   map[string]clientAttachVersion
+	versions   map[string]clientRecordVersion
 	legacySubs map[string]string
 	createdAt  int64
 }
 
 func newClientAttachBindings(generation uint64, records []*model.ClientRecord) *clientAttachBindings {
 	b := &clientAttachBindings{
-		generation: generation, versions: make(map[string]clientAttachVersion, len(records)),
+		generation: generation, versions: make(map[string]clientRecordVersion, len(records)),
 		createdAt: time.Now().UnixMilli(),
 	}
 	for _, row := range records {
-		b.versions[row.Email] = clientAttachVersion{ID: row.Id, Email: row.Email, SnapshotRevision: row.SnapshotRevision}
+		b.versions[row.Email] = clientRecordVersion{ID: row.Id, Email: row.Email, SnapshotRevision: row.SnapshotRevision}
 		if strings.TrimSpace(row.SubID) == "" {
 			if b.legacySubs == nil {
 				b.legacySubs = make(map[string]string)
@@ -74,7 +74,7 @@ func (s *ClientService) fillAttachProtocolDefaults(client *model.Client, inbound
 	return s.fillProtocolDefaults(client, inbound)
 }
 
-func (b *clientAttachBindings) load(tx *gorm.DB, emails []string) ([]clientAttachVersion, error) {
+func (b *clientAttachBindings) load(tx *gorm.DB, emails []string) ([]clientRecordVersion, error) {
 	if database.ConnectionGeneration() != b.generation {
 		return nil, ErrDatabaseRestoring
 	}
@@ -87,9 +87,9 @@ func (b *clientAttachBindings) load(tx *gorm.DB, emails []string) ([]clientAttac
 		ids = append(ids, version.ID)
 	}
 	slices.Sort(ids)
-	var current []clientAttachVersion
+	var current []clientRecordVersion
 	for _, batch := range chunkInts(ids, sqlInChunk) {
-		var rows []clientAttachVersion
+		var rows []clientRecordVersion
 		q := tx.Model(&model.ClientRecord{}).Select("id", "email", "snapshot_revision").Where("id IN ?", batch).Order("id")
 		if tx.Name() == database.DialectPostgres {
 			q = q.Clauses(clause.Locking{Strength: "NO KEY UPDATE"})
@@ -125,7 +125,7 @@ func (b *clientAttachBindings) commit(mutation *inboundClientMutation, inbound *
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var next []clientAttachVersion
+	var next []clientRecordVersion
 	return mutation.commitThen(inbound, nodeClientDelta, func(tx *gorm.DB) error {
 		if err := b.check(tx, emails); err != nil {
 			return err

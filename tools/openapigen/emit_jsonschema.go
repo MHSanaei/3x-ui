@@ -122,7 +122,12 @@ func (g *schemaGen) typeSchema(t TypeRef) map[string]any {
 		if t.Name == "nullable" {
 			inner := g.typeSchema(*t.Inner)
 			if ref, ok := inner["$ref"]; ok {
-				return map[string]any{"nullable": true, "allOf": []any{map[string]any{"$ref": ref}}}
+				// OpenAPI 3.0 ignores nullable next to allOf/$ref, so null
+				// gets its own branch.
+				return map[string]any{"anyOf": []any{
+					map[string]any{"$ref": ref},
+					map[string]any{"type": "object", "nullable": true, "enum": []any{nil}},
+				}}
 			}
 			inner["nullable"] = true
 			return inner

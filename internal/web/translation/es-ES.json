@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Hola",
       "title": "Bienvenido",
       "loginAgain": "El límite de tiempo de inicio de sesión ha expirado. Por favor, inicia sesión nuevamente.",
       "toasts": {
@@ -762,6 +761,8 @@
         "scanRescan": "Reescanear",
         "spiderX": "SpiderX",
         "spiderXHint": "Semilla por cliente: el panel deriva de ella una ruta spx única para cada cliente; regenera para rotar las rutas de todos",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY requiere que la red de Shadowsocks sea solo TCP. REALITY no protege UDP nativo.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY se distribuye solo mediante la suscripción JSON de Xray. Las exportaciones ss://, QR, Clash/Mihomo y otras URI omiten este inbound en lugar de degradarlo.",
         "getNewCert": "Obtener nuevo cert",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -1249,6 +1250,7 @@
     },
     "nodes": {
       "configSyncPending": "Sincronización de configuración pendiente",
+      "configSyncPaused": "Sincronización de configuración en pausa",
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar panel",
       "restartConfirmTitle": "¿Reiniciar {name}?",
@@ -2306,6 +2308,9 @@
         "targetStrategy": "Estrategia de destino",
         "modeRealDelay": "Retardo real",
         "testModeTooltip": "TCP: sonda rápida solo de dial. HTTP: petición completa a través de xray. Retardo real: tiempo total incluyendo el establecimiento de la conexión.",
+        "bulkDelete": "Eliminar seleccionados",
+        "bulkDeleteTitle": "¿Eliminar {count} salidas?",
+        "bulkDeleteStale": "La lista de salidas cambió. Revisa la selección y confirma de nuevo.",
         "testAll": "Probar todo",
         "httpStatus": "Estado HTTP",
         "breakdownConnect": "Conexión al proxy",
@@ -2756,7 +2761,9 @@
         "badTag": "Etiqueta no válida",
         "badVlessRoute": "Introduce un único número entre 0 y 65535"
       },
-      "dragToReorder": "Arrastra para reordenar {name}"
+      "dragToReorder": "Arrastra para reordenar {name}",
+      "dialerProxyPlaceholder": "Introduce la etiqueta del outbound del cliente",
+      "dialerProxyHint": "Introduce la etiqueta exacta del outbound en la configuración final del cliente. El panel no crea ni valida ese outbound. Deja el campo vacío para quitar el valor. Algunos formatos de suscripción o protocolos pueden omitir esta opción."
     },
     "sponsors": {
       "title": "Patrocinadores",
