@@ -311,7 +311,7 @@ func applyLocalScopedDetach(ctx context.Context, previous, inbound *model.Inboun
 		return nil
 	}
 	// Large selections and failed live removals reconcile before the job finishes.
-	xrayState.noteConfigChange()
+	xrayState.noteLocalRevocation()
 	err = core.restartXrayFrom(false, XrayOriginConfigChange, "", dropSessions)
 	if err != nil && dropSessions {
 		markSessionDropPending()

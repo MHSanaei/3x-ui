@@ -39,15 +39,17 @@ var (
 )
 
 type xrayLifecycle struct {
-	mu           sync.RWMutex
-	process      *xray.Process
-	launching    *xray.Process // recovery child whose launch precedes publication
-	result       string
-	recovery     *xrayRecoveryCandidate
-	rejection    *xrayCandidateRejection
-	buildFailure *xrayBuildFailure
-	configEpoch  uint64
-	unconfirmed  bool
+	mu                   sync.RWMutex
+	process              *xray.Process
+	launching            *xray.Process // recovery child whose launch precedes publication
+	result               string
+	recovery             *xrayRecoveryCandidate
+	rejection            *xrayCandidateRejection
+	buildFailure         *xrayBuildFailure
+	configEpoch          uint64
+	revocationGen        uint64
+	revocationClearedGen uint64
+	unconfirmed          bool
 	// heldBack is why the running core still serves the previous config.
 	heldBack string
 }
@@ -1748,9 +1750,10 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 	xrayConfig := preConfig
 	var err error
 	var applySeq uint64
-	buildEpoch := xrayState.currentConfigEpoch()
+	buildEpoch, buildRevocationGen := xrayState.currentBuildState()
 	if xrayConfig == nil {
-		if !isForce && !requiresCutoff && !urgentRestartOrigin(origin) && !xrayState.hotStateUnconfirmed() {
+		if !isForce && !requiresCutoff && !urgentRestartOrigin(origin) &&
+			!xrayState.hotStateUnconfirmed() && !xrayState.hasUnresolvedRevocation(previous) {
 			if retryAt, deferred := xrayState.deferBeforeBuild(generation, xrayNow()); deferred {
 				return &xrayPreBuildDeferredError{retryAt: retryAt}
 			}
@@ -1766,6 +1769,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 				exited, stopErr := s.stopAndCheckCoreExit(previous)
 				if exited {
 					event.NewPID, event.StopResult = 0, "stopped"
+					xrayState.clearRevocationUpTo(buildRevocationGen)
 				} else {
 					event.StopResult = "failed"
 				}
@@ -1821,6 +1825,7 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 			xrayState.rejectCandidate(xrayConfig, generation, event.Event == "restored", candidateStartFailed, xrayNow())
 		case event.Event == "started" || event.Event == "restarted" || event.Event == "hot_applied" || configUnchanged:
 			xrayState.clearCandidateRejection()
+			xrayState.clearRevocationUpTo(buildRevocationGen)
 			if applySeq > 0 {
 				xrayLastCompletedSeq.Store(applySeq)
 			}
@@ -1856,6 +1861,9 @@ func (s *XrayService) restartXrayFromLocked(isForce bool, origin, trigger XrayOr
 		if unconfirmed && !requiresCutoff {
 			_, recoveryErr := s.attemptXrayRecovery(&xrayRecoveryCandidate{config: priorConfig, generation: generation}, &event)
 			err = errors.Join(err, recoveryErr)
+		}
+		if p := currentXrayProcess(); p == nil || !p.IsRunning() {
+			xrayState.clearRevocationUpTo(buildRevocationGen)
 		}
 		return err
 	}
@@ -2355,13 +2363,18 @@ func (s *XrayService) StopXrayFrom(origin XrayOrigin) error {
 	isManuallyStopped.Store(true)
 	xrayLastCompletedSeq.Store(xrayApplySeq.Add(1))
 	xrayState.setPendingRecovery(nil)
+	stopRevGen := xrayState.currentRevocationGen()
 	logger.Debug("Attempting to stop Xray...")
 	process := currentXrayProcess()
 	if process == nil || !process.IsRunning() {
+		xrayState.clearRevocationUpTo(stopRevGen)
 		return ErrXrayNotRunning
 	}
 	start := time.Now()
-	_, err := s.stopAndCheckCoreExit(process)
+	exited, err := s.stopAndCheckCoreExit(process)
+	if exited {
+		xrayState.clearRevocationUpTo(stopRevGen)
+	}
 	pid, exit := process.LifecycleState()
 	event := xray.LifecycleEvent{
 		Event: "stopped", Origin: string(origin), Reason: "stop_requested", OldPID: pid,

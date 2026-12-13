@@ -55,10 +55,10 @@ func isXrayBuildFailureError(err error) bool {
 	return ok
 }
 
-// noteLocalXrayRevocation lifts build cooldown after a committed local revocation fallback.
+// noteLocalXrayRevocation marks an unresolved local authorization revocation that must not cool down.
 func noteLocalXrayRevocation(inbound *model.Inbound) {
 	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
-		xrayState.noteConfigChange()
+		xrayState.noteLocalRevocation()
 	}
 }
 
@@ -108,19 +108,53 @@ func (s *xrayLifecycle) noteConfigChange() {
 	s.mu.Unlock()
 }
 
-func (s *xrayLifecycle) currentConfigEpoch() uint64 {
+func (s *xrayLifecycle) noteLocalRevocation() {
+	s.mu.Lock()
+	s.configEpoch++
+	s.revocationGen++
+	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) currentBuildState() (configEpoch, revocationGen uint64) {
 	s.mu.RLock()
-	epoch := s.configEpoch
+	configEpoch = s.configEpoch
+	revocationGen = s.revocationGen
 	s.mu.RUnlock()
-	return epoch
+	return configEpoch, revocationGen
+}
+
+func (s *xrayLifecycle) currentRevocationGen() uint64 {
+	s.mu.RLock()
+	gen := s.revocationGen
+	s.mu.RUnlock()
+	return gen
+}
+
+func (s *xrayLifecycle) clearRevocationUpTo(gen uint64) {
+	s.mu.Lock()
+	if gen > s.revocationClearedGen {
+		s.revocationClearedGen = gen
+	}
+	s.mu.Unlock()
+}
+
+func (s *xrayLifecycle) hasUnresolvedRevocation(previous *xray.Process) bool {
+	if previous == nil || !previous.IsRunning() {
+		return false
+	}
+	s.mu.RLock()
+	unresolved := s.revocationGen > s.revocationClearedGen
+	s.mu.RUnlock()
+	return unresolved
 }
 
 func (s *xrayLifecycle) urgentLifecycleState(previous *xray.Process) bool {
 	if sessionCutoffFor(previous) {
 		return true
 	}
+	running := previous != nil && previous.IsRunning()
 	s.mu.RLock()
-	urgent := s.unconfirmed || s.recovery != nil
+	urgent := s.unconfirmed || s.recovery != nil || (running && s.revocationGen > s.revocationClearedGen)
 	s.mu.RUnlock()
 	return urgent
 }

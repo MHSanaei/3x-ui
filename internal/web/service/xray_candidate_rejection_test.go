@@ -524,6 +524,7 @@ func resetXrayAdmissionGlobals(t *testing.T) {
 	reconcile := isNeedXrayReconcile.Swap(false)
 	sessionDrop := pendingXraySessionDrop.Swap(false)
 	xrayState.clearCandidateRejection()
+	xrayState.clearRevocationUpTo(xrayState.currentRevocationGen())
 	t.Cleanup(func() {
 		if hadAsset {
 			_ = os.Setenv("XRAY_LOCATION_ASSET", origAsset)
@@ -540,6 +541,7 @@ func resetXrayAdmissionGlobals(t *testing.T) {
 		isNeedXrayReconcile.Store(reconcile)
 		pendingXraySessionDrop.Store(sessionDrop)
 		xrayState.clearCandidateRejection()
+		xrayState.clearRevocationUpTo(xrayState.currentRevocationGen())
 	})
 }
 
@@ -1369,6 +1371,93 @@ func TestFailedLocalRevocationLiftsBuildCooldownAndRevokesCredential(t *testing.
 			}
 			if _, preBuild := XrayPreBuildDeferral(xraySvc.RestartXrayFrom(false, XrayOriginWatchdog)); !preBuild {
 				t.Fatal("cosmetic UpdateInbound remark edit lifted active build cooldown")
+			}
+
+			// 7. Repeated GetXrayConfig failure preserves unresolved revocation until convergence.
+			repeatID := addLiveClient("repeat-fail@fixture", "88888888-8888-4888-8888-888888888888")
+			enterRecoveredBuildCooldown()
+			needRestart, err = clientSvc.UpdateInboundClient(inboundSvc, &model.Inbound{
+				Id:       inbound.Id,
+				Settings: clientsSettings(t, []model.Client{{Email: "repeat-fail@fixture", ID: repeatID, Enable: false}}),
+			}, "repeat-fail@fixture")
+			if err != nil || !needRestart {
+				t.Fatalf("UpdateInboundClient repeat-fail = (needRestart=%v, err=%v), want (true, nil)", needRestart, err)
+			}
+			xraySvc.SetToNeedRestart()
+			failDB.Store(true)
+			xraySvc.ApplyPendingRestart()
+			failDB.Store(false)
+			xrayState.mu.RLock()
+			newBF := xrayState.buildFailure
+			xrayState.mu.RUnlock()
+			if newBF == nil || !xrayNow().Before(newBF.retryAt) {
+				t.Fatalf("expected active new buildFailure cooldown after repeated failure, got %+v", newBF)
+			}
+			if !configHasSubstring(currentXrayProcess().GetConfig(), "repeat-fail@fixture") {
+				t.Fatal("failed build unexpectedly removed credential")
+			}
+			// DB recovered while the new cooldown is active; next pending tick must revoke immediately.
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), "repeat-fail@fixture") {
+				t.Fatal("unresolved revocation waited behind repeated build-failure cooldown")
+			}
+			if xrayState.hasUnresolvedRevocation(currentXrayProcess()) {
+				t.Fatal("revocation obligation was not cleared after confirmed convergence")
+			}
+			// Ordinary non-revocation failure must retain bounded cooldown again.
+			enterRecoveredBuildCooldown()
+
+			// 8. A newer revocation committed during an older apply survives that apply's completion.
+			newerID := addLiveClient("newer-revoke@fixture", "99999999-9999-4999-8999-999999999999")
+			var pausedOlder atomic.Bool
+			olderInBuild := make(chan struct{}, 1)
+			releaseOlder := make(chan struct{})
+			const pauseCB = "test:pause_older_apply_after_clients"
+			if err := db.Callback().Query().After("gorm:query").Register(pauseCB, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == "clients" && pausedOlder.CompareAndSwap(false, true) {
+					olderInBuild <- struct{}{}
+					<-releaseOlder
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Callback().Query().Remove(pauseCB) })
+
+			var olderErr error
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				olderErr = xraySvc.RestartXray(false)
+			}()
+			<-olderInBuild
+
+			needRestart, err = clientSvc.UpdateInboundClient(inboundSvc, &model.Inbound{
+				Id:       inbound.Id,
+				Settings: clientsSettings(t, []model.Client{{Email: "newer-revoke@fixture", ID: newerID, Enable: false}}),
+			}, "newer-revoke@fixture")
+			if err != nil || !needRestart {
+				t.Fatalf("concurrent UpdateInboundClient newer-revoke = (needRestart=%v, err=%v), want (true, nil)", needRestart, err)
+			}
+			xraySvc.SetToNeedRestart()
+			close(releaseOlder)
+			wg.Wait()
+			if olderErr != nil {
+				t.Fatalf("older apply failed unexpectedly: %v", olderErr)
+			}
+			if !xrayState.hasUnresolvedRevocation(currentXrayProcess()) {
+				t.Fatal("older apply completion cleared a newer revocation")
+			}
+			// Fail the next build to arm a fresh cooldown, recover DB, and confirm immediate revocation.
+			failDB.Store(true)
+			xraySvc.ApplyPendingRestart()
+			failDB.Store(false)
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), "newer-revoke@fixture") {
+				t.Fatal("newer revocation did not survive older apply completion across cooldown")
+			}
+			if xrayState.hasUnresolvedRevocation(currentXrayProcess()) {
+				t.Fatal("newer revocation was not cleared after convergence")
 			}
 
 			// trafficDisableInbound failure lifts cooldown and removes the disabled inbound from running config.

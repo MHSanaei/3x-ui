@@ -170,7 +170,7 @@ func (s *ClientService) UpdateWireguardDevice(email, id string, patch WireguardD
 		return err
 	}
 	if patch.Enable != nil && !*patch.Enable {
-		xrayState.noteConfigChange()
+		xrayState.noteLocalRevocation()
 	}
 	return nil
 }
@@ -190,7 +190,7 @@ func (s *ClientService) DeleteWireguardDevice(email, id string) error {
 	}); err != nil {
 		return err
 	}
-	xrayState.noteConfigChange()
+	xrayState.noteLocalRevocation()
 	return nil
 }
 
