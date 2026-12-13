@@ -181,6 +181,9 @@ func (s *InboundService) applyTrafficMutationBatch(b *trafficMutationBatch) bool
 		}
 		if err != nil {
 			logger.Debug("traffic post-commit runtime apply failed:", err)
+			if plan.action == trafficRemoveUser || plan.action == trafficDisableInbound {
+				noteLocalXrayRevocation(&plan.inbound)
+			}
 			needRestart = true
 		}
 	}

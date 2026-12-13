@@ -2951,10 +2951,26 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 			ep := enablePlans[i]
 			rt, push, _, perr := inboundSvc.nodePushPlan(ep.inbound)
 			if perr != nil {
+				if !enable {
+					for _, ch := range ep.changed {
+						if ch.wasEnable {
+							noteLocalXrayRevocation(ep.inbound)
+							break
+						}
+					}
+				}
 				return inboundApplyOutcome{err: perr}
 			}
 			var out inboundApplyOutcome
 			if !push {
+				if !enable {
+					for _, ch := range ep.changed {
+						if ch.wasEnable {
+							noteLocalXrayRevocation(ep.inbound)
+							break
+						}
+					}
+				}
 				out.needRestart = true
 				return out
 			}
@@ -3173,6 +3189,14 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 
 	if oldInbound.NodeID == nil {
 		if !push {
+			if !enable {
+				for _, ch := range changed {
+					if ch.wasEnable {
+						noteLocalXrayRevocation(oldInbound)
+						break
+					}
+				}
+			}
 			res.needRestart = true
 		} else if servedOutsideXray(oldInbound.Protocol) {
 			res.sidecar = oldInbound.Protocol
