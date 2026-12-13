@@ -12,6 +12,7 @@
     "transports",
     "clients",
     "subscription",
+    "smproxy",
     "routing-profiles",
     "share-links"
   ]

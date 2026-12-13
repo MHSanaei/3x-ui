@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
@@ -46,38 +45,16 @@ func NewHappService(clientService *ClientService, settingService *SettingService
 func (s *HappService) Generate(ctx context.Context, clientID int, host string) (HappLinkResult, error) {
 	started := time.Now()
 	correlationID := uuid.NewString()
-	// Check the operator gate before constructing a subscription URL or encrypting it.
-	if reason := s.gateFailureReason(); reason != "" {
-		return HappLinkResult{}, s.fail(clientID, reason, started, correlationID, "generation unavailable", "", "")
+	flow := encryptedImportFlow{
+		clients: s.clientService, settings: s.settingService,
+		gate: s.gateFailureReason, encrypt: s.encrypt, sourceTooLong: ErrHappSourceTooLong,
+		fail: func(reason, detail, source, subID string) error {
+			return s.fail(clientID, reason, started, correlationID, detail, source, subID)
+		},
 	}
-	if ctx.Err() != nil {
-		return HappLinkResult{}, s.fail(clientID, "request_cancelled", started, correlationID, "request cancelled", "", "")
-	}
-	source, client, reason := s.currentSource(clientID, host)
-	if reason != "" {
-		return HappLinkResult{}, s.fail(clientID, reason, started, correlationID, "source unavailable", "", "")
-	}
-	if s.encrypt == nil {
-		return HappLinkResult{}, s.fail(clientID, "service_unavailable", started, correlationID, "encryption unavailable", "", "")
-	}
-	link, err := s.encrypt(source)
+	link, err := flow.generate(ctx, clientID, host)
 	if err != nil {
-		if errors.Is(err, ErrHappSourceTooLong) {
-			_ = s.fail(clientID, "source_too_long", started, correlationID, "source exceeds application byte limit", "", "")
-			return HappLinkResult{}, ErrHappSourceTooLong
-		}
-		return HappLinkResult{}, s.fail(clientID, "encryption", started, correlationID, err.Error(), source, client.SubID)
-	}
-	if ctx.Err() != nil {
-		return HappLinkResult{}, s.fail(clientID, "request_cancelled", started, correlationID, "request cancelled", "", "")
-	}
-	currentSource, _, currentReason := s.currentSource(clientID, host)
-	if currentReason != "" || currentSource != source {
-		return HappLinkResult{}, s.fail(clientID, "source_changed", started, correlationID, "source changed before response", "", "")
-	}
-	// Local work can still overlap a settings change; discard results after the gate is disabled.
-	if reason := s.gateFailureReason(); reason != "" {
-		return HappLinkResult{}, s.fail(clientID, reason, started, correlationID, "generation unavailable", "", "")
+		return HappLinkResult{}, err
 	}
 	return HappLinkResult{EncryptedLink: link}, nil
 }
@@ -94,30 +71,6 @@ func (s *HappService) gateFailureReason() string {
 		return "integration_disabled"
 	}
 	return ""
-}
-
-func (s *HappService) currentSource(clientID int, host string) (string, *model.ClientRecord, string) {
-	if s.clientService == nil || s.settingService == nil {
-		return "", nil, "service_unavailable"
-	}
-	client, err := s.clientService.GetByID(clientID)
-	if err != nil {
-		return "", nil, "client_unavailable"
-	}
-	settings, err := s.settingService.GetDefaultSettings(host)
-	if err != nil {
-		return "", client, "settings_unavailable"
-	}
-	values, ok := settings.(map[string]any)
-	if !ok {
-		return "", client, "settings_unavailable"
-	}
-	subEnable, enabled := values["subEnable"].(bool)
-	subURI, hasURI := values["subURI"].(string)
-	if !enabled || !subEnable || !hasURI || subURI == "" || client.SubID == "" {
-		return "", client, "source_unavailable"
-	}
-	return subURI + client.SubID, client, ""
 }
 
 var happSensitiveDetailToken = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://\S+|(?:token|secret|password|passwd|credential|authorization|bearer|api[_-]?key|cookie|session)\s*(?:=|:)\s*\S+)`)

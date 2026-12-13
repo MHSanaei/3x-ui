@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/smproxy"
 )
 
 func TestSMProxySourceAndEncryptionLifecycle(t *testing.T) {
@@ -75,5 +78,37 @@ func TestSMProxyPersistedSettings(t *testing.T) {
 	defaults, err := s.GetDefaultSettings("example.com")
 	if err != nil || defaults.(map[string]any)["subSMProxyLinkEnable"] != true {
 		t.Fatal("client modal gate not forwarded")
+	}
+}
+
+func TestSMProxyEncryptionFailureLogsReasonWithoutSubscriptionDetails(t *testing.T) {
+	initHappTestDB(t)
+	client := seedHappClient(t, "synthetic-private-token")
+	configureHappSubscription(t, true, "https://synthetic.example/private-source/")
+	settings := &SettingService{}
+	if err := settings.saveSetting("subSMProxyLinkEnable", "true"); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewSMProxyService(&ClientService{}, settings)
+	svc.encrypt = func(source string) (string, error) {
+		return "", errors.New(source + " password=synthetic-secret smproxy://crypt2/synthetic-payload")
+	}
+	result, err := svc.Generate(context.Background(), client.Id, "synthetic.example")
+	if !errors.Is(err, smproxy.ErrLink) || result.EncryptedLink != "" {
+		t.Fatalf("failure result=%v error=%v", result, err)
+	}
+	logs := logger.GetLogs(1, "WARNING")
+	if len(logs) != 1 {
+		t.Fatalf("missing failure diagnostic: %v", logs)
+	}
+	for _, want := range []string{"component=smproxy_link", "reason=encryption", "elapsed_ms=", "correlation_id="} {
+		if !strings.Contains(logs[0], want) {
+			t.Fatalf("diagnostic missing %q: %s", want, logs[0])
+		}
+	}
+	for _, secret := range []string{"synthetic.example", "private-source", "synthetic-private-token", "synthetic-secret", "synthetic-payload"} {
+		if strings.Contains(logs[0], secret) {
+			t.Fatalf("diagnostic leaked %q", secret)
+		}
 	}
 }

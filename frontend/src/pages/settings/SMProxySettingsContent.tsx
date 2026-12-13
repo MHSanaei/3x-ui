@@ -12,7 +12,7 @@ export default function SMProxySettingsContent({
   allSetting: AllSetting;
   updateSetting: (patch: Partial<AllSetting>) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   let headers: Header[] = [];
   try {
     const parsed: unknown = JSON.parse(allSetting.subSMProxyHeaders || '[]');
@@ -88,7 +88,7 @@ export default function SMProxySettingsContent({
       </Space>
       <Typography.Paragraph style={{ marginTop: 16 }}>
         <a
-          href="https://docs.smproxy.io/en/dev-docs/subscription-metadata/"
+          href={`https://docs.sanaei.dev/${i18n.language.startsWith('ru') ? 'ru/' : ''}docs/config/smproxy`}
           target="_blank"
           rel="noopener noreferrer"
         >

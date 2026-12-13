@@ -2,7 +2,11 @@ package service
 
 import (
 	"context"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/smproxy"
 )
 
@@ -23,52 +27,36 @@ func NewSMProxyService(c *ClientService, s *SettingService) *SMProxyService {
 	return &SMProxyService{client: c, settings: s, encrypt: smproxy.EncryptImportURL}
 }
 
-func (s *SMProxyService) source(id int, host string) (string, error) {
-	if s == nil || s.client == nil || s.settings == nil || id < 1 {
-		return "", smproxy.ErrLink
+func (s *SMProxyService) gateFailureReason() string {
+	if s == nil || s.settings == nil {
+		return "service_unavailable"
 	}
 	enabled, err := s.settings.GetSubSMProxyLinkEnable()
-	if err != nil || !enabled {
-		return "", smproxy.ErrLink
-	}
-	client, err := s.client.GetByID(id)
-	if err != nil || client.SubID == "" {
-		return "", smproxy.ErrLink
-	}
-	values, err := s.settings.GetDefaultSettings(host)
 	if err != nil {
-		return "", smproxy.ErrLink
+		return "settings_unavailable"
 	}
-	settings, ok := values.(map[string]any)
-	if !ok {
-		return "", smproxy.ErrLink
+	if !enabled {
+		return "integration_disabled"
 	}
-	on, _ := settings["subEnable"].(bool)
-	base, _ := settings["subURI"].(string)
-	if !on || base == "" {
-		return "", smproxy.ErrLink
-	}
-	return base + client.SubID, nil
+	return ""
 }
 
 func (s *SMProxyService) Generate(ctx context.Context, id int, host string) (SMProxyLinkResult, error) {
-	if err := ctx.Err(); err != nil {
-		return SMProxyLinkResult{}, err
+	started, correlationID := time.Now(), uuid.NewString()
+	fail := func(reason, _, _, _ string) error {
+		logger.Warningf("component=smproxy_link operation=generate outcome=failure reason=%s elapsed_ms=%d correlation_id=%s", reason, time.Since(started).Milliseconds(), correlationID)
+		if reason == "request_cancelled" && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return smproxy.ErrLink
 	}
-	source, err := s.source(id, host)
-	if err != nil || s.encrypt == nil {
-		return SMProxyLinkResult{}, smproxy.ErrLink
+	if s == nil {
+		return SMProxyLinkResult{}, fail("service_unavailable", "", "", "")
 	}
-	link, err := s.encrypt(source)
+	flow := encryptedImportFlow{clients: s.client, settings: s.settings, gate: s.gateFailureReason, encrypt: s.encrypt, fail: fail}
+	link, err := flow.generate(ctx, id, host)
 	if err != nil {
-		return SMProxyLinkResult{}, smproxy.ErrLink
-	}
-	if err := ctx.Err(); err != nil {
 		return SMProxyLinkResult{}, err
-	}
-	current, err := s.source(id, host)
-	if err != nil || current != source {
-		return SMProxyLinkResult{}, smproxy.ErrLink
 	}
 	return SMProxyLinkResult{EncryptedLink: link}, nil
 }
