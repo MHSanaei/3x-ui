@@ -7,13 +7,20 @@ assigns every production .go file under internal/web/service/ to exactly one buc
 `-E '^(<every file that is NOT in the bucket>)$'`.
 
   exclude <bucket>   print that -E regex (used by the workflow)
-  check              fail if the tree and the manifest disagree: an unassigned new file
-                     would otherwise be silently skipped by every bucket
-  generate           (re)build the manifest from a gremlins dry-run summary, keeping the
-                     per-file speeds of files it already knows; new files get the median
+  check              fail if the tree and the manifest disagree (an unassigned new file
+                     would otherwise be silently skipped by every bucket), or if the
+                     buckets in the manifest differ from the `bucket:` jobs of mutation.yml
+  generate           (re)build the manifest from a gremlins report, keeping the per-file
+                     speeds of files it already knows; new files get the median speed
 
-Refresh after an upstream sync: run the dry-run, `generate --weights <summary.json>`.
-Weights file: {"files": {"<path relative to the service dir>": {"RUNNABLE": <n>}, ...}}.
+Refresh after an upstream sync:
+  gremlins unleash --dry-run -o dryrun.json ./internal/web/service/    (from the repo root)
+  scripts/mutation_buckets.py generate --weights dryrun.json [--speeds speeds.json]
+`--weights` is the gremlins `-o` report ({"files": [{"file_name": "<path relative to the
+service dir>", "mutations": [{"status": "RUNNABLE"}, ...]}, ...]}). `--speeds` is optional:
+{"<file>": <minutes per executed mutant>} measured from a real run; it overrides the speeds
+stored in the manifest. The bucket count defaults to the current manifest's; the
+`bucket:` jobs in mutation.yml must be changed to match (`check` enforces it).
 """
 import argparse, json, os, re, statistics, sys
 
@@ -38,6 +45,14 @@ def load():
         return json.load(fh)
 
 
+WORKFLOW = os.path.join(ROOT, ".github", "workflows", "mutation.yml")
+
+
+def workflow_buckets():
+    with open(WORKFLOW) as fh:
+        return set(re.findall(r"bucket:\s*(service-\d+)", fh.read()))
+
+
 def check(m):
     tree = tree_files()
     seen, errs = {}, []
@@ -54,6 +69,11 @@ def check(m):
         errs.append(f"{f}: not assigned to any bucket (add it, e.g. via `generate`)")
     for f in sorted(set(seen) - tree):
         errs.append(f"{f}: listed in the manifest ({seen[f]}) but missing in the tree")
+    wf = workflow_buckets()
+    for b in sorted(wf - set(m["buckets"])):
+        errs.append(f"{b}: has a job in mutation.yml but no bucket in the manifest")
+    for b in sorted(set(m["buckets"]) - wf):
+        errs.append(f"{b}: is in the manifest but has no job in mutation.yml (its files would never be mutated)")
     return errs
 
 
@@ -69,23 +89,39 @@ def exclude_regex(m, bucket):
     return "^(" + "|".join(re.escape(f) for f in sorted(others)) + ")$"
 
 
+def runnable_counts(report):
+    """{file: RUNNABLE mutants} from a gremlins `-o` report (a dict keyed by path is accepted too)."""
+    files = report["files"]
+    if isinstance(files, dict):
+        return {f: c.get("RUNNABLE", 0) for f, c in files.items()}
+    return {
+        fe["file_name"]: sum(1 for mu in fe.get("mutations", []) if mu.get("status") == "RUNNABLE")
+        for fe in files
+    }
+
+
 def generate(args):
-    old = {}
+    old, prev = {}, {}
     try:
-        old = load().get("speed", {})
+        prev = load()
+        old = prev.get("speed", {})
     except OSError:
         pass
-    summary = json.load(open(args.weights))
-    files = summary["files"]
+    if args.speeds:
+        old = {**old, **json.load(open(args.speeds))}
+    nbuckets = args.buckets or len(prev.get("buckets", {}))
+    if not nbuckets:
+        sys.exit("no existing manifest: pass --buckets N")
+    counts = runnable_counts(json.load(open(args.weights)))
     glob = sorted(json.load(open(MANIFEST))["global_exclude"]) if os.path.exists(MANIFEST) else args.global_exclude
     tree = tree_files()
     med = statistics.median(old.values()) if old else 1.0
     speed, items = {}, []
     for f in sorted(tree - set(glob)):
-        n = files.get(f, {}).get("RUNNABLE", 0)
+        n = counts.get(f, 0)
         speed[f] = old.get(f, med)
         items.append((n * speed[f], n, f))
-    buckets = [[0.0, 0, []] for _ in range(args.buckets)]
+    buckets = [[0.0, 0, []] for _ in range(nbuckets)]
     for cost, n, f in sorted(items, key=lambda x: (-x[0], x[2])):
         b = min(buckets, key=lambda b: (b[0], len(b[2])))
         b[0] += cost; b[1] += n; b[2].append(f)
@@ -107,7 +143,9 @@ def main():
     e = sub.add_parser("exclude"); e.add_argument("bucket")
     sub.add_parser("check")
     g = sub.add_parser("generate")
-    g.add_argument("--weights", required=True); g.add_argument("--buckets", type=int, default=8)
+    g.add_argument("--weights", required=True)
+    g.add_argument("--buckets", type=int, default=None, help="default: the number in the current manifest")
+    g.add_argument("--speeds", default=None, help="optional JSON {file: minutes per mutant}")
     g.add_argument("--global-exclude", nargs="*", default=[])
     a = p.parse_args()
     if a.cmd == "generate":
