@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -20,12 +21,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	stats "github.com/xtls/xray-core/app/stats/command"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
@@ -668,4 +671,154 @@ func TestManagedXrayVerifiedStartupXHTTP3UnixAndMultiInbound(t *testing.T) {
 	}
 	t.Logf("pinned Xray 26.11.9 verified startup (XHTTP/3 + 3 Unix modes + 20 VLESS + API): %s (pid=%d)",
 		time.Since(start), currentXrayProcess().PID())
+}
+
+func TestManagedXrayOwnershipUnavailableFailsClosedAndReconciles(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to run real-core Stage B verification")
+	}
+	setupConflictDB(t)
+	resetXrayAdmissionGlobals(t)
+	dir := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	if err := os.Symlink(bin, filepath.Join(dir, xray.GetBinaryName())); err != nil {
+		t.Fatal(err)
+	}
+	restore := SetXrayProcessForTest(nil)
+	restoreDrop := snapshotSessionDropState(t)
+	t.Cleanup(func() {
+		if child := xrayState.launchingProcess(); child != nil {
+			_ = child.Stop()
+			xrayState.clearLaunching(child)
+		}
+		if current := currentXrayProcess(); current != nil {
+			_ = current.Stop()
+		}
+		isManuallyStopped.Store(false)
+		isNeedXrayReconcile.Store(false)
+		restoreDrop()
+		restore()
+	})
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "traffic fixture")
+	}))
+	t.Cleanup(origin.Close)
+	originPort := origin.Listener.Addr().(*net.TCPAddr).Port
+
+	apiPort := freeLoopbackPort(t)
+	vlessPort := freeLoopbackPort(t)
+	allowedID, deniedID := uuid.New(), uuid.New()
+	template := fmt.Sprintf(`{
+		"log":{"loglevel":"warning"},
+		"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},
+		"stats":{},
+		"policy":{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}},"system":{"statsInboundUplink":true,"statsInboundDownlink":true}},
+		"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},
+		"outbounds":[{"protocol":"freedom","tag":"direct","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}],
+		"inbounds":[{"listen":"127.0.0.1","port":%d,"tag":"api","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}]
+	}`, apiPort)
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", template); err != nil {
+		t.Fatal(err)
+	}
+	in := &model.Inbound{
+		Tag:            "vless-ownership",
+		Enable:         true,
+		Listen:         "127.0.0.1",
+		Port:           vlessPort,
+		Protocol:       model.VLESS,
+		StreamSettings: `{"network":"tcp"}`,
+		Settings:       fmt.Sprintf(`{"decryption":"none","clients":[{"id":%q,"email":"allowed@ownership.test","enable":true}]}`, allowedID.String()),
+	}
+	if err := database.GetDB().Create(in).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := (&model.Client{ID: allowedID.String(), Email: "allowed@ownership.test", Enable: true}).ToRecord()
+	if err := database.GetDB().Create(rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Create(&model.ClientInbound{ClientId: rec.Id, InboundId: in.Id}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	prevNow := xrayNow
+	xrayNow = func() time.Time { return now }
+	t.Cleanup(func() { xrayNow = prevNow })
+
+	prevSocketsFn := processListeningSocketsFn
+	processListeningSocketsFn = func(int) ([]xray.OwnedSocket, error) {
+		return nil, xray.ErrSocketOwnershipUnavailable
+	}
+	t.Cleanup(func() { processListeningSocketsFn = prevSocketsFn })
+
+	svc := &XrayService{}
+	dropGen := markSessionDropPending()
+	svc.SetToNeedReconcile()
+	svc.ApplyPendingRestart()
+	if svc.IsXrayRunning() || currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
+		t.Fatal("real core under ownership-unavailable remained running or unreaped")
+	}
+	if !strings.Contains(xrayState.heldBackReason(), "ownership verification is unavailable") {
+		t.Fatalf("heldBackReason = %q, want ownership-unavailable notice", xrayState.heldBackReason())
+	}
+	if !sessionDropStillUncovered(dropGen) || !isNeedXrayReconcile.Load() {
+		t.Fatal("failed ownership-unavailable reconcile lost cutoff or reconcile obligation")
+	}
+	if conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(vlessPort)), 200*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("managed VLESS port accepted traffic while ownership verification was unavailable")
+	}
+	if err := svc.RestartXray(false); !errors.Is(err, ErrXrayCandidateDeferred) {
+		t.Fatalf("immediate retry = %v, want ErrXrayCandidateDeferred", err)
+	}
+
+	// Restore ownership inspection and advance past bounded cooldown; existing reconcile must succeed.
+	processListeningSocketsFn = prevSocketsFn
+	now = now.Add(2 * time.Minute)
+	svc.ApplyPendingRestart()
+	proc := currentXrayProcess()
+	if !svc.IsXrayRunning() || proc == nil || svc.GetXrayAPIPort() != apiPort {
+		t.Fatalf("reconcile after ownership recovery failed: running=%v apiPort=%d want=%d",
+			svc.IsXrayRunning(), svc.GetXrayAPIPort(), apiPort)
+	}
+	if sessionDropStillUncovered(dropGen) || xrayState.heldBackReason() != "" {
+		t.Fatalf("post-recovery state not clean: uncovered=%v heldBack=%q",
+			sessionDropStillUncovered(dropGen), xrayState.heldBackReason())
+	}
+
+	// Baseline poll is zero, allowed credential forwards traffic, denied fails, and delta accounts from zero.
+	_, baseClients, gotProc, err := svc.GetXrayTrafficWithProcess()
+	if err != nil || gotProc != proc || len(baseClients) != 0 {
+		t.Fatalf("baseline poll = (clients=%d procMatch=%v err=%v), want 0", len(baseClients), gotProc == proc, err)
+	}
+	sendManagedTrafficProbe(t, allowedID, vlessPort, originPort)
+	deniedConn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(vlessPort)), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = deniedConn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+	_, _ = deniedConn.Write(append(managedVLESSHeader(deniedID, originPort), "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"...))
+	var respBuf [32]byte
+	if n, rErr := deniedConn.Read(respBuf[:]); rErr == nil && n > 0 {
+		t.Fatalf("denied credential received %d bytes from real Xray core", n)
+	}
+	_ = deniedConn.Close()
+
+	traffics, clientTraffics, gotProc, err := svc.GetXrayTrafficWithProcess()
+	if err != nil || gotProc != proc || len(traffics) == 0 {
+		t.Fatalf("post-traffic poll = (inbounds=%d procMatch=%v err=%v)", len(traffics), gotProc == proc, err)
+	}
+	var accounted int64
+	for _, ct := range clientTraffics {
+		if ct.Email != "allowed@ownership.test" {
+			t.Fatalf("unexpected client traffic entry: %q", ct.Email)
+		}
+		accounted += ct.Up + ct.Down
+	}
+	if accounted <= 0 {
+		t.Fatalf("expected positive zero-to-delta traffic accounting, got %d", accounted)
+	}
 }

@@ -356,18 +356,18 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 		}
 	}
 
-	degradeWithoutOwnership := func(err error) (bool, string, error) {
+	degradeWithoutOwnership := func() (bool, string, error) {
 		if !candidate.IsRunning() {
 			return false, "", errors.New("Xray exited during startup")
 		}
-		if strictOwnership {
-			return false, "", fmt.Errorf("Xray startup unverified: %s", sanitizeXrayDiagnostic(err.Error()))
+		if strictOwnership || apiSpec.port > 0 || apiSpec.hasStats || apiSpec.hasHandler {
+			return false, "", fmt.Errorf("Xray startup unverified: %w", xray.ErrSocketOwnershipUnavailable)
 		}
-		// Never fall back to an unbound API dial; confirm child liveness and mark management degraded.
+		// Custom no-API configs have no management/accounting API; confirm child liveness.
 		if waitErr := waitXrayLiveness(deadlineCtx, candidate, done, xrayStartupWindow); waitErr != nil {
 			return false, "", waitErr
 		}
-		return true, "Xray started, but OS socket ownership verification is unavailable; live API management disabled", nil
+		return true, "Xray started, but OS socket ownership verification is unavailable", nil
 	}
 
 	delay := xrayStartupPollInitial
@@ -384,7 +384,7 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 		owned, err := processListeningSocketsFn(pid)
 		if err != nil {
 			if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
-				return degradeWithoutOwnership(err)
+				return degradeWithoutOwnership()
 			}
 			if !candidate.IsRunning() {
 				return false, "", errors.New("Xray exited during startup")
@@ -396,6 +396,9 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 			if probeAPI == nil {
 				api := &xray.XrayAPI{}
 				if initErr := api.InitForProcess(apiSpec.port, candidate); initErr != nil {
+					if errors.Is(initErr, xray.ErrSocketOwnershipUnavailable) {
+						return degradeWithoutOwnership()
+					}
 					lastReason = sanitizeXrayDiagnostic(initErr.Error())
 				} else {
 					probeAPI = api
@@ -416,7 +419,7 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 					lastReason = "API endpoint is owned by a different process"
 				} else if errors.Is(probeErr, xray.ErrSocketOwnershipUnavailable) {
 					resetProbeAPI()
-					return degradeWithoutOwnership(probeErr)
+					return degradeWithoutOwnership()
 				} else {
 					lastReason = "API readiness probe failed"
 				}

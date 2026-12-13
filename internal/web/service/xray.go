@@ -2432,6 +2432,11 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			return err
 		}
 		candidateStartFailed = true
+		if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+			event.Reason = "ownership_unverified"
+			xrayState.holdBack("Xray startup unverified: OS socket ownership verification is unavailable")
+			return err
+		}
 		if !isManuallyStopped.Load() && xrayState.currentStopSeq() == startStopSeq &&
 			database.ConnectionGeneration() == generation &&
 			sessionDropRequestedGen.Load() <= startDropGen &&

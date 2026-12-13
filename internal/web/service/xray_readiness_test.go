@@ -883,26 +883,73 @@ func TestFailedStopOfPublishedCoreAndStopSeqSerialization(t *testing.T) {
 	}
 }
 
+type countingStatsServer struct {
+	statsService.UnimplementedStatsServiceServer
+	userUp    atomic.Int64
+	inboundUp atomic.Int64
+}
+
+func (c *countingStatsServer) GetSysStats(context.Context, *statsService.SysStatsRequest) (*statsService.SysStatsResponse, error) {
+	return &statsService.SysStatsResponse{Uptime: 1}, nil
+}
+
+func (c *countingStatsServer) QueryStats(_ context.Context, req *statsService.QueryStatsRequest) (*statsService.QueryStatsResponse, error) {
+	var out []*statsService.Stat
+	switch req.GetPattern() {
+	case "user>>>":
+		if v := c.userUp.Load(); v > 0 {
+			out = append(out, &statsService.Stat{Name: "user>>>allowed@stageb.test>>>traffic>>>uplink", Value: v})
+		}
+	case "inbound>>>":
+		if v := c.inboundUp.Load(); v > 0 {
+			out = append(out, &statsService.Stat{Name: "inbound>>>managed-in>>>traffic>>>uplink", Value: v})
+		}
+	}
+	return &statsService.QueryStatsResponse{Stat: out}, nil
+}
+
+func (c *countingStatsServer) GetUsersStats(context.Context, *statsService.GetUsersStatsRequest) (*statsService.GetUsersStatsResponse, error) {
+	return &statsService.GetUsersStatsResponse{}, nil
+}
+
 func TestOwnershipUnavailableDegradesSafelyAndFailsClosedOnRecovery(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stand-in requires POSIX /bin/sh")
 	}
-	script := "#!/bin/sh\ncase \"$*\" in\n-version) echo 'Xray 26.10.21 (fake)' ;;\n'run -test -c '*) exit 0 ;;\n'-c '*) exec sleep 60 ;;\n*) exit 99 ;;\nesac\n"
-	svc, apiPort := setupStageBReadinessFixture(t, script)
-
-	// Run a foreign gRPC server on apiPort to prove ownership-unavailable never sends unbound RPCs.
-	var foreignCalls atomic.Int32
-	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", apiPort))
+	// Run a counting stats backend forwarded by fakecore once ownership verification is available.
+	statsLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	statsBackend := &countingStatsServer{}
+	statsSrv := grpc.NewServer()
+	statsService.RegisterStatsServiceServer(statsSrv, statsBackend)
+	go func() { _ = statsSrv.Serve(statsLn) }()
+	t.Cleanup(statsSrv.Stop)
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", statsLn.Addr().String())
+
+	svc, apiPort := setupStageBReadinessFixture(t, testxray.CoreScript("26.10.21", true))
+	seedInboundConflict(t, "managed-in", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+		`{"network":"tcp"}`, `{"clients":[{"id":"11111111-1111-1111-1111-111111111111","email":"allowed@stageb.test","enable":true,"totalGB":1024}],"decryption":"none"}`)
+
+	now := time.Now()
+	prevNow := xrayNow
+	xrayNow = func() time.Time { return now }
+	t.Cleanup(func() { xrayNow = prevNow })
+
+	// Run a foreign gRPC server on apiPort to prove fail-closed never sends unbound RPCs.
+	var foreignCalls atomic.Int32
+	foreignLn, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", apiPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignSrv := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		foreignCalls.Add(1)
 		return handler(ctx, req)
 	}))
-	statsService.RegisterStatsServiceServer(srv, fakeProbeStatsServer{})
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(srv.Stop)
+	statsService.RegisterStatsServiceServer(foreignSrv, fakeProbeStatsServer{})
+	go func() { _ = foreignSrv.Serve(foreignLn) }()
+	t.Cleanup(foreignSrv.Stop)
 
 	prevSocketsFn := processListeningSocketsFn
 	processListeningSocketsFn = func(int) ([]xray.OwnedSocket, error) {
@@ -910,45 +957,137 @@ func TestOwnershipUnavailableDegradesSafelyAndFailsClosedOnRecovery(t *testing.T
 	}
 	t.Cleanup(func() { processListeningSocketsFn = prevSocketsFn })
 
-	if err := svc.RestartXray(true); err != nil {
-		t.Fatalf("normal start under ownership-unavailable failed: %v", err)
+	// Panel-managed API config must fail closed: no unaccounted core, no foreign RPC, no orphan.
+	beforeSeq := xrayLastCompletedSeq.Load()
+	if err := svc.RestartXray(true); !errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+		t.Fatalf("managed API start under ownership-unavailable = %v, want ErrSocketOwnershipUnavailable", err)
 	}
 	if foreignCalls.Load() != 0 {
 		t.Fatalf("unbound probe contacted foreign listener %d time(s)", foreignCalls.Load())
 	}
+	if svc.IsXrayRunning() || currentXrayProcess() != nil || xrayState.launchingProcess() != nil {
+		t.Fatal("unverified managed core was published or left unreaped")
+	}
+	if gotPort := svc.GetXrayAPIPort(); gotPort != 0 {
+		t.Fatalf("GetXrayAPIPort() = %d, want 0", gotPort)
+	}
+	if xrayLastCompletedSeq.Load() != beforeSeq {
+		t.Fatal("failed ownership-unavailable start advanced xrayLastCompletedSeq")
+	}
 	if !strings.Contains(xrayState.heldBackReason(), "ownership verification is unavailable") {
 		t.Fatalf("heldBackReason = %q, want ownership-unavailable notice", xrayState.heldBackReason())
 	}
-	if gotPort := svc.GetXrayAPIPort(); gotPort != 0 {
-		t.Fatalf("GetXrayAPIPort() = %d, want 0 while ownership is unverified", gotPort)
+	// Bounded existing retry policy defers immediate retry without permanent config quarantine.
+	if err := svc.RestartXray(false); !errors.Is(err, ErrXrayCandidateDeferred) {
+		t.Fatalf("immediate retry = %v, want ErrXrayCandidateDeferred", err)
 	}
-	if _, _, _, err := svc.GetXrayTrafficWithProcess(); !errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
-		t.Fatalf("GetXrayTrafficWithProcess err = %v, want ErrSocketOwnershipUnavailable", err)
+	now = now.Add(2 * time.Minute)
+	if err := svc.RestartXray(false); !errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
+		t.Fatalf("post-cooldown retry = %v, want ErrSocketOwnershipUnavailable (no permanent quarantine)", err)
 	}
-	if _, _, _, err := svc.GetOnlineUsersWithProcess(); !errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
-		t.Fatalf("GetOnlineUsersWithProcess err = %v, want ErrSocketOwnershipUnavailable", err)
-	}
-	if foreignCalls.Load() != 0 {
-		t.Fatalf("subsequent management calls reached foreign listener %d time(s)", foreignCalls.Load())
+
+	// Free apiPort, seed a verified core, then break ownership across a pending cutoff reconcile.
+	foreignSrv.Stop()
+	processListeningSocketsFn = prevSocketsFn
+	now = now.Add(2 * time.Minute)
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("seed verified core: %v", err)
 	}
 	priorCfg := currentXrayProcess().GetConfig()
+	processListeningSocketsFn = func(int) ([]xray.OwnedSocket, error) {
+		return nil, xray.ErrSocketOwnershipUnavailable
+	}
+	dropGen := markSessionDropPending()
+	svc.SetToNeedReconcile()
+	seqBeforeCutoff := xrayLastCompletedSeq.Load()
+	svc.ApplyPendingRestart()
+	if svc.IsXrayRunning() || xrayState.launchingProcess() != nil || svc.GetXrayAPIPort() != 0 {
+		t.Fatal("cutoff reconcile under ownership-unavailable left core running or unreaped")
+	}
+	if !sessionDropStillUncovered(dropGen) {
+		t.Fatal("failed ownership-unavailable reconcile emitted a false session-drop cutoff receipt")
+	}
+	if xrayLastCompletedSeq.Load() != seqBeforeCutoff {
+		t.Fatal("failed ownership-unavailable reconcile falsely marked completion")
+	}
+	if !isNeedXrayReconcile.Load() {
+		t.Fatal("failed ownership-unavailable reconcile did not re-arm pending reconcile")
+	}
+
+	// Once ownership becomes available and cooldown elapses, existing reconcile converges and accounts deltas.
+	processListeningSocketsFn = prevSocketsFn
+	now = now.Add(2 * time.Minute)
+	svc.ApplyPendingRestart()
+	if !svc.IsXrayRunning() || svc.GetXrayAPIPort() != apiPort {
+		t.Fatalf("existing reconcile after ownership recovery failed: running=%v apiPort=%d want=%d",
+			svc.IsXrayRunning(), svc.GetXrayAPIPort(), apiPort)
+	}
+	if sessionDropStillUncovered(dropGen) {
+		t.Fatal("successful reconciled start did not cover pending session drop")
+	}
+	if xrayState.heldBackReason() != "" {
+		t.Fatalf("heldBackReason = %q after verified reconcile, want empty", xrayState.heldBackReason())
+	}
+	traffics, clientTraffics, proc, err := svc.GetXrayTrafficWithProcess()
+	if err != nil || proc != currentXrayProcess() || len(traffics) != 0 || len(clientTraffics) != 0 {
+		t.Fatalf("initial baseline poll = (inbounds=%d clients=%d procMatch=%v err=%v), want zero baseline",
+			len(traffics), len(clientTraffics), proc == currentXrayProcess(), err)
+	}
+	statsBackend.userUp.Store(4096)
+	statsBackend.inboundUp.Store(4096)
+	traffics, clientTraffics, proc, err = svc.GetXrayTrafficWithProcess()
+	if err != nil || proc != currentXrayProcess() || len(traffics) != 1 || len(clientTraffics) != 1 || clientTraffics[0].Up != 4096 {
+		t.Fatalf("delta traffic poll = (inbounds=%d clients=%+v procMatch=%v err=%v), want Up=4096",
+			len(traffics), clientTraffics, proc == currentXrayProcess(), err)
+	}
 	if err := svc.StopXray(); err != nil {
-		t.Fatalf("StopXray cleanup: %v", err)
+		t.Fatalf("StopXray before recovery check: %v", err)
 	}
 	isManuallyStopped.Store(false)
 
-	// Recovery MUST fail closed when ownership proof is unavailable.
+	// Recovery MUST also fail closed when ownership proof is unavailable (with no pending cutoff).
+	processListeningSocketsFn = func(int) ([]xray.OwnedSocket, error) {
+		return nil, xray.ErrSocketOwnershipUnavailable
+	}
 	seedInboundConflict(t, "rec-extra", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
 		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
 	got, recErr := svc.restoreAdditiveXrayConfig(&xrayRecoveryCandidate{
 		config:     priorCfg,
 		generation: database.ConnectionGeneration(),
 	})
-	if got != nil || recErr == nil || !strings.Contains(recErr.Error(), "unverified") {
-		t.Fatalf("recovery under ownership-unavailable = (%v, %v), want (nil, unverified error)", got, recErr)
+	if got != nil || !errors.Is(recErr, xray.ErrSocketOwnershipUnavailable) {
+		t.Fatalf("recovery under ownership-unavailable = (%v, %v), want (nil, ErrSocketOwnershipUnavailable)", got, recErr)
 	}
-	if xrayState.launchingProcess() != nil || currentXrayProcess() != nil && currentXrayProcess().IsRunning() {
+	if xrayState.launchingProcess() != nil || (currentXrayProcess() != nil && currentXrayProcess().IsRunning()) {
 		t.Fatal("unverified recovery child was published or left unreaped")
+	}
+
+	// Explicitly custom no-API/no-listener config remains compatible on normal start, fail-closed on recovery.
+	if err := database.GetDB().Where("1 = 1").Delete(&model.Inbound{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&SettingService{}).saveSetting("xrayTemplateConfig", `{"log":{"loglevel":"warning"},"inbounds":[],"outbounds":[{"protocol":"freedom","tag":"direct"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	processListeningSocketsFn = func(int) ([]xray.OwnedSocket, error) {
+		return nil, xray.ErrSocketOwnershipUnavailable
+	}
+	now = now.Add(2 * time.Minute)
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("custom no-API/no-listener start failed: %v", err)
+	}
+	customCfg := currentXrayProcess().GetConfig()
+	if err := svc.StopXray(); err != nil {
+		t.Fatalf("StopXray custom no-API: %v", err)
+	}
+	isManuallyStopped.Store(false)
+	seedInboundConflict(t, "custom-extra", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+	if gotCustom, customRecErr := svc.restoreAdditiveXrayConfig(&xrayRecoveryCandidate{
+		config:     customCfg,
+		generation: database.ConnectionGeneration(),
+	}); gotCustom != nil || customRecErr == nil || !strings.Contains(customRecErr.Error(), "unverified") {
+		t.Fatalf("recovery of custom no-API/no-listener config = (%v, %v), want fail-closed unverified error", gotCustom, customRecErr)
 	}
 }
 
