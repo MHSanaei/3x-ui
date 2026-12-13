@@ -71,6 +71,12 @@ var ErrNodeDeleteBindingMismatch = errors.New("receiver identity differs from th
 // ErrMigratedDeleteNeedsBoundPeer prevents unguarded replay of a pre-upgrade queue entry.
 var ErrMigratedDeleteNeedsBoundPeer = errors.New("migrated client deletion needs a binding-capable receiver; upgrade the node to verify or recover it")
 
+// ErrDepletionDesiredStatePending marks a receiver response that requested disables are still active.
+var ErrDepletionDesiredStatePending = errors.New("receiver depletion desired state is pending")
+
+// ErrDepletionReceiverBusy marks a receiver response rejecting a concurrent or contended cutoff.
+var ErrDepletionReceiverBusy = errors.New("receiver depletion cutoff is busy")
+
 // readCappedBody reads all of r but rejects bodies larger than limit, returning
 // errRemoteResponseTooLarge. It reads at most limit+1 bytes so a body of exactly
 // limit is accepted and the first oversize byte is detected without buffering
@@ -1281,11 +1287,26 @@ func (r *Remote) SupportsDepletionCutoff(ctx context.Context, recheckLegacy bool
 // ConfirmDepletionCutoff uses a separate route so a downgraded peer cannot
 // interpret a retry as an unconditional restart.
 func (r *Remote) ConfirmDepletionCutoff(ctx context.Context, guid string, emails []string) error {
-	_, err := r.doRequest(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
+	env, err := r.doRequest(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
 		Guid   string   `json:"guid"`
 		Emails []string `json:"emails"`
 	}{Guid: guid, Emails: emails}, true)
-	return err
+	if err != nil {
+		var apiErr *remoteAPIError
+		if errors.As(err, &apiErr) && env != nil {
+			switch env.Code {
+			case wirecodec.DepletionDesiredStatePendingCode:
+				return fmt.Errorf("%w: %w", ErrDepletionDesiredStatePending, err)
+			case wirecodec.DepletionReceiverBusyCode:
+				return fmt.Errorf("%w: %w", ErrDepletionReceiverBusy, err)
+			}
+		}
+		return err
+	}
+	if env != nil && env.Code != "" {
+		return &remoteAPIError{msg: "unexpected depletion cutoff code: " + env.Code}
+	}
+	return nil
 }
 
 // TryLegacyDepletionCutoff forces one whole-core cutoff for unupgraded receivers.

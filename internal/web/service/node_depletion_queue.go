@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,12 +25,17 @@ import (
 )
 
 const (
-	depletionDeliveryPage  = 1024
-	depletionRetryInterval = 5 * time.Second
+	depletionDeliveryPage         = 1024
+	depletionRetryInterval        = 5 * time.Second
+	depletionBusyRetryInterval    = 15 * time.Second
+	depletionBusyRetryOffset      = depletionBusyRetryInterval - depletionRetryInterval
+	depletionPendingRetryInterval = 30 * time.Second
+	depletionPendingRetryOffset   = depletionPendingRetryInterval - depletionRetryInterval
 )
 
 var (
 	remoteDepletionDispatch     atomic.Pointer[chan struct{}]
+	deferredDepletionNodes      sync.Map
 	errLegacyDepletionUncertain = errors.New("legacy depletion cutoff is unconfirmed; upgrade the receiver to verify it")
 )
 
@@ -190,37 +196,142 @@ func updateDepletionPage(db *gorm.DB, rows []model.NodePendingDepletion, attempt
 	return nil
 }
 
-func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due int64) error {
-	turn := reserveNodeConfigTurn(nodeID, 0, nodeFullReconcile)
-	defer turn.release()
-	if !turn.wait(ctx) {
-		return ctx.Err()
-	}
-	dbGeneration := database.ConnectionGeneration()
-	db = db.WithContext(ctx)
-	queue := func() *gorm.DB {
-		return db.Model(&model.NodePendingDepletion{}).Where("node_id = ?", nodeID)
-	}
-	var node model.Node
-	if err := db.First(&node, nodeID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return queue().Delete(&model.NodePendingDepletion{}).Error
-		}
-		return err
-	}
-	var rows []model.NodePendingDepletion
-	if err := queue().Where("last_attempt_at <= ?", due).Order("last_attempt_at, email").Limit(depletionDeliveryPage).Find(&rows).Error; err != nil {
-		return err
-	}
-	if err := updateDepletionPage(db, rows, time.Now().UnixMilli(), false); err != nil || len(rows) == 0 || !node.Enable {
-		return err
-	}
+type deferredDepletionHint struct {
+	dbGeneration uint64
+	untilMilli   int64
+}
 
-	fences, err := readNodeMoveFences(db, nodeID)
-	if err != nil || len(fences.inbounds) > 0 {
-		return err
+func clearDeferredDepletionHint(nodeID int) {
+	if nodeID > 0 {
+		deferredDepletionNodes.Delete(nodeID)
 	}
-	receiver := depletionReceiverBinding(&node)
+}
+
+func recordDeferredDepletionHint(nodeID int, dbGeneration uint64, untilMilli int64) {
+	if nodeID <= 0 {
+		return
+	}
+	for {
+		raw, loaded := deferredDepletionNodes.Load(nodeID)
+		if !loaded {
+			if _, raced := deferredDepletionNodes.LoadOrStore(nodeID, deferredDepletionHint{
+				dbGeneration: dbGeneration,
+				untilMilli:   untilMilli,
+			}); !raced {
+				return
+			}
+			continue
+		}
+		prev := raw.(deferredDepletionHint)
+		if prev.dbGeneration == dbGeneration && prev.untilMilli >= untilMilli {
+			return
+		}
+		if deferredDepletionNodes.CompareAndSwap(nodeID, raw, deferredDepletionHint{
+			dbGeneration: dbGeneration,
+			untilMilli:   untilMilli,
+		}) {
+			return
+		}
+	}
+}
+
+func loadDeferredDepletionHint(nodeID int, dbGeneration uint64, nowMilli int64) (deferredDepletionHint, bool) {
+	if nodeID <= 0 {
+		return deferredDepletionHint{}, false
+	}
+	raw, ok := deferredDepletionNodes.Load(nodeID)
+	if !ok {
+		return deferredDepletionHint{}, false
+	}
+	hint := raw.(deferredDepletionHint)
+	if hint.dbGeneration != dbGeneration || hint.untilMilli <= nowMilli {
+		deferredDepletionNodes.CompareAndDelete(nodeID, raw)
+		return deferredDepletionHint{}, false
+	}
+	return hint, true
+}
+
+func pruneDeferredDepletionHint(db *gorm.DB, nodeID int, dbGeneration uint64) {
+	now := time.Now().UnixMilli()
+	hint, ok := loadDeferredDepletionHint(nodeID, dbGeneration, now)
+	if !ok {
+		return
+	}
+	var count int64
+	if err := db.Model(&model.NodePendingDepletion{}).
+		Where("node_id = ? AND last_attempt_at > ?", nodeID, now).
+		Limit(1).Count(&count).Error; err == nil && count == 0 {
+		deferredDepletionNodes.CompareAndDelete(nodeID, hint)
+	}
+}
+
+// Re-arm genuinely future pending-state anchors after a full node reconcile converges (#7547).
+func rearmDeferredNodeDepletion(ctx context.Context, nodeID int, dbGeneration uint64) {
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	hint, ok := loadDeferredDepletionHint(nodeID, dbGeneration, now)
+	if !ok {
+		return
+	}
+	end, admitted := BeginDatabaseWork()
+	if !admitted {
+		return
+	}
+	defer end()
+	db := database.GetDB()
+	if db == nil || database.ConnectionGeneration() != dbGeneration {
+		deferredDepletionNodes.CompareAndDelete(nodeID, hint)
+		return
+	}
+	if err := db.WithContext(ctx).Model(&model.NodePendingDepletion{}).
+		Where("node_id = ? AND last_attempt_at > ?", nodeID, now).
+		Update("last_attempt_at", 0).Error; err != nil {
+		logger.Debugf("node %d depletion rearm failed: %v", nodeID, err)
+		return
+	}
+	deferredDepletionNodes.CompareAndDelete(nodeID, hint)
+}
+
+// Re-arm genuinely future anchors for clients attached to an inbound that just pushed (#7547).
+func rearmDeferredInboundDepletion(ctx context.Context, nodeID, inboundID int, dbGeneration uint64) {
+	if ctx == nil || ctx.Err() != nil || inboundID <= 0 {
+		return
+	}
+	now := time.Now().UnixMilli()
+	hint, ok := loadDeferredDepletionHint(nodeID, dbGeneration, now)
+	if !ok {
+		return
+	}
+	end, admitted := BeginDatabaseWork()
+	if !admitted {
+		return
+	}
+	defer end()
+	db := database.GetDB()
+	if db == nil || database.ConnectionGeneration() != dbGeneration {
+		deferredDepletionNodes.CompareAndDelete(nodeID, hint)
+		return
+	}
+	subquery := db.Table("clients").
+		Select("clients.email").
+		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
+		Where("client_inbounds.inbound_id = ?", inboundID)
+	res := db.WithContext(ctx).Model(&model.NodePendingDepletion{}).
+		Where("node_id = ? AND last_attempt_at > ?", nodeID, now).
+		Where("email IN (?)", subquery).
+		Update("last_attempt_at", 0)
+	if res.Error != nil {
+		logger.Debugf("node %d inbound %d depletion rearm failed: %v", nodeID, inboundID, res.Error)
+		return
+	}
+	if res.RowsAffected > 0 {
+		pruneDeferredDepletionHint(db.WithContext(ctx), nodeID, dbGeneration)
+	}
+}
+
+func filterLiveDepletionRows(db *gorm.DB, node *model.Node, receiver depletionReceiver, rows []model.NodePendingDepletion) (live, remove []model.NodePendingDepletion, emails []string, uncertain bool, err error) {
 	var candidates []string
 	for _, row := range rows {
 		if receiver.matches(row) {
@@ -230,19 +341,16 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 	clientsByEmail := make(map[string]model.ClientRecord, len(candidates))
 	for _, batch := range chunkStrings(candidates, sqlInChunk) {
 		var clients []model.ClientRecord
-		if err := db.Model(&model.ClientRecord{}).Select("id", "email", "created_at").
+		if err = db.Model(&model.ClientRecord{}).Select("id", "email", "created_at").
 			Where("email IN ? AND enable = ?", batch, false).
-			Where("EXISTS (SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = ?)", nodeID).
+			Where("EXISTS (SELECT 1 FROM client_inbounds JOIN inbounds ON inbounds.id = client_inbounds.inbound_id WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = ?)", node.Id).
 			Find(&clients).Error; err != nil {
-			return err
+			return nil, nil, nil, false, err
 		}
 		for _, client := range clients {
 			clientsByEmail[client.Email] = client
 		}
 	}
-	var remove, live []model.NodePendingDepletion
-	var emails []string
-	var uncertain bool
 	for _, row := range rows {
 		switch {
 		case row.ReceiverGUID != "" && node.Guid != "" && row.ReceiverGUID != node.Guid:
@@ -259,8 +367,59 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 			uncertain = uncertain || row.LegacyAttemptID != "" || !receiver.allowsLegacy(row)
 		}
 	}
-	if err := updateDepletionPage(db, remove, 0, true); err != nil || len(live) == 0 {
+	return live, remove, emails, uncertain, nil
+}
+
+func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due int64) error {
+	turn := reserveNodeConfigTurn(nodeID, 0, nodeDepletionCutoff)
+	defer turn.release()
+	if !turn.wait(ctx) {
+		return ctx.Err()
+	}
+	dbGeneration := database.ConnectionGeneration()
+	db = db.WithContext(ctx)
+	queue := func() *gorm.DB {
+		return db.Model(&model.NodePendingDepletion{}).Where("node_id = ?", nodeID)
+	}
+	var node model.Node
+	if err := db.First(&node, nodeID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if database.ConnectionGeneration() != dbGeneration {
+				return errors.New("database changed during depletion delivery")
+			}
+			clearDeferredDepletionHint(nodeID)
+			return queue().Delete(&model.NodePendingDepletion{}).Error
+		}
 		return err
+	}
+	var rows []model.NodePendingDepletion
+	if err := queue().Where("last_attempt_at <= ?", due).Order("last_attempt_at, email").Limit(depletionDeliveryPage).Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if err := updateDepletionPage(db, rows, time.Now().UnixMilli(), false); err != nil || !node.Enable {
+		return err
+	}
+
+	fences, err := readNodeMoveFences(db, nodeID)
+	if err != nil || len(fences.inbounds) > 0 {
+		return err
+	}
+	receiver := depletionReceiverBinding(&node)
+	live, remove, _, uncertain, err := filterLiveDepletionRows(db, &node, receiver, rows)
+	if err != nil {
+		return err
+	}
+	if err := updateDepletionPage(db, remove, 0, true); err != nil {
+		return err
+	}
+	if len(remove) > 0 {
+		pruneDeferredDepletionHint(db, nodeID, dbGeneration)
+	}
+	if len(live) == 0 {
+		return nil
 	}
 	remote, err := runtime.GetManager().RemoteFor(&node)
 	if err != nil {
@@ -273,19 +432,90 @@ func deliverRemoteDepletion(ctx context.Context, db *gorm.DB, nodeID int, due in
 	if database.ConnectionGeneration() != dbGeneration {
 		return errors.New("database changed during depletion delivery")
 	}
+	var current model.Node
+	if err := db.First(&current, nodeID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if database.ConnectionGeneration() != dbGeneration {
+				return errors.New("database changed during depletion delivery")
+			}
+			clearDeferredDepletionHint(nodeID)
+			return queue().Delete(&model.NodePendingDepletion{}).Error
+		}
+		return err
+	}
+	if !runtime.SameNodeEnrollment(&node, &current) ||
+		current.Guid != node.Guid ||
+		current.ConfigDirty != node.ConfigDirty ||
+		current.ConfigDirtyAt != node.ConfigDirtyAt ||
+		current.InboundsAdoptedAt != node.InboundsAdoptedAt {
+		return errors.New("node configuration or receiver binding changed during depletion delivery")
+	}
+	fences, err = readNodeMoveFences(db, nodeID)
+	if err != nil || len(fences.inbounds) > 0 {
+		return err
+	}
+	var emails []string
+	live, remove, emails, _, err = filterLiveDepletionRows(db, &current, receiver, live)
+	if err != nil {
+		return err
+	}
+	if database.ConnectionGeneration() != dbGeneration {
+		return errors.New("database changed during depletion delivery")
+	}
+	if err := updateDepletionPage(db, remove, 0, true); err != nil {
+		return err
+	}
+	if len(remove) > 0 {
+		pruneDeferredDepletionHint(db, nodeID, dbGeneration)
+	}
+	if len(live) == 0 {
+		return nil
+	}
 	if !modern {
-		if node.ConfigDirty {
+		if current.ConfigDirty {
 			return nil
 		}
 		return deliverLegacyDepletion(ctx, db, remote, nodeID, live, receiver, dbGeneration)
 	}
-	if node.Guid == "" {
+	if current.Guid == "" {
 		return errors.New("waiting for receiver identity")
 	}
-	if err := remote.ConfirmDepletionCutoff(ctx, node.Guid, emails); err != nil {
+	err = remote.ConfirmDepletionCutoff(ctx, current.Guid, emails)
+	if database.ConnectionGeneration() != dbGeneration {
+		return errors.Join(err, errors.New("database changed before depletion settlement"))
+	}
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), depletionRetryInterval)
+	defer cancel()
+	finishDB := db.WithContext(finishCtx)
+	if err != nil {
+		var (
+			retryOffset   time.Duration
+			recordPending bool
+		)
+		switch {
+		case errors.Is(err, runtime.ErrDepletionDesiredStatePending):
+			retryOffset = depletionPendingRetryOffset
+			recordPending = true
+		case errors.Is(err, runtime.ErrDepletionReceiverBusy):
+			retryOffset = depletionBusyRetryOffset
+		}
+		if retryOffset > 0 {
+			// Anchor LastAttemptAt ahead by the interval delta so due = now - 5s enforces the classified cooldown.
+			nextAnchor := time.Now().Add(retryOffset).UnixMilli()
+			if updateErr := updateDepletionPage(finishDB, live, nextAnchor, false); updateErr != nil {
+				return errors.Join(err, updateErr)
+			}
+			if recordPending {
+				recordDeferredDepletionHint(nodeID, dbGeneration, nextAnchor)
+			}
+		}
 		return err
 	}
-	return updateDepletionPage(db, live, 0, true)
+	if err := updateDepletionPage(finishDB, live, 0, true); err != nil {
+		return err
+	}
+	pruneDeferredDepletionHint(finishDB, nodeID, dbGeneration)
+	return nil
 }
 
 func deliverLegacyDepletion(ctx context.Context, db *gorm.DB, remote *runtime.Remote, nodeID int, rows []model.NodePendingDepletion, receiver depletionReceiver, dbGeneration uint64) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -102,9 +103,13 @@ func (s *InboundService) applyTrafficRemotePlans(plans []trafficInboundUpdatePla
 				return false
 			}
 			plan := &plans[index]
+			dbGen := database.ConnectionGeneration()
 			rt, push, _, err := s.nodePushPlan(&plan.newInbound)
 			if err == nil && push {
 				err = rt.UpdateInbound(ctx, &plan.oldInbound, &plan.newInbound)
+				if err == nil && plan.newInbound.NodeID != nil {
+					rearmDeferredInboundDepletion(ctx, *plan.newInbound.NodeID, plan.newInbound.Id, dbGen)
+				}
 				if remote, ok := rt.(*runtime.Remote); ok && err != nil {
 					remote.ForgetPushedInbound(plan.newInbound.Tag)
 				}

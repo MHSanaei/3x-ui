@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +20,8 @@ import (
 	"github.com/google/uuid"
 	stats "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -26,6 +30,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
 	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
@@ -34,17 +39,54 @@ import (
 
 type trafficRetryStats struct {
 	stats.UnimplementedStatsServiceServer
-	counter atomic.Int64
+	counter       atomic.Int64
+	queryCalls    atomic.Int64
+	mu            sync.Mutex
+	extraClients  []string
+	onlineUsers   []*stats.UserStat
+	onlineErr     error
+	onOnlineQuery func()
+}
+
+func (s *trafficRetryStats) GetUsersStats(_ context.Context, _ *stats.GetUsersStatsRequest) (*stats.GetUsersStatsResponse, error) {
+	s.mu.Lock()
+	cb := s.onOnlineQuery
+	err := s.onlineErr
+	users := slices.Clone(s.onlineUsers)
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &stats.GetUsersStatsResponse{Users: users}, nil
 }
 
 func (s *trafficRetryStats) QueryStats(_ context.Context, req *stats.QueryStatsRequest) (*stats.QueryStatsResponse, error) {
+	if req.Pattern == "user>>>" {
+		s.queryCalls.Add(1)
+	}
 	keys := map[string]string{"inbound>>>": "retry-in", "outbound>>>": "retry-out", "user>>>": "retry@example"}
 	value := s.counter.Load()
 	name := req.Pattern + keys[req.Pattern] + ">>>traffic>>>"
-	return &stats.QueryStatsResponse{Stat: []*stats.Stat{
+	resp := []*stats.Stat{
 		{Name: name + "uplink", Value: value},
 		{Name: name + "downlink", Value: 2 * value},
-	}}, nil
+	}
+	if req.Pattern == "user>>>" {
+		s.mu.Lock()
+		extra := slices.Clone(s.extraClients)
+		s.mu.Unlock()
+		for _, email := range extra {
+			prefix := "user>>>" + email + ">>>traffic>>>"
+			resp = append(resp,
+				&stats.Stat{Name: prefix + "uplink", Value: value},
+				&stats.Stat{Name: prefix + "downlink", Value: 2 * value},
+			)
+		}
+	}
+	return &stats.QueryStatsResponse{Stat: resp}, nil
 }
 
 func startTrafficRetryStats(t *testing.T) (*trafficRetryStats, *grpc.Server, int) {
@@ -256,7 +298,10 @@ func testXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 	job := NewXrayTrafficJob()
 	poll := func(counter int64) bool {
 		fake.counter.Store(counter)
-		sample, _, _ := job.pollTraffic(api.GetTraffic)
+		sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+			traffics, clients, err := api.GetTraffic()
+			return traffics, clients, nil, err
+		})
 		return sample != nil
 	}
 
@@ -400,8 +445,8 @@ func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testi
 		t.Fatal(err)
 	}
 	job := NewXrayTrafficJob()
-	sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
-		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, nil
+	sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, old, nil
 	})
 	if sample != nil || job.pending == nil {
 		t.Fatal("the old core's sample was not retained for retry")
@@ -426,4 +471,414 @@ func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testi
 			t.Fatalf("retry published online state across core replacement: %v / %v", emails, tags)
 		}
 	}
+}
+
+func TestXrayTrafficRunPublishesPresenceBeforeBumpClientsLastOnline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+	db := database.GetDB()
+	inbound := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+	if err := db.Create(&inbound).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, email := range []string{"retry@example", "idle-conn@example", "bump-err-conn@example"} {
+		ct := xray.ClientTraffic{Email: email, InboundId: inbound.Id, Enable: true}
+		if err := db.Create(&ct).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fake, _, port := startTrafficRetryStats(t)
+	fake.mu.Lock()
+	fake.onlineUsers = []*stats.UserStat{{Email: "idle-conn@example"}}
+	fake.mu.Unlock()
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript("26.10.21", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &xray.Config{
+		InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
+		OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
+	}
+	core := xray.NewTestProcess(cfg, filepath.Join(dir, "core.json"))
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = core.Stop() })
+	t.Cleanup(service.SetXrayProcessForTest(core))
+
+	bumpEntered := make(chan struct{})
+	releaseBump := make(chan struct{})
+	var once sync.Once
+	const cbName = "test:block_bump_last_online"
+	if err := db.Callback().Update().Before("gorm:update").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement.Table == "client_traffics" {
+			once.Do(func() {
+				close(bumpEntered)
+				<-releaseBump
+			})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		select {
+		case <-releaseBump:
+		default:
+			close(releaseBump)
+		}
+		_ = db.Callback().Update().Remove(cbName)
+	})
+
+	job := NewXrayTrafficJob()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		job.Run()
+	}()
+
+	select {
+	case <-bumpEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("BumpClientsLastOnline did not reach the database update")
+	}
+
+	report := core.NodeOnlineReport("own", time.Now(), 20_000)
+	own, ok := report.Hosts["own"]
+	close(releaseBump)
+	<-done
+	if !ok {
+		t.Fatal("presence was unavailable while BumpClientsLastOnline was blocked")
+	}
+	if !slices.Contains(own.Emails, "idle-conn@example") {
+		t.Fatalf("own.Emails = %v, want idle-conn@example", own.Emails)
+	}
+
+	// A BumpClientsLastOnline DB error must not lose newly published tick-2 presence or accounting.
+	const errCB = "test:fail_bump_last_online"
+	bumpFailed := false
+	if err := db.Callback().Update().Before("gorm:update").Register(errCB, func(tx *gorm.DB) {
+		if tx.Statement.Table == "client_traffics" {
+			bumpFailed = true
+			_ = tx.AddError(errors.New("injected bump last_online error"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(errCB) })
+	fake.counter.Store(50)
+	fake.mu.Lock()
+	fake.onlineUsers = []*stats.UserStat{{Email: "bump-err-conn@example"}}
+	fake.mu.Unlock()
+	job.Run()
+	if !bumpFailed {
+		t.Fatal("injected BumpClientsLastOnline failure did not trigger")
+	}
+	afterErr, ok := core.NodeOnlineReport("own", time.Now(), 20_000).Hosts["own"]
+	if !ok || !slices.Contains(afterErr.Emails, "bump-err-conn@example") {
+		t.Fatalf("bump failure lost newly observed presence: %+v (ok=%t)", afterErr, ok)
+	}
+	var retryRow, bumpErrRow xray.ClientTraffic
+	if err := db.Where("email = ?", "retry@example").First(&retryRow).Error; err != nil || retryRow.Up != 50 {
+		t.Fatalf("retry@example up = %d (%v), want committed 50", retryRow.Up, err)
+	}
+	if err := db.Where("email = ?", "bump-err-conn@example").First(&bumpErrRow).Error; err != nil || bumpErrRow.LastOnline != 0 {
+		t.Fatalf("bump-err-conn@example last_online = %d (%v), want 0 after failed bump", bumpErrRow.LastOnline, err)
+	}
+}
+
+func startTrafficRetryCoreFixture(t *testing.T, port int, name string) *xray.Process {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript("26.10.21", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &xray.Config{
+		InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
+		OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
+	}
+	core := xray.NewTestProcess(cfg, filepath.Join(dir, name+".json"))
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = core.Stop() })
+	t.Cleanup(service.SetXrayProcessForTest(core))
+	return core
+}
+
+func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+
+	setup := func(t *testing.T) (*gorm.DB, *trafficRetryStats, *xray.Process, *XrayTrafficJob, *time.Time, int) {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("XUI_DB_FOLDER", dir)
+		dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+		db := database.GetDB()
+		ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, email := range []string{"retry@example", "both@example", "conn@example"} {
+			ct := xray.ClientTraffic{Email: email, InboundId: ib.Id, Enable: true}
+			if err := db.Create(&ct).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		fake, _, port := startTrafficRetryStats(t)
+		fake.mu.Lock()
+		fake.extraClients = []string{"both@example"}
+		fake.mu.Unlock()
+		core := startTrafficRetryCoreFixture(t, port, "core")
+		now := time.Now().Truncate(time.Millisecond)
+		job := NewXrayTrafficJob()
+		job.clockFn = func() time.Time { return now }
+		// Establish zero-delta baseline first.
+		fake.counter.Store(0)
+		job.Run()
+		return db, fake, core, job, &now, port
+	}
+
+	t.Run("delayed retry at T0+25s does not revive stale traffic while keeping fresh connections", func(t *testing.T) {
+		db, fake, core, job, now, _ := setup(t)
+		// Advance past prime sample's 20s window before T0 so prime does not interfere.
+		*now = now.Add(30 * time.Second)
+		t0 := *now
+
+		const failCB = "test:fail_commit_25s"
+		if err := db.Callback().Raw().Before("gorm:raw").Register(failCB, func(tx *gorm.DB) {
+			if strings.HasPrefix(tx.Statement.SQL.String(), "UPDATE client_traffics SET up =") {
+				_ = tx.AddError(errors.New("injected rollback"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		fake.counter.Store(100)
+		callsBefore := fake.queryCalls.Load()
+		job.Run()
+		if job.pending == nil || !job.pending.collectedAt.Equal(t0) {
+			t.Fatalf("pending sample = %+v, want collectedAt=%v", job.pending, t0)
+		}
+		receiptID := job.pending.id
+		if err := db.Callback().Raw().Remove(failCB); err != nil {
+			t.Fatal(err)
+		}
+
+		*now = t0.Add(25 * time.Second)
+		fake.mu.Lock()
+		fake.onlineUsers = []*stats.UserStat{{Email: "both@example"}, {Email: "conn@example"}}
+		fake.mu.Unlock()
+		job.Run()
+
+		if job.pending != nil {
+			t.Fatal("pending sample did not settle on retry")
+		}
+		if got := fake.queryCalls.Load() - callsBefore; got != 1 {
+			t.Fatalf("destructive QueryStats calls = %d, want 1", got)
+		}
+		var receiptCount int64
+		if err := db.Model(&model.XrayTrafficReceipt{}).Where("batch_id = ?", receiptID).Count(&receiptCount).Error; err != nil || receiptCount != 1 {
+			t.Fatalf("receipt count = %d (%v), want 1", receiptCount, err)
+		}
+		var retryRow, connRow xray.ClientTraffic
+		if err := db.Where("email = ?", "retry@example").First(&retryRow).Error; err != nil || retryRow.Up != 100 {
+			t.Fatalf("retry@example up = %d (%v), want 100", retryRow.Up, err)
+		}
+		if err := db.Where("email = ?", "conn@example").First(&connRow).Error; err != nil || connRow.LastOnline == 0 {
+			t.Fatalf("conn@example last_online = %d (%v), want bumped", connRow.LastOnline, err)
+		}
+		if hosts := core.NodeOnlineReport("own", *now, 20_000).Hosts; len(hosts) != 0 {
+			t.Fatalf("25s-old traffic certified fresh host: %+v", hosts)
+		}
+		if emails, tags := core.LocalOnlineSnapshot(now.UnixMilli(), 20_000); emails != nil || tags != nil {
+			t.Fatalf("25s-old traffic leaked local snapshot: %v / %v", emails, tags)
+		}
+		live := core.GetOnlineClientsAt(*now, 20_000)
+		slices.Sort(live)
+		if want := []string{"both@example", "conn@example"}; !slices.Equal(live, want) {
+			t.Fatalf("local positive connections = %v, want %v (must exclude expired retry@example)", live, want)
+		}
+	})
+
+	t.Run("delayed retry at T0+10s preserves original age through master 15s and local 20s expiry", func(t *testing.T) {
+		db, fake, core, job, now, _ := setup(t)
+		*now = now.Add(30 * time.Second)
+		t0 := *now
+
+		const failCB = "test:fail_commit_10s"
+		if err := db.Callback().Raw().Before("gorm:raw").Register(failCB, func(tx *gorm.DB) {
+			if strings.HasPrefix(tx.Statement.SQL.String(), "UPDATE client_traffics SET up =") {
+				_ = tx.AddError(errors.New("injected rollback"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fake.counter.Store(200)
+		job.Run()
+		if err := db.Callback().Raw().Remove(failCB); err != nil {
+			t.Fatal(err)
+		}
+
+		*now = t0.Add(10 * time.Second)
+		fake.mu.Lock()
+		fake.onlineUsers = []*stats.UserStat{{Email: "both@example"}, {Email: "conn@example"}}
+		fake.mu.Unlock()
+		job.Run()
+
+		own10, ok := core.NodeOnlineReport("own", *now, 20_000).Hosts["own"]
+		if !ok || own10.AgeMs != 10_000 {
+			t.Fatalf("at T0+10s own = %+v (ok=%t), want AgeMs=10000", own10, ok)
+		}
+		slices.Sort(own10.Emails)
+		if want := []string{"both@example", "conn@example", "retry@example"}; !slices.Equal(own10.Emails, want) {
+			t.Fatalf("at T0+10s emails = %v, want %v", own10.Emails, want)
+		}
+		if !slices.Equal(own10.Active, []string{"retry-in"}) {
+			t.Fatalf("at T0+10s active = %v, want [retry-in]", own10.Active)
+		}
+
+		own15 := core.NodeOnlineReport("own", t0.Add(15*time.Second), 20_000).Hosts["own"]
+		if own15.AgeMs != 15_000 {
+			t.Fatalf("at T0+15s AgeMs = %d, want 15000 (>= NodeOnlineMaxAge)", own15.AgeMs)
+		}
+		if hosts := core.NodeOnlineReport("own", t0.Add(20*time.Second), 20_000).Hosts; len(hosts) != 0 {
+			t.Fatalf("at T0+20s expired coverage still present: %+v", hosts)
+		}
+		live20 := core.GetOnlineClientsAt(t0.Add(20*time.Second), 20_000)
+		slices.Sort(live20)
+		if want := []string{"both@example", "conn@example"}; !slices.Equal(live20, want) {
+			t.Fatalf("at T0+20s newer duplicate and conn = %v, want %v", live20, want)
+		}
+		if expired30 := core.GetOnlineClientsAt(t0.Add(30*time.Second), 20_000); expired30 != nil {
+			t.Fatalf("at T0+30s connections did not expire: %v", expired30)
+		}
+	})
+
+	t.Run("failed and unsupported online RPC keep fresh delta fallback without certifying stale traffic", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"transient_error", status.Error(codes.Unavailable, "rpc unavailable")},
+			{"unimplemented_legacy", status.Error(codes.Unimplemented, "unknown method GetUsersStats")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				db, fake, core, job, now, _ := setup(t)
+				*now = now.Add(30 * time.Second)
+				fake.mu.Lock()
+				fake.onlineErr = tc.err
+				fake.mu.Unlock()
+
+				t0 := *now
+				fake.counter.Store(200)
+				job.Run()
+				own, ok := core.NodeOnlineReport("own", t0.Add(time.Second), 20_000).Hosts["own"]
+				if !ok || own.AgeMs != 1_000 || !slices.Contains(own.Emails, "retry@example") || !slices.Contains(own.Active, "retry-in") {
+					t.Fatalf("fresh fallback own = %+v (ok=%t)", own, ok)
+				}
+
+				// Stale retry at T0+25s with failed/unsupported online RPC must not certify fresh host.
+				*now = t0.Add(30 * time.Second)
+				staleT0 := *now
+				const failCB = "test:fail_stale_fallback"
+				if err := db.Callback().Raw().Before("gorm:raw").Register(failCB, func(tx *gorm.DB) {
+					if strings.HasPrefix(tx.Statement.SQL.String(), "UPDATE client_traffics SET up =") {
+						_ = tx.AddError(errors.New("injected rollback"))
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				fake.counter.Store(300)
+				job.Run()
+				if err := db.Callback().Raw().Remove(failCB); err != nil {
+					t.Fatal(err)
+				}
+				*now = staleT0.Add(25 * time.Second)
+				job.Run()
+				if hosts := core.NodeOnlineReport("own", *now, 20_000).Hosts; len(hosts) != 0 {
+					t.Fatalf("stale fallback certified fresh host: %+v", hosts)
+				}
+			})
+		}
+	})
+
+	t.Run("move drain pending sample does not certify full local coverage", func(t *testing.T) {
+		db, _, core, job, now, _ := setup(t)
+		*now = now.Add(30 * time.Second)
+		source := inboundmove.ParticipantRequest{
+			OperationID: uuid.NewString(), CoordinatorGUID: uuid.NewString(), Epoch: 2, InboundID: 99,
+			Role: inboundmove.Source, Resource: "tag:retry-in", SnapshotDigest: strings.Repeat("b", 64),
+		}
+		if _, err := inboundmove.ReserveParticipant(t.Context(), db, source); err != nil {
+			t.Fatal(err)
+		}
+		job.pending = &xrayTrafficSample{
+			id: uuid.NewString(), core: core, collectedAt: *now,
+			traffics: []*xray.Traffic{{Tag: "retry-in", IsInbound: true, Up: 15}},
+			clients:  []*xray.ClientTraffic{{Email: "retry@example", Up: 15}},
+			source:   &source,
+		}
+		job.Run()
+		if job.pending != nil {
+			t.Fatal("move-drain pending sample did not commit")
+		}
+		if core.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) {
+			t.Fatal("move-drain sample certified full local Xray coverage")
+		}
+		if hosts := core.NodeOnlineReport("own", *now, 20_000).Hosts; len(hosts) != 0 {
+			t.Fatalf("move-drain sample published complete host: %+v", hosts)
+		}
+	})
+
+	t.Run("core replacement during GetOnlineUsers on reused API port rejects cross-generation publication", func(t *testing.T) {
+		_, fake, oldCore, job, now, port := setup(t)
+		*now = now.Add(30 * time.Second)
+
+		// Start replacement core sharing the same gRPC API port before swapping mid-RPC.
+		dir := t.TempDir()
+		replacement := xray.NewTestProcess(&xray.Config{
+			InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
+			OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
+		}, filepath.Join(dir, "replacement.json"))
+		if err := replacement.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = replacement.Stop() })
+
+		var swapped atomic.Bool
+		var restoreReplacement func()
+		fake.mu.Lock()
+		fake.onlineUsers = []*stats.UserStat{{Email: "conn@example"}}
+		fake.onOnlineQuery = func() {
+			if swapped.CompareAndSwap(false, true) {
+				restoreReplacement = service.SetXrayProcessForTest(replacement)
+			}
+		}
+		fake.mu.Unlock()
+
+		fake.counter.Store(200)
+		job.Run()
+		if restoreReplacement != nil {
+			defer restoreReplacement()
+		}
+		if !swapped.Load() {
+			t.Fatal("GetUsersStats callback did not execute")
+		}
+		if replacement.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) || len(replacement.GetOnlineClientsAt(*now, 20_000)) != 0 {
+			t.Fatalf("cross-generation online RPC polluted replacement core")
+		}
+		if oldCore.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) {
+			t.Fatalf("replaced core accepted publication after replacement")
+		}
+	})
 }

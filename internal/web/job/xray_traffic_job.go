@@ -28,14 +28,16 @@ type XrayTrafficJob struct {
 	runMu           sync.Mutex
 	pending         *xrayTrafficSample
 	externalInform  externalTrafficInform
+	clockFn         func() time.Time
 }
 
 type xrayTrafficSample struct {
-	id       string
-	core     *xray.Process
-	traffics []*xray.Traffic
-	clients  []*xray.ClientTraffic
-	source   *inboundmove.ParticipantRequest
+	id          string
+	core        *xray.Process
+	collectedAt time.Time
+	traffics    []*xray.Traffic
+	clients     []*xray.ClientTraffic
+	source      *inboundmove.ParticipantRequest
 }
 
 // clientStatsSnapshotMaxClients caps how many client_traffics rows the job
@@ -82,7 +84,14 @@ func NewXrayTrafficJob() *XrayTrafficJob {
 	return new(XrayTrafficJob)
 }
 
-func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
+func (j *XrayTrafficJob) now() time.Time {
+	if j.clockFn != nil {
+		return j.clockFn()
+	}
+	return time.Now()
+}
+
+func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
 	sample, needRestart, clientsDisabled, err := j.persistTrafficSample(collect, nil)
 	if err != nil && j.pending != nil {
 		logger.Warning("Xray traffic commit not confirmed, retaining sample for retry:", err)
@@ -90,14 +99,14 @@ func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.Cl
 	return sample, needRestart, clientsDisabled
 }
 
-func (j *XrayTrafficJob) persistTrafficSample(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, error), source *inboundmove.ParticipantRequest) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
+func (j *XrayTrafficJob) persistTrafficSample(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error), source *inboundmove.ParticipantRequest) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
 	if j.pending == nil {
-		core := service.XrayProcess()
-		traffics, clients, err := collect()
+		collectedAt := j.now()
+		traffics, clients, core, err := collect()
 		if err != nil {
 			return nil, false, false, err
 		}
-		j.pending = &xrayTrafficSample{id: uuid.NewString(), core: core, traffics: traffics, clients: clients, source: source}
+		j.pending = &xrayTrafficSample{id: uuid.NewString(), core: core, collectedAt: collectedAt, traffics: traffics, clients: clients, source: source}
 	}
 	sample = j.pending
 	if sample.source == nil {
@@ -123,8 +132,12 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 	}
 	defer j.runMu.Unlock()
 
-	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
-		return j.xrayService.GetDrainedXrayTraffic(ctx, expected, tag, port, checkWorkers)
+	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+		traffics, clients, err := j.xrayService.GetDrainedXrayTraffic(ctx, expected, tag, port, checkWorkers)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return traffics, clients, expected, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -171,13 +184,13 @@ func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bo
 // real-time updates over WebSocket using compact delta payloads — no REST
 // fallback, scales to 10k–20k+ clients per inbound.
 func (j *XrayTrafficJob) Run() {
-	polledAt := time.Now()
+	polledAt := j.now()
 	j.runMu.Lock()
 	defer j.runMu.Unlock()
 	if j.pending == nil && !j.xrayService.IsXrayRunning() {
 		return
 	}
-	sample, needRestart, clientsDisabled := j.pollTraffic(j.xrayService.GetXrayTraffic)
+	sample, needRestart, clientsDisabled := j.pollTraffic(j.xrayService.GetXrayTrafficWithProcess)
 	if sample == nil {
 		return
 	}
@@ -193,47 +206,76 @@ func (j *XrayTrafficJob) Run() {
 		return
 	}
 
-	// Derive the local online set from this poll's per-email deltas rather
-	// than the shared last_online column, which remote-node syncs also bump
-	// and would otherwise make a client active only on a remote node appear
-	// online on local inbounds.
-	movedTraffics, activeEmails, deltaActive := splitMovedClientTraffics(clientTraffics)
-	// When the core supports the online-stats API, union in connection-based
-	// onlines. Neither signal alone covers everything: an idle-but-connected
-	// client moves no bytes between polls (the delta heuristic's blind spot),
-	// while a short-lived connection can close before this poll yet still show
-	// in the delta. Older cores fall back to deltas alone.
-	if sample.core == service.XrayProcess() {
-		if onlineUsers, apiMode, ouErr := j.xrayService.GetOnlineUsers(); ouErr != nil {
+	// Derive local online signals from this poll's deltas rather than the shared
+	// last_online column, which remote-node syncs also bump.
+	movedTraffics, deltaEmails, deltaActive := splitMovedClientTraffics(clientTraffics)
+	activeEmails := deltaEmails
+	var (
+		connEmails []string
+		connAt     time.Time
+		connCore   *xray.Process
+		idleOnline []string
+	)
+	if sample.core != nil && sample.core == service.XrayProcess() {
+		queryAt := j.now()
+		if onlineUsers, apiMode, producer, ouErr := j.xrayService.GetOnlineUsersWithProcess(); ouErr != nil {
 			logger.Debug("get online users from xray api failed:", ouErr)
-		} else if apiMode {
-			idleOnline := make([]string, 0, len(onlineUsers))
+		} else if apiMode && producer != nil && producer == sample.core && producer == service.XrayProcess() && producer.IsRunning() {
+			connCore = producer
+			connAt = queryAt
+			connEmails = make([]string, 0, len(onlineUsers))
+			idleOnline = make([]string, 0, len(onlineUsers))
+			seenOnline := make(map[string]struct{}, len(onlineUsers))
 			for _, u := range onlineUsers {
+				if u.Email == "" {
+					continue
+				}
+				if _, dup := seenOnline[u.Email]; dup {
+					continue
+				}
+				seenOnline[u.Email] = struct{}{}
+				connEmails = append(connEmails, u.Email)
 				if !deltaActive[u.Email] {
 					activeEmails = append(activeEmails, u.Email)
 					idleOnline = append(idleOnline, u.Email)
 				}
 			}
-			// The traffic path only bumps last_online on a non-zero delta; keep the
-			// column fresh for clients kept online purely by a live connection.
-			if err := j.inboundService.BumpClientsLastOnline(idleOnline); err != nil {
-				logger.Warning("bump last online for connected clients failed:", err)
-			}
 		}
 	}
 
-	// Pair the email signal with the inbound tags that moved bytes this poll.
-	// Xray's user>>>email counter aggregates across every inbound a client is
-	// attached to, so an online email alone can't say which inbound it used —
-	// gating the per-inbound view on these tags keeps a multi-inbound client
-	// off inbounds that saw no traffic. See issue #4859.
+	// Pair delta emails with the inbound tags that moved bytes this poll (#4859).
 	activeInboundTags := make([]string, 0, len(traffics))
 	for _, tr := range traffics {
 		if tr != nil && tr.IsInbound && tr.Up+tr.Down > 0 {
 			activeInboundTags = append(activeInboundTags, tr.Tag)
 		}
 	}
-	j.inboundService.PublishXrayOnlineClients(sample.core, activeEmails, activeInboundTags)
+
+	// Publish before synchronous last_online writes so DB writer waits do not delay presence.
+	if sample.core != nil && sample.core == service.XrayProcess() {
+		var onlineSample xray.XrayOnlineSample
+		if sample.source == nil && !sample.collectedAt.IsZero() {
+			onlineSample.TrafficEmails = deltaEmails
+			onlineSample.TrafficInboundTags = activeInboundTags
+			onlineSample.TrafficAt = sample.collectedAt.UnixMilli()
+			onlineSample.HasTrafficCoverage = true
+		}
+		if connCore == sample.core && !connAt.IsZero() {
+			onlineSample.ConnectionEmails = connEmails
+			onlineSample.ConnectionAt = connAt.UnixMilli()
+			onlineSample.HasConnections = true
+		}
+		if onlineSample.HasTrafficCoverage || onlineSample.HasConnections {
+			j.inboundService.PublishXrayOnlineSample(sample.core, onlineSample, j.now().UnixMilli())
+		}
+	}
+
+	// The traffic path only bumps last_online on a non-zero delta; keep it fresh for idle connections.
+	if len(idleOnline) > 0 {
+		if err := j.inboundService.BumpClientsLastOnline(idleOnline); err != nil {
+			logger.Warning("bump last online for connected clients failed:", err)
+		}
+	}
 
 	if !websocket.HasClients() {
 		return

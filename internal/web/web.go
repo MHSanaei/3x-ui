@@ -687,6 +687,7 @@ func (s *Server) start(restartXray bool, startTgBot bool) (err error) {
 
 	// Create event bus before startTask so jobs can use it
 	s.bus = eventbus.New(eventbus.DefaultBufferSize)
+	service.SetServerContext(s.ctx)
 	service.SetEventBus(s.bus)
 	job.EventBus = s.bus
 	tgbot.EventBus = s.bus
@@ -837,9 +838,12 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 		err1 = runPanelStopPhase("http drain", func() error {
 			return s.httpServer.Shutdown(ctx)
 		})
+		service.ClearServerContext(s.ctx)
 		if err1 != nil && !stopXray {
 			return fmt.Errorf("drain old panel HTTP requests: %w", err1)
 		}
+	} else {
+		service.ClearServerContext(s.ctx)
 	}
 	if s.cronGuard != nil {
 		_ = runPanelStopPhase("cron drain", func() error {

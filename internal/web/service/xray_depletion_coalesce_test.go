@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
 )
 
 func setupDepletionCoreFixture(t *testing.T, email string) (*model.Inbound, *xray.Process) {
@@ -551,6 +552,182 @@ func TestDepletionStrictRequestWaitsForDisabledConfig(t *testing.T) {
 	}
 	if err := svc.dropDepletedSessions([]string{email}, true); err != nil {
 		t.Fatalf("cutoff replay: %v", err)
+	}
+}
+
+func TestDepletionStrictMixedActiveAndInactiveBatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const disabledEmail = "mixed-disabled@test"
+	const activeEmail = "mixed-still-active@test"
+	inbound, _ := setupDepletionCoreFixture(t, disabledEmail)
+	both := []model.Client{
+		{Email: disabledEmail, Enable: true, ID: "00000000-0000-4000-8000-000000000011"},
+		{Email: activeEmail, Enable: true, ID: "00000000-0000-4000-8000-000000000012"},
+	}
+	inbound.Settings = clientsSettings(t, both)
+	if err := database.GetDB().Model(inbound).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(nil, inbound.Id, both); err != nil {
+		t.Fatal(err)
+	}
+	svc := &XrayService{}
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("restart core with both clients: %v", err)
+	}
+	previous := XrayProcess()
+
+	// Disable only the first client; strict cutoff must drop its sessions yet stay pending.
+	both[0].Enable = false
+	inbound.Settings = clientsSettings(t, both)
+	if err := database.GetDB().Model(inbound).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", disabledEmail).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.dropDepletedSessions([]string{disabledEmail, activeEmail}, true); !errors.Is(err, ErrDepletionDesiredStatePending) {
+		t.Fatalf("mixed batch err = %v, want ErrDepletionDesiredStatePending", err)
+	}
+	mid := XrayProcess()
+	if mid == previous || previous.IsRunning() || !mid.IsRunning() {
+		t.Fatal("mixed batch did not drop sessions for the already-disabled client")
+	}
+
+	// Disable the second client; cutoff now drops its sessions and confirms the batch.
+	both[1].Enable = false
+	inbound.Settings = clientsSettings(t, both)
+	if err := database.GetDB().Model(inbound).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", activeEmail).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.dropDepletedSessions([]string{disabledEmail, activeEmail}, true); err != nil {
+		t.Fatalf("converged mixed batch err = %v", err)
+	}
+	after := XrayProcess()
+	if after == mid || mid.IsRunning() || !after.IsRunning() {
+		t.Fatal("converged mixed batch did not drop sessions for the newly disabled client")
+	}
+	if err := svc.dropDepletedSessions([]string{disabledEmail, activeEmail}, true); err != nil || XrayProcess() != after {
+		t.Fatalf("idempotent replay replaced core or failed: %v", err)
+	}
+}
+
+func TestDepletionCancellationDuringStartedReplacementCompletesSafely(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "cancel-mid-replace@test"
+	inbound, previous := setupDepletionCoreFixture(t, email)
+	disableClientInInbound(t, inbound, email)
+
+	reqCtx, cancelReq := context.WithCancel(t.Context())
+	var stoppedOld atomic.Bool
+	svc := &XrayService{stopCore: func(proc *xray.Process) error {
+		// Client disconnects once irreversible core replacement has started.
+		cancelReq()
+		stoppedOld.Store(true)
+		return proc.Stop()
+	}}
+	if err := svc.dropDepletedSessionsContext(reqCtx, []string{email}, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller err = %v, want context.Canceled (never acknowledge canceled caller)", err)
+	}
+	if !stoppedOld.Load() {
+		t.Fatal("stopCore was not invoked")
+	}
+	after := XrayProcess()
+	if after == previous || previous.IsRunning() || after == nil || !after.IsRunning() {
+		t.Fatal("replacement did not complete safely after client disconnect")
+	}
+	if remoteDepletionInFlight.Load() {
+		t.Fatal("admission leaked after mid-replacement cancellation")
+	}
+	// Master replay after lost acknowledgement must succeed idempotently without a second restart.
+	if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil || XrayProcess() != after {
+		t.Fatalf("idempotent replay after lost ack failed or restarted core: %v", err)
+	}
+}
+
+func TestDepletionSlowAdmittedReceiverReplacesCoreAfterCallerTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	for _, tc := range []struct {
+		name            string
+		requireInactive bool
+	}{
+		{name: "modern_strict", requireInactive: true},
+		{name: "legacy_client_depletion", requireInactive: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const email = "slow-cutoff-real@test"
+			inbound, previous := setupDepletionCoreFixture(t, email)
+			disableClientInInbound(t, inbound, email)
+
+			db := database.GetDB()
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			const hook = "test:slow_get_xray_config_barrier"
+			if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == "inbounds" && remoteDepletionInFlight.Load() {
+					once.Do(func() {
+						close(entered)
+						<-release
+					})
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+				_ = db.Callback().Query().Remove(hook)
+			})
+
+			svc := &XrayService{}
+			shortCtx, cancelShort := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancelShort()
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- svc.dropDepletedSessionsContext(shortCtx, []string{email}, tc.requireInactive)
+			}()
+			<-entered
+			<-shortCtx.Done()
+
+			// Concurrent retry while admitted op is still working must fail fast without queuing.
+			if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); !errors.Is(err, ErrDepletionReceiverBusy) {
+				t.Fatalf("concurrent cutoff err = %v, want ErrDepletionReceiverBusy", err)
+			}
+
+			// Release barrier: admitted op completes core replacement despite expired caller context.
+			close(release)
+			if err := <-errCh; !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expired caller err = %v, want context.DeadlineExceeded", err)
+			}
+			after := XrayProcess()
+			if after == previous || previous.IsRunning() || after == nil || !after.IsRunning() {
+				t.Fatal("slow admitted receiver failed to replace core and cut depleted session after caller timeout")
+			}
+			if remoteDepletionInFlight.Load() {
+				t.Fatal("remoteDepletionInFlight remained set after slow completion")
+			}
+
+			// Subsequent strict retry confirms immediately without a second core replacement.
+			if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil {
+				t.Fatalf("post-cutoff strict retry err = %v", err)
+			}
+			if XrayProcess() != after {
+				t.Fatal("strict retry unnecessarily replaced already-converged core")
+			}
+		})
 	}
 }
 
