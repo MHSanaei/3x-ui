@@ -40,6 +40,10 @@ function reasonLabel(reason: string, t: TFunction): string {
       return t('pages.inbounds.changeIdReasonInUse');
     case 'node-unsupported':
       return t('pages.inbounds.changeIdNodeUnsupported');
+    case 'enabled':
+      return t('pages.inbounds.changeIdEnableFirst');
+    case 'sidecar-unsupported':
+      return t('pages.inbounds.changeIdProtocolUnsupported');
     default:
       return reason || t('somethingWentWrong');
   }
@@ -203,13 +207,15 @@ export default function ChangeInboundIdModal({
         await onSaved();
       } catch {
         /* refresh is best-effort after the committed rename */
-      } finally {
-        onClose();
       }
+      if (controller.signal.aborted || submitRequest.current !== controller) return;
+      onClose();
     } finally {
-      if (submitRequest.current === controller) submitRequest.current = null;
-      submitLock.current = false;
-      setSubmitting(false);
+      if (submitRequest.current === controller) {
+        submitRequest.current = null;
+        submitLock.current = false;
+        setSubmitting(false);
+      }
     }
   }
 
@@ -278,7 +284,7 @@ export default function ChangeInboundIdModal({
         }}
         cancelButtonProps={{ disabled: submitting }}
         closable={!submitting}
-        maskClosable={!submitting}
+        mask={{ closable: !submitting }}
         keyboard={!submitting}
         onCancel={() => {
           if (!submitting) onClose();

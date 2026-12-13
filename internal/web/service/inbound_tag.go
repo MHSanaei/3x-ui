@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -22,14 +24,20 @@ const (
 	inboundTagReasonTooLong         = "too-long"
 	inboundTagReasonInUse           = "in-use"
 	inboundTagReasonNodeUnsupported = "node-unsupported"
+	inboundTagReasonEnabled         = "enabled"
+	inboundTagReasonSidecar         = "sidecar-unsupported"
 )
 
 var (
-	ErrInboundTagNodeUnsupported = errors.New("inbound tag rename is only available for inbounds hosted on this panel")
-	ErrInboundTagStale           = errors.New("inbound tag changed since it was loaded")
-	ErrInboundTagBlank           = errors.New("inbound tag cannot be blank")
-	ErrInboundTagTooLong         = errors.New("inbound tag is too long")
-	ErrInboundTagInUse           = errors.New("inbound tag is already in use")
+	ErrInboundTagNodeUnsupported     = errors.New("inbound tag rename is only available for inbounds hosted on this panel")
+	ErrInboundTagStale               = errors.New("inbound tag changed since it was loaded")
+	ErrInboundTagBlank               = errors.New("inbound tag cannot be blank")
+	ErrInboundTagTooLong             = errors.New("inbound tag is too long")
+	ErrInboundTagInUse               = errors.New("inbound tag is already in use")
+	ErrInboundTagEnabled             = errors.New("disable the inbound before renaming it")
+	ErrInboundTagProtocolUnsupported = errors.New("inbound tag rename is only available for Xray-served inbounds")
+	ErrInboundTagRuntimeActive       = errors.New("inbound is still active in Xray")
+	ErrInboundTagAccountingBusy      = errors.New("traffic accounting is not ready for a rename")
 )
 
 // InboundTagChangeCheck reports whether a tag change is usable and what the
@@ -46,11 +54,12 @@ type InboundTagChangeCheck struct {
 }
 
 type inboundTagMeta struct {
-	Id     int    `gorm:"column:id"`
-	UserId int    `gorm:"column:user_id"`
-	Tag    string `gorm:"column:tag"`
-	NodeID *int   `gorm:"column:node_id"`
-	Enable bool   `gorm:"column:enable"`
+	Id       int            `gorm:"column:id"`
+	UserId   int            `gorm:"column:user_id"`
+	Tag      string         `gorm:"column:tag"`
+	NodeID   *int           `gorm:"column:node_id"`
+	Enable   bool           `gorm:"column:enable"`
+	Protocol model.Protocol `gorm:"column:protocol"`
 }
 
 // CheckTagChange validates a prospective tag change without touching anything.
@@ -65,6 +74,12 @@ func (s *InboundService) CheckTagChange(userID, inboundID int, newTag string) (*
 	}
 	if meta.NodeID != nil {
 		return &InboundTagChangeCheck{Reason: inboundTagReasonNodeUnsupported}, nil
+	}
+	if meta.Enable {
+		return &InboundTagChangeCheck{Reason: inboundTagReasonEnabled}, nil
+	}
+	if servedOutsideXray(meta.Protocol) {
+		return &InboundTagChangeCheck{Reason: inboundTagReasonSidecar}, nil
 	}
 	newTag, reason := normalizeInboundTag(newTag)
 	if reason != "" {
@@ -98,90 +113,157 @@ func (s *InboundService) CheckTagChange(userID, inboundID int, newTag string) (*
 	return check, nil
 }
 
-// ChangeInboundTag renames one local inbound and its template references in a
-// serialized transaction, touching only the tag column and template refs.
+var liveInboundTagsForRename = func(ctx context.Context) (map[string]struct{}, error) {
+	return (&XrayService{}).LiveInboundTags(ctx)
+}
+
+// ChangeInboundTag renames one inactive local inbound and its template refs in
+// a serialized transaction, touching only the tag column and template refs.
 func (s *InboundService) ChangeInboundTag(userID, inboundID int, expectedOldTag, newTag string) (bool, error) {
 	newTag, reason := normalizeInboundTag(newTag)
-	var (
-		stored          inboundTagMeta
-		changed         bool
-		needRestart     bool
-		templateChanged bool
-	)
-	err := runSerializedTx(func(tx *gorm.DB) error {
-		if err := tx.Table("inbounds").Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "user_id", "tag", "node_id", "enable").
-			Where("id = ?", inboundID).First(&stored).Error; err != nil {
-			return err
-		}
-		if stored.UserId != userID {
-			return fmt.Errorf("inbound %d not found", inboundID)
-		}
-		if stored.NodeID != nil {
-			return ErrInboundTagNodeUnsupported
-		}
-		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, inboundID); err != nil {
-			return err
-		}
-		if stored.Tag != expectedOldTag {
-			return ErrInboundTagStale
-		}
-		if reason != "" {
-			return inboundTagValidationError(reason)
-		}
-		if newTag == stored.Tag {
-			return nil
-		}
-
-		templateRaw, settingRow, err := readXrayTemplateForUpdate(tx)
-		if err != nil {
-			return err
-		}
-		taken, err := tagExistsOn(tx, newTag, inboundID, templateRaw)
-		if err != nil {
-			return err
-		}
-		if taken {
-			return ErrInboundTagInUse
-		}
-		updated, refsChanged, err := rewriteInboundTagRefs(templateRaw, stored.Tag, newTag)
-		if err != nil {
-			return err
-		}
-		result := tx.Model(&model.Inbound{}).
-			Where("id = ? AND tag = ?", inboundID, expectedOldTag).
-			UpdateColumn("tag", newTag)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrInboundTagStale
-		}
-		if refsChanged {
-			if err := writeXrayTemplateTx(tx, settingRow, updated); err != nil {
-				return err
-			}
-			templateChanged = true
-		}
-		changed = true
-		needRestart = stored.Enable || refsChanged
-		return nil
-	})
+	meta, err := getInboundTagMeta(database.GetDB(), inboundID)
 	if err != nil {
 		return false, err
 	}
-	if !changed {
-		return false, nil
+	if meta.UserId != userID {
+		return false, fmt.Errorf("inbound %d not found", inboundID)
 	}
-	InvalidateInboundSettingsCache(inboundID)
-	InvalidateSubData()
-	if templateChanged {
-		InvalidateSettingKey(xrayTemplateSettingKey)
+	if meta.NodeID != nil {
+		return false, ErrInboundTagNodeUnsupported
 	}
-	if needRestart {
-		xrayState.noteConfigChange()
+	if meta.Enable {
+		return false, ErrInboundTagEnabled
 	}
-	return needRestart, nil
+	if servedOutsideXray(meta.Protocol) {
+		return false, ErrInboundTagProtocolUnsupported
+	}
+	if reason != "" {
+		return false, inboundTagValidationError(reason)
+	}
+
+	resume, err := pauseTrafficAccounting()
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInboundTagAccountingBusy, err)
+	}
+	if resume != nil {
+		defer resume()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	liveTags, err := liveInboundTagsForRename(ctx)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInboundTagAccountingBusy, err)
+	}
+	if _, live := liveTags[meta.Tag]; live {
+		return false, ErrInboundTagRuntimeActive
+	}
+
+	for range xrayTemplateCASAttempts {
+		snapshot, err := currentXrayTemplateSnapshot()
+		if err != nil {
+			return false, err
+		}
+		prepared, err := (&XraySettingService{}).prepareXraySetting(snapshot)
+		if err != nil {
+			return false, err
+		}
+		if beforeXrayTemplateCAS != nil {
+			beforeXrayTemplateCAS()
+		}
+		var (
+			stored          inboundTagMeta
+			attemptChanged  bool
+			needRestart     bool
+			templateChanged bool
+		)
+		err = runSerializedTx(func(tx *gorm.DB) error {
+			if err := tx.Table("inbounds").Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("id", "user_id", "tag", "node_id", "enable", "protocol").
+				Where("id = ?", inboundID).First(&stored).Error; err != nil {
+				return err
+			}
+			if stored.UserId != userID {
+				return fmt.Errorf("inbound %d not found", inboundID)
+			}
+			if stored.NodeID != nil {
+				return ErrInboundTagNodeUnsupported
+			}
+			if stored.Enable {
+				return ErrInboundTagEnabled
+			}
+			if servedOutsideXray(stored.Protocol) {
+				return ErrInboundTagProtocolUnsupported
+			}
+			if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, inboundID); err != nil {
+				return err
+			}
+			if stored.Tag != expectedOldTag {
+				return ErrInboundTagStale
+			}
+			if reason != "" {
+				return inboundTagValidationError(reason)
+			}
+			if newTag == stored.Tag {
+				return nil
+			}
+
+			current, settingRow, err := readXrayTemplateForUpdate(tx)
+			if err != nil {
+				return err
+			}
+			if current != snapshot {
+				return errXrayTemplateSnapshotChanged
+			}
+			taken, err := tagExistsOn(tx, newTag, inboundID, current)
+			if err != nil {
+				return err
+			}
+			if taken {
+				return ErrInboundTagInUse
+			}
+			updated, refsChanged, err := rewriteInboundTagRefs(prepared, stored.Tag, newTag)
+			if err != nil {
+				return err
+			}
+			result := tx.Model(&model.Inbound{}).
+				Where("id = ? AND tag = ?", inboundID, expectedOldTag).
+				UpdateColumn("tag", newTag)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrInboundTagStale
+			}
+			if refsChanged {
+				if err := writeXrayTemplateTx(tx, settingRow, updated); err != nil {
+					return err
+				}
+				templateChanged = true
+			}
+			attemptChanged = true
+			needRestart = refsChanged
+			return nil
+		})
+		if errors.Is(err, errXrayTemplateSnapshotChanged) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !attemptChanged {
+			return false, nil
+		}
+		InvalidateInboundSettingsCache(inboundID)
+		InvalidateSubData()
+		if templateChanged {
+			InvalidateSettingKey(xrayTemplateSettingKey)
+		}
+		if needRestart {
+			xrayState.noteConfigChange()
+		}
+		return needRestart, nil
+	}
+	return false, ErrXrayTemplateConflict
 }
 
 func normalizeInboundTag(raw string) (string, string) {
@@ -212,7 +294,7 @@ func inboundTagValidationError(reason string) error {
 func getInboundTagMeta(db *gorm.DB, id int) (*inboundTagMeta, error) {
 	meta := &inboundTagMeta{}
 	err := db.Table("inbounds").
-		Select("id", "user_id", "tag", "node_id", "enable").
+		Select("id", "user_id", "tag", "node_id", "enable", "protocol").
 		Where("id = ?", id).
 		First(meta).Error
 	if err != nil {

@@ -425,8 +425,17 @@ func (a *InboundController) changeTag(c *gin.Context) {
 		switch {
 		case errors.Is(err, service.ErrInboundTagNodeUnsupported):
 			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdNodeUnsupported"), nil, err)
+		case errors.Is(err, service.ErrInboundTagEnabled):
+			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdEnableFirst"), nil, err)
+		case errors.Is(err, service.ErrInboundTagProtocolUnsupported):
+			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdProtocolUnsupported"), nil, err)
+		case errors.Is(err, service.ErrInboundTagRuntimeActive),
+			errors.Is(err, service.ErrInboundTagAccountingBusy):
+			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdInactiveRequired"), nil, err)
 		case errors.Is(err, service.ErrInboundTagStale):
 			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdStale"), nil, err)
+		case errors.Is(err, service.ErrXrayTemplateConflict):
+			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdTemplateConflict"), nil, err)
 		default:
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		}

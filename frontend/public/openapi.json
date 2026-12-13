@@ -9689,7 +9689,7 @@
         "tags": [
           "Inbounds"
         ],
-        "summary": "Pre-flight check for changing an inbound’s ID (tag): reports whether the target is usable and how many routing rules and loopback outbounds a rename would rewrite. Writes nothing and is local-panel only.",
+        "summary": "Pre-flight check for changing an inactive local inbound’s ID (tag): reports whether the target is usable and how many routing rules and loopback outbounds a rename would rewrite. Writes nothing. Enabled, node-hosted and sidecar inbounds are unsupported.",
         "operationId": "post_panel_api_inbounds_checkTag",
         "requestBody": {
           "required": true,
@@ -9743,7 +9743,7 @@
         "tags": [
           "Inbounds"
         ],
-        "summary": "Safely rename a local inbound’s ID (tag). Rewrites routing rules and loopback outbounds that point at the old tag in the same transaction and flags an xray restart when the runtime changes. Node-hosted inbounds are rejected.",
+        "summary": "Safely rename an inactive local inbound’s ID (tag). Drains outstanding traffic first, then rewrites routing rules and loopback outbounds that point at the old tag in the same transaction and flags an xray restart when the template changes. Enabled, node-hosted and sidecar inbounds are rejected.",
         "operationId": "post_panel_api_inbounds_changeTag_id",
         "parameters": [
           {

@@ -3,14 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { buildRowActionsMenu } from '@/pages/inbounds/list/RowActions';
 import type { DBInboundRecord } from '@/pages/inbounds/list/types';
 
-function record(nodeId: number | null): DBInboundRecord {
-  return { nodeId } as unknown as DBInboundRecord;
-}
-
-function hasChangeId(nodeId: number | null): boolean {
+function hasChangeId(overrides: Partial<DBInboundRecord>): boolean {
+  const record = {
+    nodeId: null,
+    enable: false,
+    protocol: 'vless',
+    ...overrides,
+  } as unknown as DBInboundRecord;
   return Boolean(
     buildRowActionsMenu({
-      record: record(nodeId),
+      record,
       subEnable: false,
       t: (key) => key,
     })?.some((item) => item && 'key' in item && item.key === 'changeId'),
@@ -18,8 +20,12 @@ function hasChangeId(nodeId: number | null): boolean {
 }
 
 describe('inbound row actions', () => {
-  it('offers Change ID for local inbounds only', () => {
-    expect(hasChangeId(null)).toBe(true);
-    expect(hasChangeId(1)).toBe(false);
+  it('offers Change ID only for inactive local Xray inbounds', () => {
+    expect(hasChangeId({})).toBe(true);
+    expect(hasChangeId({ enable: true })).toBe(false);
+    expect(hasChangeId({ nodeId: 1 })).toBe(false);
+    expect(hasChangeId({ protocol: 'mtproto' })).toBe(false);
+    expect(hasChangeId({ protocol: 'tuic' })).toBe(false);
+    expect(hasChangeId({ protocol: 'amneziawg' })).toBe(false);
   });
 });

@@ -156,16 +156,18 @@ _openapi:
         flag.'
       url: '#replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag'
     - depth: 2
-      title: 'Pre-flight check for changing an inbound’s ID (tag): reports whether the
-        target is usable and how many routing rules and loopback outbounds a
-        rename would rewrite. Writes nothing and is local-panel only.'
-      url: '#pre-flight-check-for-changing-an-inbounds-id-tag-reports-whether-the-target-is-usable-and-how-many-routing-rules-and-loopback-outbounds-a-rename-would-rewrite-writes-nothing-and-is-local-panel-only'
+      title: 'Pre-flight check for changing an inactive local inbound’s ID (tag):
+        reports whether the target is usable and how many routing rules and
+        loopback outbounds a rename would rewrite. Writes nothing. Enabled,
+        node-hosted and sidecar inbounds are unsupported.'
+      url: '#pre-flight-check-for-changing-an-inactive-local-inbounds-id-tag-reports-whether-the-target-is-usable-and-how-many-routing-rules-and-loopback-outbounds-a-rename-would-rewrite-writes-nothing-enabled-node-hosted-and-sidecar-inbounds-are-unsupported'
     - depth: 2
-      title: Safely rename a local inbound’s ID (tag). Rewrites routing rules and
-        loopback outbounds that point at the old tag in the same transaction and
-        flags an xray restart when the runtime changes. Node-hosted inbounds are
+      title: Safely rename an inactive local inbound’s ID (tag). Drains outstanding
+        traffic first, then rewrites routing rules and loopback outbounds that
+        point at the old tag in the same transaction and flags an xray restart
+        when the template changes. Enabled, node-hosted and sidecar inbounds are
         rejected.
-      url: '#safely-rename-a-local-inbounds-id-tag-rewrites-routing-rules-and-loopback-outbounds-that-point-at-the-old-tag-in-the-same-transaction-and-flags-an-xray-restart-when-the-runtime-changes-node-hosted-inbounds-are-rejected'
+      url: '#safely-rename-an-inactive-local-inbounds-id-tag-drains-outstanding-traffic-first-then-rewrites-routing-rules-and-loopback-outbounds-that-point-at-the-old-tag-in-the-same-transaction-and-flags-an-xray-restart-when-the-template-changes-enabled-node-hosted-and-sidecar-inbounds-are-rejected'
     - depth: 2
       title: Toggle only the enable flag without serialising the whole settings JSON.
         Recommended for UI switches on large inbounds.
@@ -334,15 +336,17 @@ _openapi:
           settings.fallbacks are still validated; master-push requests ignore
           the flag.'
         id: replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag
-      - content: 'Pre-flight check for changing an inbound’s ID (tag): reports whether
-          the target is usable and how many routing rules and loopback outbounds
-          a rename would rewrite. Writes nothing and is local-panel only.'
-        id: pre-flight-check-for-changing-an-inbounds-id-tag-reports-whether-the-target-is-usable-and-how-many-routing-rules-and-loopback-outbounds-a-rename-would-rewrite-writes-nothing-and-is-local-panel-only
-      - content: Safely rename a local inbound’s ID (tag). Rewrites routing rules and
-          loopback outbounds that point at the old tag in the same transaction
-          and flags an xray restart when the runtime changes. Node-hosted
-          inbounds are rejected.
-        id: safely-rename-a-local-inbounds-id-tag-rewrites-routing-rules-and-loopback-outbounds-that-point-at-the-old-tag-in-the-same-transaction-and-flags-an-xray-restart-when-the-runtime-changes-node-hosted-inbounds-are-rejected
+      - content: 'Pre-flight check for changing an inactive local inbound’s ID (tag):
+          reports whether the target is usable and how many routing rules and
+          loopback outbounds a rename would rewrite. Writes nothing. Enabled,
+          node-hosted and sidecar inbounds are unsupported.'
+        id: pre-flight-check-for-changing-an-inactive-local-inbounds-id-tag-reports-whether-the-target-is-usable-and-how-many-routing-rules-and-loopback-outbounds-a-rename-would-rewrite-writes-nothing-enabled-node-hosted-and-sidecar-inbounds-are-unsupported
+      - content: Safely rename an inactive local inbound’s ID (tag). Drains outstanding
+          traffic first, then rewrites routing rules and loopback outbounds that
+          point at the old tag in the same transaction and flags an xray restart
+          when the template changes. Enabled, node-hosted and sidecar inbounds
+          are rejected.
+        id: safely-rename-an-inactive-local-inbounds-id-tag-drains-outstanding-traffic-first-then-rewrites-routing-rules-and-loopback-outbounds-that-point-at-the-old-tag-in-the-same-transaction-and-flags-an-xray-restart-when-the-template-changes-enabled-node-hosted-and-sidecar-inbounds-are-rejected
       - content: Toggle only the enable flag without serialising the whole settings
           JSON. Recommended for UI switches on large inbounds.
         id: toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds

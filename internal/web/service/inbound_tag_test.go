@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,12 +44,35 @@ const tagRenameTemplate = `{
 	]
 }`
 
+type tagTestGate struct {
+	pauseErr error
+}
+
+func (g tagTestGate) PauseAndDrain() (func(), error) {
+	if g.pauseErr != nil {
+		return nil, g.pauseErr
+	}
+	return func() {}, nil
+}
+
+type recordingTagGate struct {
+	paused  *int
+	resumed *int
+}
+
+func (g recordingTagGate) PauseAndDrain() (func(), error) {
+	*g.paused++
+	return func() { *g.resumed++ }, nil
+}
+
 func initInboundTagTestDB(t *testing.T) {
 	t.Helper()
 	t.Setenv("XUI_DB_TYPE", "sqlite")
 	dir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dir)
 	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+	RegisterTrafficAccountingGate(tagTestGate{})
+	t.Cleanup(func() { RegisterTrafficAccountingGate(nil) })
 	prevMgr := runtime.GetManager()
 	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{
 		APIPort:        func() int { return 0 },
@@ -174,110 +199,180 @@ func TestCheckTagChangePreviewDoesNotMutate(t *testing.T) {
 }
 
 func TestChangeInboundTagPreservesInboundAndClients(t *testing.T) {
-	for _, enabled := range []bool{true, false} {
-		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+	const enabled = false
+	t.Run("disabled", func(t *testing.T) {
+		initInboundTagTestDB(t)
+		ib := tagTestInbound(t, 1, 200, "in-200-tcp")
+		ib.Enable = enabled
+		ib.Up, ib.Down, ib.Total = 11, 22, 33
+		ib.ExpiryTime = 1234
+		ib.OriginNodeGuid = "origin-guid"
+		ib.ShareAddrStrategy = "custom"
+		ib.ShareAddr = "edge.example.com"
+		ib.SubSortIndex = 7
+		if err := database.GetDB().Save(ib).Error; err != nil {
+			t.Fatalf("set inbound fields: %v", err)
+		}
+		seedXrayTemplate(t, tagTemplate(ib.Tag))
+
+		client := &model.ClientRecord{Email: "tag-client@example.test", UUID: "11111111-1111-1111-1111-111111111111", Enable: true}
+		if err := database.GetDB().Create(client).Error; err != nil {
+			t.Fatalf("create client: %v", err)
+		}
+		if err := database.GetDB().Create(&model.ClientInbound{ClientId: client.Id, InboundId: ib.Id}).Error; err != nil {
+			t.Fatalf("link client: %v", err)
+		}
+		traffic := &xray.ClientTraffic{InboundId: ib.Id, Email: client.Email, Enable: true, Up: 44, Down: 55}
+		if err := database.GetDB().Create(traffic).Error; err != nil {
+			t.Fatalf("create client traffic: %v", err)
+		}
+
+		var before model.Inbound
+		if err := database.GetDB().First(&before, ib.Id).Error; err != nil {
+			t.Fatalf("read before: %v", err)
+		}
+		oldTemplate := readStoredTemplate(t)
+		needRestart, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, before.Tag, "renamed-200")
+		if err != nil {
+			t.Fatalf("ChangeInboundTag: %v", err)
+		}
+		if !needRestart {
+			t.Fatal("rename with routing/loopback references must request a restart")
+		}
+
+		var after model.Inbound
+		if err := database.GetDB().First(&after, ib.Id).Error; err != nil {
+			t.Fatalf("read after: %v", err)
+		}
+		if after.Tag != "renamed-200" {
+			t.Fatalf("tag = %q, want renamed-200", after.Tag)
+		}
+		if after.Id != before.Id || after.UserId != before.UserId || after.Up != 11 || after.Down != 22 ||
+			after.Total != 33 || after.Remark != before.Remark || after.SubSortIndex != 7 ||
+			after.Enable != enabled || after.ExpiryTime != 1234 || after.TrafficReset != before.TrafficReset ||
+			after.TrafficResetDay != before.TrafficResetDay || after.LastTrafficResetTime != before.LastTrafficResetTime ||
+			after.Listen != before.Listen || after.Port != before.Port || after.Protocol != before.Protocol ||
+			after.Settings != before.Settings || after.StreamSettings != before.StreamSettings ||
+			after.Sniffing != before.Sniffing || after.ShareAddrStrategy != "custom" ||
+			after.ShareAddr != "edge.example.com" || after.OriginNodeGuid != "origin-guid" {
+			t.Fatalf("unrelated inbound fields changed: before=%+v after=%+v", before, after)
+		}
+
+		var links int64
+		if err := database.GetDB().Model(&model.ClientInbound{}).Where("inbound_id = ?", ib.Id).Count(&links).Error; err != nil {
+			t.Fatalf("count client links: %v", err)
+		}
+		if links != 1 {
+			t.Fatalf("client links = %d, want 1", links)
+		}
+		var storedClient model.ClientRecord
+		if err := database.GetDB().First(&storedClient, client.Id).Error; err != nil || storedClient.Email != client.Email {
+			t.Fatalf("client membership changed: %+v %v", storedClient, err)
+		}
+		var storedTraffic xray.ClientTraffic
+		if err := database.GetDB().First(&storedTraffic, traffic.Id).Error; err != nil {
+			t.Fatalf("read client traffic: %v", err)
+		}
+		if storedTraffic.Up != 44 || storedTraffic.Down != 55 {
+			t.Fatalf("client usage changed: up=%d down=%d", storedTraffic.Up, storedTraffic.Down)
+		}
+
+		newTemplate := readStoredTemplate(t)
+		beforeCfg, afterCfg := mustJSONMap(t, oldTemplate), mustJSONMap(t, newTemplate)
+		if !reflect.DeepEqual(beforeCfg["log"], afterCfg["log"]) ||
+			!reflect.DeepEqual(beforeCfg["dns"], afterCfg["dns"]) {
+			t.Fatalf("unrelated template fields changed: before=%v after=%v", beforeCfg, afterCfg)
+		}
+		beforeRouting, _ := beforeCfg["routing"].(map[string]any)
+		afterRouting, _ := afterCfg["routing"].(map[string]any)
+		if !reflect.DeepEqual(beforeRouting["domainStrategy"], afterRouting["domainStrategy"]) ||
+			!reflect.DeepEqual(beforeRouting["balancers"], afterRouting["balancers"]) {
+			t.Fatalf("unrelated routing fields changed: before=%v after=%v", beforeRouting, afterRouting)
+		}
+		rules := routingRulesFromTemplate(t, newTemplate)
+		named, multi := false, false
+		for _, rule := range rules {
+			tags := readInboundTags(rule["inboundTag"])
+			if slices.Contains(tags, "renamed-200") {
+				named = true
+				if slices.Contains(tags, "api") {
+					multi = true
+				}
+			}
+		}
+		if !named || !multi {
+			t.Fatalf("renamed rule tags missing: %+v", rules)
+		}
+		outbounds := outboundsFromCfg(afterCfg)
+		loopback := outbounds[1].(map[string]any)["settings"].(map[string]any)
+		if loopback["inboundTag"] != "renamed-200" {
+			t.Fatalf("loopback inboundTag = %v", loopback["inboundTag"])
+		}
+		if !reflect.DeepEqual(outbounds[0].(map[string]any)["settings"], outboundsFromCfg(beforeCfg)[0].(map[string]any)["settings"]) {
+			t.Fatal("unrelated outbound settings changed")
+		}
+	})
+}
+
+func TestChangeInboundTagRejectsEnabledAndSidecar(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*model.Inbound)
+		want   error
+		reason string
+	}{
+		{
+			name:   "enabled",
+			mutate: func(ib *model.Inbound) { ib.Enable = true },
+			want:   ErrInboundTagEnabled,
+			reason: inboundTagReasonEnabled,
+		},
+		{
+			name:   "sidecar",
+			mutate: func(ib *model.Inbound) { ib.Protocol = model.MTProto },
+			want:   ErrInboundTagProtocolUnsupported,
+			reason: inboundTagReasonSidecar,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			initInboundTagTestDB(t)
-			ib := tagTestInbound(t, 1, 200, "in-200-tcp")
-			ib.Enable = enabled
-			ib.Up, ib.Down, ib.Total = 11, 22, 33
-			ib.ExpiryTime = 1234
-			ib.OriginNodeGuid = "origin-guid"
-			ib.ShareAddrStrategy = "custom"
-			ib.ShareAddr = "edge.example.com"
-			ib.SubSortIndex = 7
+			ib := tagTestInbound(t, 1, 315, "in-315-tcp")
+			tc.mutate(ib)
 			if err := database.GetDB().Save(ib).Error; err != nil {
-				t.Fatalf("set inbound fields: %v", err)
+				t.Fatalf("save inbound: %v", err)
 			}
 			seedXrayTemplate(t, tagTemplate(ib.Tag))
-
-			client := &model.ClientRecord{Email: "tag-client@example.test", UUID: "11111111-1111-1111-1111-111111111111", Enable: true}
-			if err := database.GetDB().Create(client).Error; err != nil {
-				t.Fatalf("create client: %v", err)
-			}
-			if err := database.GetDB().Create(&model.ClientInbound{ClientId: client.Id, InboundId: ib.Id}).Error; err != nil {
-				t.Fatalf("link client: %v", err)
-			}
-			traffic := &xray.ClientTraffic{InboundId: ib.Id, Email: client.Email, Enable: true, Up: 44, Down: 55}
-			if err := database.GetDB().Create(traffic).Error; err != nil {
-				t.Fatalf("create client traffic: %v", err)
-			}
-
-			var before model.Inbound
-			if err := database.GetDB().First(&before, ib.Id).Error; err != nil {
-				t.Fatalf("read before: %v", err)
-			}
 			oldTemplate := readStoredTemplate(t)
-			needRestart, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, before.Tag, "renamed-200")
+			epochBefore, revocationsBefore := xrayState.currentBuildState()
+			hadPendingRestart := pendingXrayRestart.Load() != nil
+
+			check, err := (&InboundService{}).CheckTagChange(1, ib.Id, "renamed-315")
 			if err != nil {
-				t.Fatalf("ChangeInboundTag: %v", err)
+				t.Fatalf("CheckTagChange: %v", err)
 			}
-			if !needRestart {
-				t.Fatal("rename with routing/loopback references must request a restart")
+			if check.Valid || check.Reason != tc.reason {
+				t.Fatalf("preview = %+v, want reason %q", check, tc.reason)
 			}
-
-			var after model.Inbound
-			if err := database.GetDB().First(&after, ib.Id).Error; err != nil {
-				t.Fatalf("read after: %v", err)
+			if _, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-315"); !errors.Is(err, tc.want) {
+				t.Fatalf("rename err = %v, want %v", err, tc.want)
 			}
-			if after.Tag != "renamed-200" {
-				t.Fatalf("tag = %q, want renamed-200", after.Tag)
+			var stored model.Inbound
+			if err := database.GetDB().First(&stored, ib.Id).Error; err != nil {
+				t.Fatalf("reload: %v", err)
 			}
-			if after.Id != before.Id || after.UserId != before.UserId || after.Up != 11 || after.Down != 22 ||
-				after.Total != 33 || after.Remark != before.Remark || after.SubSortIndex != 7 ||
-				after.Enable != enabled || after.ExpiryTime != 1234 || after.TrafficReset != before.TrafficReset ||
-				after.TrafficResetDay != before.TrafficResetDay || after.LastTrafficResetTime != before.LastTrafficResetTime ||
-				after.Listen != before.Listen || after.Port != before.Port || after.Protocol != before.Protocol ||
-				after.Settings != before.Settings || after.StreamSettings != before.StreamSettings ||
-				after.Sniffing != before.Sniffing || after.ShareAddrStrategy != "custom" ||
-				after.ShareAddr != "edge.example.com" || after.OriginNodeGuid != "origin-guid" {
-				t.Fatalf("unrelated inbound fields changed: before=%+v after=%+v", before, after)
+			if stored.Tag != ib.Tag {
+				t.Fatalf("tag changed to %q", stored.Tag)
 			}
-
-			var links int64
-			if err := database.GetDB().Model(&model.ClientInbound{}).Where("inbound_id = ?", ib.Id).Count(&links).Error; err != nil {
-				t.Fatalf("count client links: %v", err)
+			if got := readStoredTemplate(t); got != oldTemplate {
+				t.Fatal("template changed for an unsupported rename")
 			}
-			if links != 1 {
-				t.Fatalf("client links = %d, want 1", links)
+			if epochAfter, revocationsAfter := xrayState.currentBuildState(); epochAfter != epochBefore ||
+				revocationsAfter != revocationsBefore {
+				t.Fatal("unsupported rename changed the Xray lifecycle epoch")
 			}
-			var storedClient model.ClientRecord
-			if err := database.GetDB().First(&storedClient, client.Id).Error; err != nil || storedClient.Email != client.Email {
-				t.Fatalf("client membership changed: %+v %v", storedClient, err)
-			}
-			var storedTraffic xray.ClientTraffic
-			if err := database.GetDB().First(&storedTraffic, traffic.Id).Error; err != nil {
-				t.Fatalf("read client traffic: %v", err)
-			}
-			if storedTraffic.Up != 44 || storedTraffic.Down != 55 {
-				t.Fatalf("client usage changed: up=%d down=%d", storedTraffic.Up, storedTraffic.Down)
-			}
-
-			newTemplate := readStoredTemplate(t)
-			beforeCfg, afterCfg := mustJSONMap(t, oldTemplate), mustJSONMap(t, newTemplate)
-			if !reflect.DeepEqual(beforeCfg["log"], afterCfg["log"]) ||
-				!reflect.DeepEqual(beforeCfg["dns"], afterCfg["dns"]) {
-				t.Fatalf("unrelated template fields changed: before=%v after=%v", beforeCfg, afterCfg)
-			}
-			beforeRouting, _ := beforeCfg["routing"].(map[string]any)
-			afterRouting, _ := afterCfg["routing"].(map[string]any)
-			if !reflect.DeepEqual(beforeRouting["domainStrategy"], afterRouting["domainStrategy"]) ||
-				!reflect.DeepEqual(beforeRouting["balancers"], afterRouting["balancers"]) {
-				t.Fatalf("unrelated routing fields changed: before=%v after=%v", beforeRouting, afterRouting)
-			}
-			rules := routingRulesFromTemplate(t, newTemplate)
-			if got := readInboundTags(rules[0]["inboundTag"]); !reflect.DeepEqual(got, []string{"renamed-200"}) {
-				t.Fatalf("rule 0 tags = %v", got)
-			}
-			if got := readInboundTags(rules[1]["inboundTag"]); !reflect.DeepEqual(got, []string{"api", "renamed-200"}) {
-				t.Fatalf("rule 1 tags = %v", got)
-			}
-			outbounds := outboundsFromCfg(afterCfg)
-			loopback := outbounds[1].(map[string]any)["settings"].(map[string]any)
-			if loopback["inboundTag"] != "renamed-200" {
-				t.Fatalf("loopback inboundTag = %v", loopback["inboundTag"])
-			}
-			if !reflect.DeepEqual(outbounds[0].(map[string]any)["settings"], outboundsFromCfg(beforeCfg)[0].(map[string]any)["settings"]) {
-				t.Fatal("unrelated outbound settings changed")
+			if (pendingXrayRestart.Load() != nil) != hadPendingRestart {
+				t.Fatal("unsupported rename changed the pending restart state")
 			}
 		})
 	}
@@ -442,6 +537,7 @@ func TestChangeInboundTagPreservesConcurrentUnrelatedEdit(t *testing.T) {
 func TestChangeInboundTagRespectsMoveFence(t *testing.T) {
 	initInboundTagTestDB(t)
 	ib := tagTestInbound(t, 1, 305, "in-305-tcp")
+	seedXrayTemplate(t, tagTemplate(ib.Tag))
 	job := model.InboundMoveJob{
 		OperationID:       "00000000-0000-0000-0000-000000000305",
 		InboundID:         ib.Id,
@@ -508,26 +604,199 @@ func TestChangeInboundTagRejectsReservedTemplateTag(t *testing.T) {
 func TestChangeInboundTagInvalidatesCachesAndLifecycle(t *testing.T) {
 	initInboundTagTestDB(t)
 	ib := tagTestInbound(t, 1, 312, "in-312-tcp")
-	if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("enable", true).Error; err != nil {
-		t.Fatal(err)
-	}
 	seedXrayTemplate(t, `{"inbounds":[],"outbounds":[{"tag":"direct","protocol":"freedom"}],"routing":{"rules":[]}}`)
 	var invalidations int
 	release := RegisterSubDataInvalidator(func() { invalidations++ })
 	t.Cleanup(release)
 	epochBefore, _ := xrayState.currentBuildState()
+	hadPendingRestart := pendingXrayRestart.Load() != nil
 	needRestart, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-312")
 	if err != nil {
 		t.Fatalf("ChangeInboundTag: %v", err)
 	}
-	if !needRestart {
-		t.Fatal("enabled inbound rename must request a restart")
+	if needRestart {
+		t.Fatal("disabled inbound without references must not request a restart")
 	}
 	if invalidations == 0 {
 		t.Fatal("rename did not invalidate subscription data")
 	}
-	if epochAfter, _ := xrayState.currentBuildState(); epochAfter != epochBefore+1 {
-		t.Fatalf("config epoch = %d, want %d", epochAfter, epochBefore+1)
+	if epochAfter, _ := xrayState.currentBuildState(); epochAfter != epochBefore {
+		t.Fatalf("config epoch = %d, want unchanged %d", epochAfter, epochBefore)
+	}
+	if (pendingXrayRestart.Load() != nil) != hadPendingRestart {
+		t.Fatal("rename changed the pending restart state without a runtime change")
+	}
+}
+
+func TestChangeInboundTagRejectsInvalidPreparedTemplate(t *testing.T) {
+	initInboundTagTestDB(t)
+	ib := tagTestInbound(t, 1, 313, "in-313-tcp")
+	template := fmt.Sprintf(`{"inbounds":[{"tag":"hy","port":18446,"protocol":"hysteria","settings":{"version":2,"clients":[]},"streamSettings":%s}],"routing":{"rules":[{"type":"field","inboundTag":["%s"],"outboundTag":"direct"}]},"outbounds":[{"protocol":"freedom","tag":"direct"}]}`, hysteriaSalamanderStream(t, ""), ib.Tag)
+	seedXrayTemplate(t, template)
+	epochBefore, revocationsBefore := xrayState.currentBuildState()
+	hadPendingRestart := pendingXrayRestart.Load() != nil
+	if _, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-313"); err == nil ||
+		!strings.Contains(err.Error(), "salamander finalmask password must be at least 4 bytes") {
+		t.Fatalf("rename err = %v, want the CheckXrayConfig rejection", err)
+	}
+	var stored model.Inbound
+	if err := database.GetDB().First(&stored, ib.Id).Error; err != nil || stored.Tag != ib.Tag {
+		t.Fatalf("tag changed after failed validation: %q %v", stored.Tag, err)
+	}
+	if got := readStoredTemplate(t); got != template {
+		t.Fatal("template changed after failed validation")
+	}
+	if epochAfter, revocationsAfter := xrayState.currentBuildState(); epochAfter != epochBefore ||
+		revocationsAfter != revocationsBefore {
+		t.Fatal("failed validation changed the Xray lifecycle epoch")
+	}
+	if (pendingXrayRestart.Load() != nil) != hadPendingRestart {
+		t.Fatal("failed validation changed the pending restart state")
+	}
+}
+
+func TestChangeInboundTagRejectsAccountingGateFailure(t *testing.T) {
+	initInboundTagTestDB(t)
+	RegisterTrafficAccountingGate(tagTestGate{pauseErr: errors.New("traffic poll is busy")})
+	t.Cleanup(func() { RegisterTrafficAccountingGate(tagTestGate{}) })
+	ib := tagTestInbound(t, 1, 314, "in-314-tcp")
+	seedXrayTemplate(t, tagTemplate(ib.Tag))
+	oldTemplate := readStoredTemplate(t)
+	epochBefore, _ := xrayState.currentBuildState()
+	if _, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-314"); !errors.Is(err, ErrInboundTagAccountingBusy) {
+		t.Fatalf("rename err = %v, want ErrInboundTagAccountingBusy", err)
+	}
+	var stored model.Inbound
+	if err := database.GetDB().First(&stored, ib.Id).Error; err != nil || stored.Tag != ib.Tag {
+		t.Fatalf("tag changed despite gate failure: %q %v", stored.Tag, err)
+	}
+	if got := readStoredTemplate(t); got != oldTemplate {
+		t.Fatal("template changed despite gate failure")
+	}
+	if epochAfter, _ := xrayState.currentBuildState(); epochAfter != epochBefore {
+		t.Fatal("gate failure changed the Xray lifecycle epoch")
+	}
+}
+
+func TestChangeInboundTagRejectsLiveRuntimeTag(t *testing.T) {
+	initInboundTagTestDB(t)
+	ib := tagTestInbound(t, 1, 317, "in-317-tcp")
+	seedXrayTemplate(t, tagTemplate(ib.Tag))
+	previous := liveInboundTagsForRename
+	liveInboundTagsForRename = func(context.Context) (map[string]struct{}, error) {
+		return map[string]struct{}{ib.Tag: {}}, nil
+	}
+	t.Cleanup(func() { liveInboundTagsForRename = previous })
+	epochBefore, _ := xrayState.currentBuildState()
+	if _, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-317"); !errors.Is(err, ErrInboundTagRuntimeActive) {
+		t.Fatalf("rename err = %v, want ErrInboundTagRuntimeActive", err)
+	}
+	var stored model.Inbound
+	if err := database.GetDB().First(&stored, ib.Id).Error; err != nil || stored.Tag != ib.Tag {
+		t.Fatalf("tag changed while live: %q %v", stored.Tag, err)
+	}
+	if epochAfter, _ := xrayState.currentBuildState(); epochAfter != epochBefore {
+		t.Fatal("live-tag rejection changed the Xray lifecycle epoch")
+	}
+}
+
+func TestChangeInboundTagPausesAndResumesAccounting(t *testing.T) {
+	initInboundTagTestDB(t)
+	var paused, resumed int
+	RegisterTrafficAccountingGate(recordingTagGate{paused: &paused, resumed: &resumed})
+	t.Cleanup(func() { RegisterTrafficAccountingGate(tagTestGate{}) })
+	ib := tagTestInbound(t, 1, 318, "in-318-tcp")
+	seedXrayTemplate(t, tagTemplate(ib.Tag))
+	if _, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-318"); err != nil {
+		t.Fatalf("ChangeInboundTag: %v", err)
+	}
+	if paused != 1 || resumed != 1 {
+		t.Fatalf("accounting gate pause/resume = %d/%d, want 1/1", paused, resumed)
+	}
+}
+
+func TestChangeInboundTagRetriesInterleavedAutomaticRewrite(t *testing.T) {
+	initInboundTagTestDB(t)
+	db := database.GetDB()
+	if err := db.Where("key = ?", xrayTemplateSettingKey).Delete(&model.Setting{}).Error; err != nil {
+		t.Fatalf("delete template setting: %v", err)
+	}
+	InvalidateSettingKey(xrayTemplateSettingKey)
+	ib := tagTestInbound(t, 1, 316, "in-316-tcp")
+	autoTemplate := fmt.Sprintf(`{"log":{"loglevel":"debug"},"routing":{"rules":[{"type":"field","inboundTag":["%s","auto-old"],"outboundTag":"direct"}]},"outbounds":[{"tag":"direct","protocol":"freedom","settings":{"auto":true}}]}`, ib.Tag)
+	previousDefault := defaultValueMap[xrayTemplateSettingKey]
+	defaultValueMap[xrayTemplateSettingKey] = autoTemplate
+	t.Cleanup(func() { defaultValueMap[xrayTemplateSettingKey] = previousDefault })
+	fired := false
+	previousHook := beforeXrayTemplateCAS
+	beforeXrayTemplateCAS = func() {
+		if fired {
+			return
+		}
+		fired = true
+		if err := (&SettingService{}).saveSetting(xrayTemplateSettingKey, autoTemplate); err != nil {
+			t.Fatalf("seed interleaved template: %v", err)
+		}
+		if _, err := (&XraySettingService{}).PropagateInboundTagRename("auto-old", "auto-new"); err != nil {
+			t.Fatalf("interleaved automatic rewrite: %v", err)
+		}
+	}
+	t.Cleanup(func() { beforeXrayTemplateCAS = previousHook })
+
+	if _, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-316"); err != nil {
+		t.Fatalf("ChangeInboundTag: %v", err)
+	}
+	var stored model.Inbound
+	if err := db.First(&stored, ib.Id).Error; err != nil || stored.Tag != "renamed-316" {
+		t.Fatalf("stored tag = %q, %v", stored.Tag, err)
+	}
+	template := readStoredTemplate(t)
+	rules := routingRulesFromTemplate(t, template)
+	found := false
+	for _, rule := range rules {
+		tags := readInboundTags(rule["inboundTag"])
+		if slices.Contains(tags, "renamed-316") && slices.Contains(tags, "auto-new") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("interleaved rule tags = %+v", rules)
+	}
+	cfg := mustJSONMap(t, template)
+	if !reflect.DeepEqual(cfg["log"], map[string]any{"loglevel": "debug"}) {
+		t.Fatalf("automatic writer's log field was lost: %v", cfg["log"])
+	}
+	settings := outboundsFromCfg(cfg)[0].(map[string]any)["settings"]
+	if !reflect.DeepEqual(settings, map[string]any{"auto": true}) {
+		t.Fatalf("automatic writer's outbound settings were lost: %v", settings)
+	}
+}
+
+func TestChangeInboundTagOldTagReuseMapsToNewInbound(t *testing.T) {
+	initInboundTagTestDB(t)
+	ib := tagTestInbound(t, 1, 319, "in-319-tcp")
+	seedXrayTemplate(t, tagTemplate(ib.Tag))
+	if _, err := (&InboundService{}).ChangeInboundTag(1, ib.Id, ib.Tag, "renamed-319"); err != nil {
+		t.Fatalf("ChangeInboundTag: %v", err)
+	}
+	reused := tagTestInbound(t, 1, 320, ib.Tag)
+	if _, _, err := (&InboundService{}).AddXrayTrafficBatch("reuse-batch", []*xray.Traffic{
+		{IsInbound: true, Tag: ib.Tag, Up: 5, Down: 6},
+	}, nil); err != nil {
+		t.Fatalf("AddXrayTrafficBatch: %v", err)
+	}
+	var renamed, replacement model.Inbound
+	if err := database.GetDB().First(&renamed, ib.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().First(&replacement, reused.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Up != 0 || renamed.Down != 0 {
+		t.Fatalf("old inbound received reused-tag traffic: up %d down %d", renamed.Up, renamed.Down)
+	}
+	if replacement.Up != 5 || replacement.Down != 6 {
+		t.Fatalf("reused tag traffic = up %d down %d, want 5/6", replacement.Up, replacement.Down)
 	}
 }
 
@@ -615,6 +884,8 @@ func TestChangeInboundTagPostgres(t *testing.T) {
 	t.Setenv("XUI_DB_DSN", scoped)
 	t.Setenv("XUI_DB_FOLDER", t.TempDir())
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "pg.db"))
+	RegisterTrafficAccountingGate(tagTestGate{})
+	t.Cleanup(func() { RegisterTrafficAccountingGate(nil) })
 	prevMgr := runtime.GetManager()
 	runtime.SetManager(runtime.NewManager(runtime.LocalDeps{
 		APIPort:        func() int { return 0 },
@@ -633,7 +904,13 @@ func TestChangeInboundTagPostgres(t *testing.T) {
 	}
 	template := readStoredTemplate(t)
 	rules := routingRulesFromTemplate(t, template)
-	if got := readInboundTags(rules[0]["inboundTag"]); !reflect.DeepEqual(got, []string{"renamed-310"}) {
-		t.Fatalf("rule tags = %v", got)
+	found := false
+	for _, rule := range rules {
+		if slices.Contains(readInboundTags(rule["inboundTag"]), "renamed-310") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("rule tags = %+v", rules)
 	}
 }

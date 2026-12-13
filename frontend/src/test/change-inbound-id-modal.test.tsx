@@ -65,9 +65,13 @@ function mockCheck(handler: () => Promise<Msg<InboundTagChangeCheck>>) {
   });
 }
 
-function renderModal(initial = targetInbound()) {
+function renderModal(
+  initial = targetInbound(),
+  onSaved: () => void | Promise<void> = () => Promise.resolve(),
+) {
   const control = {} as ModalControl;
-  const saved = vi.fn(() => Promise.resolve());
+  const closed = vi.fn();
+  const saved = vi.fn(onSaved);
   function Harness() {
     const [open, setOpen] = useState(true);
     const [target, setTarget] = useState(initial);
@@ -77,13 +81,16 @@ function renderModal(initial = targetInbound()) {
       <ChangeInboundIdModal
         open={open}
         dbInbound={target}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          closed();
+          setOpen(false);
+        }}
         onSaved={saved}
       />
     );
   }
   renderWithProviders(<Harness />);
-  return { control, saved };
+  return { control, saved, closed };
 }
 
 async function input() {
@@ -246,7 +253,7 @@ describe('ChangeInboundIdModal', () => {
         return Promise.resolve(new Msg(true, '', checkResult({ routingRefs: 1 })));
       return submit.promise;
     });
-    const { saved } = renderModal();
+    const { saved, closed } = renderModal();
     const field = await input();
 
     fireEvent.change(field, { target: { value: 'renamed-443' } });
@@ -270,6 +277,39 @@ describe('ChangeInboundIdModal', () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(closed).toHaveBeenCalledTimes(1);
     expect(submitCalls).toHaveLength(1);
+  });
+
+  it('does not close a stale request after a deferred refresh', async () => {
+    const submit = deferred<Msg<unknown>>();
+    const refresh = deferred<void>();
+    mockCheck(() => Promise.resolve(new Msg(true, '', checkResult())));
+    post.mockImplementation((url: string) => {
+      if (url === CHECK_URL) return Promise.resolve(new Msg(true, '', checkResult()));
+      return submit.promise;
+    });
+    const { control, saved, closed } = renderModal(targetInbound(), () => refresh.promise);
+    const field = await input();
+
+    fireEvent.change(field, { target: { value: 'renamed-443' } });
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await act(async () => {
+      submit.resolve(new Msg(true, '', {}));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+
+    act(() => control.setOpen(false));
+    await act(async () => {
+      refresh.resolve();
+      await Promise.resolve();
+    });
+    expect(closed).not.toHaveBeenCalled();
   });
 });

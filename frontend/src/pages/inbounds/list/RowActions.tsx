@@ -27,6 +27,16 @@ interface RowActionsMenuProps {
   canMove?: boolean;
 }
 
+const SIDECAR_PROTOCOLS = new Set(['mtproto', 'tuic', 'amneziawg']);
+
+function supportsTagRename(record: DBInboundRecord): boolean {
+  return (
+    record.nodeId == null &&
+    !record.enable &&
+    !SIDECAR_PROTOCOLS.has(String(record.protocol ?? '').toLowerCase())
+  );
+}
+
 export function buildRowActionsMenu({
   record,
   subEnable,
@@ -46,7 +56,7 @@ export function buildRowActionsMenu({
   if (isMobile) {
     items.push({ key: 'edit', icon: <EditOutlined aria-hidden />, label: t('edit') });
   }
-  if (record.nodeId == null) {
+  if (supportsTagRename(record)) {
     items.push({
       key: 'changeId',
       icon: <SwapOutlined aria-hidden />,

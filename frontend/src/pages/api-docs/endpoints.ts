@@ -562,7 +562,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/checkTag',
         summary:
-          'Pre-flight check for changing an inbound’s ID (tag): reports whether the target is usable and how many routing rules and loopback outbounds a rename would rewrite. Writes nothing and is local-panel only.',
+          'Pre-flight check for changing an inactive local inbound’s ID (tag): reports whether the target is usable and how many routing rules and loopback outbounds a rename would rewrite. Writes nothing. Enabled, node-hosted and sidecar inbounds are unsupported.',
         body: '{\n  "inboundId": 1,\n  "newTag": "in-8443-tcp"\n}',
         response:
           '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "loopbackRefs": 1\n  }\n}',
@@ -571,7 +571,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/changeTag/:id',
         summary:
-          'Safely rename a local inbound’s ID (tag). Rewrites routing rules and loopback outbounds that point at the old tag in the same transaction and flags an xray restart when the runtime changes. Node-hosted inbounds are rejected.',
+          'Safely rename an inactive local inbound’s ID (tag). Drains outstanding traffic first, then rewrites routing rules and loopback outbounds that point at the old tag in the same transaction and flags an xray restart when the template changes. Enabled, node-hosted and sidecar inbounds are rejected.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
         body: '{\n  "expectedOldTag": "in-443-tcp",\n  "newTag": "in-8443-tcp"\n}',
       },

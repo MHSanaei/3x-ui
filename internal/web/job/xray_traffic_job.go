@@ -31,6 +31,8 @@ type XrayTrafficJob struct {
 	clockFn         func() time.Time
 }
 
+var _ service.TrafficAccountingGate = (*XrayTrafficJob)(nil)
+
 type xrayTrafficSample struct {
 	id          string
 	core        *xray.Process
@@ -168,6 +170,33 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 	}
 	j.applyTrafficMaintenance(restart, disabled)
 	return sample.id, nil
+}
+
+// PauseAndDrain commits any pending sample and holds the poll lock until the
+// returned resume runs, so a rename cannot race a sample carrying the old tag.
+func (j *XrayTrafficJob) PauseAndDrain() (func(), error) {
+	j.runMu.Lock()
+	drain := func() error {
+		_, needRestart, clientsDisabled, err := j.persistTrafficSample(j.xrayService.GetXrayTrafficWithProcess, nil)
+		if err != nil {
+			return err
+		}
+		j.applyTrafficMaintenance(needRestart, clientsDisabled)
+		return nil
+	}
+	if j.pending != nil {
+		if err := drain(); err != nil {
+			j.runMu.Unlock()
+			return nil, err
+		}
+	}
+	if j.xrayService.IsXrayRunning() {
+		if err := drain(); err != nil {
+			j.runMu.Unlock()
+			return nil, err
+		}
+	}
+	return j.runMu.Unlock, nil
 }
 
 func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bool) {
