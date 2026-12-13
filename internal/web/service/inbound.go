@@ -2459,6 +2459,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 
 	needRestart := false
 	var xrayConfigChanged bool
+	var revokesAccess bool
 	var postCommitApply func()
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
@@ -2687,6 +2688,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					}
 					if err2 := rt.DelInbound(context.Background(), &oldSnapshot); err2 == nil {
 						logger.Debug("Old inbound deleted on", rt.Name(), ":", tag)
+					} else if runtimeInbound == nil && !strings.Contains(err2.Error(), "not found") {
+						logger.Debug("Unable to delete disabled inbound on", rt.Name(), ":", err2)
+						needRestart = true
 					}
 					if runtimeInbound == nil {
 						return
@@ -2738,6 +2742,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			needRestart = true
 		}
 		xrayConfigChanged = fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&running, oldInbound, storedClients, newClients)
+		revokesAccess = inboundUpdateRevokesAccess(&running, oldInbound, storedClients, newClients)
 		return nil
 	})
 	if txErr != nil {
@@ -2749,6 +2754,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	}
 	if postCommitApply != nil {
 		postCommitApply()
+	}
+	if revokesAccess && needRestart {
+		noteLocalXrayRevocation(oldInbound)
 	}
 	// After the rename is committed, point any routing rules / loopback outbounds
 	// in xrayTemplateConfig at the new tag (oldInbound.Tag now holds the resolved
@@ -2762,6 +2770,46 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 	}
 	return inbound, needRestart, nil
+}
+
+func inboundUpdateRevokesAccess(before, after *model.Inbound, beforeClients, afterClients []model.Client) bool {
+	if !before.Enable {
+		return false
+	}
+	if !after.Enable || before.Protocol != after.Protocol {
+		return true
+	}
+	nextByEmail := make(map[string]*model.Client, len(afterClients))
+	for i := range afterClients {
+		if key := strings.ToLower(strings.TrimSpace(afterClients[i].Email)); key != "" {
+			nextByEmail[key] = &afterClients[i]
+		}
+	}
+	for i := range beforeClients {
+		oldC := &beforeClients[i]
+		if !oldC.Enable {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(oldC.Email))
+		if key == "" {
+			matched := false
+			for j := range afterClients {
+				if !clientEditRevokesAccess(oldC, &afterClients[j]) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return true
+			}
+			continue
+		}
+		newC, ok := nextByEmail[key]
+		if !ok || clientEditRevokesAccess(oldC, newC) {
+			return true
+		}
+	}
+	return false
 }
 
 func inboundXrayConfigChanged(before, after *model.Inbound, beforeClients, afterClients []model.Client) bool {

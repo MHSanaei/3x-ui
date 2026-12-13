@@ -1460,6 +1460,63 @@ func TestFailedLocalRevocationLiftsBuildCooldownAndRevokesCredential(t *testing.
 				t.Fatal("newer revocation was not cleared after convergence")
 			}
 
+			// 9. Full FromNodeSync UpdateInbound client removal survives repeated build failure while cosmetic edit does not mark revocation.
+			_ = addLiveClient("sync-remove@fixture", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+			syncSvc := &InboundService{FromNodeSync: true}
+			var syncRow model.Inbound
+			if err := db.First(&syncRow, inbound.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			syncRow.Remark = "sync-cosmetic-remark"
+			if _, _, err := syncSvc.UpdateInbound(&syncRow); err != nil {
+				t.Fatalf("cosmetic FromNodeSync UpdateInbound: %v", err)
+			}
+			if xrayState.hasUnresolvedRevocation(currentXrayProcess()) {
+				t.Fatal("cosmetic FromNodeSync UpdateInbound marked unresolved revocation")
+			}
+
+			if err := db.First(&syncRow, inbound.Id).Error; err != nil {
+				t.Fatal(err)
+			}
+			syncClients, err := ParseInboundSettingsClients(syncRow.Settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keptClients := make([]model.Client, 0, len(syncClients))
+			for _, c := range syncClients {
+				if c.Email != "sync-remove@fixture" {
+					keptClients = append(keptClients, c)
+				}
+			}
+			syncRow.Settings = clientsSettings(t, keptClients)
+			_, needRestart, err = syncSvc.UpdateInbound(&syncRow)
+			if err != nil || !needRestart {
+				t.Fatalf("FromNodeSync UpdateInbound revoke = (needRestart=%v, err=%v), want (true, nil)", needRestart, err)
+			}
+			if !xrayState.hasUnresolvedRevocation(currentXrayProcess()) {
+				t.Fatal("FromNodeSync UpdateInbound revocation fallback did not mark unresolved revocation")
+			}
+			xraySvc.SetToNeedReconcile()
+			failDB.Store(true)
+			xraySvc.ApplyPendingRestart()
+			failDB.Store(false)
+			xrayState.mu.RLock()
+			syncBF := xrayState.buildFailure
+			xrayState.mu.RUnlock()
+			if syncBF == nil || !xrayNow().Before(syncBF.retryAt) {
+				t.Fatalf("expected active cooldown after failed build, got %+v", syncBF)
+			}
+			if !configHasSubstring(currentXrayProcess().GetConfig(), "sync-remove@fixture") {
+				t.Fatal("failed build unexpectedly removed sync-remove@fixture")
+			}
+			xraySvc.ApplyPendingRestart()
+			if configHasSubstring(currentXrayProcess().GetConfig(), "sync-remove@fixture") {
+				t.Fatal("FromNodeSync UpdateInbound revocation waited behind active build cooldown")
+			}
+			if xrayState.hasUnresolvedRevocation(currentXrayProcess()) {
+				t.Fatal("FromNodeSync revocation obligation was not cleared after convergence")
+			}
+
 			// trafficDisableInbound failure lifts cooldown and removes the disabled inbound from running config.
 			if err := db.Model(&model.Inbound{}).Where("id = ?", inbound.Id).Update("enable", false).Error; err != nil {
 				t.Fatal(err)
