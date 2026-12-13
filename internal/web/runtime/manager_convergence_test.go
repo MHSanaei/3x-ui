@@ -68,6 +68,7 @@ func TestManagerRemoteForIdentityFields(t *testing.T) {
 		{"remark does not churn", func(n *model.Node) { n.Remark = "new remark" }, false},
 		{"status does not churn", func(n *model.Node) { n.Status = "offline" }, false},
 		{"metrics do not churn", func(n *model.Node) { n.InboundCount = 99 }, false},
+		{"observed panel GUID", func(n *model.Node) { n.Guid = "verified-panel" }, true},
 		{"scheme", func(n *model.Node) { n.Scheme = "http" }, true},
 		{"address", func(n *model.Node) { n.Address = "other.example.com" }, true},
 		{"port", func(n *model.Node) { n.Port = 8443 }, true},

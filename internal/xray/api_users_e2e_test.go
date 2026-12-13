@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -48,7 +49,7 @@ func (c *e2eCore) alive() bool {
 // startE2ECore boots xray-core with the given inbounds plus the api inbound the
 // panel talks through, and returns a connected client. Skips unless
 // XRAY_E2E_BINARY points at an xray built from the version go.mod pins.
-func startE2ECore(t *testing.T, inbounds []any) *e2eCore {
+func startE2ECore(t *testing.T, inbounds []any, customize ...func(map[string]any)) *e2eCore {
 	t.Helper()
 	bin := os.Getenv("XRAY_E2E_BINARY")
 	if bin == "" {
@@ -91,6 +92,9 @@ func startE2ECore(t *testing.T, inbounds []any) *e2eCore {
 			"system": map[string]any{"statsInboundUplink": true, "statsInboundDownlink": true},
 		},
 		"stats": map[string]any{},
+	}
+	for _, apply := range customize {
+		apply(cfg)
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -153,7 +157,7 @@ func panelUser(email string, fields map[string]any) map[string]any {
 
 // TestXrayAPI_E2E_Users runs the panel's add/remove user surface against a live
 // core for every protocol it builds accounts for, pinning the error texts
-// IsUserExistsErr, IsMissingHandlerErr and IsMissingUserErr match on.
+// IsUserExistsErr, UserRemovalConfirmed and IsMissingUserErr match on.
 func TestXrayAPI_E2E_Users(t *testing.T) {
 	c := startE2ECore(t, []any{
 		map[string]any{
@@ -246,18 +250,27 @@ func TestXrayAPI_E2E_Users(t *testing.T) {
 				}
 			}
 
+			if present, err := c.api.HasInboundUser(t.Context(), email); err != nil || !present {
+				t.Fatalf("runtime presence before removal: %v, %v", present, err)
+			}
 			if err := c.api.RemoveUser(tt.tag, email); err != nil {
 				t.Fatalf("RemoveUser: %v", err)
+			}
+			if present, err := c.api.HasInboundUser(t.Context(), email); err != nil || present {
+				t.Fatalf("runtime presence after removal: %v, %v", present, err)
 			}
 			err := c.api.RemoveUser(tt.tag, email)
 			if err == nil {
 				t.Fatal("the user is still registered after RemoveUser")
 			}
-			if !IsMissingHandlerErr(err) {
-				t.Fatalf("missing-user error not matched by IsMissingHandlerErr: %q", err)
-			}
 			if !IsMissingUserErr(err) {
 				t.Fatalf("missing-user error not matched by IsMissingUserErr: %q", err)
+			}
+			if !UserRemovalConfirmed(err) {
+				t.Fatalf("missing-user error not confirmed by UserRemovalConfirmed: %q", err)
+			}
+			if HandlerRemovalConfirmed(err) {
+				t.Fatalf("missing-user error must not read as handler absence: %q", err)
 			}
 		})
 	}
@@ -267,15 +280,15 @@ func TestXrayAPI_E2E_Users(t *testing.T) {
 		if err == nil {
 			t.Fatal("AddUser on an unknown tag must fail")
 		}
-		if !IsMissingHandlerErr(err) {
-			t.Fatalf("unknown-tag error not matched by IsMissingHandlerErr: %q", err)
+		if !UserRemovalConfirmed(err) || IsMissingUserErr(err) {
+			t.Fatalf("AddUser on unknown tag did not identify the missing handler: %q", err)
 		}
 		err = c.api.RemoveUser("no-such-tag", "e2e-ghost")
 		if err == nil {
 			t.Fatal("RemoveUser on an unknown tag must fail")
 		}
-		if IsMissingUserErr(err) {
-			t.Fatalf("a missing handler must not read as a missing user: %q", err)
+		if !UserRemovalConfirmed(err) || IsMissingUserErr(err) {
+			t.Fatalf("missing handler must confirm user absence with a distinct diagnostic: %q", err)
 		}
 	})
 }
@@ -374,8 +387,61 @@ func TestXrayAPI_E2E_ShadowsocksAddIsIdempotent(t *testing.T) {
 	if err == nil {
 		t.Fatal("a second registration survived removal: a disabled client would keep connecting")
 	}
-	if !IsMissingHandlerErr(err) {
-		t.Fatalf("missing-user error not matched by IsMissingHandlerErr: %q", err)
+	if !UserRemovalConfirmed(err) {
+		t.Fatalf("missing-user error not confirmed by UserRemovalConfirmed: %q", err)
+	}
+}
+
+func TestXrayAPI_E2E_BoundVLESSRemnant(t *testing.T) {
+	const email = "bound-runtime@example.test"
+	const original = "b831381d-6324-4d53-ad4f-8cda48b30812"
+	const replacement = "b831381d-6324-4d53-ad4f-8cda48b30822"
+	inbound := func(tag, id string) map[string]any {
+		return map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "vless", "tag": tag,
+			"settings": map[string]any{"decryption": "none", "clients": []any{
+				map[string]any{"email": email, "id": id},
+			}},
+		}
+	}
+	c := startE2ECore(t, []any{
+		map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "tunnel", "tag": "unrelated-tunnel",
+			"settings": map[string]any{"rewriteAddress": "127.0.0.1"},
+		},
+		inbound("obsolete", original), inbound("replacement", replacement),
+	})
+	hasUser := func(tag string) bool {
+		t.Helper()
+		resp, err := (*c.api.HandlerServiceClient).GetInboundUsers(t.Context(), &command.GetInboundUserRequest{Tag: tag, Email: email})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range resp.GetUsers() {
+			if user.GetEmail() == email {
+				return true
+			}
+		}
+		return false
+	}
+	if absent, err := c.api.HasInboundUser(t.Context(), "absent@example.test"); err != nil || absent {
+		t.Fatalf("non-UserManager handler interfered with verification: present=%v err=%v", absent, err)
+	}
+	blocked := errors.New("desired state still contains the original membership")
+	if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() error { return blocked }); !errors.Is(err, blocked) {
+		t.Fatalf("expected the blocking proof result: %v", err)
+	}
+	if !hasUser("obsolete") || !hasUser("replacement") {
+		t.Fatal("failed desired-state proof removed a live user")
+	}
+	checks := 0
+	for range 2 {
+		if err := c.api.RemoveBoundVLESSUsers(t.Context(), email, original, func() error { checks++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if obsolete, current, alive := hasUser("obsolete"), hasUser("replacement"), c.alive(); checks != 2 || obsolete || !current || !alive {
+		t.Fatalf("bound cleanup: checks=%d obsolete=%v replacement=%v core=%v", checks, obsolete, current, alive)
 	}
 }
 
@@ -601,5 +667,82 @@ func TestXrayAPI_E2E_WireguardPeerRemovedByKey(t *testing.T) {
 	}
 	if got := e2eWireguardPeers(t, c, "wg-in"); !maps.Equal(got, want) {
 		t.Fatalf("peers after repeating the removal = %v, want %v", got, want)
+	}
+}
+
+// The batch workers share one gRPC channel into a real core: a registration that is lost,
+// doubled or left behind there is invisible to a fake handler service.
+func TestXrayAPI_E2E_BatchUsers(t *testing.T) {
+	c := startE2ECore(t, []any{
+		map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "vless", "tag": "batch-vless",
+			"settings": map[string]any{"clients": []any{}, "decryption": "none"},
+		},
+		map[string]any{
+			"listen": "127.0.0.1", "port": freePort(t), "protocol": "shadowsocks", "tag": "batch-ss",
+			"settings": map[string]any{
+				"method": "aes-256-gcm", "network": "tcp,udp",
+				"clients": []any{map[string]any{"method": "aes-256-gcm", "password": "seed-pw", "email": "seed-ss"}},
+			},
+		},
+	})
+
+	const total = 200
+	adds := make([]UserAddOp, total)
+	var all, even, odd []string
+	for i := range adds {
+		email := fmt.Sprintf("user-%03d@e2e", i)
+		adds[i] = UserAddOp{Replace: true, User: panelUser(email, map[string]any{
+			"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1),
+		})}
+		all = append(all, email)
+		if i%2 == 0 {
+			even = append(even, email)
+		} else {
+			odd = append(odd, email)
+		}
+	}
+	for i, err := range c.api.AddUsers("vless", "batch-vless", adds, 4) {
+		if err != nil {
+			t.Fatalf("AddUsers[%d]: %v", i, err)
+		}
+	}
+	if got := e2eInboundEmails(t, c, "batch-vless"); !slices.Equal(got, all) {
+		t.Fatalf("core holds %d vless users after the batch add, want the %d sent", len(got), total)
+	}
+
+	removals := append(slices.Clone(even), "ghost@e2e")
+	errs := c.api.RemoveUsers("batch-vless", removals, 4)
+	for i, err := range errs[:len(even)] {
+		if err != nil {
+			t.Fatalf("RemoveUsers[%s]: %v", removals[i], err)
+		}
+	}
+	if ghost := errs[len(even)]; ghost == nil || !UserRemovalConfirmed(ghost) {
+		t.Fatalf("removing an absent user in a batch = %v, want its own missing-user error", ghost)
+	}
+	if got := e2eInboundEmails(t, c, "batch-vless"); !slices.Equal(got, odd) {
+		t.Fatalf("after removing every even user the core holds %d users, want exactly the %d odd ones", len(got), len(odd))
+	}
+
+	// Legacy shadowsocks accepts a second registration of one email; Replace is what prevents it.
+	ssAdd := func(email string, replace bool) error {
+		user := map[string]any{"email": email, "password": "pw", "cipher": "aes-256-gcm"}
+		return c.api.AddUsers("shadowsocks", "batch-ss", []UserAddOp{{User: user, Replace: replace}}, 4)[0]
+	}
+	for range 2 {
+		if err := ssAdd("replaced-ss", true); err != nil {
+			t.Fatalf("AddUsers(replace): %v", err)
+		}
+		if err := ssAdd("stacked-ss", false); err != nil {
+			t.Fatalf("AddUsers(no replace): %v", err)
+		}
+	}
+	want := []string{"replaced-ss", "seed-ss", "stacked-ss", "stacked-ss"}
+	if got := e2eInboundEmails(t, c, "batch-ss"); !slices.Equal(got, want) {
+		t.Fatalf("legacy shadowsocks registrations = %v, want %v", got, want)
+	}
+	if !c.alive() {
+		t.Fatal("the core died during the batch")
 	}
 }

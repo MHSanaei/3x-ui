@@ -390,6 +390,19 @@ merged with GUID-based baselines to avoid double counting after resets.
 `model.NodeClientTraffic`, `model.ClientGlobalTraffic` (cross-master totals).
 A client reset is queued per hosting node in `model.NodePendingReset` (`service/node_reset_queue.go`)
 and replayed by the node sync until the node accepts it.
+
+Client mutations reserve node dispatch turns when their local transactions commit. The writer and
+inbound mutex are released before dispatch waits. Conflicting inbounds are ordered, independent
+inbounds can use any of four live slots on a node, and full deletion and reconciliation use an
+exclusive node turn. Each live push waits up to four seconds for its turn and then receives up to
+four seconds for the whole RPC batch. A saturated delta is left dirty for reconciliation. Full
+deletions are stored in the transactional node outbox and retried until the direct peer confirms
+deletion or absence. HTTP requests can also include validation, writer waits and multiple waves of
+inbound work. A direct acknowledgment can report downstream work pending alongside these results.
+
+Node traffic polls run independently within the shared worker limit. The publisher sums the latest
+valid speed sample from every eligible node. Display samples expire after two five-second windows
+and leave the cumulative counter baseline available for the next poll.
 Periodic resets: `job/periodic_traffic_reset_job.go` (keyed off `Inbound.TrafficReset`).
 
 Cross-panel totals are stored per master GUID and hosted email, separately from local
@@ -402,6 +415,26 @@ while slim/detail reads and downstream forwarding retain their global overlays.
 The heartbeat coarsens liveness, not counter propagation: an idle master can expire up to
 one hour earlier relative to its final unchanged push. Active hourly refresh leaves roughly
 23 hours of missed-push margin. No cache, external service or configurable interval is added.
+
+#### Remote client depletion cutoffs
+
+When the effective depletion-restart setting is enabled, the master records remote
+cutoffs in the same transaction that disables depleted clients. The normal
+configuration path delivers the credential change. A capable receiver validates
+its panel GUID and the current Xray configuration before acknowledging that
+inactive clients can no longer use their established sessions. A lost response
+remains retryable. A metadata edit does not retire a pending cutoff for the same
+disabled client.
+
+Legacy receivers use a whole-core restart after the configuration is reconciled.
+The master records the attempt before
+dispatch, reschedules failures known to precede request delivery and HTTP 401 or
+403 rejections, and retains an unresolved record if it cannot confirm the result. It does not replay
+an ambiguous restart. Upgrade the same receiver so the master can verify cutoff
+via the GUID-bound API. On a legacy receiver, verify disabled credentials and use
+an explicit operator restart if cutoff is urgent. That manual restart does not
+acknowledge the master's record. A token rotation requires GUID-bound recovery
+when the original legacy token binding can no longer be verified.
 
 ### 5.4 Background jobs (cron)
 
@@ -579,6 +612,24 @@ for AutoMigrate in `internal/database/db.go`.
    fetches goes in `internal/sub`. Don't blur them.
 9. **Cross-cutting notifications go through `internal/eventbus/`** — publish an event instead
    of importing the Telegram/Discord/email services into producers.
+
+### Inbound move reservations (#7237)
+
+`internal/database/inboundmove` stores coordinator jobs and participant receipts in SQLite and PostgreSQL. Jobs bind a UUID to one logical inbound, its source and destination, and a snapshot digest. The generated job ID is the epoch. Participant receipts track a panel-local resource and the newest epoch seen for that coordinator and inbound. Reservations survive restarts, and releasing them retains the receipts for idempotent retries. The rows contain digests and identifiers only. They are included in database migration alongside panel state.
+
+The coordinator records a dispatch before calling a participant. Expiry lets a worker inspect the same step for authenticated evidence. A worker may send a new command only after claiming an undispatched step. Checkpoint writes run on the traffic writer, and participant calls run outside the write transaction. Ownership finalization uses the recorded destination verification and updates the central inbound atomically with its checkpoint.
+
+Node polling records move state before fetching the snapshot and checks it again before merging. This prevents a delayed poll from adopting a staged copy after the reservation changes. The coordinator reads the inbound, client associations, shared memberships, dependent references, central counters and node/email baselines in one database snapshot. That internal capture includes credentials and must stay out of progress responses and logs.
+
+The participant transport negotiates panel identity over verified HTTPS and binds requests to an enrolled node token or verified client certificate. An administrator uses the Inbounds move dialog to preview the change, reserve it and start the worker. Compatible nodes can be explicitly enrolled using the configured node-admin credential. Reservation and step status bind the GUID, generations, epoch, resource and digest. Recovery status lets the enrolled credential inspect its high-water mark and latest receipt without authorizing a runtime mutation.
+
+The participant compares its stored inbound configuration and current client memberships with the coordinator's preview digest. It repeats that comparison before source quiescence and cleanup. The coordinator stages and validates the disabled destination before quiescing the source. It preserves previously recorded usage on the master and leaves both Xray processes running. An established TCP connection can continue after listener removal. Usage during the cutover may be skipped. After cleanup, the operator can review the new assignment, adjust destination settings and enable the inbound manually. Inbounds backed by MTProto, TUIC or AmneziaWG and inbounds with managed fallback relationships fail preflight.
+
+A lost reply can be reconciled from the same authenticated participant's durable step receipt. Explicit recovery can retry the exact bound request when the peer has no receipt or verify and finish a pending runtime intent. Changed process or database generations pause in-flight moves. Explicit Recover or Safe Abort can rebind the exact operation after authenticated coordinator and participant receipts, high-water marks, and current inbound state agree. Missing acknowledged receipts and conflicting ownership leave reservations in place. Before resuming with a staged destination, compare its transferable configuration and complete client membership with the digest recorded in the preview. Idle enrollment can be refreshed by an administrator with the same credential. The panel's restore endpoints require backups to preserve completed move history and wait for active moves to be resolved. SQLite checks the uploaded image before replacement. PostgreSQL archive restores validate history inside the restore transaction. Replacing a database outside these restore endpoints requires operator reconciliation with the other panel.
+
+An unstarted reservation from before a panel restart can be cancelled after verifying that its ledger is empty on the coordinator and participants. Create a fresh preview before starting again. During partial reservation, the coordinator requires durable terminal replies even from peers whose reserve reply was missing. A peer with no reservation records a terminal receipt without deleting data, so a delayed Reserve cannot revive the move.
+
+For a disabled move that failed before source quiescence, the administrator can safely cancel. The coordinator persists the abort direction before sending requests, releases the disabled destination first (deleting only its bound staged inbound after proving its listener absent), then releases the source without changing it. Each release has an exact durable receipt; retrying cancellation after a lost acknowledgement resumes the same abort. The central fence stays until both acknowledgements commit. Once quiescence is uncertain, cancellation is refused; explicit recovery may reverify the bound disabled destination, revalidate the local master source, commit the missing disable and remove only its listener.
 
 ---
 

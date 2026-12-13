@@ -113,10 +113,17 @@ function shareLink(c: SubClient): string {
         id: c.id ?? '',
         scy: c.vmessSecurity || 'auto',
         net: c.network ?? 'tcp',
-        tls: c.security === 'tls' ? 'tls' : '',
+        tls: c.security === 'tls' || c.security === 'reality' ? c.security : '',
         sni: c.sni ?? '',
         host: c.host ?? '',
-        path: c.path ?? '',
+        path: c.path ?? (c.network === 'grpc' ? c.serviceName : undefined) ?? '',
+        ...(c.security === 'reality'
+          ? {
+              pbk: c.publicKey ?? '',
+              sid: c.shortId ?? '',
+              fp: c.fingerprint ?? '',
+            }
+          : {}),
       });
     case 'ss':
       return buildShadowsocks({

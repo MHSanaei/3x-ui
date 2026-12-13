@@ -143,28 +143,32 @@ func unavailableTuicRepairs(cfg *xray.Config) []xray.InboundReplacement {
 	return repairs
 }
 
-func repairUnavailableTuicRelays(cfg *xray.Config, apiPort int) error {
+func repairUnavailableTuicRelays(process *xray.Process, cfg *xray.Config) error {
 	repairs := unavailableTuicRepairs(cfg)
 	if len(repairs) == 0 {
 		return nil
 	}
 	api := &xray.XrayAPI{}
-	if err := api.Init(apiPort); err != nil {
+	if err := api.Init(process.GetAPIPort()); err != nil {
 		(&XrayService{}).SetToNeedReconcile()
 		return err
 	}
 	defer api.Close()
-	err := applyTuicRelayReplacements(api, repairs)
+	err := applyTuicRelayReplacements(process, api, repairs)
 	if err != nil {
 		(&XrayService{}).SetToNeedReconcile()
 	}
 	return err
 }
 
-func applyTuicRelayReplacements(api *xray.XrayAPI, changes []xray.InboundReplacement) error {
+func applyTuicRelayReplacements(process *xray.Process, api *xray.XrayAPI, changes []xray.InboundReplacement) error {
 	var failures error
 	for _, group := range groupTuicRelayChanges(changes) {
-		failures = errors.Join(failures, applyTuicRelayGroup(api, group))
+		transaction, err := stageTuicRelayGroup(process, api, group)
+		if transaction != nil {
+			transaction.finish()
+		}
+		failures = errors.Join(failures, err)
 	}
 	return failures
 }
@@ -198,12 +202,12 @@ func (t *tuicRelayTransaction) finish() {
 	}
 }
 
-func (t *tuicRelayTransaction) rollback(api *xray.XrayAPI, changes []xray.InboundReplacement) error {
+func (t *tuicRelayTransaction) rollback(process *xray.Process, api *xray.XrayAPI, changes []xray.InboundReplacement) error {
 	reverse := make([]xray.InboundReplacement, 0, len(changes))
 	for i := len(changes) - 1; i >= 0; i-- {
 		reverse = append(reverse, xray.InboundReplacement{Previous: changes[i].Next, Next: changes[i].Previous})
 	}
-	err := replaceTuicRelaySet(api, reverse)
+	err := replaceTuicRelaySet(process, api, reverse)
 	for _, state := range t.states {
 		state.next = state.previous
 		if err != nil {
@@ -213,15 +217,7 @@ func (t *tuicRelayTransaction) rollback(api *xray.XrayAPI, changes []xray.Inboun
 	return err
 }
 
-func applyTuicRelayGroup(api *xray.XrayAPI, changes []xray.InboundReplacement) error {
-	transaction, err := stageTuicRelayGroup(api, changes)
-	if transaction != nil {
-		transaction.finish()
-	}
-	return err
-}
-
-func stageTuicRelayGroup(api *xray.XrayAPI, changes []xray.InboundReplacement) (*tuicRelayTransaction, error) {
+func stageTuicRelayGroup(process *xray.Process, api *xray.XrayAPI, changes []xray.InboundReplacement) (*tuicRelayTransaction, error) {
 	for _, change := range changes {
 		if change.Next != nil {
 			if err := validateTuicRelay(change.Next); err != nil {
@@ -272,14 +268,14 @@ func stageTuicRelayGroup(api *xray.XrayAPI, changes []xray.InboundReplacement) (
 		states[port].update = update
 	}
 	transaction := &tuicRelayTransaction{states: states}
-	if err := replaceTuicRelaySet(api, changes); err != nil {
-		rollbackErr := transaction.rollback(api, changes)
+	if err := replaceTuicRelaySet(process, api, changes); err != nil {
+		rollbackErr := transaction.rollback(process, api, changes)
 		return transaction, errors.Join(fmt.Errorf("TUIC relay update: %w", err), rollbackErr)
 	}
 	return transaction, nil
 }
 
-func replaceTuicRelaySet(api *xray.XrayAPI, changes []xray.InboundReplacement) error {
+func replaceTuicRelaySet(process *xray.Process, api *xray.XrayAPI, changes []xray.InboundReplacement) error {
 	removed := make(map[string]bool)
 	for _, change := range changes {
 		inbound := change.Previous
@@ -289,9 +285,10 @@ func replaceTuicRelaySet(api *xray.XrayAPI, changes []xray.InboundReplacement) e
 		if inbound == nil || removed[inbound.Tag] {
 			continue
 		}
-		if err := api.DelInbound(inbound.Tag); err != nil && !xray.IsMissingHandlerErr(err) {
+		if err := api.DelInbound(inbound.Tag); err != nil && !xray.HandlerRemovalConfirmed(err) {
 			return err
 		}
+		process.ForgetInboundAuthorization(inbound.Tag)
 		removed[inbound.Tag] = true
 	}
 	for _, change := range changes {
@@ -302,7 +299,13 @@ func replaceTuicRelaySet(api *xray.XrayAPI, changes []xray.InboundReplacement) e
 		if err != nil {
 			return err
 		}
-		if err := api.AddInbound(raw); err != nil {
+		err = api.AddInbound(raw)
+		// The listener may already serve these accounts before verification,
+		// or after a lost response. Retain them until a confirmed removal.
+		if xray.InboundAddMayHaveApplied(err) {
+			process.RecordServedInbound(change.Next)
+		}
+		if err != nil {
 			return err
 		}
 		if err := verifyTuicRelay(change.Previous, change.Next); err != nil {

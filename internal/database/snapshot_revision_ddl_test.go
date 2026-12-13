@@ -97,6 +97,78 @@ func TestSnapshotRevisionPostgresTypeDDL(t *testing.T) {
 	}
 }
 
+func TestMembershipRevisionReopenAfterLegacyWrites(t *testing.T) {
+	for _, dialect := range []string{DialectSQLite, DialectPostgres} {
+		t.Run(dialect, func(t *testing.T) {
+			db, reopen := snapshotRevisionDDLDB(t, dialect)
+			require := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			closeDB := func(db *gorm.DB) {
+				t.Helper()
+				pool, err := db.DB()
+				require(err)
+				require(pool.Close())
+			}
+			require(db.AutoMigrate(&model.ClientInbound{}))
+			require(migrateSnapshotRevisions(db))
+			inbounds := []model.Inbound{{Tag: "legacy-first"}, {Tag: "legacy-second"}}
+			client := model.ClientRecord{Email: "legacy-reopen@example.test"}
+			require(db.Create(&inbounds).Error)
+			require(db.Create(&client).Error)
+			first, second := inbounds[0].Id, inbounds[1].Id
+			token := func(db *gorm.DB, id int) string {
+				t.Helper()
+				var revision string
+				require(db.Table(membershipRevisionTable).Select("revision").Where("inbound_id = ?", id).Scan(&revision).Error)
+				if len(revision) != 32 {
+					t.Fatalf("inbound %d membership revision = %q", id, revision)
+				}
+				return revision
+			}
+			before := token(db, first)
+			closeDB(db)
+
+			// Legacy writers use the link table directly on a database containing the new triggers.
+			legacy := reopen()
+			require(legacy.AutoMigrate(&model.Inbound{}, &model.ClientRecord{}, &model.ClientInbound{}))
+			require(legacy.Create(&model.ClientInbound{ClientId: client.Id, InboundId: first}).Error)
+			if token(legacy, first) == before {
+				t.Fatal("legacy insert did not invalidate the membership revision")
+			}
+
+			// A legacy schema rebuild can leave token rows behind without their triggers.
+			staleFirst, staleSecond := token(legacy, first), token(legacy, second)
+			require(dropMembershipRevisionTriggers(legacy))
+			require(legacy.Exec("UPDATE client_inbounds SET inbound_id = ?, flow_override = ? WHERE client_id = ?", second, "legacy-flow", client.Id).Error)
+			if token(legacy, first) != staleFirst || token(legacy, second) != staleSecond {
+				t.Fatal("legacy write should leave the unmaintained tokens stale")
+			}
+			closeDB(legacy)
+
+			upgraded := reopen()
+			require(dropSnapshotRevisionTriggers(upgraded))
+			require(migrateSnapshotRevisions(upgraded))
+			if token(upgraded, first) == staleFirst || token(upgraded, second) == staleSecond {
+				t.Fatal("reopening reused revisions from before a legacy membership change")
+			}
+			var links []model.ClientInbound
+			require(upgraded.Where("client_id = ?", client.Id).Find(&links).Error)
+			if len(links) != 1 || links[0].InboundId != second || links[0].FlowOverride != "legacy-flow" {
+				t.Fatalf("legacy membership was lost or duplicated: %+v", links)
+			}
+			firstReopened, secondReopened := token(upgraded, first), token(upgraded, second)
+			require(upgraded.Exec("DELETE FROM client_inbounds WHERE client_id = ?", client.Id).Error)
+			if token(upgraded, first) != firstReopened || token(upgraded, second) == secondReopened {
+				t.Fatal("reinstalled triggers did not invalidate exactly the affected inbound")
+			}
+		})
+	}
+}
+
 func TestSnapshotRevisionMigrationRecreationAndReopen(t *testing.T) {
 	for _, dialect := range []string{DialectSQLite, DialectPostgres} {
 		t.Run(dialect, func(t *testing.T) {

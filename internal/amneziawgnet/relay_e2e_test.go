@@ -152,7 +152,7 @@ func TestSocksRelayAgainstRealXray(t *testing.T) {
 	}
 	defer func() {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		_ = cmd.Wait()
 	}()
 	waitForPort(t, socksPort)
 
@@ -268,20 +268,10 @@ func TestSocksRelayAgainstRealXray(t *testing.T) {
 		t.Fatalf("UDP echo = %q, want %q (xray log follows)\n%s", gotUDP, udpMsg, xrayLog.String())
 	}
 
-	// Real per-peer stats attribution: stop xray so its log is complete, then
-	// look for both directions' counters keyed by the peer's real email --
-	// the exact proof Finding 3 established manually in Phase 0.
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-	log := xrayLog.String()
-	wantUp := fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail)
-	wantDown := fmt.Sprintf("user>>>%s>>>traffic>>>downlink", wantEmail)
-	if !strings.Contains(log, wantUp) {
-		t.Errorf("xray log missing uplink stats counter %q\nfull log:\n%s", wantUp, log)
-	}
-	if !strings.Contains(log, wantDown) {
-		t.Errorf("xray log missing downlink stats counter %q\nfull log:\n%s", wantDown, log)
-	}
+	waitForXrayCounters(t, &xrayLog,
+		fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail),
+		fmt.Sprintf("user>>>%s>>>traffic>>>downlink", wantEmail),
+	)
 }
 
 // TestManagerEnsureAutomaticallyWiresRelay is Phase 3's own real proof: unlike
@@ -392,7 +382,7 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 	}
 	defer func() {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		_ = cmd.Wait()
 	}()
 	waitForPort(t, socksPort)
 
@@ -462,12 +452,23 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 		t.Errorf("TCP echo = %q, want %q", buf, tcpMsg)
 	}
 
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-	log := xrayLog.String()
-	wantUp := fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail)
-	if !strings.Contains(log, wantUp) {
-		t.Errorf("xray log missing uplink stats counter %q (Manager.Ensure's automatic relay wiring may not be attributing traffic correctly)\nfull log:\n%s", wantUp, log)
+	waitForXrayCounters(t, &xrayLog, fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail))
+}
+
+func waitForXrayCounters(t *testing.T, log *syncBuffer, counters ...string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for _, counter := range counters {
+		for {
+			output := log.String()
+			if strings.Contains(output, counter) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("xray log missing stats counter %q\nfull log:\n%s", counter, output)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 }
 

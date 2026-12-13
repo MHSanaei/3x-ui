@@ -208,6 +208,28 @@ func TestNodeResetBacklogUsesBulkRequest(t *testing.T) {
 	}
 }
 
+func TestNodeResetBatchSettlementPreservesRequeuedRows(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	rows := []model.NodePendingReset{
+		{NodeId: 7, Email: "requeued", QueuedAt: 1},
+		{NodeId: 7, Email: "settled", QueuedAt: 2},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.NodePendingReset{}).Where("id = ?", rows[0].Id).
+		UpdateColumn("queued_at", rows[1].QueuedAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := settleNodeResets(db, rows); err != nil {
+		t.Fatal(err)
+	}
+	if left := pendingResetEmails(t, 7); !slices.Equal(left, []string{"requeued"}) {
+		t.Fatalf("queued resets = %v, want only the requeued reset", left)
+	}
+}
+
 // An unreachable node keeps the reset queued until a later delivery lands.
 func TestNodeResetReplayedAfterFailure(t *testing.T) {
 	nodeID, rec, ib := setupRecordingNode(t, true)
@@ -314,29 +336,18 @@ func TestNodeResetsSettleEachClientOnItsOwn(t *testing.T) {
 // stallingResetRuntime never answers a reset until its context ends or its test is over.
 type stallingResetRuntime struct {
 	fakeNodeRuntime
+	started  chan struct{}
 	testOver chan struct{}
 }
 
 func (r *stallingResetRuntime) ResetClientTraffic(ctx context.Context, _ *model.Inbound, _ string) error {
+	close(r.started)
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-r.testOver:
 		return errors.New("test over")
 	}
-}
-
-// endStalledResetDelivery stops a delivery that outlives its request by design: it holds
-// the node id's delivery lock, and the next test's fresh database reuses that id.
-func endStalledResetDelivery(t *testing.T, rt *stallingResetRuntime, nodeID int) {
-	t.Helper()
-	t.Cleanup(func() {
-		close(rt.testOver)
-		lock, _ := nodeResetDeliveryLocks.LoadOrStore(nodeID, &sync.Mutex{})
-		mu := lock.(*sync.Mutex)
-		mu.Lock()
-		defer mu.Unlock()
-	})
 }
 
 // A node relays its master's reset to its own sub-nodes inline; one silent sub-node must
@@ -348,9 +359,15 @@ func TestNodeResetDeliveryDoesNotHoldTheRequestBehindASilentNode(t *testing.T) {
 	if err := database.GetDB().Create(node).Error; err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	silent := &stallingResetRuntime{testOver: make(chan struct{})}
+	silent := &stallingResetRuntime{started: make(chan struct{}), testOver: make(chan struct{})}
 	mgr.SetRuntimeOverride(node.Id, silent)
-	endStalledResetDelivery(t, silent, node.Id)
+	t.Cleanup(func() {
+		close(silent.testOver)
+		// The delivery can outlive the request. Drain it before database cleanup.
+		gate := resetDeliveryFor(node.Id).gate
+		gate <- struct{}{}
+		<-gate
+	})
 	ib := nodeInbound(t, node.Id, 41912, []model.Client{{Email: "held", ID: "11111111-1111-1111-1111-1111111111ab", Enable: true}})
 	if err := (&InboundService{}).AddClientStat(database.GetDB(), ib.Id, &model.Client{Email: "held", Enable: true}); err != nil {
 		t.Fatalf("AddClientStat: %v", err)
@@ -361,6 +378,11 @@ func TestNodeResetDeliveryDoesNotHoldTheRequestBehindASilentNode(t *testing.T) {
 	}
 	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("the reset request took %v behind a silent node", took)
+	}
+	select {
+	case <-silent.started:
+	default:
+		t.Fatal("the reset did not reach the silent node")
 	}
 }
 
@@ -388,7 +410,7 @@ func TestTrafficRemotePlansWaitOneBudgetPerNode(t *testing.T) {
 		plans[i] = trafficInboundUpdatePlan{oldInbound: ib, newInbound: ib}
 	}
 	start := time.Now()
-	(&InboundService{}).applyTrafficRemotePlans(plans)
+	(&InboundService{}).applyTrafficRemotePlans(plans, reserveTrafficRemoteTurns(plans))
 	if took := time.Since(start); took > nodeClientPushTimeout+2*time.Second {
 		t.Fatalf("pushing %d inbounds to one hanging node took %v", len(plans), took)
 	}

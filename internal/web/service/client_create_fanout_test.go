@@ -56,6 +56,248 @@ func TestCreateAcrossManyInboundsUsesOneEmailSnapshot(t *testing.T) {
 	}
 }
 
+func TestCreateGroupsCompatibleInboundsOnOneRemote(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	fake := newFakeNodeHTTP(t)
+	first := realNodeInbound(t, fake, 40301, nil)
+	ids := []int{first.Id}
+	remoteIDs := []int{101}
+	for i := 1; i < 11; i++ {
+		ib := nodeInbound(t, *first.NodeID, 40301+i, nil)
+		ids = append(ids, ib.Id)
+		remoteIDs = append(remoteIDs, 101+i)
+		fake.tags[ib.Tag] = 101 + i
+	}
+
+	svc := (&ClientService{}).TrackNodeApplies()
+	const email = "grouped@x"
+	const uuid = "bbbbbbbb-1111-2222-3333-555555555555"
+	for range 2 {
+		_, err := svc.Create(&InboundService{}, &ClientCreatePayload{
+			Client: model.Client{Email: email, ID: uuid, SubID: "sub-grouped", Enable: true}, InboundIds: ids,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fake.mu.Lock()
+	pushes := slices.Clone(fake.clientAdds)
+	fake.mu.Unlock()
+	if len(pushes) != 1 {
+		t.Fatalf("client add RPCs = %d, want one for all 11 inbounds and none on retry", len(pushes))
+	}
+	slices.Sort(pushes[0].InboundIds)
+	if !slices.Equal(pushes[0].InboundIds, remoteIDs) || pushes[0].Client.ID != uuid {
+		t.Fatalf("node received wrong IDs or credentials: %+v", pushes[0])
+	}
+	rec := lookupClientRecord(t, email)
+	attached, err := svc.GetInboundIdsForRecord(rec.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(attached)
+	if !slices.Equal(attached, ids) {
+		t.Fatalf("local attachments = %v, want %v", attached, ids)
+	}
+	if r := svc.NodeApplyResponse(); r == nil || r.NodePending || !slices.Equal(r.NodeResults, []ClientNodeApplyOutcome{
+		{NodeID: *first.NodeID, Status: "applied"},
+	}) {
+		t.Fatalf("node outcome = %+v, want applied", r)
+	}
+}
+
+func TestCreateSplitsFlowAndSendsResolvedInbounds(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	fake := newFakeNodeHTTP(t)
+	raw := realNodeInbound(t, fake, 40321, nil)
+	tls := nodeInbound(t, *raw.NodeID, 40322, nil)
+	missing := nodeInbound(t, *raw.NodeID, 40323, nil)
+	if err := database.GetDB().Model(tls).Update("stream_settings", `{"network":"tcp","security":"tls"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	fake.tags[tls.Tag] = 122
+
+	svc := (&ClientService{}).TrackNodeApplies()
+	const flow = "xtls-rprx-vision"
+	_, err := svc.Create(&InboundService{}, &ClientCreatePayload{
+		Client:     model.Client{Email: "split@x", ID: "bbbbbbbb-1111-2222-3333-555555555555", Flow: flow, Enable: true},
+		InboundIds: []int{raw.Id, tls.Id, missing.Id},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	pushes := slices.Clone(fake.clientAdds)
+	fake.mu.Unlock()
+	slices.SortFunc(pushes, func(a, b ClientCreatePayload) int { return a.InboundIds[0] - b.InboundIds[0] })
+	if len(pushes) != 2 || !slices.Equal(pushes[0].InboundIds, []int{121}) || !slices.Equal(pushes[1].InboundIds, []int{122}) ||
+		pushes[0].Client.Flow != "" || pushes[1].Client.Flow != flow {
+		t.Fatalf("wrong delivery for mixed flow and missing tag: %+v", pushes)
+	}
+	res := svc.NodeApplyResponse()
+	want := []ClientNodeApplyOutcome{{NodeID: *raw.NodeID, Status: "pending", Reason: "push_failed"}}
+	if res == nil || !res.NodePending || !slices.Equal(res.NodeResults, want) {
+		t.Fatalf("node outcome = %+v, want %v", res, want)
+	}
+	_, _, dirty, _, err := (&NodeService{}).NodeSyncState(*raw.NodeID)
+	if err != nil || !dirty {
+		t.Fatalf("missing inbound must leave a durable reconcile: dirty=%t err=%v", dirty, err)
+	}
+}
+
+func TestCreateUsesEffectiveAllowedIPsOnRemote(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	fake := newFakeNodeHTTP(t)
+	wg := realNodeInbound(t, fake, 40331, nil)
+	awg := nodeInbound(t, *wg.NodeID, 40332, nil)
+	for _, inbound := range []struct {
+		id       int
+		protocol model.Protocol
+		settings string
+	}{
+		{id: wg.Id, protocol: model.WireGuard, settings: wgServerSettings()},
+		{id: awg.Id, protocol: model.AmneziaWG, settings: amneziawgClientTestSettings},
+	} {
+		if err := database.GetDB().Model(&model.Inbound{}).Where("id = ?", inbound.id).
+			Updates(map[string]any{"protocol": inbound.protocol, "settings": inbound.settings}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.tags[awg.Tag] = 132
+
+	_, err := (&ClientService{}).Create(&InboundService{}, &ClientCreatePayload{
+		Client: model.Client{
+			Email: "split-tunnel@x", Enable: true,
+			AllowedIPsByInbound: map[int][]string{wg.Id: {"10.0.0.9/32"}, awg.Id: {"10.8.1.9/32"}},
+		},
+		InboundIds: []int{wg.Id, awg.Id},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	pushes := slices.Clone(fake.clientAdds)
+	fake.mu.Unlock()
+	slices.SortFunc(pushes, func(a, b ClientCreatePayload) int { return a.InboundIds[0] - b.InboundIds[0] })
+	if len(pushes) != 2 {
+		t.Fatalf("node received %d add requests, want 2 distinct tunnel payloads", len(pushes))
+	}
+	for i, addr := range []string{"10.0.0.9/32", "10.8.1.9/32"} {
+		push := pushes[i]
+		if !slices.Equal(push.InboundIds, []int{131 + i}) || !slices.Equal(push.Client.AllowedIPs, []string{addr}) ||
+			len(push.Client.AllowedIPsByInbound) != 0 {
+			t.Fatalf("tunnel %d payload = %+v, want remote inbound %d and %s", i, push, 131+i, addr)
+		}
+	}
+}
+
+func TestCreateDispatchesReadyLaneBeforeBlockedLane(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	fake := newFakeNodeHTTP(t)
+	first := realNodeInbound(t, fake, 40341, nil)
+	second := nodeInbound(t, *first.NodeID, 40342, nil)
+	fake.tags[second.Tag] = 142
+	predecessor := reserveNodeConfigTurn(*first.NodeID, first.Id, nodeClientDelta)
+	defer predecessor.release()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	var saveErr error
+	go func() {
+		defer close(done)
+		_, saveErr = (&ClientService{}).CreateWithContext(ctx, &InboundService{}, &ClientCreatePayload{
+			Client:     model.Client{Email: "ordered-add@x", ID: "bbbbbbbb-1111-2222-3333-555555555555", Enable: true},
+			InboundIds: []int{first.Id, second.Id},
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	wantRPC := func(remoteID int) {
+		t.Helper()
+		select {
+		case got := <-fake.clientAddEvents:
+			if !slices.Equal(got.InboundIds, []int{remoteID}) {
+				t.Fatalf("node received inbound IDs %v, want [%d]", got.InboundIds, remoteID)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("ready inbound %d was not dispatched", remoteID)
+		}
+	}
+	wantRPC(142)
+	predecessor.release()
+	wantRPC(141)
+	select {
+	case <-done:
+		if saveErr != nil {
+			t.Fatal(saveErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("create waited after both requests were delivered")
+	}
+}
+
+func TestCreateCancellationStopsFurtherNodeWaves(t *testing.T) {
+	setupClientNodeOrderDB(t)
+	useTestRuntimeManager(t)
+	const nodeCount = inboundFanoutConcurrency + 1
+	fakes := make([]*fakeNodeHTTP, nodeCount)
+	var ids []int
+	for i := range nodeCount {
+		fakes[i] = newFakeNodeHTTP(t)
+		fakes[i].setHold(true)
+		ids = append(ids, realNodeInbound(t, fakes[i], 40351+i, nil).Id)
+	}
+
+	svc := (&ClientService{}).TrackNodeApplies()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	var saveErr error
+	go func() {
+		defer close(done)
+		_, saveErr = svc.CreateWithContext(ctx, &InboundService{}, &ClientCreatePayload{
+			Client:     model.Client{Email: "cancel-add@x", ID: "bbbbbbbb-1111-2222-3333-555555555555", Enable: true},
+			InboundIds: ids,
+		})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	deadline := time.After(5 * time.Second)
+	for _, fake := range fakes[:inboundFanoutConcurrency] {
+		select {
+		case <-fake.clientAddEvents:
+		case <-deadline:
+			t.Fatal("the first wave did not reach every admitted node")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+		if saveErr != nil {
+			t.Fatal(saveErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled pushes held up the create")
+	}
+	if got := fakes[nodeCount-1].hitCount("/clients/add"); got != 0 {
+		t.Fatalf("queued node received %d RPCs after request cancellation", got)
+	}
+	rec := lookupClientRecord(t, "cancel-add@x")
+	links, err := svc.GetInboundIdsForRecord(rec.Id)
+	if err != nil || len(links) != nodeCount {
+		t.Fatalf("cancellation lost a committed membership: %v, err=%v", links, err)
+	}
+	if res := svc.NodeApplyResponse(); res == nil || !res.NodePending || len(res.NodeResults) != nodeCount {
+		t.Fatalf("node outcome = %+v, want all %d pending", res, nodeCount)
+	}
+}
+
 func TestAttachAcrossManyInboundsUsesOneEmailSnapshot(t *testing.T) {
 	setupBulkDB(t)
 	svc := &ClientService{}
@@ -110,7 +352,7 @@ func (b *barrierNodeRuntime) free() {
 	}
 }
 
-func (b *barrierNodeRuntime) AddClient(ctx context.Context, ib *model.Inbound, c model.Client) error {
+func (b *barrierNodeRuntime) AddClient(ctx context.Context, ib *model.Inbound, c model.Client) (runtime.ClientApplyResult, error) {
 	n := b.inFlight.Add(1)
 	for {
 		peak := b.maxPar.Load()

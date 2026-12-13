@@ -109,7 +109,7 @@ func depletedCondWithGlobal(tx *gorm.DB, globalCond string) (string, []any) {
 	return depletedClientsCondLocal, []any{now.UnixMilli()}
 }
 
-func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, []int, error) {
+func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, map[int][]string, error) {
 	now := time.Now().UnixMilli()
 	cond, condArgs := depletedCondWithGlobal(tx, depletedClientsScanCond)
 
@@ -162,7 +162,7 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		byInbound[t.InboundID] = append(byInbound[t.InboundID], t)
 	}
 
-	disabledNodeIDs := make(map[int]struct{})
+	disabledNodeEmails := make(map[int]map[string]struct{})
 	for inboundID, group := range byInbound {
 		emails := make(map[string]struct{}, len(group))
 		for _, t := range group {
@@ -178,7 +178,14 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 			})
 			mutationBatch.addNode(*inbound.NodeID)
 			if removalLeavesXraySessions(oldInbound) {
-				disabledNodeIDs[*inbound.NodeID] = struct{}{}
+				set := disabledNodeEmails[*inbound.NodeID]
+				if set == nil {
+					set = make(map[string]struct{}, len(emails))
+					disabledNodeEmails[*inbound.NodeID] = set
+				}
+				for email := range emails {
+					set[email] = struct{}{}
+				}
 			}
 			continue
 		}
@@ -215,12 +222,17 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB, mutationBatch *traff
 		}
 	}
 
-	nodeIDs := make([]int, 0, len(disabledNodeIDs))
-	for nodeID := range disabledNodeIDs {
-		nodeIDs = append(nodeIDs, nodeID)
+	nodeEmails := make(map[int][]string, len(disabledNodeEmails))
+	for nodeID, set := range disabledNodeEmails {
+		list := make([]string, 0, len(set))
+		for email := range set {
+			list = append(list, email)
+		}
+		slices.Sort(list)
+		nodeEmails[nodeID] = list
 	}
 
-	return false, count, nodeIDs, nil
+	return false, count, nodeEmails, nil
 }
 
 // markClientsDisabledInSettings flips client.enable=false in the inbound's
@@ -288,7 +300,8 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 // markClientsDisabledInSettings: flip one email's stored entry back on.
 func (s *InboundService) markClientEnabledInSettings(tx *gorm.DB, inboundID int, email string) error {
 	var ib model.Inbound
-	if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).First(&ib).Error; err != nil {
+	if err := tx.Model(&model.Inbound{}).Select("settings").Where("id = ?", inboundID).
+		First(&ib).Error; err != nil {
 		return err
 	}
 	settings := map[string]any{}

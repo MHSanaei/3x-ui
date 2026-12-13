@@ -1,9 +1,35 @@
+import { splitCsv, splitMatcherCsv } from '@/lib/xray/csv';
 import type { RuleRow } from './types';
 
 export function arrJoin(v: unknown): string | undefined {
   if (v == null) return undefined;
   if (Array.isArray(v)) return v.join(',');
   return String(v);
+}
+
+export interface RuleAliasFields {
+  domain?: unknown;
+  domains?: unknown;
+  sourceIP?: unknown;
+  source?: unknown;
+}
+
+/**
+ * Resolve the effective domain matcher using Xray's `infra/conf/router.go`
+ * precedence: `domain` is parsed first and overwritten by `domains` whenever
+ * `domains` is non-null (including an explicit empty array `[]`).
+ */
+export function resolveEffectiveRuleDomain(rule: RuleAliasFields): unknown {
+  return rule.domains ?? rule.domain;
+}
+
+/**
+ * Resolve the effective source matcher using Xray's `infra/conf/router.go`
+ * precedence: `sourceIP` wins whenever non-null (including an explicit empty
+ * array `[]`), falling back to `source` only when `sourceIP` is null/absent.
+ */
+export function resolveEffectiveRuleSource(rule: RuleAliasFields): unknown {
+  return rule.sourceIP ?? rule.source;
 }
 
 /**
@@ -19,11 +45,21 @@ export function originalRuleIndex(rows: RuleRow[], positionalIndex: number): num
 }
 
 export function csv(value?: string): string[] {
-  if (!value) return [];
-  return String(value)
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return splitCsv(value);
+}
+
+export { splitMatcherCsv };
+
+/**
+ * Decode a stored matcher value following Xray-core's `StringList.UnmarshalJSON`
+ * (`infra/conf/common.go`): arrays keep each entry verbatim (including `""`),
+ * while stored strings split literally on `,` (so `""` decodes to `[""]`)
+ * without trimming whitespace or honoring `{...}`/`\\`.
+ */
+export function toMatcherEntries(value: unknown): string[] {
+  if (value == null) return [];
+  if (Array.isArray(value)) return value.map((v) => String(v));
+  return String(value).split(',');
 }
 
 export function chipPreviewParts(parts: string[]): string {
@@ -33,7 +69,7 @@ export function chipPreviewParts(parts: string[]): string {
 }
 
 export function chipPreview(value?: string): string {
-  return chipPreviewParts(csv(value));
+  return chipPreviewParts(splitMatcherCsv(value));
 }
 
 /** Same lookup as RuleFormModal inbound select: remark first, else tag. */

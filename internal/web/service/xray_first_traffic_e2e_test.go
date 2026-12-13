@@ -19,6 +19,9 @@ import (
 	stats "github.com/xtls/xray-core/app/stats/command"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
+	wgutil "github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
+	noderuntime "github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -142,6 +145,219 @@ func TestManagedXrayFirstTrafficAfterStartAndReplacement(t *testing.T) {
 	}
 }
 
+func TestManagedXrayKeepsTrafficWhenColdReplacementIsRejected(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to run real-core recovery")
+	}
+	dir := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	if err := os.Symlink(bin, filepath.Join(dir, xray.GetBinaryName())); err != nil {
+		t.Fatal(err)
+	}
+	restore := SetXrayProcessForTest(nil)
+	t.Cleanup(func() {
+		if current := currentXrayProcess(); current != nil {
+			_ = current.Stop()
+		}
+		restore()
+	})
+	stopped := isManuallyStopped.Swap(false)
+	t.Cleanup(func() { isManuallyStopped.Store(stopped) })
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "traffic fixture")
+	}))
+	t.Cleanup(origin.Close)
+	originPort := origin.Listener.Addr().(*net.TCPAddr).Port
+	clientID := uuid.New()
+	port := freeLoopbackPort(t)
+	working := &xray.Config{
+		LogConfig:       []byte(`{"loglevel":"warning"}`),
+		RouterConfig:    []byte(`{"rules":[]}`),
+		OutboundConfigs: []byte(`[{"protocol":"freedom","tag":"direct","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}]`),
+		InboundConfigs: []xray.InboundConfig{{
+			Listen: []byte(`"127.0.0.1"`), Port: port, Tag: "live-proxy", Protocol: "vless",
+			Settings: fmt.Appendf(nil, `{"decryption":"none","clients":[{"id":%q,"email":"recovery-probe@example.test"}]}`, clientID.String()),
+		}},
+	}
+	svc := &XrayService{}
+	restart := func(cfg *xray.Config) error {
+		lock.Lock()
+		defer lock.Unlock()
+		return svc.restartXrayFromLocked(true, XrayOriginManual, "", false, 0, cfg)
+	}
+	if err := restart(working); err != nil {
+		t.Fatal(err)
+	}
+	first := currentXrayProcess()
+	sendManagedTrafficProbe(t, clientID, port, originPort)
+	invalidCore := *working
+	invalidCore.OutboundConfigs = []byte(`[{"protocol":"missing-protocol","tag":"direct"}]`)
+	invalidTLS := *working
+	invalidTLS.InboundConfigs = append([]xray.InboundConfig(nil), working.InboundConfigs...)
+	invalidTLS.InboundConfigs[0].StreamSettings = fmt.Appendf(nil, `{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`,
+		filepath.Join(dir, "absent.pem"), filepath.Join(dir, "absent.key"))
+	privateKey, peerKey, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidWireGuard := *working
+	invalidWireGuard.OutboundConfigs = fmt.Appendf(nil, `[{"protocol":"freedom","tag":"direct"},
+		{"protocol":"wireguard","tag":"wg","settings":{"secretKey":%q,"address":["10.252.0.2"],
+			"peers":[{"publicKey":%q,"endpoint":"127.0.0.1:9"}],"noKernelTun":"true"}}]`, privateKey, peerKey)
+	for _, candidate := range []*xray.Config{&invalidTLS, &invalidCore, &invalidWireGuard} {
+		if err := restart(candidate); err == nil || currentXrayProcess() != first || !first.IsRunning() {
+			t.Fatalf("bad candidate replaced the live Xray: %v", err)
+		}
+		sendManagedTrafficProbe(t, clientID, port, originPort)
+	}
+	corrected := *working
+	corrected.LogConfig = []byte(`{"loglevel":"error"}`)
+	if err := restart(&corrected); err != nil || currentXrayProcess() == first || first.IsRunning() {
+		t.Fatalf("corrected candidate did not replace the old process: %v", err)
+	}
+	sendManagedTrafficProbe(t, clientID, port, originPort)
+}
+
+func TestManagedXrayTuicRelayReconcileKeepsAuthorizationAndTraffic(t *testing.T) {
+	bin := os.Getenv("XRAY_E2E_BINARY")
+	if bin == "" {
+		t.Skip("set XRAY_E2E_BINARY to run the real-core relay reconciliation")
+	}
+	setupConflictDB(t)
+	dir := t.TempDir()
+	t.Setenv("XUI_BIN_FOLDER", dir)
+	t.Setenv("XUI_LOG_FOLDER", dir)
+	if err := os.Symlink(bin, filepath.Join(dir, xray.GetBinaryName())); err != nil {
+		t.Fatal(err)
+	}
+	restore := SetXrayProcessForTest(nil)
+	t.Cleanup(func() {
+		if current := currentXrayProcess(); current != nil {
+			_ = current.Stop()
+		}
+		restore()
+	})
+	stopped := isManuallyStopped.Swap(false)
+	reconcile := isNeedXrayReconcile.Swap(false)
+	t.Cleanup(func() {
+		isManuallyStopped.Store(stopped)
+		isNeedXrayReconcile.Store(reconcile)
+	})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "traffic fixture")
+	}))
+	t.Cleanup(origin.Close)
+	originPort := origin.Listener.Addr().(*net.TCPAddr).Port
+	port, mainID, addedID := freeLoopbackPort(t), uuid.New(), uuid.New()
+	relay := isolationRelay(t, 960199, "old-relay@test")
+	before := isolationConfig(t, relay)
+	before.OutboundConfigs = []byte(`[{"protocol":"freedom","tag":"direct","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}},{"protocol":"blackhole","tag":"blocked"},{"protocol":"freedom","tag":"proxy-a"}]`)
+	mainClient := map[string]any{"email": "ordinary@test", "id": mainID.String()}
+	addedClient := map[string]any{"email": "dynamic@test", "id": addedID.String()}
+	ordinary := xray.InboundConfig{
+		Tag: "ordinary", Port: port, Protocol: "vless", Listen: []byte(`"127.0.0.1"`),
+		Settings: mustJSON(t, map[string]any{"decryption": "none", "clients": []any{mainClient}}),
+	}
+	before.InboundConfigs = append(before.InboundConfigs, ordinary)
+	svc := &XrayService{}
+	apply := func(cfg *xray.Config, force bool) {
+		t.Helper()
+		lock.Lock()
+		defer lock.Unlock()
+		if err := svc.restartXrayFromLocked(force, XrayOriginConfigChange, "", false, 0, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(before, true)
+	process := currentXrayProcess()
+	pid, _ := process.LifecycleState()
+	connection, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+	reader := bufio.NewReader(connection)
+	request := func(first bool) {
+		t.Helper()
+		if err := connection.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if first {
+			if _, err := connection.Write(managedVLESSHeader(mainID, originPort)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := io.WriteString(connection, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		if first {
+			if _, err := io.ReadFull(reader, make([]byte, 2)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		response, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || string(body) != "traffic fixture" {
+			t.Fatalf("persistent authenticated traffic = %q, %v", body, err)
+		}
+	}
+	request(true)
+	local := noderuntime.NewLocal(svc.LocalRuntimeDeps())
+	if err := local.AddUser(t.Context(), &model.Inbound{Tag: ordinary.Tag, Protocol: model.VLESS}, addedClient); err != nil {
+		t.Fatal(err)
+	}
+	next := *before
+	next.InboundConfigs = append([]xray.InboundConfig(nil), before.InboundConfigs...)
+	next.InboundConfigs[1] = isolationRelay(t, relay.TuicInboundID, "new-relay@test")
+	next.InboundConfigs[2].Settings = mustJSON(t, map[string]any{"decryption": "none", "clients": []any{mainClient, addedClient}})
+	apply(&next, false)
+	assertIsolationRelay(t, relay, "new-relay@test")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if accepted, err := probeRelayAccount(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(relay.Port)),
+		relayAccount{User: "old-relay@test", Pass: tuic.SocksPassword()}); err != nil || accepted {
+		t.Fatalf("obsolete relay account: accepted=%t err=%v", accepted, err)
+	}
+	apply(process.GetConfig(), false)
+	routed := *process.GetConfig()
+	routed.RouterConfig = (balancerTestConfig{outbounds: allBalancerTestOutbounds, extraRule: true}).build(t, process.GetAPIPort()).RouterConfig
+	apply(&routed, false)
+	current := currentXrayProcess()
+	if currentPID, _ := current.LifecycleState(); current != process || currentPID != pid || !process.IsRunning() {
+		t.Fatal("relay or follow-up reconciliation replaced the running core")
+	}
+	request(false)
+	sendManagedTrafficProbe(t, addedID, port, originPort)
+
+	// An unrelated ordinary add with a lost reply is still possibly live.
+	process.RecordServedUser(ordinary.Tag, "vless", map[string]any{"email": "ambiguous@test", "id": uuid.NewString()})
+	last := *process.GetConfig()
+	last.InboundConfigs = append([]xray.InboundConfig(nil), last.InboundConfigs...)
+	last.InboundConfigs[1] = isolationRelay(t, relay.TuicInboundID, "latest-relay@test")
+	lock.Lock()
+	applied, err := svc.tryHotApply(process, &last)
+	lock.Unlock()
+	if err != nil || !applied {
+		t.Fatalf("second relay-only update: applied=%t err=%v", applied, err)
+	}
+	if lost, outside := process.AuthorizationLoss(process.GetConfig(), true); !lost || !outside {
+		t.Fatal("verified relay update erased an unrelated possible grant")
+	}
+}
+
+func managedVLESSHeader(clientID uuid.UUID, originPort int) []byte {
+	header := append([]byte{0}, clientID[:]...)
+	header = append(header, 0, 1) // no addons, TCP
+	header = binary.BigEndian.AppendUint16(header, uint16(originPort))
+	return append(header, 1, 127, 0, 0, 1) // IPv4 loopback
+}
+
 func sendManagedTrafficProbe(t *testing.T, clientID uuid.UUID, proxyPort, originPort int) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(proxyPort)), 3*time.Second)
@@ -152,10 +368,7 @@ func sendManagedTrafficProbe(t *testing.T, clientID uuid.UUID, proxyPort, origin
 	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	header := append([]byte{0}, clientID[:]...)
-	header = append(header, 0, 1) // no addons, TCP
-	header = binary.BigEndian.AppendUint16(header, uint16(originPort))
-	header = append(header, 1, 127, 0, 0, 1) // IPv4 loopback
+	header := managedVLESSHeader(clientID, originPort)
 	if _, err := conn.Write(append(header, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"...)); err != nil {
 		t.Fatal(err)
 	}

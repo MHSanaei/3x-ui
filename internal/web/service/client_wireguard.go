@@ -196,7 +196,7 @@ func parseWireguardAllowedIP(s string) (netip.Prefix, bool) {
 	p, err := netip.ParsePrefix(s)
 	if err != nil {
 		a, aErr := netip.ParseAddr(s)
-		if aErr != nil {
+		if aErr != nil || a.Zone() != "" {
 			return netip.Prefix{}, false
 		}
 		p = netip.PrefixFrom(a, a.BitLen())
@@ -259,6 +259,23 @@ func withoutKeptDefaultRoutes(entries, stored []string) []string {
 	})
 }
 
+func defaultTunnelPeerKeypair(c *model.Client) error {
+	if c.PrivateKey == "" && c.PublicKey == "" {
+		privateKey, publicKey, err := wgutil.GenerateWireguardKeypair()
+		if err != nil {
+			return err
+		}
+		c.PrivateKey, c.PublicKey = privateKey, publicKey
+	} else if c.PublicKey == "" {
+		publicKey, err := wgutil.PublicKeyFromPrivate(c.PrivateKey)
+		if err != nil {
+			return err
+		}
+		c.PublicKey = publicKey
+	}
+	return nil
+}
+
 // defaultWireguardClients fills in blank WireGuard credentials for newly added
 // clients: a generated keypair when none was provided, a derived public key when
 // only a private key was given, and a unique tunnel address allocated from the
@@ -293,19 +310,8 @@ func defaultWireguardClients(settingsJSON string, existing, clients []model.Clie
 	}
 	for i := range clients {
 		c := &clients[i]
-		if c.PrivateKey == "" && c.PublicKey == "" {
-			priv, pub, err := wgutil.GenerateWireguardKeypair()
-			if err != nil {
-				return err
-			}
-			c.PrivateKey = priv
-			c.PublicKey = pub
-		} else if c.PublicKey == "" && c.PrivateKey != "" {
-			pub, err := wgutil.PublicKeyFromPrivate(c.PrivateKey)
-			if err != nil {
-				return err
-			}
-			c.PublicKey = pub
+		if err := defaultTunnelPeerKeypair(c); err != nil {
+			return err
 		}
 		if len(c.AllowedIPs) == 0 {
 			addr, err := allocateWireguardAddress(used, base, true)

@@ -9,6 +9,7 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -130,6 +131,7 @@ func splitLines(s string) []string {
 //   - ss:// (modern and legacy)
 //   - hysteria2:// (also hy2://)
 //   - wireguard:// (also wg://)
+//   - masque:// (v2rayNG form: WARP key in the userinfo, or a login in headers)
 //   - vpn:// (AmneziaWG: 3x-ui plain .conf or AmneziaVPN app key)
 func ParseLink(link string) (*ParseResult, error) {
 	return parseLink(link, nil)
@@ -188,6 +190,8 @@ func parseLinkByScheme(link string, inflateBudget *int) (*ParseResult, error) {
 		return parseHysteria2(link)
 	case strings.HasPrefix(link, "wireguard://"), strings.HasPrefix(link, "wg://"):
 		return parseWireguard(link)
+	case strings.HasPrefix(link, "masque://"):
+		return parseMasque(link)
 	case strings.HasPrefix(link, "vpn://"):
 		return parseAmneziaVPN(link, inflateBudget)
 	default:
@@ -236,8 +240,11 @@ func parseVmess(link string) (*ParseResult, error) {
 
 	network := getString(j, "net", "tcp")
 	security := "none"
-	if tls, _ := j["tls"].(string); tls == "tls" {
-		security = "tls"
+	if tls, _ := j["tls"].(string); tls == "tls" || tls == "reality" {
+		security = tls
+	}
+	if security == "reality" && strings.TrimSpace(getString(j, "pbk", "")) == "" {
+		return nil, errors.New("vmess REALITY link missing public key")
 	}
 	stream := buildStream(network, security)
 
@@ -260,6 +267,8 @@ func parseVmess(link string) (*ParseResult, error) {
 		xh["host"] = getString(j, "host", "")
 		xh["path"] = getString(j, "path", "/")
 		if m := getString(j, "mode", ""); m != "" {
+			xh["mode"] = m
+		} else if m := getString(j, "type", ""); m == "auto" || m == "packet-up" || m == "stream-up" || m == "stream-one" {
 			xh["mode"] = m
 		}
 		for _, k := range vmessXhttpKeys {
@@ -300,7 +309,8 @@ func parseVmess(link string) (*ParseResult, error) {
 	}
 	applyFinalMask(stream, maskParams)
 
-	if security == "tls" {
+	switch security {
+	case "tls":
 		tls := stream["tlsSettings"].(map[string]any)
 		tls["serverName"] = getString(j, "sni", "")
 		tls["fingerprint"] = getString(j, "fp", "")
@@ -313,6 +323,14 @@ func parseVmess(link string) (*ParseResult, error) {
 		tls["verifyPeerCertByName"] = getString(j, "vcn", "")
 		tls["pinnedPeerCertSha256"] = getString(j, "pcs", "")
 		tls["cipherSuites"] = getString(j, "cs", "")
+	case "reality":
+		params := url.Values{}
+		for _, field := range []string{"sni", "fp", "pbk", "sid", "spx", "pqv"} {
+			if value, ok := j[field].(string); ok {
+				params.Set(field, value)
+			}
+		}
+		applySecurity(stream, params)
 	}
 
 	port := num(j["port"])

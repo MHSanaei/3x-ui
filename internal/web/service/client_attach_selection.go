@@ -148,7 +148,7 @@ func filteredAttachCandidates(q *gorm.DB, sourceID int, search, group string) *g
 	return q
 }
 
-func writeAttachID(h hash.Hash, id int) {
+func writeClientScopeID(h hash.Hash, id int) {
 	var buf [8]byte
 	binary.BigEndian.PutUint64(buf[:], uint64(id))
 	_, _ = h.Write(buf[:])
@@ -156,10 +156,10 @@ func writeAttachID(h hash.Hash, id int) {
 
 func attachScopeHash(sourceID int, targets []int) hash.Hash {
 	h := sha256.New()
-	writeAttachID(h, sourceID)
-	writeAttachID(h, len(targets))
+	writeClientScopeID(h, sourceID)
+	writeClientScopeID(h, len(targets))
 	for _, id := range targets {
-		writeAttachID(h, id)
+		writeClientScopeID(h, id)
 	}
 	return h
 }
@@ -201,14 +201,14 @@ func (s *ClientService) ListAttachCandidates(ctx context.Context, p AttachCandid
 			if err := rows.Scan(&id); err != nil {
 				return nil, err
 			}
-			writeAttachID(h, id)
+			writeClientScopeID(h, id)
 			resp.Eligible++
 			resp.MaxID = id
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		writeAttachID(h, resp.MaxID)
+		writeClientScopeID(h, resp.MaxID)
 		resp.ScopeToken = strconv.Itoa(resp.MaxID) + "." + hex.EncodeToString(h.Sum(nil))
 		return resp, nil
 	}
@@ -246,6 +246,7 @@ func (s *ClientService) ListAttachCandidates(ctx context.Context, p AttachCandid
 }
 
 func (s *ClientService) BulkAttachSelection(ctx context.Context, inboundSvc *InboundService, targets []int, selection AttachSelection) (*AttachSelectionResult, bool, error) {
+	generation := database.ConnectionGeneration()
 	db := database.GetDB().WithContext(ctx)
 	targets, err := attachScope(db, selection.SourceID, targets)
 	if err != nil {
@@ -294,14 +295,14 @@ func (s *ClientService) BulkAttachSelection(ctx context.Context, inboundSvc *Inb
 		}
 		records = eligibleRecords[:0]
 		for _, record := range eligibleRecords {
-			writeAttachID(h, record.Id)
+			writeClientScopeID(h, record.Id)
 			if _, skip := excluded[record.Id]; skip {
 				delete(excluded, record.Id)
 				continue
 			}
 			records = append(records, record)
 		}
-		writeAttachID(h, maxID)
+		writeClientScopeID(h, maxID)
 		if len(excluded) > 0 || hex.EncodeToString(h.Sum(nil)) != digest {
 			return nil, false, stale
 		}
@@ -311,7 +312,7 @@ func (s *ClientService) BulkAttachSelection(ctx context.Context, inboundSvc *Inb
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	result, restart, err := s.bulkAttachRecords(inboundSvc, records, targets, &BulkAttachResult{})
+	result, restart, err := s.bulkAttachRecords(inboundSvc, records, targets, &BulkAttachResult{}, generation)
 	if err != nil {
 		return nil, restart, err
 	}

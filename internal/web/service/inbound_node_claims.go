@@ -39,53 +39,63 @@ var nodeKeptSharedKeys = []string{"flow", "privateKey", "publicKey", "allowedIPs
 
 type clientLinkScope struct{ here, elsewhere bool }
 
-func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot) (*nodeClientClaims, error) {
-	claims := &nodeClientClaims{
-		refused:     map[string]string{},
-		shared:      map[string]*model.ClientRecord{},
-		storedSubID: map[string]string{},
-		usageOnly:   map[string]struct{}{},
+type nodeClaimInputs struct {
+	subIDByEmail map[string]string
+	refused      map[string]string
+	sharesSubID  map[string]struct{}
+}
+
+func readNodeClaimInputsCached(snap *runtime.TrafficSnapshot, cache *nodeSettingsCache) nodeClaimInputs {
+	inputs := nodeClaimInputs{
+		subIDByEmail: map[string]string{},
+		refused:      map[string]string{},
+		sharesSubID:  map[string]struct{}{},
 	}
-	subIDByEmail := map[string]string{}
 	// A subId selects a whole subscription, so within one snapshot it may name one client only.
 	firstEmailBySub := map[string]string{}
-	sharesSubID := map[string]struct{}{}
 	for _, snapIb := range snap.Inbounds {
 		if snapIb == nil {
 			continue
 		}
-		_, entries, ok := splitSettingsClients(snapIb.Settings)
-		if !ok {
+		raw := cache.rawMeta(snapIb.Settings)
+		if !raw.ok {
 			continue
 		}
-		for _, entry := range entries {
-			c, ok := readSettingsClient(entry)
-			if !ok || c.Email == "" {
+		for _, m := range raw.meta {
+			if !m.ok || m.email == "" {
 				continue
 			}
-			if c.Email != strings.TrimSpace(c.Email) {
-				claims.refused[c.Email] = "its email carries surrounding white space"
+			if m.email != strings.TrimSpace(m.email) {
+				inputs.refused[m.email] = "its email carries surrounding white space"
 				continue
 			}
-			if _, seen := subIDByEmail[c.Email]; !seen {
-				var subID string
-				_ = json.Unmarshal(c.SubID, &subID)
-				subIDByEmail[c.Email] = subID
-				if first, taken := firstEmailBySub[subID]; subID != "" && taken && !strings.EqualFold(first, c.Email) {
-					sharesSubID[c.Email] = struct{}{}
-				} else if subID != "" && !taken {
-					firstEmailBySub[subID] = c.Email
+			if _, seen := inputs.subIDByEmail[m.email]; !seen {
+				inputs.subIDByEmail[m.email] = m.subID
+				if first, taken := firstEmailBySub[m.subID]; m.subID != "" && taken && !strings.EqualFold(first, m.email) {
+					inputs.sharesSubID[m.email] = struct{}{}
+				} else if m.subID != "" && !taken {
+					firstEmailBySub[m.subID] = m.email
 				}
 			}
 		}
 	}
-	if len(subIDByEmail) == 0 {
+	return inputs
+}
+
+func loadNodeClientClaims(tx *gorm.DB, nodeID int, inputs nodeClaimInputs) (*nodeClientClaims, error) {
+	claims := &nodeClientClaims{
+		refused:     inputs.refused,
+		shared:      map[string]*model.ClientRecord{},
+		storedSubID: map[string]string{},
+		usageOnly:   map[string]struct{}{},
+	}
+	if len(inputs.subIDByEmail) == 0 {
 		logRefusedClaims(nodeID, claims.refused)
 		return claims, nil
 	}
 
-	reported := make([]string, 0, len(subIDByEmail))
-	for email := range subIDByEmail {
+	reported := make([]string, 0, len(inputs.subIDByEmail))
+	for email := range inputs.subIDByEmail {
 		reported = append(reported, email)
 	}
 	// SQLite's LOWER folds ASCII only, so a non-ASCII capital is matched by its spellings too.
@@ -104,8 +114,8 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot
 		byLower[strings.ToLower(records[i].Email)] = records[i].Email
 	}
 
-	subIDs := make([]string, 0, len(subIDByEmail))
-	for _, subID := range subIDByEmail {
+	subIDs := make([]string, 0, len(inputs.subIDByEmail))
+	for _, subID := range inputs.subIDByEmail {
 		if subID != "" {
 			subIDs = append(subIDs, subID)
 		}
@@ -132,7 +142,7 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot
 		holdersBySub[h.SubID] = append(holdersBySub[h.SubID], h)
 	}
 	subIDTaken := func(email, subID string) bool {
-		if _, shared := sharesSubID[email]; shared {
+		if _, shared := inputs.sharesSubID[email]; shared {
 			return true
 		}
 		for _, h := range holdersBySub[subID] {
@@ -143,7 +153,7 @@ func loadNodeClientClaims(tx *gorm.DB, nodeID int, snap *runtime.TrafficSnapshot
 		return false
 	}
 
-	for email, subID := range subIDByEmail {
+	for email, subID := range inputs.subIDByEmail {
 		rec, exact := byEmail[email]
 		if !exact {
 			if _, variant := byLower[strings.ToLower(email)]; variant {
@@ -194,7 +204,7 @@ func clientLinkScopes(tx *gorm.DB, nodeID int, ids []int) (map[int]clientLinkSco
 			NodeID   *int
 		}
 		if err := tx.Table("client_inbounds").
-			Select("client_inbounds.client_id AS client_id, inbounds.node_id AS node_id").
+			Distinct("client_inbounds.client_id AS client_id, inbounds.node_id AS node_id").
 			Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
 			Where("client_inbounds.client_id IN ?", batch).
 			Scan(&rows).Error; err != nil {
@@ -213,31 +223,88 @@ func clientLinkScopes(tx *gorm.DB, nodeID int, ids []int) (map[int]clientLinkSco
 	return scopes, nil
 }
 
-// apply rewrites a snapshot inbound's settings to what this node may claim.
-func (c *nodeClientClaims) apply(settings string) string {
+func (c *nodeClientClaims) settingsClaim(email string) (refused bool, shared *model.ClientRecord, subID string, keepSubID bool) {
+	_, refused = c.refused[email]
+	if !refused {
+		shared = c.shared[email]
+		if shared == nil {
+			subID, keepSubID = c.storedSubID[email]
+		}
+	}
+	return
+}
+
+// applyCached rewrites a snapshot inbound's settings to what this node may claim.
+func (c *nodeClientClaims) applyCached(settings string, cache *nodeSettingsCache) string {
 	if len(c.refused) == 0 && len(c.shared) == 0 && len(c.storedSubID) == 0 {
+		return settings
+	}
+	raw := cache.rawMeta(settings)
+	if !raw.ok {
+		return settings
+	}
+	decodedClients := cache.entryClients(settings)
+	needsRewrite := false
+	for i, m := range raw.meta {
+		if !m.ok || m.email == "" {
+			continue
+		}
+		refused, shared, _, keepSubID := c.settingsClaim(m.email)
+		if refused {
+			needsRewrite = true
+			break
+		}
+		if shared != nil {
+			var reported *model.Client
+			if i < len(decodedClients) {
+				reported = &decodedClients[i]
+			}
+			if reported == nil || sharedRecordWouldChange(shared, reported) {
+				needsRewrite = true
+				break
+			}
+		} else if keepSubID {
+			needsRewrite = true
+			break
+		}
+	}
+	if !needsRewrite {
 		return settings
 	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok {
 		return settings
 	}
+	metaAligned := len(raw.meta) == len(entries)
 	changed := false
 	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		sc, ok := readSettingsClient(entry)
-		if !ok || sc.Email == "" {
+	for i, entry := range entries {
+		var email string
+		var entryOK bool
+		if metaAligned {
+			m := raw.meta[i]
+			email, entryOK = m.email, m.ok
+		} else {
+			sc, scOK := readSettingsClient(entry)
+			email, entryOK = sc.Email, scOK
+		}
+		if !entryOK || email == "" {
 			kept = append(kept, entry)
 			continue
 		}
-		if _, refused := c.refused[sc.Email]; refused {
+		refused, shared, subID, keepSubID := c.settingsClaim(email)
+		if refused {
 			changed = true
 			continue
 		}
 		var override map[string]json.RawMessage
-		if rec, shared := c.shared[sc.Email]; shared {
-			override = sharedClientEntry(rec, entry)
-		} else if subID, keep := c.storedSubID[sc.Email]; keep {
+		if shared != nil {
+			var reported *model.Client
+			if i < len(decodedClients) {
+				reported = &decodedClients[i]
+			}
+			override = sharedClientEntryDecoded(shared, entry, reported)
+		} else if keepSubID {
 			if json.Unmarshal(entry, &override) == nil {
 				override["subId"], _ = json.Marshal(subID)
 			}
@@ -261,14 +328,17 @@ func (c *nodeClientClaims) apply(settings string) string {
 	return out
 }
 
-// sharedClientEntry is nil when the node's entry already agrees with the record on every
-// master-owned value, so an honest node's differing timestamps cause no re-push.
-func sharedClientEntry(rec *model.ClientRecord, nodeEntry json.RawMessage) map[string]json.RawMessage {
-	var reported model.Client
-	if json.Unmarshal(nodeEntry, &reported) != nil {
-		return nil
+// sharedClientEntryDecoded is nil when the node's entry already agrees with the record on
+// every master-owned value, so an honest node's differing timestamps cause no re-push.
+func sharedClientEntryDecoded(rec *model.ClientRecord, nodeEntry json.RawMessage, reported *model.Client) map[string]json.RawMessage {
+	if reported == nil {
+		var decoded model.Client
+		if json.Unmarshal(nodeEntry, &decoded) != nil {
+			return nil
+		}
+		reported = &decoded
 	}
-	if !sharedRecordWouldChange(rec, &reported) {
+	if !sharedRecordWouldChange(rec, reported) {
 		return nil
 	}
 	var fromRecord, fromNode map[string]json.RawMessage
@@ -289,6 +359,10 @@ func sharedClientEntry(rec *model.ClientRecord, nodeEntry json.RawMessage) map[s
 // sharedRecordWouldChange merges the reported client onto a copy of the record the way
 // SyncInbound does, leaving out what the node may set and what the master restores anyway.
 func sharedRecordWouldChange(rec *model.ClientRecord, reported *model.Client) bool {
+	// The merge keeps a stored subId over a blank one, so compare the wire value directly.
+	if reported.SubID != rec.SubID {
+		return true
+	}
 	incoming := reported.ToRecord()
 	incoming.Enable = rec.Enable
 	incoming.ExpiryTime = rec.ExpiryTime
@@ -342,21 +416,21 @@ func logOversizeNodeInbounds(nodeID int, tags map[string]string) {
 	reportedOversizeInbounds.Store(nodeID, tags)
 }
 
-// usageOnlyIn lists, lowercased as the stats merge keys them, the usage-only emails a
-// snapshot inbound's own settings carry.
-func (c *nodeClientClaims) usageOnlyIn(settings string) map[string]struct{} {
+// usageOnlyInCached lists, lowercased as the stats merge keys them, the usage-only emails
+// a snapshot inbound's own settings carry.
+func (c *nodeClientClaims) usageOnlyInCached(settings string, cache *nodeSettingsCache) map[string]struct{} {
 	out := map[string]struct{}{}
 	if len(c.usageOnly) == 0 {
 		return out
 	}
-	_, entries, ok := splitSettingsClients(settings)
-	if !ok {
+	raw := cache.rawMeta(settings)
+	if !raw.ok {
 		return out
 	}
-	for _, entry := range entries {
-		if sc, ok := readSettingsClient(entry); ok {
-			if _, only := c.usageOnly[sc.Email]; only {
-				out[strings.ToLower(sc.Email)] = struct{}{}
+	for _, m := range raw.meta {
+		if m.ok {
+			if _, only := c.usageOnly[m.email]; only {
+				out[strings.ToLower(m.email)] = struct{}{}
 			}
 		}
 	}

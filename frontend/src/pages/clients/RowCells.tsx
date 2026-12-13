@@ -94,7 +94,14 @@ export const ClientRowActions = memo(function ClientRowActions({
   );
 });
 
-const CHIP_STYLE = { margin: 2 } as const;
+const CHIP_STYLE = {
+  margin: 2,
+  maxWidth: 96,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  verticalAlign: 'middle',
+} as const;
+const POPOVER_CHIP_STYLE = { margin: 2 } as const;
 const OVERFLOW_CHIP_STYLE = { margin: 2, cursor: 'pointer' } as const;
 const OVERFLOW_LIST_STYLE = {
   display: 'flex',
@@ -126,11 +133,14 @@ export const ClientInboundChips = memo(function ClientInboundChips({
     const ib = inboundsById[id];
     return formatInboundLabel(ib?.tag, ib?.remark);
   };
-  const chip = (id: number) => {
+  const chip = (id: number, inPopover = false) => {
     const proto = (inboundsById[id]?.protocol || '').toLowerCase();
     return (
       <Tooltip key={id} title={label(id)}>
-        <Tag color={protocolColors[proto] ?? 'default'} style={CHIP_STYLE}>
+        <Tag
+          color={protocolColors[proto] ?? 'default'}
+          style={inPopover ? POPOVER_CHIP_STYLE : CHIP_STYLE}
+        >
           {label(id)}
         </Tag>
       </Tooltip>
@@ -141,12 +151,12 @@ export const ClientInboundChips = memo(function ClientInboundChips({
   const overflow = ids.slice(chipLimit);
   return (
     <>
-      {visible.map(chip)}
+      {visible.map((id) => chip(id))}
       {overflow.length > 0 && (
         <Popover
           trigger="click"
           placement="bottomRight"
-          content={<div style={OVERFLOW_LIST_STYLE}>{overflow.map(chip)}</div>}
+          content={<div style={OVERFLOW_LIST_STYLE}>{overflow.map((id) => chip(id, true))}</div>}
         >
           <Tag color="default" style={OVERFLOW_CHIP_STYLE}>
             +{overflow.length}

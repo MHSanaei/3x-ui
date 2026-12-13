@@ -123,7 +123,9 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 	needRestart := false
 	if len(attached) > 0 {
-		sub, subInserted, nr, err := s.bulkCreate(inboundSvc, attached)
+		importSvc := *s
+		importSvc.WriteOrigin = ClientWriteOriginLocalImport
+		sub, subInserted, nr, err := importSvc.bulkCreate(inboundSvc, attached)
 		if err != nil {
 			return result, needRestart, err
 		}
@@ -200,6 +202,7 @@ func (s *ClientService) ImportClients(inboundSvc *InboundService, items []Client
 
 		rec := client.ToRecord()
 		rec.LimitHwid = orphans[i].LimitHwid
+		stampNewClientProvenance(rec, ClientWriteOriginLocalImport, "", false)
 		if err := db.Create(rec).Error; err != nil {
 			skip(email, err.Error())
 			continue
@@ -267,69 +270,4 @@ func applyPortableTraffic(tx *gorm.DB, inboundSvc *InboundService, item ClientCr
 		"last_online":    item.Traffic.LastOnline,
 		"last_sub_fetch": item.Traffic.LastSubFetch,
 	}).Error
-}
-
-// DeleteOrphans removes every unattached client plus its traffic, IP log, and
-// external links in one transaction; returns how many clients were deleted.
-func (s *ClientService) DeleteOrphans() (int, error) {
-	db := database.GetDB()
-	sub := database.GetDB().Table("client_inbounds").Select("client_id")
-	var rows []model.ClientRecord
-	if err := db.Where("id NOT IN (?)", sub).Order("id ASC").Find(&rows).Error; err != nil {
-		return 0, err
-	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-
-	ids := make([]int, 0, len(rows))
-	emails := make([]string, 0, len(rows))
-	subIDs := make([]string, 0, len(rows))
-	for i := range rows {
-		ids = append(ids, rows[i].Id)
-		if rows[i].Email != "" {
-			emails = append(emails, rows[i].Email)
-		}
-		subIDs = append(subIDs, rows[i].SubID)
-	}
-	tombstoneClientEmails(emails)
-
-	if err := runSerializedTx(func(tx *gorm.DB) error {
-		if e := adjustGroupBaselinesForRemovedTraffic(tx, emails); e != nil {
-			return e
-		}
-		if e := clearClientHwidsBySubIDTx(tx, subIDs...); e != nil {
-			return e
-		}
-		for _, batch := range chunkInts(ids, sqlInChunk) {
-			if e := tx.Where("client_id IN ?", batch).Delete(&model.ClientInbound{}).Error; e != nil {
-				return e
-			}
-			if e := tx.Where("client_id IN ?", batch).Delete(&model.ClientExternalLink{}).Error; e != nil {
-				return e
-			}
-		}
-		if len(emails) > 0 {
-			for _, batch := range chunkStrings(emails, sqlInChunk) {
-				if e := tx.Where("email IN ?", batch).Delete(&xray.ClientTraffic{}).Error; e != nil {
-					return e
-				}
-				if e := tx.Where("client_email IN ?", batch).Delete(&model.InboundClientIps{}).Error; e != nil {
-					return e
-				}
-			}
-			if e := clearGlobalTraffic(tx, emails...); e != nil {
-				return e
-			}
-		}
-		for _, batch := range chunkInts(ids, sqlInChunk) {
-			if e := tx.Where("id IN ?", batch).Delete(&model.ClientRecord{}).Error; e != nil {
-				return e
-			}
-		}
-		return nil
-	}); err != nil {
-		return 0, err
-	}
-	return len(ids), nil
 }

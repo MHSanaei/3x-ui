@@ -1,10 +1,15 @@
 package job
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
@@ -23,12 +28,16 @@ type XrayTrafficJob struct {
 	runMu           sync.Mutex
 	pending         *xrayTrafficSample
 	externalInform  externalTrafficInform
+	clockFn         func() time.Time
 }
 
 type xrayTrafficSample struct {
-	id       string
-	traffics []*xray.Traffic
-	clients  []*xray.ClientTraffic
+	id          string
+	core        *xray.Process
+	collectedAt time.Time
+	traffics    []*xray.Traffic
+	clients     []*xray.ClientTraffic
+	source      *inboundmove.ParticipantRequest
 }
 
 // clientStatsSnapshotMaxClients caps how many client_traffics rows the job
@@ -75,39 +84,93 @@ func NewXrayTrafficJob() *XrayTrafficJob {
 	return new(XrayTrafficJob)
 }
 
-func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
-	if j.pending == nil {
-		traffics, clients, err := collect()
-		if err != nil {
-			return nil, false, false
-		}
-		j.pending = &xrayTrafficSample{id: uuid.NewString(), traffics: traffics, clients: clients}
+func (j *XrayTrafficJob) now() time.Time {
+	if j.clockFn != nil {
+		return j.clockFn()
 	}
-	sample = j.pending
-	needRestart, clientsDisabled, err := j.inboundService.AddXrayTrafficBatch(sample.id, sample.traffics, sample.clients)
-	if err != nil {
+	return time.Now()
+}
+
+func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
+	sample, needRestart, clientsDisabled, err := j.persistTrafficSample(collect, nil)
+	if err != nil && j.pending != nil {
 		logger.Warning("Xray traffic commit not confirmed, retaining sample for retry:", err)
-		return nil, false, false
 	}
-	j.pending = nil
 	return sample, needRestart, clientsDisabled
 }
 
-// Run collects traffic statistics from Xray, updates the database, and pushes
-// real-time updates over WebSocket using compact delta payloads — no REST
-// fallback, scales to 10k–20k+ clients per inbound.
-func (j *XrayTrafficJob) Run() {
-	polledAt := time.Now()
-	j.runMu.Lock()
+func (j *XrayTrafficJob) persistTrafficSample(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error), source *inboundmove.ParticipantRequest) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
+	if j.pending == nil {
+		collectedAt := j.now()
+		traffics, clients, core, err := collect()
+		if err != nil {
+			return nil, false, false, err
+		}
+		j.pending = &xrayTrafficSample{id: uuid.NewString(), core: core, collectedAt: collectedAt, traffics: traffics, clients: clients, source: source}
+	}
+	sample = j.pending
+	if sample.source == nil {
+		needRestart, clientsDisabled, err = j.inboundService.AddXrayTrafficBatch(sample.id, sample.traffics, sample.clients)
+	} else {
+		needRestart, clientsDisabled, err = j.inboundService.AddXrayMoveSourceBatch(sample.id, sample.traffics, sample.clients, *sample.source)
+	}
+	if err != nil {
+		return nil, false, false, err
+	}
+	j.pending = nil
+	return sample, needRestart, clientsDisabled, nil
+}
+
+// FlushDrainedTCPInbound commits outstanding traffic before collecting a verified final sample.
+// It must run on the same job instance that regularly polls the source core.
+func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inboundmove.ParticipantRequest, expected *xray.Process, tag string, port int, checkWorkers func(context.Context) error) (string, error) {
+	if source.Role != inboundmove.Source {
+		return "", inboundmove.ErrInvalidPlan
+	}
+	if !j.runMu.TryLock() {
+		return "", errors.New("the Xray traffic collector is busy")
+	}
 	defer j.runMu.Unlock()
-	if j.pending == nil && !j.xrayService.IsXrayRunning() {
-		return
+
+	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+		traffics, clients, err := j.xrayService.GetDrainedXrayTraffic(ctx, expected, tag, port, checkWorkers)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return traffics, clients, expected, nil
 	}
-	sample, needRestart, clientsDisabled := j.pollTraffic(j.xrayService.GetXrayTraffic)
-	if sample == nil {
-		return
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	traffics, clientTraffics := sample.traffics, sample.clients
+	receipt, err := inboundmove.ReadParticipant(ctx, database.GetDB(), source)
+	if err != nil {
+		return "", err
+	}
+	if receipt.SourceBatchID != "" {
+		return receipt.SourceBatchID, nil
+	}
+	if receipt.ActiveResource == nil {
+		return "", inboundmove.ErrInvalidPhase
+	}
+	if j.pending != nil {
+		pending, restart, disabled, err := j.persistTrafficSample(collect, nil)
+		if err != nil {
+			return "", err
+		}
+		j.applyTrafficMaintenance(restart, disabled)
+		if pending.source != nil && *pending.source == source {
+			return pending.id, nil
+		}
+	}
+	sample, restart, disabled, err := j.persistTrafficSample(collect, &source)
+	if err != nil {
+		return "", err
+	}
+	j.applyTrafficMaintenance(restart, disabled)
+	return sample.id, nil
+}
+
+func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bool) {
 	if clientsDisabled {
 		j.xrayService.ApplyPendingDepletionRestart()
 		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
@@ -115,6 +178,24 @@ func (j *XrayTrafficJob) Run() {
 	if needRestart {
 		j.xrayService.SetToNeedRestartFrom(service.XrayOriginTrafficAccounting)
 	}
+}
+
+// Run collects traffic statistics from Xray, updates the database, and pushes
+// real-time updates over WebSocket using compact delta payloads — no REST
+// fallback, scales to 10k–20k+ clients per inbound.
+func (j *XrayTrafficJob) Run() {
+	polledAt := j.now()
+	j.runMu.Lock()
+	defer j.runMu.Unlock()
+	if j.pending == nil && !j.xrayService.IsXrayRunning() {
+		return
+	}
+	sample, needRestart, clientsDisabled := j.pollTraffic(j.xrayService.GetXrayTrafficWithProcess)
+	if sample == nil {
+		return
+	}
+	traffics, clientTraffics := sample.traffics, sample.clients
+	j.applyTrafficMaintenance(needRestart, clientsDisabled)
 	if batch, uri := j.externalInform.collect(polledAt, traffics, clientTraffics); batch != nil {
 		// Off the accounting tick: a slow receiver must not delay the next poll.
 		common.GoRecover("external-traffic-inform", func() { j.externalInform.deliver(batch, uri) })
@@ -125,44 +206,76 @@ func (j *XrayTrafficJob) Run() {
 		return
 	}
 
-	// Derive the local online set from this poll's per-email deltas rather
-	// than the shared last_online column, which remote-node syncs also bump
-	// and would otherwise make a client active only on a remote node appear
-	// online on local inbounds.
-	movedTraffics, activeEmails, deltaActive := splitMovedClientTraffics(clientTraffics)
-	// When the core supports the online-stats API, union in connection-based
-	// onlines. Neither signal alone covers everything: an idle-but-connected
-	// client moves no bytes between polls (the delta heuristic's blind spot),
-	// while a short-lived connection can close before this poll yet still show
-	// in the delta. Older cores fall back to deltas alone.
-	if onlineUsers, apiMode, ouErr := j.xrayService.GetOnlineUsers(); ouErr != nil {
-		logger.Debug("get online users from xray api failed:", ouErr)
-	} else if apiMode {
-		idleOnline := make([]string, 0, len(onlineUsers))
-		for _, u := range onlineUsers {
-			if !deltaActive[u.Email] {
-				activeEmails = append(activeEmails, u.Email)
-				idleOnline = append(idleOnline, u.Email)
+	// Derive local online signals from this poll's deltas rather than the shared
+	// last_online column, which remote-node syncs also bump.
+	movedTraffics, deltaEmails, deltaActive := splitMovedClientTraffics(clientTraffics)
+	activeEmails := deltaEmails
+	var (
+		connEmails []string
+		connAt     time.Time
+		connCore   *xray.Process
+		idleOnline []string
+	)
+	if sample.core != nil && sample.core == service.XrayProcess() {
+		queryAt := j.now()
+		if onlineUsers, apiMode, producer, ouErr := j.xrayService.GetOnlineUsersWithProcess(); ouErr != nil {
+			logger.Debug("get online users from xray api failed:", ouErr)
+		} else if apiMode && producer != nil && producer == sample.core && producer == service.XrayProcess() && producer.IsRunning() {
+			connCore = producer
+			connAt = queryAt
+			connEmails = make([]string, 0, len(onlineUsers))
+			idleOnline = make([]string, 0, len(onlineUsers))
+			seenOnline := make(map[string]struct{}, len(onlineUsers))
+			for _, u := range onlineUsers {
+				if u.Email == "" {
+					continue
+				}
+				if _, dup := seenOnline[u.Email]; dup {
+					continue
+				}
+				seenOnline[u.Email] = struct{}{}
+				connEmails = append(connEmails, u.Email)
+				if !deltaActive[u.Email] {
+					activeEmails = append(activeEmails, u.Email)
+					idleOnline = append(idleOnline, u.Email)
+				}
 			}
 		}
-		// The traffic path only bumps last_online on a non-zero delta; keep the
-		// column fresh for clients kept online purely by a live connection.
-		if err := j.inboundService.BumpClientsLastOnline(idleOnline); err != nil {
-			logger.Warning("bump last online for connected clients failed:", err)
-		}
 	}
-	// Pair the email signal with the inbound tags that moved bytes this poll.
-	// Xray's user>>>email counter aggregates across every inbound a client is
-	// attached to, so an online email alone can't say which inbound it used —
-	// gating the per-inbound view on these tags keeps a multi-inbound client
-	// off inbounds that saw no traffic. See issue #4859.
+
+	// Pair delta emails with the inbound tags that moved bytes this poll (#4859).
 	activeInboundTags := make([]string, 0, len(traffics))
 	for _, tr := range traffics {
 		if tr != nil && tr.IsInbound && tr.Up+tr.Down > 0 {
 			activeInboundTags = append(activeInboundTags, tr.Tag)
 		}
 	}
-	j.inboundService.RefreshLocalOnlineClients(activeEmails, activeInboundTags)
+
+	// Publish before synchronous last_online writes so DB writer waits do not delay presence.
+	if sample.core != nil && sample.core == service.XrayProcess() {
+		var onlineSample xray.XrayOnlineSample
+		if sample.source == nil && !sample.collectedAt.IsZero() {
+			onlineSample.TrafficEmails = deltaEmails
+			onlineSample.TrafficInboundTags = activeInboundTags
+			onlineSample.TrafficAt = sample.collectedAt.UnixMilli()
+			onlineSample.HasTrafficCoverage = true
+		}
+		if connCore == sample.core && !connAt.IsZero() {
+			onlineSample.ConnectionEmails = connEmails
+			onlineSample.ConnectionAt = connAt.UnixMilli()
+			onlineSample.HasConnections = true
+		}
+		if onlineSample.HasTrafficCoverage || onlineSample.HasConnections {
+			j.inboundService.PublishXrayOnlineSample(sample.core, onlineSample, j.now().UnixMilli())
+		}
+	}
+
+	// The traffic path only bumps last_online on a non-zero delta; keep it fresh for idle connections.
+	if len(idleOnline) > 0 {
+		if err := j.inboundService.BumpClientsLastOnline(idleOnline); err != nil {
+			logger.Warning("bump last online for connected clients failed:", err)
+		}
+	}
 
 	if !websocket.HasClients() {
 		return

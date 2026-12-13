@@ -1,13 +1,26 @@
 package service
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestValidateInboundTLSCertificates(t *testing.T) {
@@ -58,7 +71,7 @@ func TestValidateInboundTLSCertificates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateInboundTLSCertificates(tt.streamSettings)
+			err := validateInboundTLSCertificates(tt.streamSettings, false)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("validateInboundTLSCertificates() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -67,7 +80,7 @@ func TestValidateInboundTLSCertificates(t *testing.T) {
 }
 
 func TestValidateInboundTLSCertificatesIdentifiesIncompleteRow(t *testing.T) {
-	err := validateInboundTLSCertificates(`{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem","keyFile":"/node/key.pem"},{"certificateFile":"/node/other.pem"}]}}`)
+	err := validateInboundTLSCertificates(`{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem","keyFile":"/node/key.pem"},{"certificateFile":"/node/other.pem"}]}}`, false)
 	if err == nil || !strings.Contains(err.Error(), "TLS certificate 2") || !strings.Contains(err.Error(), "private key") {
 		t.Fatalf("expected actionable error for the second certificate's private key, got %v", err)
 	}
@@ -113,15 +126,21 @@ func TestUpdateInboundRejectsMissingTLSCertificates(t *testing.T) {
 	fake := &fakeNodeRuntime{}
 	mgr.SetLocalRuntimeOverride(fake)
 
-	seedInboundConflict(t, "tls-existing-44311", "0.0.0.0", 44311, model.VLESS,
-		`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem","keyFile":"/node/key.pem"}]}}`, `{"clients":[]}`)
+	cert, key := writeTestCertificate(t)
+	valid := fmt.Sprintf(`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`, cert, key)
+	seedInboundConflict(t, "tls-existing-44311", "0.0.0.0", 44311, model.VLESS, valid, `{"clients":[]}`)
 	var existing model.Inbound
 	if err := database.GetDB().Where("tag = ?", "tls-existing-44311").First(&existing).Error; err != nil {
 		t.Fatalf("load existing inbound: %v", err)
 	}
 	update := existing
 	update.Remark = "must not be saved"
+	update.Enable = false // A stale form cannot turn off an enabled row.
 	update.Port = 44312
+	traffic := xray.ClientTraffic{InboundId: existing.Id, Email: "tls@example.test", Up: 123}
+	if err := database.GetDB().Create(&traffic).Error; err != nil {
+		t.Fatal(err)
+	}
 	update.StreamSettings = `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem"}]}}`
 	_, needRestart, err := (&InboundService{}).UpdateInbound(&update)
 	if err == nil || !strings.Contains(err.Error(), "TLS") {
@@ -137,14 +156,17 @@ func TestUpdateInboundRejectsMissingTLSCertificates(t *testing.T) {
 	if !reflect.DeepEqual(reloaded, existing) {
 		t.Fatal("UpdateInbound: rejected TLS configuration changed the stored inbound")
 	}
+	var savedTraffic xray.ClientTraffic
+	if err := database.GetDB().First(&savedTraffic, traffic.Id).Error; err != nil || !reflect.DeepEqual(traffic, savedTraffic) {
+		t.Fatalf("rejected update changed client accounting: %v", err)
+	}
 	if fake.addInbound.Load() != 0 || fake.updateInbound.Load() != 0 || fake.delInbound.Load() != 0 {
 		t.Fatal("UpdateInbound: rejected TLS configuration reached the runtime")
 	}
 }
 
-// The panel used to seed a TLS inbound with an all-empty certificate, so rows in
-// that shape predate the guard and must stay editable — see UpdateInbound.
-func TestUpdateInboundAllowsUntouchedLegacyTLSCertificates(t *testing.T) {
+// A disabled inbound may be edited while its TLS setup is incomplete.
+func TestUpdateInboundAllowsDisabledTLSDrafts(t *testing.T) {
 	const legacyStream = `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"","keyFile":"","certificate":[],"key":[]}]}}`
 
 	tests := []struct {
@@ -152,9 +174,9 @@ func TestUpdateInboundAllowsUntouchedLegacyTLSCertificates(t *testing.T) {
 		streamSettings string
 	}{
 		{"remark-only edit resends the stored block", legacyStream},
-		{"node push re-encodes the same block", `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"key":[],"certificate":[],"keyFile":"","certificateFile":""}]}}`},
+		{"form re-encodes the same block", `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"key":[],"certificate":[],"keyFile":"","certificateFile":""}]}}`},
 		{"a partial fix to the stored credentials is tolerated", `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem"}]}}`},
-		{"completing the credentials is accepted", `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem","keyFile":"/node/key.pem"}]}}`},
+		{"file paths can be set before the files are installed", `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"/node/cert.pem","keyFile":"/node/key.pem"}]}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -168,8 +190,12 @@ func TestUpdateInboundAllowsUntouchedLegacyTLSCertificates(t *testing.T) {
 				t.Fatalf("load legacy inbound: %v", err)
 			}
 
+			if err := database.GetDB().Model(&existing).Update("enable", false).Error; err != nil {
+				t.Fatal(err)
+			}
 			update := existing
 			update.Remark = "renamed"
+			update.Enable = true // The browser may still show the old enabled state.
 			update.StreamSettings = tt.streamSettings
 			if _, _, err := (&InboundService{}).UpdateInbound(&update); err != nil {
 				t.Fatalf("UpdateInbound: %v", err)
@@ -178,10 +204,60 @@ func TestUpdateInboundAllowsUntouchedLegacyTLSCertificates(t *testing.T) {
 			if err := database.GetDB().First(&reloaded, existing.Id).Error; err != nil {
 				t.Fatalf("reload inbound: %v", err)
 			}
+			if reloaded.Enable {
+				t.Fatal("the form changed the stored enable flag")
+			}
 			if reloaded.Remark != "renamed" {
 				t.Fatalf("UpdateInbound: remark = %q, want %q", reloaded.Remark, "renamed")
 			}
 		})
+	}
+}
+
+func TestUpdateInboundRejectsConcurrentActivationAfterRead(t *testing.T) {
+	setupConflictDB(t)
+	fake := &fakeNodeRuntime{}
+	useTestRuntimeManager(t).SetLocalRuntimeOverride(fake)
+	db := database.GetDB()
+	svc := &InboundService{}
+	ib := model.Inbound{
+		Tag: "activating", Port: 44322, Protocol: model.VLESS,
+		Settings: `{"clients":[]}`, StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if err := db.Create(&ib).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Activate after GetInbound has read the disabled row, before the edit's writer turn.
+	query := db.Callback().Query()
+	activated := false
+	const barrier = "test:activate_after_inbound_read"
+	if err := query.After("gorm:query").Register(barrier, func(tx *gorm.DB) {
+		if activated || tx.Statement.Table != "inbounds" || tx.RowsAffected != 1 {
+			return
+		}
+		activated = true
+		if _, err := svc.SetInboundEnable(ib.Id, true); err != nil {
+			t.Errorf("activate inbound at barrier: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = query.Remove(barrier) })
+
+	update := ib
+	update.Remark = "must not be saved"
+	update.StreamSettings = `{"network":"tcp","security":"tls"}`
+	if _, restart, err := svc.UpdateInbound(&update); err == nil || !strings.Contains(err.Error(), "enable state changed") || restart {
+		t.Fatalf("concurrent update: restart=%t, err=%v", restart, err)
+	}
+	var saved model.Inbound
+	if err := db.First(&saved, ib.Id).Error; err != nil || !activated || !saved.Enable ||
+		saved.StreamSettings != ib.StreamSettings || saved.Remark != ib.Remark {
+		t.Fatalf("edit did not preserve the concurrently activated inbound: %+v (%v)", saved, err)
+	}
+	if fake.addInbound.Load() != 1 || fake.delInbound.Load() != 1 || fake.updateInbound.Load() != 0 {
+		t.Fatal("the rejected edit reached the runtime")
 	}
 }
 
@@ -282,4 +358,241 @@ func TestUpdateInboundKeepsAHostReachTheNodeAlreadyStores(t *testing.T) {
 	if _, _, err := push.UpdateInbound(&changed); err == nil {
 		t.Fatal("a push moved the masquerade proxy to the panel's own port")
 	}
+}
+
+func TestHostingInboundTLSCredentials(t *testing.T) {
+	certFile, keyFile := writeTestCertificate(t)
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherDER, err := x509.MarshalPKCS8PrivateKey(otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: otherDER})
+	dir := filepath.Dir(certFile)
+	t.Setenv("XRAY_LOCATION_CERT", dir)
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+		want   string
+	}{
+		{"file pair", map[string]any{"certificateFile": certFile, "keyFile": keyFile}, ""},
+		{"relative file pair", map[string]any{"certificateFile": filepath.Base(certFile), "keyFile": filepath.Base(keyFile)}, ""},
+		{"inline pair", map[string]any{"certificate": []string{string(certPEM)}, "key": []string{string(keyPEM)}}, ""},
+		{"file wins over inline", map[string]any{"certificateFile": filepath.Join(dir, "private-marker"), "certificate": []string{string(certPEM)}, "keyFile": keyFile}, "certificateFile: file is missing"},
+		{"invalid certificate", map[string]any{"certificate": []string{"private-marker"}, "keyFile": keyFile}, "certificate has invalid PEM"},
+		{"mismatched key", map[string]any{"certificateFile": certFile, "key": []string{string(otherPEM)}}, "does not match"},
+		{"invalid key", map[string]any{"certificateFile": certFile, "key": []string{"private-marker"}}, "private key is invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{"security": "tls", "tlsSettings": map[string]any{"certificates": []map[string]any{tc.fields}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = validateInboundTLSCertificates(string(raw), true)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-marker")) {
+				t.Fatalf("validate = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMasterRejectsOversizedInlineTLSBeforeStorage(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	node := model.Node{Name: "tls-node", Enable: true, Status: "offline"}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	const originalStream = `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"node.pem","keyFile":"node.key"}]}}`
+	stored := model.Inbound{
+		NodeID: &node.Id, Protocol: model.VLESS, Enable: true, Port: 44325,
+		Tag: "node-tls", Settings: `{"clients":[]}`, StreamSettings: originalStream,
+	}
+	if err := db.Create(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &InboundService{}
+	for _, field := range []string{"certificate", "key"} {
+		t.Run(field, func(t *testing.T) {
+			stream := fmt.Sprintf(`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"node.pem","keyFile":"node.key",%q:[%q]}]}}`,
+				field, "private-marker"+strings.Repeat("x", 1<<20))
+			candidate := stored
+			candidate.StreamSettings = stream
+			checkSizeError := func(err error, restart bool) {
+				t.Helper()
+				if restart || err == nil || !strings.Contains(err.Error(), field+": inline TLS credential exceeds the size limit") ||
+					strings.Contains(err.Error(), "private-marker") {
+					t.Fatalf("expected safe %s size error, restart=%t, err=%v", field, restart, err)
+				}
+			}
+			update := candidate
+			_, restart, err := svc.UpdateInbound(&update)
+			checkSizeError(err, restart)
+			candidate.Port++
+			_, restart, err = svc.AddInbound(&candidate)
+			checkSizeError(err, restart)
+			var rows []model.Inbound
+			if err := db.Find(&rows).Error; err != nil || len(rows) != 1 ||
+				rows[0].Id != stored.Id || rows[0].StreamSettings != originalStream {
+				t.Fatalf("oversized credential changed stored config: rows=%d, err=%v", len(rows), err)
+			}
+		})
+	}
+}
+
+func TestEnabledTLSInboundRejectsMissingHostFilesBeforeStorage(t *testing.T) {
+	for _, push := range []bool{false, true} {
+		name := "local"
+		if push {
+			name = "node push"
+		}
+		t.Run(name, func(t *testing.T) {
+			setupConflictDB(t)
+			fake := &fakeNodeRuntime{}
+			useTestRuntimeManager(t).SetLocalRuntimeOverride(fake)
+			svc := &InboundService{FromNodeSync: push}
+			inbound := &model.Inbound{
+				Enable: true, Port: 44315, Protocol: model.VLESS,
+				Settings:       `{"clients":[]}`,
+				StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"nonexistent-private-marker.pem","keyFile":"nonexistent-key.pem"}]}}`,
+			}
+			_, restart, err := svc.AddInbound(inbound)
+			if restart || err == nil || !strings.Contains(err.Error(), "file is missing on this host") || strings.Contains(err.Error(), "private-marker") {
+				t.Fatalf("push=%t: rejected add restart=%t, err=%v", push, restart, err)
+			}
+			var count int64
+			if err := database.GetDB().Model(&model.Inbound{}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("rejected add stored %d inbounds: %v", count, err)
+			}
+			inbound.Enable = false
+			saved, _, err := svc.AddInbound(inbound)
+			if err != nil {
+				t.Fatalf("disabled draft: %v", err)
+			}
+			if restart, err := svc.SetInboundEnable(saved.Id, true); err == nil || restart {
+				t.Fatalf("activating invalid draft: restart=%t, err=%v", restart, err)
+			}
+			saved.Enable = true
+			if _, restart, err := svc.UpdateInbound(saved); (err != nil) != push || restart {
+				t.Fatalf("editing draft with enable=true (push=%t): restart=%t, err=%v", push, restart, err)
+			}
+			persisted, err := svc.GetInbound(saved.Id)
+			if err != nil || persisted.Enable || fake.addInbound.Load() != 0 {
+				t.Fatalf("unexpected runtime activation or enabled state, err=%v", err)
+			}
+		})
+	}
+}
+
+func TestRejectedInboundTLSKeepsRealXrayServing(t *testing.T) {
+	setupConflictDB(t)
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	process, _ := startBalancerTestXray(t, balancerTestConfig{outbounds: allBalancerTestOutbounds})
+	svc := &InboundService{FromNodeSync: true}
+	stream := `{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":"absent.crt","keyFile":"absent.key"}]}}`
+	inbound := &model.Inbound{
+		Enable: true, Port: freeLoopbackPort(t), Listen: "127.0.0.1", Protocol: model.VLESS,
+		Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: stream,
+	}
+	if _, restart, err := svc.AddInbound(inbound); err == nil || restart {
+		t.Fatalf("bad push: restart=%t, err=%v", restart, err)
+	}
+	// Also exercise the restart guard with a row restored from an older panel.
+	candidate := *process.GetConfig()
+	candidate.InboundConfigs = append(append([]xray.InboundConfig(nil), candidate.InboundConfigs...), xray.InboundConfig{
+		Port: inbound.Port, Tag: "invalid-tls", Protocol: string(inbound.Protocol), Listen: mustJSON(t, inbound.Listen),
+		Settings: []byte(inbound.Settings), StreamSettings: []byte(stream),
+	})
+	t.Cleanup(func() { xrayState.holdBack("") })
+	err := (&XrayService{}).restartXrayFromLocked(true, XrayOriginWatchdog, XrayOriginWatchdog, false, 0, &candidate)
+	if err == nil || !strings.Contains(err.Error(), "file is missing") || currentXrayProcess() != process || !process.IsRunning() {
+		t.Fatalf("bad runtime config was not refused while preserving the running core: %v", err)
+	}
+	if _, err := liveBalancerInfo(process, "b1"); err != nil {
+		t.Fatalf("working Xray API was interrupted: %v", err)
+	}
+}
+
+func TestInboundTLSHotReplacementUsesPreparedCredentials(t *testing.T) {
+	setupConflictDB(t)
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	_, apiPort := startBalancerTestXray(t, balancerTestConfig{outbounds: allBalancerTestOutbounds})
+	api := &xray.XrayAPI{}
+	if err := api.Init(apiPort); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+
+	port := freeLoopbackPort(t)
+	const tag = "tls-listener"
+	inbound := func(cert, key string) []byte {
+		t.Helper()
+		stream := fmt.Sprintf(`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`, cert, key)
+		config := (&model.Inbound{
+			Enable: true, Port: port, Tag: tag, Protocol: model.VLESS, Listen: "127.0.0.1",
+			Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: stream,
+		}).GenXrayInboundConfig()
+		return mustJSON(t, config)
+	}
+	checkListener := func(certFile string) {
+		t.Helper()
+		pemBytes, err := os.ReadFile(certFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		block, _ := pem.Decode(pemBytes)
+		if block == nil || !roots.AppendCertsFromPEM(pemBytes) {
+			t.Fatal("cannot load test certificate")
+		}
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp",
+			fmt.Sprintf("127.0.0.1:%d", port), &tls.Config{RootCAs: roots, ServerName: "golden-fixture.test"})
+		if err != nil {
+			t.Fatalf("TLS listener unavailable: %v", err)
+		}
+		defer conn.Close()
+		if !bytes.Equal(conn.ConnectionState().PeerCertificates[0].Raw, block.Bytes) {
+			t.Fatal("listener did not present the expected certificate")
+		}
+	}
+
+	oldCert, oldKey := writeTestCertificate(t)
+	if err := api.AddInbound(inbound(oldCert, oldKey)); err != nil {
+		t.Fatal(err)
+	}
+	checkListener(oldCert)
+	newCert, newKey := writeTestCertificate(t)
+	bad := &xray.HotDiff{RemovedInboundTags: []string{tag}, AddedInbounds: [][]byte{inbound(newCert, oldKey)}}
+	if failure := applyXrayHotDiff(api, bad); failure.step != "prepare_inbound" || failure.err == nil {
+		t.Fatalf("expected mismatched pair to fail before removal, got %+v", failure)
+	}
+	checkListener(oldCert)
+
+	// Cross the file-removal barrier after the new handler is fully prepared.
+	add, err := xray.PrepareAddInbound(inbound(newCert, newKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(newKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.DelInbound(tag); err != nil {
+		t.Fatal(err)
+	}
+	if err := add(api); err != nil {
+		t.Fatal(err)
+	}
+	checkListener(newCert)
 }

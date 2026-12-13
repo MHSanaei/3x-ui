@@ -67,6 +67,58 @@ func (d *HotDiff) DropsUsers() bool {
 	return false
 }
 
+// DropsServedClients reports whether newCfg stops authorizing a client oldCfg
+// served, even when the rest of the change has no hot-apply path.
+func DropsServedClients(oldCfg, newCfg *Config) bool {
+	if oldCfg == nil || newCfg == nil {
+		return false
+	}
+	if newByTag, tagged := inboundsByTag(newCfg.InboundConfigs); tagged {
+		for i := range oldCfg.InboundConfigs {
+			oldIb := &oldCfg.InboundConfigs[i]
+			if oldIb.TuicRelay {
+				continue
+			}
+			newIb, exists := newByTag[oldIb.Tag]
+			if !exists {
+				// A removed handler ends its clients' sessions even when another
+				// handler still serves the email; an equivalent handler is a rename.
+				if len(InboundClientEmails(oldIb)) > 0 && !hasEquivalentHandler(oldIb, newCfg.InboundConfigs) {
+					return true
+				}
+				continue
+			}
+			if inboundEqualNormalized(oldIb, newIb) {
+				continue
+			}
+			if len(droppedClients(oldIb, newIb)) > 0 {
+				return true
+			}
+		}
+	}
+	newEmails := ClientEmails(newCfg)
+	for email := range ClientEmails(oldCfg) {
+		if _, served := newEmails[email]; !served {
+			return true
+		}
+	}
+	return false
+}
+
+// hasEquivalentHandler recognizes a renamed inbound: same listener and clients under another tag.
+func hasEquivalentHandler(old *InboundConfig, inbounds []InboundConfig) bool {
+	candidate := *old
+	candidate.Tag = ""
+	for i := range inbounds {
+		other := inbounds[i]
+		other.Tag = ""
+		if inboundEqualNormalized(&candidate, &other) {
+			return true
+		}
+	}
+	return false
+}
+
 // Empty reports whether the diff contains no operations.
 func (d *HotDiff) Empty() bool {
 	return len(d.TuicRelayChanges) == 0 && len(d.RemovedInboundTags) == 0 &&
@@ -220,6 +272,44 @@ func diffInbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 		diff.AddedInbounds = append(diff.AddedInbounds, raw)
 	}
 	return true
+}
+
+// ClientEmails returns every configured client email across cfg's inbounds.
+func ClientEmails(cfg *Config) map[string]struct{} {
+	emails := make(map[string]struct{})
+	if cfg == nil {
+		return emails
+	}
+	for i := range cfg.InboundConfigs {
+		addInboundClientEmails(emails, &cfg.InboundConfigs[i])
+	}
+	return emails
+}
+
+// InboundClientEmails returns every configured client email in one inbound.
+func InboundClientEmails(inbound *InboundConfig) map[string]struct{} {
+	emails := make(map[string]struct{})
+	addInboundClientEmails(emails, inbound)
+	return emails
+}
+
+func addInboundClientEmails(dst map[string]struct{}, inbound *InboundConfig) {
+	if inbound == nil {
+		return
+	}
+	var settings struct {
+		Clients []struct {
+			Email string
+		}
+	}
+	if err := json.Unmarshal(inbound.Settings, &settings); err != nil {
+		return
+	}
+	for _, client := range settings.Clients {
+		if client.Email != "" {
+			dst[client.Email] = struct{}{}
+		}
+	}
 }
 
 // droppedClients lists the emails an inbound present in both configs stopped
@@ -482,7 +572,7 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 		return false
 	}
 	if len(oldOut) > 0 {
-		if oldOut[0].tag != newOut[0].tag || !bytes.Equal(oldOut[0].norm, newOut[0].norm) {
+		if oldOut[0].tag != newOut[0].tag || !oldOut[0].equal(newOut[0]) {
 			return false
 		}
 	}
@@ -498,8 +588,14 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 
 	for _, oldE := range oldOut {
 		newE, exists := newByTag[oldE.tag]
-		if exists && bytes.Equal(oldE.norm, newE.norm) {
+		if exists && oldE.equal(newE) {
 			continue
+		}
+		// A kernel WireGuard handler must not be replaced or removed through the
+		// API: the core can allocate a device before registering it, or leak it.
+		if oldE.wireGuardMode.requiresCold() || (exists && newE.wireGuardMode.requiresCold()) {
+			logger.Debug("hot diff: kernel WireGuard outbound [", oldE.tag, "] forces a restart")
+			return false
 		}
 		diff.RemovedOutboundTags = append(diff.RemovedOutboundTags, oldE.tag)
 		if exists {
@@ -508,6 +604,10 @@ func diffOutbounds(oldCfg, newCfg *Config, diff *HotDiff) bool {
 	}
 	for _, newE := range newOut {
 		if _, exists := oldByTag[newE.tag]; !exists {
+			if newE.wireGuardMode.requiresCold() {
+				logger.Debug("hot diff: kernel WireGuard outbound [", newE.tag, "] forces a restart")
+				return false
+			}
 			diff.AddedOutbounds = append(diff.AddedOutbounds, newE.raw)
 		}
 	}
@@ -638,9 +738,15 @@ func inboundsByTag(inbounds []InboundConfig) (map[string]*InboundConfig, bool) {
 }
 
 type outboundEntry struct {
-	tag  string
-	raw  []byte // original JSON, used for AddOutbound
-	norm []byte // canonical JSON, used for change detection
+	tag           string
+	raw           []byte // original JSON, used for AddOutbound
+	norm          []byte // canonical JSON, used for change detection
+	wireGuardMode wireGuardTunMode
+}
+
+func (e outboundEntry) equal(other outboundEntry) bool {
+	// Canonical JSON loses the order of case aliases that can change the decoded mode.
+	return e.wireGuardMode == other.wireGuardMode && bytes.Equal(e.norm, other.norm)
 }
 
 // parseOutbounds splits the outbounds array into per-entry raw/normalized
@@ -657,9 +763,7 @@ func parseOutbounds(raw json_util.RawMessage) ([]outboundEntry, bool) {
 	entries := make([]outboundEntry, 0, len(elems))
 	seen := make(map[string]struct{}, len(elems))
 	for _, elem := range elems {
-		var meta struct {
-			Tag string `json:"tag"`
-		}
+		var meta outboundJSON
 		if err := json.Unmarshal(elem, &meta); err != nil {
 			return nil, false
 		}
@@ -674,7 +778,7 @@ func parseOutbounds(raw json_util.RawMessage) ([]outboundEntry, bool) {
 		if !ok {
 			return nil, false
 		}
-		entries = append(entries, outboundEntry{tag: meta.Tag, raw: elem, norm: norm})
+		entries = append(entries, outboundEntry{tag: meta.Tag, raw: elem, norm: norm, wireGuardMode: meta.wireGuardMode()})
 	}
 	return entries, true
 }

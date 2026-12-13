@@ -13,11 +13,17 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
 func (s *InboundService) MigrationRemoveOrphanedTraffics() {
-	db := database.GetDB()
+	if err := removeOrphanedMigrationTraffics(database.GetDB()); err != nil {
+		logger.Warning("MigrationRemoveOrphanedTraffics failed:", err)
+	}
+}
+
+func removeOrphanedMigrationTraffics(db *gorm.DB) error {
 	query := fmt.Sprintf(
 		"DELETE FROM client_traffics WHERE email NOT IN (SELECT email FROM clients) AND email NOT IN (SELECT %s %s)",
 		database.JSONFieldText("client.value", "email"),
@@ -25,78 +31,112 @@ func (s *InboundService) MigrationRemoveOrphanedTraffics() {
 	)
 	result := db.Exec(query)
 	if result.Error != nil {
-		logger.Warning("MigrationRemoveOrphanedTraffics failed:", result.Error)
-		return
+		return result.Error
 	}
 	if result.RowsAffected > 0 {
 		logger.Infof("MigrationRemoveOrphanedTraffics: removed %d orphaned client_traffics row(s)", result.RowsAffected)
 	}
+	return nil
 }
 
-func (s *InboundService) MigrationRequirements() (err error) {
-	db := database.GetDB()
-	tx := db.Begin()
-	defer func() {
-		if err == nil {
-			if commitErr := tx.Commit().Error; commitErr != nil {
-				err = commitErr
-				return
-			}
-			if !database.IsPostgres() {
-				if dbErr := db.Exec(`VACUUM "main"`).Error; dbErr != nil {
-					logger.Warningf("VACUUM failed: %v", dbErr)
-				}
-			}
-		} else {
-			tx.Rollback()
-		}
-	}()
+var errInboundMigrationBusy = errors.New("database is busy; retry the inbound migration after active database work has stopped")
 
-	if tx.Migrator().HasColumn(&model.Inbound{}, "all_time") {
+func runInboundMigration(db *gorm.DB, repairSchema bool, migrate func(*gorm.DB) error) error {
+	started := time.Now()
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if tx.Name() == database.DialectPostgres {
+			if err := preparePostgresInboundMigration(tx, repairSchema); err != nil {
+				return err
+			}
+		}
+		return migrate(tx)
+	})
+	logger.Debugf("inbound migration: tx_ms=%d committed=%t", time.Since(started).Milliseconds(), err == nil)
+	if err == nil && db.Name() == database.DialectSQLite {
+		if vacuumErr := db.Exec(`VACUUM "main"`).Error; vacuumErr != nil {
+			logger.Warningf("VACUUM failed: %v", vacuumErr)
+		}
+	}
+	return err
+}
+
+func lockInboundMigrationTables(tx *gorm.DB, tables, mode string) error {
+	err := tx.Exec("LOCK TABLE " + tables + " IN " + mode + " MODE NOWAIT").Error
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return fmt.Errorf("%w: %w", errInboundMigrationBusy, err)
+	}
+	if err != nil {
+		return fmt.Errorf("lock inbound migration tables: %w", err)
+	}
+	return nil
+}
+
+func preparePostgresInboundMigration(tx *gorm.DB, repairSchema bool) error {
+	// EXCLUSIVE admits plain SELECTs and excludes writes and SELECT FOR UPDATE.
+	// Acquire the complete write set before DDL or DML, without waiting behind a live writer.
+	if err := lockInboundMigrationTables(tx, "inbounds, client_traffics, clients, client_inbounds, client_groups", "EXCLUSIVE"); err != nil || !repairSchema {
+		return err
+	}
+
+	var changes []struct{ TableName, ColumnName string }
+	if err := tx.Raw(`
+		SELECT legacy.table_name, legacy.column_name
+		FROM (VALUES
+			('inbounds', 'all_time'), ('client_traffics', 'all_time'),
+			('inbounds', 'enable'), ('client_traffics', 'enable'),
+			('clients', 'enable'), ('nodes', 'enable'),
+			('api_tokens', 'enabled'), ('outbound_subscriptions', 'enabled')
+		) AS legacy(table_name, column_name)
+		JOIN pg_catalog.pg_attribute AS a
+			ON a.attrelid = pg_catalog.to_regclass(legacy.table_name)
+			AND a.attname = legacy.column_name AND a.attnum > 0 AND NOT a.attisdropped
+		WHERE legacy.column_name = 'all_time' OR a.atttypid <> 'pg_catalog.bool'::regtype
+		ORDER BY legacy.table_name, legacy.column_name`).Scan(&changes).Error; err != nil {
+		return fmt.Errorf("inspect legacy inbound migration columns: %w", err)
+	}
+	var tables []string
+	for _, change := range changes {
+		if len(tables) == 0 || tables[len(tables)-1] != change.TableName {
+			tables = append(tables, change.TableName)
+		}
+	}
+	if len(tables) > 0 {
+		// ALTER TABLE needs ACCESS EXCLUSIVE, but upgraded schemas need no DDL.
+		if err := lockInboundMigrationTables(tx, strings.Join(tables, ", "), "ACCESS EXCLUSIVE"); err != nil {
+			return err
+		}
+	}
+	for _, change := range changes {
+		table, col := change.TableName, change.ColumnName
+		stmt := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", table, col)
+		if col != "all_time" {
+			stmt = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END)", table, col, col)
+		}
+		if err := tx.Exec(stmt).Error; err != nil {
+			return fmt.Errorf("normalize legacy column %s.%s: %w", table, col, err)
+		}
+	}
+	return nil
+}
+
+func (s *InboundService) MigrationRequirements() error {
+	return runInboundMigration(database.GetDB(), true, s.migrationRequirements)
+}
+
+func (s *InboundService) migrationRequirements(tx *gorm.DB) (err error) {
+	if tx.Name() == database.DialectSQLite && tx.Migrator().HasColumn(&model.Inbound{}, "all_time") {
 		if err = tx.Migrator().DropColumn(&model.Inbound{}, "all_time"); err != nil {
 			return
 		}
 	}
-	if tx.Migrator().HasColumn(&xray.ClientTraffic{}, "all_time") {
+	if tx.Name() == database.DialectSQLite && tx.Migrator().HasColumn(&xray.ClientTraffic{}, "all_time") {
 		if err = tx.Migrator().DropColumn(&xray.ClientTraffic{}, "all_time"); err != nil {
 			return
 		}
 	}
 	if err = normalizeInboundShareAddressColumns(tx); err != nil {
 		return
-	}
-
-	// Normalize "enable" columns to boolean on Postgres. Legacy SQLite data
-	// (0/1 integers), partial migrations, or mixed write paths (public API
-	// inbound updates that flow through UpdateClientStat + client syncs, plus
-	// node traffic merge deltas) can leave the column as integer or with mixed
-	// interpretation. This (combined with the dialect-aware
-	// ClientTrafficEnableMergeExpr) prevents type problems in the node traffic
-	// sync merge (SetRemoteTraffic) and makes the sync robust even when
-	// inbounds are updated via the public API (incl. ones carrying
-	// externalProxy in streamSettings). The same expression is also safe on
-	// SQLite (no PG :: casts).
-	if database.IsPostgres() {
-		// Use DO block so it is idempotent and doesn't fail if already boolean.
-		normalizeBool := func(table, col string) error {
-			return tx.Exec(fmt.Sprintf(`
-				DO $$
-				BEGIN
-					IF EXISTS (
-						SELECT 1 FROM information_schema.columns
-						WHERE table_name = '%s' AND column_name = '%s'
-						  AND data_type <> 'boolean'
-					) THEN
-						ALTER TABLE %s ALTER COLUMN %s
-							TYPE boolean USING (CASE WHEN %s::text IN ('1','true','t','yes') THEN true ELSE false END);
-					END IF;
-				END $$;`, table, col, table, col, col)).Error
-		}
-		for _, column := range [][2]string{{"inbounds", "enable"}, {"client_traffics", "enable"}, {"nodes", "enable"}, {"clients", "enable"}, {"api_tokens", "enabled"}, {"outbound_subscriptions", "enabled"}} {
-			if err = normalizeBool(column[0], column[1]); err != nil {
-				return
-			}
-		}
 	}
 
 	// Fix inbounds based problems
@@ -286,12 +326,21 @@ func (s *InboundService) MigrationRequirements() (err error) {
 	return err
 }
 
-func (s *InboundService) MigrateDB() {
-	if err := s.MigrationRequirements(); err != nil {
-		logger.Errorf("MigrationRequirements failed: %v", err)
-	}
-	s.MigrationRemoveOrphanedTraffics()
-	s.MigrationRestoreVisionFlow()
+func (s *InboundService) MigrateDB() error {
+	return s.MigrateDBOn(database.GetDB())
+}
+
+// MigrateDBOn runs inbound repair through the caller's database connection.
+func (s *InboundService) MigrateDBOn(db *gorm.DB) error {
+	return runInboundMigration(db, true, func(tx *gorm.DB) error {
+		if err := s.migrationRequirements(tx); err != nil {
+			return fmt.Errorf("inbound migration requirements: %w", err)
+		}
+		if err := removeOrphanedMigrationTraffics(tx); err != nil {
+			return fmt.Errorf("remove orphaned traffic during migration: %w", err)
+		}
+		return s.migrationRestoreVisionFlow(tx)
+	})
 }
 
 // MigrationRestoreVisionFlow repairs VLESS inbounds whose clients lost their
@@ -302,37 +351,36 @@ func (s *InboundService) MigrateDB() {
 // Vision. Idempotent: once a client carries the flow it is skipped, so this is a
 // no-op on healthy installs and on subsequent boots.
 func (s *InboundService) MigrationRestoreVisionFlow() {
-	db := database.GetDB()
+	if err := runInboundMigration(database.GetDB(), false, s.migrationRestoreVisionFlow); err != nil {
+		logger.Warning("MigrationRestoreVisionFlow failed:", err)
+	}
+}
+
+func (s *InboundService) migrationRestoreVisionFlow(tx *gorm.DB) error {
 	var inbounds []*model.Inbound
-	if err := db.Model(&model.Inbound{}).
+	if err := tx.Model(&model.Inbound{}).
 		Where("protocol = ?", model.VLESS).
 		Find(&inbounds).Error; err != nil {
-		logger.Warning("MigrationRestoreVisionFlow: load inbounds failed:", err)
-		return
+		return fmt.Errorf("load VLESS inbounds for flow migration: %w", err)
 	}
 	for _, ib := range inbounds {
 		if ib.DisableFlow {
 			continue
 		}
-		restored, changed := s.restoreVisionFlowForEligibleInbound(nil, ib.Settings, ib.StreamSettings, ib.Protocol)
+		restored, changed := s.restoreVisionFlowForEligibleInbound(tx, ib.Settings, ib.StreamSettings, ib.Protocol)
 		if !changed {
 			continue
 		}
 		clients, err := s.GetClients(&model.Inbound{Settings: restored})
 		if err != nil {
-			logger.Warning("MigrationRestoreVisionFlow: parse clients for inbound", ib.Id, "failed:", err)
-			continue
+			return fmt.Errorf("parse clients for inbound %d during flow migration: %w", ib.Id, err)
 		}
-		err = db.Transaction(func(tx *gorm.DB) error {
-			if e := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", restored).Error; e != nil {
-				return e
-			}
-			return s.clientService.SyncInbound(tx, ib.Id, clients)
-		})
-		if err != nil {
-			logger.Warning("MigrationRestoreVisionFlow: update inbound", ib.Id, "failed:", err)
-			continue
+		if err := tx.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", restored).Error; err != nil {
+			return fmt.Errorf("update inbound %d during flow migration: %w", ib.Id, err)
 		}
-		logger.Info("MigrationRestoreVisionFlow: restored XTLS Vision flow on inbound", ib.Id)
+		if err := s.clientService.SyncInbound(tx, ib.Id, clients); err != nil {
+			return fmt.Errorf("sync inbound %d during flow migration: %w", ib.Id, err)
+		}
 	}
+	return nil
 }

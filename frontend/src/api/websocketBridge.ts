@@ -1,32 +1,37 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
+import { isLegacyInboundQuery } from './inboundInvalidation';
 import { getSharedWebSocketClient } from '@/api/websocket';
 import { keys } from '@/api/queryKeys';
 import { isRecentLocalInvalidate } from '@/api/invalidationTracker';
 
 type Handler = (payload: unknown) => void;
 
-let invalidateTimer: number | null = null;
-
 export function useWebSocketBridge() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
     const client = getSharedWebSocketClient();
+    const pendingInvalidations = new Set<'inbounds' | 'clients'>();
+    let invalidateTimer: number | undefined;
 
     const onInvalidate: Handler = (payload) => {
       const p = payload as { type?: string } | undefined;
       if (!p || (p.type !== 'inbounds' && p.type !== 'clients')) return;
-      if (invalidateTimer != null) clearTimeout(invalidateTimer);
+      pendingInvalidations.add(p.type);
+      if (invalidateTimer !== undefined) return;
       invalidateTimer = window.setTimeout(() => {
-        invalidateTimer = null;
-        if (isRecentLocalInvalidate()) return;
-        if (p.type === 'inbounds') {
-          queryClient.invalidateQueries({ queryKey: ['inbounds'] });
-        } else {
-          queryClient.invalidateQueries({ queryKey: ['clients'] });
+        invalidateTimer = undefined;
+        if (!isRecentLocalInvalidate()) {
+          for (const type of pendingInvalidations) {
+            queryClient.invalidateQueries({
+              queryKey: keys[type].root(),
+              predicate: type === 'inbounds' ? isLegacyInboundQuery : undefined,
+            });
+          }
         }
+        pendingInvalidations.clear();
       }, 200);
     };
 
@@ -56,10 +61,7 @@ export function useWebSocketBridge() {
       client.off('outbounds', onOutbounds);
       client.off('nodes', onNodes);
       client.off('inbounds', onInbounds);
-      if (invalidateTimer != null) {
-        clearTimeout(invalidateTimer);
-        invalidateTimer = null;
-      }
+      clearTimeout(invalidateTimer);
     };
   }, [queryClient]);
 }

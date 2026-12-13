@@ -15,11 +15,11 @@ const STANDARD_SOURCES = [
     file: 'geosite.dat',
   },
   {
-    url: 'https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geoip.dat',
+    url: 'https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geoip.dat',
     file: 'geoip_IR.dat',
   },
   {
-    url: 'https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geosite.dat',
+    url: 'https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/geosite.dat',
     file: 'geosite_IR.dat',
   },
   {

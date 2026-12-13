@@ -12,6 +12,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -49,7 +50,7 @@ func TestInactiveExternalOnlySubRemainsKnownWithoutExposingLinks(t *testing.T) {
 
 	for _, state := range states {
 		t.Run(state.name, func(t *testing.T) {
-			initSubDB(t)
+			initSubFetchDB(t)
 			subID := "external-" + state.name
 			email := state.name + "@example.com"
 			seedInactiveExternalOnlySub(t, subID, email, state.enabled, state.expiry)
@@ -74,8 +75,11 @@ func TestInactiveExternalOnlySubRemainsKnownWithoutExposingLinks(t *testing.T) {
 					}
 					req := httptest.NewRequest(http.MethodGet, path, nil)
 					req.Host = "sub.example.com"
+					service.StartTrafficWriter()
+					t.Cleanup(service.StopTrafficWriter)
 					w := httptest.NewRecorder()
 					router.ServeHTTP(w, req)
+					service.StopTrafficWriter()
 
 					if w.Code != http.StatusOK {
 						t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())

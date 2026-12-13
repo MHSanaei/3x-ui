@@ -2,6 +2,7 @@ package job
 
 import (
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
@@ -76,13 +77,55 @@ func TestRecordNodeClientSpeed_PerNodeBaselinesAndPrune(t *testing.T) {
 			{ClientStats: []xray.ClientTraffic{{Email: "a@x", Up: up, Down: down}}},
 		}}
 	}
-	j.recordNodeClientSpeed(1, mk(0, 0))
-	j.recordNodeClientSpeed(2, mk(1_000_000, 1_000_000))
-	if len(j.tickClientSpeed) != 0 || len(j.prevClientTotals) != 2 {
-		t.Fatalf("baselines: tick=%v prev=%v", j.tickClientSpeed, j.prevClientTotals)
+	j.recordNodeClientSpeed(t.Context(), 1, mk(0, 0), time.Now())
+	j.recordNodeClientSpeed(t.Context(), 2, mk(1_000_000, 1_000_000), time.Now())
+	if len(j.clientSamples[1].speed) != 0 || len(j.clientSamples[2].speed) != 0 || len(j.prevClientTotals) != 2 {
+		t.Fatalf("baselines: tick=%v prev=%v", j.clientSamples, j.prevClientTotals)
 	}
 	j.pruneClientSpeedNodes([]*model.Node{{Id: 1}})
 	if _, ok := j.prevClientTotals[2]; ok || len(j.prevClientTotals) != 1 {
 		t.Fatalf("deleted node not pruned: %v", j.prevClientTotals)
+	}
+}
+
+func TestNodeClientSpeedRetainsStaggeredSamples(t *testing.T) {
+	j := NewNodeTrafficSyncJob()
+	now := time.Now()
+	snapshot := func(up int64) *runtime.TrafficSnapshot {
+		return &runtime.TrafficSnapshot{Inbounds: []*model.Inbound{
+			{ClientStats: []xray.ClientTraffic{{Email: "shared@example.test", Up: up}}},
+		}}
+	}
+	j.recordNodeClientSpeed(t.Context(), 1, snapshot(0), now)
+	j.recordNodeClientSpeed(t.Context(), 2, snapshot(0), now.Add(time.Second))
+	j.recordNodeClientSpeed(t.Context(), 1, snapshot(500), now.Add(5*time.Second))
+	j.recordNodeClientSpeed(t.Context(), 2, snapshot(300), now.Add(6*time.Second))
+
+	for _, elapsed := range []time.Duration{7 * time.Second, 12 * time.Second} {
+		_, speed := j.clientSpeedSnapshot(now.Add(elapsed))
+		if len(speed) != 1 || speed[0].Email != "shared@example.test" || speed[0].Up != 800 {
+			t.Fatalf("publication at %s lost one node's latest contribution: %+v", elapsed, speed)
+		}
+	}
+	j.recordNodeClientSpeed(t.Context(), 2, snapshot(300), now.Add(13*time.Second))
+	_, speed := j.clientSpeedSnapshot(now.Add(14 * time.Second))
+	if len(speed) != 1 || speed[0].Up != 500 {
+		t.Fatalf("an idle poll must replace that node's nonzero sample: %+v", speed)
+	}
+	_, speed = j.clientSpeedSnapshot(now.Add(24 * time.Second))
+	if speed == nil || len(speed) != 0 {
+		t.Fatalf("expired samples must publish an explicit empty array: %+v", speed)
+	}
+
+	j.recordNodeClientSpeed(t.Context(), 1, snapshot(2500), now.Add(25*time.Second))
+	_, speed = j.clientSpeedSnapshot(now.Add(25 * time.Second))
+	if len(speed) != 1 || speed[0].Up != 500 {
+		t.Fatalf("display expiry lost the cumulative baseline: %+v", speed)
+	}
+
+	j.pruneClientSpeedNodes(nil)
+	_, speed = j.clientSpeedSnapshot(now.Add(25 * time.Second))
+	if speed == nil || len(speed) != 0 {
+		t.Fatalf("removing the last node must clear its contribution: %+v", speed)
 	}
 }

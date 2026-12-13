@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 // dirtyProbeRuntime reads a node's config_dirty flag at the moment an inbound
@@ -18,7 +19,7 @@ type dirtyProbeRuntime struct {
 	probed atomic.Bool
 }
 
-func (d *dirtyProbeRuntime) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, c model.Client) error {
+func (d *dirtyProbeRuntime) UpdateUser(ctx context.Context, ib *model.Inbound, oldEmail string, c model.Client) (runtime.ClientApplyResult, error) {
 	var node model.Node
 	if err := database.GetDB().Where("id = ?", d.watch).First(&node).Error; err == nil {
 		d.sawSet.Store(node.ConfigDirty)

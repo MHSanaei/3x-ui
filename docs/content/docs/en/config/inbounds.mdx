@@ -53,6 +53,13 @@ enabling this option on a managed inbound.
 
 </Steps>
 
+Enabled TLS inbounds require a usable certificate and matching private key on the panel that hosts the inbound.
+For a node-assigned inbound, install the files on that node before enabling the inbound. A local file takes precedence over inline content when both reach Xray.
+You can save a disabled inbound while preparing its certificates. If activation is refused, correct the certificate field identified in the error and then enable the inbound.
+Older receiving nodes may still accept invalid certificate paths.
+Update files as a matching pair during renewal. Live listener changes prepare the certificate and key before replacing the handler and keep the source paths for Xray renewal.
+A full restart checks the candidate before stopping a running core. The new process reads the files again at startup, so a renewal during startup can still fail. Recovery after a failed start is tracked in [#7443](https://github.com/MHSanaei/3x-ui/issues/7443).
+
 ## Supported protocols
 
 The inbound editor accepts these protocols:
@@ -63,7 +70,7 @@ The inbound editor accepts these protocols:
 | **VMess**              | Older but very widely supported by clients.                              |
 | **Trojan**             | TLS-based; supports XTLS and fallbacks.                                   |
 | **Shadowsocks**        | Includes Shadowsocks-2022 (`2022-blake3-*`) ciphers.                      |
-| **WireGuard**          | Modern tunnel.                                                           |
+| **WireGuard**          | Modern tunnel. **Client AllowedIPs** sets the routed ranges written into downloaded client configs and QR codes (blank = full tunnel). |
 | **AmneziaWG**          | Obfuscated WireGuard fork, embedded in the panel process. See [AmneziaWG](/docs/config/amneziawg). |
 | **Hysteria2**          | Selected as `hysteria`; the panel emits `hysteria2://` links.             |
 | **HTTP**               | HTTP proxy.                                                             |
@@ -71,7 +78,7 @@ The inbound editor accepts these protocols:
 | **Dokodemo-door / Tunnel** | Port forwarding / traffic redirect.                                 |
 | **MTProto**            | Telegram MTProto proxy, served by a bundled `mtg` process (not Xray).    |
 | **TUIC**               | QUIC-based proxy protocol (v5), served by an in-process native Go server. See [TUIC](/docs/config/tuic). |
-| **MASQUE**             | CONNECT-IP tunnel over HTTP/3 or HTTP/2, always behind TLS; delivered to clients through the JSON subscription. See [MASQUE](/docs/config/masque). |
+| **MASQUE**             | CONNECT-IP tunnel over HTTP/3 or HTTP/2, always behind TLS; delivered to clients as a `masque://` share link or through the JSON subscription. See [MASQUE](/docs/config/masque). |
 
 <Callout type="info">
   Hysteria2 isn't a separate protocol internally — it's the `hysteria` protocol

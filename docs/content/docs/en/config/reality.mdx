@@ -10,8 +10,10 @@ certificate of its own** — it borrows the TLS handshake of the target site
 (`dest`). Combined with the **XTLS-Vision** flow, it is fast and resistant to
 deep-packet inspection.
 
-REALITY is used with **VLESS** (and Trojan). The recommended flow is
+REALITY is available for **VLESS**, **Trojan**, and **VMess**. For VLESS, the recommended flow is
 `xtls-rprx-vision`.
+
+VMess supports REALITY over TCP, XHTTP, and gRPC. VMess share links include the public key, short ID, SNI, and fingerprint. Importing them requires a client that reads those REALITY fields from VMess links.
 
 ## Key settings
 
@@ -138,6 +140,18 @@ vless://<uuid>@<server>:443?security=reality&pbk=<public-key>&sid=<short-id>&sni
   the hint. Clearing the version limit alone does not fix the handshake.
 
 </Callout>
+
+### Import a REALITY subscription into Loon
+
+Import the raw subscription URL as a Loon remote proxy subscription. The panel
+recognizes Loon's default User-Agent and serves its native format. If a custom
+User-Agent is in use, add `?format=loon` to the URL (or `&format=loon` if it
+already has query parameters). Use `format=raw` to request standard URIs in Loon.
+
+Eligible raw TCP VLESS REALITY nodes with the post-quantum hint use
+`tls-profile=chrome147` and retain their server name, public key, short ID and
+Vision flow. Other entries keep their share URIs. See the
+[Loon node format](https://nsloon.app/en/docs/Node/) for client support.
 
 ## Generate a config
 

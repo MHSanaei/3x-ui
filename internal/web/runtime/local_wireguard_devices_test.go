@@ -92,7 +92,7 @@ func TestLocalWireguardAddsEveryEnabledDevice(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			local, core := newWireguardDeviceRuntime(t)
-			if err := local.AddClient(context.Background(), &model.Inbound{Tag: "wg", Protocol: model.WireGuard}, wireguardDeviceClient(test.keepAlive)); err != nil {
+			if _, err := local.AddClient(context.Background(), &model.Inbound{Tag: "wg", Protocol: model.WireGuard}, wireguardDeviceClient(test.keepAlive)); err != nil {
 				t.Fatal(err)
 			}
 			assertWireguardDevicePeers(t, core, test.want)

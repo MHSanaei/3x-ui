@@ -45,6 +45,7 @@ export interface Endpoint {
   requestSchema?: Record<string, unknown>;
   bodyRequiredOneOf?: string[];
   responseSchema?: string;
+  responseSchemaNullable?: boolean;
   responseSchemaArray?: boolean;
   responseSchemaArrayNullable?: boolean;
   responseObjectSchema?: Record<string, unknown>;
@@ -64,6 +65,17 @@ export interface Section {
   subHeader?: SubscriptionHeader[];
   endpoints: Endpoint[];
 }
+
+const clientNodeApplyResponse = {
+  responseSchema: 'ClientNodeApplyResponse',
+  responseSchemaNullable: true,
+} satisfies Partial<Endpoint>;
+
+const clientNodeApplyDescription =
+  '\n\nFor node-backed inbounds, `obj.nodeResults` reports each affected node. `applied` means the direct peer acknowledged the change with no reported downstream work, `pending` means a locally saved change still needs reconciliation, and `failed` means a local inbound write failed. For several inbounds on one node, the least complete result is reported. `obj.nodePending` is true when any local change still needs reconciliation. The outer `success` continues to report local save success. `obj` is null when no node result is available.';
+
+const bulkClientNodeApplyDescription =
+  'For node-backed changes, the result can include obj.nodeResults and obj.nodePending alongside the bulk counts and per-email results. A direct acknowledgment with downstream work pending still allows the batch to continue.';
 
 // /inbounds/update replaces the whole row, so it takes the same payload as /add.
 const inboundBody =
@@ -235,6 +247,7 @@ export const sections: readonly Section[] = [
         summary:
           'Mint a CSRF token for the current session. The SPA replays it in the X-CSRF-Token header on unsafe requests. Bearer-token callers can skip this — the middleware short-circuits CSRF for authenticated API requests.',
         response: '{\n  "success": true,\n  "obj": "csrf-token-string"\n}',
+        security: [],
       },
       {
         method: 'GET',
@@ -242,6 +255,7 @@ export const sections: readonly Section[] = [
         summary:
           'Public. Active paid sponsor placements read from the project sponsors.json (cached for 1h); entries outside their from/until window are dropped. Logos are proxied by the panel at /sponsors/logo/{name}. Used by the login page and panel sponsor slots.',
         responseSchema: 'SponsorList',
+        security: [],
       },
       {
         method: 'POST',
@@ -268,6 +282,98 @@ export const sections: readonly Section[] = [
         responseSchemaArray: true,
       },
       {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/:id/preview',
+        summary:
+          'Check a disabled inbound move and return the endpoints, client count and confirmation digest.',
+        requestSchema: {
+          type: 'object',
+          required: ['destinationId'],
+          properties: { destinationId: { type: 'integer', minimum: 0 } },
+        },
+        responseSchema: 'InboundMovePreview',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/:id/reserve',
+        summary:
+          'Reserve an inbound using the confirmed preview digest. Destination ID zero selects the master.',
+        requestSchema: {
+          type: 'object',
+          required: ['destinationId', 'snapshotDigest'],
+          properties: {
+            destinationId: { type: 'integer', minimum: 0 },
+            snapshotDigest: { type: 'string' },
+          },
+        },
+        responseSchema: 'InboundMoveStatus',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/move/:id/status',
+        summary: 'Read the latest move of an inbound owned by the signed-in user.',
+        responseSchema: 'InboundMoveStatus',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/start',
+        summary: 'Queue a reserved move. The resulting inbound remains disabled.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/cancel',
+        summary: 'Cancel a reservation or safely abort before source quiescence.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/operation/:operation/recover',
+        summary:
+          'Check the bound participant evidence and resume a move when the uncertain step is verified.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/move/enroll/:id',
+        summary:
+          'Use the configured node-admin credential to enroll this panel as a move coordinator on the selected node.',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inboundMovePeer/identity',
+        summary:
+          'Internal node protocol. Read the participant ID, incarnation, and protocol version.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/enroll',
+        summary: 'Internal node protocol. Enroll a coordinator using a node-admin credential.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/preflight',
+        summary:
+          'Internal node protocol. Check that the authenticated participant can stage or release the inbound.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/reserve',
+        summary: 'Internal node protocol. Bind a move to an exact local resource.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/apply',
+        summary: 'Internal node protocol. Apply one bound disabled move step and return evidence.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/status',
+        summary: 'Internal node protocol. Read the receipt of an authenticated operation.',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inboundMovePeer/recoveryStatus',
+        summary: 'Internal node protocol. Read authenticated epoch and recovery evidence.',
+      },
+      {
         method: 'GET',
         path: '/panel/api/inbounds/trafficSnapshot',
         summary:
@@ -280,6 +386,13 @@ export const sections: readonly Section[] = [
             optional: true,
             desc: 'Opaque revision of the last validated complete catalog. Omit when no catalog is cached.',
           },
+          {
+            name: 'structureRevision',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Optional structure cache token returned by a compatible peer. Send 0 to request the token with a full catalog. A matching token permits omission of structure across counter lifecycle changes.',
+          },
         ],
         responseSchema: 'NodeTrafficSnapshotV1',
       },
@@ -290,6 +403,26 @@ export const sections: readonly Section[] = [
           'Same shape as /list but with settings.clients[] stripped down to {email, enable, comment} and ClientStats not enriched with UUID/SubId. Use this for list pages; fetch /get/:id when you need the full per-client payload (uuid, password, flow, ...).',
         response:
           '{\n  "success": true,\n  "obj": [\n    {\n      "id": 1,\n      "remark": "VLESS-443",\n      "settings": {\n        "clients": [\n          { "email": "alice", "enable": true }\n        ],\n        "decryption": "none"\n      },\n      "clientStats": []\n    }\n  ]\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/summary',
+        summary:
+          'List inbound counters and compact client counts for the authenticated panel user.',
+        description:
+          'Returns no per-client data. Protocols outside the client badge projection, such as Mixed/SOCKS, do not have meaningful client counts. A null online count indicates unavailable or partial coverage. A node-attributed count is based on a legacy node-wide report. observedAt and optional nextRefreshAt are Unix milliseconds and describe the client expiry thresholds for this observation. Admin and node-admin tokens and panel sessions can access this endpoint.',
+        responseSchema: 'InboundSummaryRow',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/catalog',
+        summary:
+          'List inbound metadata for the authenticated user. Returns id, tag, remark, listen, protocol, and port for remote ID lookup and reconciliation.',
+        description:
+          'Available to panel sessions, admin, node-admin, and node-sync tokens. The catalog queries only metadata columns. An empty catalog is returned as an empty array.',
+        responseSchema: 'RemoteInboundOption',
+        responseSchemaArray: true,
       },
       {
         method: 'GET',
@@ -322,6 +455,70 @@ export const sections: readonly Section[] = [
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
       },
       {
+        method: 'GET',
+        path: '/panel/api/inbounds/:id/info',
+        summary:
+          'Load inbound information and the first compatible client or a page of up to 50 tunnel peers.',
+        description:
+          'Uses the authenticated panel user’s inbound. WireGuard reads the current clients array or the legacy peers array. AmneziaWG reads clients. Peer pages preserve stored order and return the total peer count and absolute offset.',
+        params: [
+          { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+        ],
+        responseSchema: 'InboundInfoPage',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/:id/clients',
+        summary: 'Page through an owned inbound’s client badge.',
+        description:
+          'Returns email and comment only, in stored membership order for protocols with client badges. Protocols outside that projection, such as Mixed/SOCKS, return available: false with empty items for every category, including all. Online without coverage also returns available: false. A measured empty page has available: true.\n\n' +
+          'Traffic categories match the summary. For each case-insensitive membership email, the inbound’s own traffic row takes precedence over a linked sibling row, with the highest ID winning ties. Fresh global traffic applies to that row’s exact stored email.\n\n' +
+          'Start on page 1 and send its revision with later pages. If the ordered matching identities change or the requested page is past the end, the response is marked stale and has no items. Restart from page 1 without a revision. Requests that omit the revision read the current page independently. Comments are read live.',
+        params: [
+          { name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' },
+          {
+            name: 'category',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'all, active, disabled, depleted, expiring, or online.',
+          },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+          {
+            name: 'pageSize',
+            in: 'query',
+            type: 'integer',
+            optional: true,
+            defaultValue: 50,
+            desc: 'Maximum 100.',
+          },
+          {
+            name: 'revision',
+            in: 'query',
+            type: 'string',
+            optional: true,
+            desc: 'Opaque revision from page 1 of the same inbound, category, and page size.',
+          },
+        ],
+        responseSchema: 'InboundBadgePage',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/inbounds/:id/peerExport',
+        summary: 'Stream the source pages for a WireGuard or AmneziaWG peer export.',
+        description:
+          'Returns newline-delimited InboundInfoPage objects from one stored snapshot. Each contains at most 50 peers. Export consumers must check offsets and the total before publishing a completed download.',
+        params: [{ name: 'id', in: 'path', type: 'integer', desc: 'Inbound ID.' }],
+        responses: {
+          '200': {
+            description: 'Ordered peer pages from one inbound snapshot.',
+            content: { 'application/x-ndjson': { schema: { type: 'string' } } },
+          },
+          '400': { description: 'Invalid inbound or no tunnel peers available for export.' },
+        },
+      },
+      {
         method: 'POST',
         path: '/panel/api/inbounds/add',
         summary:
@@ -348,8 +545,17 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/update/:id',
         summary:
-          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Remove effective fallback rules before enabling VLESS server decryption.',
-        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
+          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Set clearFallbacks=true to delete this inbound’s managed fallback rows atomically when the new configuration cannot host fallbacks (Security none, non-TCP transport, or active VLESS decryption). Raw settings.fallbacks are still validated; master-push requests ignore the flag.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' },
+          {
+            name: 'clearFallbacks',
+            in: 'query',
+            type: 'boolean',
+            optional: true,
+            desc: 'Explicit destructive opt-in. Deletes only this inbound’s managed fallback rows, in the same transaction as the update, when the target configuration cannot host fallbacks. Absent or false keeps legacy behavior; node-sync pushes ignore it.',
+          },
+        ],
         body: inboundBody,
       },
       {
@@ -359,6 +565,42 @@ export const sections: readonly Section[] = [
           'Toggle only the enable flag without serialising the whole settings JSON. Recommended for UI switches on large inbounds.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
         body: '{\n  "enable": false\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/:id/guardedRemark',
+        summary: 'Reconcile the remark of an independent inbound during a pending node delete.',
+        description:
+          'Internal master-to-node operation. The receiver checks the expected tag, local ownership and stored client memberships before saving the remark. An ambiguous scope or matching pending client returns HTTP 200 with success:false and obj.deleteFenceBlocked:true. The operation leaves client attachments and the running core intact.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID on the receiver.' },
+          {
+            name: 'X-3x-Master-Push',
+            in: 'header',
+            type: 'string',
+            enum: ['1'],
+            desc: 'Required on a master push.',
+          },
+          {
+            name: 'tag',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Expected receiver inbound tag.',
+          },
+          {
+            name: 'remark',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Desired remark. Omit or pass an empty string to clear it.',
+            optional: true,
+          },
+          {
+            name: 'deleteFenceEmail',
+            in: 'body (form)',
+            type: 'string[]',
+            desc: 'Pending client emails on this receiver. Send one to 64 repeated form values.',
+          },
+        ],
       },
       {
         method: 'POST',
@@ -688,6 +930,22 @@ export const sections: readonly Section[] = [
         summary:
           'Reload Xray with the current config. Typically required after structural inbound or routing changes.',
         errorResponse: '{\n  "success": false,\n  "msg": "Xray config is invalid: ..."\n}',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/server/dropDepletedSessions',
+        summary: 'Verify session cutoff for depleted clients on the enrolled receiver.',
+        description:
+          'Available to panel sessions and admin, node-admin and node-sync tokens. The receiver GUID and every email are required. A success acknowledges cutoff for the requested inactive clients. If credentials are still active, retry after reconciliation. Older receivers do not provide this endpoint.',
+        requestSchema: {
+          type: 'object',
+          required: ['guid', 'emails'],
+          properties: {
+            guid: { type: 'string', minLength: 1 },
+            emails: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+          },
+        },
+        body: JSON.stringify({ guid: 'receiver-panel-guid', emails: ['depleted@example.test'] }),
       },
       {
         method: 'POST',
@@ -1103,6 +1361,21 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/clients/userSuggestions',
+        summary: 'Return up to 50 client emails for the routing rule user picker.',
+        params: [
+          {
+            name: 'search',
+            in: 'query',
+            type: 'string',
+            desc: 'Optional case-insensitive substring. Percent and underscore are literal.',
+            optional: true,
+          },
+        ],
+        responseSchema: 'ClientEmailSuggestions',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/clients/list/paged',
         summary:
           'Filter, sort, and paginate clients on the server. Each item is a slim row (no uuid/password/auth/flow/security/reverse/tgId) so the clients page can ship 25-ish rows in a few KB instead of the full table. The response also includes a summary computed across the full DB row set so dashboard counters stay stable as the user paginates or filters: the *Count fields are exact, while the email arrays beside them stop at 200 entries so the payload does not grow with the panel. Page size capped at 200; fetch /get/:email to obtain the full per-client payload for an edit/info modal.',
@@ -1259,6 +1532,13 @@ export const sections: readonly Section[] = [
           'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteBinding',
+            in: 'query',
+            type: 'string',
+            desc: 'Internal node push. Resolve the record ID for the expected client identity.',
+            optional: true,
+          },
         ],
         response:
           '{\n  "success": true,\n  "obj": {\n    "client": { "id": 1, "email": "alice@example.com", ... },\n    "inboundIds": [3, 5],\n    "externalLinks": [\n      { "id": 11, "kind": "link", "value": "vless://...", "remark": "DE", "enable": true, "expiryTime": 0 },\n      { "id": 12, "kind": "subscription", "value": "https://provider.example/sub/abc", "remark": "Provider", "enable": false, "expiryTime": 1767225600000, "namePrefix": "[zjh] ", "lastFetchAt": 1767220000000, "lastFetchError": "" }\n    ]\n  }\n}',
@@ -1305,11 +1585,29 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/clients/subLinks/lookup',
+        summary: 'Look up current subscription identities for selected client emails.',
+        description:
+          'Accepts up to 1,000 emails in a 1 MiB JSON body. Returns only id, email and subId for matching clients. Missing emails are omitted and repeated emails return a single row. Match each row against the original client ID before using its subscription ID.',
+        requestSchema: {
+          type: 'object',
+          required: ['emails'],
+          properties: {
+            emails: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'string' } },
+          },
+        },
+        body: JSON.stringify({ emails: ['alice@example.com', 'bob@example.com'] }, null, 2),
+        responseSchema: 'ClientSubLinkIdentity',
+        responseSchemaArray: true,
+      },
+      {
+        method: 'POST',
         path: '/panel/api/clients/add',
         summary:
           'Create a new client and attach it to one or more inbounds in a single call. Body is JSON. Per-protocol secrets are generated server-side when omitted, so callers can send only the universal fields.',
         description:
-          'Client email must not be exactly `.` or `..`. Existing reserved-name clients can be read, renamed to a valid name, or deleted using the query-parameter /get, /update and /del aliases. Fields the server fills in when they are omitted — a valid value sent by the caller is never overwritten. Re-adding an email that already exists, with its stored `subId`, reuses the stored `id`, `password`, `auth` and `secret` instead of minting new ones, so the identity stays in sync across its inbounds.\n\n- **VLESS / VMess** — `id`, a fresh UUID\n- **Trojan** — `password`\n- **Shadowsocks** — `password`. On a `2022-blake3-*` inbound a supplied password that does not base64-decode to the key length of the cipher (16 or 32 bytes) is replaced by a generated key and the call still succeeds, so read the client back if you did not let the server pick. Legacy ciphers keep any non-empty password\n- **Hysteria** — `auth`\n- **mtproto** — `secret`, a FakeTLS secret derived from the fronting domain of the inbound, or from `www.cloudflare.com` when it has none\n- **WireGuard** — `privateKey` and `publicKey` when both are blank, or `publicKey` alone when only a `privateKey` was sent, plus `allowedIPs`: one free `/32` taken from the /24 the existing peers of that inbound already sit in, or from `10.0.0.0/24` when it has none\n\nAccepted on the same body but never generated: `preSharedKey` and `keepAlive` (WireGuard), `adTag` (mtproto).\n\nWireGuard is the only one of these that can fail. Allocation widens the search to the containing /16 before giving up with `inbound <id>: wireguard: no free address available in <scope>`, and an `allowedIPs` supplied by the caller is validated instead of allocated: `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of that same inbound holds, or `... used by a client on <inbound>` when the holder sits on another WireGuard or AmneziaWG inbound. Ranges are compared, not strings, so `10.0.0.9/24` collides with `10.0.0.5/32`; a `/0` entry collides with every address of its family another client holds, and only a `0.0.0.0/0` or `::/0` default route that is already stored (legacy peers) keeps nobody out. Allocation likewise skips every address inside a prefix another client holds. The same validation runs on POST /panel/api/clients/{email}/attach, where a client that already carries an address brings it along.\n\nAn `inboundIds` entry that names no existing inbound rejects the whole call before anything is written. Past that, the inbounds are applied concurrently and independently: one that fails no longer stops the others, so a `success:false` response can still have created the client on the rest. Every error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. `limitHwid` is applied only when every inbound succeeded, so re-run the call after fixing the failure.',
+          'Client email must not be exactly `.` or `..`. Existing reserved-name clients can be read, renamed to a valid name, or deleted using the query-parameter /get, /update and /del aliases. Fields the server fills in when they are omitted — a valid value sent by the caller is never overwritten. Re-adding an email that already exists, with its stored `subId`, reuses the stored `id`, `password`, `auth` and `secret` instead of minting new ones, so the identity stays in sync across its inbounds.\n\n- **VLESS / VMess** — `id`, a fresh UUID\n- **Trojan** — `password`\n- **Shadowsocks** — `password`. On a `2022-blake3-*` inbound a supplied password that does not base64-decode to the key length of the cipher (16 or 32 bytes) is replaced by a generated key and the call still succeeds, so read the client back if you did not let the server pick. Legacy ciphers keep any non-empty password\n- **Hysteria** — `auth`\n- **mtproto** — `secret`, a FakeTLS secret derived from the fronting domain of the inbound, or from `www.cloudflare.com` when it has none\n- **WireGuard** — `privateKey` and `publicKey` when both are blank, or `publicKey` alone when only a `privateKey` was sent, plus `allowedIPs`: one free `/32` taken from the /24 the existing peers of that inbound already sit in, or from `10.0.0.0/24` when it has none\n\nAccepted on the same body but never generated: `preSharedKey` and `keepAlive` (WireGuard), `adTag` (mtproto).\n\nWireGuard is the only one of these that can fail. Allocation widens the search to the containing /16 before giving up with `inbound <id>: wireguard: no free address available in <scope>`, and an `allowedIPs` supplied by the caller is validated instead of allocated: `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of that same inbound holds, or `... used by a client on <inbound>` when the holder sits on another WireGuard or AmneziaWG inbound. Ranges are compared, not strings, so `10.0.0.9/24` collides with `10.0.0.5/32`; a `/0` entry collides with every address of its family another client holds, and only a `0.0.0.0/0` or `::/0` default route that is already stored (legacy peers) keeps nobody out. Allocation likewise skips every address inside a prefix another client holds. The same validation runs on POST /panel/api/clients/{email}/attach, where a client that already carries an address brings it along.\n\nAn `inboundIds` entry that names no existing inbound rejects the whole call before anything is written. Past that, the inbounds are applied concurrently and independently: one that fails no longer stops the others, so a `success:false` response can still have created the client on the rest. Every error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. `limitHwid` is applied only when every inbound succeeded, so re-run the call after fixing the failure.' +
+          clientNodeApplyDescription,
         params: [
           {
             name: 'client',
@@ -1325,7 +1623,7 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "client": {\n    "email": "alice@example.com",\n    "totalGB": 53687091200,\n    "expiryTime": 1735689600000,\n    "tgId": 0,\n    "limitIp": 0,\n    "limitHwid": 0,\n    "enable": true\n  },\n  "inboundIds": [3, 5]\n}',
-        response: '{\n  "success": true,\n  "msg": "Client added"\n}',
+        ...clientNodeApplyResponse,
       },
       {
         method: 'POST',
@@ -1379,7 +1677,8 @@ export const sections: readonly Section[] = [
         summary:
           'Update an existing client by email. Changes propagate to every attached inbound. Body is the JSON client payload: omitted fields keep their current values, and an explicit zero, empty or null value clears a field, except as noted below.',
         description:
-          'An omitted `flow` leaves every attached inbound on its own flow. Send `"reverse": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.',
+          'An omitted `flow` leaves every attached inbound on its own flow. Send `"reverse": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.' +
+          clientNodeApplyDescription,
         params: [
           {
             name: 'email',
@@ -1389,7 +1688,7 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "email": "alice@example.com",\n  "totalGB": 107374182400,\n  "expiryTime": 1767225600000,\n  "limitHwid": 2,\n  "tgId": 123456789,\n  "enable": true\n}',
-        response: '{\n  "success": true,\n  "msg": "Client updated"\n}',
+        ...clientNodeApplyResponse,
       },
       {
         method: 'POST',
@@ -1397,7 +1696,8 @@ export const sections: readonly Section[] = [
         summary:
           'Update an existing client by email. Changes propagate to every attached inbound. Body is the JSON client payload: omitted fields keep their current values, and an explicit zero, empty or null value clears a field, except as noted below.',
         description:
-          'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. An omitted `flow` leaves every attached inbound on its own flow. Send `"reverse": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.',
+          'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. An omitted `flow` leaves every attached inbound on its own flow. Send `"reverse": null` to remove the reverse tag. Credentials (`id`, `password`, `auth`, `secret`, `subId`) and WireGuard/AmneziaWG `allowedIPs` are never cleared: an empty value keeps the stored one. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have applied the edit to the remaining inbounds. The client record is written after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the inbound edits in place.' +
+          clientNodeApplyDescription,
         params: [
           {
             name: 'email',
@@ -1407,7 +1707,7 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "email": "alice@example.com",\n  "totalGB": 107374182400,\n  "expiryTime": 1767225600000,\n  "limitHwid": 2,\n  "tgId": 123456789,\n  "enable": true\n}',
-        response: '{\n  "success": true,\n  "msg": "Client updated"\n}',
+        ...clientNodeApplyResponse,
       },
       {
         method: 'POST',
@@ -1415,9 +1715,18 @@ export const sections: readonly Section[] = [
         summary:
           'Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.',
         description:
-          'The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.',
+          'The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.' +
+          clientNodeApplyDescription +
+          ' Node sync requests with deleteOutcome=1 and the X-3x-Master-Push header receive an explicit deleteOutcome. Applied and verified_absent acknowledge convergence. Pending keeps the operation queued while runtime or downstream cleanup remains unverified.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteOutcome',
+            in: 'query',
+            type: 'integer',
+            desc: 'Internal node sync. Pass 1 to request runtime convergence status.',
+            optional: true,
+          },
           {
             name: 'keepTraffic',
             in: 'query',
@@ -1426,7 +1735,7 @@ export const sections: readonly Section[] = [
             optional: true,
           },
         ],
-        response: '{\n  "success": true,\n  "msg": "Client deleted"\n}',
+        ...clientNodeApplyResponse,
       },
       {
         method: 'POST',
@@ -1434,9 +1743,18 @@ export const sections: readonly Section[] = [
         summary:
           'Delete a client by email. Removes it from every attached inbound and drops its traffic record unless keepTraffic=1 is passed.',
         description:
-          'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.',
+          'Query-parameter alias for the path endpoint. Use email=. or email=.. to manage legacy reserved names without URL dot-segment normalization. The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have removed the client from the remaining inbounds; the client record is kept in that case, so re-running the call retries exactly the leftovers. The record and traffic rows are dropped after the inbounds, so a failure there is reported without an `inbound <id>:` prefix and leaves the client already removed from every inbound.' +
+          clientNodeApplyDescription +
+          ' The node sync deleteOutcome option works the same as on the path endpoint.',
         params: [
           { name: 'email', in: 'query', type: 'string', desc: 'Client email (unique identifier).' },
+          {
+            name: 'deleteOutcome',
+            in: 'query',
+            type: 'integer',
+            desc: 'Internal node sync. Pass 1 to request runtime convergence status.',
+            optional: true,
+          },
           {
             name: 'keepTraffic',
             in: 'query',
@@ -1445,14 +1763,50 @@ export const sections: readonly Section[] = [
             optional: true,
           },
         ],
-        response: '{\n  "success": true,\n  "msg": "Client deleted"\n}',
+        ...clientNodeApplyResponse,
+      },
+      {
+        method: 'DELETE',
+        path: '/panel/api/clients/del',
+        summary:
+          'Apply a client delete against the receiver record previously identified by a node push.',
+        description:
+          'Requires the authenticated node push header and the binding returned by GET /clients/get. Replays retain the original record ID. Record ID zero requests absence verification only.',
+        params: [
+          { name: 'email', in: 'query', type: 'string', desc: 'Client email.' },
+          {
+            name: 'identity',
+            in: 'query',
+            type: 'string',
+            desc: 'Expected client identity digest.',
+          },
+          {
+            name: 'recordId',
+            in: 'query',
+            type: 'integer',
+            desc: 'The previously bound node record ID.',
+          },
+        ],
+        ...clientNodeApplyResponse,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/clients/retireReplica',
+        summary:
+          'Conditionally retire an unattached master-owned replica matching the frozen original identity and master GUID.',
+        description:
+          'Internal node-sync endpoint. Requires the authenticated node push header and verifies durable upstream ownership, frozen client identity, zero surviving memberships, and runtime absence before retiring the replica row. Independently owned, imported, locally claimed, changed, or attached clients are retained with a typed conflict outcome.',
+        body: '{\n  "email": "alice@example.com",\n  "identity": "<sha256-hex>",\n  "masterGuid": "<master-panel-guid>"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "retireOutcome": "applied",\n    "nodePending": false\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/:email/attach',
         summary: 'Attach an existing client to one or more additional inbounds. Body is JSON.',
         description:
-          'A WireGuard client brings its stored `allowedIPs` into the new inbound instead of being given a fresh address, so the call fails with `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of the target inbound holds. Free the address on that inbound first — see POST /panel/api/clients/add for the full rule. Inbounds are applied independently, so the remaining ones are still attached and a `success:false` response can be partial.',
+          'A WireGuard client brings its stored `allowedIPs` into the new inbound instead of being given a fresh address, so the call fails with `inbound <id>: wireguard: allowedIPs entry <entry> overlaps <address> used by another client` when its range overlaps an address or prefix a different client of the target inbound holds. Free the address on that inbound first — see POST /panel/api/clients/add for the full rule. Inbounds are applied independently, so the remaining ones are still attached and a `success:false` response can be partial.' +
+          clientNodeApplyDescription,
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
           {
@@ -1463,14 +1817,15 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "inboundIds": [7, 9]\n}',
-        response: '{\n  "success": true\n}',
+        ...clientNodeApplyResponse,
       },
       {
         method: 'POST',
         path: '/panel/api/clients/:email/detach',
         summary: 'Detach a client from one or more inbounds without deleting the client.',
         description:
-          'The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have detached the remaining inbounds. Detach writes nothing beyond the inbounds, so every error carries the prefix.',
+          'The inbounds are applied concurrently and independently: one that fails no longer stops the others. Every inbound error names the inbound it came from (`inbound 7: <message>`), and several failures are reported together, one per line. So a `success:false` response can still have detached the remaining inbounds. Detach writes nothing beyond the inbounds, so every error carries the prefix.' +
+          clientNodeApplyDescription,
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
           {
@@ -1481,7 +1836,7 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "inboundIds": [5]\n}',
-        response: '{\n  "success": true\n}',
+        ...clientNodeApplyResponse,
       },
       {
         method: 'POST',
@@ -1613,6 +1968,39 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'GET',
+        path: '/panel/api/clients/unattachedAudit',
+        summary:
+          'Read-only bounded keyset audit of unattached client records classified by durable provenance.',
+        description:
+          'Returns redacted per-client provenance diagnostics (no raw emails or credentials) and aggregate reason counts, separating unknown historical unattached rows from proven managed replicas, sync-orphan marks, and explicit local/imported records.',
+        params: [
+          {
+            name: 'afterId',
+            in: 'query',
+            type: 'integer',
+            desc: 'Keyset cursor returning unattached clients with id greater than afterId.',
+            optional: true,
+          },
+          {
+            name: 'limit',
+            in: 'query',
+            type: 'integer',
+            desc: 'Maximum items to return per page (default 200, max 1000).',
+            optional: true,
+          },
+          {
+            name: 'includeSummary',
+            in: 'query',
+            type: 'boolean',
+            desc: 'Include aggregate classification counts and retirement diagnostics (defaults to true when afterId is 0, false on subsequent pages).',
+            optional: true,
+          },
+        ],
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "items": [],\n    "nextCursor": 0,\n    "hasMore": false,\n    "summary": {\n      "totalUnattached": 0,\n      "enabledCount": 0,\n      "withTrafficCount": 0,\n      "countsByClass": {\n        "confirmed_managed_replica": 0,\n        "sync_orphan_marked": 0,\n        "explicit_local_or_import": 0,\n        "unknown_historical": 0\n      },\n      "countsByReason": {},\n      "formerPeerTracked": 0,\n      "pendingReplicaRetirements": 0,\n      "quarantinedRetirementsByReason": {}\n    }\n  }\n}',
+      },
+      {
+        method: 'GET',
         path: '/panel/api/clients/export',
         summary:
           'Return every client as a {client, inboundIds, traffic} array — the shape /import accepts — so the payload round-trips straight back through /import. traffic carries the usage counters (up, down, resetCount, lastOnline, lastSubFetch) and is omitted for a client with no traffic row; the quota itself stays in client.totalGB. Clients with no inbound attachment are included with an empty inboundIds list. The UI shows this in a CodeMirror viewer (copy / download); programmatic callers get the array in obj.',
@@ -1633,11 +2021,16 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/bulkAdjust',
         summary:
           'Shift expiry and/or traffic quota for many clients in one call. addDays/addBytes may be negative. Clients with unlimited expiry (expiryTime=0) or unlimited traffic (totalGB=0) are skipped for the corresponding field — bulk extend never converts unlimited to limited. A client that was auto-disabled solely because it was depleted (expired or over quota) is automatically re-enabled — locally and on its node — when the adjustment lifts it out of depletion; a manually-disabled or still-depleted client is left disabled. The optional flow directive sets the XTLS flow on every client: "none" clears it, "xtls-rprx-vision"/"xtls-rprx-vision-udp443" set it where the inbound supports it (omit or "" to leave it unchanged). The optional limitHwid sets maximum registered devices (0 = unlimited). The optional adTag sets MTProto Telegram sponsor channel ("none" clears). Alternatively, send externalLinks to append external share links and http(s) subscriptions to each selected client in one transaction. This mode cannot be combined with other adjustments. Existing entries, metadata, and ordering are preserved. Duplicates match (kind, value) per client, including repeated input rows; the first entry wins. Missing clients are not written and appear in skipped. externalLinks.added counts inserted rows, externalLinks.skipped counts duplicate rows across found clients, externalLinks.errors counts missing clients, and adjusted counts clients receiving at least one new row. Validation or database failure aborts the whole append without writes. Repeating an append is idempotent and does not restart Xray.',
+        description:
+          bulkClientNodeApplyDescription +
+          ' Send emails for explicit clients or group for server-resolved members. Optionally send an unfiltered remove scopeToken from clientPage to reject stale membership while excluding clients created after the scope was frozen. Clients are checked before their first write. If a client changes groups after its first commit, the adjustment continues for the same client identity. Group responses include skippedCount and at most 20 representative skip records.',
         requestSchema: {
           type: 'object',
-          required: ['emails'],
+          oneOf: [{ required: ['emails'] }, { required: ['group'] }],
           properties: {
             emails: { type: 'array', items: { type: 'string' }, minItems: 1 },
+            group: { type: 'string', minLength: 1 },
+            scopeToken: { type: 'string' },
             addDays: { type: 'integer' },
             addBytes: { type: 'integer' },
             flow: { type: 'string' },
@@ -1678,58 +2071,140 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/panel/api/clients/bulkEnable',
+        description: bulkClientNodeApplyDescription,
         summary:
           'Enable many clients in one call. Emails are grouped by inbound and applied with a single read-modify-write per inbound; the running Xray (local or remote node) is updated to add each user. Note that enabling a client whose quota is exhausted or whose expiry has passed only flips the flag — the traffic loop will disable it again on the next tick. Returns the changed count and per-email skip reasons.',
         body: '{\n  "emails": ["alice", "bob"]\n}',
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "changed": 2,\n    "skipped": [\n      { "email": "carol", "reason": "client not found" }\n    ]\n  }\n}',
+        responseSchema: 'BulkSetEnableResult',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/bulkDisable',
+        description: bulkClientNodeApplyDescription,
         summary:
           'Disable many clients in one call. Emails are grouped by inbound and applied with a single read-modify-write per inbound; the running Xray (local or remote node) is updated to remove each user. Returns the changed count and per-email skip reasons.',
         body: '{\n  "emails": ["alice", "bob"]\n}',
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "changed": 2,\n    "skipped": [\n      { "email": "carol", "reason": "client not found" }\n    ]\n  }\n}',
+        responseSchema: 'BulkSetEnableResult',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/bulkDel',
         summary:
-          'Delete many clients in one call. The server processes the list sequentially so each delete sees the committed state of the previous one — avoids the race the per-email fan-out had on the panel side. Pass keepTraffic=true to retain the xray_client_traffic rows after deletion.',
-        body: '{\n  "emails": ["alice", "bob"],\n  "keepTraffic": false\n}',
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "deleted": 2,\n    "skipped": [\n      { "email": "carol", "reason": "client not found" }\n    ]\n  }\n}',
+          'Delete clients identified by emails or by a server-resolved group. Set keepTraffic to retain client counters.',
+        description:
+          bulkClientNodeApplyDescription +
+          ' For group deletion, an unfiltered remove scopeToken from clientPage rejects stale membership before planning. Clients that leave the scope during the operation are skipped. Group responses include skippedCount and at most 20 representative skip records.',
+        requestSchema: {
+          type: 'object',
+          oneOf: [{ required: ['emails'] }, { required: ['group'] }],
+          properties: {
+            emails: { type: 'array', items: { type: 'string' } },
+            group: { type: 'string', minLength: 1 },
+            scopeToken: { type: 'string' },
+            keepTraffic: { type: 'boolean' },
+          },
+        },
+        body: JSON.stringify({ emails: ['alice', 'bob'], keepTraffic: false }, null, 2),
+        responseSchema: 'BulkDeleteResult',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/bulkCreate',
+        description: bulkClientNodeApplyDescription,
         summary:
-          'Create many clients in one call. Body is a JSON array of {client, inboundIds} payloads — the same shape /add accepts. Items are processed sequentially; per-email skip reasons are returned for items that fail (e.g., duplicate email). Triggers a single Xray restart at the end if any inbound was running.',
-        body: '[\n  {\n    "client": {\n      "email": "alice@example.com",\n      "totalGB": 53687091200,\n      "expiryTime": 0,\n      "limitHwid": 2,\n      "enable": true\n    },\n    "inboundIds": [7]\n  },\n  {\n    "client": {\n      "email": "bob@example.com",\n      "totalGB": 53687091200,\n      "expiryTime": 0,\n      "limitHwid": 0,\n      "enable": true\n    },\n    "inboundIds": [7, 9]\n  }\n]',
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "created": 2,\n    "skipped": [\n      { "email": "alice@example.com", "reason": "email already in use" }\n    ]\n  }\n}',
+          'Create many clients in one call. Use subIdPrefix to generate a subscription ID with an independent cryptographically random suffix. Omit client.subId or leave it empty on that item. The result includes per-email skip reasons.',
+        requestSchema: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['client', 'inboundIds'],
+            properties: {
+              client: {
+                type: 'object',
+                required: ['email'],
+                properties: {
+                  email: { type: 'string' },
+                  subId: { type: 'string' },
+                  totalGB: { type: 'integer' },
+                  expiryTime: { type: 'integer' },
+                  limitHwid: { type: 'integer' },
+                  enable: { type: 'boolean' },
+                },
+              },
+              inboundIds: { type: 'array', items: { type: 'integer' } },
+              subIdPrefix: {
+                type: 'string',
+                description: 'Optional readable prefix. The panel adds a random suffix.',
+              },
+            },
+          },
+        },
+        body: JSON.stringify(
+          [
+            {
+              client: { email: 'alice@example.com', totalGB: 53687091200, limitHwid: 2 },
+              inboundIds: [7],
+              subIdPrefix: 'team',
+            },
+            {
+              client: { email: 'bob@example.com', totalGB: 53687091200, limitHwid: 0 },
+              inboundIds: [7, 9],
+              subIdPrefix: 'team',
+            },
+          ],
+          null,
+          2,
+        ),
+        responseSchema: 'BulkCreateResult',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/groups/bulkAdd',
         summary:
-          "Add many clients to a group in one call. Updates clients.group_name and patches the matching client entry inside every owning inbound's settings JSON in a single transaction. If the group name does not yet exist (in client_groups or as a derived label), it is auto-created as a persistent group. To clear the group label, use /groups/bulkRemove instead.",
-        body: '{\n  "emails": ["alice", "bob"],\n  "group": "customer-a"\n}',
+          "Move clients into a group and update every owning inbound's settings in the same transaction.",
+        description:
+          'Send one of emails, inboundId, or selection with the target group. Emails and inboundId can create the group. A picker selection targets an existing group and excludes current members. Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. A stale selection makes no changes.',
+        requestSchema: {
+          type: 'object',
+          required: ['group'],
+          oneOf: [
+            { required: ['emails'] },
+            { required: ['inboundId'] },
+            { required: ['selection'] },
+          ],
+          properties: {
+            group: { type: 'string', minLength: 1 },
+            emails: { type: 'array', items: { type: 'string' } },
+            inboundId: { type: 'integer', minimum: 1 },
+            selection: { $ref: '#/components/schemas/GroupClientSelection' },
+          },
+        },
+        body: JSON.stringify({ group: 'customer-a', inboundId: 7 }, null, 2),
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 2\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/groups/bulkRemove',
         summary:
-          "Clear the group label on many clients in one call. Inverse of /groups/bulkAdd. Clients themselves are kept — only the group label is cleared from clients.group_name and from each owning inbound's settings JSON. Groups become empty if all their members are removed.",
+          'Clear group membership and preserve the clients. Use either emails or a selection scoped to the named group.',
+        description:
+          'Explicit selections use clientIds. Frozen selections use scopeToken, the original search and up to 1,000 excludedClientIds. Only members of the selected group are eligible. A stale selection makes no changes.',
+        requestSchema: {
+          type: 'object',
+          oneOf: [{ required: ['emails'] }, { required: ['group', 'selection'] }],
+          properties: {
+            group: { type: 'string', minLength: 1 },
+            emails: { type: 'array', items: { type: 'string' } },
+            selection: { $ref: '#/components/schemas/GroupClientSelection' },
+          },
+        },
         body: '{\n  "emails": ["alice", "bob"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "affected": 2\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/bulkAttach',
+        description: bulkClientNodeApplyDescription,
         summary:
           'Attach many existing clients to many inbounds in one call. Each client keeps its identity (email/UUID/password/subId) and a shared traffic row; all clients are added to a target inbound in a single AddInboundClient call. Clients already present on a target are reported under skipped. Explicit email requests return per-email lists. Alternatively submit selection with explicit clientIds or a frozen allMatching scopeToken plus excludedClientIds and the search and group it was frozen under. Scoped requests start a background job and return {jobId}. Poll GET /bulkAttach/:id for counts or a stale-selection error. Newer IDs stay outside the frozen scope. Changes to the frozen membership are rejected before applying changes. Triggers a single Xray restart if any target inbound was running.',
         params: [
@@ -1755,8 +2230,7 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "emails": ["alice", "bob"],\n  "inboundIds": [7, 9]\n}',
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "attached": ["alice", "bob"],\n    "skipped": ["bob"],\n    "errors": []\n  }\n}',
+        responseSchema: 'BulkAttachResult',
       },
       {
         method: 'GET',
@@ -1774,16 +2248,71 @@ export const sections: readonly Section[] = [
         responseSchema: 'AttachJobStatus',
       },
       {
+        method: 'GET',
+        path: '/panel/api/clients/detachCandidates',
+        summary:
+          'Read up to 100 clients currently attached to one inbound. Search matches email or comment. The response includes filtered and attached totals, and marks candidates belonging to an optional frozen scope.',
+        params: [
+          { name: 'inboundId', in: 'query', type: 'integer', desc: 'Source inbound ID.' },
+          {
+            name: 'page',
+            in: 'query',
+            type: 'integer',
+            desc: '1-indexed page, defaults to 1.',
+            optional: true,
+          },
+          {
+            name: 'search',
+            in: 'query',
+            type: 'string',
+            desc: 'Email or comment substring.',
+            optional: true,
+          },
+          {
+            name: 'scopeToken',
+            in: 'query',
+            type: 'string',
+            desc: 'Token from the freeze endpoint.',
+            optional: true,
+          },
+        ],
+        responseSchema: 'DetachCandidatePage',
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/clients/detachCandidates/freeze',
+        summary:
+          'Freeze up to 100,000 current memberships of one inbound and return their count and an opaque token. Search does not narrow this selection. Tokens expire after 15 minutes and are held in a bounded in-memory history.',
+        body: '{\n  "inboundId": 7\n}',
+        responseSchema: 'DetachScopeSummary',
+      },
+      {
         method: 'POST',
         path: '/panel/api/clients/bulkDetach',
+        description: bulkClientNodeApplyDescription,
         summary:
-          "Mirror of bulkAttach: detach many existing clients from many inbounds in one call. For each email, intersects the client's current inbounds with the requested set and detaches from those only; (email, inbound) pairs where the client is not currently attached are silently no-ops. Emails not attached to any of the requested inbounds are reported under skipped. Client records are kept even if they become orphaned — use bulkDel for full removal. Returns per-email detached/skipped/errors lists and triggers a single Xray restart if any target inbound was running.",
+          'Detach client memberships while keeping records and traffic. Legacy email requests accept multiple inbounds and return detached/skipped/errors lists. Scoped requests take exactly one inbound and either explicit clientIds or a frozen allMatching scopeToken with excludedClientIds. Supply a requestId UUID and reuse it with the same payload when retrying. The scoped response is {jobId}. Poll GET /bulkDetach/:id for progress and counts. Changed memberships are skipped and newly attached clients stay outside a frozen scope.',
         params: [
           {
             name: 'emails',
             in: 'body (json)',
             type: 'string[]',
-            desc: 'Emails of existing clients to detach.',
+            desc: 'Emails of existing clients to detach. Use either emails or selection.',
+            optional: true,
+          },
+          {
+            name: 'selection',
+            in: 'body (json)',
+            type: 'object',
+            desc: 'Explicit IDs or a frozen scope with exclusions.',
+            optional: true,
+          },
+          {
+            name: 'requestId',
+            in: 'body (json)',
+            type: 'string',
+            desc: 'UUID required for scoped requests. Retries are idempotent while job history is retained.',
+            optional: true,
           },
           {
             name: 'inboundIds',
@@ -1793,8 +2322,17 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "emails": ["alice", "bob"],\n  "inboundIds": [7, 9]\n}',
-        response:
-          '{\n  "success": true,\n  "obj": {\n    "detached": ["alice", "bob"],\n    "skipped": [],\n    "errors": []\n  }\n}',
+        responseSchema: 'BulkDetachResult',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/bulkDetach/:id',
+        summary:
+          'Poll a scoped detachment job. A completed result reports detached, skipped and failed client counts and whether node reconciliation is pending. Jobs are retained in a bounded in-memory history for up to 15 minutes after completion.',
+        params: [
+          { name: 'id', in: 'path', type: 'string', desc: 'Job ID returned by bulkDetach.' },
+        ],
+        responseSchema: 'DetachJobStatus',
       },
       {
         method: 'POST',
@@ -1820,6 +2358,38 @@ export const sections: readonly Section[] = [
         params: [{ name: 'name', in: 'path', type: 'string', desc: 'Group name (URL-encoded).' }],
         body: '{\n  "hostGroupIds": ["cdn-front"]\n}',
         response: '{\n  "success": true,\n  "obj": {\n    "hostGroupIds": ["cdn-front"]\n  }\n}',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/groups/clientPage',
+        summary:
+          'Page through group candidates, members or subscription IDs. Pages are one-based with a fixed size of 100 and an exact total.',
+        description:
+          'Add mode excludes current members. Remove mode selects current members. Links mode selects members with a subscription ID. Search matches email, comment and group. freeze=true returns only the matching count, a scope token and the maximum ID for an add or remove selection. For subsequent pages, send maxId and scopeSearch to mark rows inside the frozen filter.',
+        params: [
+          { name: 'group', in: 'query', type: 'string', desc: 'Group name.' },
+          { name: 'mode', in: 'query', type: 'string', enum: ['add', 'remove', 'links'] },
+          { name: 'page', in: 'query', type: 'integer', optional: true, defaultValue: 1 },
+          { name: 'search', in: 'query', type: 'string', optional: true },
+          { name: 'freeze', in: 'query', type: 'boolean', optional: true },
+          { name: 'scopeSearch', in: 'query', type: 'string', optional: true },
+          { name: 'maxId', in: 'query', type: 'integer', optional: true },
+        ],
+        responseSchema: 'GroupClientPage',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/groups/subLinks/export',
+        summary:
+          'Stream all subscription links for a group as tab-separated text. Each row has an email and regular link, followed by a JSON link when enabled.',
+        params: [{ name: 'group', in: 'query', type: 'string', desc: 'Group name.' }],
+        responses: {
+          '200': {
+            description: 'Complete subscription link export.',
+            content: { 'text/plain': { schema: { type: 'string' } } },
+          },
+          '400': { description: 'Missing group or subscriptions disabled.' },
+        },
       },
       {
         method: 'GET',
@@ -1944,7 +2514,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/onlinesByGuid',
         summary:
-          'Online client emails grouped by the panelGuid of the node that physically hosts each client. The local panel uses its own GUID; each node (at any depth in a chain) uses its GUID. Lets the inbounds page attribute online status to the real node instead of the intermediate one it syncs through.',
+          'Online client emails grouped by the panelGuid of the node that physically hosts each client. The local panel uses its own GUID; each node (at any depth in a chain) uses its GUID. An empty list means the node reported no online clients. An absent GUID means there is no usable report.',
         response:
           '{\n  "success": true,\n  "obj": {\n    "a1b2-...": ["user1"],\n    "c3d4-...": ["user1", "user2"]\n  }\n}',
       },
@@ -1960,7 +2530,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/clients/activeInbounds',
         summary:
-          "Inbound tags that carried traffic within the heartbeat window, grouped by the hosting node's panelGuid. Pairs with onlinesByGuid so the inbounds page only marks a multi-inbound client online on the inbounds it actually used. Nodes that do not report per-inbound activity are absent.",
+          "Inbound tags that carried traffic within the heartbeat window, grouped by the hosting node's panelGuid. Use with onlinesByGuid to scope online counts. An empty list means no active tags, an absent GUID means there is no usable report, and null means a confirmed legacy node lacks the activity endpoint. The reserved NUL tag (U+0000) marks a partial report. Inbounds whose tags are absent remain unknown.",
         response:
           '{\n  "success": true,\n  "obj": {\n    "a1b2-...": ["in-443-tcp", "in-8443-tcp"]\n  }\n}',
       },
@@ -2051,6 +2621,13 @@ export const sections: readonly Section[] = [
           'List every configured node with its connection details, health, and last heartbeat patch.',
         responseSchema: 'NodeView',
         responseSchemaArray: true,
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/nodes/overview',
+        summary:
+          'Read the local panel, unique fleet client counts and sampled remote host telemetry.',
+        responseSchema: 'NodeOverview',
       },
       {
         method: 'POST',
@@ -2179,7 +2756,7 @@ export const sections: readonly Section[] = [
           'Aggregated metric history for a node — same shape as /server/history, scoped to one node.',
         params: [
           { name: 'id', in: 'path', type: 'number', desc: 'Node ID.' },
-          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem.' },
+          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem | netUp | netDown.' },
           {
             name: 'bucket',
             in: 'path',
@@ -2379,6 +2956,28 @@ export const sections: readonly Section[] = [
           },
         ],
         body: '{\n  "jsonrpc": "2.0",\n  "id": 1,\n  "method": "tools/list"\n}',
+        responses: {
+          '200': {
+            description: 'JSON-RPC 2.0 response to the request.',
+            content: { 'application/json': { schema: { type: 'object' } } },
+          },
+          '202': { description: 'Notification accepted. No body.' },
+          '404': {
+            description: 'The MCP server is disabled, or the request carried no credentials.',
+          },
+        },
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/mcp',
+        summary:
+          'Always answers 405 Method Not Allowed. The MCP server is stateless and has no server-to-client event stream; MCP clients probe for one after initialize and take the 405 as "none offered".',
+        responses: {
+          '405': { description: 'No event stream is offered. The Allow header lists POST.' },
+          '404': {
+            description: 'The MCP server is disabled, or the request carried no credentials.',
+          },
+        },
       },
     ],
   },

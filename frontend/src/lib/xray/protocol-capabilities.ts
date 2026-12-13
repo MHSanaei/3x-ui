@@ -24,7 +24,7 @@ const SS_2022_PREFIX = '2022';
 
 export interface CapabilityProtocolSlice {
   protocol: string;
-  settings?: { encryption?: string; decryption?: string };
+  settings?: { encryption?: string; decryption?: string; network?: string };
   streamSettings?: { network?: string; security?: string };
 }
 
@@ -52,8 +52,15 @@ export function canEnableOutboundTls(values: CapabilityProtocolSlice): boolean {
 }
 
 export function canEnableReality(values: CapabilityProtocolSlice): boolean {
+  const network = values.streamSettings?.network ?? '';
+  // Shadowsocks native UDP is a separate transport that REALITY does not wrap.
+  if (values.protocol === 'shadowsocks') {
+    return network === 'tcp' && values.settings?.network === 'tcp';
+  }
+  if (values.protocol === 'vmess')
+    return network === 'tcp' || network === 'grpc' || network === 'xhttp';
   if (!REALITY_ELIGIBLE_PROTOCOLS.includes(values.protocol)) return false;
-  return REALITY_NETWORKS.includes(values.streamSettings?.network ?? '');
+  return REALITY_NETWORKS.includes(network);
 }
 
 // VLESS encryption (vlessenc / ML-KEM) is on when encryption or decryption holds

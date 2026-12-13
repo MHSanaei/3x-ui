@@ -117,6 +117,7 @@ func TestLegacyClashProxyCompatibility(t *testing.T) {
 		{"name": "vl", "type": "vless"},
 		{"name": "hy", "type": "hysteria2"},
 		{"name": "xh", "type": "vmess", "cipher": "auto", "network": "xhttp"},
+		{"name": "hu", "type": "vmess", "cipher": "auto", "network": "ws", "ws-opts": map[string]any{"v2ray-http-upgrade": true}},
 		{"name": "reality", "type": "vmess", "cipher": "auto", "network": "tcp", "reality-opts": map[string]any{}},
 	} {
 		if got := legacyClashProxy(proxy); got != nil {
@@ -421,27 +422,45 @@ func TestApplyTransport_HTTPUpgrade(t *testing.T) {
 	proxy := map[string]any{}
 	stream := map[string]any{
 		"httpupgradeSettings": map[string]any{
-			"path": "/hu",
-			"host": "example.com",
+			"path":    "/hu",
+			"host":    "example.com",
+			"headers": map[string]any{"host": "ignored.example.com"},
 		},
 	}
 
 	if !svc.applyTransport(proxy, "httpupgrade", stream) {
 		t.Fatalf("applyTransport returned false for httpupgrade")
 	}
-	if proxy["network"] != "httpupgrade" {
-		t.Fatalf("network = %v, want httpupgrade", proxy["network"])
+	if proxy["network"] != "ws" {
+		t.Fatalf("network = %v, want ws", proxy["network"])
 	}
-	opts, ok := proxy["http-upgrade-opts"].(map[string]any)
-	if !ok {
-		t.Fatalf("http-upgrade-opts missing: %#v", proxy["http-upgrade-opts"])
+	want := map[string]any{"path": "/hu", "headers": map[string]any{"Host": "example.com"}, "v2ray-http-upgrade": true}
+	if !reflect.DeepEqual(proxy["ws-opts"], want) {
+		t.Fatalf("ws-opts = %#v, want %#v", proxy["ws-opts"], want)
 	}
-	if opts["path"] != "/hu" {
-		t.Fatalf("path = %v, want /hu", opts["path"])
+	if _, exists := proxy["http-upgrade-opts"]; exists {
+		t.Fatalf("invalid http-upgrade-opts key: %#v", proxy)
 	}
-	headers, _ := opts["headers"].(map[string]any)
-	if headers["Host"] != "example.com" {
-		t.Fatalf("headers.Host = %v, want example.com", headers["Host"])
+}
+
+func TestClashHTTPUpgradeForInboundAndExternalLink(t *testing.T) {
+	svc := &SubClashService{SubService: &SubService{}}
+	const id = "11111111-2222-4333-8444-555555555555"
+	stream := svc.streamData(`{"network":"httpupgrade","httpupgradeSettings":{"path":"/upgrade","headers":{"host":"host.example"}},"security":"tls","tlsSettings":{"serverName":"sni.example"}}`)
+	inbound := &model.Inbound{Protocol: model.VMESS, Listen: "203.0.113.1", Port: 443, Remark: "vmess"}
+	for _, tc := range []struct {
+		protocol string
+		proxy    map[string]any
+	}{
+		{"vmess", svc.buildProxy(svc.SubService, inbound, model.Client{ID: id}, stream, nil)},
+		{"vless", svc.clashProxyFromExternal("vless://"+id+"@203.0.113.1:443?type=httpupgrade&host=host.example&path=%2Fupgrade&security=tls&sni=sni.example#vless", "vless")},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			want := map[string]any{"path": "/upgrade", "headers": map[string]any{"Host": "host.example"}, "v2ray-http-upgrade": true}
+			if tc.proxy["type"] != tc.protocol || tc.proxy["network"] != "ws" || tc.proxy["tls"] != true || tc.proxy["servername"] != "sni.example" || !reflect.DeepEqual(tc.proxy["ws-opts"], want) {
+				t.Fatalf("unexpected HTTPUpgrade proxy: %#v", tc.proxy)
+			}
+		})
 	}
 }
 
@@ -907,6 +926,22 @@ func TestBuildXhttpClashOpts_XmuxMapsToReuseSettings(t *testing.T) {
 		}
 		if reuse["h-keep-alive-period"] != int(60) {
 			t.Errorf("h-keep-alive-period = %v (%T), want 60 (int)", reuse["h-keep-alive-period"], reuse["h-keep-alive-period"])
+		}
+	})
+
+	// Sub-test 3b: a negative period turns the idle ping off and must survive
+	t.Run("NegativeKeepAlivePeriod", func(t *testing.T) {
+		xhttp := map[string]any{
+			"path": "/",
+			"xmux": map[string]any{"hKeepAlivePeriod": float64(-1)},
+		}
+		opts := buildXhttpClashOpts(xhttp)
+		if opts == nil {
+			t.Fatal("expected non-nil opts")
+		}
+		reuse, ok := opts["reuse-settings"].(map[string]any)
+		if !ok || reuse["h-keep-alive-period"] != float64(-1) {
+			t.Fatalf("h-keep-alive-period = %#v, want -1", opts["reuse-settings"])
 		}
 	})
 

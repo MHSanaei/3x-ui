@@ -35,15 +35,7 @@ func snapshotSourceFixture(t *testing.T, n, inbounds int) (*gorm.DB, scaleDatase
 	ds := seedScaleDataset(t, n, inbounds)
 	source := database.GetDB()
 	shareSnapshotScaleClients(t, source, ds, n, inbounds)
-	reader, err := gorm.Open(source.Dialector, &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := reader.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
+	reader := openSnapshotTestReader(t, source)
 	// The node has its own connection pool; replacing the global DB below opens the master.
 	if source.Name() == database.DialectPostgres {
 		schema := fmt.Sprintf("snapshot_master_%d", time.Now().UnixNano())
@@ -60,6 +52,21 @@ func snapshotSourceFixture(t *testing.T, n, inbounds int) (*gorm.DB, scaleDatase
 		t.Fatal(err)
 	}
 	return reader, ds
+}
+
+// Keep the slave available after opening the master's process-global database.
+func openSnapshotTestReader(t *testing.T, source *gorm.DB) *gorm.DB {
+	t.Helper()
+	reader, err := gorm.Open(source.Dialector, &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := reader.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	return reader
 }
 
 func seedSnapshotMaster(t *testing.T, source *gorm.DB, nodeCount int) {
@@ -130,10 +137,15 @@ func seedSnapshotMaster(t *testing.T, source *gorm.DB, nodeCount int) {
 func TestNodeSnapshotCycleScale(t *testing.T) {
 	for _, n := range scaleSizes(t, 1000, 10000, 20000) {
 		for _, inbounds := range []int{1, 8} {
-			for _, nodes := range []int{1, 2} {
+			for _, nodes := range []int{1, 2, 4} {
 				t.Run(fmt.Sprintf("%d/%d/%d", n, inbounds, nodes), func(t *testing.T) {
 					source, _ := snapshotSourceFixture(t, n, inbounds)
 					db := database.GetDB()
+					measureWriter := os.Getenv("XUI_SNAPSHOT_WRITER_BENCH") == "1"
+					if measureWriter {
+						startSerializedWriter(t)
+						initBenchForeground(t, db)
+					}
 					for _, mode := range []string{"legacy", "compact"} {
 						if selected := os.Getenv("XUI_SNAPSHOT_MODE"); selected != "" && mode != selected {
 							continue
@@ -252,6 +264,10 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 									t.Fatal(err)
 								}
 							}
+							var stopForeground func() (foregroundLatencies, error)
+							if measureWriter {
+								stopForeground = sampleForegroundWrites(t.Context())
+							}
 							var times []float64
 							var allocated, allocs uint64
 							for range 12 {
@@ -269,6 +285,13 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 								runtime.ReadMemStats(&after)
 								allocated += after.TotalAlloc - before.TotalAlloc
 								allocs += after.Mallocs - before.Mallocs
+							}
+							if stopForeground != nil {
+								samples, err := stopForeground()
+								if err != nil {
+									t.Fatal(err)
+								}
+								t.Logf("FOREGROUND scenario=%s nodes=%d %s", scenario, nodes, samples)
 							}
 							if profile != nil {
 								pprof.StopCPUProfile()

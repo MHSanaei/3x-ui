@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -62,7 +63,7 @@ func TestRemoteResetInboundTrafficUnknownTagErrors(t *testing.T) {
 	var resetPosted bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if req.URL.Path == "/panel/api/inbounds/list" {
+		if req.URL.Path == "/panel/api/inbounds/catalog" {
 			_, _ = w.Write([]byte(`{"success":true,"msg":"ok","obj":[]}`))
 			return
 		}
@@ -73,8 +74,8 @@ func TestRemoteResetInboundTrafficUnknownTagErrors(t *testing.T) {
 
 	r := NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
 	ib := &model.Inbound{Id: 42, Tag: "n1-in-443"}
-	if err := r.ResetInboundTraffic(context.Background(), ib); err == nil {
-		t.Fatal("ResetInboundTraffic error = nil, want unknown-tag error")
+	if err := r.ResetInboundTraffic(context.Background(), ib); !errors.Is(err, errRemoteInboundNotFound) {
+		t.Fatalf("ResetInboundTraffic error = %v, want unknown-tag error", err)
 	}
 	if resetPosted {
 		t.Fatal("reset request posted to node despite an unresolved tag")

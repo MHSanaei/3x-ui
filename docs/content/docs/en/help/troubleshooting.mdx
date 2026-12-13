@@ -13,6 +13,30 @@ A checklist for the most common issues. When in doubt, raise the log level
 - Make sure the **panel port isn't already in use** by another service.
 - Verify the database path is writable (default `/etc/x-ui/x-ui.db`).
 
+## Panel restart takes too long
+
+The restart action acknowledges that a request was accepted. The service logs
+successful completion once the panel and subscription listeners have both started.
+A normal panel restart keeps the running Xray process. Each restart has a
+75-second budget shared by both listener drains and the other shutdown and startup phases.
+
+If a phase fails or overruns that budget, the panel exits with an error so its
+supervisor can restart it. This recovery can interrupt Xray sessions. On a
+systemd installation, inspect `journalctl -u x-ui` for the phase and elapsed
+time. Use a supervisor configured to restart the service after failures.
+
+## Online node with a stale client count
+
+The node heartbeat and the online-client observation come from separate requests. A stale count is the last complete sample and does not indicate that the clients disconnected.
+
+Sampled debug logs on the master include the phase, outcome, original sample age, and timings for scope retrieval, HTTP acquisition, membership preparation, writer wait, recheck, and publication. Compare **http/deadline** with **writer_wait/deadline** to distinguish an acquisition timeout from a report that never reached the writer. **recheck/scope_changed** means the served scope changed and must be sampled again. A sample age of -1 means the peer's own sample time was unavailable.
+
+The master retains the latest failed attempt's phase, timings and recovery time in sampled summaries, alongside cumulative counts for the current enrollment. Legacy transitions use **legacy_scope**, **legacy_writer_wait**, **legacy_recheck**, and **legacy_publish**. A legacy heartbeat with no existing presence fence is normal.
+
+These measurements cover the presence path and the scope capture used for legacy transitions. They omit dispatch delay, heartbeat persistence, and WebSocket delivery.
+
+An oversized presence report may appear as **source_unavailable** on the master. The serving node separately logs **report_too_large** before omitting it. If decoding the whole status response fails, the outcome is **request_failed**. Neither a partial report nor a superseded poll counts as a complete publication.
+
 ## 502 / panel unreachable behind a proxy
 
 - Confirm the panel is actually listening on the upstream port (e.g. `2053`).
@@ -27,6 +51,14 @@ A checklist for the most common issues. When in doubt, raise the log level
 - For REALITY, remember it needs **no certificate** — the issue is usually a bad
   `dest`/SNI instead (see [REALITY pitfalls](/docs/config/reality)).
 
+## Xray rejected a restart
+
+Before a cold restart, the panel runs the installed core's config test and reports a rejection on the status page. It can keep a working core whose handlers are still intact. A partially applied update or required session cutoff can require the panel to stop the core when the replacement is rejected.
+After an additive change fails, the panel can restore the previous listeners when the latest desired configuration still authorizes them unchanged. A temporary database error keeps recovery pending in memory until the panel can check authorization. Automatic reconciliation keeps serving after a candidate the core itself rejected; a start that failed for an environmental reason, such as a port taken after the precheck, is retried a bounded number of times, at most one minute apart, and then waits for a config change, a replaced dependency or a manual restart.
+A required session cutoff from a committed disable, delete or depletion stops the previous core when its replacement is rejected, including when an unrelated change needs a cold restart. The core also stops if a revoked credential or WireGuard peer may still authenticate. An API removal counts as confirmation until that credential or peer is added again.
+Changes to the installed binary, inbound and outbound TLS file metadata, or GeoIP, GeoSite and referenced external geodata files can make a previously rejected configuration eligible for retry. After repairing an input outside these checks, use the panel's manual Xray restart to run the config test again.
+A config test checks whether the core can load the candidate. The startup check catches early process exits. Runtime API and listener readiness and persistent recovery across panel restarts are tracked in [#7443](https://github.com/MHSanaei/3x-ui/issues/7443).
+
 ## A client can't connect
 
 - Decode the client's link with the
@@ -40,3 +72,28 @@ A checklist for the most common issues. When in doubt, raise the log level
   [GitHub issues](https://github.com/MHSanaei/3x-ui/issues) — your symptom has
   probably been seen before.
 </Callout>
+
+## A node is online with configuration sync pending
+
+**Online** reports connectivity. **Config sync pending** means the master still has configuration to reconcile. Reachable nodes can carry traffic while a change is rejected or awaiting retry.
+Check the master's reconcile log for the inbound ID, desired wire revision, failure category and next retry time. Older nodes may return only an HTTP status. Current nodes can distinguish body-read, decompression, size and integrity errors.
+Fix the desired revision or the receiver-side cause. A changed inbound revision is eligible on the next reconcile tick. The master keeps retry delays for failed revisions in the current desired roster and resumes deferred work on the next tick, with time reserved for deleting obsolete inbounds. Traffic collection and reset delivery continue independently.
+
+Inbound add and update errors preserve the status and known failure category. Updated receivers can report port conflicts, validation, TLS and unsupported configuration in the existing failure envelope. The master displays a fixed message for each category and omits arbitrary response text.
+
+## An inbound config push exceeds the request limit
+
+The sender checks the full form-encoded inbound before compression. It uses
+an 8 MiB default for older peers and can learn a smaller limit from
+`X-3x-Config-Max-Decoded`. On the receiver, the 8 MiB limit applies to
+hashed or Zstd envelopes. Headerless legacy requests pass through this
+middleware unchanged. The sender sends the hashed form body as-is when Zstd would make it larger.
+
+A receiver that supports the size contract returns HTTP 413 with
+`CONFIG_TOO_LARGE` and `limitBytes`. Sender preflight and a verified receiver
+rejection report the encoded size and the limit. JSON is compacted only for
+transport, and a rejected push leaves the previous applied config in place.
+If a compact payload still exceeds the limit, review its membership and
+accounting requirements before changing the inbound. Size failures use the
+same revision-scoped retry delay as other configuration rejections. Staged
+transfers remain tracked in #7445.

@@ -96,6 +96,7 @@ import { ClientInboundChips, ClientRowActions } from './RowCells';
 import ClientColumnPicker from './ClientColumnPicker';
 import { clientColumnOptions, hideClientColumns, useHiddenClientColumns } from './columnVisibility';
 import { emptyFilters, activeFilterCount } from './filters';
+import { useClientSelection } from './useClientSelection';
 import type { ClientFilters } from './filters';
 import './ClientsPage.css';
 
@@ -416,7 +417,6 @@ export default function ClientsPage() {
   const [bulkGroupOpen, setBulkGroupOpen] = useState(false);
   const [bulkAttachOpen, setBulkAttachOpen] = useState(false);
   const [bulkDetachOpen, setBulkDetachOpen] = useState(false);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
 
   const [textOpen, setTextOpen] = useState(false);
   const [textTitle, setTextTitle] = useState('');
@@ -567,6 +567,14 @@ export default function ClientsPage() {
   useEffect(() => {
     rowsByEmail.current = clientsByEmail;
   }, [clientsByEmail]);
+  const {
+    selectedRowKeys,
+    setSelectedRowKeys,
+    selectedClients,
+    selectPage,
+    pageAllSelected,
+    pageSomeSelected,
+  } = useClientSelection(clientsByEmail);
 
   const onlineSet = useMemo(() => new Set(onlines || []), [onlines]);
   const inboundsById = useMemo(() => {
@@ -735,11 +743,13 @@ export default function ClientsPage() {
         cancelText: t('cancel'),
         onOk: async () => {
           const msg = await remove(row.email);
-          if (msg?.success) messageApi.success(t('pages.clients.toasts.deleted'));
+          if (!msg?.success) return;
+          setSelectedRowKeys((prev) => prev.filter((email) => email !== row.email));
+          messageApi.success(t('pages.clients.toasts.deleted'));
         },
       });
     },
-    [modal, t, remove, messageApi],
+    [modal, t, remove, messageApi, setSelectedRowKeys],
   );
 
   const onResetTraffic = useCallback(
@@ -1072,7 +1082,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.actions'),
         key: 'actions',
-        width: 200,
+        width: 152,
         render: (_v, record) => (
           <ClientRowActions
             email={record.email}
@@ -1087,7 +1097,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.enabled'),
         key: 'enable',
-        width: 80,
+        width: 68,
         render: (_v, record) => (
           <Switch
             checked={!!record.enable}
@@ -1101,7 +1111,8 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.online'),
         key: 'online',
-        width: 90,
+        width: 80,
+        className: 'client-label-col',
         render: (_v, record) => {
           const bucket = clientBucket(record);
           const lastOnline = record.traffic?.lastOnline ?? 0;
@@ -1132,10 +1143,12 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.client'),
         key: 'email',
-        width: 220,
+        // No width: this column absorbs what the others leave (see .email-cell).
         render: (_v, record) => (
           <div className="email-cell">
-            <span className="email">{record.email}</span>
+            <span className="email" title={record.email}>
+              {record.email}
+            </span>
             {record.subId && (
               <span className="sub" title={record.subId}>
                 {record.subId}
@@ -1148,7 +1161,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.group'),
         key: 'group',
-        width: 130,
+        width: 90,
         hidden: allGroups.length === 0,
         render: (_v, record) => {
           if (!record.group) return <Typography.Text type="secondary">—</Typography.Text>;
@@ -1159,7 +1172,16 @@ export default function ClientsPage() {
           return (
             <Tag
               color="geekblue"
-              style={{ margin: 0, cursor: 'pointer', opacity: isActive ? 0.6 : 1 }}
+              title={record.group}
+              style={{
+                margin: 0,
+                cursor: 'pointer',
+                opacity: isActive ? 0.6 : 1,
+                maxWidth: 74,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                verticalAlign: 'bottom',
+              }}
               role="button"
               tabIndex={0}
               onClick={(e) => {
@@ -1176,7 +1198,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.attachedInbounds'),
         key: 'inboundIds',
-        width: 170,
+        width: 140,
         render: (_v, record) => {
           return (
             <ClientInboundChips
@@ -1191,7 +1213,7 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.traffic'),
         key: 'traffic',
-        width: 300,
+        width: 244,
         render: (_v, record) => (
           <ClientTrafficCell
             up={record.traffic?.up}
@@ -1222,13 +1244,14 @@ export default function ClientsPage() {
       {
         title: t('pages.clients.remaining'),
         key: 'remaining',
-        width: 130,
+        width: 90,
         render: (_v, record) => <Tag color={remainingColor(record)}>{remainingLabel(record)}</Tag>,
       },
       {
         title: t('pages.clients.duration'),
         key: 'expiryTime',
-        width: 130,
+        width: 94,
+        className: 'client-label-col',
         render: (_v, record) => (
           <Tooltip title={expiryLabel(record)}>
             <Tag color={expiryColor(record)}>
@@ -1283,6 +1306,7 @@ export default function ClientsPage() {
 
   const rowSelection = {
     selectedRowKeys,
+    preserveSelectedRowKeys: true,
     onChange: (keys: React.Key[]) => setSelectedRowKeys(keys as string[]),
   };
 
@@ -1294,15 +1318,6 @@ export default function ClientsPage() {
       return Array.from(next);
     });
   }
-
-  function selectAll(checked: boolean) {
-    setSelectedRowKeys(checked ? filteredClients.map((c) => c.email) : []);
-  }
-
-  const allSelected =
-    filteredClients.length > 0 && selectedRowKeys.length === filteredClients.length;
-  const someSelected =
-    selectedRowKeys.length > 0 && selectedRowKeys.length < filteredClients.length;
 
   const isOnlyBucket = (bucket: string) =>
     filters.buckets.length === 1 && filters.buckets[0] === bucket;
@@ -1748,7 +1763,7 @@ export default function ClientsPage() {
                           rowClassName={rowClassName}
                           pagination={tablePagination}
                           size="small"
-                          scroll={{ x: 'max-content' }}
+                          scroll={{ x: true }}
                           onChange={onTableChange}
                           locale={{
                             emptyText: (
@@ -1768,9 +1783,9 @@ export default function ClientsPage() {
                             {filteredClients.length > 0 && (
                               <div className="card-bulk-bar">
                                 <Checkbox
-                                  checked={allSelected}
-                                  indeterminate={someSelected}
-                                  onChange={(e) => selectAll(e.target.checked)}
+                                  checked={pageAllSelected}
+                                  indeterminate={pageSomeSelected}
+                                  onChange={(e) => selectPage(e.target.checked)}
                                 >
                                   {t('pages.clients.selectAll')}
                                 </Checkbox>
@@ -2015,7 +2030,7 @@ export default function ClientsPage() {
           <SubLinksModal
             open={subLinksOpen}
             emails={selectedRowKeys}
-            clients={clients}
+            clients={selectedClients}
             subSettings={subSettings}
             onOpenChange={setSubLinksOpen}
           />

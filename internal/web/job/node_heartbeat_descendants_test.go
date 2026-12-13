@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/op/go-logging"
@@ -18,53 +19,43 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
-func transitiveGuids(t *testing.T) []string {
+func transitiveNodes(t *testing.T) []*model.Node {
 	t.Helper()
 	tree, err := (&service.NodeService{}).GetNodeTree()
 	if err != nil {
 		t.Fatalf("GetNodeTree: %v", err)
 	}
-	var out []string
+	var out []*model.Node
 	for _, n := range tree {
 		if n.Transitive {
-			out = append(out, n.Guid)
+			out = append(out, n)
 		}
 	}
 	return out
 }
 
-// The heartbeat skips a disabled node and never sees a deleted one, so the
-// sub-nodes it had learned from them stayed on the Nodes page for good.
-func TestHeartbeatDropsSubNodesOfNodesItNoLongerProbes(t *testing.T) {
-	cases := []struct {
-		name   string
-		retire func(t *testing.T, nodeID int)
-	}{
-		{"disabled", func(t *testing.T, nodeID int) {
-			if err := (&service.NodeService{}).SetEnable(nodeID, false); err != nil {
-				t.Fatalf("SetEnable: %v", err)
-			}
-		}},
-		{"deleted", func(t *testing.T, nodeID int) {
-			if err := (&service.NodeService{}).Delete(nodeID); err != nil {
-				t.Fatalf("Delete: %v", err)
-			}
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+func TestHeartbeatPreservesUnavailableDescendantsUntilParentIsDeleted(t *testing.T) {
+	for _, state := range []string{"offline", "disabled", "deleted"} {
+		t.Run(state, func(t *testing.T) {
 			xuilogger.InitLogger(logging.ERROR)
 			dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
 			runtime.SetManager(runtime.NewManager(runtime.LocalDeps{APIPort: func() int { return 0 }, SetNeedRestart: func() {}}))
 			t.Cleanup(func() { runtime.SetManager(nil) })
+			svc := &service.NodeService{}
+			t.Cleanup(func() { svc.PruneNodeDescendants(nil) })
+			var offline atomic.Bool
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case strings.HasSuffix(r.URL.Path, "server/status"):
+					if offline.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"direct-guid","xray":{"state":"running"}}}`))
 				case strings.HasSuffix(r.URL.Path, "server/descendants"):
-					_, _ = w.Write([]byte(`{"success":true,"obj":[{"guid":"sub-guid","parentGuid":"direct-guid","name":"sub","status":"online"}]}`))
+					_, _ = w.Write([]byte(`{"success":true,"obj":[{"guid":"sub-guid","parentGuid":"direct-guid","name":"sub","status":"online","telemetry":{"sampledAt":1,"sampleAgeMillis":0,"cpuPct":25}}]}`))
 				default:
 					_, _ = w.Write([]byte(`{"success":true}`))
 				}
@@ -81,15 +72,34 @@ func TestHeartbeatDropsSubNodesOfNodesItNoLongerProbes(t *testing.T) {
 			}
 
 			hb := NewNodeHeartbeatJob()
+			t.Cleanup(hb.Close)
 			hb.Run()
-			if got := transitiveGuids(t); len(got) != 1 || got[0] != "sub-guid" {
-				t.Fatalf("sub-nodes after first heartbeat = %v, want [sub-guid]", got)
+			hb.workers.Wait()
+			if got := transitiveNodes(t); len(got) != 1 || got[0].Guid != "sub-guid" || got[0].Telemetry == nil {
+				t.Fatalf("missing live sub-node after first heartbeat: %v", got)
 			}
 
-			tc.retire(t, node.Id)
+			switch state {
+			case "offline":
+				offline.Store(true)
+			case "disabled":
+				if err := svc.SetEnable(node.Id, false); err != nil {
+					t.Fatal(err)
+				}
+			case "deleted":
+				if err := svc.Delete(node.Id); err != nil {
+					t.Fatal(err)
+				}
+			}
 			hb.Run()
-			if got := transitiveGuids(t); len(got) != 0 {
-				t.Fatalf("sub-nodes after the node was %s = %v, want none", tc.name, got)
+			hb.workers.Wait()
+			got := transitiveNodes(t)
+			if state == "deleted" {
+				if len(got) != 0 {
+					t.Fatalf("deleted parent left sub-nodes: %v", got)
+				}
+			} else if len(got) != 1 || got[0].Guid != "sub-guid" || got[0].Status != "unknown" || got[0].Telemetry != nil {
+				t.Fatalf("%s parent should retain an unavailable sub-node: %+v", state, got)
 			}
 		})
 	}

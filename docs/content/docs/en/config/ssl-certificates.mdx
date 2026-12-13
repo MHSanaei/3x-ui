@@ -80,6 +80,80 @@ No domain? Choose **Get SSL for IP Address** to obtain a short-lived
 certificate (valid ~6 days, renewed automatically) bound to the server's IP.
 Useful for reaching the panel over HTTPS before you've set up a domain.
 
+The menu and interactive installer detect locally assigned public IPv6 addresses
+using `iproute2`. They prefer stable addresses, label the default-route source
+when available, and ask **`Include … in the SSL certificate? [y/N]`**. Confirm with
+`y`; rejecting the suggestion offers manual entry or skipping. Multiple candidates
+are numbered so you can select just one, enter an address manually, or skip.
+No IPv6 echo service is required, and an outgoing route does not prove which
+address clients should connect to: confirm the server's actual incoming address.
+
+Only individual public IPv6 literals are accepted. A provider's routed `/64`
+is a pool from which addresses can be assigned, not a certificate identifier.
+Loopback, link-local, private, documentation, tentative, deprecated, and failed-DAD
+addresses are not offered. Temporary privacy addresses are offered only when no
+suitable stable address exists; their changing lifetime can prevent renewal.
+Invalid manual input produces an error and another prompt.
+
+For unattended installation, set `XUI_SSL_IPV6` to a specific public IPv6 literal
+to include it. Leaving it unset or empty keeps IPv4-only issuance with no new
+prompts or automatic IPv6 inclusion. `auto` is not a supported override. Invalid
+explicit values fail SSL setup. IP mode retains IPv4 as its primary identifier.
+
+Dual-stack orders require **acme.sh 3.1.5 or newer** and socat. Both
+`--listen-v4` and `--listen-v6` are passed: these versions open separate IPv4 and
+IPv6 sockets and persist both settings for cron renewal. Older clients fail
+clearly rather than dropping a confirmed IPv6. The local preflight checks both
+families on the selected HTTP listener port. External **port 80 must be reachable
+over both addresses**; forward it to the selected internal port on both families
+when using a custom port. In containers, enable IPv6 networking and publish the
+validation port for both families. Local listener success cannot verify an
+external firewall, NAT, or the provider's routing.
+
+Issuance and renewal work in a private directory under `/root/cert/ip/.xui-ip-ssl/`.
+The helper checks the chain, validity dates, every requested IP SAN, and the
+matching key before activating a new generation. One symlink switch activates
+the certificate, key, and their ACME renewal state together. The panel still
+uses `/root/cert/ip/fullchain.pem` (mode `644`) and `/root/cert/ip/privkey.pem`
+(mode `600`). A failed order, copy, validation, or promotion preserves the
+previous generation and its renewal schedule. If reloading the panel fails
+after activation, the valid certificate stays installed and reload is retried.
+
+The root crontab checks the versioned local renewal helper hourly. On Alpine,
+IP setup enables the OpenRC cron service when no `crond` service is running.
+Manual setup and cron share a file lock for the same panel paths, even when the primary IP
+changes. The first successful setup retires legacy acme.sh renewal entries for
+those paths. Existing domain certificates and the ACME account are retained.
+Renew managed IP certificates from the `x-ui` menu. Standard acme.sh cron
+continues to handle its other certificates.
+
+After an interrupted attempt, the next run recovers the pending transaction
+before making another ACME request. If recovery reports an error, keep the
+reported journal and any listed `.xui-retired-*` directories. Fix the reported
+filesystem problem and rerun IP certificate setup from `x-ui` to retry recovery.
+The installer reports certificate setup failures and continues, so you can issue
+the certificate from the `x-ui` menu later.
+
+In acme.sh 3.1.5 and 3.1.6, an explicit issue uses the destinations and hooks
+passed on its command line. Renewing can replay saved destinations and hooks.
+The client records the next renewal time before copying files and runs the
+reload command after the copy. x-ui supplies private staging paths and commits
+the modified renewal state once the candidate passes validation. The test suite
+exercises the upstream copy and install-retry behavior with local certificates.
+Public issuance and renewal require a separate test with port 80 reachable over
+both address families. [acme.sh issuance and renewal](https://github.com/acmesh-official/acme.sh/blob/3.1.5/acme.sh#L5289-L6742)
+· [acme.sh install and retry](https://github.com/acmesh-official/acme.sh/blob/3.1.6/acme.sh#L7205-L7380)
+
+Inspect both IP SAN entries after issuance:
+
+```bash
+openssl x509 -in /root/cert/ip/fullchain.pem -noout -ext subjectAltName
+```
+
+Use brackets around an IPv6 literal in an access URL, for example
+`https://[2001:db8::10]:2053/`. This example uses a documentation prefix; issue a
+certificate for your own assigned public address.
+
 ## Cloudflare (DNS-01 wildcard)
 
 DNS validation proves you control the domain by creating a TXT record instead of

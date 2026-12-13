@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -757,14 +759,12 @@ func assignStableTagsWithExternal(parsed []link.Outbound, identities []string, p
 
 // templateOutboundTags is the set of tags the stored Xray template's own outbounds use.
 func (s *OutboundSubscriptionService) templateOutboundTags() map[string]bool {
+	tpl, _ := s.settingService.GetXrayConfigTemplate()
+	return templateOutboundTags(tpl)
+}
+
+func templateOutboundTags(tpl string) map[string]bool {
 	used := make(map[string]bool)
-	if database.GetDB() == nil {
-		return used
-	}
-	tpl, err := s.settingService.GetXrayConfigTemplate()
-	if err != nil || strings.TrimSpace(tpl) == "" {
-		return used
-	}
 	var cfg xray.Config
 	if err := json.Unmarshal([]byte(tpl), &cfg); err != nil || len(cfg.OutboundConfigs) == 0 {
 		return used
@@ -893,12 +893,16 @@ func (s *OutboundSubscriptionService) ActiveAmneziaWGOutbounds() ([]json.RawMess
 // placed AFTER. Within each group, subscriptions are ordered by Priority (then id)
 // so the admin can control the merged order.
 func (s *OutboundSubscriptionService) activeOutboundsSplit() (prepend []any, appendList []any, err error) {
-	db := database.GetDB()
+	template, _ := s.settingService.GetXrayConfigTemplate()
+	return activeOutboundsSplitOn(database.GetDB(), template)
+}
+
+func activeOutboundsSplitOn(db *gorm.DB, template string) (prepend []any, appendList []any, err error) {
 	var subs []*model.OutboundSubscription
 	if err := db.Where("enabled = ?", true).Order("priority asc, id asc").Find(&subs).Error; err != nil {
 		return nil, nil, err
 	}
-	ownPorts := xrayOwnPorts()
+	ownPorts := xrayPortsFromTemplate(template)
 	for _, sub := range subs {
 		xmcBudget := maxSubscriptionXMCMasks
 		if strings.TrimSpace(sub.LastFetchedOutbounds) == "" {
@@ -930,7 +934,7 @@ func (s *OutboundSubscriptionService) activeOutboundsSplit() (prepend []any, app
 			appendList = append(appendList, arr...)
 		}
 	}
-	usedTags := s.templateOutboundTags()
+	usedTags := templateOutboundTags(template)
 	prepend = dedupeSubscriptionOutboundList(prepend, usedTags)
 	appendList = dedupeSubscriptionOutboundList(appendList, usedTags)
 	return prepend, appendList, nil
@@ -1032,8 +1036,13 @@ outbounds are always injected at runtime in GetXrayConfig.
 // xrayOwnPorts lists the ports of Xray's gRPC API and metrics listeners, which ask
 // for no credentials: being reachable from loopback only is their whole protection.
 func xrayOwnPorts() []string {
-	ports := []string{strconv.Itoa(reservedAPIPort())}
-	metrics, _ := (&XrayMetricsService{}).discoverListen()
+	tmpl, _ := (&SettingService{}).GetXrayConfigTemplate()
+	return xrayPortsFromTemplate(tmpl)
+}
+
+func xrayPortsFromTemplate(tmpl string) []string {
+	ports := []string{strconv.Itoa(templateAPIPort(tmpl))}
+	metrics, _ := templateMetricsListen(tmpl)
 	if _, port, err := net.SplitHostPort(metrics); err == nil {
 		ports = append(ports, port)
 	}

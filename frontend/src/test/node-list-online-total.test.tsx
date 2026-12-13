@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
@@ -10,8 +10,7 @@ import { renderWithProviders } from './test-utils';
 const noop = () => {};
 
 function renderNode(
-  counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>,
-  isMobile = false,
+  counts: Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount' | 'onlineObservation'>,
 ) {
   const node: NodeRecord = {
     id: 1,
@@ -25,7 +24,6 @@ function renderNode(
   renderWithProviders(
     <NodeList
       nodes={[node]}
-      isMobile={isMobile}
       selectedIds={[]}
       onSelectionChange={noop}
       onAdd={noop}
@@ -60,6 +58,32 @@ describe('NodeList online total', () => {
     expect(screen.getByText('0 / 5')).toBeTruthy();
   });
 
+  it('shows a measured zero as a count', () => {
+    renderNode({ onlineObservation: { status: 'fresh', synced: 0, total: 0 } });
+
+    expect(screen.getByText('0', { selector: '[tabindex="0"]' })).toBeTruthy();
+  });
+
+  it('shows an unavailable observation without a count', () => {
+    renderNode({ onlineObservation: { status: 'unknown', synced: 0, total: 0 } });
+
+    expect(screen.getByLabelText('Online count unavailable').textContent).toBe('—');
+  });
+
+  it('labels the last known count after a poll fails', () => {
+    renderNode({
+      onlineObservation: {
+        status: 'stale',
+        synced: 3,
+        total: 12,
+        failure: 'fetch',
+        observedAt: Date.UTC(2026, 10, 1),
+      },
+    });
+
+    expect(screen.getByLabelText(/Last known online count/).textContent?.trim()).toBe('3 / 12');
+  });
+
   it.each<[string, Pick<NodeRecord, 'onlineCount' | 'onlineTotalCount'>]>([
     ['the total equals the synced count', { onlineCount: 7, onlineTotalCount: 7 }],
     ['the panel reports no total', { onlineCount: 7 }],
@@ -67,14 +91,6 @@ describe('NodeList online total', () => {
     renderNode(counts);
 
     expect(screen.getByText('7')).toBeTruthy();
-    expect(screen.queryByText(/\d \/ \d/)).toBeNull();
-  });
-
-  it('shows synced / total in the mobile stats dialog', async () => {
-    renderNode({ onlineCount: 3, onlineTotalCount: 12 }, true);
-
-    await userEvent.click(screen.getByRole('button', { name: 'More Information' }));
-
-    expect(within(await screen.findByRole('dialog')).getByText('3 / 12 Online')).toBeTruthy();
+    expect(screen.queryByText(/^\d+ \/ \d+$/)).toBeNull();
   });
 });

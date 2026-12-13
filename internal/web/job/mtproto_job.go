@@ -30,9 +30,7 @@ func (j *MtprotoJob) Run() {
 	}
 
 	routedTags := make(map[string]bool)
-	activeTags := make([]string, 0, len(desired))
 	for _, inst := range desired {
-		activeTags = append(activeTags, inst.Tag)
 		if inst.RouteThroughXray {
 			routedTags[inst.Tag] = true
 		}
@@ -41,7 +39,7 @@ func (j *MtprotoJob) Run() {
 	mgr := mtproto.GetManager()
 	mgr.Reconcile(desired)
 
-	deltas, fronted, onlineEmails := mgr.CollectTraffic()
+	deltas, fronted, onlineEmails, observedTags := mgr.CollectTraffic()
 	traffics, clientTraffics := rollUpMtprotoTraffic(deltas, fronted, routedTags)
 
 	if len(traffics) > 0 || len(clientTraffics) > 0 {
@@ -50,7 +48,7 @@ func (j *MtprotoJob) Run() {
 		}
 	}
 
-	j.inboundService.RefreshLocalOnlineClients(onlineEmails, activeTags)
+	j.inboundService.RefreshLocalOnlineClients(onlineEmails, observedTags)
 }
 
 // rollUpMtprotoTraffic turns scraped mtg deltas into inbound and client traffic.

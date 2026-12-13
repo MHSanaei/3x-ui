@@ -168,7 +168,7 @@ func InstanceFromOutbound(tag string, raw []byte) (OutboundInstance, bool) {
 		peer := OutboundPeer(p)
 		peer.AllowedIPs = peer.AllowedIPs[:0:0]
 		for _, a := range p.AllowedIPs {
-			prefix, err := netip.ParsePrefix(strings.TrimSpace(a))
+			prefix, err := parsePeerAllowedIP(strings.TrimSpace(a))
 			if err != nil {
 				return OutboundInstance{}, false
 			}
@@ -203,6 +203,19 @@ func validateEndpoint(ep string) error {
 		return fmt.Errorf("invalid endpoint %q: empty host", ep)
 	}
 	return nil
+}
+
+// parsePeerAllowedIP reads a peer AllowedIPs entry the way wg(8) does: a bare
+// address is a single host (/32 or /128).
+func parsePeerAllowedIP(s string) (netip.Prefix, error) {
+	if prefix, err := netip.ParsePrefix(s); err == nil {
+		return prefix, nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil || addr.Zone() != "" {
+		return netip.Prefix{}, fmt.Errorf("not an IP address or CIDR prefix: %q", s)
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
 // validateTunnelAddresses requires every entry to be a parseable IP prefix
@@ -317,7 +330,7 @@ func ValidateAmneziaWGOutbound(tag string, raw []byte) error {
 			return fmt.Errorf("amneziawg outbound %q: peer %d: at least one allowedIPs entry is required", tag, i)
 		}
 		for _, a := range p.AllowedIPs {
-			if _, err := netip.ParsePrefix(a); err != nil {
+			if _, err := parsePeerAllowedIP(a); err != nil {
 				return fmt.Errorf("amneziawg outbound %q: peer %d: invalid allowedIP %q: %w", tag, i, a, err)
 			}
 		}

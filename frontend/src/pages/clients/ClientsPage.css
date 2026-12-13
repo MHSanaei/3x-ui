@@ -186,34 +186,31 @@
   }
 }
 
-.card-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 0;
-}
-
 @media (min-width: 769px) and (max-width: 920px) {
-  .card-toolbar {
-    gap: 6px;
-  }
-  .card-toolbar .ant-btn .ant-btn-icon + span,
-  .card-toolbar .ant-btn > span:not(.ant-btn-icon):not(.ant-tag):not(.anticon) {
+  .clients-page .card-toolbar .ant-btn .ant-btn-icon + span,
+  .clients-page .card-toolbar .ant-btn > span:not(.ant-btn-icon):not(.ant-tag):not(.anticon) {
     display: none;
   }
-  .card-toolbar .ant-btn {
+  .clients-page .card-toolbar .ant-btn {
     padding-inline: 8px;
   }
 }
 
+/* The Client column takes the width the other columns leave: its lines claim none
+   of their own (width 0, min-width 100%) and truncate at whatever the cell gets. */
 .email-cell {
   display: flex;
   flex-direction: column;
+  min-width: 140px;
 }
 
 .email-cell .email {
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 0;
+  min-width: 100%;
 }
 
 .email-cell .sub {
@@ -223,7 +220,13 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
+  width: 0;
+  min-width: 100%;
+}
+
+/* Translated status and relative-expiry labels wrap at spaces instead of widening the table. */
+.clients-page .client-label-col .ant-tag {
+  white-space: normal;
 }
 
 .client-cards {
@@ -231,13 +234,6 @@
   flex-direction: column;
   gap: 10px;
   margin-top: 4px;
-}
-
-.card-bulk-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 4px 8px;
 }
 
 .card-pagination {
@@ -250,14 +246,6 @@
 .card-pagination .ant-pagination-options-size-changer,
 .card-pagination .ant-pagination-options-size-changer .ant-select-selector {
   min-width: 88px;
-}
-
-.bulk-count {
-  font-size: 12px;
-  background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
-  color: var(--ant-color-primary);
-  padding: 1px 8px;
-  border-radius: 10px;
 }
 
 .client-card {
@@ -289,48 +277,32 @@
   color: var(--ant-color-text-secondary);
 }
 
-.card-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.client-card .card-head {
   user-select: none;
 }
 
-.card-head .tag-name {
+.client-card .tag-name {
   font-weight: 600;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.card-actions {
-  display: flex;
-  align-items: center;
+.client-card .card-actions {
   gap: 10px;
-  flex-shrink: 0;
 }
 
-.row-action-trigger {
+.client-card .row-action-trigger {
   font-size: 18px;
-  cursor: pointer;
   opacity: 0.75;
   transition: opacity 120ms ease;
 }
 
-.row-action-trigger:hover {
+.client-card .row-action-trigger:hover {
   opacity: 1;
 }
 
-.card-empty {
-  text-align: center;
+.clients-page .card-empty {
   padding: 40px 16px;
-  color: var(--ant-color-text-secondary);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
 }
 
 .clients-empty {

@@ -19,7 +19,9 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/sub"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
 )
@@ -213,4 +215,103 @@ func TestMCPEndpointUsesPanelAuth(t *testing.T) {
 			t.Fatalf("got (%q, isErr=%v), want the empty inbound list", text, res.IsError)
 		}
 	})
+}
+
+// forwardedHost adds the header a reverse proxy sets in front of the panel.
+type forwardedHost struct {
+	next http.RoundTripper
+	host string
+}
+
+func (f forwardedHost) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("X-Forwarded-Host", f.host)
+	return f.next.RoundTrip(r)
+}
+
+func callMCPTool(t *testing.T, s *sdk.ClientSession, name string, args map[string]any) string {
+	t.Helper()
+	res, err := s.CallTool(context.Background(), &sdk.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+	text := res.Content[0].(*sdk.TextContent).Text
+	if res.IsError {
+		t.Fatalf("%s failed: %s", name, text)
+	}
+	return text
+}
+
+// TestMCPToolsMatchRESTBehindAProxy catches tool calls dropping X-Forwarded-Host (share links
+// then name the panel's internal address) and an empty host list being reported as "ok".
+func TestMCPToolsMatchRESTBehindAProxy(t *testing.T) {
+	srv := newMCPTestServer(t)
+	service.RegisterSubLinkProvider(sub.NewLinkProvider())
+	t.Cleanup(func() { service.RegisterSubLinkProvider(nil) })
+	token := createToken(t, "admin", model.ApiScopeAdmin)
+	client := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "0"}, nil)
+	session, err := client.Connect(context.Background(), &sdk.StreamableClientTransport{
+		Endpoint:   srv.URL + "/panel/api/mcp",
+		HTTPClient: &http.Client{Transport: forwardedHost{bearer{token}, "panel.example.com"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	var inbound struct {
+		Id int `json:"id"`
+	}
+	created := callMCPTool(t, session, "save_inbound", map[string]any{"inbound": map[string]any{
+		"remark": "lab", "protocol": "vless", "port": 39443, "enable": true,
+		"settings":       map[string]any{"clients": []any{}, "decryption": "none"},
+		"streamSettings": map[string]any{"network": "tcp", "security": "none"},
+	}})
+	if err := json.Unmarshal([]byte(created), &inbound); err != nil || inbound.Id == 0 {
+		t.Fatalf("save_inbound returned %q (%v)", created, err)
+	}
+	callMCPTool(t, session, "save_client", map[string]any{
+		"client":      map[string]any{"email": "alice", "id": "11111111-2222-4333-8444-555555555555"},
+		"inbound_ids": []any{inbound.Id},
+	})
+
+	links := callMCPTool(t, session, "get_client_links", map[string]any{"email": "alice"})
+	want := `["vless://11111111-2222-4333-8444-555555555555@panel.example.com:39443?encryption=none&security=none&type=tcp#lab-alice"]`
+	if links != want {
+		t.Errorf("get_client_links:\n got %s\nwant %s", links, want)
+	}
+
+	if hosts := callMCPTool(t, session, "list_hosts", map[string]any{"inbound_id": inbound.Id}); hosts != "[]" {
+		t.Errorf("list_hosts for an inbound without host groups = %q, want []", hosts)
+	}
+}
+
+// TestMCPEndpointAnswersGetWith405 catches the event-stream probe MCP clients send after
+// initialize being answered 404: the spec allows a stream or 405, and SDKs report the rest as errors.
+func TestMCPEndpointAnswersGetWith405(t *testing.T) {
+	srv := newMCPTestServer(t)
+	token := createToken(t, "admin", model.ApiScopeAdmin)
+	probe := func() *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/panel/api/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "text/event-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp
+	}
+
+	if resp := probe(); resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodPost {
+		t.Fatalf("enabled panel: GET = %d with Allow %q, want 405 with Allow POST", resp.StatusCode, resp.Header.Get("Allow"))
+	}
+	setMCPEnabled(t, false)
+	if resp := probe(); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("disabled panel: GET = %d, want the endpoint hidden behind a 404", resp.StatusCode)
+	}
 }

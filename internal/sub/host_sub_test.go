@@ -481,15 +481,29 @@ func TestSub_HostSockoptJSON(t *testing.T) {
 		`{"network":"xhttp","security":"tls","xhttpSettings":{"path":"/x","mode":"auto"},"tlsSettings":{"serverName":"base.sni"}}`)
 	seedHost(t, &model.Host{
 		InboundId: ib.Id, SortOrder: 0, Remark: "SO", Address: "so.cdn.com", Port: 8443, Security: "tls",
-		SockoptParams: `{"tcpFastOpen":true}`,
+		SockoptParams: `{"tcpFastOpen":true,"tcpKeepAliveIdle":-1,"tcpKeepAliveInterval":-2}`,
 	})
 	js := NewSubJsonService("", "", "", "", NewSubService(""))
 	out, _, err := js.GetJson("s1", "req.example.com", false)
 	if err != nil {
 		t.Fatalf("GetJson: %v", err)
 	}
-	if !strings.Contains(out, "sockopt") || !strings.Contains(out, "tcpFastOpen") {
-		t.Fatalf("json should include the host sockopt:\n%s", out)
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode JSON subscription: %v", err)
+	}
+	sockopt, ok := proxyStreamSettings(t, doc)["sockopt"].(map[string]any)
+	if !ok {
+		t.Fatalf("JSON outbound has no host sockopt:\n%s", out)
+	}
+	if sockopt["tcpFastOpen"] != true {
+		t.Fatalf("tcpFastOpen = %#v, want true", sockopt["tcpFastOpen"])
+	}
+	if sockopt["tcpKeepAliveIdle"] != float64(-1) {
+		t.Fatalf("tcpKeepAliveIdle = %#v, want -1", sockopt["tcpKeepAliveIdle"])
+	}
+	if sockopt["tcpKeepAliveInterval"] != float64(-2) {
+		t.Fatalf("tcpKeepAliveInterval = %#v, want -2", sockopt["tcpKeepAliveInterval"])
 	}
 }
 

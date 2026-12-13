@@ -106,6 +106,7 @@ func TestTuicReadinessFailureDoesNotStrandLaterRelays(t *testing.T) {
 	bad := isolationRelay(t, 960181, strings.Repeat("x", 256))
 	good := isolationRelay(t, 960182, "new-after-restart@test")
 	cfg := isolationConfig(t, bad, good)
+	process := xray.NewProcess(cfg)
 	startIsolationCore(t, cfg)
 	for _, warm := range []bool{false, true} {
 		t.Run(fmt.Sprintf("warm=%t", warm), func(t *testing.T) {
@@ -124,7 +125,7 @@ func TestTuicReadinessFailureDoesNotStrandLaterRelays(t *testing.T) {
 				t.Fatal("failed readiness check did not schedule reconciliation")
 			}
 			gate.Invalidate(good.TuicInboundID)
-			if err := repairUnavailableTuicRelays(cfg, cfg.InboundConfigs[0].Port); err == nil {
+			if err := repairUnavailableTuicRelays(process, cfg); err == nil {
 				t.Fatal("repair hid the invalid relay")
 			}
 			assertIsolationRelay(t, good, "new-after-restart@test")
@@ -234,7 +235,7 @@ func TestTuicRelayTagSwapKeepsBothOwnersReachable(t *testing.T) {
 	if !hot {
 		t.Fatal("relay tag swap cannot be hot applied")
 	}
-	if err := applyTuicRelayReplacements(api, diff.TuicRelayChanges); err != nil {
+	if err := applyTuicRelayReplacements(nil, api, diff.TuicRelayChanges); err != nil {
 		t.Fatalf("tag swap collided with a listener in its own transaction: %v", err)
 	}
 	assertIsolationRelay(t, after.InboundConfigs[1], "first@test")
@@ -262,6 +263,9 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 	dependent := ordinary
 	dependent.Tag = "dependent-ordinary"
 	dependent.Port = freeLoopbackPort(t)
+	for dependent.Port == ordinary.Port {
+		dependent.Port = freeLoopbackPort(t)
+	}
 	updatedSecond := isolationRelay(t, second.TuicInboundID, "new-second@test")
 	after.InboundConfigs = []xray.InboundConfig{before.InboundConfigs[0], next, updatedSecond, ordinary, dependent}
 	var policy map[string]any
@@ -275,9 +279,16 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 	)
 	after.RouterConfig = mustJSON(t, policy)
 	process := xray.NewTestProcess(before, filepath.Join(t.TempDir(), "config.json"))
+	_ = process.ConfirmUserRemoval("api", "unmatched")
 	if applied, err := (&XrayService{}).tryHotApply(process, &after); applied || err == nil || !strings.Contains(err.Error(), "SOCKS5 bounds") {
 		t.Fatalf("failed rename result = %t, %v", applied, err)
 	}
+	// Reserve the deferred port before the relay probes start their own listeners.
+	reservation, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", dependent.Port))
+	if err != nil {
+		t.Fatalf("new inbound started before its dependent routing was applied: %v", err)
+	}
+	t.Cleanup(func() { _ = reservation.Close() })
 	assertIsolationRelay(t, previous, "original@test")
 	assertIsolationRelay(t, second, "old-second@test")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -294,17 +305,18 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 		t.Fatalf("new TUIC account escaped its deferred routing policy: %v", err)
 	}
 	assertIsolationRelay(t, ordinary, "other@test")
-	reservation, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", dependent.Port))
-	if err != nil {
-		t.Fatalf("new inbound started before its dependent routing was applied: %v", err)
-	}
-	_ = reservation.Close()
 	route, err := api.TestRoute(xray.RouteTestRequest{InboundTag: next.Tag, IP: "203.0.113.1", Port: 6697})
 	if err != nil || route.Matched {
 		t.Fatalf("routing depending on an uninstalled relay was published: route=%+v err=%v", route, err)
 	}
 	if string(process.GetConfig().RouterConfig) != string(before.RouterConfig) {
 		t.Fatal("snapshot recorded deferred routing as applied")
+	}
+	if lost, outside := process.AuthorizationLoss(process.GetConfig(), true); lost || outside {
+		t.Fatal("a deferred relay left obsolete grants in the effective inventory")
+	}
+	if err := reservation.Close(); err != nil {
+		t.Fatal(err)
 	}
 	after.InboundConfigs[1] = previous
 	after.InboundConfigs[1].Tag = next.Tag
@@ -314,6 +326,9 @@ func TestTuicFailedRenameDefersDependentRoutingButAddsOtherInbound(t *testing.T)
 	route, err = api.TestRoute(xray.RouteTestRequest{InboundTag: next.Tag, IP: "203.0.113.1", Port: 6697})
 	if err != nil || route.OutboundTag != "blocked" || !process.GetConfig().Equals(&after) {
 		t.Fatalf("deferred routing did not converge after repair: route=%+v err=%v", route, err)
+	}
+	if lost, outside := process.AuthorizationLoss(&after, true); lost || outside {
+		t.Fatal("retry of a deferred relay left obsolete grants")
 	}
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", dependent.Port), time.Second)
 	if err != nil {

@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  NodeFleetCountsSchema,
+  NodeMasterViewSchema,
+  NodeOnlineObservationSchema,
+  NodeTelemetrySchema,
+} from '@/generated/zod';
 
 export const NodeRecordSchema = z
   .object({
@@ -13,6 +19,7 @@ export const NodeRecordSchema = z
     hasApiToken: z.boolean().optional(),
     enable: z.boolean().optional(),
     status: z.string().optional(),
+    configDirty: z.boolean().optional(),
     latencyMs: z.number().optional(),
     cpuPct: z.number().optional(),
     memPct: z.number().optional(),
@@ -23,11 +30,13 @@ export const NodeRecordSchema = z
     panelVersion: z.string().optional(),
     uptimeSecs: z.number().optional(),
     unavailableMetrics: z.array(z.string()).optional(),
+    telemetry: NodeTelemetrySchema.optional(),
     inboundCount: z.number().optional(),
     clientCount: z.number().optional(),
     onlineCount: z.number().optional(),
     // Clients online on the node itself, including inbounds this panel does not sync.
     onlineTotalCount: z.number().optional(),
+    onlineObservation: NodeOnlineObservationSchema.nullish(),
     activeCount: z.number().optional(),
     disabledCount: z.number().optional(),
     depletedCount: z.number().optional(),
@@ -54,6 +63,11 @@ export const NodeRecordSchema = z
   .loose();
 
 export const NodeListSchema = z.array(NodeRecordSchema);
+export const NodeOverviewSchema = z.object({
+  nodes: NodeListSchema,
+  master: NodeMasterViewSchema,
+  fleet: NodeFleetCountsSchema,
+});
 
 export const ProbeResultSchema = z
   .object({

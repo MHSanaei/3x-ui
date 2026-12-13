@@ -12,6 +12,10 @@ on:
       - "install.sh"
       - "deploy/test/installer-panel-port.sh"
       - ".github/workflows/ci.yml"
+      - "x-ui.sh"
+      - "scripts/lib/ip-ssl.sh"
+      - "scripts/sync-ip-ssl-helpers.sh"
+      - "scripts/test/**"
   push:
     branches:
       - main
@@ -25,6 +29,10 @@ on:
       - "install.sh"
       - "deploy/test/installer-panel-port.sh"
       - ".github/workflows/ci.yml"
+      - "x-ui.sh"
+      - "scripts/lib/ip-ssl.sh"
+      - "scripts/sync-ip-ssl-helpers.sh"
+      - "scripts/test/**"
 
 permissions:
   contents: read
@@ -45,6 +53,27 @@ jobs:
           go list ./... | grep -v '/frontend/node_modules/' > /tmp/go-packages.txt
           mapfile -t go_packages < /tmp/go-packages.txt
           go test -shuffle=on -count=1 "${go_packages[@]}"
+      - name: SQLite explicit orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^(TestDeleteOrphans|TestClientMembershipOwnerGuardReopen$|TestBulkAttachFanout)' -count=1 -v | tee /tmp/sqlite-orphan-cleanup.log
+          for name in TestDeleteOrphans{LinearizesWithAttach,TransactionalEffects,RejectsAttachFromPreviousDatabaseGeneration,Scale,FencesQueuedGlobalTraffic,FencesStaleBulkAttachment} TestClientMembershipOwnerGuardReopen TestBulkAttachFanout{BindsLegacyIdentity,PreservesTunnelOwnership}; do
+            grep -q "^--- PASS: $name " /tmp/sqlite-orphan-cleanup.log
+          done
+      - name: SQLite sync orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestReapSyncOrphans(ClearsGlobalTraffic|CommitsBatchesIndependently|FencesQueuedTraffic|FencesStaleAttachment|RejectsPreviousDatabaseGeneration)$' -count=1 -v | tee /tmp/sqlite-sync-orphans.log
+          for name in ClearsGlobalTraffic CommitsBatchesIndependently FencesQueuedTraffic FencesStaleAttachment RejectsPreviousDatabaseGeneration; do
+            grep -q "^--- PASS: TestReapSyncOrphans$name " /tmp/sqlite-sync-orphans.log
+          done
+      - name: SQLite bulk delete accounting
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|RejectsPreviousDatabaseGeneration|RejectsSnapshotCapturedBeforeDetach)$' -count=1 -v | tee /tmp/sqlite-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsPreviousDatabaseGeneration RejectsSnapshotCapturedBeforeDetach; do
+            grep -q "^--- PASS: TestBulkDelete$name " /tmp/sqlite-bulk-delete.log
+          done
 
   postgres-durable-first:
     runs-on: ubuntu-latest
@@ -73,6 +102,14 @@ jobs:
           cache: true
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: PostgreSQL explicit orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^(TestDeleteOrphans|TestClientMembershipOwnerGuardReopen$|TestBulkAttachFanout)' -count=1 -v | tee /tmp/postgres-orphan-cleanup.log
+          for name in TestDeleteOrphans{LinearizesWithAttach,TransactionalEffects,RejectsAttachFromPreviousDatabaseGeneration,Scale,FencesQueuedGlobalTraffic,FencesStaleBulkAttachment,LocksAgainstDirectMembershipInsert,RejectsDirectInsertAfterCleanupWins} TestClientMembershipOwnerGuardReopen TestBulkAttachFanout{BindsLegacyIdentity,PreservesTunnelOwnership}; do
+            grep -q "^--- PASS: $name " /tmp/postgres-orphan-cleanup.log
+          done
+
       - name: PostgreSQL durable-first tests
         run: |
           set -o pipefail
@@ -82,6 +119,25 @@ jobs:
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-durable-first.log || true)
           if [ "$passed" -lt 5 ]; then
             echo "expected at least 5 passing durable-first tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL legacy membership upgrade and admission
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestClientInboundIncarnation(Upgrade|FailureBlocksPublication)$' -count=1 -v | tee /tmp/postgres-membership-incarnations.log
+          grep -q '^--- PASS: TestClientInboundIncarnationFailureBlocksPublication ' /tmp/postgres-membership-incarnations.log
+          for fixture in pre-column mixed; do
+            grep -q "^    --- PASS: TestClientInboundIncarnationUpgrade/$fixture " /tmp/postgres-membership-incarnations.log
+          done
+
+      - name: PostgreSQL maintenance fencing and recovery
+        run: |
+          set -o pipefail
+          go test -p=1 . ./internal/database -run '^Test(PostgresCLIWorkFenceSurvivesSessionLoss|PostgresExclusiveRestoreFenceSurvivesSessionLoss|PostgresPendingRestoreRetriesBeforeServing|PostgresRuntimeMaintenanceReacquiresAfterSessionLoss|MaintenanceAcrossProcesses)$' -count=1 -v | tee /tmp/postgres-maintenance.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-maintenance.log || true)
+          if [ "$passed" -ne 5 ]; then
+            echo "expected 5 passing PostgreSQL maintenance tests, got $passed" >&2
             exit 1
           fi
 
@@ -98,12 +154,13 @@ jobs:
       - name: PostgreSQL sync orphan recovery
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(SyncOrphanRecoveryScope|LegacySyncOrphanMarksAcrossLinkChanges)Postgres$' -count=1 -v | tee /tmp/postgres-sync-orphans.log
-          passed=$(grep -c -- '^--- PASS' /tmp/postgres-sync-orphans.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected both PostgreSQL sync orphan recovery tests to pass, got $passed" >&2
-            exit 1
-          fi
+          go test ./internal/web/service -run '^(Test(SyncOrphanRecoveryScope|LegacySyncOrphanMarksAcrossLinkChanges)Postgres|TestReapSyncOrphans(ClearsGlobalTraffic|CommitsBatchesIndependently|FencesQueuedTraffic|FencesStaleAttachment|DirectMembershipPostgres))$' -count=1 -v | tee /tmp/postgres-sync-orphans.log
+          for name in TestSyncOrphanRecoveryScopePostgres TestLegacySyncOrphanMarksAcrossLinkChangesPostgres TestReapSyncOrphans{ClearsGlobalTraffic,CommitsBatchesIndependently,FencesQueuedTraffic,FencesStaleAttachment,DirectMembershipPostgres}; do
+            grep -q "^--- PASS: $name " /tmp/postgres-sync-orphans.log
+          done
+          for order in true false; do
+            grep -q "^    --- PASS: TestReapSyncOrphansDirectMembershipPostgres/insert_first_$order " /tmp/postgres-sync-orphans.log
+          done
 
       - name: PostgreSQL client traffic lifecycle edits
         run: |
@@ -113,6 +170,17 @@ jobs:
             echo "expected the PostgreSQL client traffic lifecycle suite to pass" >&2
             exit 1
           fi
+
+      - name: PostgreSQL bulk delete accounting
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|RejectsSnapshotCapturedBeforeDetach|DirectMembershipPostgres)$' -count=1 -v | tee /tmp/postgres-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsSnapshotCapturedBeforeDetach DirectMembershipPostgres; do
+            grep -q "^--- PASS: TestBulkDelete$name " /tmp/postgres-bulk-delete.log
+          done
+          for order in true false; do
+            grep -q "^    --- PASS: TestBulkDeleteDirectMembershipPostgres/insert_first_$order " /tmp/postgres-bulk-delete.log
+          done
 
       - name: PostgreSQL batched stats identities
         run: |
@@ -127,20 +195,105 @@ jobs:
       - name: PostgreSQL client IP sync regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/service ./internal/web/job -run '^TestClientIpSyncPostgres(Scanner)?$' -count=1 -v | tee /tmp/postgres-client-ip-sync.log
+          go test -p=1 ./internal/web/service ./internal/web/job -run '^TestClientIpSyncPostgres(Scanner|Scheduler)?$' -count=1 -v | tee /tmp/postgres-client-ip-sync.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-client-ip-sync.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected 2 passing PostgreSQL client IP sync tests, got $passed" >&2
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL client IP sync tests, got $passed" >&2
             exit 1
           fi
 
-      - name: PostgreSQL Xray traffic retry
+      - name: PostgreSQL IP reporter lock order and lifecycle
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXrayTraffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)Postgres$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
-          passed=$(grep -c -- '^--- PASS: TestXrayTraffic' /tmp/postgres-xray-traffic-retry.log || true)
+          go test ./internal/web/service -run '^TestPostgres(NodeIPReporterClientLockOrder|FlatIPReporterLifecycleCommit|FlatIPReportFencesRecreatedMembership|PolledAttributionSurvivesConcurrentPrune)$' -count=1 -v | tee /tmp/postgres-ip-reporter-locks.log
+          for test in NodeIPReporterClientLockOrder FlatIPReporterLifecycleCommit FlatIPReportFencesRecreatedMembership PolledAttributionSurvivesConcurrentPrune; do
+            if ! grep -q -- "^--- PASS: TestPostgres${test} " /tmp/postgres-ip-reporter-locks.log; then
+              echo "expected PostgreSQL reporter test TestPostgres${test} to pass" >&2
+              exit 1
+            fi
+          done
+          for order in delete rename bulk_delete bulk_after_detach bulk_report_first; do
+            grep -q "^    --- PASS: TestPostgresNodeIPReporterClientLockOrder/$order " /tmp/postgres-ip-reporter-locks.log
+          done
+
+      - name: PostgreSQL Xray traffic retry and recovery
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsForTrafficCommit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
+          passed=$(grep -c -- '^--- PASS: TestXray' /tmp/postgres-xray-traffic-retry.log || true)
+          if [ "$passed" -ne 7 ]; then
+            echo "expected 7 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL inbound catalog scope and projection
+        run: go test ./internal/web -run '^TestRemoteInboundCatalogScopeAndProjection$' -count=1 -v
+
+      - name: PostgreSQL online attribution regressions
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^Test(InboundOnlineAvailabilityDistinguishesEmptyFromMissing|SetRemoteTraffic_RemapsActiveInboundTreeAndCentralTags|XrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement)$' -count=1 -v | tee /tmp/postgres-online-attribution.log
+          passed=$(grep -c -- '^--- PASS: Test' /tmp/postgres-online-attribution.log || true)
           if [ "$passed" -ne 3 ]; then
-            echo "expected 3 passing PostgreSQL Xray traffic retry tests, got $passed" >&2
+            echo "expected 3 passing PostgreSQL online attribution tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL legacy report membership scoping
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeAttachedEmailSubsetScopesCandidates|LegacyNodeReportsKeepValidAttachedEmails)$' -count=1 -v | tee /tmp/postgres-legacy-report-scope.log
+          for test in TestNodeAttachedEmailSubsetScopesCandidates TestLegacyNodeReportsKeepValidAttachedEmails; do
+            grep -q "^--- PASS: $test " /tmp/postgres-legacy-report-scope.log
+          done
+
+      - name: PostgreSQL node client push ordering
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeClientMutationsCommitWhileAnEarlierPushIsBlocked|NodeClientQueueTimeoutDefersCommittedDelta|NodeClientCapacityPreservesPermanentDelete|NodeWideDeleteSkipsReattachmentSentByQueuedReconcile|NodeWideDeleteRetriesAfterQueueExpiry|BulkDeleteStopsPushingToAHungNode|ReconcileDoesNotOvertakeCommittedClientState|TrafficDepletionWaitsForEarlierNodeClientPush|Create(GroupsCompatibleInboundsOnOneRemote|SplitsFlowAndSendsResolvedInbounds|UsesEffectiveAllowedIPsOnRemote|DispatchesReadyLaneBeforeBlockedLane|CancellationStopsFurtherNodeWaves)|GroupedCreate(ReconcilesUnsentRebasedSettings|RecoversIndeterminateDelivery|RepairsDeferredTargets|DispatchesIndependentReadyPayload|OrdersLaterClientMutations|ReconcileBarrierDrainsAfterAcknowledgment|KeepsFifthNodeDurablyPendingWhenBudgetExpires|PreservesProtocolCredentials))$' -count=1 -v | tee /tmp/postgres-node-client-order.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-client-order.log || true)
+          if [ "$passed" -ne 21 ]; then
+            echo "expected 21 passing PostgreSQL node client ordering tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL mixed-scope client create regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(MixedCreateDefersDuringReconcile|GroupedCreateAdvancesOrphanCursorOnCommit|MixedCreateRejectsLongTUICEmailBeforeAnyWrite|GroupedCreateRechecksOwnershipAndMoveFenceAfterPreparation|MixedCreateUsesIdentityCommittedDuringPreparation|MixedCreateKeepsValidTargetsAfterTUICIdentityConflict|DeleteEnabledAliasUsesDecodedEmailAndEnable|CreateMixedScopeBatchesEachPeer)$' -count=1 -v | tee /tmp/postgres-mixed-create.log
+          passed=$(grep -c -- '^--- PASS:' /tmp/postgres-mixed-create.log || true)
+          if [ "$passed" -ne 8 ]; then
+            echo "expected 8 passing PostgreSQL mixed-scope client tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL client inbound read regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(ClientCreate(ReadsInboundSettingsOnlyForMutation|ClearsFlowOnIneligibleInbound|PreservesSettingsBasedDefaults)|UpdateInboundClientReadsSettingsOnceBeforeCommit|Slim(Create(UsesLockedFlowForGroupedDelivery|HealthyTargetsProgressWithBlockedPeer|ProjectionPreservesNodeIDAndProtocolSettings)|AttachUsesLockedFlowAndPreservesRawAdd|UpdateRebasesConcurrentSettings))$' -count=1 -v | tee /tmp/postgres-client-inbound-reads.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-client-inbound-reads.log || true)
+          if [ "$passed" -ne 9 ]; then
+            echo "expected 9 passing PostgreSQL client inbound read tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL paged group client workflows
+        run: |
+          set -o pipefail
+          go test ./internal/web/controller -run '^Test(GroupClientPageAndFrozenWriteHTTP|GroupBulkOperationsRespectFrozenMembersHTTP|GroupBulkAddResolvesInboundMembershipHTTP|GroupSubscriptionExportAndPagingHTTP|GroupAdjustCapsReportedSkipsWithoutChangingExplicitResponses)$' -count=1 -v | tee /tmp/postgres-group-clients.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-group-clients.log || true)
+          if [ "$passed" -ne 5 ]; then
+            echo "expected 5 passing PostgreSQL group client tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL frozen group identity
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestFrozenGroupBulk(RejectsIdentityAndMembershipChanges|AppliesLinkedTargets|AdjustSurvivesMembershipMoveAfterCommit|AdjustRollsBackWhenTrafficWriteFails)$' -count=1 -v | tee /tmp/postgres-frozen-group-identity.log
+          passed=$(grep -c -- '^--- PASS: TestFrozenGroupBulk' /tmp/postgres-frozen-group-identity.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing PostgreSQL frozen group tests, got $passed" >&2
             exit 1
           fi
 
@@ -184,6 +337,12 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL scoped detach regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestScopedDetach' -count=1 -v | tee /tmp/postgres-scoped-detach.log
+          test "$(grep -c -- '^--- PASS: TestScopedDetach' /tmp/postgres-scoped-detach.log)" -eq 3
+
       - name: PostgreSQL depletion query regressions
         run: |
           set -o pipefail
@@ -194,15 +353,136 @@ jobs:
             exit 1
           fi
 
+      - name: PostgreSQL database maintenance contention
+        run: |
+          set -o pipefail
+          go test -p=1 . ./internal/database ./internal/web/job -run '^Test(MaintenanceAcrossProcesses|PostgresRuntimeMaintenanceReacquiresAfterSessionLoss|PostgresPendingRestoreRetriesBeforeServing|DatabaseRestoreDrainsAnInFlightNodePoll)$' -count=1 -v | tee /tmp/postgres-maintenance.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-maintenance.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing PostgreSQL database maintenance tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL inbound migration contention
+        run: |
+          set -o pipefail
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestInitDBKeepsRestorePoolPrivate|TestMigrationRequirementsRejectsLiveNodeMergePostgres|TestInboundMigrationAllowsPostgresReaders)$' -count=1 -v | tee /tmp/postgres-inbound-migration.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-inbound-migration.log || true)
+          if [ "$passed" -ne 3 ]; then
+            echo "expected 3 passing PostgreSQL inbound migration and restore tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL slim inbound cache regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestSlimInboundListReusesOnlyTheMatchingSettingsRevision$' -count=1 -v | tee /tmp/postgres-slim-inbound-cache.log
+          passed=$(grep -c -- '^--- PASS: TestSlimInboundListReusesOnlyTheMatchingSettingsRevision ' /tmp/postgres-slim-inbound-cache.log || true)
+          if [ "$passed" -ne 1 ]; then
+            echo "expected the PostgreSQL slim inbound cache regression to pass, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL node client ownership scopes
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          go test ./internal/web/service -run '^TestClientLinkScopes(HighFanout)?$' -count=1 -v | tee /tmp/postgres-client-link-scopes.log
+          grep -q '^--- PASS: TestClientLinkScopes ' /tmp/postgres-client-link-scopes.log
+          grep -q '^--- PASS: TestClientLinkScopesHighFanout ' /tmp/postgres-client-link-scopes.log
+
       - name: PostgreSQL node snapshot regressions
         run: |
           set -o pipefail
-          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
+          go test -p=1 ./internal/database ./internal/web/service -run '^(TestSnapshotRevisionsDirectWritesAndRollback|TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits|TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas|TestNodeSnapshotReadDoesNotHoldTrafficWriter|TestNodeSnapshotCanceledReadReleasesConnection|TestNodeSnapshotReopenInvalidatesCatalog|TestNodeSnapshotCachedAliasPreservesTraffic|TestNodeSnapshotAliasInvalidCacheFallsBack|TestNodeSnapshotAliasValidatesEntireMapping|TestNodeSnapshotAliasQuotaDisableAndRenewal|TestSnapshotRevisionPostgresTypeDDL|TestSnapshotRevisionMigrationRecreationAndReopen|TestMembershipRevisionReopenAfterLegacyWrites|TestNodeMembershipRevisionDirectWrites|TestNodeMembershipRevisionFallsBackAndTracksOutsideOwnership|TestNodeMembershipRevisionConcurrentEditRollsBackDelta|TestNodeMembershipRevisionConcurrentOutsideAttachmentInvalidatesCache)$' -count=1 -v | tee /tmp/postgres-node-snapshot.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-snapshot.log || true)
-          if [ "$passed" -ne 12 ]; then
-            echo "expected 12 passing node snapshot tests, got $passed" >&2
+          if [ "$passed" -ne 17 ]; then
+            echo "expected 17 passing node snapshot tests, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL serving snapshot and independent presence regressions
+        run: |
+          set -o pipefail
+          tests=(
+            TestServingSnapshotMembershipTokensAndFallback
+            TestServingSnapshotReusesStructureAcrossLifecycleChanges
+            TestServingSnapshotNegotiatedLifecycleAccounting
+            TestNodePresenceFencesAndCoverage
+            TestNodePresenceSurvivesPostgresAccountingFailure
+            TestNodePresenceWriterFence
+            TestNodePresenceFairAdmissionAndHardening
+            TestNodePresenceExpiredOwnPreservesAuthorizedRelay
+            TestNodePresenceReplacementDoesNotDropItsFirstQueuedPoll
+            TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-serving-presence.log
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-serving-presence.log
+          done
+
+      - name: PostgreSQL shared-client snapshot cache regressions
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          tests=(
+            TestNodeSnapshotSharedCachePreservesTraffic
+            TestNodeSnapshotCacheInvalidatesOnOutsideMembershipChange
+            TestNodeSnapshotSharedCacheRevalidatesLifecycleWrites
+            TestNodeSnapshotSharedCacheLifecycle
+            TestNodeSnapshotSharedCacheTracksOutsideLifecycle
+            TestNodeSnapshotSharedCacheOwedResetAndFrozenPolls
+            TestNodeSnapshotSharedCacheFailedPollRollsBack
+            TestNodeSnapshotSharedCacheConcurrentSiblingEdit
+            TestNodeSnapshotSharedCacheReopenAndMembershipFallback
+            TestNodeSnapshotSharedCachePreservesMasterCredentialsAndHwid
+            TestNodeSnapshotSharedCacheRechecksRefusedClaims
+            TestNodeSnapshotSharedCacheRechecksStoredSubID
+            TestNodeSnapshotSharedCacheMoveAbortAndDeleteFence
+            TestNodeSnapshotRefusedClaimsKeepUsageAcrossUnchangedTicks
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-shared-snapshot-cache.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-shared-snapshot-cache.log || true)
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "expected ${#tests[@]} passing shared snapshot cache tests, got $passed" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-shared-snapshot-cache.log
+          done
+
+      - name: PostgreSQL node client reconciliation
+        run: |
+          set -o pipefail
+          tests=(
+            TestNodeMergeBatchesBaselinesForActiveClients
+            TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres
+            TestNodeMergeLegacyMixedClientsKeyDegradedAndRepeatedNullLifecycle
+            TestNodeMergeWarmNoopSQLAndCounters
+            TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres
+            TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence
+            TestNodeTrafficBatchesPreserveSequentialUpdates
+            TestNodeTrafficBatchLockOrderPostgres
+            TestNodeMergeRollsBackConfigTrafficAndBaselineOnLateWriteFailure
+            TestNodeClaimOwnershipAcrossSpellingBatches
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^TestNodeFullReconciliation|^($pattern)$" -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
+          passed=$(grep -c -- '^--- PASS: TestNodeFullReconciliation' /tmp/postgres-node-client-reconciliation.log || true)
+          if [ "$passed" -ne 4 ]; then
+            echo "expected 4 passing node client reconciliation tests, got $passed" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-client-reconciliation.log; then
+              echo "expected PostgreSQL regression to pass: $test" >&2
+              exit 1
+            fi
+          done
 
       - name: PostgreSQL node counter reset regressions
         run: |
@@ -213,6 +493,100 @@ jobs:
             echo "expected 3 node counter regressions and 1 migration test to pass, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL node delete recovery regressions
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce TestRetireManagedReplica_DirectMembershipInsertPostgres)
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-delete-recovery.log
+          for test in "${tests[@]}"; do
+            grep -q -- "^--- PASS: $test " /tmp/postgres-node-delete-recovery.log
+          done
+          for order in true false; do
+            grep -q -- "^    --- PASS: TestRetireManagedReplica_DirectMembershipInsertPostgres/insert_first_$order " /tmp/postgres-node-delete-recovery.log
+          done
+
+      - name: PostgreSQL node merge contention
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeMerge(LetsSubscriptionTouchDuringClientReconciliationPostgres|BatchesBaselinesForActiveClients)|NodeAccounting(SubscriptionConflictRecovery|MergeRetryPostgres|RetryRevalidatesScopePostgres|AmbiguousCommitPostgres)|SubscriptionFetch(SharesAccountingWriterPostgres|DelayedIdentityAndDrain))$' -count=1 -v | tee /tmp/postgres-node-merge-contention.log
+          passed=$(grep -c -- '^--- PASS' /tmp/postgres-node-merge-contention.log || true)
+          if [ "$passed" -ne 8 ]; then
+            echo "expected all eight PostgreSQL node merge contention tests to pass, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL scheduled Node accounting and configuration
+        run: |
+          set -o pipefail
+          required=(
+            TestBlockedNodeConfigAllowsRepeatedDurableAccounting
+            TestNodeConfigCapacityLeavesAccountingAdmissionAvailable
+            TestScheduledReconcileQueuesBehindForeground
+            TestScheduledSnapshotKeepsUsageWhenDirtyClearsDuringFetch
+            TestScheduledSnapshotKeepsCanonicalSharedCounter
+            TestScheduledSnapshotPreservesLegacyCounterEpoch
+            TestScheduledSnapshotPostgresDoesNotReplayFencedUsage
+            TestNodeAccountingHeartbeatConflictPostgres
+            TestNodeAccountingEarlyWindowConflictAndAuthorityPostgres
+            TestNodeAccountingLockOrderAndMaintenancePostgres
+            TestNodeHeartbeatEnrollmentCancelAndProgressPostgres
+          )
+          pattern=$(IFS='|'; echo "${required[*]}")
+          go test -p=1 ./internal/web/service ./internal/web/job -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-scheduled.log
+          for test in "${required[@]}"; do
+            grep -q "^--- PASS: $test " /tmp/postgres-node-scheduled.log
+          done
+
+      - name: PostgreSQL inbound move reservations
+        run: |
+          set -o pipefail
+          go test ./internal/database/inboundmove -count=1 -v | tee /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestReservationsSurviveLostReplyAndProcessRestart ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestConcurrentReservationsHaveOneWinnerAndCancellationKeepsHistory ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestParticipantRejectsStaleEpochAndKeepsReleasedReceipts ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestFailedCancellationRollsBackPhaseAndFence ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestBeginExecutionAndCancellationHaveOneWinner ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestConcurrentParticipantReservationsHaveOneWinner ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestFailedParticipantReleasePreservesActiveReceipt ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestInboundFenceFailsClosedOnReadError ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestReserveValidatesCurrentSourceAndDestination ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestPostgresRejectsStaleInboundMoveEpochs ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestDisabledMoveSafeAbortRequiresBothReceipts ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestDisabledMoveCancelsOldUnstartedReservation ' /tmp/postgres-inbound-move.log
+          grep -q '^--- PASS: TestDisabledMovePartialAbortSealsDelayedReserve ' /tmp/postgres-inbound-move.log
+
+      - name: PostgreSQL node fleet count regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestNode(FleetQuotaClassificationAtInt64Limits|OverviewCountsHostMembershipsAndUniqueFleetClients)$' -count=1 -v | tee /tmp/postgres-node-fleet.log
+          grep -q '^--- PASS: TestNodeFleetQuotaClassificationAtInt64Limits ' /tmp/postgres-node-fleet.log
+          grep -q '^--- PASS: TestNodeOverviewCountsHostMembershipsAndUniqueFleetClients ' /tmp/postgres-node-fleet.log
+
+      - name: PostgreSQL inbound summary regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service ./internal/web/controller -run '^(TestInboundSummary(BackfillsSharedTrafficAndUsesFreshOverlay|DistinguishesUnknownOnlineFromZero|UsesEffectiveHostingGUID|ReadOnlyAndCancellable|RejectsIncompleteGlobalOverlay|MatchesLegacyProjection|ReturnsOwnedCountsWithoutClientDetails|ProjectionScale)|TestInboundBadgeClients(AreScopedAndPaged|FoldMemberAndStoredTraffic|MatchSummaryForCaseVariants|UnsupportedProtocol))$' -count=1 -v | tee /tmp/postgres-inbound-summary.log
+          passed=$(grep -Ec -- '^--- PASS: TestInbound(Summary|BadgeClients)' /tmp/postgres-inbound-summary.log || true)
+          if [ "$passed" -ne 12 ]; then
+            echo "expected 12 passing PostgreSQL inbound summary and badge tests, got $passed" >&2
+            exit 1
+          fi
+
+      - name: PostgreSQL authenticated Inbounds summary smoke
+        run: |
+          set -o pipefail
+          test "$XUI_DB_TYPE" = postgres
+          test -n "$XUI_DB_DSN"
+          go test ./internal/web/controller -run '^TestAuthenticatedInboundSummaryScale$' -count=1 -v | tee /tmp/postgres-inbound-summary-smoke.log
+          for layout in 1000/shared 1000/mixed; do
+            grep -q "^[[:space:]]*--- PASS: TestAuthenticatedInboundSummaryScale/$layout " /tmp/postgres-inbound-summary-smoke.log
+          done
+          grep -q 'summary-metadata .*engine=postgres .*layout=shared memberships=1000 ' /tmp/postgres-inbound-summary-smoke.log
+          grep -q 'summary-metadata .*engine=postgres .*layout=mixed memberships=800 ' /tmp/postgres-inbound-summary-smoke.log
 
       - name: PostgreSQL schema and migration tests
         run: |
@@ -229,10 +603,10 @@ jobs:
       - name: PostgreSQL subscription Host tests
         run: |
           set -o pipefail
-          go test ./internal/sub -run '^TestSubHosts_Postgres$' -count=1 -v | tee /tmp/postgres-hosts.log
+          go test ./internal/sub -run '^(TestSubHosts_Postgres|TestRecordSubscriptionFetch)$' -count=1 -v | tee /tmp/postgres-hosts.log
           passed=$(grep -c -- '^--- PASS' /tmp/postgres-hosts.log || true)
-          if [ "$passed" -ne 1 ]; then
-            echo "expected passing PostgreSQL Host coverage, got $passed" >&2
+          if [ "$passed" -ne 2 ]; then
+            echo "expected passing PostgreSQL Host and timestamp coverage, got $passed" >&2
             exit 1
           fi
 
@@ -285,6 +659,20 @@ jobs:
             echo "expected at least 4 passing PostgreSQL migration tests, got $passed" >&2
             exit 1
           fi
+      - name: PostgreSQL inbound move migration round trip
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestMigrateData_InboundMoveReservationsRoundTrip$' -count=1 -v | tee /tmp/postgres-inbound-move-migration.log
+          grep -q '^--- PASS: TestMigrateData_InboundMoveReservationsRoundTrip ' /tmp/postgres-inbound-move-migration.log
+      - name: PostgreSQL sequence resync regressions
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart$' -count=1 -v | tee /tmp/postgres-sequence-resync.log
+          grep -q -- '^--- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^    --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/update_only_no_select_or_usage ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/update_and_usage_no_select ' /tmp/postgres-sequence-resync.log
+          grep -q -- '^        --- PASS: TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart/restricted_grants/select_only_no_update ' /tmp/postgres-sequence-resync.log
       - name: SQLite import host settings
         run: |
           set -o pipefail
@@ -329,9 +717,14 @@ jobs:
       - name: Run govulncheck
         run: govulncheck ./...
 
-  # Race + shuffle hygiene gate: data races and order-dependent tests fail the build.
-  race:
+  # Keep each package intact so shuffle still covers all tests in the package.
+  race-shards:
+    name: race-${{ matrix.shard }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [service, controller, subscription, remaining]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -340,36 +733,370 @@ jobs:
           cache: true
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
-      - name: Race + shuffle
+      - name: Discover and validate race package assignments
+        shell: bash
+        env:
+          RACE_SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
         run: |
-          go list ./... | grep -v '/frontend/node_modules/' > /tmp/go-packages.txt
-          # internal/web/service runs ~10x slower under -race and overruns the 10m default.
-          mapfile -t go_packages < /tmp/go-packages.txt
-          go test -race -shuffle=on -count=1 -timeout 25m "${go_packages[@]}"
+          go list ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/race-discovered.txt"
+          python3 - "$(go list -m)" <<'PY'
+          import os
+          from collections import Counter
+          from pathlib import Path
+          import sys
 
-  # A real master and node panel, each its own process, driven through node sync.
-  # A SKIP here means the binary was never handed over, so it fails the job.
-  node-e2e:
+          root = Path(os.environ["RUNNER_TEMP"])
+          discovered = (root / "race-discovered.txt").read_text().splitlines()
+          module = sys.argv[1]
+          dedicated = {
+              "service": module + "/internal/web/service",
+              "controller": module + "/internal/web/controller",
+              "subscription": module + "/internal/sub",
+          }
+          shards = {name: [pkg] for name, pkg in dedicated.items()}
+          shards["remaining"] = [pkg for pkg in discovered if pkg not in dedicated.values()]
+          assigned = Counter(pkg for packages in shards.values() for pkg in packages)
+          expected = Counter(set(discovered))
+          if len(discovered) != len(expected) or assigned != expected:
+              raise SystemExit(
+                  "Race package coverage mismatch: "
+                  f"missing {list((expected - assigned).elements())}, "
+                  f"unexpected or duplicated {list((assigned - expected).elements())}"
+              )
+          if len(shards) != int(os.environ["SHARD_COUNT"]) or not all(shards.values()):
+              raise SystemExit("Race matrix and nonempty package assignments must match")
+          packages = shards[os.environ["RACE_SHARD"]]
+          (root / "race-packages.txt").write_text("\n".join(packages) + "\n")
+          print(f"Validated {len(discovered)} packages across {len(shards)} shards; running {len(packages)}")
+          PY
+
+      - name: Race + shuffle
+        shell: bash
+        run: |
+          mapfile -t go_packages < "$RUNNER_TEMP/race-packages.txt"
+          test "${#go_packages[@]}" -gt 0
+          go test -race -shuffle=on -count=1 -timeout 25m -json "${go_packages[@]}" 2>&1 |
+            tee "$RUNNER_TEMP/race-test.jsonl"
+
+      - name: Summarize race timings
+        if: ${{ always() }}
+        env:
+          RACE_SHARD: ${{ matrix.shard }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          log = Path(os.environ["RUNNER_TEMP"]) / "race-test.jsonl"
+          durations = {"packages": [], "tests": []}
+          if log.is_file():
+              with log.open() as events:
+                  for line in events:
+                      try:
+                          event = json.loads(line)
+                      except json.JSONDecodeError:
+                          continue
+                      if not isinstance(event, dict) or event.get("Action") not in ("pass", "fail"):
+                          continue
+                      if "Elapsed" not in event or "Package" not in event:
+                          continue
+                      package = event["Package"]
+                      test = event.get("Test")
+                      group = "tests" if test else "packages"
+                      name = f"{package}/{test}" if test else package
+                      durations[group].append((event["Elapsed"], name, event["Action"]))
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"### Race timings for {os.environ['RACE_SHARD']}", file=summary)
+              for group, entries in durations.items():
+                  print(f"\n#### Slowest {group}\n", file=summary)
+                  if not entries:
+                      print("No completed timing events.", file=summary)
+                      continue
+                  print("| Name | Seconds | Result |\n| --- | ---: | --- |", file=summary)
+                  for elapsed, name, status in sorted(entries, reverse=True)[:15]:
+                      label = name.replace("|", "&#124;").replace("\n", " ")
+                      print(f"| {label} | {elapsed:.3f} | {status} |", file=summary)
+          PY
+
+  # Keep the required Race and Node E2E checks stable. Matrix dependencies expose
+  # a summarized result, so require the latest execution of every named shard.
+  race:
+    if: ${{ always() }}
+    needs: race-shards
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    env:
+      REQUIRED_JOBS: '["race-service", "race-controller", "race-subscription", "race-remaining"]'
+    steps:
+      - &require-ci-shards
+        name: Require every shard to succeed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          if ! jq -e 'length > 0 and all(.[]; . == "success")' <<< "$DEPENDENCY_RESULTS" > /dev/null; then
+            echo "Required job results: $DEPENDENCY_RESULTS" >&2
+            exit 1
+          fi
+          # The jobs API can still show a queued or running shard after needs succeeds.
+          for delay in 0 2 4 8 16; do
+            sleep "$delay"
+            # Keep successful jobs from earlier attempts on a partial rerun.
+            unresolved=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+              jq -c --argjson required "$REQUIRED_JOBS" '
+                [.[] | .jobs[]] as $jobs
+                | [$required[] as $name
+                   | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
+                   | select($latest.status != "completed" or $latest.conclusion != "success")
+                   | {name: $name, status: ($latest.status // "missing"), conclusion: $latest.conclusion}]
+              ')
+            if [[ "$unresolved" == '[]' ]]; then
+              exit 0
+            fi
+            if jq -e 'any(.[]; .conclusion != null or (.status != "queued" and .status != "in_progress"))' <<< "$unresolved" > /dev/null; then
+              break
+            fi
+          done
+          jq -r '.[] | "\(.name): \(.conclusion // .status)"' <<< "$unresolved" >&2
+          exit 1
+
+  # Build the panels, core and test runner once for all Node E2E shards.
+  node-e2e-build:
+    runs-on: ubuntu-latest
+    outputs:
+      sqlite: ${{ steps.shards.outputs.sqlite }}
+      postgres: ${{ steps.shards.outputs.postgres }}
+      required-jobs: ${{ steps.shards.outputs.required-jobs }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build legacy node protocol baseline
+      - name: Build Node E2E binaries and pinned baselines
+        shell: bash
         run: |
-          baseline_ref=c621ba9014a6aa21fd7c9ecf45655e44e24ebf13
-          git fetch --no-tags --depth=1 origin "$baseline_ref"
-          baseline_src=$(mktemp -d)
-          git archive "$baseline_ref" Makefile go.mod go.sum main.go internal scripts/install-amneziawg-kernel.sh | tar -x -C "$baseline_src"
-          (cd "$baseline_src" && make dist-stub && go build -o "$RUNNER_TEMP/x-ui-node-baseline" .)
-          echo "XUI_NODE_E2E_OLD_BINARY=$RUNNER_TEMP/x-ui-node-baseline" >> "$GITHUB_ENV"
-      - name: Master + node end to end
+          bin_dir="$RUNNER_TEMP/node-e2e-bin"
+          mkdir -p "$bin_dir"
+          make dist-stub
+          go build -o "$bin_dir/x-ui" .
+          go build -o "$bin_dir/xray" github.com/xtls/xray-core/main
+          go test -c -o "$bin_dir/node-e2e.test" ./internal/nodee2e
+
+          build_fixture() {
+            local baseline_ref=$1 binary=$2 baseline_src
+            local -a go_files
+            git fetch --no-tags --depth=1 origin "$baseline_ref"
+            baseline_src=$(mktemp -d)
+            mapfile -t go_files < <(git ls-tree --name-only "$baseline_ref" | grep '\.go$')
+            git archive "$baseline_ref" Makefile go.mod go.sum "${go_files[@]}" internal scripts/install-amneziawg-kernel.sh | tar -x -C "$baseline_src"
+            (cd "$baseline_src" && make dist-stub && go build -o "$binary" .)
+          }
+          build_fixture c621ba9014a6aa21fd7c9ecf45655e44e24ebf13 "$bin_dir/x-ui-node-baseline"
+          build_fixture d8e2613d679da347b69653f4571481d87e1942d2 "$bin_dir/x-ui-pre-upgrade"
+
+      - name: Validate coverage and generate shard matrices
+        id: shards
+        shell: bash
         run: |
-          set -o pipefail
-          make node-e2e 2>&1 | tee /tmp/node-e2e.log
-          if grep -q -- '--- SKIP' /tmp/node-e2e.log; then echo "node-e2e skipped"; exit 1; fi
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from collections import Counter
+
+          sqlite = {
+              "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
+              "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
+              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "move-lifecycle": [
+                  "TestMoveInboundThroughAllHostsWithoutRestartingXray",
+                  "TestNodePanelRestartPreservesNodeAndMaster",
+                  "TestDepletionCutoffAcrossTwoNodes",
+                  "TestNodeBoundDeleteRecoversLiveRemnantAcrossUpgrade",
+              ],
+          }
+          postgres = {
+              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+          }
+
+          # The default test binary excludes the opt-in load benchmarks.
+          binary = os.path.join(os.environ["RUNNER_TEMP"], "node-e2e-bin", "node-e2e.test")
+          discovered = subprocess.check_output([binary, "-test.list", "^Test"], text=True).splitlines()
+          required_postgres = [
+              "TestNodeSnapshotVersionCompatibility/new-master-new-node",
+              "TestPersistedMasterDeleteQueueAcrossUpgrade",
+              "TestNodeUpgradeBackfillsMembershipIncarnations",
+              "TestNodeMixedCreateConverges",
+              "TestNodeMixedOrphanCleanupPreservesDeferredAttach",
+              "TestNodeMixedBulkDeleteRecreationAccounting",
+              "TestNodeReplicaLifecycleRetiresDetachedManagedClients",
+              "TestEnabledAliasDeleteRemovesLiveVLESSUser",
+              "TestNodeMixedCRUDAndAccountingAfterRestart",
+          ]
+
+          for engine, groups, expected, count in (
+              ("SQLite", sqlite, discovered, 5),
+              ("PostgreSQL", postgres, required_postgres, 2),
+          ):
+              assigned = Counter(test for selectors in groups.values() for test in selectors)
+              wanted = Counter(expected)
+              if len(groups) != count or not all(groups.values()) or assigned != wanted:
+                  raise SystemExit(
+                      f"{engine} shard coverage mismatch ({len(groups)}/{count} shards): "
+                      f"missing {list((wanted - assigned).elements())}, "
+                      f"unexpected or duplicated {list((assigned - wanted).elements())}"
+                  )
+              if any(test.split("/")[0] not in discovered for test in assigned):
+                  raise SystemExit(f"{engine} references a test absent from the binary")
+              print(f"{engine}: {sum(assigned.values())} assignments across {count} shards")
+
+          # Keep optional-by-fixture variants visible as required SQLite passes.
+          sqlite_variants = {
+              "TestDepletionCutoffAcrossTwoNodes": ["master-first", "local-first", "legacy-receiver"],
+              "TestNodeSnapshotVersionCompatibility": [
+                  "new-master-new-node", "new-master-old-node", "old-master-new-node", "old-master-old-node",
+              ],
+          }
+
+          def cases(groups, timeouts, required_variants):
+              entries = []
+              for shard, selectors in groups.items():
+                  parents = [test.split("/")[0] for test in selectors]
+                  children = [test.split("/")[1] for test in selectors if "/" in test]
+                  pattern = "^(" + "|".join(parents) + ")$"
+                  if children:
+                      pattern += "/^(" + "|".join(children) + ")$"
+                  passes = selectors + [
+                      f"{parent}/{variant}" for parent in parents for variant in required_variants.get(parent, [])
+                  ]
+                  entries.append({
+                      "shard": shard,
+                      "pattern": pattern,
+                      "timeout": timeouts[shard],
+                      "passes": " ".join(passes),
+                  })
+              return {"include": entries}
+
+          outputs = {
+              "sqlite": cases(sqlite, dict.fromkeys(sqlite, "20m"), sqlite_variants),
+              "postgres": cases(postgres, {"compatibility-upgrade": "10m", "crud-accounting": "5m"}, {}),
+              "required-jobs": [
+                  f"node-e2e-{engine} ({shard})"
+                  for engine, groups in (("sqlite", sqlite), ("postgres", postgres))
+                  for shard in groups
+              ],
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for key, value in outputs.items():
+                  print(f"{key}={json.dumps(value)}", file=output)
+          PY
+
+      - name: Pack Node E2E executables with their modes
+        shell: bash
+        run: |
+          bin_dir="$RUNNER_TEMP/node-e2e-bin"
+          printf '%s\n' "$GITHUB_SHA" > "$bin_dir/commit"
+          tar -C "$bin_dir" -cf - commit x-ui xray node-e2e.test x-ui-node-baseline x-ui-pre-upgrade |
+            gzip -1 > "$RUNNER_TEMP/node-e2e-binaries.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: node-e2e-binaries-${{ github.sha }}
+          path: ${{ runner.temp }}/node-e2e-binaries.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  node-e2e-sqlite:
+    name: node-e2e-sqlite (${{ matrix.shard }})
+    needs: node-e2e-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.node-e2e-build.outputs.sqlite) }}
+    steps:
+      - &node-e2e-download
+        uses: actions/download-artifact@v8
+        with:
+          name: node-e2e-binaries-${{ github.sha }}
+          path: ${{ runner.temp }}
+      - &node-e2e-tests
+        name: Run Node E2E shard and verify required passes
+        shell: bash
+        env:
+          TEST_PATTERN: ${{ matrix.pattern }}
+          TEST_TIMEOUT: ${{ matrix.timeout }}
+          REQUIRED_PASSES: ${{ matrix.passes }}
+        run: |
+          bin_dir="$RUNNER_TEMP/node-e2e-bin"
+          mkdir -p "$bin_dir"
+          tar -xzf "$RUNNER_TEMP/node-e2e-binaries.tar.gz" -C "$bin_dir"
+          test "$(cat "$bin_dir/commit")" = "$GITHUB_SHA"
+          for executable in x-ui xray node-e2e.test x-ui-node-baseline x-ui-pre-upgrade; do
+            test -x "$bin_dir/$executable"
+          done
+          export XUI_NODE_E2E_BINARY="$bin_dir/x-ui"
+          export XUI_NODE_E2E_XRAY_BINARY="$bin_dir/xray"
+          export XUI_NODE_E2E_OLD_BINARY="$bin_dir/x-ui-node-baseline"
+          export XUI_NODE_E2E_PRE_UPGRADE_BINARY="$bin_dir/x-ui-pre-upgrade"
+
+          log="$RUNNER_TEMP/node-e2e.log"
+          "$bin_dir/node-e2e.test" -test.run "$TEST_PATTERN" -test.count=1 -test.timeout "$TEST_TIMEOUT" -test.v 2>&1 | tee "$log"
+          if grep -q -- '--- SKIP' "$log"; then
+            echo "Node E2E skipped a test" >&2
+            exit 1
+          fi
+          read -ra required <<< "$REQUIRED_PASSES"
+          for test_name in "${required[@]}"; do
+            if ! grep -qF -- "--- PASS: $test_name " "$log"; then
+              echo "Missing Node E2E PASS: $test_name" >&2
+              exit 1
+            fi
+          done
+
+  node-e2e-postgres:
+    name: node-e2e-postgres (${{ matrix.shard }})
+    needs: node-e2e-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.node-e2e-build.outputs.postgres) }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - *node-e2e-download
+      - name: Configure the disposable PostgreSQL fixture
+        env:
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          test -n "$POSTGRES_PORT"
+          echo "XUI_NODE_E2E_POSTGRES_DSN=postgres://postgres:postgres@127.0.0.1:$POSTGRES_PORT/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - *node-e2e-tests
+
+  node-e2e:
+    if: ${{ always() }}
+    needs: [node-e2e-build, node-e2e-sqlite, node-e2e-postgres]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    env:
+      REQUIRED_JOBS: ${{ needs.node-e2e-build.outputs.required-jobs }}
+    steps:
+      - *require-ci-shards
 
   # The core pinned in go.mod as a real child process, driven over its gRPC API.
   # A skip naming the binary means it was never handed over, so it fails the job.
@@ -386,6 +1113,7 @@ jobs:
           set -o pipefail
           make xray-e2e 2>&1 | tee /tmp/xray-e2e.log
           if grep -q -- '_test.go:[0-9]*: .*XRAY_E2E_BINARY' /tmp/xray-e2e.log; then echo "a real-core test skipped"; exit 1; fi
+          grep -q '^--- PASS: TestManagedXrayKeepsTrafficWhenColdReplacementIsRejected ' /tmp/xray-e2e.log
 
   # Brief native-fuzz smoke on the security-/parser-critical decoders. Each runs the
   # generated corpus plus 30s of exploration; a crash here is a real input-handling bug.
@@ -439,16 +1167,32 @@ jobs:
         # the panel ships are linted by the shellcheck step below.
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color -shellcheck=
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck socat
       - name: shellcheck
         run: |
           shellcheck --severity=style DockerInit.sh DockerEntrypoint.sh deploy/test/smoke-noninteractive.sh deploy/test/installer-panel-port.sh
           shellcheck --severity=error install.sh update.sh x-ui.sh
+          shellcheck --severity=style -e SC1091 scripts/lib/ip-ssl.sh scripts/sync-ip-ssl-helpers.sh scripts/test/ip-ssl-*.sh
+      - name: IP certificate regressions (no ACME orders)
+        run: |
+          bash -n install.sh
+          bash -n x-ui.sh
+          bash scripts/sync-ip-ssl-helpers.sh --check
+          bash scripts/test/ip-ssl-test.sh
+          bash scripts/test/ip-ssl-entrypoint-test.sh
+          IP_SSL_LINUX_TEST=1 bash scripts/test/ip-ssl-listener-test.sh
+          bash scripts/test/ip-ssl-certificate-test.sh
+      - name: IP certificate lifecycle with upstream acme.sh (offline orders)
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/acme-3.1.5.sh" https://raw.githubusercontent.com/acmesh-official/acme.sh/d5fc938d80e266dba3239f54cf4665432f17c00b/acme.sh
+          curl -fsSLo "$RUNNER_TEMP/acme-3.1.6.sh" https://raw.githubusercontent.com/acmesh-official/acme.sh/807da6498377ee5e0cf43a78091f46f12dc59a89/acme.sh
+          bash scripts/test/ip-ssl-acme-lifecycle-test.sh "$RUNNER_TEMP/acme-3.1.5.sh" "$RUNNER_TEMP/acme-3.1.6.sh"
       - name: Installer panel port regression tests
         run: bash deploy/test/installer-panel-port.sh
 
   frontend:
-    runs-on: ubuntu-latest
+    # Keep browser dependencies stable across ubuntu-latest image migrations.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -467,6 +1211,9 @@ jobs:
         working-directory: frontend
       - name: Typecheck
         run: npm run typecheck
+        working-directory: frontend
+      - name: Test synthetic Inbounds summary probe
+        run: node --test tools/inbounds-summary-bench.test.mjs
         working-directory: frontend
       - name: Install Playwright Chromium (Storybook story tests)
         run: npx playwright install --with-deps chromium

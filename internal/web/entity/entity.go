@@ -57,6 +57,7 @@ type AllSetting struct {
 	SubHwidRejectWithConfig    bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
 	McpEnable                  bool   `json:"mcpEnable" form:"mcpEnable"`
 	SubHostSortMode            string `json:"subHostSortMode" form:"subHostSortMode" example:"inbound-first"`
+	InboundListOrder           string `json:"inboundListOrder" form:"inboundListOrder" example:"id"`
 	SubCalendarExpireInclusive bool   `json:"subCalendarExpireInclusive" form:"subCalendarExpireInclusive"`
 	SubExpiredTemplate         string `json:"subExpiredTemplate" form:"subExpiredTemplate"`
 	SubTrafficDepletedTemplate string `json:"subTrafficDepletedTemplate" form:"subTrafficDepletedTemplate"`
@@ -196,9 +197,12 @@ type AllSetting struct {
 	SubHappPerAppList          string `json:"subHappPerAppList" form:"subHappPerAppList"`
 	SubHappLocalProxyAuth      string `json:"subHappLocalProxyAuth" form:"subHappLocalProxyAuth"`
 
+	// When true, the Incy app-management headers are sent to subscribers whose
+	// User-Agent identifies the Incy app. When false, none of them are sent.
+	SubIncyAppAutoDetect bool `json:"subIncyAppAutoDetect" form:"subIncyAppAutoDetect"`
+
 	// Incy client customization settings (app-management). A "" value omits
 	// the header so the subscriber's own app setting is left alone.
-	SubIncyAppAutoDetect       bool   `json:"subIncyAppAutoDetect" form:"subIncyAppAutoDetect"`
 	SubIncyProfileDescription  string `json:"subIncyProfileDescription" form:"subIncyProfileDescription"`
 	SubIncySortOrder           string `json:"subIncySortOrder" form:"subIncySortOrder"`
 	SubIncySupportEmail        string `json:"subIncySupportEmail" form:"subIncySupportEmail"`

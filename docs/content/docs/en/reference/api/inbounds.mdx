@@ -17,6 +17,56 @@ _openapi:
         accepted on write.
       url: '#list-every-inbound-owned-by-the-authenticated-user-including-each-inbounds-clientstats-traffic-counters-settings-streamsettings-and-sniffing-are-returned-as-nested-json-objects-no-escaped-strings-legacy-callers-that-send-them-back-as-json-encoded-strings-are-still-accepted-on-write'
     - depth: 2
+      title: Check a disabled inbound move and return the endpoints, client count and
+        confirmation digest.
+      url: '#check-a-disabled-inbound-move-and-return-the-endpoints-client-count-and-confirmation-digest'
+    - depth: 2
+      title: Reserve an inbound using the confirmed preview digest. Destination ID
+        zero selects the master.
+      url: '#reserve-an-inbound-using-the-confirmed-preview-digest-destination-id-zero-selects-the-master'
+    - depth: 2
+      title: Read the latest move of an inbound owned by the signed-in user.
+      url: '#read-the-latest-move-of-an-inbound-owned-by-the-signed-in-user'
+    - depth: 2
+      title: Queue a reserved move. The resulting inbound remains disabled.
+      url: '#queue-a-reserved-move-the-resulting-inbound-remains-disabled'
+    - depth: 2
+      title: Cancel a reservation or safely abort before source quiescence.
+      url: '#cancel-a-reservation-or-safely-abort-before-source-quiescence'
+    - depth: 2
+      title: Check the bound participant evidence and resume a move when the uncertain
+        step is verified.
+      url: '#check-the-bound-participant-evidence-and-resume-a-move-when-the-uncertain-step-is-verified'
+    - depth: 2
+      title: Use the configured node-admin credential to enroll this panel as a move
+        coordinator on the selected node.
+      url: '#use-the-configured-node-admin-credential-to-enroll-this-panel-as-a-move-coordinator-on-the-selected-node'
+    - depth: 2
+      title: Internal node protocol. Read the participant ID, incarnation, and
+        protocol version.
+      url: '#internal-node-protocol-read-the-participant-id-incarnation-and-protocol-version'
+    - depth: 2
+      title: Internal node protocol. Enroll a coordinator using a node-admin
+        credential.
+      url: '#internal-node-protocol-enroll-a-coordinator-using-a-node-admin-credential'
+    - depth: 2
+      title: Internal node protocol. Check that the authenticated participant can
+        stage or release the inbound.
+      url: '#internal-node-protocol-check-that-the-authenticated-participant-can-stage-or-release-the-inbound'
+    - depth: 2
+      title: Internal node protocol. Bind a move to an exact local resource.
+      url: '#internal-node-protocol-bind-a-move-to-an-exact-local-resource'
+    - depth: 2
+      title: Internal node protocol. Apply one bound disabled move step and return
+        evidence.
+      url: '#internal-node-protocol-apply-one-bound-disabled-move-step-and-return-evidence'
+    - depth: 2
+      title: Internal node protocol. Read the receipt of an authenticated operation.
+      url: '#internal-node-protocol-read-the-receipt-of-an-authenticated-operation'
+    - depth: 2
+      title: Internal node protocol. Read authenticated epoch and recovery evidence.
+      url: '#internal-node-protocol-read-authenticated-epoch-and-recovery-evidence'
+    - depth: 2
       title: 'Internal node sync v1: complete raw local counters and online state on
         every poll. Send the last validated revision to omit unchanged
         structure. Omitted structure requires a matching cached catalog; a
@@ -29,6 +79,15 @@ _openapi:
         for list pages; fetch /get/:id when you need the full per-client payload
         (uuid, password, flow, ...).
       url: '#same-shape-as-list-but-with-settingsclients-stripped-down-to-email-enable-comment-and-clientstats-not-enriched-with-uuidsubid-use-this-for-list-pages-fetch-getid-when-you-need-the-full-per-client-payload-uuid-password-flow-'
+    - depth: 2
+      title: List inbound counters and compact client counts for the authenticated
+        panel user.
+      url: '#list-inbound-counters-and-compact-client-counts-for-the-authenticated-panel-user'
+    - depth: 2
+      title: List inbound metadata for the authenticated user. Returns id, tag,
+        remark, listen, protocol, and port for remote ID lookup and
+        reconciliation.
+      url: '#list-inbound-metadata-for-the-authenticated-user-returns-id-tag-remark-listen-protocol-and-port-for-remote-id-lookup-and-reconciliation'
     - depth: 2
       title: Lightweight picker projection of the authenticated user’s inbounds.
         Returns id, remark, tag, protocol, port, a server-computed
@@ -60,6 +119,16 @@ _openapi:
       title: Fetch a single inbound by numeric ID.
       url: '#fetch-a-single-inbound-by-numeric-id'
     - depth: 2
+      title: Load inbound information and the first compatible client or a page of up
+        to 50 tunnel peers.
+      url: '#load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers'
+    - depth: 2
+      title: Page through an owned inbound’s client badge.
+      url: '#page-through-an-owned-inbounds-client-badge'
+    - depth: 2
+      title: Stream the source pages for a WireGuard or AmneziaWG peer export.
+      url: '#stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export'
+    - depth: 2
       title: Create a new inbound. Send the full inbound payload (protocol, port,
         settings, streamSettings, sniffing, remark, expiryTime, total, enable).
         settings, streamSettings, and sniffing may be sent as nested JSON
@@ -79,14 +148,21 @@ _openapi:
       title: 'Replace an inbound’s configuration. Body shape mirrors /add, but the
         inbound keeps its stored client list and enable flag: settings.clients
         and enable in the body are ignored. Manage clients through the
-        /panel/api/clients endpoints and toggle the inbound with /setEnable.
-        Remove effective fallback rules before enabling VLESS server
-        decryption.'
-      url: '#replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-remove-effective-fallback-rules-before-enabling-vless-server-decryption'
+        /panel/api/clients endpoints and toggle the inbound with /setEnable. Set
+        clearFallbacks=true to delete this inbound’s managed fallback rows
+        atomically when the new configuration cannot host fallbacks (Security
+        none, non-TCP transport, or active VLESS decryption). Raw
+        settings.fallbacks are still validated; master-push requests ignore the
+        flag.'
+      url: '#replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag'
     - depth: 2
       title: Toggle only the enable flag without serialising the whole settings JSON.
         Recommended for UI switches on large inbounds.
       url: '#toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds'
+    - depth: 2
+      title: Reconcile the remark of an independent inbound during a pending node
+        delete.
+      url: '#reconcile-the-remark-of-an-independent-inbound-during-a-pending-node-delete'
     - depth: 2
       title: Set only the subscription sort order. Reads the stored inbound, so a
         reorder cannot carry a stale client list over a concurrent edit.
@@ -137,6 +213,42 @@ _openapi:
           legacy callers that send them back as JSON-encoded strings are still
           accepted on write.
         id: list-every-inbound-owned-by-the-authenticated-user-including-each-inbounds-clientstats-traffic-counters-settings-streamsettings-and-sniffing-are-returned-as-nested-json-objects-no-escaped-strings-legacy-callers-that-send-them-back-as-json-encoded-strings-are-still-accepted-on-write
+      - content: Check a disabled inbound move and return the endpoints, client count
+          and confirmation digest.
+        id: check-a-disabled-inbound-move-and-return-the-endpoints-client-count-and-confirmation-digest
+      - content: Reserve an inbound using the confirmed preview digest. Destination ID
+          zero selects the master.
+        id: reserve-an-inbound-using-the-confirmed-preview-digest-destination-id-zero-selects-the-master
+      - content: Read the latest move of an inbound owned by the signed-in user.
+        id: read-the-latest-move-of-an-inbound-owned-by-the-signed-in-user
+      - content: Queue a reserved move. The resulting inbound remains disabled.
+        id: queue-a-reserved-move-the-resulting-inbound-remains-disabled
+      - content: Cancel a reservation or safely abort before source quiescence.
+        id: cancel-a-reservation-or-safely-abort-before-source-quiescence
+      - content: Check the bound participant evidence and resume a move when the
+          uncertain step is verified.
+        id: check-the-bound-participant-evidence-and-resume-a-move-when-the-uncertain-step-is-verified
+      - content: Use the configured node-admin credential to enroll this panel as a move
+          coordinator on the selected node.
+        id: use-the-configured-node-admin-credential-to-enroll-this-panel-as-a-move-coordinator-on-the-selected-node
+      - content: Internal node protocol. Read the participant ID, incarnation, and
+          protocol version.
+        id: internal-node-protocol-read-the-participant-id-incarnation-and-protocol-version
+      - content: Internal node protocol. Enroll a coordinator using a node-admin
+          credential.
+        id: internal-node-protocol-enroll-a-coordinator-using-a-node-admin-credential
+      - content: Internal node protocol. Check that the authenticated participant can
+          stage or release the inbound.
+        id: internal-node-protocol-check-that-the-authenticated-participant-can-stage-or-release-the-inbound
+      - content: Internal node protocol. Bind a move to an exact local resource.
+        id: internal-node-protocol-bind-a-move-to-an-exact-local-resource
+      - content: Internal node protocol. Apply one bound disabled move step and return
+          evidence.
+        id: internal-node-protocol-apply-one-bound-disabled-move-step-and-return-evidence
+      - content: Internal node protocol. Read the receipt of an authenticated operation.
+        id: internal-node-protocol-read-the-receipt-of-an-authenticated-operation
+      - content: Internal node protocol. Read authenticated epoch and recovery evidence.
+        id: internal-node-protocol-read-authenticated-epoch-and-recovery-evidence
       - content: 'Internal node sync v1: complete raw local counters and online state on
           every poll. Send the last validated revision to omit unchanged
           structure. Omitted structure requires a matching cached catalog; a
@@ -148,6 +260,13 @@ _openapi:
           Use this for list pages; fetch /get/:id when you need the full
           per-client payload (uuid, password, flow, ...).
         id: same-shape-as-list-but-with-settingsclients-stripped-down-to-email-enable-comment-and-clientstats-not-enriched-with-uuidsubid-use-this-for-list-pages-fetch-getid-when-you-need-the-full-per-client-payload-uuid-password-flow-
+      - content: List inbound counters and compact client counts for the authenticated
+          panel user.
+        id: list-inbound-counters-and-compact-client-counts-for-the-authenticated-panel-user
+      - content: List inbound metadata for the authenticated user. Returns id, tag,
+          remark, listen, protocol, and port for remote ID lookup and
+          reconciliation.
+        id: list-inbound-metadata-for-the-authenticated-user-returns-id-tag-remark-listen-protocol-and-port-for-remote-id-lookup-and-reconciliation
       - content: Lightweight picker projection of the authenticated user’s inbounds.
           Returns id, remark, tag, protocol, port, a server-computed
           tlsFlowCapable flag (true for VLESS on TCP with tls or reality, or on
@@ -174,6 +293,13 @@ _openapi:
         id: return-every-protocol-url-vless-vmess-trojan-ss-hysteria-mtproto-across-all-inbounds-and-all-of-their-clients-links-are-rendered-through-the-subscription-engine-so-the-configured-remark-template-name-only-display-part-is-applied-per-client--the-same-output-the-client-infoqr-pages-use-protocols-without-a-url-form-socks-http-mixed-wireguard-dokodemo-tunnel-contribute-nothing-used-by-the-panels-export-all-inbound-links-action
       - content: Fetch a single inbound by numeric ID.
         id: fetch-a-single-inbound-by-numeric-id
+      - content: Load inbound information and the first compatible client or a page of
+          up to 50 tunnel peers.
+        id: load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers
+      - content: Page through an owned inbound’s client badge.
+        id: page-through-an-owned-inbounds-client-badge
+      - content: Stream the source pages for a WireGuard or AmneziaWG peer export.
+        id: stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export
       - content: Create a new inbound. Send the full inbound payload (protocol, port,
           settings, streamSettings, sniffing, remark, expiryTime, total,
           enable). settings, streamSettings, and sniffing may be sent as nested
@@ -191,12 +317,18 @@ _openapi:
           inbound keeps its stored client list and enable flag: settings.clients
           and enable in the body are ignored. Manage clients through the
           /panel/api/clients endpoints and toggle the inbound with /setEnable.
-          Remove effective fallback rules before enabling VLESS server
-          decryption.'
-        id: replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-remove-effective-fallback-rules-before-enabling-vless-server-decryption
+          Set clearFallbacks=true to delete this inbound’s managed fallback rows
+          atomically when the new configuration cannot host fallbacks (Security
+          none, non-TCP transport, or active VLESS decryption). Raw
+          settings.fallbacks are still validated; master-push requests ignore
+          the flag.'
+        id: replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag
       - content: Toggle only the enable flag without serialising the whole settings
           JSON. Recommended for UI switches on large inbounds.
         id: toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds
+      - content: Reconcile the remark of an independent inbound during a pending node
+          delete.
+        id: reconcile-the-remark-of-an-independent-inbound-during-a-pending-node-delete
       - content: Set only the subscription sort order. Reads the stored inbound, so a
           reorder cannot carry a stale client list over a concurrent edit.
         id: set-only-the-subscription-sort-order-reads-the-stored-inbound-so-a-reorder-cannot-carry-a-stale-client-list-over-a-concurrent-edit
@@ -231,7 +363,54 @@ _openapi:
           decryption. An empty list can remove rules even from an incompatible
           inbound. Triggers an Xray restart.
         id: replace-the-entire-fallback-list-for-a-master-inbound-body-is-json-nonempty-lists-require-tcp-with-tlsreality-and-no-active-vless-server-decryption-an-empty-list-can-remove-rules-even-from-an-incompatible-inbound-triggers-an-xray-restart
-    contents: []
+    contents:
+      - content: Returns no per-client data. Protocols outside the client badge
+          projection, such as Mixed/SOCKS, do not have meaningful client counts.
+          A null online count indicates unavailable or partial coverage. A
+          node-attributed count is based on a legacy node-wide report.
+          observedAt and optional nextRefreshAt are Unix milliseconds and
+          describe the client expiry thresholds for this observation. Admin and
+          node-admin tokens and panel sessions can access this endpoint.
+        heading: list-inbound-counters-and-compact-client-counts-for-the-authenticated-panel-user
+      - content: Available to panel sessions, admin, node-admin, and node-sync tokens.
+          The catalog queries only metadata columns. An empty catalog is
+          returned as an empty array.
+        heading: list-inbound-metadata-for-the-authenticated-user-returns-id-tag-remark-listen-protocol-and-port-for-remote-id-lookup-and-reconciliation
+      - content: Uses the authenticated panel user’s inbound. WireGuard reads the
+          current clients array or the legacy peers array. AmneziaWG reads
+          clients. Peer pages preserve stored order and return the total peer
+          count and absolute offset.
+        heading: load-inbound-information-and-the-first-compatible-client-or-a-page-of-up-to-50-tunnel-peers
+      - content: >-
+          Returns email and comment only, in stored membership order for
+          protocols with client badges. Protocols outside that projection, such
+          as Mixed/SOCKS, return available: false with empty items for every
+          category, including all. Online without coverage also returns
+          available: false. A measured empty page has available: true.
+
+
+          Traffic categories match the summary. For each case-insensitive
+          membership email, the inbound’s own traffic row takes precedence over
+          a linked sibling row, with the highest ID winning ties. Fresh global
+          traffic applies to that row’s exact stored email.
+
+
+          Start on page 1 and send its revision with later pages. If the ordered
+          matching identities change or the requested page is past the end, the
+          response is marked stale and has no items. Restart from page 1 without
+          a revision. Requests that omit the revision read the current page
+          independently. Comments are read live.
+        heading: page-through-an-owned-inbounds-client-badge
+      - content: Returns newline-delimited InboundInfoPage objects from one stored
+          snapshot. Each contains at most 50 peers. Export consumers must check
+          offsets and the total before publishing a completed download.
+        heading: stream-the-source-pages-for-a-wireguard-or-amneziawg-peer-export
+      - content: Internal master-to-node operation. The receiver checks the expected
+          tag, local ownership and stored client memberships before saving the
+          remark. An ambiguous scope or matching pending client returns HTTP 200
+          with success:false and obj.deleteFenceBlocked:true. The operation
+          leaves client attachments and the running core intact.
+        heading: reconcile-the-remark-of-an-independent-inbound-during-a-pending-node-delete
 ---
 
 {/* This file was generated by Fumadocs. Do not edit this file directly. Any changes should be made by running the generation command again. */}
@@ -241,7 +420,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
     </>
   );
 }

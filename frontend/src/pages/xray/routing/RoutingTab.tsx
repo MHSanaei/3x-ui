@@ -21,7 +21,12 @@ import RuleFormModal from './RuleFormModal';
 import type { RoutingRule } from './RuleFormModal';
 import RuleCardList from './RuleCardList';
 import { useRoutingColumns } from './useRoutingColumns';
-import { arrJoin, originalRuleIndex } from './helpers';
+import {
+  arrJoin,
+  originalRuleIndex,
+  resolveEffectiveRuleDomain,
+  resolveEffectiveRuleSource,
+} from './helpers';
 import type { RuleRow } from './types';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import type { RuleObject } from '@/schemas/routing';
@@ -67,13 +72,13 @@ export default function RoutingTab({
         .map((rule, idx) => {
           const r: RuleRow = { key: idx };
           r.enabled = rule.enabled !== false;
-          r.domain = arrJoin(rule.domain);
+          r.domain = arrJoin(resolveEffectiveRuleDomain(rule));
           r.ip = arrJoin(rule.ip);
           r.port = rule.port;
           r.sourcePort = rule.sourcePort;
           r.vlessRoute = rule.vlessRoute;
           r.network = rule.network;
-          r.sourceIP = arrJoin(rule.sourceIP);
+          r.sourceIP = arrJoin(resolveEffectiveRuleSource(rule));
           r.user = arrJoin(rule.user);
           r.inboundTag = arrJoin(rule.inboundTag);
           r.protocol = arrJoin(rule.protocol);

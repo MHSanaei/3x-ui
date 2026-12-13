@@ -1,9 +1,12 @@
 package job
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/op/go-logging"
 	"gorm.io/gorm"
@@ -13,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -45,10 +49,13 @@ func TestBackgroundNodeJobs_SkipNodeDashboardStatQueries(t *testing.T) {
 		t.Fatalf("create client_traffic: %v", err)
 	}
 
+	var mu sync.Mutex
 	var queries []string
 	recordSQL := func(tx *gorm.DB) {
 		if sql := tx.Statement.SQL.String(); sql != "" {
+			mu.Lock()
 			queries = append(queries, sql)
+			mu.Unlock()
 		}
 	}
 	const cbName = "test:job-node-enum-sql"
@@ -62,14 +69,28 @@ func TestBackgroundNodeJobs_SkipNodeDashboardStatQueries(t *testing.T) {
 		t.Fatalf("register raw callback: %v", err)
 	}
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := service.WaitRemoteDepletionDispatch(ctx); err != nil {
+			t.Errorf("join remote depletion dispatch: %v", err)
+			return
+		}
 		_ = db.Callback().Query().Remove(cbName)
 		_ = db.Callback().Row().Remove(cbName)
 		_ = db.Callback().Raw().Remove(cbName)
 	})
 
-	NewNodeTrafficSyncJob().Run()
-	NewNodeHeartbeatJob().Run()
+	job := NewNodeTrafficSyncJob()
+	job.Run()
+	job.workers.Wait()
+	job.Close()
+	heartbeat := NewNodeHeartbeatJob()
+	t.Cleanup(heartbeat.Close)
+	heartbeat.Run()
+	heartbeat.workers.Wait()
 
+	mu.Lock()
+	defer mu.Unlock()
 	for _, q := range queries {
 		lower := strings.ToLower(q)
 		if strings.Contains(lower, "inbounds.node_id is not null") ||

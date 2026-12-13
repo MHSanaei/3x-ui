@@ -4,6 +4,7 @@
 package wirecodec
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,12 +14,25 @@ import (
 )
 
 const (
+	// MaxDecodedConfigBytes is the default node request envelope limit.
+	MaxDecodedConfigBytes = 8 << 20
+	// ConfigLimitHeader advertises the receiver's decoded limit in bytes.
+	ConfigLimitHeader = "X-3x-Config-Max-Decoded"
+	// ConfigTooLargeCode identifies a request that exceeds the envelope limit.
+	ConfigTooLargeCode = "CONFIG_TOO_LARGE"
+	// DepletionDesiredStatePendingCode marks a strict cutoff rejected while desired disables are pending.
+	DepletionDesiredStatePendingCode = "DEPLETION_DESIRED_STATE_PENDING"
+	// DepletionReceiverBusyCode marks a remote depletion rejected because the receiver is busy.
+	DepletionReceiverBusyCode = "DEPLETION_RECEIVER_BUSY"
+
 	// HashHeader carries the lowercase-hex SHA-256 of the (uncompressed) body.
 	HashHeader = "X-Config-Sha256"
 	// CapsHeader is set by a node on its API responses to advertise support.
 	CapsHeader = "X-3x-Node-Caps"
 	// MasterPushHeader marks a request as a master's push, whatever its token scope.
 	MasterPushHeader = "X-3x-Master-Push"
+	// MasterGuidHeader identifies the pushing master panel's stable panelGuid.
+	MasterGuidHeader = "X-3x-Master-Guid"
 	// EncodingZstd is the Content-Encoding value for a zstd-compressed body.
 	EncodingZstd = "zstd"
 	// CapZstd is the capability token advertised in CapsHeader.
@@ -32,29 +46,69 @@ const (
 	// an older node ignores them and keeps only the client's first peer.
 	CapWireguardDevices = "wg-devices"
 	// CapTrafficSnapshot marks a node that serves revisioned traffic snapshots.
-	CapTrafficSnapshot = "traffic-snapshot-v1"
+	CapTrafficSnapshot          = "traffic-snapshot-v1"
+	CapClientDeleteOutcome      = "client-delete-outcome-v1"
+	CapDepletionCutoff          = "depletion-cutoff-v1"
+	CapBoundClientDelete        = "bound-client-delete-v1"
+	CapConditionalReplicaRetire = "conditional-replica-retire-v1"
+	CapScopedInboundRemark      = "scoped-inbound-remark-v1"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff
+
+	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
+	MaxDeleteFenceEmails = 64
 
 	// maxDecodeBytes bounds in-memory decompression to defuse a zstd bomb from
 	// an (authenticated) node-API caller.
 	maxDecodeBytes = 16 << 20
+
+	// Node requests reuse a small history and keep a fixed upper bound on
+	// retained encoder workspaces, even on a master with many CPUs.
+	encoderWindow     = 1 << 20
+	maxEncoderWorkers = 4
 )
 
 // EncodeAll/DecodeAll on these shared instances are safe for concurrent use.
 var (
-	decoderWorkers = runtime.GOMAXPROCS(0)
-	zstdEncoder, _ = zstd.NewWriter(nil)
-	zstdDecoder, _ = zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxDecodeBytes),
+	zstdEncoder, encoderWorkers = newEncoder(runtime.GOMAXPROCS(0))
+	encoderSlots                = make(chan struct{}, encoderWorkers)
+	decoderWorkers              = runtime.GOMAXPROCS(0)
+	zstdDecoder, _              = zstd.NewReader(nil, zstd.WithDecoderMaxMemory(maxDecodeBytes),
 		zstd.WithDecodeAllCapLimit(true), zstd.WithDecoderConcurrency(decoderWorkers))
 	// decodeSlots keeps callers waiting for a decoder worker from each holding an output buffer.
-	decodeSlots        = make(chan struct{}, decoderWorkers)
-	errDecodedTooLarge = errors.New("wirecodec: decompressed body exceeds limit")
+	decodeSlots = make(chan struct{}, decoderWorkers)
+	// ErrDecodedTooLarge reports that the decoded body exceeds the requested limit.
+	ErrDecodedTooLarge = errors.New("wirecodec: decompressed body exceeds limit")
 )
+
+// newEncoder builds the envelope encoder for a host with cpus CPUs and reports
+// how many workspaces it pools; they are never freed, hence the cap (#7274).
+func newEncoder(cpus int) (*zstd.Encoder, int) {
+	workers := min(maxEncoderWorkers, cpus)
+	enc, _ := zstd.NewWriter(nil, zstd.WithWindowSize(encoderWindow),
+		zstd.WithEncoderConcurrency(workers), zstd.WithLowerEncoderMem(true))
+	return enc, workers
+}
 
 // Compress zstd-compresses b.
 func Compress(b []byte) []byte {
-	return zstdEncoder.EncodeAll(b, nil)
+	out, _ := CompressContext(context.Background(), b)
+	return out
+}
+
+// CompressContext lets a caller cancel while waiting for an encoder. Once
+// EncodeAll starts it runs synchronously.
+func CompressContext(ctx context.Context, b []byte) ([]byte, error) {
+	select {
+	case encoderSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-encoderSlots }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return zstdEncoder.EncodeAll(b, nil), nil
 }
 
 // Decompress zstd-decompresses src, rejecting output larger than maxOut (and any
@@ -72,7 +126,7 @@ func Decompress(src []byte, maxOut int) ([]byte, error) {
 	size := maxOut
 	if header.HasFCS {
 		if header.FrameContentSize > uint64(maxOut) {
-			return nil, errDecodedTooLarge
+			return nil, ErrDecodedTooLarge
 		}
 		size = int(header.FrameContentSize)
 	}
@@ -80,7 +134,7 @@ func Decompress(src []byte, maxOut int) ([]byte, error) {
 	defer func() { <-decodeSlots }()
 	out, err := zstdDecoder.DecodeAll(src, make([]byte, 0, size))
 	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-		return nil, errDecodedTooLarge
+		return nil, ErrDecodedTooLarge
 	}
 	if err != nil {
 		return nil, err

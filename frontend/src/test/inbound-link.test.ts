@@ -21,6 +21,7 @@ import {
   resolveAddr,
 } from '@/lib/xray/inbound-link';
 import { type DbInboundLike, inboundFromDb } from '@/lib/xray/inbound-from-db';
+import { parseVmessLink } from '@/lib/xray/outbound-link-parser';
 import { InboundSchema } from '@/schemas/api/inbound';
 import { Base64 } from '@/utils';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
@@ -61,6 +62,72 @@ function fixturesForProtocol(protocol: string): Array<[string, Record<string, un
 }
 
 describe('genVmessLink', () => {
+  it('round-trips VMess gRPC multi with REALITY and isolates endpoint overrides', () => {
+    const base = fixturesForProtocol('vmess')[0][1];
+    const inbound = InboundSchema.parse({
+      ...base,
+      streamSettings: {
+        network: 'grpc',
+        grpcSettings: { serviceName: 'vm-svc', multiMode: true },
+        security: 'reality',
+        realitySettings: {
+          serverNames: ['reality.example.test'],
+          shortIds: ['ab12cd'],
+          privateKey: 'server-only',
+          settings: {
+            publicKey: 'client-public',
+            fingerprint: 'chrome',
+            spiderX: '/?p=1',
+            mldsa65Verify: 'client-verify',
+          },
+        },
+      },
+    });
+    const input = {
+      inbound,
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    };
+    const link = genVmessLink(input);
+    const decode = (raw: string) => JSON.parse(Base64.decode(raw.slice('vmess://'.length)));
+    const obj = decode(link);
+    expect(obj).toMatchObject({
+      tls: 'reality',
+      net: 'grpc',
+      type: 'multi',
+      path: 'vm-svc',
+      pbk: 'client-public',
+      sid: 'ab12cd',
+      sni: 'reality.example.test',
+      fp: 'chrome',
+      pqv: 'client-verify',
+    });
+    expect(Base64.decode(link.slice('vmess://'.length))).not.toContain('server-only');
+    expect(obj.spx).toMatch(/^\/.*\?p=1$/);
+    expect(parseVmessLink(link)?.streamSettings).toMatchObject({
+      security: 'reality',
+      grpcSettings: { serviceName: 'vm-svc', multiMode: true },
+      realitySettings: {
+        publicKey: 'client-public',
+        shortId: 'ab12cd',
+        serverName: 'reality.example.test',
+        fingerprint: 'chrome',
+        spiderX: obj.spx,
+        mldsa65Verify: 'client-verify',
+      },
+    });
+    const { pbk, ...incomplete } = obj;
+    expect(pbk).toBe('client-public');
+    expect(parseVmessLink('vmess://' + Base64.encode(JSON.stringify(incomplete)))).toBeNull();
+    for (const forceTls of ['tls', 'none'] as const) {
+      const override = decode(genVmessLink({ ...input, forceTls }));
+      expect(override.tls).toBe(forceTls);
+      for (const key of ['pbk', 'sid', 'sni', 'fp', 'spx', 'pqv']) {
+        expect(override).not.toHaveProperty(key);
+      }
+    }
+  });
+
   const fixtures = fixturesForProtocol('vmess');
   expect(fixtures.length, 'need at least one vmess full-inbound fixture').toBeGreaterThan(0);
 
@@ -968,6 +1035,68 @@ describe('genShadowsocksLink', () => {
       expect(link).toMatchSnapshot();
     });
   }
+
+  it('omits REALITY instead of emitting a downgraded ss link', () => {
+    const [, raw] = fixturesForProtocol('shadowsocks')[0];
+    const typed = InboundSchema.parse(raw);
+    const inbound = {
+      ...typed,
+      streamSettings: { ...typed.streamSettings, security: 'reality' as const },
+    } as unknown as typeof typed;
+    expect(
+      genShadowsocksLink({
+        inbound,
+        address: 'example.test',
+        port: typed.port,
+        clientPassword: 'client-pass',
+      }),
+    ).toBe('');
+  });
+
+  it('omits aliased REALITY forms that pre-date admission', () => {
+    const [, raw] = fixturesForProtocol('shadowsocks')[0];
+    const typed = InboundSchema.parse(raw);
+    const aliases: Array<Record<string, unknown>> = [
+      { network: 'tcp', Security: 'reality' },
+      { network: 'tcp', security: 'REALITY' },
+      { network: 'tcp', ſecurity: 'reality' },
+    ];
+    for (const streamSettings of aliases) {
+      const inbound = { ...typed, streamSettings } as unknown as typeof typed;
+      expect(
+        genShadowsocksLink({
+          inbound,
+          address: 'example.test',
+          port: typed.port,
+          clientPassword: 'client-pass',
+        }),
+      ).toBe('');
+    }
+  });
+
+  it('keeps ordinary Shadowsocks with inactive REALITY settings', () => {
+    const [, raw] = fixturesForProtocol('shadowsocks')[0];
+    const typed = InboundSchema.parse(raw);
+    const clientPassword =
+      (raw as { settings: { clients?: Array<{ password: string }> } }).settings.clients?.[0]
+        ?.password ?? '';
+    const inbound = {
+      ...typed,
+      streamSettings: {
+        ...typed.streamSettings,
+        security: 'none' as const,
+        realitySettings: { settings: { publicKey: 'unused' } },
+      },
+    } as unknown as typeof typed;
+    expect(
+      genShadowsocksLink({
+        inbound,
+        address: 'example.test',
+        port: typed.port,
+        clientPassword,
+      }),
+    ).not.toBe('');
+  });
 });
 
 describe('IPv6 bracket wrapping in share-link authority', () => {
@@ -1268,6 +1397,57 @@ describe('genVlessLink XHTTP extra compatibility', () => {
     expect(extra.sessionIDKey).toBe('X-Session');
     expect(extra.sessionPlacement).toBe('header');
     expect(extra.sessionKey).toBe('X-Session');
+  });
+});
+
+describe('masque share link', () => {
+  const fixture = Object.entries(fullFixtures).find(([path]) => path.endsWith('/masque-tls.json'));
+  const masqueInbound = (stream: Record<string, unknown> = {}) => {
+    const raw = structuredClone(fixture?.[1]) as { streamSettings: Record<string, unknown> };
+    Object.assign(raw.streamSettings, stream);
+    return InboundSchema.parse(raw);
+  };
+  const client = { email: 'ivy@example.test', password: 'masque-pass-ivy' };
+  const linksOf = (inbound: ReturnType<typeof masqueInbound>) =>
+    genAllLinks({ inbound, remark: 'parity-test', client, fallbackHostname: 'example.test' }).map(
+      (entry) => entry.link,
+    );
+
+  // v2rayNG reads the userinfo as a WARP private key and a query "+" as a literal plus, so
+  // the Basic credentials ride `headers` with a %20 and the userinfo stays empty.
+  it('carries the client login in the headers param of the v2rayNG form', () => {
+    expect(linksOf(masqueInbound())).toEqual([
+      'masque://example.test:8443?type=masque&security=tls&fp=chrome&alpn=h3&sni=masque.example.test' +
+        '&path=%2F.well-known%2Fmasque%2Fip%2F*%2F*%2F' +
+        '&headers=%7B%22Authorization%22%3A%22Basic%20aXZ5QGV4YW1wbGUudGVzdDptYXNxdWUtcGFzcy1pdnk%3D%22%7D' +
+        '#parity-test',
+    ]);
+  });
+
+  // v2rayNG drops a masque link whose alpn is not exactly h2 or h3.
+  it.each([
+    { serverAlpn: ['h2', 'http/1.1'], expected: 'h2' },
+    { serverAlpn: [], expected: 'h3' },
+  ])('names the one protocol the client dials for $serverAlpn', ({ serverAlpn, expected }) => {
+    const base = masqueInbound().streamSettings;
+    const tlsSettings = { ...(base?.security === 'tls' ? base.tlsSettings : {}), alpn: serverAlpn };
+    const [link] = linksOf(masqueInbound({ tlsSettings }));
+    expect(new URL(link).searchParams.get('alpn')).toBe(expected);
+  });
+
+  it('keeps TLS on an endpoint that forces none and takes its address, SNI and ALPN', () => {
+    const externalProxy = [
+      { forceTls: 'none', dest: 'edge.example.test', port: 2053, remark: 'edge', alpn: ['h2'] },
+    ];
+    const [link] = linksOf(masqueInbound({ externalProxy }));
+    const url = new URL(link);
+    expect(link.startsWith('masque://edge.example.test:2053?')).toBe(true);
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      security: 'tls',
+      sni: 'edge.example.test',
+      alpn: 'h2',
+    });
+    expect(url.hash).toBe('#parity-test-edge');
   });
 });
 
@@ -1606,6 +1786,7 @@ describe('copied XHTTP links from stored inbounds', () => {
     {},
     { hKeepAlivePeriod: 45 },
     { hKeepAlivePeriod: 0 },
+    { hKeepAlivePeriod: -1 },
     { maxConcurrency: '16-32' },
     { maxConcurrency: 8, hMaxRequestTimes: 700 },
   ])('exports only explicitly stored XMUX settings (%j)', (xmux) => {

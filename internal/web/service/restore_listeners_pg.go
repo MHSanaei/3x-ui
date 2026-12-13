@@ -117,7 +117,7 @@ func inboundFromPgCopyRow(row map[string]string) (*model.Inbound, error) {
 
 // checkPgDumpRestoreListeners runs restoreListenerConflict over a pg_dump archive:
 // pg_restore writes the two tables as a data script, which needs no connection.
-func checkPgDumpRestoreListeners(bin, dumpPath string, kept hostBoundSnapshot) error {
+func checkPgDumpRestoreListeners(ctx context.Context, bin, dumpPath string, kept hostBoundSnapshot) error {
 	script, err := os.CreateTemp("", "x-ui-pg-preflight-*.sql")
 	if err != nil {
 		return common.NewErrorf("Error creating temporary file: %v", err)
@@ -128,7 +128,7 @@ func checkPgDumpRestoreListeners(bin, dumpPath string, kept hostBoundSnapshot) e
 		return common.NewErrorf("Error creating temporary file: %v", err)
 	}
 
-	cmd := exec.CommandContext(context.Background(), bin,
+	cmd := exec.CommandContext(ctx, bin,
 		"--data-only", "--table=inbounds", "--table=settings", "--file="+scriptPath, dumpPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -123,6 +123,34 @@ describe('rawInboundToFormValues', () => {
     const result = InboundFormSchema.safeParse(values);
     expect(result.success).toBe(true);
   });
+
+  it('keeps already stored signed keep-alive values through a save', () => {
+    const row = {
+      ...vlessRow,
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: {
+          path: '/app',
+          mode: 'auto',
+          enableXmux: true,
+          xmux: { hKeepAlivePeriod: -2 },
+        },
+        sockopt: { tcpKeepAliveIdle: -1, tcpKeepAliveInterval: -2 },
+      },
+    };
+    const values = rawInboundToFormValues(row);
+    expect(InboundFormSchema.safeParse(values).success).toBe(true);
+
+    const payload = formValuesToWirePayload(values);
+    const stream = JSON.parse(payload.streamSettings) as {
+      sockopt: Record<string, unknown>;
+      xhttpSettings: { xmux: Record<string, unknown> };
+    };
+    expect(stream.sockopt.tcpKeepAliveIdle).toBe(-1);
+    expect(stream.sockopt.tcpKeepAliveInterval).toBe(-2);
+    expect(stream.xhttpSettings.xmux.hKeepAlivePeriod).toBe(-2);
+  });
 });
 
 // Regression: wireguard (UDP-only) and tunnel (dokodemo-door) have no

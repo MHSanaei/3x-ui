@@ -17,7 +17,7 @@ import type { XHttpStreamSettings } from '@/schemas/protocols/stream/xhttp';
 import { resolveXmuxExclusivity } from './stream-wire-normalize';
 import { parseGeckoPacketSize } from '@/lib/xray/forms/transport/FinalMaskForm';
 import { UTLS_FINGERPRINT } from '@/schemas/primitives';
-import { hasWgQuickHook, joinConfLines } from './conf-lines';
+import { hasWgQuickHook, joinConfLines, peerAllowedIPsLine } from './conf-lines';
 import { getHeaderValue } from './headers';
 import { canEnableTlsFlow } from './protocol-capabilities';
 import { deriveSpiderX } from './spider-x';
@@ -273,6 +273,7 @@ export interface GenVmessLinkInput {
   forceTls?: ForceTls;
   remark?: string;
   clientId: string;
+  clientKey?: string;
   security?: VmessSecurity;
   externalProxy?: ExternalProxyEntry | null;
 }
@@ -288,6 +289,7 @@ export function genVmessLink(input: GenVmessLinkInput): string {
     forceTls = 'same',
     remark = '',
     clientId,
+    clientKey = clientId,
     security,
     externalProxy = null,
   } = input;
@@ -369,6 +371,10 @@ export function genVmessLink(input: GenVmessLinkInput): string {
     if (tlsSettings.cipherSuites && tlsSettings.cipherSuites.length > 0) {
       obj.cs = tlsSettings.cipherSuites;
     }
+  } else if (tls === 'reality' && stream.security === 'reality') {
+    const params = new URLSearchParams();
+    writeRealityParams(stream, params, clientKey);
+    for (const [key, value] of params) obj[key] = value;
   }
 
   applyExternalProxyTLSObj(externalProxy, obj, tls);
@@ -646,7 +652,7 @@ function writeTlsParams(
   }
 }
 
-// Reality query-string writer shared by VLESS and Trojan. Preserves the
+// Reality field writer shared by VMess, VLESS and Trojan. Preserves the
 // legacy SNI-omission quirk (see genVlessLink for the full story).
 function writeRealityParams(
   stream: NonNullable<Inbound['streamSettings']>,
@@ -736,6 +742,17 @@ export interface GenShadowsocksLinkInput {
   externalProxy?: ExternalProxyEntry | null;
 }
 
+// Match encoding/json's Unicode case-folded field lookup; an inactive REALITY
+// block with ordinary security is still a valid legacy ss link.
+const SECURITY_FIELD = /^security$/iu;
+
+function hasShadowsocksRealityStream(stream: Record<string, unknown>): boolean {
+  return Object.entries(stream).some(
+    ([key, value]) =>
+      SECURITY_FIELD.test(key) && typeof value === 'string' && value.toLowerCase() === 'reality',
+  );
+}
+
 // Shadowsocks share link: base64(method:clientPw) for legacy SS, and
 // percent-encoded method:serverPw:clientPw for 2022-blake3 (SIP022).
 export function genShadowsocksLink(input: GenShadowsocksLinkInput): string {
@@ -755,6 +772,8 @@ export function genShadowsocksLink(input: GenShadowsocksLinkInput): string {
   const settings = inbound.settings;
 
   const security = forceTls === 'same' ? stream.security : forceTls;
+  // No supported ss:// client imports REALITY; never emit a plaintext downgrade.
+  if (hasShadowsocksRealityStream(stream as unknown as Record<string, unknown>)) return '';
   const params = new URLSearchParams();
   params.set('type', stream.network ?? 'tcp');
 
@@ -1013,13 +1032,75 @@ export function genTuicLink(input: GenTuicLinkInput): string {
   return url.toString();
 }
 
+export interface GenMasqueLinkInput {
+  inbound: Inbound;
+  address: string;
+  port?: number;
+  remark?: string;
+  clientEmail: string;
+  clientPassword: string;
+  externalProxy?: ExternalProxyEntry | null;
+}
+
+// The core dials HTTP/2 only when h2 is offered without h3, and v2rayNG drops a
+// masque link whose alpn is anything but exactly h2 or h3.
+function masqueDialAlpn(offered: string): string {
+  const protocols = offered.split(/[,\s]+/);
+  return protocols.includes('h2') && !protocols.includes('h3') ? 'h2' : 'h3';
+}
+
+// v2rayNG's masque:// form: its userinfo is a WARP private key, so a panel client's
+// Basic credentials ride `headers`. MASQUE is TLS-only, hence no forceTls.
+export function genMasqueLink(input: GenMasqueLinkInput): string {
+  const {
+    inbound,
+    address,
+    port = inbound.port,
+    remark = '',
+    clientEmail,
+    clientPassword,
+    externalProxy = null,
+  } = input;
+
+  if (inbound.protocol !== 'masque') return '';
+  const stream = inbound.streamSettings;
+  if (!stream || stream.network !== 'masque' || stream.security !== 'tls') return '';
+
+  const params = new URLSearchParams();
+  params.set('type', 'masque');
+  params.set('security', 'tls');
+  writeTlsParams(stream, params);
+  applyExternalProxyTLSParams(externalProxy, params, 'tls');
+  params.set('alpn', masqueDialAlpn(params.get('alpn') ?? ''));
+  if (stream.masqueSettings.path) params.set('path', stream.masqueSettings.path);
+  applyFinalMaskToParams(stream.finalmask, params);
+  const credentials = Base64.encode(`${clientEmail}:${clientPassword}`);
+  params.set('headers', JSON.stringify({ Authorization: `Basic ${credentials}` }));
+  pinUnsafeFingerprintForCipherSuites(params);
+
+  // v2rayNG decodes a query "+" as a literal plus, which would break "Basic <credentials>".
+  const query = params.toString().replace(/\+/g, '%20');
+  const fragment = remark ? `#${encodeURIComponent(remark)}` : '';
+  return `masque://${formatUrlHost(address)}:${port}?${query}${fragment}`;
+}
+
 export interface GenWireguardLinkInput {
   settings: WireguardInboundSettings;
   address: string;
   port: number;
   remark?: string;
   peerIndex: number;
+  serverPublicKey?: string;
   finalmask?: FinalMaskStreamSettings;
+}
+
+export function wireguardServerPublicKey(secretKey: unknown): string {
+  if (typeof secretKey !== 'string' || !secretKey) return '';
+  try {
+    return Wireguard.generateKeypair(secretKey).publicKey;
+  } catch {
+    return '';
+  }
 }
 
 // Wireguard share link: wireguard://<peerPrivKey>@<host>:<port>
@@ -1035,10 +1116,9 @@ export function genWireguardLink(input: GenWireguardLinkInput): string {
   const url = new URL(`wireguard://${formatUrlHost(address)}:${port}`);
   url.username = peer.privateKey ?? '';
 
-  const pubKey =
-    settings.secretKey.length > 0 ? Wireguard.generateKeypair(settings.secretKey).publicKey : '';
+  const pubKey = input.serverPublicKey ?? wireguardServerPublicKey(settings.secretKey);
   if (pubKey.length > 0) url.searchParams.set('publickey', pubKey);
-  if (peer.allowedIPs.length > 0) {
+  if (Array.isArray(peer.allowedIPs) && peer.allowedIPs.length > 0) {
     url.searchParams.set('address', peer.allowedIPs.join(','));
   }
   if (typeof settings.mtu === 'number' && settings.mtu > 0) {
@@ -1061,19 +1141,24 @@ export function genWireguardConfig(input: GenWireguardLinkInput): string {
   const peer = settings.peers[peerIndex];
   if (!peer) return '';
 
-  const pubKey =
-    settings.secretKey.length > 0 ? Wireguard.generateKeypair(settings.secretKey).publicKey : '';
+  const pubKey = input.serverPublicKey ?? wireguardServerPublicKey(settings.secretKey);
 
   const lines = [
     '[Interface]',
     `PrivateKey = ${peer.privateKey ?? ''}`,
-    `Address = ${peer.allowedIPs.join(', ')}`,
+    `Address = ${Array.isArray(peer.allowedIPs) ? peer.allowedIPs.join(', ') : ''}`,
     `DNS = ${settings.dns || '1.1.1.1, 1.0.0.1'}`,
   ];
   if (typeof settings.mtu === 'number' && settings.mtu > 0) {
     lines.push(`MTU = ${settings.mtu}`);
   }
-  lines.push('', `# ${remark}`, '[Peer]', `PublicKey = ${pubKey}`, 'AllowedIPs = 0.0.0.0/0, ::/0');
+  lines.push(
+    '',
+    `# ${remark}`,
+    '[Peer]',
+    `PublicKey = ${pubKey}`,
+    peerAllowedIPsLine(settings.clientAllowedIPs),
+  );
   lines.push(`Endpoint = ${address}:${port}`);
   if (peer.preSharedKey && peer.preSharedKey.length > 0) {
     lines.push(`PresharedKey = ${peer.preSharedKey}`);
@@ -1096,7 +1181,7 @@ export interface GenAmneziaWGLinkInput {
 }
 
 function amneziaWGHLine(key: string, value: string | undefined, fallback: string): string {
-  return `${key} = ${value && value.trim() !== '' ? value : fallback}`;
+  return `${key} = ${typeof value === 'string' && value.trim() !== '' ? value : fallback}`;
 }
 
 // Base64url (RFC 4648 §5), no padding — matches the real AmneziaVPN app's
@@ -1132,13 +1217,16 @@ export function genAmneziaWGConfig(input: GenAmneziaWGLinkInput): string {
   const client = settings.clients[peerIndex];
   if (!client) return '';
   const server = settings.server;
+  if (!server || typeof server !== 'object') return '';
 
   const lines = [
     '[Interface]',
     `PrivateKey = ${client.privateKey ?? ''}`,
-    `Address = ${(client.allowedIPs ?? []).join(', ')}`,
+    `Address = ${Array.isArray(client.allowedIPs) ? client.allowedIPs.join(', ') : ''}`,
   ];
-  const dns = [server.primaryDns, server.secondaryDns].filter((v) => !!v && v.trim() !== '');
+  const dns = [server.primaryDns, server.secondaryDns].filter(
+    (v) => typeof v === 'string' && v.trim() !== '',
+  );
   if (dns.length > 0) lines.push(`DNS = ${dns.join(', ')}`);
   lines.push(`MTU = ${effectiveMtu(server.mtu, server.s4)}`);
   lines.push(`Jc = ${server.jc}`, `Jmin = ${server.jmin}`, `Jmax = ${server.jmax}`);
@@ -1162,7 +1250,7 @@ export function genAmneziaWGConfig(input: GenAmneziaWGLinkInput): string {
     ['MaxHandshakeAttempts', server.maxHandshakeAttempts],
   ];
   for (const [key, value] of optional31) {
-    if (value && value.trim() !== '') lines.push(`${key} = ${value}`);
+    if (typeof value === 'string' && value.trim() !== '') lines.push(`${key} = ${value}`);
   }
   if (server.randomTrailers) lines.push('RandomTrailers = on');
   if (server.disableCookies) lines.push('DisableCookies = on');
@@ -1173,7 +1261,7 @@ export function genAmneziaWGConfig(input: GenAmneziaWGLinkInput): string {
   if (client.preSharedKey && client.preSharedKey.length > 0) {
     lines.push(`PresharedKey = ${client.preSharedKey}`);
   }
-  lines.push('AllowedIPs = 0.0.0.0/0, ::/0', `Endpoint = ${address}:${port}`);
+  lines.push(peerAllowedIPsLine(server.clientAllowedIPs), `Endpoint = ${address}:${port}`);
   if (typeof client.keepAlive === 'string') {
     if (!AmneziaWGKeepAliveRangeSchema.safeParse(client.keepAlive).success) return '';
     lines.push(`PersistentKeepalive = ${client.keepAlive}`);
@@ -1186,6 +1274,7 @@ export function genAmneziaWGConfig(input: GenAmneziaWGLinkInput): string {
 export interface GenAmneziaWGFanoutInput {
   inbound: Inbound;
   remark?: string;
+  peerOffset?: number;
   hostOverride?: string;
   fallbackHostname: string;
 }
@@ -1194,7 +1283,7 @@ function amneziaWGFanout(
   input: GenAmneziaWGFanoutInput,
   render: (input: GenAmneziaWGLinkInput) => string,
 ): string[][] {
-  const { inbound, remark = '', hostOverride = '', fallbackHostname } = input;
+  const { inbound, remark = '', peerOffset = 0, hostOverride = '', fallbackHostname } = input;
   if (inbound.protocol !== 'amneziawg') return [];
   const endpoints = tunnelEndpoints(inbound, resolveAddr(inbound, hostOverride, fallbackHostname));
   const settings = inbound.settings as AmneziawgInboundSettings;
@@ -1205,7 +1294,7 @@ function amneziaWGFanout(
         settings,
         address: e.address,
         port: e.port,
-        remark: tunnelPeerRemark(remark, e.remark, i, c),
+        remark: tunnelPeerRemark(remark, e.remark, peerOffset + i, c),
         peerIndex: i,
       }),
     ),
@@ -1470,6 +1559,8 @@ export function getInboundClients(inbound: Inbound): ClientShape[] | null {
       return (inbound.settings.clients ?? []) as ClientShape[];
     case 'tuic':
       return (inbound.settings.clients ?? []) as ClientShape[];
+    case 'masque':
+      return (inbound.settings.clients ?? []) as ClientShape[];
     case 'shadowsocks':
       return (inbound.settings.clients ?? []) as ClientShape[];
     default:
@@ -1516,6 +1607,7 @@ export function genLink(input: GenLinkInput): string {
         forceTls,
         remark,
         clientId: client.id ?? '',
+        clientKey: clientSubKey(client),
         security: client.security,
         externalProxy,
       });
@@ -1570,6 +1662,16 @@ export function genLink(input: GenLinkInput): string {
         port,
         remark,
         clientUuid: client.uuid ?? client.id ?? '',
+        clientPassword: client.password ?? '',
+        externalProxy,
+      });
+    case 'masque':
+      return genMasqueLink({
+        inbound,
+        address,
+        port,
+        remark,
+        clientEmail: client.email ?? '',
         clientPassword: client.password ?? '',
         externalProxy,
       });
@@ -1680,6 +1782,7 @@ export function genInboundLinks(input: GenInboundLinksInput): string {
 export interface GenWireguardFanoutInput {
   inbound: Inbound;
   remark?: string;
+  peerOffset?: number;
   hostOverride?: string;
   fallbackHostname: string;
 }
@@ -1694,7 +1797,7 @@ function wgRenderPeers(settings: WireguardInboundSettings): WireguardInboundPeer
   if (clients.length > 0) {
     return clients.map((c) => ({ ...c, publicKey: c.publicKey ?? '' }));
   }
-  return settings.peers;
+  return settings.peers ?? [];
 }
 
 // Hosts reach wireguard/amneziawg as externalProxy entries (withHostEndpoints);
@@ -1724,21 +1827,23 @@ function wireguardFanout(
   input: GenWireguardFanoutInput,
   render: (input: GenWireguardLinkInput) => string,
 ): string[][] {
-  const { inbound, remark = '', hostOverride = '', fallbackHostname } = input;
+  const { inbound, remark = '', peerOffset = 0, hostOverride = '', fallbackHostname } = input;
   if (inbound.protocol !== 'wireguard') return [];
   const endpoints = tunnelEndpoints(inbound, resolveAddr(inbound, hostOverride, fallbackHostname));
   const baseSettings = inbound.settings as WireguardInboundSettings;
   const peers = wgRenderPeers(baseSettings);
   const settings: WireguardInboundSettings = { ...baseSettings, peers };
+  const serverPublicKey = wireguardServerPublicKey(settings.secretKey);
   return peers.map((p, i) =>
     endpoints.map((e) =>
       render({
         settings,
         address: e.address,
         port: e.port,
-        remark: tunnelPeerRemark(remark, e.remark, i, p),
+        remark: tunnelPeerRemark(remark, e.remark, peerOffset + i, p),
         peerIndex: i,
         finalmask: inbound.streamSettings?.finalmask,
+        serverPublicKey,
       }),
     ),
   );

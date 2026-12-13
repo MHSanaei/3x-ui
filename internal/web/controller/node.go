@@ -18,6 +18,7 @@ import (
 type NodeController struct {
 	nodeService service.NodeService
 	xrayService service.XrayService
+	localStatus func() *service.Status
 }
 
 func NewNodeController(g *gin.RouterGroup) *NodeController {
@@ -28,6 +29,7 @@ func NewNodeController(g *gin.RouterGroup) *NodeController {
 
 func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.GET("/list", a.list)
+	g.GET("/overview", a.overview)
 	g.GET("/get/:id", a.get)
 	g.GET("/webCert/:id", a.webCert)
 
@@ -110,6 +112,15 @@ func (a *NodeController) get(c *gin.Context) {
 		return
 	}
 	jsonObj(c, n, nil)
+}
+
+func (a *NodeController) overview(c *gin.Context) {
+	var local *service.Status
+	if a.localStatus != nil {
+		local = a.localStatus()
+	}
+	view, err := a.nodeService.GetNodeOverview(local)
+	jsonMsgObj(c, I18nWeb(c, "pages.nodes.toasts.list"), view, err)
 }
 
 // webCert returns the node's own web TLS certificate/key file paths so the
@@ -327,8 +338,13 @@ func (a *NodeController) probe(c *gin.Context) {
 	} else {
 		patch.Status = "online"
 	}
-	if err := a.nodeService.UpdateHeartbeat(id, patch); err != nil {
+	updated, err := a.nodeService.UpdateHeartbeatForManualProbe(c.Request.Context(), n, patch)
+	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.test"), err)
+		return
+	}
+	if !updated {
+		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.test"), service.ErrStaleNodeHeartbeat)
 		return
 	}
 	jsonObj(c, patch.ToUI(probeErr == nil), nil)

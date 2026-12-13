@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -14,25 +15,43 @@ import (
 )
 
 const (
-	trafficWriterQueueSize     = 256
-	trafficWriterSubmitTimeout = 5 * time.Second
+	trafficWriterQueueSize           = 256
+	trafficWriterSubmitTimeout       = 5 * time.Second
+	trafficWriterPresenceAdminBudget = 2
+)
+
+type trafficWriteLane uint8
+
+const (
+	writerAdmin trafficWriteLane = iota
+	writerAccounting
+	writerPresence
 )
 
 type trafficWriteRequest struct {
-	apply func() error
-	done  chan error
+	apply   func() error
+	done    chan error
+	skipped bool
+}
+
+type trafficWriterAdmission struct {
+	closing chan struct{}
+	pending sync.WaitGroup
+	fetches *subscriptionFetchQueue
 }
 
 type serializedTxContextKey struct{}
 
 var (
-	twMu         sync.Mutex
-	twAdminQueue chan *trafficWriteRequest
-	twBgQueue    chan *trafficWriteRequest
-	twCtx        context.Context
-	twCancel     context.CancelFunc
-	twDone       chan struct{}
-	twApplyMu    sync.Mutex
+	twMu            sync.Mutex
+	twAdminQueue    chan *trafficWriteRequest
+	twBgQueue       chan *trafficWriteRequest
+	twPresenceQueue chan *trafficWriteRequest
+	twCtx           context.Context
+	twCancel        context.CancelFunc
+	twDone          chan struct{}
+	twApplyMu       sync.Mutex
+	twAdmission     *trafficWriterAdmission
 )
 
 // StartTrafficWriter spins up the serial writer goroutine. Safe to call again
@@ -57,16 +76,20 @@ func StartTrafficWriter() {
 
 	adminQueue := make(chan *trafficWriteRequest, trafficWriterQueueSize)
 	bgQueue := make(chan *trafficWriteRequest, trafficWriterQueueSize)
+	presenceQueue := make(chan *trafficWriteRequest, trafficWriterQueueSize)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
 	twAdminQueue = adminQueue
 	twBgQueue = bgQueue
+	twPresenceQueue = presenceQueue
 	twCtx = ctx
 	twCancel = cancel
 	twDone = done
+	fetches := &subscriptionFetchQueue{wake: make(chan struct{}, 1)}
+	twAdmission = &trafficWriterAdmission{closing: make(chan struct{}), fetches: fetches}
 
-	go runTrafficWriter(ctx, adminQueue, bgQueue, done)
+	go runTrafficWriter(ctx, adminQueue, bgQueue, presenceQueue, fetches, done)
 }
 
 // StopTrafficWriter cancels the writer context and waits for the goroutine to
@@ -80,9 +103,16 @@ func StopTrafficWriter() {
 		twMu.Unlock()
 		return
 	}
-	cancel()
+	admission := twAdmission
+	select {
+	case <-admission.closing:
+	default:
+		close(admission.closing)
+	}
 	twMu.Unlock()
 
+	admission.pending.Wait()
+	cancel()
 	<-done
 
 	twMu.Lock()
@@ -95,61 +125,133 @@ func StopTrafficWriter() {
 func clearTrafficWriterState() {
 	twAdminQueue = nil
 	twBgQueue = nil
+	twPresenceQueue = nil
 	twCtx = nil
 	twCancel = nil
 	twDone = nil
+	twAdmission = nil
 }
 
-// trafficWriterQueueLen is the test's view of both lanes' pending requests.
+// trafficWriterQueueLen is the test's view of all lanes' pending requests.
 func trafficWriterQueueLen() int {
 	twMu.Lock()
 	defer twMu.Unlock()
-	return len(twAdminQueue) + len(twBgQueue)
+	return len(twAdminQueue) + len(twBgQueue) + len(twPresenceQueue)
 }
 
-// One goroutine serves both lanes (no two writes side by side — the Postgres
-// deadlock guard c5d31de4e; the admin lane is preferred over the 5s poll and node merges, #6035).
-func runTrafficWriter(ctx context.Context, adminQueue, bgQueue chan *trafficWriteRequest, done chan struct{}) {
+// One goroutine serializes all writes (#6035). Presence gets bounded turns
+// without changing which of an eligible fetch or accounting write goes first.
+func runTrafficWriter(ctx context.Context, adminQueue, bgQueue, presence chan *trafficWriteRequest, fetches *subscriptionFetchQueue, done chan struct{}) {
 	defer close(done)
+	defer func() {
+		drainTrafficWriter(adminQueue, bgQueue, presence)
+		_ = safeApply(fetches.flush)
+	}()
+	preferAccounting, presenceTurn := false, true
+	adminStreak := 0
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if adminStreak >= trafficWriterPresenceAdminBudget && servePresenceTurn(presence, nil) {
+			adminStreak, presenceTurn = 0, false
+			continue
+		}
+		if serveQueuedTrafficWrite(adminQueue) {
+			if len(presence) > 0 {
+				adminStreak++
+			} else {
+				adminStreak = 0
+			}
+			continue
+		}
+		adminStreak = 0
+		if !preferAccounting && flushQueuedSubscriptionFetch(fetches) {
+			preferAccounting, presenceTurn = true, true
+			continue
+		}
+		if presenceTurn && servePresenceTurn(presence, nil) {
+			presenceTurn = false
+			continue
+		}
+		if serveQueuedTrafficWrite(bgQueue) {
+			preferAccounting, presenceTurn = false, true
+			continue
+		}
+		if flushQueuedSubscriptionFetch(fetches) {
+			preferAccounting, presenceTurn = true, true
+			continue
+		}
 		select {
+		case <-ctx.Done():
+			return
 		case req := <-adminQueue:
 			req.done <- safeApply(req.apply)
-		case <-ctx.Done():
-			drainTrafficWriter(adminQueue, bgQueue)
-			return
-		default:
-			select {
-			case req := <-adminQueue:
-				req.done <- safeApply(req.apply)
-			case req := <-bgQueue:
-				req.done <- safeApply(req.apply)
-			case <-ctx.Done():
-				drainTrafficWriter(adminQueue, bgQueue)
-				return
+			if len(presence) > 0 {
+				adminStreak++
 			}
+		case req := <-presence:
+			if servePresenceTurn(presence, req) {
+				presenceTurn = false
+			}
+		case req := <-bgQueue:
+			req.done <- safeApply(req.apply)
+			preferAccounting, presenceTurn = false, true
+		case <-fetches.wake:
+			_ = safeApply(fetches.flush)
+			preferAccounting, presenceTurn = true, true
 		}
 	}
 }
 
-// drainTrafficWriter finishes every request already queued on shutdown, as the
-// single-queue writer used to: both lanes drain until empty, so no write is dropped.
-func drainTrafficWriter(adminQueue, bgQueue chan *trafficWriteRequest) {
+// Only entry into a callback spends a turn. Skip canceled requests from this
+// backlog without chasing refills. Shutdown instead counts every dequeue.
+func servePresenceTurn(queue <-chan *trafficWriteRequest, first *trafficWriteRequest) bool {
+	backlog := len(queue)
+	if first != nil && first.run() {
+		return true
+	}
+	for range backlog {
+		if (<-queue).run() {
+			return true
+		}
+	}
+	return false
+}
+
+func (req *trafficWriteRequest) run() bool {
+	req.done <- safeApply(req.apply)
+	return !req.skipped
+}
+
+func serveQueuedTrafficWrite(queue <-chan *trafficWriteRequest) bool {
+	select {
+	case req := <-queue:
+		req.run()
+		return true
+	default:
+		return false
+	}
+}
+
+func flushQueuedSubscriptionFetch(fetches *subscriptionFetchQueue) bool {
+	select {
+	case <-fetches.wake:
+		_ = safeApply(fetches.flush)
+		return true
+	default:
+		return false
+	}
+}
+
+// drainTrafficWriter finishes every request already queued on shutdown so no
+// admitted write or presence transition is dropped.
+func drainTrafficWriter(adminQueue, bgQueue, presence <-chan *trafficWriteRequest) {
 	for {
-		drained := false
-		select {
-		case req := <-adminQueue:
-			req.done <- safeApply(req.apply)
-			drained = true
-		default:
-		}
-		select {
-		case req := <-bgQueue:
-			req.done <- safeApply(req.apply)
-			drained = true
-		default:
-		}
-		if !drained {
+		admin := serveQueuedTrafficWrite(adminQueue)
+		published := serveQueuedTrafficWrite(presence)
+		accounted := serveQueuedTrafficWrite(bgQueue)
+		if !admin && !published && !accounted {
 			return
 		}
 	}
@@ -167,23 +269,61 @@ func drainTrafficWriter(adminQueue, bgQueue chan *trafficWriteRequest) {
 // remote node call would stall all traffic accounting for up to the remote
 // timeout. Apply runtime changes after this returns.
 func runSerializedTx(fn func(tx *gorm.DB) error) error {
-	return submitTrafficWrite(func() error {
+	return runSerializedTxThen(fn, nil)
+}
+
+// afterCommit runs on the writer in commit order and must not wait or perform I/O.
+func runSerializedTxThen(fn func(tx *gorm.DB) error, afterCommit func()) error {
+	return runSerializedTxContextThen(context.Background(), fn, afterCommit)
+}
+
+func runSerializedTxContextThen(ctx context.Context, fn func(tx *gorm.DB) error, afterCommit func()) error {
+	return submitTrafficWriteContext(ctx, func() error {
+		db := database.GetDB()
 		state := &serializedTx{}
-		err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := database.LockPostgresWriter(tx); err != nil {
+				return err
+			}
 			ctx := context.WithValue(tx.Statement.Context, serializedTxContextKey{}, state)
 			return fn(tx.WithContext(ctx))
 		})
 		if err == nil {
 			// Still on the writer, so no node merge runs between the commit and the lift.
 			withdrawClientTombstones(state.createdClientEmails...)
+			applySerializedTxSettingsCacheOps(db, state.settingsCacheOps)
+			if afterCommit != nil {
+				afterCommit()
+			}
 		}
 		return err
-	})
+	}, false)
 }
 
 // serializedTx carries what may only take effect once its transaction commits.
 type serializedTx struct {
 	createdClientEmails []string
+	settingsCacheOps    map[int]*fastSettingsIndex
+}
+
+func (s *serializedTx) stageSettingsCache(inboundId int, idx *fastSettingsIndex) {
+	if s == nil {
+		return
+	}
+	if s.settingsCacheOps == nil {
+		s.settingsCacheOps = make(map[int]*fastSettingsIndex)
+	}
+	s.settingsCacheOps[inboundId] = idx
+}
+
+func (s *serializedTx) markSettingsDirty(inboundId int) {
+	if s == nil {
+		return
+	}
+	if s.settingsCacheOps == nil {
+		s.settingsCacheOps = make(map[int]*fastSettingsIndex)
+	}
+	s.settingsCacheOps[inboundId] = nil
 }
 
 func serializedTxOf(tx *gorm.DB) *serializedTx {
@@ -225,46 +365,91 @@ func submitTrafficWriteBackground(fn func() error) error {
 }
 
 func submitTrafficWriteLane(fn func() error, background bool) error {
-	req := &trafficWriteRequest{apply: fn, done: make(chan error, 1)}
+	return submitTrafficWriteContext(context.Background(), fn, background)
+}
 
+func submitTrafficWriteContext(requestCtx context.Context, fn func() error, background bool) error {
+	lane := writerAdmin
+	if background {
+		lane = writerAccounting
+	}
+	return submitTrafficWriteOnLane(requestCtx, fn, lane)
+}
+
+func submitTrafficWriteOnLane(requestCtx context.Context, fn func() error, lane trafficWriteLane) error {
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
+	end, allowed := beginDatabaseWork(true)
+	if !allowed {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	var started atomic.Bool
+	req := &trafficWriteRequest{done: make(chan error, 1)}
+	req.apply = func() error {
+		if !started.CompareAndSwap(false, true) || requestCtx.Err() != nil {
+			req.skipped = true
+			return requestCtx.Err()
+		}
+		return fn()
+	}
+
+	queued, err := enqueueTrafficWrite(requestCtx, req, lane)
+	if err != nil {
+		return err
+	}
+	if !queued {
+		return safeApply(req.apply)
+	}
+	select {
+	case <-requestCtx.Done():
+		// A canceled queue entry cannot touch the DB after its restore admission ends.
+		if started.CompareAndSwap(false, true) {
+			return requestCtx.Err()
+		}
+	case err := <-req.done:
+		return err
+	}
+	return <-req.done
+}
+
+// enqueueTrafficWrite transfers the request only when it returns true.
+func enqueueTrafficWrite(ctx context.Context, req *trafficWriteRequest, lane trafficWriteLane) (bool, error) {
 	twMu.Lock()
 	queue := twAdminQueue
-	ctx := twCtx
-	done := twDone
-	if background {
+	switch lane {
+	case writerAccounting:
 		queue = twBgQueue
+	case writerPresence:
+		queue = twPresenceQueue
 	}
-	if queue == nil || ctx == nil || done == nil {
+	admission := twAdmission
+	if admission == nil {
 		twMu.Unlock()
-		return safeApply(fn)
+		return false, nil
 	}
-
 	select {
-	case <-ctx.Done():
+	case <-admission.closing:
 		twMu.Unlock()
-		return safeApply(fn)
+		return false, nil
 	default:
 	}
+	// Shutdown drains after all registered senders have left queue admission.
+	admission.pending.Add(1)
+	twMu.Unlock()
+	defer admission.pending.Done()
 
 	timer := time.NewTimer(trafficWriterSubmitTimeout)
 	defer timer.Stop()
 	select {
 	case queue <- req:
-		twMu.Unlock()
+		return true, nil
+	case <-admission.closing:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
 	case <-timer.C:
-		twMu.Unlock()
-		return errors.New("traffic writer queue full")
-	}
-
-	select {
-	case err := <-req.done:
-		return err
-	case <-done:
-		select {
-		case err := <-req.done:
-			return err
-		default:
-			return errors.New("traffic writer stopped before write completed")
-		}
+		return false, errors.New("traffic writer queue full")
 	}
 }

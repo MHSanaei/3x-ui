@@ -101,7 +101,7 @@ export default function ClientBulkAdjustModal({
       const result = await onSubmit(days, bytes, flowValue, limitHwid, adTag, externalLinks);
       if (!result) return;
       const ok = result.adjusted ?? 0;
-      const skipped = result.skipped?.length ?? 0;
+      const skipped = result.skippedCount ?? result.skipped?.length ?? 0;
       if (result.externalLinks) {
         const summary = t('pages.clients.toasts.bulkLinksAppended', {
           clients: ok,

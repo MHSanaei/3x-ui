@@ -115,6 +115,103 @@ formats** or **scoped to specific nodes**.
   private while clients connect through the CDN edge.
 </Callout>
 
+## Verify recovery from interrupted node sync
+
+Run fault tests on a disposable master and node. Give a synthetic client an
+inbound and a known traffic counter, then interrupt one snapshot reply and
+discard a delete reply after the node processes it. Keep the heartbeat path
+available. Check that the master retains the pending delete generation until it
+receives a verified response. A failed snapshot leaves its accounting baseline
+in place. After the next successful snapshot, compare the change with the
+known counter delta and confirm that replaying it adds no additional usage.
+
+On production systems, verify recovery with read-only observations:
+
+- Compare node heartbeat, the online observation time, and the last successful
+  accounting merge. Heartbeat availability and accounting freshness are
+  independent.
+- Warm and cold snapshot timeouts can earn a longer retry budget, capped at
+  30 seconds. Three sufficiently fast successful polls reduce the budget by one
+  step. Consistently slow successful polls keep their learned budget.
+- The master logs detailed failure timings at the first failure and at
+  power-of-two milestones. Use Debug logging to see sampled successful polls.
+  Match the trace ID across panels when the master reports
+  `server_sample=admitted`. An `unconfirmed` trace may have reached the slave
+  even if the master received no acknowledgement. The slave limits sampling to
+  one admitted trace per second.
+- Phase logs use `missing` for unmeasured values and `0` for measured values
+  that round down to zero. Connection acquisition includes connection reuse or
+  setup, and TTFB is elapsed request time. Body bytes are counted after
+  transparent decompression. SQL acquisition includes opening the snapshot
+  transaction, and materialization includes queries, row scans, and non-hash
+  builder work. Response write timing includes streaming compression, while
+  final gzip flush and kernel transfer are unmeasured.
+- Check the pending delete count and oldest age. A legacy receiver that only
+  confirms storage absence must be upgraded before it can verify runtime
+  cleanup. Healthy nodes should continue to sync while another node retries.
+- After recovery, confirm that the intended generation leaves the queue and
+  that online observations and counter baselines converge. Leave the queue
+  intact and perform fault injection on disposable panels.
+
+### Pending deletes from before an upgrade
+
+The master can recover a binding from the original local record ID when it
+still exists with the original email. When that evidence is gone and the node
+still has a record, the generation stays queued and is quarantined. Its next
+probe can verify that the client is absent without deleting the current record.
+The queue distinguishes `original_identity_unavailable`, `receiver_identity_mismatch`
+and `bound_peer_required`.
+
+Use backups or provisioning history to identify the original incarnation before
+changing desired state. If the original client is still provably the receiver's
+current record and should be removed, use the receiver's supported client
+management interface and let the master's next probe verify runtime absence.
+Keep any replacement that has a different incarnation. When an intended
+replacement belongs on this master, manage its attachment through the normal
+client workflow so the new desired state supersedes the old delete. A receiver
+without binding support must be upgraded before it can verify the queued
+operation. Keep the pending row and generation intact throughout recovery.
+
+A bound delete can also remove a runtime-only VLESS user whose live handler
+reports the bound email and UUID while the original receiver row still exists.
+The receiver rechecks the binding and desired attachments before touching the
+running core. A normal retry can reuse the original row if removal was interrupted.
+The receiver retains that row while a required restart, unavailable inventory, or
+settings-only membership blocks proof. It skips handlers that Xray explicitly
+identifies as lacking user management. Other inventory failures keep the generation pending.
+While a generation is pending, compatible peers still reconcile changed remarks
+on independently identified, managed inbounds. The receiver checks the inbound's
+tag and both stored and normalized client membership in the same database write.
+This path does not change credentials, endpoints, subscriptions' sort order, or
+the running core. Whole-inbound replacements, creates, and sweeps remain deferred
+on that receiver. Traffic snapshots, targeted mutations, and other nodes continue.
+The affected node reports `configDirty: true` in the master node API until its
+backlog settles. The master's `node traffic sync: reconcile for <node> failed`
+warning gives the reason for the retry while traffic collection continues. With
+an older receiver, an ambiguous tag, or an oversized backlog, automatic remark
+repair also waits.
+For an urgent unrelated structural edit, verify the exact inbound and its client
+memberships on the receiver, then apply the scoped edit there and reflect that
+intent on the master. Preserve the pending generation for verification.
+Runtime-only users whose identity cannot be established need operator verification.
+A database restore can lose or rewind the original evidence and requires the
+restore/replay precautions tracked in [#7391](https://github.com/MHSanaei/3x-ui/issues/7391).
+
+A replay with a saved receiver binding can remove local settings-only
+memberships when their stored credentials and creation identity match that
+binding. A verify-only replay leaves them intact. For `legacy_membership` or
+`runtime_remnant`, compare the receiver's desired state and runtime inventory
+for the affected inbound. Confirm the original incarnation before any repair
+and leave the generation pending if the evidence is incomplete.
+
+## Online presence and accounting
+
+New peers request scoped presence on the existing authenticated heartbeat with `X-3x-Node-Online: 1` after a lightweight status probe advertises support. Presence has its own deadline. A busy writer or transient read failure leaves the last validated observation intact until it ages out. A valid heartbeat can refresh online presence while a snapshot fetch or accounting merge is failing. Accounting failures continue to appear in the node sync diagnostics. Older peers continue to publish presence through the snapshot path.
+
+The heartbeat carries the age of each reporting host's sample, including when it is relayed through another node. The master checks the enrolled peer, move state and current memberships before attributing any online identities. An empty measured sample can report zero. Missing, expired or incomplete coverage remains distinguishable. An oversized report leaves the prior sample to age normally. Membership validation runs outside the writer. The final revision check and publication share the writer's ordering with membership edits.
+
+New snapshot consumers request `omitLastOnline=1` on compact fetches because they do not consume the duplicate last-online map. The response still carries every client counter and its last-online timestamp. Older consumers receive the original map.
+
 ## Related
 
 <Cards>

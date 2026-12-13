@@ -266,7 +266,9 @@ function buildOperation(ep, tag) {
           ...(ep.responseSchemaArrayNullable ? { nullable: true } : {}),
           items: ref,
         }
-      : ref;
+      : ep.responseSchemaNullable
+        ? { oneOf: [ref, { type: 'object', nullable: true, enum: [null] }] }
+        : ref;
     if (successExample === undefined) {
       successExample = { success: true, obj: ep.responseSchemaArray ? [obj] : obj };
     }
