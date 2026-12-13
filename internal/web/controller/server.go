@@ -16,6 +16,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -380,7 +381,26 @@ func (a *ServerController) dropDepletedSessions(c *gin.Context) {
 		jsonMsg(c, "", errors.New("depletion cutoff receiver identity mismatch"))
 		return
 	}
-	jsonMsg(c, "", a.serverService.ConfirmDepletionCutoff(payload.Emails))
+	err = a.serverService.ConfirmDepletionCutoffContext(c.Request.Context(), payload.Emails)
+	switch {
+	case errors.Is(err, service.ErrDepletionDesiredStatePending):
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"msg":     err.Error(),
+			"obj":     nil,
+			"code":    wirecodec.DepletionDesiredStatePendingCode,
+		})
+		return
+	case errors.Is(err, service.ErrDepletionReceiverBusy):
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"msg":     err.Error(),
+			"obj":     nil,
+			"code":    wirecodec.DepletionReceiverBusyCode,
+		})
+		return
+	}
+	jsonMsg(c, "", err)
 }
 
 // restartXrayService restarts the Xray service, or coalesces a remote depletion drop.
@@ -394,7 +414,16 @@ func (a *ServerController) restartXrayService(c *gin.Context) {
 		if fallback {
 			logger.Warningf("drop depleted xray sessions: %s; checking the full served roster", reason)
 		}
-		err := a.serverService.DropDepletedSessions(emails)
+		err := a.serverService.DropDepletedSessionsContext(c.Request.Context(), emails)
+		if errors.Is(err, service.ErrDepletionReceiverBusy) {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"msg":     err.Error(),
+				"obj":     nil,
+				"code":    wirecodec.DepletionReceiverBusyCode,
+			})
+			return
+		}
 		if err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.xray.restartError"), err)
 			websocket.BroadcastXrayState("error", err.Error())

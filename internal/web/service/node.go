@@ -781,6 +781,7 @@ func (s *NodeService) Delete(id int) error {
 		return err
 	}
 	clearNodeReplicaRetirementHint(id)
+	clearDeferredDepletionHint(id)
 	invalidateNodeHealthEnrollment(id)
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
