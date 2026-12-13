@@ -2,16 +2,34 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { HttpUtil } from '@/utils';
 import { keys } from '@/api/queryKeys';
-import type { SubBalancerFormValues } from '@/schemas/subBalancer';
+import type { SubBalancer, SubBalancerFormValues } from '@/schemas/subBalancer';
 
-// Deliberately urlencoded: Go binds inboundIds from repeated form keys; weights
-// go as one JSON string — gin cannot bind bracket-keyed maps from form bodies.
-function toWirePayload(values: SubBalancerFormValues): Record<string, unknown> {
-  const { memberWeights, ...rest } = values;
-  if (values.strategy === 'leastLoad' && memberWeights && Object.keys(memberWeights).length > 0) {
-    return { ...rest, memberWeights: JSON.stringify(memberWeights) };
-  }
-  return rest;
+// Weights and the observatory override go as one JSON string each, and every
+// key is decided on its own: the server replaces the whole row.
+export function toWirePayload(values: SubBalancerFormValues): Record<string, unknown> {
+  const { memberWeights, observatory, ...rest } = values;
+  const probing = values.strategy === 'leastPing' || values.strategy === 'leastLoad';
+  return {
+    ...rest,
+    ...(probing && observatory ? { observatory: JSON.stringify(observatory) } : {}),
+    ...(values.strategy === 'leastLoad' && memberWeights && Object.keys(memberWeights).length > 0
+      ? { memberWeights: JSON.stringify(memberWeights) }
+      : {}),
+  };
+}
+
+// Toggling goes through the same full-row update as the form: whatever it
+// leaves out is cleared on the server.
+export function togglePayload(balancer: SubBalancer): SubBalancerFormValues {
+  return {
+    remark: balancer.remark,
+    strategy: balancer.strategy,
+    inboundIds: balancer.inboundIds,
+    memberWeights: balancer.memberWeights ?? undefined,
+    observatory: balancer.observatory ?? undefined,
+    sortOrder: balancer.sortOrder,
+    enabled: !balancer.enabled,
+  };
 }
 
 export function useSubBalancerMutations() {

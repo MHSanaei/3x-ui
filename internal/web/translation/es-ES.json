@@ -1823,6 +1823,11 @@
         "errInboundsRequired": "Selecciona al menos un inbound",
         "errSortOrder": "El orden debe ser un número entero ≥ 1",
         "errWeightPositive": "Los pesos deben ser mayores que 0",
+        "observatoryOverride": "Invalidar la configuración de sondeo",
+        "observatoryOverrideHelp": "Solo para Menor ping / Menor carga: reemplaza los parámetros de sondeo globales del panel (pestaña Observatorio) para este balanceador. Deja un campo vacío para mantener el valor del panel. El marcador de posición muestra el valor en uso.",
+        "errObservatoryDestination": "La URL de sondeo debe ser una URL http(s) absoluta",
+        "errObservatoryInterval": "El intervalo de probe debe ser una duración de al menos 60s, p. ej. 1m",
+        "errObservatorySampling": "El muestreo debe ser un número entero entre 1 y 1000",
         "toasts": {
           "list": "No se pudieron listar los balanceadores de suscripción",
           "create": "No se pudo crear el balanceador de suscripción",

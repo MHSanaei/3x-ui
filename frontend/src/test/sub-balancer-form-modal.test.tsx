@@ -84,6 +84,23 @@ function weightInputs(): HTMLInputElement[] {
   );
 }
 
+function observatorySection(): Element | null {
+  return document.querySelector('.sub-balancer-observatory');
+}
+
+function overrideSwitch(): HTMLElement {
+  const toggle = observatorySection()?.querySelector('.ant-switch');
+  if (!toggle) throw new Error('Override switch not found');
+  return toggle as HTMLElement;
+}
+
+// destination, interval, sampling
+function observatoryInputs(): HTMLInputElement[] {
+  return Array.from(
+    observatorySection()?.querySelectorAll<HTMLInputElement>('input:not([role="switch"])') ?? [],
+  );
+}
+
 describe('SubBalancerFormModal', () => {
   it('shows no validation errors when freshly opened in add mode', () => {
     renderModal(null);
@@ -204,5 +221,155 @@ describe('SubBalancerFormModal', () => {
     });
     await waitFor(() => expect(weightInputs()).toHaveLength(1));
     expect(weightInputs()[0].value).toBe('1.5');
+  });
+
+  // The override targets a burst observatory, which only the probing strategies carry.
+  it('shows the override section only for probing strategies', async () => {
+    renderModal(null);
+    expect(document.querySelector('.sub-balancer-observatory')).toBeNull();
+
+    selectStrategy('Least ping');
+    await waitFor(() => expect(document.querySelector('.sub-balancer-observatory')).not.toBeNull());
+
+    selectStrategy('Round robin');
+    await waitFor(() => expect(document.querySelector('.sub-balancer-observatory')).toBeNull());
+  });
+
+  it('submits the observatory override for a probing strategy', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least ping');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+
+    fireEvent.change(observatoryInputs()[0], { target: { value: 'http://own.example/204' } });
+    fireEvent.change(observatoryInputs()[1], { target: { value: '2m' } });
+    fireEvent.change(observatoryInputs()[2], { target: { value: '3' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        strategy: 'leastPing',
+        observatory: { destination: 'http://own.example/204', interval: '2m', sampling: 3 },
+      }),
+    );
+  });
+
+  // A left-open member means "keep the panel value"; none set means no override at all.
+  it('sends only the filled override members and none when all are empty', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least load');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.change(observatoryInputs()[1], { target: { value: '1m30s' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenLastCalledWith(
+      expect.objectContaining({ observatory: { interval: '1m30s' } }),
+    );
+
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(0));
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(2));
+    expect(onConfirm).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ observatory: expect.anything() }),
+    );
+  });
+
+  // The switch on with nothing typed is still "no override".
+  it('sends no observatory key when the override is on but every member is empty', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least ping');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    const values = onConfirm.mock.calls[0][0];
+    expect(values).not.toHaveProperty('observatory');
+  });
+
+  // xray reads the count into an int32: the field caps it instead of letting an
+  // oversized value through.
+  it('caps the override sampling at the field maximum', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least ping');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.change(observatoryInputs()[2], { target: { value: '4294967296' } });
+    fireEvent.blur(observatoryInputs()[2]);
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ observatory: { sampling: 1000 } }),
+    );
+  });
+
+  it('rejects a sub-minute override interval without confirming', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least ping');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.change(observatoryInputs()[0], { target: { value: 'ftp://probe.example/204' } });
+    fireEvent.change(observatoryInputs()[1], { target: { value: '30s' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(erroredItemCount()).toBe(2));
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('seeds the stored override when editing', async () => {
+    const { onConfirm } = renderModal({
+      id: 10,
+      remark: 'existing',
+      strategy: 'leastPing',
+      inboundIds: [2],
+      observatory: { destination: 'http://own.example/204', sampling: 4 },
+      sortOrder: 1,
+      enabled: true,
+    });
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    expect(observatoryInputs().map((i) => i.value)).toEqual(['http://own.example/204', '', '4']);
+
+    fireEvent.change(observatoryInputs()[1], { target: { value: '5m' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observatory: { destination: 'http://own.example/204', interval: '5m', sampling: 4 },
+      }),
+    );
+  });
+
+  // Same as weights: the server rejects an override on any other strategy.
+  it('omits a stored override when the balancer is saved with a non-probing strategy', async () => {
+    const { onConfirm } = renderModal({
+      id: 11,
+      remark: 'existing',
+      strategy: 'random',
+      inboundIds: [2],
+      observatory: { interval: '5m' },
+      sortOrder: 1,
+      enabled: true,
+    });
+    expect(document.querySelector('.sub-balancer-observatory')).toBeNull();
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ observatory: expect.anything() }),
+    );
   });
 });

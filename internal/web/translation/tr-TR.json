@@ -1823,6 +1823,11 @@
         "errInboundsRequired": "En az bir inbound seçin",
         "errSortOrder": "Sıra 1 veya daha büyük bir tam sayı olmalı",
         "errWeightPositive": "Ağırlıklar 0’dan büyük olmalıdır",
+        "observatoryOverride": "Probe ayarlarını geçersiz kıl",
+        "observatoryOverrideHelp": "Yalnızca En düşük ping / En düşük yük içindir: bu yük dengeleyici için panel genelindeki probe parametrelerini (Gözlemci sekmesi) değiştirir. Panel değerini korumak için alanı boş bırakın. Yer tutucu, kullanılan değeri gösterir.",
+        "errObservatoryDestination": "Probe URL'si mutlak bir http(s) URL'si olmalıdır",
+        "errObservatoryInterval": "Probe aralığı en az 60s olmalıdır, örn. 1m",
+        "errObservatorySampling": "Örnekleme 1 ile 1000 arasında bir tam sayı olmalıdır",
         "toasts": {
           "list": "Abonelik dengeleyicileri listelenemedi",
           "create": "Abonelik dengeleyicisi oluşturulamadı",

@@ -1823,6 +1823,11 @@
         "errInboundsRequired": "Selecione ao menos um inbound",
         "errSortOrder": "A ordem deve ser um inteiro ≥ 1",
         "errWeightPositive": "Os pesos devem ser maiores que 0",
+        "observatoryOverride": "Substituir configurações de probe",
+        "observatoryOverrideHelp": "Apenas para Menor ping / Menor carga: substitui os parâmetros de probe globais do painel (aba Observatório) para este balanceador. Deixe um campo vazio para manter o valor do painel. O espaço reservado mostra o valor em uso.",
+        "errObservatoryDestination": "A URL de probe deve ser uma URL http(s) absoluta",
+        "errObservatoryInterval": "O intervalo de probe deve ser uma duração de pelo menos 60s, ex.: 1m",
+        "errObservatorySampling": "A amostragem deve ser um número inteiro de 1 a 1000",
         "toasts": {
           "list": "Falha ao listar os balanceadores de assinatura",
           "create": "Falha ao criar o balanceador de assinatura",

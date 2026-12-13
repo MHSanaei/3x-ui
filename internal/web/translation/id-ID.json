@@ -1823,6 +1823,11 @@
         "errInboundsRequired": "Pilih minimal satu inbound",
         "errSortOrder": "Urutan harus bilangan bulat ≥ 1",
         "errWeightPositive": "Bobot harus lebih besar dari 0",
+        "observatoryOverride": "Ambil alih pengaturan probe",
+        "observatoryOverrideHelp": "Hanya untuk Ping terendah / Beban terendah: mengganti parameter probe seluruh panel (tab Observatory) untuk balancer ini. Biarkan kolom kosong untuk memakai nilai panel. Placeholder menampilkan nilai yang dipakai.",
+        "errObservatoryDestination": "URL probe harus berupa URL http(s) absolut",
+        "errObservatoryInterval": "Interval probe harus berupa durasi minimal 60s, mis. 1m",
+        "errObservatorySampling": "Pengambilan sampel harus berupa bilangan bulat dari 1 sampai 1000",
         "toasts": {
           "list": "Gagal menampilkan daftar penyeimbang langganan",
           "create": "Gagal membuat penyeimbang langganan",

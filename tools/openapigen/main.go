@@ -42,6 +42,7 @@ func run(root, outDir string) error {
 				"InboundFallback",
 				"Host",
 				"SubBalancer",
+				"SubBalancerObservatory",
 				"ClientTrafficWindow",
 				"ClientChangeLog",
 			),

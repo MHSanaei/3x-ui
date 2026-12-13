@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -369,27 +368,35 @@ const (
 // subBalancerObservatoryConfig is the panel-wide burstObservatory ping config
 // emitted into every client-side balancer doc (subJsonObservatory setting).
 type subBalancerObservatoryConfig struct {
-	Destination  string `json:"destination"`
+	observatoryProbe
 	Connectivity string `json:"connectivity"`
-	Interval     string `json:"interval"`
-	Sampling     int    `json:"sampling"`
 	Timeout      string `json:"timeout"`
 	HTTPMethod   string `json:"httpMethod"`
 }
 
+// observatoryProbe is the per-balancer override subset of the ping config; an
+// empty member keeps the value of the layer below it.
+type observatoryProbe struct {
+	Destination string `json:"destination"`
+	Interval    string `json:"interval"`
+	Sampling    int    `json:"sampling"`
+}
+
 func defaultSubBalancerObservatoryConfig() subBalancerObservatoryConfig {
 	return subBalancerObservatoryConfig{
-		Destination:  subBalancerProbeURL,
+		observatoryProbe: observatoryProbe{
+			Destination: subBalancerProbeURL,
+			Interval:    "1m",
+			Sampling:    2,
+		},
 		Connectivity: "",
-		Interval:     "1m",
-		Sampling:     2,
 		Timeout:      "5s",
 		HTTPMethod:   "HEAD",
 	}
 }
 
-// SetObservatoryConfig overrides defaults from the panel JSON setting. An empty
-// cfg keeps all defaults; invalid values fall back with a warning, never panic.
+// SetObservatoryConfig overrides defaults from the panel JSON setting: empty
+// keeps defaults, invalid values fall back, with the historical lax checks.
 func (s *SubJsonService) SetObservatoryConfig(cfg string) {
 	s.observatory = defaultSubBalancerObservatoryConfig()
 	if cfg == "" {
@@ -401,14 +408,14 @@ func (s *SubJsonService) SetObservatoryConfig(cfg string) {
 		return
 	}
 	if parsed.Destination != "" {
-		if validProbeURL(parsed.Destination) {
+		if service.ValidProbeURL(parsed.Destination, false) {
 			s.observatory.Destination = parsed.Destination
 		} else {
 			logger.Warningf("subJsonObservatory: invalid destination %q, keeping default %q", parsed.Destination, s.observatory.Destination)
 		}
 	}
 	if parsed.Connectivity != "" {
-		if validProbeURL(parsed.Connectivity) {
+		if service.ValidProbeURL(parsed.Connectivity, false) {
 			s.observatory.Connectivity = parsed.Connectivity
 		} else {
 			logger.Warningf("subJsonObservatory: invalid connectivity %q, keeping default (skip)", parsed.Connectivity)
@@ -436,18 +443,76 @@ func (s *SubJsonService) SetObservatoryConfig(cfg string) {
 	}
 }
 
-// validProbeURL accepts only absolute http(s) URLs so a malformed probe or
-// connectivity value can't slip into the emitted burstObservatory.
-func validProbeURL(s string) bool {
-	u, err := url.Parse(s)
-	if err != nil || u == nil {
-		return false
+// applyObservatoryOverride writes every valid non-empty field of probe over
+// base; a stored invalid field keeps the panel value and warns once.
+func applyObservatoryOverride(base *subBalancerObservatoryConfig, probe observatoryProbe, source string, warn func(string, ...any)) {
+	if probe.Destination != "" {
+		if service.ValidProbeURL(probe.Destination, true) {
+			base.Destination = probe.Destination
+		} else {
+			warn("%s: invalid destination %q, keeping %q", source, probe.Destination, base.Destination)
+		}
 	}
-	return u.Scheme == "http" || u.Scheme == "https"
+	if probe.Interval != "" {
+		if service.ValidSubBalancerObservatoryInterval(probe.Interval) {
+			base.Interval = probe.Interval
+		} else {
+			warn("%s: invalid interval %q, keeping %q", source, probe.Interval, base.Interval)
+		}
+	}
+	if probe.Sampling != 0 && !service.ValidSubBalancerObservatorySampling(probe.Sampling) {
+		warn("%s: invalid sampling %d, keeping %d", source, probe.Sampling, base.Sampling)
+	} else if probe.Sampling > 0 {
+		base.Sampling = probe.Sampling
+	}
 }
 
-func (s *SubJsonService) balancerObservatory(prefix string) map[string]any {
+// Warning lines already logged per balancer, so a subscription fetch does not
+// repeat them; a balancer whose override renders clean drops out.
+var invalidOverrideWarned = struct {
+	sync.Mutex
+	seen map[int]map[string]struct{}
+}{seen: map[int]map[string]struct{}{}}
+
+func warnInvalidOverride(balancer *model.SubBalancer) func(string, ...any) {
+	return func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		invalidOverrideWarned.Lock()
+		if invalidOverrideWarned.seen[balancer.Id] == nil {
+			invalidOverrideWarned.seen[balancer.Id] = map[string]struct{}{}
+		}
+		_, already := invalidOverrideWarned.seen[balancer.Id][line]
+		invalidOverrideWarned.seen[balancer.Id][line] = struct{}{}
+		invalidOverrideWarned.Unlock()
+		if !already {
+			logger.Warning(line)
+		}
+	}
+}
+
+// forgetInvalidOverrideWarnings lets a balancer whose override renders clean
+// warn again if it is later stored broken once more.
+func forgetInvalidOverrideWarnings(balancer *model.SubBalancer) {
+	invalidOverrideWarned.Lock()
+	delete(invalidOverrideWarned.seen, balancer.Id)
+	invalidOverrideWarned.Unlock()
+}
+
+// balancerObservatory is the burst observatory of one balancer: the panel
+// config under its override; a stored invalid field keeps the panel value.
+func (s *SubJsonService) balancerObservatory(prefix string, balancer *model.SubBalancer) map[string]any {
 	o := s.observatory
+	override := balancer.Observatory
+	if override == nil {
+		forgetInvalidOverrideWarnings(balancer)
+	} else {
+		applyObservatoryOverride(&o, observatoryProbe{
+			Destination: override.Destination,
+			Interval:    override.Interval,
+			Sampling:    override.Sampling,
+		}, fmt.Sprintf("balancer %q (#%d) observatory", balancer.Remark, balancer.Id),
+			warnInvalidOverride(balancer))
+	}
 	return map[string]any{
 		"subjectSelector": []string{prefix},
 		"pingConfig": map[string]any{
@@ -721,7 +786,7 @@ func (s *SubJsonService) buildBalancerConfig(balancer *model.SubBalancer, entrie
 	// leastPing/leastLoad require a burst observatory (Xray refuses to start
 	// them without one); fallbackTag above covers the probe-outage case.
 	if isObservatory {
-		newConfigJson["burstObservatory"] = s.balancerObservatory(prefix)
+		newConfigJson["burstObservatory"] = s.balancerObservatory(prefix, balancer)
 	}
 
 	config, _ := json.MarshalIndent(newConfigJson, "", "  ")

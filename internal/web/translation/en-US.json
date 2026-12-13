@@ -1950,6 +1950,11 @@
         "errInboundsRequired": "Select at least one inbound",
         "errSortOrder": "Order must be a whole number ≥ 1",
         "errWeightPositive": "Weights must be greater than 0",
+        "observatoryOverride": "Override probe settings",
+        "observatoryOverrideHelp": "Only for Least ping / Least load: replace the panel-wide probe parameters (Observatory tab) for this balancer. Leave a field empty to keep the panel value. The placeholder shows the value in use.",
+        "errObservatoryDestination": "Probe URL must be an absolute http(s) URL",
+        "errObservatoryInterval": "Probe interval must be a duration of at least 60s, e.g. 1m",
+        "errObservatorySampling": "Sampling must be a whole number from 1 to 1000",
         "toasts": {
           "list": "Failed to list subscription balancers",
           "create": "Failed to create subscription balancer",

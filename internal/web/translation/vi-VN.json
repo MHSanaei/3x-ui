@@ -1823,6 +1823,11 @@
         "errInboundsRequired": "Chọn ít nhất một inbound",
         "errSortOrder": "Thứ tự phải là số nguyên ≥ 1",
         "errWeightPositive": "Trọng số phải lớn hơn 0",
+        "observatoryOverride": "Ghi đè cài đặt thăm dò",
+        "observatoryOverrideHelp": "Chỉ dành cho Ping thấp nhất / Tải thấp nhất: thay thế tham số thăm dò toàn panel (tab Observatory) cho bộ cân bằng này. Để trống trường để giữ giá trị của panel. Văn bản gợi ý hiển thị giá trị đang dùng.",
+        "errObservatoryDestination": "URL thăm dò phải là URL http(s) tuyệt đối",
+        "errObservatoryInterval": "Khoảng thời gian thăm dò phải tối thiểu 60s, ví dụ 1m",
+        "errObservatorySampling": "Lấy mẫu phải là số nguyên từ 1 đến 1000",
         "toasts": {
           "list": "Không thể liệt kê các bộ cân bằng đăng ký",
           "create": "Không thể tạo bộ cân bằng đăng ký",

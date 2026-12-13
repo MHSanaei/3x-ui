@@ -181,6 +181,13 @@ const subBalancerBodyParams: EndpointParam[] = [
     optional: true,
   },
   {
+    name: 'observatory',
+    in: 'body (form)',
+    type: 'object',
+    desc: 'leastPing/leastLoad only: JSON object overriding the panel-wide probe for this balancer, e.g. {"destination":"https://www.google.com/generate_204","interval":"1m","sampling":3}. Omitted or empty members keep the panel value; rejected for other strategies.',
+    optional: true,
+  },
+  {
     name: 'sortOrder',
     in: 'body (form)',
     type: 'integer',
@@ -3734,7 +3741,7 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/sub-balancers/:id',
         summary:
-          'Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights clears stored weights, while omitting enabled keeps its current value.',
+          'Update a balancer by id. Accepts the same form fields as create (full-row update); omitting memberWeights or observatory clears their stored values, while omitting enabled keeps its current value.',
         params: [
           { name: 'id', in: 'path', type: 'integer', desc: 'Balancer id.' },
           ...subBalancerBodyParams,

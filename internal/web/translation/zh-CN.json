@@ -1823,6 +1823,11 @@
         "errInboundsRequired": "请至少选择一个入站",
         "errSortOrder": "顺序必须为不小于 1 的整数",
         "errWeightPositive": "权重必须大于 0",
+        "observatoryOverride": "覆盖探测设置",
+        "observatoryOverrideHelp": "仅用于最低延迟 / 最小负载:为此均衡器替换面板级的探测参数(“观测器”选项卡)。留空表示沿用面板值,占位符显示当前生效值。",
+        "errObservatoryDestination": "探测 URL 必须是绝对的 http(s) URL",
+        "errObservatoryInterval": "探活间隔必须是不少于 60s 的时长,例如 1m",
+        "errObservatorySampling": "采样次数必须是 1 到 1000 的整数",
         "toasts": {
           "list": "列出订阅均衡器失败",
           "create": "创建订阅均衡器失败",

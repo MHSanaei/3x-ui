@@ -1950,6 +1950,11 @@
         "errInboundsRequired": "Vyberte aspoň jeden vstup",
         "errSortOrder": "Poradie musí byť celé číslo ≥ 1",
         "errWeightPositive": "Váhy musia byť väčšie ako 0",
+        "observatoryOverride": "Prepísať nastavenia sondy",
+        "observatoryOverrideHelp": "Iba pre Najnižšiu odozvu / Najnižšiu záťaž: nahradí pre tento balancer celopanelové parametre sondy (karta Kontrola dostupnosti). Pole nechajte prázdne, ak chcete ponechať hodnotu panela. Zástupný text zobrazuje aktuálne používanú hodnotu.",
+        "errObservatoryDestination": "URL sondy musí byť absolútna http(s) adresa",
+        "errObservatoryInterval": "Interval kontrol musí byť trvanie aspoň 60s, napr. 1m",
+        "errObservatorySampling": "Vzorkovanie musí byť celé číslo od 1 do 1000",
         "toasts": {
           "list": "Nepodarilo sa načítať vyvažovanie odberov",
           "create": "Nepodarilo sa vytvoriť vyvažovanie odberu",
