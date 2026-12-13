@@ -1,4 +1,4 @@
-.action-buttons {
+.inbound-row-actions {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -15,18 +15,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-.row-action-trigger {
+.inbound-card .row-action-trigger {
   font-size: 20px;
-  cursor: pointer;
 }
 
-.client-email-list {
+.client-badge-emails {
   max-height: 200px;
   overflow-y: auto;
   min-width: 150px;
 }
 
-.client-email-list > div {
+.client-badge-emails > div {
   padding: 2px 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
