@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,18 +24,53 @@ func waitForTestProcessAPIPort(t *testing.T, proc *xray.Process, port int) {
 	if port <= 0 {
 		return
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if sockets, err := xray.ProcessListeningSockets(proc.PID()); err == nil {
+	done := proc.Done()
+	deadline := time.NewTimer(xrayStartupReadinessTimeout)
+	defer deadline.Stop()
+	delay := xrayStartupPollInitial
+	var lastErr error
+	diag := func() string {
+		res := sanitizeXrayDiagnostic(proc.GetResult())
+		var pErr, oErr string
+		if err := proc.GetErr(); err != nil {
+			pErr = sanitizeXrayDiagnostic(err.Error())
+		}
+		if lastErr != nil {
+			oErr = sanitizeXrayDiagnostic(lastErr.Error())
+		}
+		return fmt.Sprintf("result=%q err=%q ownershipErr=%q", res, pErr, oErr)
+	}
+	for {
+		select {
+		case <-done:
+			t.Fatalf("fake core (pid=%d) exited before binding TCP API port %d (%s)", proc.PID(), port, diag())
+		case <-deadline.C:
+			t.Fatalf("fake core (pid=%d) did not bind TCP API port %d (%s)", proc.PID(), port, diag())
+		default:
+		}
+		sockets, err := xray.ProcessListeningSockets(proc.PID())
+		if err == nil {
 			for _, s := range sockets {
-				if s.Listening && int(s.LocalPort) == port {
+				if s.Listening && (s.Network == "tcp" || s.Network == "tcp6") && int(s.LocalPort) == port {
 					return
 				}
 			}
+			lastErr = nil
+		} else {
+			lastErr = err
 		}
-		time.Sleep(10 * time.Millisecond)
+		poll := time.NewTimer(delay)
+		select {
+		case <-done:
+			poll.Stop()
+			t.Fatalf("fake core (pid=%d) exited before binding TCP API port %d (%s)", proc.PID(), port, diag())
+		case <-deadline.C:
+			poll.Stop()
+			t.Fatalf("fake core (pid=%d) did not bind TCP API port %d (%s)", proc.PID(), port, diag())
+		case <-poll.C:
+		}
+		delay = min(delay*2, xrayStartupPollMax)
 	}
-	t.Fatalf("fake core (pid=%d) did not bind API port %d", proc.PID(), port)
 }
 
 type stubXrayStatsServer struct {
@@ -104,6 +140,7 @@ func TestXrayServiceAPIMutexConcurrentCallsRaceFree(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatalf("proc.Start: %v", err)
 	}
+	t.Cleanup(func() { _ = proc.Stop() })
 	waitForTestProcessAPIPort(t, proc, port)
 	restore := SetXrayProcessForTest(proc)
 	t.Cleanup(func() {
@@ -112,7 +149,6 @@ func TestXrayServiceAPIMutexConcurrentCallsRaceFree(t *testing.T) {
 			balancerOverrides = balancerOverrideSet{}
 		}
 		lock.Unlock()
-		_ = proc.Stop()
 		restore()
 	})
 
@@ -196,6 +232,7 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 	if err := proc.Start(); err != nil {
 		t.Fatalf("proc.Start: %v", err)
 	}
+	t.Cleanup(func() { _ = proc.Stop() })
 	waitForTestProcessAPIPort(t, proc, port)
 	restore := SetXrayProcessForTest(proc)
 	t.Cleanup(func() {
@@ -204,7 +241,6 @@ func TestGetBalancersStatusStallDoesNotBlockOverrideBalancer(t *testing.T) {
 			balancerOverrides = balancerOverrideSet{}
 		}
 		lock.Unlock()
-		_ = proc.Stop()
 		restore()
 	})
 	// LIFO cleanup: release any stalled RPC first so lifecycle teardown cannot wait on it.
