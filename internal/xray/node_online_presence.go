@@ -1,7 +1,6 @@
 package xray
 
 import (
-	"slices"
 	"time"
 )
 
@@ -148,7 +147,12 @@ func (p *Process) NodeOnlineReport(guid string, now time.Time, graceMs int64) No
 	}
 	ms := now.UnixMilli()
 	if p.hasFreshXrayOnlineSample(ms, graceMs) {
-		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-p.localXraySampleAt), Emails: slices.Clone(p.onlineClients), Coverage: true, Active: slices.Clone(p.localActiveInbounds)}
+		hosts[guid] = NodeOnlineHost{
+			AgeMs:    max(0, ms-p.localXraySampleAt),
+			Emails:   liveOnlineKeys(p.onlineClients, p.localLastOnline, p.localOnlineMinAt, ms, graceMs),
+			Coverage: true,
+			Active:   liveOnlineKeys(p.localActiveInbounds, p.localInboundLastActive, p.localInboundMinAt, ms, graceMs),
+		}
 	} else if tags := recentOnlineObservations(p.localSidecarInboundLastActive, ms, graceMs); len(tags) > 0 {
 		oldest := ms
 		for _, tag := range tags {
@@ -158,7 +162,7 @@ func (p *Process) NodeOnlineReport(guid string, now time.Time, graceMs int64) No
 		for _, email := range emails {
 			oldest = min(oldest, p.localSidecarLastOnline[email])
 		}
-		hosts[guid] = NodeOnlineHost{AgeMs: ms - oldest, Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
+		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-oldest), Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
 	}
 	return NodeOnlineReport{Hosts: hosts}
 }
