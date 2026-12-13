@@ -1,14 +1,35 @@
 package service
 
 import (
-	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
-	"time"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+)
+
+const (
+	maxInboundTagLength    = 128
+	xrayTemplateSettingKey = "xrayTemplateConfig"
+
+	inboundTagReasonBlank           = "blank"
+	inboundTagReasonTooLong         = "too-long"
+	inboundTagReasonInUse           = "in-use"
+	inboundTagReasonNodeUnsupported = "node-unsupported"
+)
+
+var (
+	ErrInboundTagNodeUnsupported = errors.New("inbound tag rename is only available for inbounds hosted on this panel")
+	ErrInboundTagStale           = errors.New("inbound tag changed since it was loaded")
+	ErrInboundTagBlank           = errors.New("inbound tag cannot be blank")
+	ErrInboundTagTooLong         = errors.New("inbound tag is too long")
+	ErrInboundTagInUse           = errors.New("inbound tag is already in use")
 )
 
 // InboundTagChangeCheck reports whether a tag change is usable and what the
@@ -20,167 +41,208 @@ type InboundTagChangeCheck struct {
 	// RoutingRefs counts rules on this panel that reference the current tag.
 	// A rename rewrites every one of them.
 	RoutingRefs int `json:"routingRefs" example:"2"`
-	// NodeTagConflict reports a same-name inbound on the hosting node once the
-	// new tag's n<nodeID>- prefix is stripped.
-	NodeTagConflict bool `json:"nodeTagConflict" example:"false"`
+	// LoopbackRefs counts loopback outbounds whose inboundTag is the current tag.
+	LoopbackRefs int `json:"loopbackRefs" example:"1"`
+}
+
+type inboundTagMeta struct {
+	Id     int    `gorm:"column:id"`
+	UserId int    `gorm:"column:user_id"`
+	Tag    string `gorm:"column:tag"`
+	NodeID *int   `gorm:"column:node_id"`
+	Enable bool   `gorm:"column:enable"`
 }
 
 // CheckTagChange validates a prospective tag change without touching anything.
 // The caller supplies the target exactly as the panel would store it.
 func (s *InboundService) CheckTagChange(userID, inboundID int, newTag string) (*InboundTagChangeCheck, error) {
-	check := &InboundTagChangeCheck{}
-	inbound, err := s.GetInboundDetail(inboundID)
+	meta, err := getInboundTagMeta(database.GetDB(), inboundID)
 	if err != nil {
 		return nil, err
 	}
-	if inbound.UserId != userID {
+	if meta.UserId != userID {
 		return nil, fmt.Errorf("inbound %d not found", inboundID)
 	}
-	newTag = strings.TrimSpace(newTag)
-	if newTag == "" {
-		check.Reason = "blank"
-		return check, nil
+	if meta.NodeID != nil {
+		return &InboundTagChangeCheck{Reason: inboundTagReasonNodeUnsupported}, nil
 	}
-	if len(newTag) > 128 {
-		check.Reason = "too-long"
-		return check, nil
+	newTag, reason := normalizeInboundTag(newTag)
+	if reason != "" {
+		return &InboundTagChangeCheck{Reason: reason}, nil
 	}
 
-	refs, err := s.countRoutingRuleRefs(inbound.Tag)
+	template, err := (&SettingService{}).GetXrayConfigTemplate()
 	if err != nil {
 		return nil, err
 	}
-	check.RoutingRefs = refs
-
-	if newTag == inbound.Tag {
+	check := &InboundTagChangeCheck{}
+	check.RoutingRefs, check.LoopbackRefs, err = inboundTagRefCounts(template, meta.Tag)
+	if err != nil {
+		return nil, err
+	}
+	if newTag == meta.Tag {
 		check.Unchanged = true
 		check.Valid = true
 		return check, nil
 	}
-
-	taken, err := s.tagExists(newTag, inboundID)
+	taken, err := tagExistsOn(database.GetDB(), newTag, inboundID, template)
 	if err != nil {
 		return nil, err
 	}
 	if taken {
-		check.Reason = "in-use"
+		check.Reason = inboundTagReasonInUse
 		return check, nil
-	}
-
-	if inbound.NodeID != nil {
-		nodeID := *inbound.NodeID
-		// The node's tag list always reports the bare name this inbound already
-		// carries; exclude it so keeping the bare part is not a self-conflict.
-		selfBare := inbound.Tag
-		if stripped, ok := strings.CutPrefix(inbound.Tag, nodeTagPrefix(&nodeID)); ok {
-			selfBare = stripped
-		}
-		conflict, err := s.nodeTagConflict(nodeID, newTag, selfBare)
-		if err != nil {
-			// An unreachable node cannot prove the tag is free.
-			check.Reason = "node-unreachable"
-			return check, nil
-		}
-		if conflict {
-			check.NodeTagConflict = true
-			check.Reason = "node-tag-conflict"
-			return check, nil
-		}
 	}
 
 	check.Valid = true
 	return check, nil
 }
 
-// countRoutingRuleRefs counts rules referencing tag so the rename preview can
-// say how much will be rewritten.
-func (s *InboundService) countRoutingRuleRefs(tag string) (int, error) {
-	if tag == "" {
-		return 0, nil
-	}
-	template, err := (&SettingService{}).GetXrayConfigTemplate()
-	if err != nil {
-		return 0, err
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal([]byte(UnwrapXrayTemplateConfig(template)), &cfg); err != nil {
-		return 0, err
-	}
-	refs := 0
-	for _, rule := range routingRulesFromCfg(cfg) {
-		for _, t := range readInboundTags(rule["inboundTag"]) {
-			if t == tag {
-				refs++
-				break
-			}
-		}
-	}
-	return refs, nil
-}
-
-// nodeTagConflict checks the hosting node's tags for a collision with bare,
-// the name Xray on that node would carry after the central prefix is stripped.
-func (s *InboundService) nodeTagConflict(nodeID int, newTag, selfBare string) (bool, error) {
-	nodeService := &NodeService{}
-	node, err := nodeService.GetById(nodeID)
-	if err != nil {
-		return false, err
-	}
-	if err := nodeService.normalize(node); err != nil {
-		return false, err
-	}
-	prefix := nodeTagPrefix(&nodeID)
-	bare := newTag
-	if stripped, ok := strings.CutPrefix(newTag, prefix); ok {
-		bare = stripped
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+// ChangeInboundTag renames one local inbound and its template references in a
+// serialized transaction, touching only the tag column and template refs.
+func (s *InboundService) ChangeInboundTag(userID, inboundID int, expectedOldTag, newTag string) (bool, error) {
+	newTag, reason := normalizeInboundTag(newTag)
 	var (
-		conflict  bool
-		remoteErr error
+		stored          inboundTagMeta
+		changed         bool
+		needRestart     bool
+		templateChanged bool
 	)
-	nodeService.withOutboundBridge(nodeID, node.OutboundTag, func(proxyURL string) {
-		remote := runtime.NewRemote(node, staticEgressResolver(proxyURL))
-		tags, err := remote.ListRemoteTags(ctx)
-		if err != nil {
-			remoteErr = err
-			return
+	err := runSerializedTx(func(tx *gorm.DB) error {
+		if err := tx.Table("inbounds").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "user_id", "tag", "node_id", "enable").
+			Where("id = ?", inboundID).First(&stored).Error; err != nil {
+			return err
 		}
-		for _, t := range tags {
-			if t != selfBare && (t == newTag || t == bare) {
-				conflict = true
-				return
-			}
+		if stored.UserId != userID {
+			return fmt.Errorf("inbound %d not found", inboundID)
 		}
-	})
-	if remoteErr != nil {
-		return false, remoteErr
-	}
-	return conflict, nil
-}
+		if stored.NodeID != nil {
+			return ErrInboundTagNodeUnsupported
+		}
+		if err := inboundmove.CheckInboundFence(tx.Statement.Context, tx, inboundID); err != nil {
+			return err
+		}
+		if stored.Tag != expectedOldTag {
+			return ErrInboundTagStale
+		}
+		if reason != "" {
+			return inboundTagValidationError(reason)
+		}
+		if newTag == stored.Tag {
+			return nil
+		}
 
-// ChangeInboundTag renames an inbound through the proven UpdateInbound path,
-// so routing rewrites, node re-push and restarts behave as for a form edit.
-func (s *InboundService) ChangeInboundTag(userID, inboundID int, newTag string) (bool, error) {
-	check, err := s.CheckTagChange(userID, inboundID, newTag)
+		templateRaw, settingRow, err := readXrayTemplateForUpdate(tx)
+		if err != nil {
+			return err
+		}
+		taken, err := tagExistsOn(tx, newTag, inboundID, templateRaw)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrInboundTagInUse
+		}
+		updated, refsChanged, err := rewriteInboundTagRefs(templateRaw, stored.Tag, newTag)
+		if err != nil {
+			return err
+		}
+		result := tx.Model(&model.Inbound{}).
+			Where("id = ? AND tag = ?", inboundID, expectedOldTag).
+			UpdateColumn("tag", newTag)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrInboundTagStale
+		}
+		if refsChanged {
+			if err := writeXrayTemplateTx(tx, settingRow, updated); err != nil {
+				return err
+			}
+			templateChanged = true
+		}
+		changed = true
+		needRestart = stored.Enable || refsChanged
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	if !check.Valid {
-		return false, common.NewErrorf("inbound id cannot be changed to %q (%s)", newTag, check.Reason)
-	}
-	if check.Unchanged {
+	if !changed {
 		return false, nil
 	}
-	full, err := s.GetInboundDetail(inboundID)
+	InvalidateInboundSettingsCache(inboundID)
+	InvalidateSubData()
+	if templateChanged {
+		InvalidateSettingKey(xrayTemplateSettingKey)
+	}
+	if needRestart {
+		xrayState.noteConfigChange()
+	}
+	return needRestart, nil
+}
+
+func normalizeInboundTag(raw string) (string, string) {
+	tag := strings.TrimSpace(raw)
+	switch {
+	case tag == "":
+		return "", inboundTagReasonBlank
+	case len(tag) > maxInboundTagLength:
+		return "", inboundTagReasonTooLong
+	default:
+		return tag, ""
+	}
+}
+
+func inboundTagValidationError(reason string) error {
+	switch reason {
+	case inboundTagReasonBlank:
+		return ErrInboundTagBlank
+	case inboundTagReasonTooLong:
+		return ErrInboundTagTooLong
+	case inboundTagReasonInUse:
+		return ErrInboundTagInUse
+	default:
+		return common.NewErrorf("invalid inbound tag (%s)", reason)
+	}
+}
+
+func getInboundTagMeta(db *gorm.DB, id int) (*inboundTagMeta, error) {
+	meta := &inboundTagMeta{}
+	err := db.Table("inbounds").
+		Select("id", "user_id", "tag", "node_id", "enable").
+		Where("id = ?", id).
+		First(meta).Error
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	if full.UserId != userID {
-		return false, common.NewErrorf("inbound %d not found", inboundID)
+	return meta, nil
+}
+
+// readXrayTemplateForUpdate locks the settings row so a concurrent template
+// writer cannot slip between our read and the reference rewrite.
+func readXrayTemplateForUpdate(tx *gorm.DB) (string, *model.Setting, error) {
+	var setting model.Setting
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("key = ?", xrayTemplateSettingKey).
+		First(&setting).Error
+	if database.IsNotFound(err) {
+		return defaultValueMap[xrayTemplateSettingKey], nil, nil
 	}
-	full.Tag = strings.TrimSpace(newTag)
-	_, needRestart, err := s.UpdateInbound(full)
-	return needRestart, err
+	if err != nil {
+		return "", nil, err
+	}
+	return setting.Value, &setting, nil
+}
+
+func writeXrayTemplateTx(tx *gorm.DB, setting *model.Setting, value string) error {
+	if setting == nil {
+		return tx.Create(&model.Setting{Key: xrayTemplateSettingKey, Value: value}).Error
+	}
+	if setting.Value == value {
+		return nil
+	}
+	return tx.Model(setting).Update("value", value).Error
 }

@@ -46,11 +46,13 @@ export function buildRowActionsMenu({
   if (isMobile) {
     items.push({ key: 'edit', icon: <EditOutlined aria-hidden />, label: t('edit') });
   }
-  items.push({
-    key: 'changeId',
-    icon: <SwapOutlined aria-hidden />,
-    label: t('pages.inbounds.changeId'),
-  });
+  if (record.nodeId == null) {
+    items.push({
+      key: 'changeId',
+      icon: <SwapOutlined aria-hidden />,
+      label: t('pages.inbounds.changeId'),
+    });
+  }
   if (isInboundMultiUser(record)) {
     items.push({
       key: 'export',

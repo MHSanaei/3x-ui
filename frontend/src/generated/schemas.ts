@@ -5110,6 +5110,40 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "InboundTagChangeCheck": {
+    "description": "InboundTagChangeCheck reports whether a tag change is usable and what the\nrename would touch, so the panel can show the impact before committing.",
+    "properties": {
+      "loopbackRefs": {
+        "description": "LoopbackRefs counts loopback outbounds whose inboundTag is the current tag.",
+        "example": 1,
+        "type": "integer"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "routingRefs": {
+        "description": "RoutingRefs counts rules on this panel that reference the current tag.\nA rename rewrites every one of them.",
+        "example": 2,
+        "type": "integer"
+      },
+      "unchanged": {
+        "example": false,
+        "type": "boolean"
+      },
+      "valid": {
+        "example": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "loopbackRefs",
+      "reason",
+      "routingRefs",
+      "unchanged",
+      "valid"
+    ],
+    "type": "object"
+  },
   "InboundTrafficSummary": {
     "properties": {
       "down": {

@@ -403,8 +403,8 @@ func (a *InboundController) checkTag(c *gin.Context) {
 	jsonObj(c, result, err)
 }
 
-// changeTag renames an inbound through UpdateInbound, the path that also
-// rewrites routing, re-pushes nodes and restarts xray for a form edit.
+// changeTag renames a local inbound and its template references in one
+// transaction; node-hosted inbounds are rejected.
 func (a *InboundController) changeTag(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -412,19 +412,27 @@ func (a *InboundController) changeTag(c *gin.Context) {
 		return
 	}
 	var req struct {
-		NewTag string `json:"newTag" form:"newTag"`
+		ExpectedOldTag string `json:"expectedOldTag" form:"expectedOldTag"`
+		NewTag         string `json:"newTag" form:"newTag"`
 	}
 	if err := c.ShouldBind(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	user := session.GetLoginUser(c)
-	needRestart, err := a.inboundService.ChangeInboundTag(user.Id, id, req.NewTag)
+	needRestart, err := a.inboundService.ChangeInboundTag(user.Id, id, req.ExpectedOldTag, req.NewTag)
 	if err != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		switch {
+		case errors.Is(err, service.ErrInboundTagNodeUnsupported):
+			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdNodeUnsupported"), nil, err)
+		case errors.Is(err, service.ErrInboundTagStale):
+			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdStale"), nil, err)
+		default:
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		}
 		return
 	}
-	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), nil)
+	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.changeIdSuccess"), nil)
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
 	}

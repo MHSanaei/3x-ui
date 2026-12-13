@@ -239,6 +239,65 @@ func outboundsFromCfg(cfg map[string]any) []any {
 	return outbounds
 }
 
+// inboundTagRefCounts counts routing rules and loopback outbounds that would be
+// rewritten by a rename. Rules are counted once even when they list the tag twice.
+func inboundTagRefCounts(raw string, tag string) (routingRefs int, loopbackRefs int, err error) {
+	if tag == "" {
+		return 0, 0, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &cfg); err != nil {
+		return 0, 0, err
+	}
+	for _, rule := range routingRulesFromCfg(cfg) {
+		for _, candidate := range readInboundTags(rule["inboundTag"]) {
+			if candidate == tag {
+				routingRefs++
+				break
+			}
+		}
+	}
+	for _, outIface := range outboundsFromCfg(cfg) {
+		out, ok := outIface.(map[string]any)
+		if !ok {
+			continue
+		}
+		proto, _ := out["protocol"].(string)
+		if !strings.EqualFold(proto, "loopback") {
+			continue
+		}
+		settings, ok := out["settings"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if candidate, _ := settings["inboundTag"].(string); candidate == tag {
+			loopbackRefs++
+		}
+	}
+	return routingRefs, loopbackRefs, nil
+}
+
+// rewriteInboundTagRefs applies the shared rule and loopback rewrite to a template.
+func rewriteInboundTagRefs(raw, oldTag, newTag string) (string, bool, error) {
+	if oldTag == "" || newTag == "" || oldTag == newTag {
+		return raw, false, nil
+	}
+	return mutateXrayTemplateRouting(raw, func(cfg map[string]any) bool {
+		mutated := false
+		rules := routingRulesFromCfg(cfg)
+		if len(rules) > 0 && replaceInboundTagInRules(rules, oldTag, newTag) {
+			setRoutingRulesInCfg(cfg, rules)
+			mutated = true
+		}
+		outbounds := outboundsFromCfg(cfg)
+		if len(outbounds) > 0 && replaceInboundTagInOutbounds(outbounds, oldTag, newTag) {
+			cfg["outbounds"] = outbounds
+			mutated = true
+		}
+		return mutated
+	})
+}
+
 // PropagateInboundTagRename rewrites routing rules and loopback outbound
 // references when a panel inbound tag changes.
 func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (bool, error) {
@@ -249,22 +308,7 @@ func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (b
 	if err != nil {
 		return false, err
 	}
-	updated, changed, err := mutateXrayTemplateRouting(template, func(cfg map[string]any) bool {
-		mutated := false
-		rules := routingRulesFromCfg(cfg)
-		if len(rules) > 0 {
-			if replaceInboundTagInRules(rules, oldTag, newTag) {
-				setRoutingRulesInCfg(cfg, rules)
-				mutated = true
-			}
-		}
-		outbounds := outboundsFromCfg(cfg)
-		if len(outbounds) > 0 && replaceInboundTagInOutbounds(outbounds, oldTag, newTag) {
-			cfg["outbounds"] = outbounds
-			mutated = true
-		}
-		return mutated
-	})
+	updated, changed, err := rewriteInboundTagRefs(template, oldTag, newTag)
 	if err != nil || !changed {
 		return false, err
 	}

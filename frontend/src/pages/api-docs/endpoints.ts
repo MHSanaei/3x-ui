@@ -562,18 +562,18 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/checkTag',
         summary:
-          'Pre-flight check for changing an inbound’s ID (tag): reports whether the target is usable and what a rename would touch. Writes nothing.',
-        body: '{\n  "inboundId": 1,\n  "newTag": "n1-in-443-tcp"\n}',
+          'Pre-flight check for changing an inbound’s ID (tag): reports whether the target is usable and how many routing rules and loopback outbounds a rename would rewrite. Writes nothing and is local-panel only.',
+        body: '{\n  "inboundId": 1,\n  "newTag": "in-8443-tcp"\n}',
         response:
-          '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "nodeTagConflict": false\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "loopbackRefs": 1\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/inbounds/changeTag/:id',
         summary:
-          'Safely rename an inbound’s ID (tag). Rewrites routing rules and loopback outbounds that point at the old tag, re-pushes the node when the inbound is node-hosted, and flags an xray restart when routing changed.',
+          'Safely rename a local inbound’s ID (tag). Rewrites routing rules and loopback outbounds that point at the old tag in the same transaction and flags an xray restart when the runtime changes. Node-hosted inbounds are rejected.',
         params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
-        body: '{\n  "newTag": "n1-in-443-tcp"\n}',
+        body: '{\n  "expectedOldTag": "in-443-tcp",\n  "newTag": "in-8443-tcp"\n}',
       },
       {
         method: 'POST',

@@ -1282,6 +1282,15 @@ export const InboundSummaryRowSchema = z.object({
 });
 export type InboundSummaryRow = z.infer<typeof InboundSummaryRowSchema>;
 
+export const InboundTagChangeCheckSchema = z.object({
+  loopbackRefs: z.number().int(),
+  reason: z.string(),
+  routingRefs: z.number().int(),
+  unchanged: z.boolean(),
+  valid: z.boolean(),
+});
+export type InboundTagChangeCheck = z.infer<typeof InboundTagChangeCheckSchema>;
+
 export const InboundTrafficSummarySchema = z.object({
   down: z.number().int(),
   enable: z.boolean(),

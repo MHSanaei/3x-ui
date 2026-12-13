@@ -774,14 +774,23 @@ func (s *InboundService) resolveInboundTag(inbound *model.Inbound, ignoreId int)
 }
 
 func (s *InboundService) tagExists(tag string, ignoreId int) (bool, error) {
-	reserved, err := templateInboundTags()
+	template, err := (&SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		return false, err
+	}
+	return tagExistsOn(database.GetDB(), tag, ignoreId, template)
+}
+
+// tagExistsOn checks both panel inbounds and template-reserved tags using the
+// caller's transaction and an already-read template.
+func tagExistsOn(db *gorm.DB, tag string, ignoreId int, templateRaw string) (bool, error) {
+	reserved, err := templateInboundTagsFrom(templateRaw)
 	if err != nil {
 		return false, err
 	}
 	if _, exists := reserved[tag]; exists {
 		return true, nil
 	}
-	db := database.GetDB()
 	q := db.Model(model.Inbound{}).Where("tag = ?", tag)
 	if ignoreId > 0 {
 		q = q.Where("id != ?", ignoreId)
@@ -798,6 +807,10 @@ func templateInboundTags() (map[string]struct{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	return templateInboundTagsFrom(raw)
+}
+
+func templateInboundTagsFrom(raw string) (map[string]struct{}, error) {
 	var cfg struct {
 		Inbounds []struct {
 			Tag string `json:"tag"`
@@ -806,7 +819,7 @@ func templateInboundTags() (map[string]struct{}, error) {
 			Tag string `json:"tag"`
 		} `json:"api"`
 	}
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+	if err := json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &cfg); err != nil {
 		return nil, err
 	}
 	tags := map[string]struct{}{"api": {}}

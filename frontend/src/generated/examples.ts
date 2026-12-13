@@ -1405,6 +1405,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "udpSupported": false,
     "up": 0
   },
+  "InboundTagChangeCheck": {
+    "loopbackRefs": 1,
+    "reason": "",
+    "routingRefs": 2,
+    "unchanged": false,
+    "valid": true
+  },
   "InboundTrafficSummary": {
     "down": 2097152,
     "enable": true,
