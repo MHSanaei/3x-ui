@@ -711,6 +711,8 @@
         "scanRescan": "Yeniden tara",
         "spiderX": "SpiderX",
         "spiderXHint": "İstemci başına tohum — panel bundan her istemci için benzersiz bir spx yolu türetir; herkesin yolunu döndürmek için yeniden üretin",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY, Shadowsocks ağının yalnızca TCP olmasını gerektirir. Yerel UDP REALITY tarafından korunmaz.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY yalnızca Xray JSON aboneliğiyle dağıtılır. ss://, QR, Clash/Mihomo ve diğer URI dışa aktarımları bu inbound'u düşürmeden atlar.",
         "getNewCert": "Yeni Sertifika Al",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Doğrula",
