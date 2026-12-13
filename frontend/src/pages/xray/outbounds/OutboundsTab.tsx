@@ -192,6 +192,10 @@ export default function OutboundsTab({
     () => rows.filter((r) => r.tag && selectedTags.includes(r.tag)),
     [rows, selectedTags],
   );
+  const forgetSelectedTag = useCallback((tag?: string) => {
+    if (!tag) return;
+    setSelectedTags((prev) => prev.filter((selected) => selected !== tag));
+  }, []);
 
   const dialerProxyTags = useMemo(() => {
     const tags = new Set<string>();
@@ -244,25 +248,30 @@ export default function OutboundsTab({
     setModalOpen(true);
   }
   function onConfirm(outbound: Record<string, unknown>) {
+    const newTag = typeof outbound.tag === 'string' ? outbound.tag : '';
+    const oldTag =
+      editingIndex == null
+        ? undefined
+        : (templateSettings?.outbounds?.[editingIndex]?.tag as string | undefined);
     mutate((tt) => {
       if (!Array.isArray(tt.outbounds)) tt.outbounds = [];
-      const newTag = typeof outbound.tag === 'string' ? outbound.tag : '';
       if (editingIndex == null) {
         if (!newTag) return;
         tt.outbounds.push(outbound as never);
       } else {
-        const oldTag = tt.outbounds[editingIndex]?.tag;
         tt.outbounds[editingIndex] = outbound as never;
         if (oldTag && newTag && oldTag !== newTag) {
           propagateOutboundTagRename(tt, oldTag, newTag);
         }
       }
     });
+    if (oldTag && oldTag !== newTag) forgetSelectedTag(oldTag);
     setModalOpen(false);
   }
 
   function confirmDelete(idx: number) {
     const target = originalOutboundIndex(rowsRef.current, idx);
+    const tag = rowsRef.current[idx]?.tag;
     const impact = templateSettings
       ? planOutboundDeletion(templateSettings, target)
       : { rules: [], balancers: [], observatory: false, burst: false };
@@ -272,7 +281,10 @@ export default function OutboundsTab({
       okText: t('delete'),
       okType: 'danger',
       cancelText: t('cancel'),
-      onOk: () => mutate((tt) => applyOutboundDeletion(tt, target)),
+      onOk: () => {
+        mutate((tt) => applyOutboundDeletion(tt, target));
+        forgetSelectedTag(tag);
+      },
     });
   }
   function confirmBulkDelete() {
@@ -347,6 +359,10 @@ export default function OutboundsTab({
       messageApi.error(t('pages.xray.importInvalidJson'));
       return;
     }
+    const live = new Set(
+      (templateSettings?.outbounds || []).map((o) => o?.tag).filter((tag): tag is string => !!tag),
+    );
+    setSelectedTags((prev) => prev.filter((tag) => live.has(tag)));
     mutate((tt) => {
       if (!Array.isArray(tt.outbounds)) tt.outbounds = [];
       tt.outbounds.push(...(list as never[]));
