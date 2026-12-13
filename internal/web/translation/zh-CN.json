@@ -2761,7 +2761,9 @@
         "badTag": "无效的标签",
         "badVlessRoute": "请输入 0 到 65535 之间的单个数字"
       },
-      "dragToReorder": "拖动以重新排列 {name}"
+      "dragToReorder": "拖动以重新排列 {name}",
+      "dialerProxyPlaceholder": "输入客户端出站标签",
+      "dialerProxyHint": "请输入客户端最终配置中的确切出站标签。面板不会创建或验证该出站。留空可取消设置。不受支持的订阅格式或协议可能不会包含此选项。"
     },
     "sponsors": {
       "title": "赞助商",

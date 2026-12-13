@@ -1373,7 +1373,9 @@
         "badTag": "Invalid tag",
         "badVlessRoute": "Enter a single number between 0 and 65535"
       },
-      "dragToReorder": "Drag to reorder {name}"
+      "dragToReorder": "Drag to reorder {name}",
+      "dialerProxyPlaceholder": "Enter client-side outbound tag",
+      "dialerProxyHint": "Enter the exact outbound tag in the final client configuration. The panel does not create or validate this outbound. Leave empty to unset. Unsupported subscription formats or protocols may not carry this option."
     },
     "nodes": {
       "configSyncPending": "Config sync pending",

@@ -2761,7 +2761,9 @@
         "badTag": "Tag tidak valid",
         "badVlessRoute": "Masukkan satu angka antara 0 dan 65535"
       },
-      "dragToReorder": "Seret untuk mengurutkan ulang {name}"
+      "dragToReorder": "Seret untuk mengurutkan ulang {name}",
+      "dialerProxyPlaceholder": "Masukkan tag outbound di sisi klien",
+      "dialerProxyHint": "Masukkan tag outbound yang persis sama dengan konfigurasi akhir klien. Panel tidak membuat atau memvalidasi outbound tersebut. Kosongkan untuk menghapus nilai. Format langganan atau protokol yang tidak didukung mungkin tidak menyertakan opsi ini."
     },
     "sponsors": {
       "title": "Sponsor",

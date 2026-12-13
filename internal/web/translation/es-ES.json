@@ -2761,7 +2761,9 @@
         "badTag": "Etiqueta no válida",
         "badVlessRoute": "Introduce un único número entre 0 y 65535"
       },
-      "dragToReorder": "Arrastra para reordenar {name}"
+      "dragToReorder": "Arrastra para reordenar {name}",
+      "dialerProxyPlaceholder": "Introduce la etiqueta del outbound del cliente",
+      "dialerProxyHint": "Introduce la etiqueta exacta del outbound en la configuración final del cliente. El panel no crea ni valida ese outbound. Deja el campo vacío para quitar el valor. Algunos formatos de suscripción o protocolos pueden omitir esta opción."
     },
     "sponsors": {
       "title": "Patrocinadores",

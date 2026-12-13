@@ -1373,7 +1373,9 @@
         "badTag": "Neplatná značka",
         "badVlessRoute": "Zadajte jedno číslo od 0 do 65535"
       },
-      "dragToReorder": "Presunutím zmeníte poradie {name}"
+      "dragToReorder": "Presunutím zmeníte poradie {name}",
+      "dialerProxyPlaceholder": "Zadajte značku outboundu na strane klienta",
+      "dialerProxyHint": "Zadajte presnú značku outboundu z konečnej konfigurácie klienta. Panel tento outbound nevytvára ani neoveruje. Ak chcete hodnotu odstrániť, nechajte pole prázdne. Nepodporované formáty odberu alebo protokoly nemusia túto možnosť prenášať."
     },
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",

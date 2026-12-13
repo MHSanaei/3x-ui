@@ -2761,7 +2761,9 @@
         "badTag": "無效的標籤",
         "badVlessRoute": "請輸入 0 到 65535 之間的單一數字"
       },
-      "dragToReorder": "拖曳以重新排列 {name}"
+      "dragToReorder": "拖曳以重新排列 {name}",
+      "dialerProxyPlaceholder": "輸入用戶端出站標籤",
+      "dialerProxyHint": "請輸入用戶端最終設定中的確切出站標籤。面板不會建立或驗證該出站。留空可取消設定。不受支援的訂閱格式或協定可能不會包含此選項。"
     },
     "sponsors": {
       "title": "贊助商",
