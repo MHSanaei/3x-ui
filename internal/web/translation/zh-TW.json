@@ -2762,8 +2762,8 @@
         "badVlessRoute": "請輸入 0 到 65535 之間的單一數字"
       },
       "dragToReorder": "拖曳以重新排列 {name}",
-      "dialerProxyPlaceholder": "選擇要串接的主機",
-      "dialerProxyHint": "透過本面板的另一個主機連線至此主機，以建立代理鏈。在 JSON 訂閱中，於該主機的入站上沒有帳號的訂閱使用者不會取得此主機；原始連結與 Clash 會忽略代理鏈並直接連線。留空則直接連線。"
+      "dialerProxyPlaceholder": "輸入用戶端出站標籤",
+      "dialerProxyHint": "請輸入用戶端最終設定中的確切出站標籤。面板不會建立或驗證該出站。留空可取消設定。不受支援的訂閱格式或協定可能不會包含此選項。"
     },
     "sponsors": {
       "title": "贊助商",

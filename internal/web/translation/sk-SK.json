@@ -1374,8 +1374,8 @@
         "badVlessRoute": "Zadajte jedno číslo od 0 do 65535"
       },
       "dragToReorder": "Presunutím zmeníte poradie {name}",
-      "dialerProxyPlaceholder": "Vyberte hostiteľa na reťazenie",
-      "dialerProxyHint": "Pripojte tohto hostiteľa cez iného hostiteľa tohto panela a vytvorte reťaz proxy. V odberoch JSON odberateľ bez účtu na inbounde toho hostiteľa tohto hostiteľa nedostane; surové odkazy a Clash reťaz ignorujú a pripájajú sa priamo. Nechajte prázdne pre priame pripojenie."
+      "dialerProxyPlaceholder": "Zadajte značku outboundu na strane klienta",
+      "dialerProxyHint": "Zadajte presnú značku outboundu z konečnej konfigurácie klienta. Panel tento outbound nevytvára ani neoveruje. Ak chcete hodnotu odstrániť, nechajte pole prázdne. Nepodporované formáty odberu alebo protokoly nemusia túto možnosť prenášať."
     },
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",

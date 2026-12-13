@@ -2762,8 +2762,8 @@
         "badVlessRoute": "Insira um único número entre 0 e 65535"
       },
       "dragToReorder": "Arraste para reordenar {name}",
-      "dialerProxyPlaceholder": "Selecione um host para encadear",
-      "dialerProxyHint": "Conecte este host através de outro host deste painel para criar uma cadeia de proxy. Em assinaturas JSON, um assinante sem conta no inbound desse host não recebe este host; links brutos e Clash ignoram a cadeia e conectam diretamente. Deixe vazio para conectar diretamente."
+      "dialerProxyPlaceholder": "Insira a tag do outbound no cliente",
+      "dialerProxyHint": "Insira a tag exata do outbound na configuração final do cliente. O painel não cria nem valida esse outbound. Deixe em branco para remover o valor. Formatos de assinatura ou protocolos incompatíveis podem omitir essa opção."
     },
     "sponsors": {
       "title": "Patrocinadores",

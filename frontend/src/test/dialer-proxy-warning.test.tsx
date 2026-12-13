@@ -1,16 +1,11 @@
 import { Form } from 'antd';
 import { screen } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import HostSockoptForm from '@/pages/hosts/json-forms/HostSockoptForm';
 import { SockoptForm } from '@/pages/xray/outbounds/transport';
-import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
 
 const WARNING = 'No outbound with this tag is available to chain through.';
 
@@ -58,14 +53,14 @@ describe('Dialer Proxy warning', () => {
 });
 
 // A host's Dialer Proxy resolves inside the subscriber's client config, not the
-// server's outbounds, so a host's value must never get a missing-outbound verdict.
+// server's outbounds, so the server-side list must never produce a verdict there.
 describe('Dialer Proxy warning in the host form', () => {
-  it('does not warn about a value that names no host', async () => {
-    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
-
+  it('shows the saved host value without a missing-outbound warning', () => {
     renderWithProviders(<HostSockoptForm value='{"dialerProxy":"gone"}' />);
 
-    expect(await screen.findByText('gone')).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Dialer Proxy' }).value).toBe(
+      'gone',
+    );
     expect(screen.queryByText(WARNING)).toBeNull();
   });
 

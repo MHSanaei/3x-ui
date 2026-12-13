@@ -597,11 +597,7 @@ function HostFormSession({
                               control={methods.control}
                               name="sockoptParams"
                               render={({ field }) => (
-                                <HostSockoptForm
-                                  value={field.value}
-                                  onChange={field.onChange}
-                                  excludeGroupId={host?.groupId}
-                                />
+                                <HostSockoptForm value={field.value} onChange={field.onChange} />
                               )}
                             />
                           </Form.Item>

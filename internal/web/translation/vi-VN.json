@@ -2762,8 +2762,8 @@
         "badVlessRoute": "Nhập một số duy nhất từ 0 đến 65535"
       },
       "dragToReorder": "Kéo để sắp xếp lại {name}",
-      "dialerProxyPlaceholder": "Chọn host để nối chuỗi",
-      "dialerProxyHint": "Kết nối tới host này thông qua một host khác của bảng điều khiển để tạo chuỗi proxy. Trong gói đăng ký JSON, người đăng ký không có tài khoản trên inbound của host đó sẽ không nhận host này; liên kết thô và Clash bỏ qua chuỗi và kết nối trực tiếp. Để trống để kết nối trực tiếp."
+      "dialerProxyPlaceholder": "Nhập thẻ outbound phía máy khách",
+      "dialerProxyHint": "Nhập chính xác thẻ outbound trong cấu hình cuối cùng của máy khách. Bảng điều khiển không tạo hoặc xác thực outbound này. Để trống để bỏ thiết lập. Định dạng đăng ký hoặc giao thức không được hỗ trợ có thể không mang theo tùy chọn này."
     },
     "sponsors": {
       "title": "Nhà tài trợ",

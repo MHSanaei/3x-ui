@@ -13,15 +13,9 @@ import {
 
 import { ADDRESS_PORT_STRATEGY_OPTIONS } from '../outbound-form-constants';
 
-export interface DialerProxyOption {
-  value: string;
-  label: string;
-}
-
 interface SockoptFormProps {
   outboundTags?: string[];
-  // Replaces outboundTags as the choices, for dials that resolve against something else.
-  dialerProxyOptions?: DialerProxyOption[];
+  dialerProxyMode?: 'select' | 'text';
   dialerProxyPlaceholder?: string;
   dialerProxyHint?: string;
   // Only valid where outboundTags is the set the dial actually resolves against.
@@ -33,7 +27,7 @@ interface SockoptFormProps {
 // this field rather than letting two controls fight over one value.
 export default function SockoptForm({
   outboundTags,
-  dialerProxyOptions,
+  dialerProxyMode = 'select',
   dialerProxyPlaceholder,
   dialerProxyHint,
   warnMissingDialerProxy = false,
@@ -50,16 +44,14 @@ export default function SockoptForm({
   const hasHe = happyEyeballs != null;
   // Unknown tags (still loading) must not read as missing, so only warn on a real list.
   const dialerProxyMissing =
+    dialerProxyMode === 'select' &&
     warnMissingDialerProxy &&
     !!dialerProxy &&
     !!outboundTags &&
     !outboundTags.includes(dialerProxy);
-  const knownOptions =
-    dialerProxyOptions ?? (outboundTags ?? []).map((tg) => ({ value: tg, label: tg }));
-  const selectOptions =
-    dialerProxy && !knownOptions.some((option) => option.value === dialerProxy)
-      ? [...knownOptions, { value: dialerProxy, label: dialerProxy }]
-      : knownOptions;
+  const dialerProxyOptions = Array.from(
+    new Set([...(outboundTags ?? []), dialerProxy].filter(Boolean)),
+  ).map((tg) => ({ value: tg, label: tg }));
   return (
     <>
       <Form.Item label={t('pages.xray.outboundForm.sockopts')} htmlFor={`${uid}-sockopt`}>
@@ -88,15 +80,16 @@ export default function SockoptForm({
               )
             }
           >
-            <Select
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              placeholder={
-                dialerProxyPlaceholder ?? t('pages.xray.outboundForm.dialerProxyPlaceholder')
-              }
-              options={selectOptions}
-            />
+            {dialerProxyMode === 'text' ? (
+              <Input allowClear placeholder={dialerProxyPlaceholder} />
+            ) : (
+              <Select
+                allowClear
+                showSearch
+                placeholder={t('pages.xray.outboundForm.dialerProxyPlaceholder')}
+                options={dialerProxyOptions}
+              />
+            )}
           </FormField>
           {showDomainStrategy && (
             <FormField

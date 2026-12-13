@@ -1,7 +1,5 @@
-import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useRawHostsQuery, type RawHost } from '@/api/queries/useRawHostsQuery';
 import { SockoptForm } from '@/pages/xray/outbounds/transport';
 
 import OutboundSubtreeJsonForm from './OutboundSubtreeJsonForm';
@@ -28,38 +26,14 @@ function serializeClientSockopt(sockopt: unknown): string {
   return serializeOverride(copy);
 }
 
-// The tag the subscription renderer resolves to this host's outbound for the same client.
-const hostDialerProxyValue = (groupId: string) => `host-${groupId}`;
-
-function hostOptionLabel(host: RawHost): string {
-  const name = host.remark || host.address || 'Host';
-  const address = host.address && host.remark ? ` (${host.address})` : '';
-  return `${name}${address}`;
-}
-
 export default function HostSockoptForm({
   value,
   onChange,
-  excludeGroupId,
 }: {
   value?: string;
   onChange?: (next: string) => void;
-  // The edited host's own rows share this form's sockopt, so chaining to them is a loop.
-  excludeGroupId?: string;
 }) {
   const { t } = useTranslation();
-  const { hosts } = useRawHostsQuery();
-  // A disabled host renders no hop, so chaining through it would drop the config.
-  // A group is one choice however many inbounds it spans.
-  const dialerProxyOptions = useMemo(() => {
-    const seen = new Set<string>();
-    return hosts.flatMap((host) => {
-      const groupId = host.groupId;
-      if (!groupId || host.isDisabled || groupId === excludeGroupId || seen.has(groupId)) return [];
-      seen.add(groupId);
-      return [{ value: hostDialerProxyValue(groupId), label: hostOptionLabel(host) }];
-    });
-  }, [hosts, excludeGroupId]);
   return (
     <OutboundSubtreeJsonForm
       value={value}
@@ -68,7 +42,7 @@ export default function HostSockoptForm({
       serialize={serializeClientSockopt}
       render={() => (
         <SockoptForm
-          dialerProxyOptions={dialerProxyOptions}
+          dialerProxyMode="text"
           dialerProxyPlaceholder={t('pages.hosts.dialerProxyPlaceholder')}
           dialerProxyHint={t('pages.hosts.dialerProxyHint')}
         />

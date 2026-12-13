@@ -2762,8 +2762,8 @@
         "badVlessRoute": "Masukkan satu angka antara 0 dan 65535"
       },
       "dragToReorder": "Seret untuk mengurutkan ulang {name}",
-      "dialerProxyPlaceholder": "Pilih host untuk dirantai",
-      "dialerProxyHint": "Hubungkan host ini melalui host lain di panel ini untuk membuat rantai proxy. Pada langganan JSON, pelanggan tanpa akun pada inbound host tersebut tidak menerima host ini; tautan mentah dan Clash mengabaikan rantai dan terhubung langsung. Kosongkan untuk terhubung langsung."
+      "dialerProxyPlaceholder": "Masukkan tag outbound di sisi klien",
+      "dialerProxyHint": "Masukkan tag outbound yang persis sama dengan konfigurasi akhir klien. Panel tidak membuat atau memvalidasi outbound tersebut. Kosongkan untuk menghapus nilai. Format langganan atau protokol yang tidak didukung mungkin tidak menyertakan opsi ini."
     },
     "sponsors": {
       "title": "Sponsor",
