@@ -471,6 +471,49 @@ describe('deleting several outbounds at once', () => {
     expect(both.outbounds).toEqual([{ tag: 'c' }]);
   });
 
+  it('clears fallbackTag and dialerProxy for every outbound deleted together', () => {
+    const tt = tpl({
+      outbounds: [
+        { tag: 'a' },
+        { tag: 'b' },
+        { tag: 'chain-a', streamSettings: { sockopt: { dialerProxy: 'a' } } },
+        { tag: 'chain-b', streamSettings: { sockopt: { dialerProxy: 'b' } } },
+      ],
+      routing: {
+        rules: [],
+        balancers: [{ tag: 'pool', selector: ['a', 'b', 'keep'], fallbackTag: 'a' }],
+      },
+    });
+    applyOutboundsDeletion(tt, [0, 1]);
+    expect(tt.routing!.balancers![0].selector).toEqual(['keep']);
+    expect(tt.routing!.balancers![0].fallbackTag).toBe('');
+    expect(dialerProxyOf(tt, 'chain-a')).toBeUndefined();
+    expect(dialerProxyOf(tt, 'chain-b')).toBeUndefined();
+  });
+
+  it('removes both observers when multiple deletions empty every balancer', () => {
+    const tt = tpl({
+      outbounds: [{ tag: 'lp-out' }, { tag: 'll-out' }],
+      routing: {
+        rules: [],
+        balancers: [
+          { tag: 'lp', selector: ['lp-out'], strategy: { type: 'leastPing' } },
+          { tag: 'll', selector: ['ll-out'], strategy: { type: 'leastLoad' } },
+        ],
+      },
+      observatory: { subjectSelector: ['lp-out', 'll-out'] },
+      burstObservatory: { subjectSelector: ['lp-out', 'll-out'] },
+    });
+    const impact = planOutboundsDeletion(tt, [0, 1]);
+    expect(impact.balancers.map((b) => b.tag)).toEqual(['lp', 'll']);
+    expect(impact.observatory).toBe(true);
+    expect(impact.burst).toBe(true);
+    applyOutboundsDeletion(tt, [0, 1]);
+    expect(tt.observatory).toBeUndefined();
+    expect(tt.burstObservatory).toBeUndefined();
+    expect(tt.routing!.balancers).toEqual([]);
+  });
+
   it('drops untagged outbounds by position without shifting the others', () => {
     const tt = tpl({
       outbounds: [{ protocol: 'freedom' }, { tag: 'a' }, { protocol: 'blackhole' }, { tag: 'b' }],

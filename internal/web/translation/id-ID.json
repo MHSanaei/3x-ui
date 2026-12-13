@@ -2308,6 +2308,7 @@
         "testModeTooltip": "TCP: probe dial-only cepat. HTTP: permintaan penuh via xray. Delay nyata: total waktu termasuk pembentukan koneksi.",
         "bulkDelete": "Hapus yang dipilih",
         "bulkDeleteTitle": "Hapus {count} outbound?",
+        "bulkDeleteStale": "Daftar outbound berubah. Tinjau pilihan dan konfirmasi lagi.",
         "testAll": "Tes semua",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Koneksi proxy",

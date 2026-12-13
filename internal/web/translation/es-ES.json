@@ -2308,6 +2308,7 @@
         "testModeTooltip": "TCP: sonda rápida solo de dial. HTTP: petición completa a través de xray. Retardo real: tiempo total incluyendo el establecimiento de la conexión.",
         "bulkDelete": "Eliminar seleccionados",
         "bulkDeleteTitle": "¿Eliminar {count} salidas?",
+        "bulkDeleteStale": "La lista de salidas cambió. Revisa la selección y confirma de nuevo.",
         "testAll": "Probar todo",
         "httpStatus": "Estado HTTP",
         "breakdownConnect": "Conexión al proxy",

@@ -2308,6 +2308,7 @@
         "testModeTooltip": "TCP: فحص dial سريع. HTTP: طلب كامل عبر xray. التأخير الفعلي: الوقت الكامل شاملاً إنشاء الاتصال.",
         "bulkDelete": "حذف المحدد",
         "bulkDeleteTitle": "حذف {count} من المخرجات؟",
+        "bulkDeleteStale": "تغيّرت قائمة المخرجات. راجع التحديد وأكّد مرة أخرى.",
         "testAll": "اختبار الكل",
         "httpStatus": "حالة HTTP",
         "breakdownConnect": "اتصال البروكسي",
