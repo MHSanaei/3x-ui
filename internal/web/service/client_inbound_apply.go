@@ -25,6 +25,9 @@ import (
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
 // client: it drops the credential only, so the restart is queued here, not left to a config diff.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
+	if inbound != nil && inbound.NodeID == nil {
+		xrayState.noteConfigChange()
+	}
 	on := restartAfterClientRemoval()
 	if on && removalLeavesXraySessions(inbound) {
 		markSessionDropPending()
@@ -130,6 +133,9 @@ func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []strin
 				needRestart = true
 			}
 		}
+		if needRestart && ib != nil && ib.NodeID == nil {
+			xrayState.noteConfigChange()
+		}
 		return removedAny, needRestart
 	}
 	for _, email := range emails {
@@ -140,6 +146,9 @@ func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []strin
 			logger.Debug("Error in removing client on", rt.Name(), ":", err1)
 			needRestart = true
 		}
+	}
+	if needRestart && ib != nil && ib.NodeID == nil {
+		xrayState.noteConfigChange()
 	}
 	return removedAny, needRestart
 }

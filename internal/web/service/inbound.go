@@ -2008,6 +2008,9 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	if postCommitApply != nil {
 		postCommitApply()
 	}
+	if loadErr == nil && ib.NodeID == nil {
+		xrayState.noteConfigChange()
+	}
 	if loadErr == nil && ib.Tag != "" {
 		if routingChanged, syncErr := (&XraySettingService{}).RemoveInboundTagReferences(ib.Tag); syncErr != nil {
 			logger.Warning("DelInbound: sync routing on inbound delete failed:", syncErr)
@@ -2274,6 +2277,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 	if !changed {
 		return false, nil
+	}
+	if inbound.NodeID == nil {
+		xrayState.noteConfigChange()
 	}
 	inbound.Enable = enable
 
@@ -2723,6 +2729,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return inbound, false, txErr
 	}
 	InvalidateInboundSettingsCache(oldInbound.Id)
+	if inbound.NodeID == nil {
+		xrayState.noteConfigChange()
+	}
 	if postCommitApply != nil {
 		postCommitApply()
 	}
@@ -2755,6 +2764,9 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 	}
 	if next.Protocol == model.WireGuard {
 		if !diff.Empty() {
+			if len(diff.RemovedUsers) > 0 {
+				xrayState.noteConfigChange()
+			}
 			// Peers and the config snapshot move together, and now: a peer removed on a
 			// node kept its tunnel until the node's next reconcile tick.
 			(&XrayService{}).ReconcileNow()

@@ -3,6 +3,7 @@
 package job
 
 import (
+	"errors"
 	"math/rand/v2"
 	"time"
 
@@ -59,11 +60,16 @@ func (j *CheckXrayRunningJob) check(now func() time.Time, crashed bool, restart 
 	}
 	err := restart()
 	j.checkTime = 0
+	if retryAt, ok := service.XrayPreBuildDeferral(err); ok {
+		// Follow the shared pre-build deadline without stacking a second exponential timer.
+		j.nextAttempt = retryAt
+		return
+	}
 	base := time.Second << min(j.failedAttempts+1, 6)
 	delay := min(base+rand.N(time.Second), xrayWatchdogMaxDelay)
 	j.failedAttempts = min(j.failedAttempts+1, 6)
 	j.nextAttempt = now().Add(delay)
-	if err != nil {
+	if err != nil && !errors.Is(err, service.ErrXrayCandidateDeferred) {
 		logger.Error("Restart xray failed:", err)
 	}
 }

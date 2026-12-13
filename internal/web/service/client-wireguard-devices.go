@@ -151,7 +151,7 @@ func (s *ClientService) UpdateWireguardDevice(email, id string, patch WireguardD
 		}
 		patch.Name = &name
 	}
-	return s.mutateWireguardDevices(email, func(client *model.Client) error {
+	if err := s.mutateWireguardDevices(email, func(client *model.Client) error {
 		for i := range client.WireguardDevices {
 			device := &client.WireguardDevices[i]
 			if device.Id != id {
@@ -166,11 +166,17 @@ func (s *ClientService) UpdateWireguardDevice(email, id string, patch WireguardD
 			return nil
 		}
 		return errors.New("WireGuard device not found")
-	})
+	}); err != nil {
+		return err
+	}
+	if patch.Enable != nil && !*patch.Enable {
+		xrayState.noteConfigChange()
+	}
+	return nil
 }
 
 func (s *ClientService) DeleteWireguardDevice(email, id string) error {
-	return s.mutateWireguardDevices(email, func(client *model.Client) error {
+	if err := s.mutateWireguardDevices(email, func(client *model.Client) error {
 		for i, device := range client.WireguardDevices {
 			if device.Id == id {
 				client.WireguardDevices = append(client.WireguardDevices[:i:i], client.WireguardDevices[i+1:]...)
@@ -181,7 +187,11 @@ func (s *ClientService) DeleteWireguardDevice(email, id string) error {
 			}
 		}
 		return errors.New("WireGuard device not found")
-	})
+	}); err != nil {
+		return err
+	}
+	xrayState.noteConfigChange()
+	return nil
 }
 
 func (s *ClientService) SetWireguardDeviceLimit(email string, limit int) error {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +22,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -497,4 +502,613 @@ func TestReconcileCollisionRetriesAddOnlyAfterConfirmedRemoval(t *testing.T) {
 			})
 		}
 	}
+}
+
+func setTestXrayClock(t *testing.T, start time.Time) (*atomic.Int64, func(time.Duration)) {
+	t.Helper()
+	var nanos atomic.Int64
+	nanos.Store(start.UnixNano())
+	prev := xrayNow
+	xrayNow = func() time.Time { return time.Unix(0, nanos.Load()) }
+	t.Cleanup(func() { xrayNow = prev })
+	return &nanos, func(d time.Duration) { nanos.Add(int64(d)) }
+}
+
+func resetXrayAdmissionGlobals(t *testing.T) {
+	t.Helper()
+	stopped := isManuallyStopped.Swap(false)
+	pending := pendingXrayRestart.Swap(nil)
+	reconcile := isNeedXrayReconcile.Swap(false)
+	sessionDrop := pendingXraySessionDrop.Swap(false)
+	xrayState.clearCandidateRejection()
+	t.Cleanup(func() {
+		isManuallyStopped.Store(stopped)
+		pendingXrayRestart.Store(pending)
+		isNeedXrayReconcile.Store(reconcile)
+		pendingXraySessionDrop.Store(sessionDrop)
+		xrayState.clearCandidateRejection()
+	})
+}
+
+const minimalValidXrayTemplate = `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
+
+func countDBQueries(t *testing.T, db *gorm.DB, name string) *atomic.Int32 {
+	t.Helper()
+	var queries atomic.Int32
+	if err := db.Callback().Query().Before("gorm:query").Register(name, func(*gorm.DB) {
+		queries.Add(1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(name) })
+	return &queries
+}
+
+func TestBuildAndTransientDBFailuresEnterSharedRetryAdmission(t *testing.T) {
+	t.Run("invalid template shared cooldown, direct RestartXray, manual stop, and backoff cap", func(t *testing.T) {
+		setupSettingTestDB(t)
+		resetXrayAdmissionGlobals(t)
+		db := database.GetDB()
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ invalid json"); err != nil {
+			t.Fatal(err)
+		}
+		clockNanos, advance := setTestXrayClock(t, time.Unix(10_000, 0))
+		dbQueries := countDBQueries(t, db, "test:count_build_cooldown_queries")
+
+		svc := &XrayService{}
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("first attempt = %v, want real config-build error", err)
+		}
+		if dbQueries.Load() == 0 {
+			t.Fatal("first attempt did not touch DB")
+		}
+		xrayState.mu.RLock()
+		bf := xrayState.buildFailure
+		xrayState.mu.RUnlock()
+		if bf == nil || bf.kind != xrayBuildFailureConfig || bf.attempts != 1 {
+			t.Fatalf("buildFailure = %+v, want config failure attempt 1", bf)
+		}
+
+		// During cooldown, all ordinary entrypoints defer with zero DB queries.
+		dbQueries.Store(0)
+		advance(500 * time.Millisecond)
+		err := svc.RestartXrayFrom(false, XrayOriginWatchdog)
+		retryAt, preBuild := XrayPreBuildDeferral(err)
+		if !errors.Is(err, ErrXrayCandidateDeferred) || !preBuild || !retryAt.Equal(bf.retryAt) {
+			t.Fatalf("watchdog during cooldown = %v (preBuild=%v retryAt=%v), want pre-build deferral until %v", err, preBuild, retryAt, bf.retryAt)
+		}
+		svc.SetToNeedRestartFrom(XrayOriginTrafficAccounting)
+		svc.SetToNeedReconcile()
+		svc.ApplyPendingRestart()
+		svc.ReconcileNow()
+		if got := dbQueries.Load(); got != 0 {
+			t.Fatalf("deferred automatic entrypoints ran %d DB queries, want 0", got)
+		}
+		if trigger := pendingXrayRestart.Load(); trigger == nil || *trigger != XrayOriginTrafficAccounting {
+			t.Fatalf("pending trigger = %v, want %q preserved", trigger, XrayOriginTrafficAccounting)
+		}
+		if !isNeedXrayReconcile.Load() {
+			t.Fatal("reconcile flag was dropped across pre-build deferral")
+		}
+
+		// Direct RestartXray(false) arms reconcile-only without promoting to pending restart.
+		pendingXrayRestart.Store(nil)
+		isNeedXrayReconcile.Store(false)
+		if err := svc.RestartXray(false); !errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("direct RestartXray(false) = %v, want deferred", err)
+		}
+		if !isNeedXrayReconcile.Load() || pendingXrayRestart.Load() != nil {
+			t.Fatalf("direct deferred RestartXray(false) armed reconcile=%v pending=%v, want reconcile-only", isNeedXrayReconcile.Load(), pendingXrayRestart.Load())
+		}
+		if got := dbQueries.Load(); got != 0 {
+			t.Fatalf("direct deferred RestartXray(false) ran %d DB queries, want 0", got)
+		}
+
+		// Manual stop stays stopped without arming reconcile or hitting DB.
+		isNeedXrayReconcile.Store(false)
+		isManuallyStopped.Store(true)
+		if err := svc.RestartXray(false); err != nil {
+			t.Fatalf("manual stop RestartXray(false) = %v, want nil", err)
+		}
+		if isNeedXrayReconcile.Load() || dbQueries.Load() != 0 {
+			t.Fatalf("manual stop armed reconcile=%v or touched DB (%d)", isNeedXrayReconcile.Load(), dbQueries.Load())
+		}
+		isManuallyStopped.Store(false)
+
+		// Repeated failures after retryAt grow backoff and cap at 1 minute.
+		for wantAttempt := 2; wantAttempt <= 7; wantAttempt++ {
+			xrayState.mu.RLock()
+			nextAt := xrayState.buildFailure.retryAt
+			xrayState.mu.RUnlock()
+			clockNanos.Store(nextAt.UnixNano())
+			if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+				t.Fatalf("attempt %d = %v, want real build failure", wantAttempt, err)
+			}
+			xrayState.mu.RLock()
+			cur := xrayState.buildFailure
+			xrayState.mu.RUnlock()
+			if delay := cur.retryAt.Sub(nextAt); delay <= 0 || delay > time.Minute {
+				t.Fatalf("attempt %d delay = %v, want (0, 1m]", wantAttempt, delay)
+			}
+			if cur.attempts != min(wantAttempt, 6) {
+				t.Fatalf("attempts = %d, want %d", cur.attempts, min(wantAttempt, 6))
+			}
+		}
+	})
+
+	t.Run("transient DB error cools down and recovers without revision change", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fake core is a POSIX shell script")
+		}
+		_, running := setupDepletionCoreFixture(t, "transient-db@fixture")
+		resetXrayAdmissionGlobals(t)
+		clockNanos, advance := setTestXrayClock(t, time.Unix(20_000, 0))
+
+		db := database.GetDB()
+		var failDB atomic.Bool
+		failDB.Store(true)
+		var dbQueries atomic.Int32
+		const cb = "test:inject_transient_db_err"
+		if err := db.Callback().Query().Before("gorm:query").Register(cb, func(tx *gorm.DB) {
+			dbQueries.Add(1)
+			if failDB.Load() {
+				tx.AddError(driver.ErrBadConn)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Query().Remove(cb) })
+
+		svc := &XrayService{}
+		err := svc.RestartXrayFrom(false, XrayOriginWatchdog)
+		if !errors.Is(err, driver.ErrBadConn) {
+			t.Fatalf("first transient DB attempt = %v, want driver.ErrBadConn", err)
+		}
+		xrayState.mu.RLock()
+		bf := xrayState.buildFailure
+		xrayState.mu.RUnlock()
+		if bf == nil || bf.kind != xrayBuildFailureTransientDB {
+			t.Fatalf("buildFailure = %+v, want transient DB kind", bf)
+		}
+
+		// Clear the DB fault without touching configEpoch or DB generation.
+		failDB.Store(false)
+		dbQueries.Store(0)
+		advance(500 * time.Millisecond)
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); !errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("during transient DB cooldown = %v, want deferred", err)
+		}
+		if dbQueries.Load() != 0 {
+			t.Fatalf("deferred transient DB attempt ran %d queries, want 0", dbQueries.Load())
+		}
+
+		// At retryAt, recovery succeeds cleanly without changing configEpoch or DB generation.
+		clockNanos.Store(bf.retryAt.UnixNano())
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err != nil {
+			t.Fatalf("recovery after transient DB cooldown = %v, want nil", err)
+		}
+		xrayState.mu.RLock()
+		cleared := xrayState.buildFailure == nil
+		xrayState.mu.RUnlock()
+		if !cleared || currentXrayProcess() != running {
+			t.Fatalf("after transient DB recovery: cleared=%v sameProcess=%v", cleared, currentXrayProcess() == running)
+		}
+	})
+
+	t.Run("remediation via config save, outbound setting, node outbound, DB reopen, and asset change lifts cooldown", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fake core is a POSIX shell script")
+		}
+		setupDepletionCoreFixture(t, "remediation@fixture")
+		resetXrayAdmissionGlobals(t)
+		_, _ = setTestXrayClock(t, time.Unix(30_000, 0))
+		svc := &XrayService{}
+		if err := (&XraySettingService{}).SaveXraySetting(minimalValidXrayTemplate); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RestartXray(true); err != nil {
+			t.Fatalf("seed running core with minimal template: %v", err)
+		}
+		running := currentXrayProcess()
+		enterCooldown := func() {
+			t.Helper()
+			if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+				t.Fatalf("seed build failure = %v, want real error", err)
+			}
+			if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); !errors.Is(err, ErrXrayCandidateDeferred) {
+				t.Fatalf("expected active cooldown, got %v", err)
+			}
+		}
+
+		// 1. Committed SaveXraySetting immediately admits apply and preserves an unchanged healthy core.
+		enterCooldown()
+		if err := (&XraySettingService{}).SaveXraySetting(minimalValidXrayTemplate); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RestartXray(false); err != nil {
+			t.Fatalf("RestartXray(false) after SaveXraySetting = %v, want nil", err)
+		}
+		if currentXrayProcess() != running {
+			t.Fatal("unchanged healthy core was restarted after template remediation")
+		}
+
+		// 2. Committed SetPanelOutbound bumps configEpoch and lifts cooldown immediately.
+		enterCooldown()
+		if err := (&SettingService{}).SetPanelOutbound("direct"); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatal("SetPanelOutbound did not lift active build cooldown")
+		}
+
+		// 3. Committed NodeService.Update on outbound bridge lifts cooldown immediately.
+		enterCooldown()
+		node := &model.Node{Name: "bridge-node", Address: "198.51.100.10", Port: 2053, Scheme: "https", ApiToken: "tok", Enable: true}
+		if err := database.GetDB().Create(node).Error; err != nil {
+			t.Fatal(err)
+		}
+		updated := *node
+		updated.OutboundTag = "node-out"
+		if err := (&NodeService{}).Update(node.Id, &updated); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatal("NodeService.Update(OutboundTag) did not lift active build cooldown")
+		}
+
+		// 4. Modifying base binary metadata lifts cooldown immediately.
+		enterCooldown()
+		replaceFixtureXray(t, fakeXrayCore("99.0.2", true))
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatal("base binary replacement did not lift active build cooldown")
+		}
+
+		// 5. Reopening DB pool (generation change) lifts cooldown immediately.
+		enterCooldown()
+		if err := database.InitDB(filepath.Join(t.TempDir(), "reopened.db")); err != nil {
+			t.Fatal(err)
+		}
+		if _, deferred := xrayState.deferBeforeBuild(database.ConnectionGeneration(), xrayNow()); deferred {
+			t.Fatal("DB generation change did not lift active build cooldown")
+		}
+	})
+}
+
+func TestBuildFailurePreservesCandidateQuarantineAndRetryBudget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake core is a POSIX shell script")
+	}
+	_, first := setupDepletionCoreFixture(t, "preserve-quarantine@fixture")
+	resetXrayAdmissionGlobals(t)
+	clockNanos, _ := setTestXrayClock(t, time.Unix(40_000, 0))
+
+	marker := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	core := strings.Replace(fakeXrayCore("26.10.21", true), "exec sleep 60",
+		fmt.Sprintf(`if grep -q 'preserve-q-added' "$2" && [ -e %q ]; then exit 23; fi; exec sleep 60`, marker), 1)
+	replaceFixtureXray(t, core)
+	seedInboundConflict(t, "preserve-q-added", "127.0.0.1", freeLoopbackPort(t), model.VLESS,
+		`{"network":"tcp"}`, `{"clients":[],"decryption":"none"}`)
+
+	svc := &XrayService{}
+	if err := svc.RestartXrayFrom(true, XrayOriginManual); err == nil {
+		t.Fatal("candidate did not fail at startup")
+	}
+	requireXrayRecovered(t, first)
+	recovered := currentXrayProcess()
+
+	// Spend the restored candidate retry budget so only quarantine protects the restored core.
+	xrayState.mu.Lock()
+	xrayState.rejection.environmental = true
+	xrayState.rejection.attempts = xrayRestoredCandidateRetries + 1
+	xrayState.rejection.retryAt = xrayNow().Add(-time.Second)
+	xrayState.mu.Unlock()
+
+	// Inject a transient DB error and confirm buildFailure does not wipe s.rejection.
+	db := database.GetDB()
+	var failDB atomic.Bool
+	failDB.Store(true)
+	const cb = "test:preserve_quarantine_db_err"
+	if err := db.Callback().Query().Before("gorm:query").Register(cb, func(tx *gorm.DB) {
+		if failDB.Load() {
+			tx.AddError(driver.ErrBadConn)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(cb) })
+
+	if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("transient build failure = %v, want driver.ErrBadConn", err)
+	}
+	xrayState.mu.RLock()
+	bf := xrayState.buildFailure
+	rej := xrayState.rejection
+	xrayState.mu.RUnlock()
+	if bf == nil || rej == nil || !rej.restored || !rej.environmental || rej.attempts != xrayRestoredCandidateRetries+1 {
+		t.Fatalf("build failure clobbered rejection state: bf=%+v rej=%+v", bf, rej)
+	}
+
+	// Once DB heals and cooldown expires, build succeeds, clears buildFailure only, and quarantine still holds.
+	failDB.Store(false)
+	clockNanos.Store(bf.retryAt.UnixNano())
+	err := svc.RestartXrayFrom(false, XrayOriginWatchdog)
+	if !errors.Is(err, ErrXrayCandidateDeferred) {
+		t.Fatalf("after DB recovery = %v, want post-build candidate deferral", err)
+	}
+	if _, preBuild := XrayPreBuildDeferral(err); preBuild {
+		t.Fatal("post-build candidate quarantine was misreported as pre-build deferral")
+	}
+	xrayState.mu.RLock()
+	bfAfter := xrayState.buildFailure
+	rejAfter := xrayState.rejection
+	xrayState.mu.RUnlock()
+	if bfAfter != nil || rejAfter == nil || rejAfter.attempts != xrayRestoredCandidateRetries+1 {
+		t.Fatalf("post-recovery state: bf=%+v rej=%+v", bfAfter, rejAfter)
+	}
+	if currentXrayProcess() != recovered || !recovered.IsRunning() {
+		t.Fatal("transient build failure let the quarantined candidate disrupt the restored core")
+	}
+}
+
+func TestBuildFailureCooldownBypassStopRetryAndConcurrency(t *testing.T) {
+	t.Run("urgent bypasses and failed stop retry", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fake core is a POSIX shell script")
+		}
+		_, running := setupDepletionCoreFixture(t, "bypass-stop@fixture")
+		resetXrayAdmissionGlobals(t)
+		_, _ = setTestXrayClock(t, time.Unix(50_000, 0))
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
+			t.Fatal(err)
+		}
+		svc := &XrayService{}
+		if err := svc.RestartXrayFrom(false, XrayOriginWatchdog); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("initial failure = %v, want real error", err)
+		}
+
+		// Force restart bypasses active build cooldown.
+		if err := svc.RestartXray(true); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("RestartXray(true) = %v, want real build error bypassing cooldown", err)
+		}
+
+		// Pending cutoff bypasses cooldown; failed stop does not suppress an immediate retry.
+		markSessionDropPending()
+		svc.stopCore = func(*xray.Process) error { return errors.New("injected stop error") }
+		xrayState.mu.Lock()
+		xrayState.buildFailure.retryAt = xrayNow().Add(time.Minute)
+		xrayState.mu.Unlock()
+		err := svc.RestartXray(false)
+		if err == nil || errors.Is(err, ErrXrayCandidateDeferred) || !strings.Contains(err.Error(), "injected stop error") {
+			t.Fatalf("cutoff with failed stop = %v, want build + stop error", err)
+		}
+		if !running.IsRunning() {
+			t.Fatal("core stopped despite injected stop failure")
+		}
+
+		// Clearing injected stop failure stops the core immediately without waiting for cooldown.
+		svc.stopCore = nil
+		if err := svc.RestartXray(false); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("retry after failed stop = %v, want immediate fail-closed build error", err)
+		}
+		if running.IsRunning() {
+			t.Fatal("retry after failed stop did not stop the running core")
+		}
+		pendingXraySessionDrop.Store(false)
+
+		// Urgent origins bypass active build cooldown even when no session drop flag is set.
+		for _, origin := range []XrayOrigin{XrayOriginInboundMoveCompleted, XrayOriginDatabaseRestore} {
+			xrayState.mu.Lock()
+			if xrayState.buildFailure != nil {
+				xrayState.buildFailure.retryAt = xrayNow().Add(time.Minute)
+			}
+			xrayState.mu.Unlock()
+			if err := svc.RestartXrayFrom(false, origin); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+				t.Fatalf("urgent origin %s = %v, want bypass", origin, err)
+			}
+		}
+	})
+
+	t.Run("concurrent callers serialize under lock", func(t *testing.T) {
+		setupSettingTestDB(t)
+		resetXrayAdmissionGlobals(t)
+		_, _ = setTestXrayClock(t, time.Unix(60_000, 0))
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
+			t.Fatal(err)
+		}
+		db := database.GetDB()
+		var templateReads atomic.Int32
+		const cb = "test:count_template_reads"
+		if err := db.Callback().Query().After("gorm:query").Register(cb, func(tx *gorm.DB) {
+			if tx.Statement != nil && tx.Statement.Table == "settings" && slices.Contains(tx.Statement.Vars, any("xrayTemplateConfig")) {
+				templateReads.Add(1)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Callback().Query().Remove(cb) })
+
+		entered := make(chan struct{}, 2)
+		release := make(chan struct{})
+		hook := func() {
+			entered <- struct{}{}
+			<-release
+		}
+		prevHook := beforeRestartLockAcquire.Swap(&hook)
+		t.Cleanup(func() { beforeRestartLockAcquire.Store(prevHook) })
+
+		startSeq := xrayApplySeq.Load()
+		svc := &XrayService{}
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range 2 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				errs[idx] = svc.RestartXrayFrom(false, XrayOriginWatchdog)
+			}(i)
+		}
+		<-entered
+		<-entered
+		close(release)
+		wg.Wait()
+
+		realFails, deferred := 0, 0
+		for _, err := range errs {
+			if _, ok := XrayPreBuildDeferral(err); ok {
+				deferred++
+			} else if err != nil {
+				realFails++
+			}
+		}
+		if realFails != 1 || deferred != 1 {
+			t.Fatalf("concurrent callers got realFails=%d deferred=%d errs=%v, want 1 real + 1 pre-build deferral", realFails, deferred, errs)
+		}
+		if gotSeq := xrayApplySeq.Load() - startSeq; gotSeq != 1 || templateReads.Load() != 1 {
+			t.Fatalf("config builds=%d templateReads=%d, want 1 serialized config build", gotSeq, templateReads.Load())
+		}
+	})
+
+	t.Run("overlapping apply does not resurrect superseded intent but preserves newer intent", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fake core is a POSIX shell script")
+		}
+		setupDepletionCoreFixture(t, "overlap-apply@fixture")
+		resetXrayAdmissionGlobals(t)
+		_, _ = setTestXrayClock(t, time.Unix(70_000, 0))
+		svc := &XrayService{}
+
+		// Case 1: Caller A consumes pending intent, Caller B completes a newer apply, Caller A fails.
+		var paused atomic.Bool
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		hook1 := func() {
+			if paused.CompareAndSwap(false, true) {
+				entered <- struct{}{}
+				<-release
+			}
+		}
+		prevHook := beforeRestartLockAcquire.Swap(&hook1)
+		t.Cleanup(func() { beforeRestartLockAcquire.Store(prevHook) })
+
+		svc.SetToNeedRestartFrom(XrayOriginConfigChange)
+		svc.SetToNeedReconcile()
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			svc.ApplyPendingRestart()
+		}()
+		<-entered
+
+		// Caller B runs a complete apply while Caller A is paused before lock.
+		if err := (&XraySettingService{}).SaveXraySetting(minimalValidXrayTemplate); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RestartXray(false); err != nil {
+			t.Fatalf("superseding apply = %v, want nil", err)
+		}
+		// Break template so Caller A fails once resumed.
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		wg.Wait()
+		if pendingXrayRestart.Load() != nil || isNeedXrayReconcile.Load() {
+			t.Fatalf("superseded caller resurrected pending=%v reconcile=%v", pendingXrayRestart.Load(), isNeedXrayReconcile.Load())
+		}
+
+		// Case 2: Caller B started its config build BEFORE Caller A swapped newer pending intent.
+		beforeRestartLockAcquire.Store(nil)
+		if err := (&XraySettingService{}).SaveXraySetting(minimalValidXrayTemplate); err != nil {
+			t.Fatal(err)
+		}
+		xrayState.clearCandidateRejection()
+		beforeSeq := xrayApplySeq.Load()
+		// Simulate an in-flight apply whose GetXrayConfig began before Caller A swaps pending.
+		inFlightSeq := xrayApplySeq.Add(1)
+		if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
+			t.Fatal(err)
+		}
+		svc.SetToNeedRestartFrom(XrayOriginTrafficAccounting)
+		paused.Store(false)
+		entered = make(chan struct{}, 1)
+		release = make(chan struct{})
+		hook2 := func() {
+			if paused.CompareAndSwap(false, true) {
+				entered <- struct{}{}
+				<-release
+			}
+		}
+		beforeRestartLockAcquire.Store(&hook2)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			svc.ApplyPendingRestart()
+		}()
+		<-entered
+		// The older in-flight build completes now (seq == minSupersedingSeq).
+		if inFlightSeq <= beforeSeq {
+			t.Fatal("apply seq did not advance")
+		}
+		xrayLastCompletedSeq.Store(inFlightSeq)
+		close(release)
+		wg.Wait()
+		if trigger := pendingXrayRestart.Load(); trigger == nil || *trigger != XrayOriginTrafficAccounting {
+			t.Fatalf("older apply suppressed re-arm of newer pending trigger: got %v", trigger)
+		}
+	})
+
+	t.Run("wireguard peer revocation lifts build cooldown while add does not", func(t *testing.T) {
+		clientSvc, _ := setupWireguardDeviceClient(t, "wg-revoke@fixture", 51921)
+		resetXrayAdmissionGlobals(t)
+		_, _ = setTestXrayClock(t, time.Unix(80_000, 0))
+		xraySvc := &XrayService{}
+		enterCooldown := func() {
+			t.Helper()
+			if err := (&SettingService{}).saveSetting("xrayTemplateConfig", "{ broken"); err != nil {
+				t.Fatal(err)
+			}
+			if err := xraySvc.RestartXrayFrom(false, XrayOriginWatchdog); err == nil || errors.Is(err, ErrXrayCandidateDeferred) {
+				t.Fatalf("seed failure = %v, want real error", err)
+			}
+		}
+
+		// Non-revoking device addition must keep build cooldown active.
+		enterCooldown()
+		if err := clientSvc.AddWireguardDevice("wg-revoke@fixture", "Phone"); err != nil {
+			t.Fatal(err)
+		}
+		if err := xraySvc.RestartXrayFrom(false, XrayOriginWatchdog); !errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatalf("AddWireguardDevice lifted build cooldown: err=%v", err)
+		}
+		list, err := clientSvc.WireguardDevices("wg-revoke@fixture")
+		if err != nil || len(list.Inbounds) == 0 || len(list.Inbounds[0].Devices) < 2 {
+			t.Fatalf("WireguardDevices = %+v, err=%v", list, err)
+		}
+		devID := list.Inbounds[0].Devices[1].Id
+
+		// Disabling a WireGuard device bumps configEpoch and lifts cooldown immediately.
+		disabled := false
+		if err := clientSvc.UpdateWireguardDevice("wg-revoke@fixture", devID, WireguardDevicePatch{Enable: &disabled}); err != nil {
+			t.Fatal(err)
+		}
+		if err := xraySvc.RestartXrayFrom(false, XrayOriginWatchdog); errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatal("disabling WireGuard device stayed behind stale build cooldown")
+		}
+
+		// Deleting a WireGuard device bumps configEpoch and lifts cooldown immediately.
+		enterCooldown()
+		if err := clientSvc.DeleteWireguardDevice("wg-revoke@fixture", devID); err != nil {
+			t.Fatal(err)
+		}
+		if err := xraySvc.RestartXrayFrom(false, XrayOriginWatchdog); errors.Is(err, ErrXrayCandidateDeferred) {
+			t.Fatal("deleting WireGuard device stayed behind stale build cooldown")
+		}
+	})
 }

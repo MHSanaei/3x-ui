@@ -17,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/locale"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
 func TestWarpIntervalReportsClockPersistenceFailure(t *testing.T) {
@@ -95,5 +96,47 @@ func TestUpdateOutboundSubSchedulesXrayReload(t *testing.T) {
 	}
 	if !a.XrayService.IsNeedRestartAndSetFalse() {
 		t.Fatalf("disabling an outbound subscription did not schedule an Xray reload")
+	}
+}
+
+func TestUpdateXraySettingLiftsActiveBuildCooldownImmediately(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tmp := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", tmp)
+	t.Setenv("XUI_BIN_FOLDER", tmp)
+	dbtest.InitDB(t, filepath.Join(tmp, "x-ui.db"))
+	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: "{ invalid json"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		c.Set("I18n", func(_ locale.I18nType, key string, _ ...string) string { return key })
+		c.Next()
+	})
+	a := NewXraySettingController(engine.Group("/panel/api"))
+	a.XrayService.IsNeedRestartAndSetFalse()
+
+	// Seed shared build cooldown with no pre-existing pending flags.
+	if err := a.XrayService.RestartXray(true); err == nil || errors.Is(err, service.ErrXrayCandidateDeferred) {
+		t.Fatalf("initial build failure = %v, want real error", err)
+	}
+	if _, preBuild := service.XrayPreBuildDeferral(a.XrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)); !preBuild {
+		t.Fatal("second attempt was not pre-build deferred")
+	}
+
+	const validTemplate = `{"log":{"loglevel":"warning"},"api":{"tag":"api","services":["HandlerService","LoggerService","StatsService"]},"inbounds":[{"tag":"api","listen":"127.0.0.1","protocol":"dokodemo-door","settings":{"address":"127.0.0.1"}}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{}}],"routing":{"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]},"stats":{},"policy":{"levels":{"0":{"statsUserDownlink":true,"statsUserUplink":true}},"system":{"statsInboundDownlink":true,"statsInboundUplink":true}}}`
+	form := url.Values{"xraySetting": {validTemplate}}
+	req := httptest.NewRequest(http.MethodPost, "/panel/api/xray/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"success":true`) {
+		t.Fatalf("POST /panel/api/xray/update = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Cooldown must be lifted immediately without waiting for retryAt.
+	if _, preBuild := service.XrayPreBuildDeferral(a.XrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)); preBuild {
+		t.Fatal("saving a valid xrayTemplateConfig did not lift active pre-build cooldown")
 	}
 }

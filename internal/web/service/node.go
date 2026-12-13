@@ -367,6 +367,9 @@ func (s *NodeService) CreateFromRequest(req *NodeMutationRequest) (*NodeView, er
 	if err := s.Create(n); err != nil {
 		return nil, err
 	}
+	if n.OutboundTag != "" {
+		xrayState.noteConfigChange()
+	}
 	return toNodeView(n), nil
 }
 
@@ -431,6 +434,9 @@ func (s *NodeService) Update(id int, in *model.Node) error {
 	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
 		return err
 	}
+	if existing.OutboundTag != in.OutboundTag || in.OutboundTag != "" {
+		xrayState.noteConfigChange()
+	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
 	}
@@ -488,6 +494,9 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 	}
 	if err := s.saveNodeUpdate(db, id, updates, in.Enable); err != nil {
 		return err
+	}
+	if existing.OutboundTag != in.OutboundTag || in.OutboundTag != "" {
+		xrayState.noteConfigChange()
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
@@ -790,6 +799,7 @@ func (s *NodeService) Delete(id int) error {
 	for _, metric := range NodeMetricKeys {
 		nodeMetrics.drop(nodeMetricKey(id, metric))
 	}
+	xrayState.noteConfigChange()
 	return nil
 }
 
@@ -807,6 +817,7 @@ func (s *NodeService) SetEnable(id int, enable bool) error {
 	}
 	if changed {
 		invalidateNodeHealthEnrollment(id)
+		xrayState.noteConfigChange()
 	}
 	if mgr := runtime.GetManager(); mgr != nil {
 		mgr.InvalidateNode(id)
