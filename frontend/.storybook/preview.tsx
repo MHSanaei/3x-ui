@@ -3,6 +3,11 @@ import type { Decorator, Preview } from '@storybook/react-vite';
 import { ConfigProvider } from 'antd';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
+// The global stylesheets main.tsx loads, so page stories get the panel's shell and spacing.
+import 'antd/dist/reset.css';
+import '@/styles/utils.css';
+import '@/styles/page-shell.css';
+import '@/styles/page-cards.css';
 
 import { buildAntdThemeConfig } from '@/hooks/useTheme';
 import { INTERPOLATION } from '@/i18n/react';

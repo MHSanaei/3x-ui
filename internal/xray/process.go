@@ -825,6 +825,10 @@ func (p *Process) SetNodeOnlineTotal(nodeID, total int) {
 	p.onlineMu.Lock()
 	defer p.onlineMu.Unlock()
 	p.setNodeOnlineTotal(nodeID, total)
+	if sample, ok := p.nodeOnlineSamples[nodeID]; ok && !sample.ownAt.IsZero() {
+		sample.ownAt = time.Time{}
+		p.nodeOnlineSamples[nodeID] = sample
+	}
 }
 
 func (p *Process) setNodeOnlineTotal(nodeID, total int) {
@@ -845,7 +849,8 @@ func (p *Process) GetNodeOnlineTotals() map[int]int {
 	out := make(map[int]int, len(p.nodeOnlineTotals))
 	now := time.Now()
 	for nodeID, total := range p.nodeOnlineTotals {
-		if p.nodeLiveAt(nodeID, now) {
+		ownAt := p.nodeOnlineSamples[nodeID].ownAt
+		if p.nodeLiveAt(nodeID, now) && (ownAt.IsZero() || now.Sub(ownAt) < nodeOnlineFreshFor) {
 			out[nodeID] = total
 		}
 	}

@@ -76,12 +76,27 @@ func (a *InboundController) broadcastInboundsUpdate(userId int) {
 // node-sync push, so the node stores the row instead of re-judging it.
 func (a *InboundController) inboundServiceFor(c *gin.Context) *service.InboundService {
 	svc := a.inboundService
+	svc.FromNodeSync = isMasterPush(c)
+	svc.MasterGuid = masterPushGuid(c)
+	if !svc.FromNodeSync {
+		svc.WriteOrigin = service.ClientWriteOriginLocalOperator
+	}
+	return &svc
+}
+
+// A master enrolled with an admin token (the -getApiToken default) has no
+// node-sync scope, so it marks every request it sends instead.
+func isMasterPush(c *gin.Context) bool {
 	scopeValue, _ := c.Get("api_token_scope")
 	scope, _ := scopeValue.(string)
-	// A master enrolled with an admin token (the -getApiToken default) has no
-	// node-sync scope, so it marks every request it sends instead.
-	svc.FromNodeSync = model.IsNodeSyncApiScope(scope) || c.GetHeader(wirecodec.MasterPushHeader) != ""
-	return &svc
+	return model.IsNodeSyncApiScope(scope) || c.GetHeader(wirecodec.MasterPushHeader) != ""
+}
+
+func masterPushGuid(c *gin.Context) string {
+	if !isMasterPush(c) {
+		return ""
+	}
+	return strings.TrimSpace(c.GetHeader(wirecodec.MasterGuidHeader))
 }
 
 func writeInboundConfigFailure(c *gin.Context, fromNode bool, err error) {
@@ -333,6 +348,7 @@ func (a *InboundController) bulkDelInbounds(c *gin.Context) {
 // updateInbound updates an existing inbound configuration.
 func (a *InboundController) updateInbound(c *gin.Context) {
 	svc := a.inboundServiceFor(c)
+	svc.ClearIncompatibleFallbacks = !svc.FromNodeSync && c.Query("clearFallbacks") == "true"
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		if svc.FromNodeSync {

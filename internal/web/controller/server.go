@@ -137,7 +137,7 @@ func (a *ServerController) status(c *gin.Context) {
 	report, err := json.Marshal((&service.InboundService{}).HeartbeatOnlineReport(status.PanelGuid, time.Now()))
 	if len(report) > xray.NodeOnlineMaxReportBytes {
 		if n := oversizedNodePresenceReports.Add(1); snapshotdiag.Milestone(n) {
-			logger.Debugf("node presence source outcome=report_too_large report_bytes=%d limit_bytes=%d total=%d", len(report), xray.NodeOnlineMaxReportBytes, n)
+			logger.Warningf("node presence source outcome=report_too_large report_bytes=%d limit_bytes=%d total=%d", len(report), xray.NodeOnlineMaxReportBytes, n)
 		}
 	}
 	if err != nil || len(report) > xray.NodeOnlineMaxReportBytes {

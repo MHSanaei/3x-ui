@@ -89,12 +89,14 @@ func (poll NodeOnlinePoll) AllowLegacy(p *Process) NodePresenceOutcome {
 	return PresenceLegacyAllowed
 }
 
-func (poll NodeOnlinePoll) PublishPresence(p *Process, tree, active map[string][]string, ownKey string, total int, received time.Time, hostTimes map[string]time.Time, partial bool) NodePresenceOutcome {
+func (poll NodeOnlinePoll) PublishPresence(p *Process, tree, active map[string][]string, ownKey string, total int, ownAt time.Time, hostTimes map[string]time.Time, partial bool) NodePresenceOutcome {
 	failure := ""
 	at := hostTimes[ownKey]
+	if at.IsZero() {
+		at = ownAt
+	}
 	if at.IsZero() || partial {
 		failure = "unavailable"
-		at = received
 	}
 	return poll.publish(p, tree, active, ownKey, total, at, hostTimes, failure)
 }

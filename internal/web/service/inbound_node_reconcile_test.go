@@ -311,6 +311,66 @@ func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *tes
 	}
 }
 
+// Adoption accepts what the node holds once. A later master edit must reach the
+// node, or the next clean merge copies the node's old fields back over it.
+func TestReconcileNode_PushesMasterEditToAdoptedAlias(t *testing.T) {
+	setupConflictDB(t)
+
+	var mu sync.Mutex
+	var pushed []string
+	writeOK := func(w http.ResponseWriter, obj any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "msg": "", "obj": obj})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/panel/api/inbounds/catalog", func(w http.ResponseWriter, _ *http.Request) {
+		writeOK(w, []map[string]any{{"id": 41, "tag": "already-deployed", "listen": "", "port": 8443, "protocol": "vless"}})
+	})
+	mux.HandleFunc("/panel/api/inbounds/", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		pushed = append(pushed, r.URL.Path+" "+r.PostForm.Get("streamSettings"))
+		mu.Unlock()
+		writeOK(w, nil)
+	})
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	node := reconcileTestNode(t, ts, "alias-edit-node", "all", nil)
+	node.Guid = "origin-guid"
+	if err := database.GetDB().Model(node).Update("guid", node.Guid).Error; err != nil {
+		t.Fatalf("update node guid: %v", err)
+	}
+	seedInboundConflictNode(t, "desired-name", "", 8443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+	central := database.GetDB().Model(&model.Inbound{}).Where("tag = ?", "desired-name")
+	if err := central.Update("origin_node_guid", node.Guid).Error; err != nil {
+		t.Fatalf("set origin guid: %v", err)
+	}
+
+	svc := InboundService{}
+	rt := runtime.NewRemote(node, nil)
+	if err := svc.ReconcileNode(context.Background(), rt, node); err != nil {
+		t.Fatalf("adopting ReconcileNode: %v", err)
+	}
+	if err := central.Update("stream_settings", `{"network":"ws"}`).Error; err != nil {
+		t.Fatalf("edit central inbound: %v", err)
+	}
+	if err := svc.ReconcileNode(context.Background(), rt, node); err != nil {
+		t.Fatalf("ReconcileNode after the edit: %v", err)
+	}
+
+	mu.Lock()
+	got := slices.Clone(pushed)
+	mu.Unlock()
+	want := []string{`/panel/api/inbounds/update/41 {"network":"ws"}`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("remote mutations = %q, want %q", got, want)
+	}
+}
+
 func TestReconcileNodeUsesOneCatalogForUpdatesCreatesAndDeletes(t *testing.T) {
 	setupConflictDB(t)
 	var reads, fullLists, adds, updates, deletes atomic.Int32

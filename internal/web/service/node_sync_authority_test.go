@@ -620,6 +620,15 @@ func TestScheduledSnapshotPostgresDoesNotReplayFencedUsage(t *testing.T) {
 				}
 			}
 			calls := 0
+			dirtyDone := make(chan error, 1)
+			dirtyStarted := false
+			defer func() {
+				if dirtyStarted {
+					if err := <-dirtyDone; err != nil {
+						t.Errorf("concurrent dirty update failed: %v", err)
+					}
+				}
+			}()
 			const hook = "test:scheduled_accounting_conflict"
 			if err := db.Callback().Create().Before("gorm:create").Register(hook, func(tx *gorm.DB) {
 				if tx.Statement.Table != "node_client_traffics" {
@@ -627,15 +636,58 @@ func TestScheduledSnapshotPostgresDoesNotReplayFencedUsage(t *testing.T) {
 				}
 				calls++
 				if !startDirty && calls == 1 {
-					if err := db.Model(node).Update("config_dirty", true).Error; err != nil {
-						tx.AddError(err)
+					// Attempt 1 holds the early node row lock; stage the concurrent dirty write before rollback.
+					ev := nodeIPTestBackend(tx)
+					if ev.Err != nil {
+						tx.AddError(ev.Err)
+						return
+					}
+					dirtyStarted = true
+					go func() {
+						dirtyDone <- db.Model(node).Update("config_dirty", true).Error
+					}()
+					waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancelWait()
+					ticker := time.NewTicker(5 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						var waiter int
+						if qErr := db.WithContext(waitCtx).Raw(
+							`SELECT pid FROM pg_stat_activity WHERE pid <> ? AND ? = ANY(pg_blocking_pids(pid)) LIMIT 1`,
+							ev.PID, ev.PID,
+						).Scan(&waiter).Error; qErr != nil {
+							tx.AddError(qErr)
+							break
+						}
+						if waiter != 0 {
+							break
+						}
+						select {
+						case <-waitCtx.Done():
+							tx.AddError(waitCtx.Err())
+							goto injectConflict
+						case <-ticker.C:
+						}
 					}
 				}
+			injectConflict:
 				tx.AddError(&pgconn.PgError{Code: "40001"})
 			}); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = db.Callback().Create().Remove(hook) })
+			const waitHook = "test:scheduled_accounting_conflict_dirty_visible"
+			if err := db.Callback().Query().Before("gorm:query").Register(waitHook, func(tx *gorm.DB) {
+				if !startDirty && dirtyStarted && calls == 1 && tx.Statement.Table == "nodes" {
+					if err := <-dirtyDone; err != nil {
+						tx.AddError(err)
+					}
+					dirtyStarted = false
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Callback().Query().Remove(waitHook) })
 			err := runScheduledAccounting(t, &InboundService{}, &NodeConfigFence{}, node,
 				scheduledSharedSnapshot(inbounds, "rev", 110, 110), func(*runtime.TrafficSnapshot) {
 					t.Error("rolled-back metrics were published")

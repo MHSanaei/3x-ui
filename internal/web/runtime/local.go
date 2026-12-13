@@ -27,13 +27,11 @@ type LocalDeps struct {
 	APIPort          func() int
 	SetNeedRestart   func()
 	RequestReconcile func()
-	// InboundApplied and InboundRemoved report what an op changed in the running core,
-	// so the config snapshot a reconcile diffs against stays true.
+	// InboundApplied keeps the applied config in sync with successful adds.
 	InboundApplied          func(*xray.InboundConfig)
-	InboundRemoved          func(tag string)
 	InboundMayHaveBeenAdded func(*xray.InboundConfig)
 	// UserMutationProcess resolves the current owner of the API endpoint
-	// before and after a user RPC, including a replacement reusing the port.
+	// before and after a removal RPC or user mutation, including port reuse.
 	UserMutationProcess func(port int) *xray.Process
 }
 
@@ -74,15 +72,22 @@ func (l *Local) endCredentialMutation() {
 }
 
 func (l *Local) withAPI(fn func(api *xray.XrayAPI) error) error {
+	return l.withExclusiveAPIPort(func(port int) error { return withAPIForPort(port, fn) })
+}
+
+func (l *Local) withExclusiveAPIPort(fn func(int) error) error {
 	l.rwMu.Lock()
 	defer l.rwMu.Unlock()
 	l.beginCredentialMutation()
 	defer l.endCredentialMutation()
-	return l.withLockedAPI(fn)
+	return fn(l.deps.APIPort())
 }
 
 func (l *Local) withLockedAPI(fn func(api *xray.XrayAPI) error) error {
-	port := l.deps.APIPort()
+	return withAPIForPort(l.deps.APIPort(), fn)
+}
+
+func withAPIForPort(port int, fn func(api *xray.XrayAPI) error) error {
 	if port <= 0 {
 		return errors.New("local xray is not running")
 	}
@@ -268,13 +273,33 @@ func (l *Local) DelInbound(_ context.Context, ib *model.Inbound) error {
 		}
 		return nil
 	}
-	err := l.withAPI(func(api *xray.XrayAPI) error {
-		return api.DelInbound(ib.Tag)
+	return l.withExclusiveAPIPort(func(port int) error {
+		resolve := l.deps.UserMutationProcess
+		var process *xray.Process
+		if resolve != nil {
+			process = resolve(port)
+			if process == nil {
+				return xray.ErrXrayNotRunning
+			}
+		}
+		return withAPIForPort(port, func(api *xray.XrayAPI) error {
+			// A retry must still address the original process if the port was reused.
+			if resolve != nil && resolve(port) != process {
+				return xray.ErrXrayNotRunning
+			}
+			err := api.DelInbound(ib.Tag)
+			if !xray.HandlerRemovalConfirmed(err) {
+				return err
+			}
+			if resolve != nil {
+				if resolve(port) != process {
+					return xray.ErrXrayNotRunning
+				}
+				process.DropInbound(ib.Tag)
+			}
+			return nil
+		})
 	})
-	if err == nil && l.deps.InboundRemoved != nil {
-		l.deps.InboundRemoved(ib.Tag)
-	}
-	return err
 }
 
 func (l *Local) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound) error {

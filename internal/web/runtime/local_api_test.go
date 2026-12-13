@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/xtls/xray-core/app/proxyman/command"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -113,5 +116,47 @@ func TestLocalWithAPIRecoversAfterTheCoreRestarts(t *testing.T) {
 	t.Cleanup(stopRestarted)
 	if err := local.withAPI(delInbound); err != nil {
 		t.Fatalf("the first call after the core restarted must succeed: %v", err)
+	}
+}
+
+func TestLocalInboundRemovalFencedAcrossSamePortReplacement(t *testing.T) {
+	for _, code := range []codes.Code{codes.OK, codes.Unknown, codes.Unavailable} {
+		t.Run(code.String(), func(t *testing.T) {
+			cfg := &xray.Config{InboundConfigs: []xray.InboundConfig{{Tag: "reused"}}}
+			old, replacement := xray.NewProcess(cfg), xray.NewProcess(cfg)
+			var current atomic.Pointer[xray.Process]
+			current.Store(old)
+			var calls atomic.Int32
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+				del, ok := req.(*command.RemoveInboundRequest)
+				if !ok || del.Tag != "reused" {
+					return nil, status.Error(codes.InvalidArgument, "unexpected removal")
+				}
+				calls.Add(1)
+				current.Store(replacement)
+				if code == codes.OK {
+					return &command.RemoveInboundResponse{}, nil
+				}
+				return nil, status.Error(code, "common: not enough information for making a decision")
+			}))
+			command.RegisterHandlerServiceServer(server, fakeHandlerServer{})
+			go func() { _ = server.Serve(listener) }()
+			t.Cleanup(server.Stop)
+			local := NewLocal(LocalDeps{
+				APIPort:             func() int { return listener.Addr().(*net.TCPAddr).Port },
+				UserMutationProcess: func(int) *xray.Process { return current.Load() },
+			})
+			err = local.DelInbound(t.Context(), &model.Inbound{Tag: "reused", Protocol: model.VLESS})
+			if !errors.Is(err, xray.ErrXrayNotRunning) || calls.Load() != 1 {
+				t.Fatalf("removal calls=%d err=%v, want one call and an owner-change error", calls.Load(), err)
+			}
+			if old.GetConfig() != cfg || replacement.GetConfig() != cfg {
+				t.Fatal("a reply crossing a process change mutated an applied snapshot")
+			}
+		})
 	}
 }

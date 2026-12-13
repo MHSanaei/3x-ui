@@ -257,7 +257,9 @@ func TestSnapshotExpansionRequiresCompleteCounters(t *testing.T) {
 	}
 }
 
-func TestColdSnapshotRetryBudgetResetsAfterCompleteFetch(t *testing.T) {
+// Interrupted cold transfers teach nothing about the peer's size, so the full
+// window stays until a complete one arrives; a fast one sizes it to normal.
+func TestColdSnapshotKeepsTheFullWindowUntilACompleteFetch(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
@@ -272,27 +274,19 @@ func TestColdSnapshotRetryBudgetResetsAfterCompleteFetch(t *testing.T) {
 	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
 	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
 	const normal = 5 * time.Second
-	for _, want := range []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second} {
+	for range 3 {
 		if snap, err := remote.FetchTrafficSnapshot(t.Context()); err == nil || snap != nil {
 			t.Fatalf("accepted interrupted cold snapshot: %+v %v", snap, err)
 		}
-		if got := remote.SnapshotFetchBudget(normal); got != want {
-			t.Fatalf("cold budget = %v, want %v", got, want)
+		if got := remote.SnapshotFetchBudget(normal); got != maxSnapshotFetchTimeout {
+			t.Fatalf("cold budget = %v, want the full window %v", got, maxSnapshotFetchTimeout)
 		}
 	}
 	if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for range 8 {
-		ctx, cancel := context.WithTimeout(t.Context(), remote.SnapshotFetchBudget(normal))
-		_, err := remote.FetchTrafficSnapshot(ctx)
-		cancel()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	if got := remote.SnapshotFetchBudget(normal); got != normal {
-		t.Fatalf("fast recovery did not decay to normal: %v, want %v", got, normal)
+		t.Fatalf("budget after a fast complete fetch = %v, want %v", got, normal)
 	}
 }
 
@@ -539,11 +533,14 @@ func TestSnapshotEpochChangeInvalidatesInterruptedFetch(t *testing.T) {
 				remote.recordCaps(header)
 			}
 			cancel()
-			if err := <-done; SnapshotFetchFailure(err) != kind || remote.SnapshotFetchBudget(time.Second) != time.Second {
+			if err := <-done; SnapshotFetchFailure(err) != kind || remote.SnapshotFetchBudget(time.Second) != maxSnapshotFetchTimeout {
 				t.Fatalf("interruption obscured %s change: %v", kind, err)
 			}
 			if _, err := remote.FetchTrafficSnapshot(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			if got := remote.SnapshotFetchBudget(time.Second); got != time.Second {
+				t.Fatalf("budget after the %s change settled = %v, want %v", kind, got, time.Second)
 			}
 		})
 	}
@@ -631,10 +628,10 @@ func TestSnapshotBudgetSurvivesCountersAndCacheInvalidation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("X-3x-Node-Caps", "traffic-snapshot-v1")
 		switch calls.Add(1) {
-		case 1:
+		case 2:
 			w.Header().Set("Content-Length", "1000")
 			fmt.Fprint(w, `{"success":true`)
-		case 2, 9:
+		case 1, 9:
 			if req.URL.Query().Get("revision") != "" {
 				t.Error("cold request carried an old revision")
 			}
@@ -649,7 +646,7 @@ func TestSnapshotBudgetSurvivesCountersAndCacheInvalidation(t *testing.T) {
 	remote := NewRemote(nodeForPlainServer(t, server, "verify", "token"), nil)
 	remote.recordCaps(http.Header{"X-3x-Node-Caps": []string{"traffic-snapshot-v1"}})
 	const normal = time.Second
-	poll := func(wantKind, wantFailure string) {
+	poll := func(wantKind, wantFailure string, wantBudget time.Duration) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), remote.SnapshotFetchBudget(normal))
 		defer cancel()
@@ -662,19 +659,19 @@ func TestSnapshotBudgetSurvivesCountersAndCacheInvalidation(t *testing.T) {
 		if diag.Response != wantKind || failure != wantFailure {
 			t.Fatalf("response=%s failure=%s (%v), want %s/%s", diag.Response, failure, err, wantKind, wantFailure)
 		}
-		if budget := remote.SnapshotFetchBudget(normal); budget != 2*normal {
-			t.Fatalf("lost learned budget: %v", budget)
+		if budget := remote.SnapshotFetchBudget(normal); budget != wantBudget {
+			t.Fatalf("budget = %v, want %v", budget, wantBudget)
 		}
 	}
-	poll("unknown", "interrupted")
-	poll("full", "")
+	poll("full", "", normal)
+	poll("unknown", "interrupted", 2*normal)
 	for range 5 {
-		poll("counters", "")
+		poll("counters", "", 2*normal)
 	}
-	poll("unknown", "protocol")
-	poll("full", "")
+	poll("unknown", "protocol", 2*normal)
+	poll("full", "", 2*normal)
 	remote.invalidateSnapshotIdentity()
-	if budget := remote.SnapshotFetchBudget(normal); budget != normal {
+	if budget := remote.SnapshotFetchBudget(normal); budget != maxSnapshotFetchTimeout {
 		t.Fatalf("identity change kept old budget: %v", budget)
 	}
 }

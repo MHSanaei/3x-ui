@@ -66,27 +66,122 @@ func TestNodePresencePublicationOutcomes(t *testing.T) {
 	if got := next.PublishPresence(p, tree, active, "peer", 0, now, times, true); got != PresencePartial {
 		t.Fatalf("partial poll = %s", got)
 	}
-	if got := next.PublishPresence(p, nil, nil, "peer", 0, now, nil, true); got != PresenceUnavailable {
+	if got := next.PublishPresence(p, nil, nil, "peer", 0, time.Time{}, nil, true); got != PresenceUnavailable {
 		t.Fatalf("missing sample = %s", got)
 	}
-	past := now.Add(-NodeOnlineMaxAge)
-	// The previous ordering still stores the observation. The expired host
-	// is stale for display and filtered out of the live tree.
-	tree = map[string][]string{"peer": {"old"}, "relay": {"live"}, "expired-relay": {"expired"}}
-	times = map[string]time.Time{"peer": past, "relay": now, "expired-relay": past}
-	if got := next.PublishPresence(p, tree, active, "peer", 1, now, times, false); got != PresenceExpired {
-		t.Fatalf("expired at publication = %s", got)
+	if p.nodeLiveAt(1, now) {
+		t.Fatalf("unavailable report bumped liveAt from received timestamp")
 	}
-	if view := p.GetNodeOnlineObservations(now)[1]; view.Status != "stale" || view.ObservedAt != past.UnixMilli() || view.Total != 1 {
-		t.Fatalf("expired own sample changed the existing display semantics: %+v", view)
+
+	// Re-establish a fresh baseline before verifying expired updates do not mutate state.
+	freshNow := time.Now().Truncate(time.Millisecond)
+	freshTree := map[string][]string{"peer": {"current"}}
+	freshActive := map[string][]string{"peer": {"in-1"}}
+	freshTimes := map[string]time.Time{"peer": freshNow}
+	if got := next.PublishPresence(p, freshTree, freshActive, "peer", 1, freshNow, freshTimes, false); got != PresenceComplete {
+		t.Fatalf("baseline fresh publish = %s", got)
 	}
-	if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "live" {
-		t.Fatalf("expired own or relayed sample leaked into live tree: %+v", live)
+	baseline := p.GetNodeOnlineObservations(freshNow)[1]
+	past := freshNow.Add(-NodeOnlineMaxAge)
+
+	// An aged-out own-only report must return PresenceExpired without mutating trees or observations.
+	expiredTree := map[string][]string{"peer": {"old"}}
+	expiredTimes := map[string]time.Time{"peer": past}
+	if got := next.PublishPresence(p, expiredTree, active, "peer", 9, past, expiredTimes, false); got != PresenceExpired {
+		t.Fatalf("expired own-only at publication = %s", got)
+	}
+	if view := p.GetNodeOnlineObservations(freshNow)[1]; view != baseline {
+		t.Fatalf("expired own-only report mutated prior observation: got=%+v want=%+v", view, baseline)
+	}
+	if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "current" {
+		t.Fatalf("expired own-only report mutated live tree: %+v", live)
+	}
+	if total := p.GetNodeOnlineTotals()[1]; total != 1 {
+		t.Fatalf("expired own-only report mutated live own total: %d", total)
+	}
+	// Capability fencing must remain active even after an expired modern report.
+	legacyPoll := p.BeginNodeOnlinePoll(1)
+	legacyPoll.Publish(p, map[string][]string{"peer": {"legacy"}}, nil, "peer", 1, freshNow, "")
+	if view := p.GetNodeOnlineObservations(freshNow)[1]; view != baseline {
+		t.Fatalf("legacy publish bypassed presence capability fence: %+v", view)
+	}
+
+	// A fresh own host excludes aged-out relayed hosts without converting them into measured zero.
+	mixedTree := map[string][]string{"peer": {"own-live"}, "relay": {"relay-live"}, "expired-relay": {"stale"}}
+	mixedActive := map[string][]string{"peer": {"in-1"}, "relay": {"in-2"}, "expired-relay": {"in-3"}}
+	mixedTimes := map[string]time.Time{"peer": freshNow, "relay": freshNow, "expired-relay": past}
+	if got := next.PublishPresence(p, mixedTree, mixedActive, "peer", 1, freshNow, mixedTimes, false); got != PresenceComplete {
+		t.Fatalf("fresh own with expired relay = %s", got)
+	}
+	mergedActive := p.GetMergedActiveInboundTrees()
+	if _, leaked := mergedActive["expired-relay"]; leaked {
+		t.Fatalf("aged-out relayed host leaked or turned into measured zero: %+v", mergedActive)
+	}
+	if len(mergedActive["relay"]) != 1 || mergedActive["relay"][0] != "in-2" {
+		t.Fatalf("fresh relayed host missing from active tree: %+v", mergedActive)
+	}
+	// Both complete and partial expired own reports preserve a fresh authorized relay without leaking own data.
+	for _, tc := range []struct {
+		name    string
+		at      time.Time
+		partial bool
+		outcome NodePresenceOutcome
+	}{
+		{"complete_expired_own", past, false, PresenceExpired},
+		{"partial_expired_own", past, true, PresenceExpired},
+		{"missing_own", time.Time{}, true, PresenceUnavailable},
+	} {
+		poll := p.BeginNodeOnlinePresencePoll(1)
+		relayTree := map[string][]string{"peer": {"stale-own"}, "relay": {"new-relay"}}
+		relayActive := map[string][]string{"peer": {"in-1"}, "relay": {"in-2"}}
+		relayTimes := map[string]time.Time{"relay": freshNow}
+		if !tc.at.IsZero() {
+			relayTimes["peer"] = tc.at
+		}
+		if got := poll.PublishPresence(p, relayTree, relayActive, "peer", 9, tc.at, relayTimes, tc.partial); got != tc.outcome {
+			t.Fatalf("%s = %s, want %s", tc.name, got, tc.outcome)
+		}
+		if _, found := p.GetNodeOnlineTotals()[1]; found {
+			t.Fatalf("%s: fresh relay kept an expired or missing own total live", tc.name)
+		}
+		if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "new-relay" {
+			t.Fatalf("%s: fresh relay identities lost or contaminated: %v", tc.name, live)
+		}
+		if act := p.GetMergedActiveInboundTrees(); len(act) != 1 || len(act["relay"]) != 1 || act["relay"][0] != "in-2" {
+			t.Fatalf("%s: active inbound tree = %+v", tc.name, act)
+		}
+		if after := p.GetNodeOnlineObservations(freshNow)[1]; after.ObservedAt != baseline.ObservedAt || after.Total != baseline.Total || after.Failure != "unavailable" {
+			t.Fatalf("%s: did not retain last-known own observation: %+v", tc.name, after)
+		}
+		next = poll
 	}
 	if got := next.AllowLegacy(p); got != PresenceLegacyAllowed {
 		t.Fatalf("valid legacy transition = %s", got)
 	}
 	if got := next.AllowLegacy(p); got != PresenceSuperseded {
 		t.Fatalf("obsolete legacy transition = %s", got)
+	}
+}
+
+func TestNodePresenceOwnTotalExpiresBeforeItsFreshRelay(t *testing.T) {
+	p := NewTestProcess(nil, "")
+	now := time.Now()
+	own := now.Add(-NodeOnlineMaxAge + 250*time.Millisecond)
+	tree := map[string][]string{"peer": {"own"}, "relay": {"relay-user"}}
+	active := map[string][]string{"peer": {}, "relay": {}}
+	times := map[string]time.Time{"peer": own, "relay": now}
+	poll := p.BeginNodeOnlinePresencePoll(1)
+	if got := poll.PublishPresence(p, tree, active, "peer", 3, own, times, false); got != PresenceComplete {
+		t.Fatalf("initial publication = %s", got)
+	}
+	if total := p.GetNodeOnlineTotals()[1]; total != 3 {
+		t.Fatalf("fresh own total = %d, want 3", total)
+	}
+	time.Sleep(time.Until(own.Add(NodeOnlineMaxAge)))
+	if _, exists := p.GetNodeOnlineTotals()[1]; exists {
+		t.Fatal("live relay prolonged the original own total")
+	}
+	if live := p.GetOnlineClients(); len(live) != 1 || live[0] != "relay-user" {
+		t.Fatalf("own and relay identities did not expire independently: %v", live)
 	}
 }

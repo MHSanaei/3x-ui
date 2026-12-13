@@ -496,7 +496,16 @@ func scopeNodeClientIps(db *gorm.DB, node *model.Node, trees map[string]map[stri
 	if panelGuid, err := (&SettingService{}).GetPanelGuid(); err == nil {
 		delete(allowed, panelGuid)
 	}
-	attached, err := nodeAttachedEmails(db, node.Id)
+	var candidates []string
+	for guid, perEmail := range trees {
+		if _, ok := allowed[guid]; !ok {
+			continue
+		}
+		for email := range perEmail {
+			candidates = append(candidates, email)
+		}
+	}
+	attached, err := nodeAttachedEmailSubset(db, node.Id, candidates)
 	if err != nil {
 		return nil, err
 	}

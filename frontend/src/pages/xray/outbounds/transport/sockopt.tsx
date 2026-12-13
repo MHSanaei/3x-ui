@@ -103,7 +103,7 @@ export default function SockoptForm({
             label={t('pages.xray.outboundForm.keepAliveInterval')}
             name={['streamSettings', 'sockopt', 'tcpKeepAliveInterval']}
           >
-            <InputNumber min={0} />
+            <InputNumber min={-2_147_483_648} max={2_147_483_647} precision={0} />
           </FormField>
           <FormField
             label={t('pages.inbounds.form.tcpFastOpen')}
@@ -168,7 +168,7 @@ export default function SockoptForm({
             label={t('pages.xray.outboundForm.tcpKeepAliveIdleS')}
             name={['streamSettings', 'sockopt', 'tcpKeepAliveIdle']}
           >
-            <InputNumber min={0} />
+            <InputNumber min={-2_147_483_648} max={2_147_483_647} precision={0} />
           </FormField>
           <FormField
             label={t('pages.inbounds.form.tcpMaxSeg')}

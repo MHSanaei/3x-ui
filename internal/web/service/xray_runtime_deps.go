@@ -16,11 +16,6 @@ func (s *XrayService) LocalRuntimeDeps() runtime.LocalDeps {
 				process.PutInbound(inbound)
 			}
 		},
-		InboundRemoved: func(tag string) {
-			if process := currentXrayProcess(); process != nil {
-				process.DropInbound(tag)
-			}
-		},
 		InboundMayHaveBeenAdded: func(inbound *xray.InboundConfig) {
 			currentXrayProcess().RecordServedInbound(inbound)
 		},

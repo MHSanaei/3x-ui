@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"sync/atomic"
@@ -84,6 +85,16 @@ func (a *NodeSnapshotAuthority) MayAdopt() bool {
 	return !a.dirty && (a.phase == nil || !a.phase.applying && !a.phase.awaitingObservation)
 }
 
+// IsObservedClean reports whether the node is neither applying config nor
+// awaiting its first post-apply traffic observation.
+func (f *NodeConfigFence) IsObservedClean() bool {
+	if f == nil {
+		return true
+	}
+	phase := f.phase.Load()
+	return phase == nil || (!phase.applying && !phase.awaitingObservation)
+}
+
 func (a *NodeSnapshotAuthority) matchesCleanPhase(row model.Node) bool {
 	return a.generation == database.ConnectionGeneration() &&
 		!a.dirty && !row.ConfigDirty && row.ConfigDirtyAt == a.dirtyAt &&
@@ -127,6 +138,31 @@ func loadLockedNodeScope(tx *gorm.DB, sampled *model.Node) (model.Node, error) {
 		err = ErrIneligibleNodeSnapshot
 	}
 	return row, err
+}
+
+// beginNodeAccountingTx acquires the maintenance fence before locking the node
+// row in the same Repeatable Read transaction (#7534, #7537).
+func beginNodeAccountingTx(ctx context.Context, db *gorm.DB, sampled *model.Node, lockNodeEarly bool) (*gorm.DB, model.Node, error) {
+	var tx *gorm.DB
+	if db.Name() == database.DialectPostgres {
+		tx = db.WithContext(ctx).Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	} else {
+		tx = db.WithContext(ctx).Begin()
+	}
+	if tx.Error != nil {
+		return nil, model.Node{}, tx.Error
+	}
+	if err := database.LockPostgresWriter(tx); err != nil {
+		return tx, model.Node{}, err
+	}
+	if lockNodeEarly && sampled != nil && tx.Name() == database.DialectPostgres {
+		locked, err := loadLockedNodeScope(tx, sampled)
+		if err != nil {
+			return tx, model.Node{}, err
+		}
+		return tx, locked, nil
+	}
+	return tx, model.Node{}, nil
 }
 
 // MergeScheduledNodeTraffic publishes verified metrics after accounting commits.
