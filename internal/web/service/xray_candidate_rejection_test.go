@@ -1161,6 +1161,45 @@ func configHasSubstring(cfg *xray.Config, needle string) bool {
 	return err == nil && strings.Contains(string(raw), needle)
 }
 
+func TestInboundUpdateRevokesAccess(t *testing.T) {
+	vless := func(enable bool) *model.Inbound {
+		return &model.Inbound{Enable: enable, Protocol: model.VLESS}
+	}
+	alice := model.Client{Email: "alice@test", ID: "11111111-1111-4111-8111-111111111111", Enable: true}
+	bob := model.Client{Email: "bob@test", ID: "22222222-2222-4222-8222-222222222222", Enable: true}
+	legacy := model.Client{ID: "33333333-3333-4333-8333-333333333333", Enable: true}
+	disabled := model.Client{Email: "off@test", ID: "44444444-4444-4444-8444-444444444444", Enable: false}
+
+	tests := []struct {
+		name          string
+		before, after *model.Inbound
+		oldC, newC    []model.Client
+		want          bool
+	}{
+		{name: "disabled before", before: vless(false), after: vless(false), oldC: []model.Client{alice}, want: false},
+		{name: "inbound disabled", before: vless(true), after: vless(false), oldC: []model.Client{alice}, newC: []model.Client{alice}, want: true},
+		{name: "protocol changed", before: vless(true), after: &model.Inbound{Enable: true, Protocol: model.Trojan}, oldC: []model.Client{alice}, newC: []model.Client{alice}, want: true},
+		{name: "cosmetic client edit", before: vless(true), after: vless(true), oldC: []model.Client{alice}, newC: []model.Client{{Email: alice.Email, ID: alice.ID, Enable: true, Comment: "note"}}, want: false},
+		{name: "appended addition", before: vless(true), after: vless(true), oldC: []model.Client{alice}, newC: []model.Client{alice, bob}, want: false},
+		{name: "reordered unchanged", before: vless(true), after: vless(true), oldC: []model.Client{alice, bob}, newC: []model.Client{bob, alice}, want: false},
+		{name: "removed disabled client", before: vless(true), after: vless(true), oldC: []model.Client{alice, disabled}, newC: []model.Client{alice}, want: false},
+		{name: "removed enabled client", before: vless(true), after: vless(true), oldC: []model.Client{alice, bob}, newC: []model.Client{alice}, want: true},
+		{name: "disabled enabled client", before: vless(true), after: vless(true), oldC: []model.Client{alice}, newC: []model.Client{{Email: alice.Email, ID: alice.ID, Enable: false}}, want: true},
+		{name: "re-keyed enabled client", before: vless(true), after: vless(true), oldC: []model.Client{alice}, newC: []model.Client{{Email: alice.Email, ID: "99999999-9999-4999-8999-999999999999", Enable: true}}, want: true},
+		{name: "legacy blank-email reordered", before: vless(true), after: vless(true), oldC: []model.Client{legacy, alice}, newC: []model.Client{alice, legacy}, want: false},
+		{name: "legacy blank-email disabled", before: vless(true), after: vless(true), oldC: []model.Client{legacy}, newC: []model.Client{{ID: legacy.ID, Enable: false}}, want: true},
+		{name: "legacy blank-email re-keyed", before: vless(true), after: vless(true), oldC: []model.Client{legacy}, newC: []model.Client{{ID: "88888888-8888-4888-8888-888888888888", Enable: true}}, want: true},
+		{name: "legacy blank-email removed", before: vless(true), after: vless(true), oldC: []model.Client{legacy, alice}, newC: []model.Client{alice}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := inboundUpdateRevokesAccess(tc.before, tc.after, tc.oldC, tc.newC); got != tc.want {
+				t.Fatalf("inboundUpdateRevokesAccess() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFailedLocalRevocationLiftsBuildCooldownAndRevokesCredential(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")

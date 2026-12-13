@@ -2741,8 +2741,12 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if mtprotoRoutingChanged {
 			needRestart = true
 		}
-		xrayConfigChanged = fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&running, oldInbound, storedClients, newClients)
-		revokesAccess = inboundUpdateRevokesAccess(&running, oldInbound, storedClients, newClients)
+		if oldInbound.NodeID == nil {
+			xrayConfigChanged = fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&running, oldInbound, storedClients, newClients)
+			if xrayConfigChanged {
+				revokesAccess = inboundUpdateRevokesAccess(&running, oldInbound, storedClients, newClients)
+			}
+		}
 		return nil
 	})
 	if txErr != nil {
@@ -2779,10 +2783,29 @@ func inboundUpdateRevokesAccess(before, after *model.Inbound, beforeClients, aft
 	if !after.Enable || before.Protocol != after.Protocol {
 		return true
 	}
-	nextByEmail := make(map[string]*model.Client, len(afterClients))
+	if len(beforeClients) <= len(afterClients) {
+		allKept := true
+		for i := range beforeClients {
+			if clientEditRevokesAccess(&beforeClients[i], &afterClients[i]) {
+				allKept = false
+				break
+			}
+		}
+		if allKept {
+			return false
+		}
+	}
+	type clientKey struct{ email, id, password, auth, publicKey string }
+	keyOf := func(c *model.Client) clientKey {
+		if email := strings.ToLower(strings.TrimSpace(c.Email)); email != "" {
+			return clientKey{email: email}
+		}
+		return clientKey{id: c.ID, password: c.Password, auth: c.Auth, publicKey: c.PublicKey}
+	}
+	nextEnabled := make(map[clientKey]*model.Client, len(afterClients))
 	for i := range afterClients {
-		if key := strings.ToLower(strings.TrimSpace(afterClients[i].Email)); key != "" {
-			nextByEmail[key] = &afterClients[i]
+		if afterClients[i].Enable {
+			nextEnabled[keyOf(&afterClients[i])] = &afterClients[i]
 		}
 	}
 	for i := range beforeClients {
@@ -2790,21 +2813,7 @@ func inboundUpdateRevokesAccess(before, after *model.Inbound, beforeClients, aft
 		if !oldC.Enable {
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(oldC.Email))
-		if key == "" {
-			matched := false
-			for j := range afterClients {
-				if !clientEditRevokesAccess(oldC, &afterClients[j]) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return true
-			}
-			continue
-		}
-		newC, ok := nextByEmail[key]
+		newC, ok := nextEnabled[keyOf(oldC)]
 		if !ok || clientEditRevokesAccess(oldC, newC) {
 			return true
 		}
