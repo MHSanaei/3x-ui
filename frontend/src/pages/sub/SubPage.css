@@ -541,3 +541,13 @@ a.sub-row-title:hover {
     display: none;
   }
 }
+
+@media (max-width: 480px) {
+  .sub-app-smproxy {
+    flex-wrap: wrap;
+  }
+
+  .sub-app-smproxy .sub-app-name {
+    flex-basis: calc(100% - 42px);
+  }
+}

@@ -46,7 +46,10 @@ export default function SubAppsTab({ apps, initialPlatform, onOpen }: SubAppsTab
       <Segmented<AppPlatform> value={platform} onChange={setPlatform} options={PLATFORM_OPTIONS} />
       <div className="sub-app-grid">
         {apps[platform].map((app) => (
-          <div key={app.name} className="sub-row">
+          <div
+            key={app.name}
+            className={app.name === 'SMProxy' ? 'sub-row sub-app-smproxy' : 'sub-row'}
+          >
             <AppIcon name={app.name} />
             <span className="sub-app-name">{app.name}</span>
             {app.name === 'SMProxy' &&
