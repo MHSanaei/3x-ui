@@ -80,25 +80,7 @@
   background: color-mix(in srgb, var(--ant-color-primary) 6%, transparent);
 }
 
-.card-bulk-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 4px 8px;
-}
-
-.bulk-count {
-  font-size: 12px;
-  background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
-  color: var(--ant-color-primary);
-  padding: 1px 8px;
-  border-radius: 10px;
-}
-
-.card-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.inbound-card .card-head {
   cursor: pointer;
   user-select: none;
 }
@@ -108,20 +90,10 @@
   opacity: 0.6;
 }
 
-.tag-name {
+.inbound-card .tag-name {
   font-weight: 600;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.card-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
 }
 
 .card-stats {
@@ -148,16 +120,6 @@
 
 .card-stats .ant-tag {
   margin: 0;
-}
-
-.card-empty {
-  text-align: center;
-  color: var(--ant-color-text-secondary);
-  padding: 24px 12px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
 }
 
 @media (max-width: 768px) {
@@ -206,8 +168,4 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: default;
-}
-
-.tag-name .inbound-host-remarks {
-  font-weight: 400;
 }
