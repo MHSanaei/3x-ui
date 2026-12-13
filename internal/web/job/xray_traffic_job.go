@@ -91,21 +91,7 @@ func (j *XrayTrafficJob) now() time.Time {
 	return time.Now()
 }
 
-func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
-	return j.pollTrafficWithProcess(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
-		core := service.XrayProcess()
-		traffics, clients, err := collect()
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if core != nil && service.XrayProcess() != core {
-			core = nil
-		}
-		return traffics, clients, core, nil
-	})
-}
-
-func (j *XrayTrafficJob) pollTrafficWithProcess(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
+func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
 	sample, needRestart, clientsDisabled, err := j.persistTrafficSample(collect, nil)
 	if err != nil && j.pending != nil {
 		logger.Warning("Xray traffic commit not confirmed, retaining sample for retry:", err)
@@ -204,7 +190,7 @@ func (j *XrayTrafficJob) Run() {
 	if j.pending == nil && !j.xrayService.IsXrayRunning() {
 		return
 	}
-	sample, needRestart, clientsDisabled := j.pollTrafficWithProcess(j.xrayService.GetXrayTrafficWithProcess)
+	sample, needRestart, clientsDisabled := j.pollTraffic(j.xrayService.GetXrayTrafficWithProcess)
 	if sample == nil {
 		return
 	}

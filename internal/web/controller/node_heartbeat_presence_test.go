@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgkern"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
@@ -118,7 +120,7 @@ func TestTrafficSnapshotDoesNotLeakExpiredOrConnectionOnlyPresence(t *testing.T)
 		t.Fatal("test panel has no GUID")
 	}
 
-	fetch := func() runtime.TrafficSnapshot {
+	fetch := func() (runtime.TrafficSnapshot, json.RawMessage) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/panel/api/inbounds/trafficSnapshot", nil)
 		rec := httptest.NewRecorder()
@@ -130,10 +132,29 @@ func TestTrafficSnapshotDoesNotLeakExpiredOrConnectionOnlyPresence(t *testing.T)
 			Success bool                    `json:"success"`
 			Obj     runtime.TrafficSnapshot `json:"obj"`
 		}
+		var rawReply struct {
+			Obj struct {
+				OnlineEmails json.RawMessage `json:"onlineEmails"`
+			} `json:"obj"`
+		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || !reply.Success {
 			t.Fatalf("decode trafficSnapshot: success=%t err=%v", reply.Success, err)
 		}
-		return reply.Obj
+		if err := json.Unmarshal(rec.Body.Bytes(), &rawReply); err != nil {
+			t.Fatalf("decode raw trafficSnapshot: %v", err)
+		}
+		return reply.Obj, rawReply.Obj.OnlineEmails
+	}
+
+	seedKernelPeer := func(t *testing.T, iface, email string, handshakeAt time.Time) {
+		t.Helper()
+		c := amneziawgkern.GetCollector()
+		c.SetEmails(iface, map[string]string{"pub-" + email: email})
+		c.ObserveHandshakes(iface, []amneziawgkern.PeerStat{{
+			PublicKey:       "pub-" + email,
+			LatestHandshake: handshakeAt.Unix(),
+		}})
+		t.Cleanup(func() { c.Forget(iface) })
 	}
 
 	now := time.Now().UnixMilli()
@@ -142,9 +163,9 @@ func TestTrafficSnapshotDoesNotLeakExpiredOrConnectionOnlyPresence(t *testing.T)
 		t.Cleanup(service.SetXrayProcessForTest(p))
 		p.RecordXrayOnlineSample([]string{"stale@example"}, []string{"in-1"}, now-25_000, 20_000)
 
-		snap := fetch()
-		if len(snap.OnlineTree) != 0 || snap.OnlineEmails != nil || len(snap.ActiveInboundTree) != 0 {
-			t.Fatalf("expired sample escaped via snapshot: tree=%v emails=%#v active=%v", snap.OnlineTree, snap.OnlineEmails, snap.ActiveInboundTree)
+		snap, rawEmails := fetch()
+		if len(snap.OnlineTree) != 0 || snap.OnlineEmails != nil || string(rawEmails) != "null" || len(snap.ActiveInboundTree) != 0 {
+			t.Fatalf("expired sample escaped via snapshot: tree=%v emails=%#v raw=%s active=%v", snap.OnlineTree, snap.OnlineEmails, rawEmails, snap.ActiveInboundTree)
 		}
 	})
 
@@ -161,9 +182,68 @@ func TestTrafficSnapshotDoesNotLeakExpiredOrConnectionOnlyPresence(t *testing.T)
 			HasConnections:     true,
 		}, now, 20_000)
 
-		snap := fetch()
-		if len(snap.OnlineTree) != 0 || snap.OnlineEmails != nil || len(snap.ActiveInboundTree) != 0 {
-			t.Fatalf("connection-only sample escaped as complete snapshot: tree=%v emails=%#v active=%v", snap.OnlineTree, snap.OnlineEmails, snap.ActiveInboundTree)
+		snap, rawEmails := fetch()
+		if len(snap.OnlineTree) != 0 || snap.OnlineEmails != nil || string(rawEmails) != "null" || len(snap.ActiveInboundTree) != 0 {
+			t.Fatalf("connection-only sample escaped as complete snapshot: tree=%v emails=%#v raw=%s active=%v", snap.OnlineTree, snap.OnlineEmails, rawEmails, snap.ActiveInboundTree)
+		}
+	})
+
+	t.Run("fresh kernel AWG peer preserved with no Xray process", func(t *testing.T) {
+		t.Cleanup(service.SetXrayProcessForTest(nil))
+		seedKernelPeer(t, "awg-snap-nil", "awg@example", time.Now().Add(-30*time.Second))
+
+		snap, rawEmails := fetch()
+		if len(snap.OnlineTree) != 0 || !slices.Equal(snap.OnlineEmails, []string{"awg@example"}) || string(rawEmails) != `["awg@example"]` {
+			t.Fatalf("kernel-only snapshot (no xray) = tree:%v emails:%#v raw:%s", snap.OnlineTree, snap.OnlineEmails, rawEmails)
+		}
+	})
+
+	t.Run("fresh kernel AWG peer preserved without mixing stale or connection-only Xray", func(t *testing.T) {
+		p := xray.NewTestProcess(nil, "")
+		t.Cleanup(service.SetXrayProcessForTest(p))
+		p.RecordXrayOnlineObservations(xray.XrayOnlineSample{
+			TrafficEmails:      []string{"stale@example"},
+			TrafficInboundTags: []string{"in-1"},
+			TrafficAt:          now - 25_000,
+			HasTrafficCoverage: true,
+			ConnectionEmails:   []string{"conn@example"},
+			ConnectionAt:       now,
+			HasConnections:     true,
+		}, now, 20_000)
+		seedKernelPeer(t, "awg-snap-stale", "awg@example", time.Now().Add(-30*time.Second))
+
+		snap, _ := fetch()
+		if len(snap.OnlineTree) != 0 || !slices.Equal(snap.OnlineEmails, []string{"awg@example"}) || len(snap.ActiveInboundTree) != 0 {
+			t.Fatalf("kernel fallback leaked xray state: tree=%v emails=%#v active=%v", snap.OnlineTree, snap.OnlineEmails, snap.ActiveInboundTree)
+		}
+	})
+
+	t.Run("expired kernel AWG handshake leaves OnlineEmails nil", func(t *testing.T) {
+		t.Cleanup(service.SetXrayProcessForTest(nil))
+		seedKernelPeer(t, "awg-snap-expired", "old-awg@example", time.Now().Add(-10*time.Minute))
+
+		snap, rawEmails := fetch()
+		if len(snap.OnlineTree) != 0 || snap.OnlineEmails != nil || string(rawEmails) != "null" {
+			t.Fatalf("expired kernel handshake escaped: tree=%v emails=%#v raw=%s", snap.OnlineTree, snap.OnlineEmails, rawEmails)
+		}
+	})
+
+	t.Run("sidecar partial and relayed descendants stay in trees without flat fallback", func(t *testing.T) {
+		p := xray.NewTestProcess(nil, "")
+		t.Cleanup(service.SetXrayProcessForTest(p))
+		p.RefreshLocalOnline([]string{"tuic@example"}, []string{"tuic-in"}, now, 20_000)
+		p.SetNodeOnlineTree(9, map[string][]string{"child-guid": {"child@example"}})
+		p.SetNodeActiveInboundTree(9, map[string][]string{"child-guid": {"child-in"}})
+
+		snap, rawEmails := fetch()
+		if snap.OnlineEmails != nil || string(rawEmails) != "null" {
+			t.Fatalf("non-empty tree must not populate flat OnlineEmails: %#v raw=%s", snap.OnlineEmails, rawEmails)
+		}
+		if !slices.Equal(snap.OnlineTree[guid], []string{"tuic@example"}) || !slices.Equal(snap.OnlineTree["child-guid"], []string{"child@example"}) {
+			t.Fatalf("unexpected OnlineTree: %v", snap.OnlineTree)
+		}
+		if !slices.Contains(snap.ActiveInboundTree[guid], xray.PartialInboundActivityTag) || !slices.Equal(snap.ActiveInboundTree["child-guid"], []string{"child-in"}) {
+			t.Fatalf("unexpected ActiveInboundTree: %v", snap.ActiveInboundTree)
 		}
 	})
 
@@ -172,9 +252,9 @@ func TestTrafficSnapshotDoesNotLeakExpiredOrConnectionOnlyPresence(t *testing.T)
 		t.Cleanup(service.SetXrayProcessForTest(p))
 		p.RecordXrayOnlineSample([]string{"live@example"}, []string{"in-1"}, now, 20_000)
 
-		snap := fetch()
-		if got := snap.OnlineTree[guid]; len(got) != 1 || got[0] != "live@example" || snap.OnlineEmails != nil {
-			t.Fatalf("fresh sample snapshot = tree:%v emails:%#v", snap.OnlineTree, snap.OnlineEmails)
+		snap, rawEmails := fetch()
+		if got := snap.OnlineTree[guid]; len(got) != 1 || got[0] != "live@example" || snap.OnlineEmails != nil || string(rawEmails) != "null" {
+			t.Fatalf("fresh sample snapshot = tree:%v emails:%#v raw:%s", snap.OnlineTree, snap.OnlineEmails, rawEmails)
 		}
 	})
 }

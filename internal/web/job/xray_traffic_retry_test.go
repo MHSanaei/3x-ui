@@ -298,7 +298,10 @@ func testXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 	job := NewXrayTrafficJob()
 	poll := func(counter int64) bool {
 		fake.counter.Store(counter)
-		sample, _, _ := job.pollTraffic(api.GetTraffic)
+		sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+			traffics, clients, err := api.GetTraffic()
+			return traffics, clients, nil, err
+		})
 		return sample != nil
 	}
 
@@ -442,8 +445,8 @@ func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testi
 		t.Fatal(err)
 	}
 	job := NewXrayTrafficJob()
-	sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
-		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, nil
+	sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, old, nil
 	})
 	if sample != nil || job.pending == nil {
 		t.Fatal("the old core's sample was not retained for retry")
@@ -484,9 +487,11 @@ func TestXrayTrafficRunPublishesPresenceBeforeBumpClientsLastOnline(t *testing.T
 	if err := db.Create(&inbound).Error; err != nil {
 		t.Fatal(err)
 	}
-	ct := xray.ClientTraffic{Email: "idle-conn@example", InboundId: inbound.Id, Enable: true}
-	if err := db.Create(&ct).Error; err != nil {
-		t.Fatal(err)
+	for _, email := range []string{"retry@example", "idle-conn@example", "bump-err-conn@example"} {
+		ct := xray.ClientTraffic{Email: email, InboundId: inbound.Id, Enable: true}
+		if err := db.Create(&ct).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	fake, _, port := startTrafficRetryStats(t)
@@ -554,20 +559,36 @@ func TestXrayTrafficRunPublishesPresenceBeforeBumpClientsLastOnline(t *testing.T
 		t.Fatalf("own.Emails = %v, want idle-conn@example", own.Emails)
 	}
 
-	// A BumpClientsLastOnline DB error must not erase already published presence.
+	// A BumpClientsLastOnline DB error must not lose newly published tick-2 presence or accounting.
 	const errCB = "test:fail_bump_last_online"
+	bumpFailed := false
 	if err := db.Callback().Update().Before("gorm:update").Register(errCB, func(tx *gorm.DB) {
 		if tx.Statement.Table == "client_traffics" {
+			bumpFailed = true
 			_ = tx.AddError(errors.New("injected bump last_online error"))
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Callback().Update().Remove(errCB) })
+	fake.counter.Store(50)
+	fake.mu.Lock()
+	fake.onlineUsers = []*stats.UserStat{{Email: "bump-err-conn@example"}}
+	fake.mu.Unlock()
 	job.Run()
+	if !bumpFailed {
+		t.Fatal("injected BumpClientsLastOnline failure did not trigger")
+	}
 	afterErr, ok := core.NodeOnlineReport("own", time.Now(), 20_000).Hosts["own"]
-	if !ok || !slices.Contains(afterErr.Emails, "idle-conn@example") {
-		t.Fatalf("bump failure lost valid presence: %+v (ok=%t)", afterErr, ok)
+	if !ok || !slices.Contains(afterErr.Emails, "bump-err-conn@example") {
+		t.Fatalf("bump failure lost newly observed presence: %+v (ok=%t)", afterErr, ok)
+	}
+	var retryRow, bumpErrRow xray.ClientTraffic
+	if err := db.Where("email = ?", "retry@example").First(&retryRow).Error; err != nil || retryRow.Up != 50 {
+		t.Fatalf("retry@example up = %d (%v), want committed 50", retryRow.Up, err)
+	}
+	if err := db.Where("email = ?", "bump-err-conn@example").First(&bumpErrRow).Error; err != nil || bumpErrRow.LastOnline != 0 {
+		t.Fatalf("bump-err-conn@example last_online = %d (%v), want 0 after failed bump", bumpErrRow.LastOnline, err)
 	}
 }
 

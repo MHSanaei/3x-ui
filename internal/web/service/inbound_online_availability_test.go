@@ -7,6 +7,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testpg"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -186,5 +187,39 @@ func TestInboundOnlineExpiryAndMasterPresenceRejection(t *testing.T) {
 	attempt25, err := svc.PublishNodePresence(t.Context(), &node, poll3, node.Guid, &report25, now)
 	if err != nil || attempt25.Outcome != xray.PresenceUnavailable {
 		t.Fatalf("at T0+25s publish = %+v, %v, want PresenceUnavailable", attempt25, err)
+	}
+
+	// Legacy snapshot consumer preserves kernel-only flat total/availability and rejects nil fallback.
+	legacyCore := useOnlineTestProcess(t)
+	kernelSnap := &runtime.TrafficSnapshot{
+		OnlineTree:        map[string][]string{},
+		OnlineEmails:      []string{"awg@example"},
+		ActiveInboundTree: map[string][]string{},
+	}
+	ownTotal := reportedOwnOnlineTotal(kernelSnap, node.Guid)
+	if ownTotal != 1 {
+		t.Fatalf("kernel-only reportedOwnOnlineTotal = %d, want 1", ownTotal)
+	}
+	legacyPoll := svc.BeginNodeOnlinePoll(node.Id)
+	publishNodeSnapshotOnline(t.Context(), &legacyPoll, kernelSnap, node, nil, now, ownTotal, "")
+	legacyObs := legacyCore.GetNodeOnlineObservations(now)[node.Id]
+	if legacyObs.Status != "fresh" || legacyObs.Total != 1 {
+		t.Fatalf("kernel-only legacy snapshot obs = %+v, want status=fresh total=1", legacyObs)
+	}
+
+	emptyCore := useOnlineTestProcess(t)
+	unavailableSnap := &runtime.TrafficSnapshot{
+		OnlineTree:        map[string][]string{},
+		OnlineEmails:      nil,
+		ActiveInboundTree: map[string][]string{},
+	}
+	if got := reportedOwnOnlineTotal(unavailableSnap, node.Guid); got != 0 {
+		t.Fatalf("unavailable reportedOwnOnlineTotal = %d, want 0", got)
+	}
+	unavailablePoll := svc.BeginNodeOnlinePoll(node.Id)
+	publishNodeSnapshotOnline(t.Context(), &unavailablePoll, unavailableSnap, node, nil, now, 0, "")
+	unavailableObs := emptyCore.GetNodeOnlineObservations(now)[node.Id]
+	if unavailableObs.Status != "unknown" || unavailableObs.Failure != "unavailable" || unavailableObs.Total != 0 {
+		t.Fatalf("unavailable legacy snapshot obs = %+v, want status=unknown failure=unavailable total=0", unavailableObs)
 	}
 }

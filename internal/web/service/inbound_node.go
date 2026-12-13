@@ -2252,6 +2252,11 @@ func (*InboundService) FailNodeOnlinePoll(poll xray.NodeOnlinePoll, reason strin
 	poll.Fail(currentXrayProcess(), reason)
 }
 
+// GetKernelOnlineClients returns independently fresh kernel-mode AmneziaWG online emails.
+func (s *InboundService) GetKernelOnlineClients() []string {
+	return amneziawgkern.GetCollector().OnlineEmails(time.Now())
+}
+
 func (s *InboundService) GetOnlineClients() []string {
 	now := time.Now()
 	// Kernel-mode AmneziaWG peers are invisible to Xray's online-users set;
@@ -2571,17 +2576,6 @@ func (s *InboundService) RefreshLocalOnlineClients(activeEmails, activeInboundTa
 	if process := currentXrayProcess(); process != nil {
 		process.RefreshLocalOnline(activeEmails, activeInboundTags, time.Now().UnixMilli(), onlineGracePeriodMs)
 	}
-}
-
-// PublishXrayOnlineClients records a successful poll on the current running core.
-func (s *InboundService) PublishXrayOnlineClients(process *xray.Process, activeEmails, activeInboundTags []string) {
-	now := time.Now().UnixMilli()
-	s.PublishXrayOnlineSample(process, xray.XrayOnlineSample{
-		TrafficEmails:      activeEmails,
-		TrafficInboundTags: activeInboundTags,
-		TrafficAt:          now,
-		HasTrafficCoverage: true,
-	}, now)
 }
 
 // PublishXrayOnlineSample records timestamped Xray observations on the current running core.
