@@ -23,10 +23,11 @@ var (
 
 type PiaService struct {
 	service.SettingService
-	Auth      piaprotocol.Authenticator
-	Catalog   *piaprotocol.Catalog
-	Registrar piaprotocol.Registrar
-	authMu    sync.Mutex
+	Auth       piaprotocol.Authenticator
+	Catalog    *piaprotocol.Catalog
+	Registrar  piaprotocol.Registrar
+	authMu     sync.Mutex
+	accountGen uint64
 }
 
 type piaStored struct {
@@ -98,11 +99,12 @@ func (s *PiaService) Login(username, password string) (*PiaAccountView, error) {
 	if err := s.saveStored(stored); err != nil {
 		return nil, err
 	}
+	s.accountGen++
 	return accountView(stored), nil
 }
 
 func (s *PiaService) GetPiaData() (*PiaAccountView, error) {
-	stored, err := s.activeAccount(false)
+	stored, _, err := s.activeAccount()
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +120,11 @@ func (s *PiaService) GetPiaData() (*PiaAccountView, error) {
 func (s *PiaService) DelPiaData() error {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	return s.SetPia("")
+	if err := s.SetPia(""); err != nil {
+		return err
+	}
+	s.accountGen++
+	return nil
 }
 
 func (s *PiaService) GetCountries() ([]PiaCountryView, error) {
@@ -176,7 +182,7 @@ func (s *PiaService) AddKey(hostname string) (*PiaKeyView, error) {
 	if hostname == "" {
 		return nil, piaprotocol.NewError(piaprotocol.CodeInvalidInput, "Select a PIA server.")
 	}
-	stored, err := s.activeAccount(false)
+	stored, accountGen, err := s.activeAccount()
 	if err != nil {
 		return nil, err
 	}
@@ -196,10 +202,7 @@ func (s *PiaService) AddKey(hostname string) (*PiaKeyView, error) {
 	}
 	reg, err := s.Registrar.RegisterKey(context.Background(), server, stored.Token, pub)
 	if piaprotocol.CodeOf(err) == piaprotocol.CodeTokenRejected && stored.Password != "" {
-		stored, err = s.activeAccount(true)
-		if err == nil && stored == nil {
-			err = piaprotocol.NewError(piaprotocol.CodeTokenRejected, "Sign in with a PIA account first.")
-		}
+		stored, err = s.renewRejectedToken(stored.Token, stored.Username, accountGen)
 		if err == nil {
 			reg, err = s.Registrar.RegisterKey(context.Background(), server, stored.Token, pub)
 		}
@@ -260,7 +263,7 @@ func piaTagPart(s string, stripDomain bool) string {
 }
 
 func (s *PiaService) saveStored(stored piaStored) error {
-	enc, err := nodetoken.EncryptBound(piaTokenAAD, stored.Token)
+	enc, err := nodetoken.EncryptPlaintextBound(piaTokenAAD, stored.Token)
 	if err != nil {
 		return err
 	}
@@ -269,7 +272,7 @@ func (s *PiaService) saveStored(stored piaStored) error {
 		if !nodetoken.Enabled() {
 			return piaprotocol.NewError(piaprotocol.CodeTokenRejected, "Enable NODE_TOKEN_ENCRYPTION before saving PIA credentials.")
 		}
-		stored.Password, err = nodetoken.EncryptBound(piaPasswordAAD, stored.Password)
+		stored.Password, err = nodetoken.EncryptPlaintextBound(piaPasswordAAD, stored.Password)
 		if err != nil {
 			return err
 		}
@@ -302,16 +305,19 @@ func (s *PiaService) loadStored() (*piaStored, error) {
 		return nil, err
 	}
 	stored.Token = plain
-	if stored.Password != "" {
-		if !nodetoken.IsEncrypted(stored.Password) || !nodetoken.Enabled() {
+	pwAtRest := stored.Password
+	if pwAtRest != "" {
+		if !nodetoken.IsEncrypted(pwAtRest) || !nodetoken.Enabled() {
 			return nil, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "The saved PIA credentials cannot be decrypted. Sign in again.")
 		}
-		stored.Password, err = nodetoken.DecryptBound(piaPasswordAAD, stored.Password)
+		stored.Password, err = nodetoken.DecryptBound(piaPasswordAAD, pwAtRest)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if nodetoken.Enabled() && (!nodetoken.IsEncrypted(atRest) || !nodetoken.Active().EncryptedWithActive(atRest)) {
+	needsReencrypt := !nodetoken.IsEncrypted(atRest) || !nodetoken.Active().EncryptedWithActive(atRest) ||
+		(pwAtRest != "" && !nodetoken.Active().EncryptedWithActive(pwAtRest))
+	if nodetoken.Enabled() && needsReencrypt {
 		if err := s.saveStored(stored); err != nil {
 			return nil, err
 		}
@@ -319,28 +325,60 @@ func (s *PiaService) loadStored() (*piaStored, error) {
 	return &stored, nil
 }
 
-// activeAccount renews the token from the encrypted password when it is about to expire,
-// or unconditionally when force is set (PIA rejected the token).
-func (s *PiaService) activeAccount(force bool) (*piaStored, error) {
+// activeAccount returns the current stored account and generation, renewing an expiring token once.
+func (s *PiaService) activeAccount() (*piaStored, uint64, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	stored, err := s.loadStored()
 	if err != nil || stored == nil || stored.Password == "" {
-		return stored, err
+		return stored, s.accountGen, err
 	}
-	if !force && (stored.TokenExpiresAt == 0 || time.Now().Add(5*time.Minute).Unix() < stored.TokenExpiresAt) {
-		return stored, nil
+	if stored.TokenExpiresAt == 0 || time.Now().Add(5*time.Minute).Unix() < stored.TokenExpiresAt {
+		return stored, s.accountGen, nil
 	}
-	tok, err := s.Auth.Authenticate(context.Background(), stored.Username, []byte(stored.Password))
+	if err := s.renewStoredLocked(stored); err != nil {
+		return nil, s.accountGen, err
+	}
+	return stored, s.accountGen, nil
+}
+
+// renewRejectedToken coalesces concurrent retries for the same rejected token and fences account switches.
+func (s *PiaService) renewRejectedToken(rejectedToken, expectedUser string, expectedGen uint64) (*piaStored, error) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.accountGen != expectedGen {
+		return nil, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "The PIA account changed. Try again.")
+	}
+	stored, err := s.loadStored()
 	if err != nil {
 		return nil, err
 	}
-	stored.Token = string(tok.Value)
-	stored.TokenExpiresAt = tok.ExpiresAt.Unix()
-	if err := s.saveStored(*stored); err != nil {
+	if stored == nil || stored.Token == "" {
+		return nil, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "Sign in with a PIA account first.")
+	}
+	if stored.Username != expectedUser {
+		return nil, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "The PIA account changed. Try again.")
+	}
+	if stored.Token != rejectedToken && (stored.TokenExpiresAt == 0 || time.Now().Add(5*time.Minute).Unix() < stored.TokenExpiresAt) {
+		return stored, nil
+	}
+	if stored.Password == "" {
+		return nil, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "The PIA token has expired. Sign in again.")
+	}
+	if err := s.renewStoredLocked(stored); err != nil {
 		return nil, err
 	}
 	return stored, nil
+}
+
+func (s *PiaService) renewStoredLocked(stored *piaStored) error {
+	tok, err := s.Auth.Authenticate(context.Background(), stored.Username, []byte(stored.Password))
+	if err != nil {
+		return err
+	}
+	stored.Token = string(tok.Value)
+	stored.TokenExpiresAt = tok.ExpiresAt.Unix()
+	return s.saveStored(*stored)
 }
 
 func accountView(stored piaStored) *PiaAccountView {

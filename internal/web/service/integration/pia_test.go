@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -507,4 +508,334 @@ func TestPiaRejectedTokenWithoutSavedPasswordIsNotRetried(t *testing.T) {
 	if auth.calls != 0 || reg.n != 0 {
 		t.Fatalf("token-only account renewed=%d registered=%d, want 0 and 0", auth.calls, reg.n)
 	}
+}
+
+type barrierRejectRegistrar struct {
+	mu       sync.Mutex
+	expected int
+	entered  int
+	reject   string
+	allIn    chan struct{}
+	retried  []string
+	n        int
+}
+
+func (b *barrierRejectRegistrar) RegisterKey(_ context.Context, server piaprotocol.WireGuardServer, token string, _ string) (piaprotocol.Registration, error) {
+	b.mu.Lock()
+	if token == b.reject {
+		b.entered++
+		if b.entered == b.expected {
+			close(b.allIn)
+		}
+		b.mu.Unlock()
+		<-b.allIn
+		return piaprotocol.Registration{}, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "token rejected")
+	}
+	b.n++
+	idx := b.n
+	b.retried = append(b.retried, token)
+	b.mu.Unlock()
+	key := make([]byte, 32)
+	key[0] = byte(idx)
+	return piaprotocol.Registration{
+		PeerIP:     netip.MustParsePrefix("10.8.0." + strconv.Itoa(idx) + "/32"),
+		ServerKey:  base64.StdEncoding.EncodeToString(key),
+		ServerIP:   server.IP,
+		ServerPort: 1337,
+	}, nil
+}
+
+type countingPiaAuth struct {
+	mu        sync.Mutex
+	calls     int
+	lastUser  string
+	lastPass  string
+	nextToken func(call int, user string) string
+}
+
+func (c *countingPiaAuth) Authenticate(_ context.Context, user string, pass []byte) (piaprotocol.Token, error) {
+	c.mu.Lock()
+	c.calls++
+	call := c.calls
+	c.lastUser = user
+	c.lastPass = string(pass)
+	tok := "new-renewed-pia-token"
+	if c.nextToken != nil {
+		tok = c.nextToken(call, user)
+	}
+	c.mu.Unlock()
+	return piaprotocol.Token{Value: []byte(tok), ExpiresAt: time.Now().Add(24 * time.Hour)}, nil
+}
+
+func TestPiaConcurrentRejectedTokenRenewalIsCoalesced(t *testing.T) {
+	svc := setupPiaService(t)
+	enablePiaTokenEncryption(t)
+	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 4
+	reg := &barrierRejectRegistrar{
+		expected: workers,
+		reject:   "tokentokentokentoken12",
+		allIn:    make(chan struct{}),
+	}
+	auth := &countingPiaAuth{}
+	svc.Registrar = reg
+	svc.Auth = auth
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			key, err := svc.AddKey("useast1")
+			if err != nil || key == nil || key.Endpoint != "198.51.100.10:1337" {
+				t.Errorf("AddKey retry failed: key=%+v err=%v", key, err)
+			}
+		})
+	}
+	wg.Wait()
+	if auth.calls != 1 {
+		t.Fatalf("concurrent rejected tokens caused %d authentications, want 1", auth.calls)
+	}
+	if len(reg.retried) != workers {
+		t.Fatalf("retried registrations = %d, want %d", len(reg.retried), workers)
+	}
+	for _, tok := range reg.retried {
+		if tok != "new-renewed-pia-token" {
+			t.Fatalf("retry used token %q, want renewed token", tok)
+		}
+	}
+}
+
+type blockingRejectRegistrar struct {
+	entered chan string
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (b *blockingRejectRegistrar) RegisterKey(_ context.Context, _ piaprotocol.WireGuardServer, token string, _ string) (piaprotocol.Registration, error) {
+	if b.calls.Add(1) == 1 {
+		b.entered <- token
+		<-b.release
+		return piaprotocol.Registration{}, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "token rejected")
+	}
+	return piaprotocol.Registration{}, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "unexpected retry with "+token)
+}
+
+func TestPiaRejectedTokenRetryFencedAcrossLoginAndLogout(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(t *testing.T, svc *PiaService)
+	}{
+		{
+			name: "account_switch_via_login",
+			mutate: func(t *testing.T, svc *PiaService) {
+				if _, err := svc.Login("p2222222", "password-account-b"); err != nil {
+					t.Fatalf("switch login: %v", err)
+				}
+			},
+		},
+		{
+			name: "logout_via_del",
+			mutate: func(t *testing.T, svc *PiaService) {
+				if err := svc.DelPiaData(); err != nil {
+					t.Fatalf("logout: %v", err)
+				}
+			},
+		},
+		{
+			name: "logout_and_relogin_same_user",
+			mutate: func(t *testing.T, svc *PiaService) {
+				if err := svc.DelPiaData(); err != nil {
+					t.Fatalf("logout: %v", err)
+				}
+				if _, err := svc.Login("p1111111", "password-account-a"); err != nil {
+					t.Fatalf("relogin: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := setupPiaService(t)
+			enablePiaTokenEncryption(t)
+			auth := &countingPiaAuth{
+				nextToken: func(call int, user string) string {
+					return "tok-" + user + "-" + strconv.Itoa(call)
+				},
+			}
+			svc.Auth = auth
+			if _, err := svc.Login("p1111111", "password-account-a"); err != nil {
+				t.Fatal(err)
+			}
+			reg := &blockingRejectRegistrar{
+				entered: make(chan string, 1),
+				release: make(chan struct{}),
+			}
+			svc.Registrar = reg
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := svc.AddKey("useast1")
+				done <- err
+			}()
+
+			gotTok := <-reg.entered
+			if gotTok != "tok-p1111111-1" {
+				t.Fatalf("initial registration token = %q", gotTok)
+			}
+			tc.mutate(t, svc)
+			authBeforeUnblock := auth.calls
+			close(reg.release)
+
+			err := <-done
+			if piaprotocol.CodeOf(err) != piaprotocol.CodeTokenRejected {
+				t.Fatalf("fenced retry error = %v, want CodeTokenRejected", err)
+			}
+			if auth.calls != authBeforeUnblock {
+				t.Fatalf("fenced retry triggered %d extra authentications", auth.calls-authBeforeUnblock)
+			}
+			if reg.calls.Load() != 1 {
+				t.Fatalf("fenced retry issued %d registrations, want 1", reg.calls.Load())
+			}
+		})
+	}
+}
+
+func TestPiaPasswordWithEncPrefixSignsInAndRenews(t *testing.T) {
+	for _, password := range []string{"enc:literal-password", "enc:v1:t1:not-ciphertext"} {
+		t.Run(password, func(t *testing.T) {
+			svc := setupPiaService(t)
+			enablePiaTokenEncryption(t)
+			auth := &countingPiaAuth{}
+			svc.Auth = auth
+			view, err := svc.Login("p1234567", password)
+			if err != nil || !view.AutoRenew {
+				t.Fatalf("Login(%q) = (%+v, %v), want AutoRenew=true", password, view, err)
+			}
+			raw, err := svc.GetPia()
+			if err != nil || strings.Contains(raw, password) {
+				t.Fatalf("plaintext password leaked or unreadable: %q err=%v", raw, err)
+			}
+			expirePiaToken(t, svc)
+			if view, err := svc.GetPiaData(); err != nil || view == nil || !view.AutoRenew {
+				t.Fatalf("renewal with enc:-prefixed password failed: view=%+v err=%v", view, err)
+			}
+			if auth.lastPass != password {
+				t.Fatalf("renewed with password %q, want %q", auth.lastPass, password)
+			}
+		})
+	}
+}
+
+func TestPiaPasswordSecurityAADRotationAndRemoval(t *testing.T) {
+	t.Run("password AAD substitution rejected", func(t *testing.T) {
+		svc := setupPiaService(t)
+		enablePiaTokenEncryption(t)
+		tokEnc, err := nodetoken.EncryptPlaintextBound(piaTokenAAD, "tokentokentokentoken12")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Encrypting a password under the token AAD must fail decryption under piaPasswordAAD.
+		wrongAADPass, err := nodetoken.EncryptPlaintextBound(piaTokenAAD, "stolen-password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(piaStored{
+			Username:       "p1234567",
+			Token:          tokEnc,
+			TokenExpiresAt: time.Now().Add(time.Hour).Unix(),
+			Password:       wrongAADPass,
+		})
+		if err := svc.SetPia(string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.GetPiaData(); err == nil || !strings.Contains(err.Error(), "authentication failed") {
+			t.Fatalf("password AAD substitution error = %v, want authentication failed", err)
+		}
+	})
+
+	t.Run("key rotation re-encrypts both token and password", func(t *testing.T) {
+		svc := setupPiaService(t)
+		var k1, k2 [32]byte
+		for i := range k1 {
+			k1[i] = byte(i + 1)
+			k2[i] = byte(i + 2)
+		}
+		c1, err := nodetoken.NewCodec(nodetoken.ModeRequired, &nodetoken.Keyring{
+			ActiveID: "k1", Keys: map[string][32]byte{"k1": k1, "k2": k2},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodetoken.Init(c1)
+		t.Cleanup(func() {
+			off, _ := nodetoken.NewCodec(nodetoken.ModeOff, nil)
+			nodetoken.Init(off)
+		})
+		if _, err := svc.Login("p1234567", "enc:rotatable-password"); err != nil {
+			t.Fatal(err)
+		}
+		c2, err := nodetoken.NewCodec(nodetoken.ModeRequired, &nodetoken.Keyring{
+			ActiveID: "k2", Keys: map[string][32]byte{"k1": k1, "k2": k2},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodetoken.Init(c2)
+		if _, err := svc.GetPiaData(); err != nil {
+			t.Fatal(err)
+		}
+		after, err := svc.GetPia()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed piaStored
+		if err := json.Unmarshal([]byte(after), &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(parsed.Token, "enc:v1:k2:") || !strings.HasPrefix(parsed.Password, "enc:v1:k2:") {
+			t.Fatalf("token/password not rotated to k2: token=%q password=%q", parsed.Token, parsed.Password)
+		}
+		// Drop k1 completely and verify renewal still succeeds using k2-only keyring.
+		c2Only, err := nodetoken.NewCodec(nodetoken.ModeRequired, &nodetoken.Keyring{
+			ActiveID: "k2", Keys: map[string][32]byte{"k2": k2},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodetoken.Init(c2Only)
+		expirePiaToken(t, svc)
+		auth := &countingPiaAuth{}
+		svc.Auth = auth
+		if view, err := svc.GetPiaData(); err != nil || view == nil || !view.AutoRenew {
+			t.Fatalf("k2-only renewal failed: view=%+v err=%v", view, err)
+		}
+		if auth.calls != 1 || auth.lastPass != "enc:rotatable-password" {
+			t.Fatalf("unexpected renewal after rotation: calls=%d pass=%q", auth.calls, auth.lastPass)
+		}
+	})
+
+	t.Run("DelPiaData erases both token and encrypted password", func(t *testing.T) {
+		svc := setupPiaService(t)
+		enablePiaTokenEncryption(t)
+		if _, err := svc.Login("p1234567", "password-to-remove"); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.DelPiaData(); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := svc.GetPia(); err != nil || raw != "" {
+			t.Fatalf("DelPiaData left stored setting: %q err=%v", raw, err)
+		}
+		auth := &countingPiaAuth{}
+		svc.Auth = auth
+		if view, err := svc.GetPiaData(); err != nil || view != nil {
+			t.Fatalf("GetPiaData after removal = (%+v, %v), want (nil, nil)", view, err)
+		}
+		if _, err := svc.AddKey("useast1"); piaprotocol.CodeOf(err) != piaprotocol.CodeTokenRejected {
+			t.Fatalf("AddKey after removal = %v, want CodeTokenRejected", err)
+		}
+		if auth.calls != 0 || svc.Registrar.(*fakePiaRegistrar).n != 0 {
+			t.Fatalf("removed credentials still triggered auth=%d reg=%d", auth.calls, svc.Registrar.(*fakePiaRegistrar).n)
+		}
+	})
 }
