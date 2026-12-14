@@ -1,0 +1,35 @@
+{
+  "inbound": {
+    "protocol": "wireguard",
+    "port": 51820,
+    "remark": "golden",
+    "settings": {
+      "mtu": 1420,
+      "secretKey": "iJ2cBkrSGqRwIfYIDIxk7hr5RXfdR93MfJUL7yqkkH8=",
+      "clients": [
+        {
+          "email": "alice@example.test",
+          "privateKey": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+          "publicKey": "DGSYIcEKAUkA7HhzGSjxLZuV67BR3LeyU0BMLJzNVHQ=",
+          "allowedIPs": ["10.0.0.2/32"]
+        }
+      ]
+    },
+    "streamSettings": {}
+  },
+  "email": "alice@example.test",
+  "address": "example.test",
+  "links": [
+    {
+      "scheme": "wireguard",
+      "userinfo": "QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0=",
+      "host": "example.test",
+      "port": 51820,
+      "params": {
+        "address": "10.0.0.2/32",
+        "mtu": "1420",
+        "publickey": "Piehk2n8UewhMHMyJiBS+Sxn/OK0FalyFW1GAGzokHM="
+      }
+    }
+  ]
+}
