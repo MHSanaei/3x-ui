@@ -2521,7 +2521,15 @@
         "outboundUpdated": "PIA outbound updated",
         "addedServers": "Added servers",
         "alreadyAdded": "This server is already in the outbound list. Use {reset} to renew its key.",
-        "provisionFailed": "Could not build the PIA outbound. Try again."
+        "provisionFailed": "Could not build the PIA outbound. Try again.",
+        "renewalNotice": "PIA management tokens expire after 24 hours. Sign-in stores only the token by default; enable automatic renewal below (requires NODE_TOKEN_ENCRYPTION) to store your encrypted password, which you can erase anytime without signing out.",
+        "enableAutoRenew": "Remember password (encrypted) for automatic token renewal",
+        "automaticRenewal": "Automatic renewal",
+        "renewalEnabled": "Enabled (encrypted credentials)",
+        "renewalDisabled": "Disabled (sign in again with automatic renewal checked to enable)",
+        "renewalUnavailable": "Unavailable (enable NODE_TOKEN_ENCRYPTION on the server)",
+        "disableRenewal": "Disable automatic renewal",
+        "clearSavedCredentials": "Clear saved PIA credentials"
       },
       "tabBalancerSettings": "Balancer Settings",
       "tabObservatory": "Observatory",

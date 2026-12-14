@@ -2392,7 +2392,15 @@
         "outboundUpdated": "PIA çıkışı güncellendi",
         "addedServers": "Eklenen sunucular",
         "alreadyAdded": "Bu sunucu zaten çıkış listesinde. Anahtarı yenilemek için {reset} kullanın.",
-        "provisionFailed": "PIA çıkışı oluşturulamadı. Yeniden deneyin."
+        "provisionFailed": "PIA çıkışı oluşturulamadı. Yeniden deneyin.",
+        "renewalNotice": "PIA yönetim belirteçleri 24 saat sonra sona erer. Varsayılan olarak oturum açma yalnızca belirteci saklar; şifreli parolayı saklamak için aşağıda otomatik yenilemeyi etkinleştirin (NODE_TOKEN_ENCRYPTION gerekir), oturumu kapatmadan istediğiniz zaman silebilirsiniz.",
+        "enableAutoRenew": "Otomatik belirteç yenilemesi için parolayı (şifreli) hatırla",
+        "automaticRenewal": "Otomatik yenileme",
+        "renewalEnabled": "Etkin (şifreli kimlik bilgileri)",
+        "renewalDisabled": "Devre dışı (etkinleştirmek için otomatik yenileme seçili olarak tekrar giriş yapın)",
+        "renewalUnavailable": "Kullanılamıyor (sunucuda NODE_TOKEN_ENCRYPTION özelliğini etkinleştirin)",
+        "disableRenewal": "Otomatik yenilemeyi devre dışı bırak",
+        "clearSavedCredentials": "Kayıtlı PIA kimlik bilgilerini temizle"
       },
       "tabBalancerSettings": "Dengeleyici Ayarları",
       "tabObservatory": "Gözlemci",

@@ -2521,7 +2521,15 @@
         "outboundUpdated": "Výstup PIA bol aktualizovaný",
         "addedServers": "Pridané servery",
         "alreadyAdded": "Tento server už je v zozname výstupov. Na obnovenie jeho kľúča použite {reset}.",
-        "provisionFailed": "Nepodarilo sa vytvoriť výstup PIA. Skúste to znova."
+        "provisionFailed": "Nepodarilo sa vytvoriť výstup PIA. Skúste to znova.",
+        "renewalNotice": "Správcovské tokeny PIA vypršia po 24 hodinách. Prihlásenie predvolene uloží iba token; pre automatické obnovovanie zaškrtnite možnosť nižšie (vyžaduje NODE_TOKEN_ENCRYPTION) na uloženie šifrovaného hesla, ktoré môžete kedykoľvek vymazať bez odhlásenia.",
+        "enableAutoRenew": "Zapamätať heslo (šifrované) pre automatické obnovenie tokenu",
+        "automaticRenewal": "Automatické obnovenie",
+        "renewalEnabled": "Zapnuté (šifrované prihlasovacie údaje)",
+        "renewalDisabled": "Vypnuté (pre zapnutie sa prihláste znova so zaškrtnutým automatickým obnovením)",
+        "renewalUnavailable": "Nedostupné (zapnite NODE_TOKEN_ENCRYPTION na serveri)",
+        "disableRenewal": "Vypnúť automatické obnovenie",
+        "clearSavedCredentials": "Vymazať uložené prihlasovacie údaje PIA"
       },
       "tabBalancerSettings": "Nastavenia vyvažovania",
       "tabObservatory": "Kontrola dostupnosti",

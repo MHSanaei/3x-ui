@@ -2392,7 +2392,15 @@
         "outboundUpdated": "已更新 PIA 出站",
         "addedServers": "已新增的伺服器",
         "alreadyAdded": "此伺服器已在出站清單中。若要換新金鑰請按 {reset}。",
-        "provisionFailed": "無法產生 PIA 出站，請重試。"
+        "provisionFailed": "無法產生 PIA 出站，請重試。",
+        "renewalNotice": "PIA 管理 token 預設於 24 小時後過期。登入預設僅儲存 token；若要自動續期，請勾選下方選項（需啟用 NODE_TOKEN_ENCRYPTION）以加密儲存密碼，且隨時可清除密碼而無需登出。",
+        "enableAutoRenew": "記住密碼（加密儲存）以自動續期 token",
+        "automaticRenewal": "自動續期",
+        "renewalEnabled": "已啟用（加密憑證）",
+        "renewalDisabled": "已停用（重新登入並勾選自動續期即可啟用）",
+        "renewalUnavailable": "無法使用（請於伺服器啟用 NODE_TOKEN_ENCRYPTION）",
+        "disableRenewal": "停用自動續期",
+        "clearSavedCredentials": "清除已儲存的 PIA 憑證"
       },
       "tabBalancerSettings": "負載平衡設定",
       "tabObservatory": "觀測器",

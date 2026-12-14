@@ -2392,7 +2392,15 @@
         "outboundUpdated": "تم تحديث مسار PIA الصادر",
         "addedServers": "الخوادم المضافة",
         "alreadyAdded": "هذا الخادم موجود بالفعل في قائمة الصادر. استخدم {reset} لتجديد المفتاح.",
-        "provisionFailed": "تعذر إنشاء مسار PIA الصادر. حاول مرة أخرى."
+        "provisionFailed": "تعذر إنشاء مسار PIA الصادر. حاول مرة أخرى.",
+        "renewalNotice": "تنتهي صلاحية رموز إدارة PIA بعد 24 ساعة. يحفظ تسجيل الدخول الرمز فقط افتراضيًا؛ فعّل التجديد التلقائي أدناه (يتطلب NODE_TOKEN_ENCRYPTION) لحفظ كلمة المرور مشفّرة، ويمكنك مسحها في أي وقت دون تسجيل الخروج.",
+        "enableAutoRenew": "حفظ كلمة المرور (مشفّرة) لتجديد الرمز تلقائيًا",
+        "automaticRenewal": "التجديد التلقائي",
+        "renewalEnabled": "مُفعّل (بيانات اعتماد مشفّرة)",
+        "renewalDisabled": "معطّل (سجّل الدخول مجددًا مع تحديد التجديد التلقائي لتفعيله)",
+        "renewalUnavailable": "غير متاح (فعّل NODE_TOKEN_ENCRYPTION على الخادم)",
+        "disableRenewal": "تعطيل التجديد التلقائي",
+        "clearSavedCredentials": "مسح بيانات اعتماد PIA المحفوظة"
       },
       "tabBalancerSettings": "إعدادات الموازن",
       "tabObservatory": "المرصد",

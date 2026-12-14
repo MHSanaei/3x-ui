@@ -2392,7 +2392,15 @@
         "outboundUpdated": "PIA アウトバウンドを更新しました",
         "addedServers": "追加済みサーバー",
         "alreadyAdded": "このサーバーは既にアウトバウンド一覧にあります。鍵を更新するには {reset} を使ってください。",
-        "provisionFailed": "PIA アウトバウンドを作成できませんでした。もう一度お試しください。"
+        "provisionFailed": "PIA アウトバウンドを作成できませんでした。もう一度お試しください。",
+        "renewalNotice": "PIA 管理トークンは 24 時間で失効します。既定ではトークンのみ保存されます。自動更新を有効にするには下をチェックしてください（NODE_TOKEN_ENCRYPTION が必要）。保存したパスワードはサインアウトせずにいつでも削除できます。",
+        "enableAutoRenew": "トークン自動更新のためパスワードを暗号化して保存する",
+        "automaticRenewal": "自動更新",
+        "renewalEnabled": "有効（暗号化された認証情報）",
+        "renewalDisabled": "無効（有効にするには自動更新にチェックして再サインインしてください）",
+        "renewalUnavailable": "利用不可（サーバーで NODE_TOKEN_ENCRYPTION を有効にしてください）",
+        "disableRenewal": "自動更新を無効にする",
+        "clearSavedCredentials": "保存済みの PIA 認証情報を削除"
       },
       "tabBalancerSettings": "バランサー設定",
       "tabObservatory": "オブザーバトリ",
