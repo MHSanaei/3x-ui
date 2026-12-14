@@ -2,6 +2,7 @@ package geodata
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,5 +109,39 @@ func TestAdGuardDoesNotPublishTruncatedList(t *testing.T) {
 	input := "||ads.example^\n" + strings.Repeat("!12345678901234\n", 1<<20)
 	if _, err := CompileAdGuard(strings.NewReader(input)); err == nil || err.Error() != "filter list exceeds 16 MiB" {
 		t.Fatalf("oversized list: %v", err)
+	}
+}
+
+func TestAdGuardModifierPrecedence(t *testing.T) {
+	lines := []string{
+		"||ads.example^$important", "@@||example^", "@@||ads.example^",
+		"||tie.example^$important", "@@||tie.example^$important",
+		"@@||safe.example^", "||track.safe.example^$important",
+		"||disabled.example^$badfilter", "||disabled.example^",
+		"@@||restored.example^", "||restored.example^", "@@||restored.example^$badfilter",
+		"||a.example^$important", "||a.example^$badfilter,important",
+		"||b.example^$important,badfilter", "||b.example^$important",
+		"||unsupported.example^$important,client=abc",
+		"0.0.0.0 host.example", "0.0.0.0 host.example$badfilter",
+		"||keep.example^$important", "||keep.example^$badfilter",
+	}
+	for range 2 {
+		data, err := CompileAdGuard(strings.NewReader(strings.Join(lines, "\n")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list core.GeoSiteList
+		if err := proto.Unmarshal(data, &list); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, d := range list.Entry[0].Domain {
+			got = append(got, d.Value)
+		}
+		want := []string{"ads.example", "host.example", "keep.example", "restored.example", "track.safe.example"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		slices.Reverse(lines)
 	}
 }

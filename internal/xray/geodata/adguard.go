@@ -21,28 +21,60 @@ const (
 	maxAdGuardRules = 400000
 )
 
+type adGuardRule struct {
+	mask                 string
+	exception, important bool
+}
+
+func parseAdGuardRule(line string) (rule adGuardRule, disabled bool) {
+	mask, exception := strings.CutPrefix(line, "@@")
+	body, modifiers, modified := strings.Cut(mask, "$")
+	rule = adGuardRule{mask: body, exception: exception}
+	if !modified {
+		return rule, false
+	}
+	// Hosts records are not Adblock rules and cannot be disabled by badfilter.
+	if strings.ContainsAny(body, " \t") {
+		return adGuardRule{}, false
+	}
+	for modifier := range strings.SplitSeq(modifiers, ",") {
+		switch {
+		case modifier == "badfilter" && !disabled:
+			disabled = true
+		case modifier == "important" && !rule.important:
+			rule.important = true
+		default:
+			return adGuardRule{}, false
+		}
+	}
+	return rule, disabled
+}
+
+type adGuardPattern struct {
+	value string
+	kind  core.Domain_Type
+}
+
 // CompileAdGuard converts the domain-only subset of a DNS filter into a geosite database.
 func CompileAdGuard(r io.Reader) ([]byte, error) {
 	limited := &io.LimitedReader{R: r, N: maxAdGuardBytes + 1}
 	scanner := bufio.NewScanner(limited)
-	blocked := make(map[string]core.Domain_Type)
-	allowed := make(map[string]bool)
+	// Match badfilter against the original rule text before normalizing hostnames.
+	disabled := make(map[adGuardRule]bool)
 	for scanner.Scan() {
 		line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
 		if strings.ContainsRune(line, '\x00') || strings.HasPrefix(line, "<") {
 			return nil, errors.New("expected a text filter list")
 		}
-		line, exception := strings.CutPrefix(line, "@@")
-		host, kind := adGuardDomain(line)
-		if host == "" {
+		if line == "" || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
 			continue
 		}
-		if exception {
-			allowed[host] = true
-		} else if blocked[host] != core.Domain_Domain {
-			blocked[host] = kind
+		rule, badfilter := parseAdGuardRule(line)
+		if rule.mask == "" {
+			continue
 		}
-		if len(blocked)+len(allowed) > maxAdGuardRules {
+		disabled[rule] = disabled[rule] || badfilter
+		if len(disabled) > maxAdGuardRules {
 			return nil, errors.New("filter list exceeds 400000 rules")
 		}
 	}
@@ -53,25 +85,49 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 		return nil, errors.New("filter list exceeds 16 MiB")
 	}
 
-	// A geosite cannot express a hole in a suffix. Drop overlapping suffixes
-	// instead of forcing an exception through a different outbound.
-	for host := range allowed {
+	blocked := make(map[adGuardPattern]bool)
+	allowed := make(map[string]bool)
+	for rule, skip := range disabled {
+		if skip {
+			continue
+		}
+		host, kind := adGuardDomain(rule.mask)
+		if host == "" {
+			continue
+		}
+		if rule.exception {
+			allowed[host] = allowed[host] || rule.important
+		} else {
+			pattern := adGuardPattern{host, kind}
+			blocked[pattern] = blocked[pattern] || rule.important
+		}
+	}
+
+	// Avoid blocking exceptions covered by a broader suffix.
+	for host, important := range allowed {
 		for parent := parentDomain(host); parent != ""; parent = parentDomain(parent) {
-			if blocked[parent] == core.Domain_Domain {
-				delete(blocked, parent)
+			pattern := adGuardPattern{parent, core.Domain_Domain}
+			if important || !blocked[pattern] {
+				delete(blocked, pattern)
 			}
 		}
 	}
 	site := &core.GeoSite{}
 	digest := sha256.New()
-	for _, host := range slices.Sorted(maps.Keys(blocked)) {
-		if len(allowed) > 0 && adGuardAllowed(host, allowed) {
+	patterns := slices.Collect(maps.Keys(blocked))
+	slices.SortFunc(patterns, func(a, b adGuardPattern) int {
+		if a.value == b.value {
+			return int(a.kind - b.kind)
+		}
+		return strings.Compare(a.value, b.value)
+	})
+	for _, pattern := range patterns {
+		if len(allowed) > 0 && adGuardAllowed(pattern.value, allowed, blocked[pattern]) {
 			continue
 		}
-		kind := blocked[host]
-		site.Domain = append(site.Domain, &core.Domain{Type: kind, Value: host})
-		digest.Write([]byte{byte(kind)})
-		_, _ = io.WriteString(digest, host)
+		site.Domain = append(site.Domain, &core.Domain{Type: pattern.kind, Value: pattern.value})
+		digest.Write([]byte{byte(pattern.kind)})
+		_, _ = io.WriteString(digest, pattern.value)
 	}
 	if len(site.Domain) == 0 {
 		return nil, errors.New("filter list has no supported blocking rules")
@@ -86,9 +142,9 @@ func parentDomain(host string) string {
 	return parent
 }
 
-func adGuardAllowed(host string, allowed map[string]bool) bool {
+func adGuardAllowed(host string, allowed map[string]bool, important bool) bool {
 	for ; host != ""; host = parentDomain(host) {
-		if allowed[host] {
+		if priority, ok := allowed[host]; ok && (priority || !important) {
 			return true
 		}
 	}
@@ -98,8 +154,6 @@ func adGuardAllowed(host string, allowed map[string]bool) bool {
 func adGuardDomain(line string) (string, core.Domain_Type) {
 	kind := core.Domain_Full
 	switch {
-	case line == "", strings.HasPrefix(line, "!"), strings.HasPrefix(line, "#"), strings.HasPrefix(line, "["):
-		return "", 0
 	case strings.HasPrefix(line, "||") && strings.HasSuffix(line, "^"):
 		line = line[2 : len(line)-1]
 		kind = core.Domain_Domain
