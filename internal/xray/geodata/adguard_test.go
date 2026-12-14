@@ -21,7 +21,7 @@ exact.example
 127.0.0.1 localhost
 :: ipv6.example
 ||bad.example^$third-party
-||*.glob.example^
+||*.glob.example^$third-party
 example.org##banner
 ||example.org/path^
 /foo.bar/
@@ -114,7 +114,7 @@ func TestAdGuardDoesNotPublishTruncatedList(t *testing.T) {
 
 func TestAdGuardModifierPrecedence(t *testing.T) {
 	lines := []string{
-		"||ads.example^$important", "@@||example^", "@@||ads.example^",
+		"||ads.example^$important", "@@||ads.example^",
 		"||tie.example^$important", "@@||tie.example^$important",
 		"@@||safe.example^", "||track.safe.example^$important",
 		"||disabled.example^$badfilter", "||disabled.example^",
@@ -144,4 +144,55 @@ func TestAdGuardModifierPrecedence(t *testing.T) {
 		}
 		slices.Reverse(lines)
 	}
+}
+
+func checkAdGuardMatches(t *testing.T, input string, want map[string]bool) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XRAY_LOCATION_ASSET", dir)
+	data, err := CompileAdGuard(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "matcher.dat", data)
+	page, err := NewStore(dir).Categories("matcher.dat", "", 0, 1)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("geosite: %v %v", page, err)
+	}
+	rules, err := core.ParseDomainRules([]string{"ext:matcher.dat:" + page.Items[0].Code}, core.Domain_Substr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matcher, err := core.DomainReg.BuildDomainMatcher(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, expected := range want {
+		if got := matcher.MatchAny(host); got != expected {
+			t.Errorf("match %q = %t, want %t", host, got, expected)
+		}
+	}
+}
+
+func TestAdGuardHostnameMasks(t *testing.T) {
+	checkAdGuardMatches(t, `
+base.example
+||*.glob.example^
+||ad*-server.test^|
+|static*.assets.net|
+||prefix.test
+||foo*bar.test^$badfilter
+||foo*bar.test^
+||bad.*.test^$third-party
+||*.path.test/foo^
+*.widget.test
+|exact.example^|
+`, map[string]bool{
+		"glob.example": false, "a.b.glob.example": true, "aglob.example": false,
+		"ad-server.test": true, "x.ad12-server.test": true, "bad-server.test": false,
+		"ad-server.test.bad": false, "static.assets.net": true, "static42.assets.net": true,
+		"sub.static42.assets.net": false, "sub.prefix.testing": true, "notprefix.testing": false,
+		"foo12bar.test": false, "bad.abc.test": false, "a.path.test": false,
+		"a.widget.test": true, "exact.example": true, "sub.exact.example": false,
+	})
 }

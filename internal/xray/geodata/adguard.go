@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -17,8 +18,9 @@ import (
 )
 
 const (
-	maxAdGuardBytes = 16 << 20
-	maxAdGuardRules = 400000
+	maxAdGuardBytes    = 16 << 20
+	maxAdGuardRules    = 400000
+	maxAdGuardPatterns = 2048
 )
 
 type adGuardRule struct {
@@ -87,6 +89,7 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 
 	blocked := make(map[adGuardPattern]bool)
 	allowed := make(map[string]bool)
+	patternCount := 0
 	for rule, skip := range disabled {
 		if skip {
 			continue
@@ -94,6 +97,12 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 		host, kind := adGuardDomain(rule.mask)
 		if host == "" {
 			continue
+		}
+		if kind == core.Domain_Regex {
+			patternCount++
+			if patternCount > maxAdGuardPatterns {
+				return nil, errors.New("filter list exceeds 2048 wildcard or regular expression rules")
+			}
 		}
 		if rule.exception {
 			allowed[host] = allowed[host] || rule.important
@@ -153,17 +162,30 @@ func adGuardAllowed(host string, allowed map[string]bool, important bool) bool {
 
 func adGuardDomain(line string) (string, core.Domain_Type) {
 	kind := core.Domain_Full
-	switch {
-	case strings.HasPrefix(line, "||") && strings.HasSuffix(line, "^"):
-		line = line[2 : len(line)-1]
-		kind = core.Domain_Domain
-	case strings.ContainsAny(line, " \t"):
+	if strings.ContainsAny(line, " \t") {
 		before, _, _ := strings.Cut(line, "#")
 		fields := strings.Fields(before)
 		if len(fields) != 2 || (fields[0] != "0.0.0.0" && fields[0] != "127.0.0.1" && fields[0] != "::") {
 			return "", 0
 		}
 		line = fields[1]
+	} else {
+		var start string
+		switch {
+		case strings.HasPrefix(line, "||"):
+			start, line = `(?:^|\.)`, line[2:]
+		case strings.HasPrefix(line, "|"):
+			start, line = "^", line[1:]
+		}
+		body := strings.TrimSuffix(strings.TrimSuffix(line, "|"), "^")
+		anchored := body != line
+		if strings.Contains(body, "*") || (start != "" && !anchored) || (start == "" && anchored) {
+			return adGuardMask(body, start, anchored), core.Domain_Regex
+		}
+		if start == `(?:^|\.)` {
+			kind = core.Domain_Domain
+		}
+		line = body
 	}
 	host := strings.ToLower(strings.TrimSuffix(line, "."))
 	if !strings.Contains(host, ".") || strings.Trim(host, "0123456789.") == "" {
@@ -178,4 +200,23 @@ func adGuardDomain(line string) (string, core.Domain_Type) {
 		}
 	}
 	return host, kind
+}
+
+var adGuardMaskChars = regexp.MustCompile(`^[a-z0-9.*-]+$`)
+
+// AdGuard's star can span labels. Escape all other characters before
+// translating the mask, and never turn a URL path into a hostname rule.
+func adGuardMask(mask, start string, anchored bool) string {
+	if len(mask) > 253 || strings.Trim(mask, "*.") == "" {
+		return ""
+	}
+	mask = strings.ToLower(mask)
+	if !adGuardMaskChars.MatchString(mask) {
+		return ""
+	}
+	pattern := start + strings.ReplaceAll(regexp.QuoteMeta(mask), `\*`, ".*")
+	if anchored {
+		pattern += "$"
+	}
+	return pattern
 }
