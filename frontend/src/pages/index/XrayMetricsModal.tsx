@@ -106,7 +106,7 @@ const METRICS: MetricDef[] = [
   },
 ];
 
-function unitFormatter(unit: string): (v: number) => string {
+function unitFormatter(unit: string, language: string): (v: number) => string {
   if (unit === 'B') return (v) => SizeFormatter.sizeFormat(Math.max(0, Number(v) || 0));
   if (unit === 'ns') {
     return (v) => {
@@ -119,7 +119,7 @@ function unitFormatter(unit: string): (v: number) => string {
   if (unit === 'ms') return (v) => `${Math.round(Number(v) || 0)} ms`;
   return (v) => {
     const n = Number(v) || 0;
-    return Math.round(n).toLocaleString();
+    return Math.round(n).toLocaleString(language);
   };
 }
 
@@ -200,7 +200,7 @@ async function loadObservatory(): Promise<ObservatoryTag[]> {
 }
 
 export default function XrayMetricsModal({ open, onClose }: XrayMetricsModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { isMobile } = useMediaQuery();
   const { datepicker } = useDatepicker();
   const [activeKey, setActiveKey] = useState('xrAlloc');
@@ -214,7 +214,10 @@ export default function XrayMetricsModal({ open, onClose }: XrayMetricsModalProp
   const activeMetric = useMemo(() => METRICS.find((m) => m.key === activeKey), [activeKey]);
   const isObservatory = activeKey === OBS_KEY;
   const strokeColor = activeMetric?.stroke || '#008771';
-  const yFormatter = useMemo(() => unitFormatter(activeMetric?.unit ?? ''), [activeMetric]);
+  const yFormatter = useMemo(
+    () => unitFormatter(activeMetric?.unit ?? '', i18n.language),
+    [activeMetric, i18n.language],
+  );
 
   const activeObsTag = obsTags.find((tg) => tg.tag === obsActiveTag) || null;
 
