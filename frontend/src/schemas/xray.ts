@@ -9,6 +9,7 @@ import {
 
 export const XraySettingsValueSchema = z
   .object({
+    adGuardLists: z.array(z.string()).optional(),
     inbounds: z.array(z.unknown()).optional(),
     outbounds: z
       .array(

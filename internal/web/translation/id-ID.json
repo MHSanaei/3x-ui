@@ -2129,6 +2129,8 @@
       "directConnectionsConfigsDesc": "Koneksi langsung memastikan bahwa lalu lintas tertentu tidak dialihkan melalui server lain.",
       "blockips": "Blokir IP",
       "blockdomains": "Blokir Domain",
+      "adGuardLists": "Daftar blokir AdGuard Home",
+      "adGuardListsDesc": "Tempel hingga 8 URL HTTPS publik dan tekan Enter setelah setiap URL. Daftar diperbarui setiap hari. Hanya aturan domain dan entri berkas hosts yang didukung.",
       "directips": "IP Langsung",
       "directdomains": "Domain Langsung",
       "ipv4Routing": "Perutean IPv4",

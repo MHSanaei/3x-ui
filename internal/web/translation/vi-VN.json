@@ -2137,6 +2137,8 @@
       "directConnectionsConfigsDesc": "Kết nối trực tiếp đảm bảo rằng lưu lượng truy cập cụ thể không được định tuyến qua máy chủ khác.",
       "blockips": "Chặn IP",
       "blockdomains": "Chặn Tên Miền",
+      "adGuardLists": "Danh sách chặn AdGuard Home",
+      "adGuardListsDesc": "Dán tối đa 8 URL HTTPS công khai và nhấn Enter sau mỗi URL. Danh sách được cập nhật hằng ngày. Chỉ hỗ trợ quy tắc tên miền và các mục trong tệp hosts.",
       "directips": "IP Trực Tiếp",
       "directdomains": "Tên Miền Trực Tiếp",
       "ipv4Routing": "Định tuyến IPv4",

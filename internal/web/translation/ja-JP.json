@@ -2137,6 +2137,8 @@
       "directConnectionsConfigsDesc": "直接接続により、特定のトラフィックが他のサーバーを経由しないようにします。",
       "blockips": "IPをブロック",
       "blockdomains": "ドメインをブロック",
+      "adGuardLists": "AdGuard Home ブロックリスト",
+      "adGuardListsDesc": "公開 HTTPS URL を最大 8 件貼り付け、1 件ごとに Enter キーを押します。リストは毎日更新されます。ドメインルールと hosts ファイルのエントリのみ対応しています。",
       "directips": "直接IP",
       "directdomains": "直接ドメイン",
       "ipv4Routing": "IPv4 ルーティング",

@@ -2129,6 +2129,8 @@
       "directConnectionsConfigsDesc": "Doğrudan bağlantı, belirli bir trafiğin başka bir sunucu üzerinden yönlendirilmeden doğrudan hedefe gitmesini sağlar.",
       "blockips": "IP'leri Engelle",
       "blockdomains": "Alan Adlarını Engelle",
+      "adGuardLists": "AdGuard Home engelleme listeleri",
+      "adGuardListsDesc": "Herkese açık en fazla 8 HTTPS adresi yapıştırın ve her birinden sonra Enter tuşuna basın. Listeler her gün güncellenir. Yalnızca alan adı kuralları ve hosts dosyası kayıtları desteklenir.",
       "directips": "Doğrudan IP'ler",
       "directdomains": "Doğrudan Alan Adları",
       "ipv4Routing": "IPv4 Yönlendirme",

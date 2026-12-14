@@ -2258,6 +2258,8 @@
       "directConnectionsConfigsDesc": "Priame pripojenie zabezpečí, že vybraná prevádzka nepôjde cez ďalší server.",
       "blockips": "Blokované IP adresy",
       "blockdomains": "Blokované domény",
+      "adGuardLists": "Zoznamy blokovania AdGuard Home",
+      "adGuardListsDesc": "Vložte najviac 8 verejných adries HTTPS a po každej stlačte Enter. Zoznamy sa aktualizujú denne. Podporované sú iba pravidlá domén a záznamy zo súboru hosts.",
       "directips": "IP adresy priamo",
       "directdomains": "Domény priamo",
       "ipv4Routing": "Smerovanie IPv4",

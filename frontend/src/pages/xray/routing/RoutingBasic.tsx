@@ -11,6 +11,7 @@ import {
   DOMAINS_OPTIONS,
   IPS_OPTIONS,
   SERVICES_OPTIONS,
+  blockedSettings,
   directSettings,
   ipv4Settings,
 } from '../basics/constants';
@@ -126,6 +127,35 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
             style={{ width: '100%' }}
             options={BLOCK_DOMAINS_OPTIONS}
             onChange={(v) => mutate((tt) => ruleSetter(tt, 'blocked', 'domain', v))}
+          />
+        }
+      />
+
+      <SettingListItem
+        title={t('pages.xray.adGuardLists')}
+        description={t('pages.xray.adGuardListsDesc')}
+        paddings="small"
+        control={
+          <Select
+            mode="tags"
+            tagRender={selectTagRender}
+            value={templateSettings?.adGuardLists ?? []}
+            tokenSeparators={['\n', '\r']}
+            maxCount={8}
+            placeholder="https://example.org/filter.txt"
+            style={{ width: '100%' }}
+            onChange={(urls) =>
+              mutate((tt) => {
+                if (!urls.length) {
+                  delete tt.adGuardLists;
+                  return;
+                }
+                tt.adGuardLists = urls.map((url) => url.trim());
+                if (tt.outbounds?.length && !tt.outbounds.some((o) => o.tag === 'blocked')) {
+                  tt.outbounds.push({ ...blockedSettings });
+                }
+              })
+            }
           />
         }
       />

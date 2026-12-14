@@ -2137,6 +2137,8 @@
       "directConnectionsConfigsDesc": "直接连接确保特定的流量不会通过其他服务器路由。",
       "blockips": "阻止 IP",
       "blockdomains": "阻止域名",
+      "adGuardLists": "AdGuard Home 拦截列表",
+      "adGuardListsDesc": "最多可粘贴 8 个公开的 HTTPS 链接，每输入一个链接后按回车键。列表每天更新，仅支持域名规则和 hosts 文件条目。",
       "directips": "直接 IP",
       "directdomains": "直接域名",
       "ipv4Routing": "IPv4 路由",

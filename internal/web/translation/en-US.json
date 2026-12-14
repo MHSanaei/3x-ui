@@ -2258,6 +2258,8 @@
       "directConnectionsConfigsDesc": "A direct connection ensures that specific traffic is not routed through another server.",
       "blockips": "Block IPs",
       "blockdomains": "Block Domains",
+      "adGuardLists": "AdGuard Home blocklists",
+      "adGuardListsDesc": "Paste up to 8 public HTTPS URLs and press Enter after each. Lists refresh daily. Only domain rules and hosts entries are supported.",
       "directips": "Direct IPs",
       "directdomains": "Direct Domains",
       "ipv4Routing": "IPv4 Routing",

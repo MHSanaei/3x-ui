@@ -2129,6 +2129,8 @@
       "directConnectionsConfigsDesc": "الاتصال المباشر بيضمن إن الترافيك المعين مايمرش من سيرفر تاني.",
       "blockips": "حظر IPs",
       "blockdomains": "حظر دومينات",
+      "adGuardLists": "قوائم حظر AdGuard Home",
+      "adGuardListsDesc": "الصق حتى ٨ روابط HTTPS عامة واضغط على Enter بعد كل رابط. تتحدث القوائم يوميًا. ندعم فقط قواعد النطاقات وإدخالات ملف hosts.",
       "directips": "اتصالات مباشرة لـ IPs",
       "directdomains": "اتصالات مباشرة للدومينات",
       "ipv4Routing": "توجيه IPv4",

@@ -2137,6 +2137,8 @@
       "directConnectionsConfigsDesc": "Uma conexão direta garante que o tráfego específico não seja roteado por outro servidor.",
       "blockips": "Bloquear IPs",
       "blockdomains": "Bloquear Domínios",
+      "adGuardLists": "Listas de bloqueio do AdGuard Home",
+      "adGuardListsDesc": "Cole até 8 URLs HTTPS públicas e pressione Enter após cada uma. As listas são atualizadas diariamente. Apenas regras de domínio e entradas do arquivo hosts são aceitas.",
       "directips": "IPs Diretos",
       "directdomains": "Domínios Diretos",
       "ipv4Routing": "Roteamento IPv4",
