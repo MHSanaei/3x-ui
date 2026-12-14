@@ -8,6 +8,7 @@ import {
   canEnableStream,
   canEnableVisionSeed,
   isSS2022,
+  supportsTcpTlsCertProbe,
 } from '@/lib/xray/protocol-capabilities';
 
 // Pure-function tests for the capability predicates. Each fixture × stream
@@ -97,5 +98,36 @@ describe('Shadowsocks REALITY capability', () => {
     expect(canEnableReality({ protocol: 'shadowsocks', settings: { network: 'tcp,udp' } })).toBe(
       false,
     );
+  });
+});
+
+describe('supportsTcpTlsCertProbe', () => {
+  it('allows single-endpoint TCP/TLS transports and HTTP/2-only MASQUE', () => {
+    for (const network of ['tcp', 'ws', 'http', 'grpc', 'httpupgrade']) {
+      expect(supportsTcpTlsCertProbe('vless', network)).toBe(true);
+    }
+    expect(supportsTcpTlsCertProbe('vmess', 'tcp')).toBe(true);
+    expect(supportsTcpTlsCertProbe('trojan', 'grpc')).toBe(true);
+    expect(supportsTcpTlsCertProbe('shadowsocks', 'ws')).toBe(true);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h2'])).toBe(true);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h2', 'http/1.1'])).toBe(true);
+  });
+
+  it('excludes XHTTP, XDRIVE, QUIC, and unknown transport metadata', () => {
+    expect(supportsTcpTlsCertProbe('vless', 'xhttp')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xhttp', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xhttp', ['h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xdrive')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'xdrive', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('hysteria', 'hysteria', ['h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('hysteria', 'udp', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', [])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'masque', ['h2', 'h3'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('masque', 'tcp', ['h2'])).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'kcp')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', undefined)).toBe(false);
+    expect(supportsTcpTlsCertProbe(undefined, 'tcp')).toBe(false);
+    expect(supportsTcpTlsCertProbe('vless', 'unknown')).toBe(false);
   });
 });

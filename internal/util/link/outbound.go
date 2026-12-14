@@ -751,6 +751,12 @@ func parseWireguard(link string) (*ParseResult, error) {
 		"tag":      decodeHash(u.EscapedFragment()),
 		"settings": settings,
 	}
+	// The core dials the peer through streamSettings.finalmask (proxy/wireguard/client.go).
+	stream := map[string]any{}
+	applyFinalMask(stream, params)
+	if len(stream) > 0 {
+		ob["streamSettings"] = stream
+	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
 }
 

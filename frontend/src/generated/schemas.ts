@@ -4886,6 +4886,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": true,
         "type": "boolean"
       },
+      "tlsServerName": {
+        "description": "TlsServerName is a TLS inbound's serverName: the SNI its share links carry unless a host replaces it.",
+        "type": "string"
+      },
       "tuicServer": {
         "anyOf": [
           {
