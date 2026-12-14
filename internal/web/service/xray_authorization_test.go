@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -229,7 +228,7 @@ func TestRejectedCandidateStopsCoreWithReaddedAuthorization(t *testing.T) {
 					user["id"] = rotationNewID
 				}
 				ib := &model.Inbound{Tag: inbound.Tag, Protocol: proto}
-				prior.InboundConfigs = append(prior.InboundConfigs, xray.InboundConfig{Tag: "api", Port: startAuthorizationHandler(t, changed, inbound.Port)})
+				prior.InboundConfigs = append(prior.InboundConfigs, xray.InboundConfig{Tag: "api", Port: startAuthorizationHandler(t, changed)})
 				before := startAuthorizationCore(t, prior)
 				if err := (&SettingService{}).SetRestartXrayOnClientDisable(false); err != nil {
 					t.Fatal(err)
@@ -260,19 +259,7 @@ func TestRejectedCandidateStopsCoreWithReaddedAuthorization(t *testing.T) {
 	}
 }
 
-func freeDistinctLoopbackPort(t *testing.T, exclude ...int) int {
-	t.Helper()
-	for range 32 {
-		port := freeLoopbackPort(t)
-		if !slices.Contains(exclude, port) {
-			return port
-		}
-	}
-	t.Fatalf("failed to allocate loopback port distinct from %v", exclude)
-	return 0
-}
-
-func startAuthorizationHandler(t *testing.T, ambiguousAdd bool, excludePorts ...int) int {
+func startAuthorizationHandler(t *testing.T, ambiguousAdd bool) int {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -307,7 +294,7 @@ func startAuthorizationHandler(t *testing.T, ambiguousAdd bool, excludePorts ...
 	go func() { _ = core.Serve(listener) }()
 	t.Cleanup(core.Stop)
 	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
-	return freeDistinctLoopbackPort(t, append(excludePorts, listener.Addr().(*net.TCPAddr).Port)...)
+	return freeLoopbackPort(t)
 }
 
 func TestRejectedCandidateKeepsCoreForAnEquivalentHandlerRename(t *testing.T) {
