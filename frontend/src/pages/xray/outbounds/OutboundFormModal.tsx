@@ -89,6 +89,7 @@ export default function OutboundFormModal({
   const [messageApi, messageContextHolder] = message.useMessage();
   const methods = useForm<OutboundFormValues>({ defaultValues: buildAddModeValues() });
   const [activeKey, setActiveKey] = useState('1');
+  const [formSession, setFormSession] = useState(0);
   const [jsonText, setJsonText] = useState('');
   const [jsonDirty, setJsonDirty] = useState(false);
   const [linkInput, setLinkInput] = useState('');
@@ -142,6 +143,7 @@ export default function OutboundFormModal({
     if (!parsed.tag && currentTag) parsed.tag = currentTag;
     const next = rawOutboundToFormValues(parsed);
     methods.reset(next);
+    setFormSession((n) => n + 1);
     setJsonText(JSON.stringify(formValuesToWirePayload(next), null, 2));
     setJsonDirty(false);
     setLinkInput('');
@@ -153,6 +155,7 @@ export default function OutboundFormModal({
     if (!open) return;
     const initial = outboundProp ? rawOutboundToFormValues(outboundProp) : buildAddModeValues();
     methods.reset(initial);
+    setFormSession((n) => n + 1);
     setActiveKey('1');
     setJsonText(JSON.stringify(formValuesToWirePayload(initial), null, 2));
     setJsonDirty(false);
@@ -306,6 +309,7 @@ export default function OutboundFormModal({
     }
     const next = rawOutboundToFormValues(parsed);
     methods.reset(next);
+    setFormSession((n) => n + 1);
     setJsonDirty(false);
     return true;
   }
@@ -345,6 +349,7 @@ export default function OutboundFormModal({
       }
       values = rawOutboundToFormValues(parsed);
       methods.reset(values);
+      setFormSession((n) => n + 1);
       setJsonDirty(false);
     } else {
       if (!(await methods.trigger())) return;
@@ -591,7 +596,9 @@ export default function OutboundFormModal({
                         </Form.Item>
                       )}
 
-                      {security === 'tls' && tlsAllowed && <TlsForm />}
+                      {security === 'tls' && tlsAllowed && (
+                        <TlsForm open={open} sessionKey={formSession} />
+                      )}
 
                       {security === 'reality' && realityAllowed && <RealityForm />}
 

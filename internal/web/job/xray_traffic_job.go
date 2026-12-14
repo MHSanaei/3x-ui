@@ -29,15 +29,77 @@ type XrayTrafficJob struct {
 	pending         *xrayTrafficSample
 	externalInform  externalTrafficInform
 	clockFn         func() time.Time
+	presenceDiag    xrayPresenceDiag
 }
 
 type xrayTrafficSample struct {
 	id          string
 	core        *xray.Process
 	collectedAt time.Time
+	coverage    xray.TrafficCoverage
 	traffics    []*xray.Traffic
 	clients     []*xray.ClientTraffic
 	source      *inboundmove.ParticipantRequest
+}
+
+type xrayPresenceDiag struct {
+	counts          map[string]uint64
+	lastLog         time.Time
+	lastWarn        time.Time
+	omittedSinceLog bool
+}
+
+type xrayPresenceAttempt struct {
+	outcome      string
+	pendingRetry bool
+	coverage     xray.TrafficCoverage
+	hasConns     bool
+	sampleAge    time.Duration
+	hasSampleAge bool
+	collect      time.Duration
+	commit       time.Duration
+	maintenance  time.Duration
+	online       time.Duration
+	bump         time.Duration
+	ws           time.Duration
+	total        time.Duration
+}
+
+// observe logs rate-limited aggregate handoff timings without identifiers; outcomes reflect local eligibility.
+func (d *xrayPresenceDiag) observe(now time.Time, a xrayPresenceAttempt) {
+	if d.counts == nil {
+		d.counts = make(map[string]uint64)
+	}
+	d.counts[a.outcome]++
+	degraded := a.outcome != "complete_eligible" || a.total >= xray.NodeOnlineMaxAge
+	if degraded {
+		d.omittedSinceLog = true
+	}
+	sampleAgeMs := int64(-1)
+	if a.hasSampleAge {
+		sampleAgeMs = a.sampleAge.Milliseconds()
+	}
+	const format = "local xray presence outcome=%s pending_retry=%t cov_users=%t cov_inbounds=%t has_conns=%t sample_age_ms=%d collect_ms=%d commit_ms=%d maint_ms=%d online_ms=%d bump_ms=%d ws_ms=%d total_ms=%d cumulative=%v"
+	if degraded {
+		if d.lastWarn.IsZero() || now.Sub(d.lastWarn) >= time.Minute {
+			d.lastWarn = now
+			d.lastLog = now
+			d.omittedSinceLog = false
+			logger.Warningf(format, a.outcome, a.pendingRetry, a.coverage.Users, a.coverage.Inbounds, a.hasConns, sampleAgeMs,
+				a.collect.Milliseconds(), a.commit.Milliseconds(), a.maintenance.Milliseconds(), a.online.Milliseconds(), a.bump.Milliseconds(), a.ws.Milliseconds(), a.total.Milliseconds(), d.counts)
+		}
+		return
+	}
+	interval := 5 * time.Minute
+	if d.omittedSinceLog {
+		interval = time.Minute
+	}
+	if d.lastLog.IsZero() || now.Sub(d.lastLog) >= interval {
+		d.lastLog = now
+		d.omittedSinceLog = false
+		logger.Debugf(format, a.outcome, a.pendingRetry, a.coverage.Users, a.coverage.Inbounds, a.hasConns, sampleAgeMs,
+			a.collect.Milliseconds(), a.commit.Milliseconds(), a.maintenance.Milliseconds(), a.online.Milliseconds(), a.bump.Milliseconds(), a.ws.Milliseconds(), a.total.Milliseconds(), d.counts)
+	}
 }
 
 // clientStatsSnapshotMaxClients caps how many client_traffics rows the job
@@ -91,28 +153,38 @@ func (j *XrayTrafficJob) now() time.Time {
 	return time.Now()
 }
 
-func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
-	sample, needRestart, clientsDisabled, err := j.persistTrafficSample(collect, nil)
+type trafficCollectFunc func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error)
+
+func (j *XrayTrafficJob) pollTraffic(collect trafficCollectFunc, diag *xrayPresenceAttempt) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
+	sample, needRestart, clientsDisabled, err = j.persistTrafficSample(collect, nil, diag)
 	if err != nil && j.pending != nil {
 		logger.Warning("Xray traffic commit not confirmed, retaining sample for retry:", err)
 	}
-	return sample, needRestart, clientsDisabled
+	return sample, needRestart, clientsDisabled, err
 }
 
-func (j *XrayTrafficJob) persistTrafficSample(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error), source *inboundmove.ParticipantRequest) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
+func (j *XrayTrafficJob) persistTrafficSample(collect trafficCollectFunc, source *inboundmove.ParticipantRequest, diag *xrayPresenceAttempt) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
 	if j.pending == nil {
 		collectedAt := j.now()
-		traffics, clients, core, err := collect()
+		collectStarted := time.Now()
+		traffics, clients, core, coverage, err := collect()
+		if diag != nil {
+			diag.collect = time.Since(collectStarted)
+		}
 		if err != nil {
 			return nil, false, false, err
 		}
-		j.pending = &xrayTrafficSample{id: uuid.NewString(), core: core, collectedAt: collectedAt, traffics: traffics, clients: clients, source: source}
+		j.pending = &xrayTrafficSample{id: uuid.NewString(), core: core, collectedAt: collectedAt, coverage: coverage, traffics: traffics, clients: clients, source: source}
 	}
 	sample = j.pending
+	commitStarted := time.Now()
 	if sample.source == nil {
 		needRestart, clientsDisabled, err = j.inboundService.AddXrayTrafficBatch(sample.id, sample.traffics, sample.clients)
 	} else {
 		needRestart, clientsDisabled, err = j.inboundService.AddXrayMoveSourceBatch(sample.id, sample.traffics, sample.clients, *sample.source)
+	}
+	if diag != nil {
+		diag.commit = time.Since(commitStarted)
 	}
 	if err != nil {
 		return nil, false, false, err
@@ -132,12 +204,12 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 	}
 	defer j.runMu.Unlock()
 
-	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+	collect := func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
 		traffics, clients, err := j.xrayService.GetDrainedXrayTraffic(ctx, expected, tag, port, checkWorkers)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, xray.TrafficCoverage{}, err
 		}
-		return traffics, clients, expected, nil
+		return traffics, clients, expected, xray.TrafficCoverage{}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -153,7 +225,7 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 		return "", inboundmove.ErrInvalidPhase
 	}
 	if j.pending != nil {
-		pending, restart, disabled, err := j.persistTrafficSample(collect, nil)
+		pending, restart, disabled, err := j.persistTrafficSample(collect, nil, nil)
 		if err != nil {
 			return "", err
 		}
@@ -162,7 +234,7 @@ func (j *XrayTrafficJob) FlushDrainedTCPInbound(ctx context.Context, source inbo
 			return pending.id, nil
 		}
 	}
-	sample, restart, disabled, err := j.persistTrafficSample(collect, &source)
+	sample, restart, disabled, err := j.persistTrafficSample(collect, &source, nil)
 	if err != nil {
 		return "", err
 	}
@@ -185,17 +257,44 @@ func (j *XrayTrafficJob) applyTrafficMaintenance(needRestart, clientsDisabled bo
 // fallback, scales to 10k–20k+ clients per inbound.
 func (j *XrayTrafficJob) Run() {
 	polledAt := j.now()
+	runStarted := time.Now()
 	j.runMu.Lock()
 	defer j.runMu.Unlock()
 	if j.pending == nil && !j.xrayService.IsXrayRunning() {
 		return
 	}
-	sample, needRestart, clientsDisabled := j.pollTraffic(j.xrayService.GetXrayTrafficWithProcess)
+	var diag xrayPresenceAttempt
+	diag.pendingRetry = j.pending != nil
+	recordDiag := false
+	defer func() {
+		if !recordDiag {
+			return
+		}
+		diag.total = time.Since(runStarted)
+		j.presenceDiag.observe(j.now(), diag)
+	}()
+
+	sample, needRestart, clientsDisabled, pollErr := j.pollTraffic(j.xrayService.GetXrayTrafficWithCoverage, &diag)
 	if sample == nil {
+		if pollErr != nil && j.xrayService.IsXrayRunning() {
+			recordDiag = true
+			if j.pending != nil {
+				diag.outcome = "commit_failed"
+				diag.coverage = j.pending.coverage
+				if !j.pending.collectedAt.IsZero() {
+					diag.sampleAge = max(0, j.now().Sub(j.pending.collectedAt))
+					diag.hasSampleAge = true
+				}
+			} else {
+				diag.outcome = "collect_failed"
+			}
+		}
 		return
 	}
 	traffics, clientTraffics := sample.traffics, sample.clients
+	maintStarted := time.Now()
 	j.applyTrafficMaintenance(needRestart, clientsDisabled)
+	diag.maintenance = time.Since(maintStarted)
 	if batch, uri := j.externalInform.collect(polledAt, traffics, clientTraffics); batch != nil {
 		// Off the accounting tick: a slow receiver must not delay the next poll.
 		common.GoRecover("external-traffic-inform", func() { j.externalInform.deliver(batch, uri) })
@@ -218,7 +317,10 @@ func (j *XrayTrafficJob) Run() {
 	)
 	if sample.core != nil && sample.core == service.XrayProcess() {
 		queryAt := j.now()
-		if onlineUsers, apiMode, producer, ouErr := j.xrayService.GetOnlineUsersWithProcess(); ouErr != nil {
+		onlineStarted := time.Now()
+		onlineUsers, apiMode, producer, ouErr := j.xrayService.GetOnlineUsersWithProcess()
+		diag.online = time.Since(onlineStarted)
+		if ouErr != nil {
 			logger.Debug("get online users from xray api failed:", ouErr)
 		} else if apiMode && producer != nil && producer == sample.core && producer == service.XrayProcess() && producer.IsRunning() {
 			connCore = producer
@@ -252,34 +354,60 @@ func (j *XrayTrafficJob) Run() {
 	}
 
 	// Publish before synchronous last_online writes so DB writer waits do not delay presence.
-	if sample.core != nil && sample.core == service.XrayProcess() {
+	recordDiag = true
+	diag.coverage = sample.coverage
+	diag.hasConns = connCore == sample.core && !connAt.IsZero()
+	if sample.core == nil || sample.core != service.XrayProcess() {
+		diag.outcome = "process_changed"
+	} else {
 		var onlineSample xray.XrayOnlineSample
-		if sample.source == nil && !sample.collectedAt.IsZero() {
+		if sample.source == nil && sample.coverage.Complete() && !sample.collectedAt.IsZero() {
 			onlineSample.TrafficEmails = deltaEmails
 			onlineSample.TrafficInboundTags = activeInboundTags
 			onlineSample.TrafficAt = sample.collectedAt.UnixMilli()
 			onlineSample.HasTrafficCoverage = true
 		}
-		if connCore == sample.core && !connAt.IsZero() {
+		if diag.hasConns {
 			onlineSample.ConnectionEmails = connEmails
 			onlineSample.ConnectionAt = connAt.UnixMilli()
 			onlineSample.HasConnections = true
 		}
+		publishAt := j.now()
 		if onlineSample.HasTrafficCoverage || onlineSample.HasConnections {
-			j.inboundService.PublishXrayOnlineSample(sample.core, onlineSample, j.now().UnixMilli())
+			j.inboundService.PublishXrayOnlineSample(sample.core, onlineSample, publishAt.UnixMilli())
+		}
+		switch {
+		case sample.source != nil:
+			diag.outcome = "move_drain"
+		case !sample.coverage.Complete():
+			diag.outcome = "partial_coverage"
+		case sample.collectedAt.IsZero():
+			diag.outcome = "missing_timestamp"
+		default:
+			diag.sampleAge = max(0, publishAt.Sub(sample.collectedAt))
+			diag.hasSampleAge = true
+			if diag.sampleAge >= xray.NodeOnlineMaxAge {
+				diag.outcome = "source_age_exceeded"
+			} else {
+				diag.outcome = "complete_eligible"
+			}
 		}
 	}
 
 	// The traffic path only bumps last_online on a non-zero delta; keep it fresh for idle connections.
 	if len(idleOnline) > 0 {
+		bumpStarted := time.Now()
 		if err := j.inboundService.BumpClientsLastOnline(idleOnline); err != nil {
 			logger.Warning("bump last online for connected clients failed:", err)
 		}
+		diag.bump = time.Since(bumpStarted)
 	}
 
 	if !websocket.HasClients() {
 		return
 	}
+	wsStarted := time.Now()
+	defer func() { diag.ws = time.Since(wsStarted) }()
 
 	// Small installs broadcast the full snapshot (see GetAllClientTraffics for
 	// why deltas alone left UI rows stale). Above the threshold the snapshot

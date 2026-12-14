@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { Base64 } from '@/utils';
 
+import { KCP_HEADER_TYPE_TO_MASK } from './mkcp-legacy-mask';
 import { normalizeUdpHop, upgradeLegacyUdpHop } from './udphop-mask';
 import { upgradeLegacyXdnsMasks } from './xdns-mask';
 
@@ -62,7 +63,7 @@ const XHTTP_BOOL_KEYS = ['xPaddingObfsMode', 'noSSEHeader', 'noGRPCHeader'] as c
 // Nested objects the inbound link bundles into the `extra` JSON blob
 // (and vmess JSON carries inline). The outbound form adapter expands
 // xmux into the XMUX sub-form (enableXmux) on load.
-const XHTTP_OBJECT_KEYS = ['xmux', 'downloadSettings'] as const;
+const XHTTP_OBJECT_KEYS = ['xmux', 'downloadSettings', 'headers'] as const;
 
 function asBool(s: string | null): boolean | undefined {
   if (s === null) return undefined;
@@ -86,9 +87,6 @@ function applyXhttpStringFromParams(xhttp: Raw, params: URLSearchParams): void {
     try {
       const parsed = JSON.parse(extra) as Record<string, unknown>;
       applyXhttpStringFromJson(xhttp, parsed);
-      if (parsed.headers && typeof parsed.headers === 'object') {
-        xhttp.headers = parsed.headers;
-      }
     } catch {
       // malformed extra — silently ignore, the panel can still operate
       // on the rest of the link
@@ -269,15 +267,6 @@ function kcpParamInRange(raw: string | null, min: number, max: number): number |
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
 }
 
-const kcpHeaderTypeToMask: Record<string, string> = {
-  dns: 'dns',
-  dtls: 'dtls',
-  srtp: 'srtp',
-  utp: 'utp',
-  'wechat-video': 'wechat',
-  wireguard: 'wireguard',
-};
-
 // The inbound link emits the entire finalmask object as a JSON-encoded
 // `fm` query param. Decode and attach to streamSettings so quicParams and the
 // tcp+udp masks round-trip on outbound import; a legacy udpHop becomes the mask.
@@ -309,8 +298,8 @@ function applyMkcpLegacyFromShare(stream: Raw, params: URLSearchParams): void {
 
   let maskHeader = '';
   if (headerType) {
-    if (!Object.hasOwn(kcpHeaderTypeToMask, headerType)) return;
-    maskHeader = kcpHeaderTypeToMask[headerType];
+    if (!Object.hasOwn(KCP_HEADER_TYPE_TO_MASK, headerType)) return;
+    maskHeader = KCP_HEADER_TYPE_TO_MASK[headerType];
   }
 
   const finalmask = (stream.finalmask as Raw) ?? {};
@@ -946,11 +935,12 @@ export function parseWireguardLink(link: string): Raw | null {
     if (reserved.length > 0) settings.reserved = reserved;
   }
 
-  return {
-    protocol: 'wireguard',
-    tag: decodeRemark(url),
-    settings,
-  };
+  const outbound: Raw = { protocol: 'wireguard', tag: decodeRemark(url), settings };
+  // The core dials the peer through streamSettings.finalmask (proxy/wireguard/client.go).
+  const stream: Raw = {};
+  applyFinalMaskParam(stream, params);
+  if (Object.keys(stream).length > 0) outbound.streamSettings = stream;
+  return outbound;
 }
 
 const AWG_CONF_INTS: Record<string, string> = {
