@@ -66,6 +66,9 @@ func parseAdGuardRule(line string) (rule adGuardRule, disabled bool) {
 	return rule, disabled
 }
 
+// Internal only. Lower this to a regex after applying literal exceptions.
+const adGuardSubdomains core.Domain_Type = -1
+
 type adGuardPattern struct {
 	value string
 	kind  core.Domain_Type
@@ -101,9 +104,9 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 		return nil, errors.New("filter list exceeds 16 MiB")
 	}
 
-	blocked := make(map[adGuardPattern]bool)
-	allowed := make(map[string]bool)
-	patternCount, instructions := 0, 0
+	blocked := make(adGuardRules)
+	allowed := make(adGuardRules)
+	var budget adGuardRegexBudget
 	for rule, skip := range disabled {
 		if skip {
 			continue
@@ -113,35 +116,24 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 			continue
 		}
 		if kind == core.Domain_Regex {
-			patternCount++
-			if patternCount > maxAdGuardPatterns {
-				return nil, errors.New("filter list exceeds 2048 wildcard or regular expression rules")
+			ok, err := budget.accept(host)
+			if err != nil {
+				return nil, err
 			}
-			size := adGuardRegexSize(host)
-			if size == 0 || size > 4096 {
+			if !ok {
 				continue
 			}
-			instructions += size
-			if instructions > 131072 {
-				return nil, errors.New("filter list exceeds the regular expression complexity limit")
-			}
 		}
+		pattern := adGuardPattern{host, kind}
+		rules := blocked
 		if rule.exception {
-			allowed[host] = allowed[host] || rule.important
-		} else {
-			pattern := adGuardPattern{host, kind}
-			blocked[pattern] = blocked[pattern] || rule.important
+			rules = allowed
 		}
+		rules[pattern] = rules[pattern] || rule.important
 	}
 
-	// Avoid blocking exceptions covered by a broader suffix.
-	for host, important := range allowed {
-		for parent := parentDomain(host); parent != ""; parent = parentDomain(parent) {
-			pattern := adGuardPattern{parent, core.Domain_Domain}
-			if important || !blocked[pattern] {
-				delete(blocked, pattern)
-			}
-		}
+	if err := blocked.except(allowed, &budget); err != nil {
+		return nil, err
 	}
 	site := &core.GeoSite{}
 	digest := sha256.New()
@@ -153,9 +145,6 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 		return strings.Compare(a.value, b.value)
 	})
 	for _, pattern := range patterns {
-		if len(allowed) > 0 && adGuardAllowed(pattern.value, allowed, blocked[pattern]) {
-			continue
-		}
 		site.Domain = append(site.Domain, &core.Domain{Type: pattern.kind, Value: pattern.value})
 		digest.Write([]byte{byte(pattern.kind)})
 		_, _ = io.WriteString(digest, pattern.value)
@@ -171,15 +160,6 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 func parentDomain(host string) string {
 	_, parent, _ := strings.Cut(host, ".")
 	return parent
-}
-
-func adGuardAllowed(host string, allowed map[string]bool, important bool) bool {
-	for ; host != ""; host = parentDomain(host) {
-		if priority, ok := allowed[host]; ok && (priority || !important) {
-			return true
-		}
-	}
-	return false
 }
 
 func adGuardDomain(line string) (string, core.Domain_Type) {
@@ -204,6 +184,11 @@ func adGuardDomain(line string) (string, core.Domain_Type) {
 		}
 		body := strings.TrimSuffix(strings.TrimSuffix(line, "|"), "^")
 		anchored := body != line
+		if start == `(?:^|\.)` && anchored && strings.HasPrefix(body, "*.") && strings.Count(body, "*") == 1 {
+			if base, k := adGuardDomain("||" + body[2:] + "^"); base != "" && k == core.Domain_Domain {
+				return base, adGuardSubdomains
+			}
+		}
 		if strings.Contains(body, "*") || (start != "" && !anchored) || (start == "" && anchored) {
 			return adGuardMask(body, start, anchored), core.Domain_Regex
 		}
@@ -258,4 +243,24 @@ func adGuardRegexSize(pattern string) int {
 		return 0
 	}
 	return len(program.Inst)
+}
+
+type adGuardRegexBudget struct {
+	count, instructions int
+}
+
+func (b *adGuardRegexBudget) accept(pattern string) (bool, error) {
+	b.count++
+	if b.count > maxAdGuardPatterns {
+		return false, errors.New("filter list exceeds 2048 wildcard or regular expression rules")
+	}
+	size := adGuardRegexSize(pattern)
+	if size == 0 || size > 4096 {
+		return false, nil
+	}
+	b.instructions += size
+	if b.instructions > 131072 {
+		return false, errors.New("filter list exceeds the regular expression complexity limit")
+	}
+	return true, nil
 }

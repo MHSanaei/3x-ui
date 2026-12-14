@@ -2,6 +2,7 @@ package geodata
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -33,8 +34,6 @@ bad..example
 @@||except.example^
 ||sub.except.example^
 ||except.example^
-||parent.example^
-@@||child.parent.example^
 ||sibling.parent.example^
 `
 	data, err := CompileAdGuard(strings.NewReader(input))
@@ -74,29 +73,8 @@ func TestAdGuardRejectsUnusableUpdates(t *testing.T) {
 func TestAdGuardRefreshChangesXrayMatcher(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XRAY_LOCATION_ASSET", dir)
-	build := func(input string) core.DomainMatcher {
-		t.Helper()
-		data, err := CompileAdGuard(strings.NewReader(input))
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, dir, "geosite_adguard.dat", data)
-		page, err := NewStore(dir).Categories("geosite_adguard.dat", "", 0, 1)
-		if err != nil || len(page.Items) != 1 {
-			t.Fatalf("read geosite: %+v, %v", page, err)
-		}
-		rules, err := core.ParseDomainRules([]string{"ext:geosite_adguard.dat:" + page.Items[0].Code}, core.Domain_Substr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		matcher, err := core.DomainReg.BuildDomainMatcher(rules)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return matcher
-	}
-	before := build("||first.example^\nexact.example")
-	after := build("||second.example^")
+	before := buildAdGuardMatcher(t, dir, "||first.example^\nexact.example")
+	after := buildAdGuardMatcher(t, dir, "||second.example^")
 	if !before.MatchAny("sub.first.example") || !before.MatchAny("exact.example") || before.MatchAny("sub.exact.example") {
 		t.Fatal("Xray did not distinguish suffix and exact matches")
 	}
@@ -150,23 +128,7 @@ func checkAdGuardMatches(t *testing.T, input string, want map[string]bool) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("XRAY_LOCATION_ASSET", dir)
-	data, err := CompileAdGuard(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, dir, "matcher.dat", data)
-	page, err := NewStore(dir).Categories("matcher.dat", "", 0, 1)
-	if err != nil || len(page.Items) != 1 {
-		t.Fatalf("geosite: %v %v", page, err)
-	}
-	rules, err := core.ParseDomainRules([]string{"ext:matcher.dat:" + page.Items[0].Code}, core.Domain_Substr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matcher, err := core.DomainReg.BuildDomainMatcher(rules)
-	if err != nil {
-		t.Fatal(err)
-	}
+	matcher := buildAdGuardMatcher(t, dir, input)
 	for host, expected := range want {
 		if got := matcher.MatchAny(host); got != expected {
 			t.Errorf("match %q = %t, want %t", host, got, expected)
@@ -217,4 +179,92 @@ base.example
 		"keep.example": true, "disabled.example": false, "unknown.example": false, "look.example": false,
 		"cancel.example": false, "broken.example": false,
 	})
+}
+
+func TestAdGuardExceptionsPreserveSiblingAndManualRouting(t *testing.T) {
+	checkAdGuardMatches(t, `
+base.example
+||parent.example^
+@@||safe.parent.example^|
+@@||x.api.parent.example^
+@@|only.parent.example|
+||*.wild.example^
+@@||ok.wild.example^
+||priority.example^$important
+@@||ordinary.priority.example^
+@@||high.priority.example^$important
+@@|exact.example|
+||exact.example^
+||ads1.net^
+ads2.net
+@@||ads*.net^
+||tracker3.net^
+@@/^tracker[0-9]\.net$/
+||tracker4.net^$important
+@@/^tracker4\.net$/
+`, map[string]bool{
+		"parent.example": true, "other.parent.example": true, "notsafe.parent.example": true,
+		"safe.parent.example": false, "sub.safe.parent.example": false,
+		"api.parent.example": true, "x.api.parent.example": false, "z.x.api.parent.example": false,
+		"y.api.parent.example": true, "ax.api.parent.example": true,
+		"only.parent.example": false, "child.only.parent.example": true,
+		"wild.example": false, "ok.wild.example": false, "also.wild.example": true,
+		"ordinary.priority.example": true, "high.priority.example": false,
+		"exact.example": false, "sub.exact.example": true, "ads1.net": false, "ads2.net": false,
+		"tracker3.net": false, "tracker4.net": true,
+	})
+}
+
+func TestAdGuardWildcardApexAndChildExceptions(t *testing.T) {
+	checkAdGuardMatches(t, `
+base.example
+||*.also.example^
+also.example
+||*.both.example^
+||both.example^
+||apex.example^
+@@||*.apex.example^
+||parent.example^
+@@||*.child.parent.example^
+||*.cancel.example^
+@@||*.cancel.example^
+`, map[string]bool{
+		"also.example": true, "www.also.example": true,
+		"both.example": true, "www.both.example": true,
+		"apex.example": true, "www.apex.example": false,
+		"child.parent.example": true, "sub.child.parent.example": false, "other.parent.example": true,
+		"www.cancel.example": false,
+	})
+}
+
+func buildAdGuardMatcher(t *testing.T, dir, input string) core.DomainMatcher {
+	t.Helper()
+	data, err := CompileAdGuard(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "matcher.dat", data)
+	page, err := NewStore(dir).Categories("matcher.dat", "", 0, 1)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("geosite: %v %v", page, err)
+	}
+	rules, err := core.ParseDomainRules([]string{"ext:matcher.dat:" + page.Items[0].Code}, core.Domain_Substr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matcher, err := core.DomainReg.BuildDomainMatcher(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matcher
+}
+
+func TestAdGuardBoundsGeneratedPatterns(t *testing.T) {
+	var input strings.Builder
+	for i := 0; i <= maxAdGuardPatterns; i++ {
+		fmt.Fprintf(&input, "||*.d%d.example^\n", i)
+	}
+	if data, err := CompileAdGuard(strings.NewReader(input.String())); err == nil || data != nil || !strings.Contains(err.Error(), "2048") {
+		t.Fatalf("generated regex limit: %v", err)
+	}
 }

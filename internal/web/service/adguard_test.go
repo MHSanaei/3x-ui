@@ -223,7 +223,15 @@ func TestAdGuardRefreshRealXray(t *testing.T) {
 	previous := isNeedXrayReconcile.Swap(false)
 	t.Cleanup(func() { isNeedXrayReconcile.Store(previous) })
 	var body atomic.Value
-	body.Store("||one.example^\nexact.example")
+	body.Store(`||one.example^
+@@||safe.one.example^
+exact.example
+||ad*.example^
+/^track[0-9]+\.example$/
+||priority.example^$important
+@@||priority.example^
+||disabled.example^
+||disabled.example^$badfilter`)
 	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, body.Load()) })
 	_, port := startBalancerTestXray(t, balancerTestConfig{outbounds: allBalancerTestOutbounds})
 	api := &xray.XrayAPI{}
@@ -231,7 +239,7 @@ func TestAdGuardRefreshRealXray(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer api.Close()
-	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"network":"tcp","outboundTag":"direct"}]}}`, source)
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"domain":["domain:safe.one.example"],"outboundTag":"proxy-a"},{"network":"tcp","outboundTag":"direct"}]}}`, source)
 	if err := (&XraySettingService{}).SaveXraySetting(raw); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +260,12 @@ func TestAdGuardRefreshRealXray(t *testing.T) {
 			}
 		}
 	}
-	check(map[string]string{"sub.one.example": "blocked", "exact.example": "blocked", "sub.exact.example": "direct"})
+	check(map[string]string{
+		"sub.one.example": "blocked", "exact.example": "blocked", "sub.exact.example": "direct",
+		"safe.one.example": "proxy-a", "sub.safe.one.example": "proxy-a",
+		"ads.example": "blocked", "track42.example": "blocked",
+		"priority.example": "blocked", "disabled.example": "direct",
+	})
 	body.Store("||two.example^")
 	if err := s.RefreshAdGuardLists(t.Context(), true); err != nil {
 		t.Fatal(err)
