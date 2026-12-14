@@ -229,10 +229,9 @@ func (a *packetAdapter) ReadPacket(ctx context.Context, dest []byte) (int, error
 	if packet == nil {
 		return 0, net.ErrClosed
 	}
-	if packet.Size() > g.mtu {
-		return 0, tunnel.ErrMTUExceeded
-	}
-	if packet.Size() > len(dest) {
+	// The negotiated MTU caps the effective read buffer. RunConfigured
+	// treats io.ErrShortBuffer as a recoverable local packet discard.
+	if packet.Size() > min(g.mtu, len(dest)) {
 		return 0, io.ErrShortBuffer
 	}
 	n := 0
