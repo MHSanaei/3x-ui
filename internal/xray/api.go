@@ -1543,43 +1543,61 @@ func (x *XrayAPI) RemoveUsers(inboundTag string, emails []string, concurrency in
 	return errs
 }
 
+// TrafficCoverage reports which non-baseline local presence families a poll observed.
+type TrafficCoverage struct {
+	Users    bool
+	Inbounds bool
+}
+
+// Complete reports whether both user and inbound non-baseline deltas were observed.
+func (c TrafficCoverage) Complete() bool {
+	return c.Users && c.Inbounds
+}
+
 // GetTraffic queries traffic statistics from the Xray core and reports what
 // accrued since the previous call; the counters themselves are never reset.
 // An untracked core's first response establishes a baseline. Fresh managed
 // cores, new counter names and counters that move backwards count from zero.
 func (x *XrayAPI) GetTraffic() ([]*Traffic, []*ClientTraffic, error) {
+	traffics, clients, _, err := x.getTraffic(context.Background(), false, nil)
+	return traffics, clients, err
+}
+
+// GetTrafficWithCoverage returns cumulative deltas and whether user and inbound families were observed.
+func (x *XrayAPI) GetTrafficWithCoverage() ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
 	return x.getTraffic(context.Background(), false, nil)
 }
 
 // GetCompleteTraffic verifies the sample before consuming any counter deltas.
 // If supplied, confirm checks that it was read from the expected core after drain.
 func (x *XrayAPI) GetCompleteTraffic(ctx context.Context, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, error) {
-	return x.getTraffic(ctx, true, confirm)
+	traffics, clients, _, err := x.getTraffic(ctx, true, confirm)
+	return traffics, clients, err
 }
 
-func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, error) {
+func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm func(context.Context) error) ([]*Traffic, []*ClientTraffic, TrafficCoverage, error) {
 	if x.grpcClient == nil {
-		return nil, nil, common.NewError("xray api is not initialized")
+		return nil, nil, TrafficCoverage{}, common.NewError("xray api is not initialized")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, time.Second*10)
 	defer cancel()
 
 	if x.StatsServiceClient == nil {
-		return nil, nil, common.NewError("xray StatusServiceClient is not initialized")
+		return nil, nil, TrafficCoverage{}, common.NewError("xray StatusServiceClient is not initialized")
 	}
 
 	var responses [len(statsFamilies)]*statsService.QueryStatsResponse
 	var failed []error
 	for i, family := range statsFamilies {
 		if requireComplete && !x.statsBaselined[family] {
-			return nil, nil, fmt.Errorf("no accounting baseline for Xray traffic family %s", family)
+			return nil, nil, TrafficCoverage{}, fmt.Errorf("no accounting baseline for Xray traffic family %s", family)
 		}
 		resp, err := (*x.StatsServiceClient).QueryStats(ctx, &statsService.QueryStatsRequest{Pattern: family, Reset_: false})
 		if err != nil {
 			err = fmt.Errorf("%s: %w", family, err)
 			if requireComplete {
-				return nil, nil, err
+				return nil, nil, TrafficCoverage{}, err
 			}
 			failed = append(failed, err)
 			continue
@@ -1589,14 +1607,14 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm 
 	if len(failed) == len(statsFamilies) {
 		err := errors.Join(failed...)
 		logger.Debug("Failed to query Xray stats:", err)
-		return nil, nil, err
+		return nil, nil, TrafficCoverage{}, err
 	}
 	if requireComplete && ctx.Err() != nil {
-		return nil, nil, ctx.Err()
+		return nil, nil, TrafficCoverage{}, ctx.Err()
 	}
 	if confirm != nil {
 		if err := confirm(ctx); err != nil {
-			return nil, nil, err
+			return nil, nil, TrafficCoverage{}, err
 		}
 	}
 
@@ -1605,6 +1623,7 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm 
 	if x.statsBaselined == nil {
 		x.statsBaselined = make(map[string]bool, len(statsFamilies))
 	}
+	var coverage TrafficCoverage
 	var live []*statsService.Stat
 	for i, family := range statsFamilies {
 		resp := responses[i]
@@ -1613,6 +1632,14 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm 
 		}
 		baselinePass := !x.statsBaselined[family]
 		x.statsBaselined[family] = true
+		if !baselinePass {
+			switch family {
+			case "user>>>":
+				coverage.Users = true
+			case "inbound>>>":
+				coverage.Inbounds = true
+			}
+		}
 		for _, stat := range resp.GetStat() {
 			// The core matches Pattern anywhere in the name; the prefix keeps it to one family.
 			if !strings.HasPrefix(stat.Name, family) {
@@ -1652,7 +1679,7 @@ func (x *XrayAPI) getTraffic(ctx context.Context, requireComplete bool, confirm 
 		x.StatsLastValues = pruned
 	}
 
-	return mapToSlice(tagTrafficMap), mapToSlice(emailTrafficMap), nil
+	return mapToSlice(tagTrafficMap), mapToSlice(emailTrafficMap), coverage, nil
 }
 
 // OnlineIP is one source address of a live connection, with the unix time (seconds)

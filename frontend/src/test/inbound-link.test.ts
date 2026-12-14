@@ -128,6 +128,25 @@ describe('genVmessLink', () => {
     }
   });
 
+  it('round-trips VMess XHTTP headers through the outbound import', () => {
+    const inbound = InboundSchema.parse({
+      ...fixturesForProtocol('vmess')[0][1],
+      streamSettings: {
+        network: 'xhttp',
+        security: 'none',
+        xhttpSettings: { path: '/xh', host: 'edge.example.test', headers: { 'X-Token': 'abc' } },
+      },
+    });
+    const link = genVmessLink({
+      inbound,
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    });
+    expect(parseVmessLink(link)?.streamSettings).toMatchObject({
+      xhttpSettings: { headers: { 'X-Token': 'abc' } },
+    });
+  });
+
   const fixtures = fixturesForProtocol('vmess');
   expect(fixtures.length, 'need at least one vmess full-inbound fixture').toBeGreaterThan(0);
 
