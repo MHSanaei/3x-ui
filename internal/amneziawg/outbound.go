@@ -161,6 +161,14 @@ func InstanceFromOutbound(tag string, raw []byte) (OutboundInstance, bool) {
 			DisableCookies:         parsed.DisableCookies,
 		},
 	}
+	// The template keeps ranges as typed, and amneziawg-go's UAPI parser allows no spaces in them.
+	o := &inst.Obfuscation
+	for _, f := range []*string{
+		&o.H1, &o.H2, &o.H3, &o.H4, &o.ContentPaddingAddition, &o.RekeyAfterTime,
+		&o.RekeyTimeout, &o.RejectAfterTime, &o.KeepaliveTimeout, &o.MaxHandshakeAttempts,
+	} {
+		*f = CanonicalizeUintRange(*f)
+	}
 	for _, p := range parsed.Peers {
 		if p.PublicKey == "" || len(p.AllowedIPs) == 0 || p.Endpoint == "" {
 			continue
