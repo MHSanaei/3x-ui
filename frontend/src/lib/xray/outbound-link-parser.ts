@@ -990,6 +990,12 @@ function splitList(v: string): string[] {
     .filter(Boolean);
 }
 
+// Mirrors Go's awgConfBool and awg-tools' parse_bool: "on"/"off" in any case, or a decimal
+// number that is on when non-zero. Values parse_bool refuses stay off.
+function awgConfBool(v: string): boolean {
+  return v.toLowerCase() === 'on' || (/^\d+$/.test(v) && /[1-9]/.test(v));
+}
+
 // Mirrors Go's amneziaWGOutboundFromConf: only known keys survive, so wg-quick hooks never do.
 function amneziaWGOutboundFromConf(conf: string, fallbackTag: string): Raw | null {
   // An absent .conf line means 0 (as in Go); the form adapter would default S3/S4 to 12.
@@ -1019,8 +1025,8 @@ function amneziaWGOutboundFromConf(conf: string, fallbackTag: string): Raw | nul
     else if (key === 'dns') {
       const dns = splitList(v);
       if (dns.length > 0) settings.dns = dns[0];
-    } else if (key === 'randomtrailers') settings.randomTrailers = v.toLowerCase() === 'on';
-    else if (key === 'disablecookies') settings.disableCookies = v.toLowerCase() === 'on';
+    } else if (key === 'randomtrailers') settings.randomTrailers = awgConfBool(v);
+    else if (key === 'disablecookies') settings.disableCookies = awgConfBool(v);
     else if (key === 'publickey') peer.publicKey = v;
     else if (key === 'presharedkey') peer.presharedKey = v;
     else if (key === 'allowedips') peer.allowedIPs = splitList(v);
