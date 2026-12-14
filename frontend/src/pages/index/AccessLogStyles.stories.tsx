@@ -191,16 +191,26 @@ function expectLogColors(element: Element, expected: Record<string, string>) {
 
 export const ThemeColors: Story = {
   globals: { ...Desktop.globals, theme: 'light' },
+  // Story files run side by side and share one origin's localStorage, so the theme this story
+  // cycles through is kept in a storage of its own instead of leaking into other stories.
   beforeEach: () => {
-    const preferences = {
-      'theme-mode': 'light',
-      'dark-mode': 'false',
-      isUltraDarkThemeEnabled: 'false',
-      'sidebar-pinned': 'true',
+    const storage = new Map<string, string>([
+      ['theme-mode', 'light'],
+      ['dark-mode', 'false'],
+      ['isUltraDarkThemeEnabled', 'false'],
+      ['sidebar-pinned', 'true'],
+    ]);
+    const isolated: Storage = {
+      get length() {
+        return storage.size;
+      },
+      clear: () => storage.clear(),
+      getItem: (key) => storage.get(key) ?? null,
+      key: (index) => Array.from(storage.keys())[index] ?? null,
+      removeItem: (key) => void storage.delete(key),
+      setItem: (key, value) => void storage.set(key, String(value)),
     };
-    const original = Object.keys(preferences).map(
-      (key) => [key, localStorage.getItem(key)] as const,
-    );
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: isolated });
     const root = document.documentElement;
     const colorScheme = root.style.colorScheme;
     const themeAttributes = ['data-theme', 'data-theme-animations'].map(
@@ -209,13 +219,9 @@ export const ThemeColors: Story = {
     const themeClasses = ['light', 'dark'].map(
       (name) => [name, document.body.classList.contains(name)] as const,
     );
-    for (const [key, value] of Object.entries(preferences)) localStorage.setItem(key, value);
 
     return () => {
-      for (const [key, value] of original) {
-        if (value === null) localStorage.removeItem(key);
-        else localStorage.setItem(key, value);
-      }
+      delete (window as { localStorage?: Storage }).localStorage;
       for (const [name, value] of themeAttributes) {
         if (value === null) root.removeAttribute(name);
         else root.setAttribute(name, value);
