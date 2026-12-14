@@ -11,8 +11,10 @@ import {
   PauseCircleOutlined,
 } from '@ant-design/icons';
 
-import { HttpUtil, Msg, SizeFormatter } from '@/utils';
+import { HttpUtil, IntlUtil, Msg, SizeFormatter } from '@/utils';
+import type { CalendarKind } from '@/utils';
 import { Sparkline } from '@/components/viz';
+import { useDatepicker } from '@/hooks/useDatepicker';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import './XrayMetricsModal.css';
 
@@ -121,13 +123,8 @@ function unitFormatter(unit: string): (v: number) => string {
   };
 }
 
-function fmtTimestamp(unixSec: number): string {
-  if (!unixSec) return '—';
-  const d = new Date(unixSec * 1000);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-  return `${d.toLocaleDateString()} ${hh}:${mm}:${ss}`;
+function fmtTimestamp(unixSec: number, calendar: CalendarKind): string {
+  return unixSec ? IntlUtil.formatDate(unixSec * 1000, calendar) : '—';
 }
 
 function formatFullTimestamp(unixSec: number): string {
@@ -205,6 +202,7 @@ async function loadObservatory(): Promise<ObservatoryTag[]> {
 export default function XrayMetricsModal({ open, onClose }: XrayMetricsModalProps) {
   const { t } = useTranslation();
   const { isMobile } = useMediaQuery();
+  const { datepicker } = useDatepicker();
   const [activeKey, setActiveKey] = useState('xrAlloc');
   const [bucket, setBucket] = useState(2);
   const [{ points, labels, timestamps }, setChart] = useState<MetricsChart>(EMPTY_CHART);
@@ -390,11 +388,11 @@ export default function XrayMetricsModal({ open, onClose }: XrayMetricsModalProp
                   <Tag color="blue">{activeObsTag.delay} ms</Tag>
                   <span className="obs-stamp">
                     {t('pages.index.xrayObservatoryLastSeen')}:{' '}
-                    {fmtTimestamp(activeObsTag.lastSeenTime)}
+                    {fmtTimestamp(activeObsTag.lastSeenTime, datepicker)}
                   </span>
                   <span className="obs-stamp">
                     {t('pages.index.xrayObservatoryLastTry')}:{' '}
-                    {fmtTimestamp(activeObsTag.lastTryTime)}
+                    {fmtTimestamp(activeObsTag.lastTryTime, datepicker)}
                   </span>
                 </div>
               )}

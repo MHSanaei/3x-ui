@@ -17,8 +17,9 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 
 import { useGeodataCategories, useGeodataEntries, useGeodataFiles } from '@/api/queries/useGeodata';
+import { useDatepicker } from '@/hooks/useDatepicker';
 import { canonicalToken, mergeSelection, selectionFromValue, tokenFor } from '@/lib/xray/geoTokens';
-import { SizeFormatter } from '@/utils';
+import { IntlUtil, SizeFormatter } from '@/utils';
 import type { GeoCategory, GeoEntry, GeoFile, GeoKind } from '@/generated/types';
 
 import './GeoBrowserModal.css';
@@ -65,6 +66,7 @@ export default function GeoBrowserModal({
   onClose,
 }: GeoBrowserModalProps) {
   const { t } = useTranslation();
+  const { datepicker } = useDatepicker();
   const [file, setFile] = useState<string | undefined>(undefined);
   const [categoryQuery, setCategoryQuery] = useState('');
   const [activeCode, setActiveCode] = useState<string | undefined>(undefined);
@@ -264,7 +266,7 @@ export default function GeoBrowserModal({
     ? t('pages.xray.geoBrowser.fileMeta', {
         count: activeFile.categories.toLocaleString(),
         size: SizeFormatter.sizeFormat(activeFile.size),
-        date: new Date(activeFile.modifiedAt).toLocaleString(),
+        date: IntlUtil.formatDate(activeFile.modifiedAt, datepicker),
       })
     : '';
 
