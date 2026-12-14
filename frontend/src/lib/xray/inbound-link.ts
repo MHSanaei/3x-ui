@@ -591,9 +591,9 @@ export function genVlessLink(input: GenVlessLinkInput): string {
   }
 
   pinUnsafeFingerprintForCipherSuites(params);
-  const url = new URL(
-    `vless://${applyVlessRoute(clientId, externalProxy?.vlessRoute)}@${formatUrlHost(address)}:${port}`,
-  );
+  const url = new URL(`vless://${formatUrlHost(address)}:${port}`);
+  // The setter escapes the WHATWG userinfo set, the one internal/sub's encodeLinkUserinfo mirrors.
+  url.username = applyVlessRoute(clientId, externalProxy?.vlessRoute);
   for (const [key, value] of params) url.searchParams.set(key, value);
   url.hash = encodeURIComponent(remark);
   return url.toString();
@@ -880,8 +880,8 @@ function udpHopPorts(stream: NonNullable<Inbound['streamSettings']>): string {
 // The scheme is always hysteria2 — xray-core builds version 2 only, so the
 // settings schema pins it there and the subscription server emits the same
 // scheme. Salamander obfuscation pulls its password from
-// finalmask.udp[type=salamander] when present; the broader finalmask payload
-// still rides under `fm` like the other links.
+// finalmask.udp[type=salamander] when present; unlike the other links, no
+// `fm` payload is emitted (dropped in #6325, as in the subscription link).
 //
 // Note: legacy genHysteriaLink reads stream.tls.settings.allowInsecure,
 // which isn't a field on TlsStreamSettings.Settings — the guard is always
@@ -947,7 +947,9 @@ export function genHysteriaLink(input: GenHysteriaLinkInput): string {
     params.set('mport', hopPorts);
   }
 
-  const url = new URL(`${scheme}://${clientAuth}@${formatUrlHost(address)}:${port}`);
+  const url = new URL(
+    `${scheme}://${encodeURIComponent(clientAuth)}@${formatUrlHost(address)}:${port}`,
+  );
   for (const [key, value] of params) url.searchParams.set(key, value);
   url.hash = encodeURIComponent(remark);
   return url.toString();
