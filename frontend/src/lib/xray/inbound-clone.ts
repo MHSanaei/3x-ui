@@ -29,8 +29,14 @@ function freshAmneziawgServer(server: JsonRecord): JsonRecord {
     for (const field of fields) fresh[field] = generated[field];
   };
   if (isOn(server.jc)) renew('jc', 'jmin', 'jmax');
-  // As a pair, so the generator's s1 + 56 != s2 guarantee still holds.
-  if (isOn(server.s1) || isOn(server.s2)) renew('s1', 's2');
+  if (isOn(server.s1)) renew('s1');
+  if (isOn(server.s2)) renew('s2');
+  // ValidateObfuscation rejects S1 + 56 == S2. With only one side renewed the generator cannot
+  // rule that out, so the pair then keeps the source's values, which the backend already accepted.
+  if ((Number(fresh.s1) || 0) + 56 === Number(fresh.s2)) {
+    fresh.s1 = server.s1;
+    fresh.s2 = server.s2;
+  }
   if (isOn(server.s3)) renew('s3');
   if (isOn(server.s4)) renew('s4');
   if (server.headerProtectionKey) renew('headerProtectionKey');
@@ -57,6 +63,7 @@ function withFreshCredentials(protocol: string, settings: JsonRecord): JsonRecor
     }
     case Protocols.HTTP:
     case Protocols.MIXED:
+      // auth is kept. A no-auth Mixed row's stored accounts apply once auth is switched to password.
       if (!Array.isArray(settings.accounts)) return settings;
       return { ...settings, accounts: settings.accounts.map(() => createDefaultProxyAccount()) };
     default:
@@ -64,8 +71,8 @@ function withFreshCredentials(protocol: string, settings: JsonRecord): JsonRecor
   }
 }
 
-// Only Reality short IDs are renewed: the key pair, target and SNI are transport
-// identity an operator may share on purpose, and the form rotates them on demand.
+// Short IDs are drawn afresh, not checked against the source: an overlap admits no one to a clone
+// without clients. Key pair, target and SNI are transport identity an operator may share on purpose.
 function cloneStreamSettings(value: unknown): string {
   const stream = coerceInboundJsonField(value);
   const reality = stream.realitySettings;

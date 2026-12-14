@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { type AwgObfuscation, generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
 import { buildClonePayload, pickClonePort } from '@/lib/xray/inbound-clone';
 import { DBInbound } from '@/models/dbinbound';
 import { AmneziawgInboundSettingsSchema } from '@/schemas/protocols/inbound/amneziawg';
@@ -8,6 +9,48 @@ import { MixedInboundSettingsSchema } from '@/schemas/protocols/inbound/mixed';
 import { ShadowsocksInboundSettingsSchema } from '@/schemas/protocols/inbound/shadowsocks';
 import { WireguardInboundSettingsSchema } from '@/schemas/protocols/inbound/wireguard';
 import { RandomUtil, Wireguard } from '@/utils';
+
+vi.mock('@/lib/xray/amneziawg-obfuscation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/xray/amneziawg-obfuscation')>();
+  return { ...actual, generateAwgObfuscation: vi.fn(actual.generateAwgObfuscation) };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// What the mocked generator hands the clone: valid, and different from every stored profile below.
+const GENERATED: AwgObfuscation = {
+  jc: 5,
+  jmin: 60,
+  jmax: 220,
+  s1: 70,
+  s2: 90,
+  s3: 30,
+  s4: 20,
+  h1: '400000000',
+  h2: '900000000',
+  h3: '1400000000',
+  h4: '1900000000',
+  i1: '<r 64>',
+  i2: '',
+  i3: '',
+  i4: '',
+  i5: '',
+  headerProtectionKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))),
+  contentPaddingAddition: '16-32',
+  rekeyAfterTime: '110-130',
+  rekeyTimeout: '4-6',
+  rejectAfterTime: '170-190',
+  keepaliveTimeout: '9-11',
+  maxHandshakeAttempts: '18-22',
+  randomTrailers: true,
+  disableCookies: true,
+};
+
+function generateOnce(overrides: Partial<AwgObfuscation> = {}) {
+  vi.mocked(generateAwgObfuscation).mockReturnValueOnce({ ...GENERATED, ...overrides });
+}
 
 function sourceInbound() {
   return new DBInbound({
@@ -129,20 +172,20 @@ describe('buildClonePayload protocol credentials', () => {
 
   it('gives an AmneziaWG clone a fresh key pair and fingerprint and keeps its profile', () => {
     const sourcePair = Wireguard.generateKeypair();
-    // Values outside every generator range, so a copied field cannot pass by chance.
+    // A stored profile the backend accepts: header protection needs S1-S4 >= 12.
     const sourceFingerprint = {
-      jc: 120,
-      jmin: 1,
-      jmax: 2,
-      s1: 1,
-      s2: 2,
-      s3: 3,
-      s4: 4,
+      jc: 4,
+      jmin: 50,
+      jmax: 200,
+      s1: 40,
+      s2: 60,
+      s3: 20,
+      s4: 16,
       h1: '100-800',
       h2: '1000-2000',
       h3: '3000-4000',
       h4: '5000-6000',
-      headerProtectionKey: 'source-key',
+      headerProtectionKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(1))),
     };
     // Signature packets, padding, timing and switches an operator tunes for mimicry or
     // client compatibility.
@@ -175,15 +218,14 @@ describe('buildClonePayload protocol credentials', () => {
       server: { ...sourcePair, ...network, ...sourceFingerprint, ...sourceProfile },
       clients: [{ email: 'peer@test' }],
     });
+    generateOnce();
 
     const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
 
     expect(server.privateKey).not.toBe(sourcePair.privateKey);
     expect(server.publicKey).toBe(Wireguard.generateKeypair(server.privateKey).publicKey);
-    for (const [field, sourceValue] of Object.entries(sourceFingerprint)) {
-      expect(server[field as keyof typeof server], field).not.toEqual(sourceValue);
-    }
-    for (const h of [server.h1, server.h2, server.h3, server.h4]) expect(h).toMatch(/^\d+$/);
+    const fields = Object.keys(sourceFingerprint) as (keyof typeof sourceFingerprint)[];
+    expect(server).toMatchObject(Object.fromEntries(fields.map((f) => [f, GENERATED[f]])));
     expect(server).toMatchObject({ ...network, ...sourceProfile });
   });
 
@@ -234,14 +276,34 @@ describe('buildClonePayload protocol credentials', () => {
       },
       clients: [],
     });
+    generateOnce();
 
     const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
 
-    expect(server).toMatchObject(turnedOff);
-    expect(server.jc).not.toBe(120);
-    expect(server.jmin).not.toBe(1);
-    expect(server.jmax).not.toBe(2);
-    expect(server.h1).toMatch(/^\d+$/);
+    expect(server).toMatchObject({
+      ...turnedOff,
+      jc: GENERATED.jc,
+      jmin: GENERATED.jmin,
+      jmax: GENERATED.jmax,
+      h1: GENERATED.h1,
+    });
+  });
+
+  it.each([
+    ['S1 only', { s1: 40, s2: 0 }, {}, { s1: GENERATED.s1, s2: 0 }],
+    ['S2 only', { s1: 0, s2: 100 }, {}, { s1: 0, s2: GENERATED.s2 }],
+    // A fresh S2 of 56 would meet S1 + 56 == S2, which the backend refuses.
+    ['S2 only, colliding', { s1: 0, s2: 100 }, { s2: 56 }, { s1: 0, s2: 100 }],
+  ])('keeps the off side of an AmneziaWG %s profile off', (_, sizes, generated, expected) => {
+    const source = inboundOf('amneziawg', {
+      server: { ...Wireguard.generateKeypair(), s3: 0, s4: 0, headerProtectionKey: '', ...sizes },
+      clients: [],
+    });
+    generateOnce(generated);
+
+    const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(server).toMatchObject({ s3: 0, s4: 0, headerProtectionKey: '', ...expected });
   });
 
   it('leaves an AmneziaWG row without a server block for the backend to default', () => {
@@ -297,14 +359,26 @@ describe('buildClonePayload protocol credentials', () => {
     });
   });
 
-  it('gives a Reality clone fresh short IDs and keeps its key pair and target', () => {
+  it('keeps a no-auth Mixed clone no-auth and renews the accounts it stores', () => {
+    // Imported or legacy rows can carry accounts under noauth; they apply once auth is switched.
+    const sourceAccounts = [{ user: 'alice', pass: 'alice-pass' }];
+    const source = inboundOf('mixed', { auth: 'noauth', accounts: sourceAccounts, udp: false });
+
+    const settings = MixedInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(settings.auth).toBe('noauth');
+    expect(settings.accounts).toHaveLength(1);
+    expect(settings.accounts).not.toContainEqual(expect.objectContaining({ user: 'alice' }));
+    expect(settings.accounts).not.toContainEqual(expect.objectContaining({ pass: 'alice-pass' }));
+  });
+
+  it('gives a Reality clone the generator short IDs and keeps its key pair and target', () => {
     const realitySettings = {
       show: false,
       target: 'www.example.com:443',
       serverNames: ['www.example.com'],
       privateKey: 'source-private-key',
-      // Upper case: the generator emits lower-case hex, so no fresh ID can repeat these.
-      shortIds: ['AB', '0123456789ABCDEF'],
+      shortIds: ['ab', '0123456789abcdef'],
       settings: { publicKey: 'source-public-key', fingerprint: 'chrome', spiderX: '/x' },
     };
     const source = inboundOf(
@@ -312,19 +386,15 @@ describe('buildClonePayload protocol credentials', () => {
       { clients: [], decryption: 'none' },
       { network: 'tcp', security: 'reality', realitySettings },
     );
+    const generated = ['c0', 'c0ffee', '0011223344556677'];
+    vi.spyOn(RandomUtil, 'randomShortIds').mockReturnValueOnce(generated);
 
     const stream = JSON.parse(buildClonePayload(source, 23456, null).streamSettings);
 
-    const shortIds: string[] = stream.realitySettings.shortIds;
-    expect(shortIds.length).toBeGreaterThan(0);
-    for (const id of shortIds) {
-      expect(id).toMatch(/^(?:[0-9a-f]{2}){1,8}$/);
-      expect(realitySettings.shortIds).not.toContain(id);
-    }
     expect(stream).toEqual({
       network: 'tcp',
       security: 'reality',
-      realitySettings: { ...realitySettings, shortIds },
+      realitySettings: { ...realitySettings, shortIds: generated },
     });
   });
 

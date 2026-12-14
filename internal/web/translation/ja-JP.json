@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "{count} 件のインバウンドを削除しますか？",
       "bulkDeleteConfirmContent": "選択したインバウンドと関連付けされたすべてのクライアントを削除します。元に戻せません。",
       "cloneConfirmTitle": "インバウンド「{remark}」を複製しますか？",
-      "cloneConfirmContent": "新しいポートと空のクライアント一覧でコピーを作成します。",
+      "cloneConfirmContent": "新しいポートと空のクライアント一覧で、無効化したコピーを作成します。鍵、パスワード、Reality の short ID は新しく生成されます。",
       "delAllClients": "すべてのクライアントを削除",
       "delAllClientsConfirmTitle": "「{remark}」から {count} 件のクライアントをすべて削除しますか？",
       "delAllClientsConfirmContent": "このインバウンドからすべてのクライアントを削除し、トラフィックレコードも破棄します。インバウンド自体は保持されます。この操作は取り消せません。",

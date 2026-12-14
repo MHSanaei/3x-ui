@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "Delete {count} inbounds?",
       "bulkDeleteConfirmContent": "This removes the selected inbounds and all their clients. This cannot be undone.",
       "cloneConfirmTitle": "Clone inbound \"{remark}\"?",
-      "cloneConfirmContent": "Creates a copy with a new port and an empty client list.",
+      "cloneConfirmContent": "Creates a disabled copy with a new port and an empty client list. Its keys, passwords and Reality short IDs are generated anew.",
       "delAllClients": "Delete All Clients",
       "delAllClientsConfirmTitle": "Delete all {count} clients from \"{remark}\"?",
       "delAllClientsConfirmContent": "This removes every client from this inbound and drops their traffic records. The inbound itself is kept. This cannot be undone.",
