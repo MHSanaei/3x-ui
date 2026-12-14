@@ -75,16 +75,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const verifyLogStyles: NonNullable<Story['play']> = async ({
-  canvasElement,
-  globals,
-  userEvent,
-  step,
-}) => {
+type StoryPlay = NonNullable<Story['play']>;
+
+function logDialogs({ canvasElement, userEvent }: Parameters<StoryPlay>[0]) {
   const canvas = within(canvasElement);
   const screen = within(canvasElement.ownerDocument.body);
-  const mobile = globals.viewport.value === 'mobile390';
-  expect(window.matchMedia('(max-width: 768px)').matches).toBe(mobile);
 
   async function open(button: string) {
     await userEvent.click(await canvas.findByRole('button', { name: button }));
@@ -95,6 +90,15 @@ const verifyLogStyles: NonNullable<Story['play']> = async ({
     await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(dialog).not.toBeVisible());
   }
+
+  return { open, close };
+}
+
+const verifyLogStyles: StoryPlay = async (context) => {
+  const { globals, step } = context;
+  const { open, close } = logDialogs(context);
+  const mobile = globals.viewport.value === 'mobile390';
+  expect(window.matchMedia('(max-width: 768px)').matches).toBe(mobile);
 
   async function accessLogStyles() {
     const dialog = await open('Access Logs');
@@ -145,4 +149,112 @@ export const Desktop: Story = {
 export const Mobile: Story = {
   globals: { viewport: { value: 'mobile390', isRotated: false } },
   play: verifyLogStyles,
+};
+
+const logThemes = [
+  {
+    name: 'Light',
+    divider: 'rgba(128, 128, 128, 0.18)',
+    blocked: '#e04141',
+    proxy: '#3c89e8',
+    info: '#008771',
+    warning: '#f37b24',
+    unknown: '#595959',
+  },
+  {
+    name: 'Dark',
+    divider: 'rgba(255, 255, 255, 0.1)',
+    blocked: '#ff7575',
+    proxy: '#6aa6ee',
+    info: '#4ed3a6',
+    warning: '#ffb872',
+    unknown: '#b5b5b5',
+  },
+  {
+    name: 'Ultra Dark',
+    divider: 'rgba(255, 255, 255, 0.12)',
+    blocked: '#ff8a8a',
+    proxy: '#7fb6f1',
+    info: '#5fd9b0',
+    warning: '#ffcc88',
+    unknown: '#c4c4c4',
+  },
+];
+
+function expectLogColors(element: Element, expected: Record<string, string>) {
+  const style = getComputedStyle(element);
+  for (const [key, color] of Object.entries(expected)) {
+    const property = `--log-${key}`;
+    expect(style.getPropertyValue(property).trim(), property).toBe(color);
+  }
+}
+
+export const ThemeColors: Story = {
+  globals: { ...Desktop.globals, theme: 'light' },
+  beforeEach: () => {
+    const preferences = {
+      'theme-mode': 'light',
+      'dark-mode': 'false',
+      isUltraDarkThemeEnabled: 'false',
+      'sidebar-pinned': 'true',
+    };
+    const original = Object.keys(preferences).map(
+      (key) => [key, localStorage.getItem(key)] as const,
+    );
+    const root = document.documentElement;
+    const colorScheme = root.style.colorScheme;
+    const themeAttributes = ['data-theme', 'data-theme-animations'].map(
+      (name) => [name, root.getAttribute(name)] as const,
+    );
+    const themeClasses = ['light', 'dark'].map(
+      (name) => [name, document.body.classList.contains(name)] as const,
+    );
+    for (const [key, value] of Object.entries(preferences)) localStorage.setItem(key, value);
+
+    return () => {
+      for (const [key, value] of original) {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      }
+      for (const [name, value] of themeAttributes) {
+        if (value === null) root.removeAttribute(name);
+        else root.setAttribute(name, value);
+      }
+      for (const [name, enabled] of themeClasses) document.body.classList.toggle(name, enabled);
+      root.style.colorScheme = colorScheme;
+    };
+  },
+  play: async (context) => {
+    const { canvasElement, step, userEvent } = context;
+    const { open, close } = logDialogs(context);
+    const canvas = within(canvasElement);
+
+    for (const [index, colors] of logThemes.entries()) {
+      const { name, divider, blocked, proxy, info, warning, unknown } = colors;
+      await step(`Check ${name} log colors`, async () => {
+        const accessLogs = await open('Access Logs');
+        await within(accessLogs).findByText(ACCESS_ADDRESS);
+        expectLogColors(accessLogs.querySelector('.xraylog-table')!, { divider, blocked, proxy });
+        await close(accessLogs);
+
+        const panelLogs = await open('Logs');
+        await within(panelLogs).findByText(/panel log fixture/);
+        expectLogColors(panelLogs.querySelector('.panel-log')!, {
+          divider,
+          stamp: proxy,
+          debug: proxy,
+          info,
+          notice: info,
+          warning,
+          error: blocked,
+          unknown,
+        });
+        await close(panelLogs);
+      });
+
+      if (index < logThemes.length - 1) {
+        await userEvent.click(canvas.getByRole('button', { name: `Theme: ${name}` }));
+      }
+    }
+  },
 };
