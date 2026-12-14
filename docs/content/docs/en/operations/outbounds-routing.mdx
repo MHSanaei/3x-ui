@@ -180,22 +180,41 @@ The generated rule runs after the internal API rule and before your own rules.
 Keep the `blocked` outbound in your configuration. To stop using a list, remove
 its URL and save again.
 
+After a successful import, **Basic Routing** shows counts in URL order.
+**Accepted** counts distinct, enabled blocking and exception rules.
+**Skipped** includes duplicates, disabled rules, `$badfilter` directives,
+and unsupported entries. Comments, headers, and blank lines do not count.
+**Active** counts the blocking patterns Xray receives after exceptions are
+applied. A single pattern can match many hosts.
+
 | Filter entry | Effect |
 | --- | --- |
 | `\|\|ads.example^` | Blocks the domain and its subdomains. |
 | `ads.example` or `0.0.0.0 ads.example` | Blocks only that exact host. |
-| `@@\|\|ads.example^` | Excludes the domain and its subdomains from this list. |
+| `\|\|*.ads.example^` | Blocks subdomains and leaves `ads.example` alone. |
+| `\|ad*.example\|` | Matches hosts that start with `ad` and end in `.example`. |
+| `/^track[0-9]+\.example$/` | Matches numbered hosts such as `track42.example`. |
+| `@@\|\|safe.ads.example^` | Exempts this subtree while keeping its siblings blocked by `\|\|ads.example^`. |
+| `\|\|ads.example^$important` | Overrides ordinary exceptions. An important exception wins a tie. |
+| `\|\|ads.example^$badfilter` | Disables the corresponding rule in this list, regardless of line order. |
 
-An exception inside a broader blocked domain removes that broader rule from
-the same list. Other lists and manual rules can still block the domain.
-Modifiers, wildcards, regular expressions, and cosmetic filters are skipped.
-Xray needs the destination domain to match a rule.
+Exceptions apply within one list. An exempt host can still match another list
+or one of your routing rules. Xray needs the destination domain to match these
+patterns. The panel skips cosmetic filters, unsupported modifiers, and regular
+expressions that Xray's Go regex engine cannot compile.
 
-Each list is limited to 16 MiB and 400,000 distinct rules. The first import
-must succeed before the panel saves the settings. The panel refreshes lists
-daily and keeps the previous copy if a refresh fails. After a restore, missing
-files are downloaded in the background at startup. Those lists take effect
-once their downloads succeed.
+For general wildcards and regexes, the panel cancels identical patterns and
+checks exceptions against explicit hostnames. It cannot resolve every overlap
+between two patterns. If a general blocking pattern matches an explicit
+exception, the panel drops that pattern from the list. Use **Route Tester**
+to check affected hosts.
+
+Each list is limited to 16 MiB and 400,000 distinct rules. The panel also
+limits regex complexity and allows up to 2,048 expressions per list, including
+those generated for wildcards and exceptions. The first import must succeed
+before the panel saves the settings. Daily refreshes keep the last successful
+copy and counts on failure. After a restore, missing files are downloaded in
+the background at startup. Those lists take effect once their downloads succeed.
 
 ### Lua scripts
 
