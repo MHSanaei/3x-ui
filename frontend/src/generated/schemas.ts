@@ -5111,7 +5111,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "InboundTagChangeCheck": {
-    "description": "InboundTagChangeCheck reports whether a tag change is usable and what the\nrename would touch, so the panel can show the impact before committing.",
+    "description": "InboundTagChangeCheck reports whether an advisory tag preview is usable and\nhow many template references a save would rewrite.",
     "properties": {
       "loopbackRefs": {
         "description": "LoopbackRefs counts loopback outbounds whose inboundTag is the current tag.",
@@ -5122,7 +5122,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "routingRefs": {
-        "description": "RoutingRefs counts rules on this panel that reference the current tag.\nA rename rewrites every one of them.",
+        "description": "RoutingRefs counts rules on this panel that reference the current tag.",
         "example": 2,
         "type": "integer"
       },

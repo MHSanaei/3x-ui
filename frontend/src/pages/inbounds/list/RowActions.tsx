@@ -12,7 +12,6 @@ import {
   TagsOutlined,
   UsergroupAddOutlined,
   UsergroupDeleteOutlined,
-  SwapOutlined,
 } from '@ant-design/icons';
 
 import { isInboundMultiUser } from './helpers';
@@ -25,16 +24,6 @@ interface RowActionsMenuProps {
   onClick: (key: RowAction) => void;
   isMobile?: boolean;
   canMove?: boolean;
-}
-
-const SIDECAR_PROTOCOLS = new Set(['mtproto', 'tuic', 'amneziawg']);
-
-function supportsTagRename(record: DBInboundRecord): boolean {
-  return (
-    record.nodeId == null &&
-    !record.enable &&
-    !SIDECAR_PROTOCOLS.has(String(record.protocol ?? '').toLowerCase())
-  );
 }
 
 export function buildRowActionsMenu({
@@ -55,13 +44,6 @@ export function buildRowActionsMenu({
   const items: MenuProps['items'] = [];
   if (isMobile) {
     items.push({ key: 'edit', icon: <EditOutlined aria-hidden />, label: t('edit') });
-  }
-  if (supportsTagRename(record)) {
-    items.push({
-      key: 'changeId',
-      icon: <SwapOutlined aria-hidden />,
-      label: t('pages.inbounds.changeId'),
-    });
   }
   if (isInboundMultiUser(record)) {
     items.push({

@@ -142,7 +142,6 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.POST("/bulkDel", a.bulkDelInbounds)
 	g.POST("/update/:id", a.updateInbound)
 	g.POST("/checkTag", a.checkTag)
-	g.POST("/changeTag/:id", a.changeTag)
 	g.POST("/setEnable/:id", a.setInboundEnable)
 	g.POST("/:id/subSortIndex", a.setInboundSubSortIndex)
 	g.POST("/:id/resetTraffic", a.resetInboundTraffic)
@@ -387,8 +386,7 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	notifyClientsChanged()
 }
 
-// checkTag reports a prospective inbound ID change's impact without committing
-// anything; the panel shows the result before the rename.
+// checkTag reports an advisory ID preview without committing anything.
 func (a *InboundController) checkTag(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	var req struct {
@@ -401,52 +399,6 @@ func (a *InboundController) checkTag(c *gin.Context) {
 	}
 	result, err := a.inboundService.CheckTagChange(user.Id, req.InboundId, req.NewTag)
 	jsonObj(c, result, err)
-}
-
-// changeTag renames a local inbound and its template references in one
-// transaction; node-hosted inbounds are rejected.
-func (a *InboundController) changeTag(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
-		return
-	}
-	var req struct {
-		ExpectedOldTag string `json:"expectedOldTag" form:"expectedOldTag"`
-		NewTag         string `json:"newTag" form:"newTag"`
-	}
-	if err := c.ShouldBind(&req); err != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
-		return
-	}
-	user := session.GetLoginUser(c)
-	needRestart, err := a.inboundService.ChangeInboundTag(user.Id, id, req.ExpectedOldTag, req.NewTag)
-	if err != nil {
-		switch {
-		case errors.Is(err, service.ErrInboundTagNodeUnsupported):
-			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdNodeUnsupported"), nil, err)
-		case errors.Is(err, service.ErrInboundTagEnabled):
-			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdEnableFirst"), nil, err)
-		case errors.Is(err, service.ErrInboundTagProtocolUnsupported):
-			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdProtocolUnsupported"), nil, err)
-		case errors.Is(err, service.ErrInboundTagRuntimeActive),
-			errors.Is(err, service.ErrInboundTagAccountingBusy):
-			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdInactiveRequired"), nil, err)
-		case errors.Is(err, service.ErrInboundTagStale):
-			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdStale"), nil, err)
-		case errors.Is(err, service.ErrXrayTemplateConflict):
-			jsonMsgObj(c, I18nWeb(c, "pages.inbounds.changeIdTemplateConflict"), nil, err)
-		default:
-			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
-		}
-		return
-	}
-	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.changeIdSuccess"), nil)
-	if needRestart {
-		a.xrayService.SetToNeedRestart()
-	}
-	a.broadcastInboundsUpdate(user.Id)
-	notifyClientsChanged()
 }
 
 // setInboundSubSortIndex changes only subscription ordering without sending

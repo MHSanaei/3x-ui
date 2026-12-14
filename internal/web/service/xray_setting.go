@@ -54,10 +54,15 @@ var legacyPrivateIPPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("ff00::/8"),
 }
 
-func (s *XraySettingService) prepareXraySetting(newXraySettings string) (string, error) {
+func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
+	// The frontend round-trips the whole getXraySetting response back
+	// through the textarea, so if it has ever received a wrapped
+	// payload (see UnwrapXrayTemplateConfig) it sends that same wrapper
+	// back here. Strip it before validation/storage, otherwise we save
+	// garbage the next read can't recover from without this same call.
 	newXraySettings = UnwrapXrayTemplateConfig(newXraySettings)
 	if err := s.CheckXrayConfig(newXraySettings); err != nil {
-		return "", err
+		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
 		newXraySettings = hoisted
@@ -68,20 +73,7 @@ func (s *XraySettingService) prepareXraySetting(newXraySettings string) (string,
 	if spelled, changed, err := database.RewriteDNSOutboundQTypeZero(newXraySettings); err == nil && changed {
 		newXraySettings = spelled
 	}
-	return newXraySettings, nil
-}
-
-func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
-	// The frontend round-trips the whole getXraySetting response back
-	// through the textarea, so if it has ever received a wrapped
-	// payload (see UnwrapXrayTemplateConfig) it sends that same wrapper
-	// back here. Strip it before validation/storage, otherwise we save
-	// garbage the next read can't recover from without this same call.
-	prepared, err := s.prepareXraySetting(newXraySettings)
-	if err != nil {
-		return err
-	}
-	return s.saveSetting("xrayTemplateConfig", prepared)
+	return s.saveSetting("xrayTemplateConfig", newXraySettings)
 }
 
 func (s *XraySettingService) CheckXrayConfig(XrayTemplateConfig string) error {

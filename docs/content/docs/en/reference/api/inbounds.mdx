@@ -156,18 +156,11 @@ _openapi:
         flag.'
       url: '#replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag'
     - depth: 2
-      title: 'Pre-flight check for changing an inactive local inbound’s ID (tag):
-        reports whether the target is usable and how many routing rules and
-        loopback outbounds a rename would rewrite. Writes nothing. Enabled,
-        node-hosted and sidecar inbounds are unsupported.'
-      url: '#pre-flight-check-for-changing-an-inactive-local-inbounds-id-tag-reports-whether-the-target-is-usable-and-how-many-routing-rules-and-loopback-outbounds-a-rename-would-rewrite-writes-nothing-enabled-node-hosted-and-sidecar-inbounds-are-unsupported'
-    - depth: 2
-      title: Safely rename an inactive local inbound’s ID (tag). Drains outstanding
-        traffic first, then rewrites routing rules and loopback outbounds that
-        point at the old tag in the same transaction and flags an xray restart
-        when the template changes. Enabled, node-hosted and sidecar inbounds are
-        rejected.
-      url: '#safely-rename-an-inactive-local-inbounds-id-tag-drains-outstanding-traffic-first-then-rewrites-routing-rules-and-loopback-outbounds-that-point-at-the-old-tag-in-the-same-transaction-and-flags-an-xray-restart-when-the-template-changes-enabled-node-hosted-and-sidecar-inbounds-are-rejected'
+      title: 'Advisory preview for the inbound editor: reports whether the proposed ID
+        (tag) looks usable and how many routing rules and loopback outbounds
+        currently reference it. Writes nothing and does not replace the normal
+        save validation.'
+      url: '#advisory-preview-for-the-inbound-editor-reports-whether-the-proposed-id-tag-looks-usable-and-how-many-routing-rules-and-loopback-outbounds-currently-reference-it-writes-nothing-and-does-not-replace-the-normal-save-validation'
     - depth: 2
       title: Toggle only the enable flag without serialising the whole settings JSON.
         Recommended for UI switches on large inbounds.
@@ -336,17 +329,11 @@ _openapi:
           settings.fallbacks are still validated; master-push requests ignore
           the flag.'
         id: replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag
-      - content: 'Pre-flight check for changing an inactive local inbound’s ID (tag):
-          reports whether the target is usable and how many routing rules and
-          loopback outbounds a rename would rewrite. Writes nothing. Enabled,
-          node-hosted and sidecar inbounds are unsupported.'
-        id: pre-flight-check-for-changing-an-inactive-local-inbounds-id-tag-reports-whether-the-target-is-usable-and-how-many-routing-rules-and-loopback-outbounds-a-rename-would-rewrite-writes-nothing-enabled-node-hosted-and-sidecar-inbounds-are-unsupported
-      - content: Safely rename an inactive local inbound’s ID (tag). Drains outstanding
-          traffic first, then rewrites routing rules and loopback outbounds that
-          point at the old tag in the same transaction and flags an xray restart
-          when the template changes. Enabled, node-hosted and sidecar inbounds
-          are rejected.
-        id: safely-rename-an-inactive-local-inbounds-id-tag-drains-outstanding-traffic-first-then-rewrites-routing-rules-and-loopback-outbounds-that-point-at-the-old-tag-in-the-same-transaction-and-flags-an-xray-restart-when-the-template-changes-enabled-node-hosted-and-sidecar-inbounds-are-rejected
+      - content: 'Advisory preview for the inbound editor: reports whether the proposed
+          ID (tag) looks usable and how many routing rules and loopback
+          outbounds currently reference it. Writes nothing and does not replace
+          the normal save validation.'
+        id: advisory-preview-for-the-inbound-editor-reports-whether-the-proposed-id-tag-looks-usable-and-how-many-routing-rules-and-loopback-outbounds-currently-reference-it-writes-nothing-and-does-not-replace-the-normal-save-validation
       - content: Toggle only the enable flag without serialising the whole settings
           JSON. Recommended for UI switches on large inbounds.
         id: toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds
@@ -444,7 +431,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/checkTag","method":"post"},{"path":"/panel/api/inbounds/changeTag/{id}","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/panel/api/inbounds/list","method":"get"},{"path":"/panel/api/inbounds/move/{id}/preview","method":"post"},{"path":"/panel/api/inbounds/move/{id}/reserve","method":"post"},{"path":"/panel/api/inbounds/move/{id}/status","method":"get"},{"path":"/panel/api/inbounds/move/operation/{operation}/start","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/cancel","method":"post"},{"path":"/panel/api/inbounds/move/operation/{operation}/recover","method":"post"},{"path":"/panel/api/inbounds/move/enroll/{id}","method":"post"},{"path":"/panel/api/inboundMovePeer/identity","method":"get"},{"path":"/panel/api/inboundMovePeer/enroll","method":"post"},{"path":"/panel/api/inboundMovePeer/preflight","method":"post"},{"path":"/panel/api/inboundMovePeer/reserve","method":"post"},{"path":"/panel/api/inboundMovePeer/apply","method":"post"},{"path":"/panel/api/inboundMovePeer/status","method":"post"},{"path":"/panel/api/inboundMovePeer/recoveryStatus","method":"post"},{"path":"/panel/api/inbounds/trafficSnapshot","method":"get"},{"path":"/panel/api/inbounds/list/slim","method":"get"},{"path":"/panel/api/inbounds/summary","method":"get"},{"path":"/panel/api/inbounds/catalog","method":"get"},{"path":"/panel/api/inbounds/options","method":"get"},{"path":"/panel/api/inbounds/amneziawgKernelReadiness","method":"get"},{"path":"/panel/api/inbounds/allLinks","method":"get"},{"path":"/panel/api/inbounds/get/{id}","method":"get"},{"path":"/panel/api/inbounds/{id}/info","method":"get"},{"path":"/panel/api/inbounds/{id}/clients","method":"get"},{"path":"/panel/api/inbounds/{id}/peerExport","method":"get"},{"path":"/panel/api/inbounds/add","method":"post"},{"path":"/panel/api/inbounds/del/{id}","method":"post"},{"path":"/panel/api/inbounds/bulkDel","method":"post"},{"path":"/panel/api/inbounds/update/{id}","method":"post"},{"path":"/panel/api/inbounds/checkTag","method":"post"},{"path":"/panel/api/inbounds/setEnable/{id}","method":"post"},{"path":"/panel/api/inbounds/{id}/guardedRemark","method":"post"},{"path":"/panel/api/inbounds/{id}/subSortIndex","method":"post"},{"path":"/panel/api/inbounds/{id}/resetTraffic","method":"post"},{"path":"/panel/api/inbounds/{id}/delAllClients","method":"post"},{"path":"/panel/api/inbounds/resetAllTraffics","method":"post"},{"path":"/panel/api/inbounds/import","method":"post"},{"path":"/panel/api/inbounds/pushClientTraffics","method":"post"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"get"},{"path":"/panel/api/inbounds/{id}/fallbacks","method":"post"}]} showTitle />
     </>
   );
 }

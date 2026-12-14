@@ -2,7 +2,6 @@ package service
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1496,31 +1495,6 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 		return nil, nil, nil, errors.New("Xray process changed during traffic collection")
 	}
 	return traffic, clientTraffic, process, nil
-}
-
-// LiveInboundTags lists the handlers in the running core; empty when Xray is down.
-func (s *XrayService) LiveInboundTags(ctx context.Context) (map[string]struct{}, error) {
-	process := currentXrayProcess()
-	if process == nil || !process.IsRunning() {
-		return map[string]struct{}{}, nil
-	}
-	var api xray.XrayAPI
-	if err := api.Init(process.GetAPIPort()); err != nil {
-		return nil, err
-	}
-	defer api.Close()
-	tags, err := api.ListInboundTags(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if currentXrayProcess() != process || !process.IsRunning() {
-		return nil, errors.New("Xray process changed during live tag query")
-	}
-	set := make(map[string]struct{}, len(tags))
-	for _, tag := range tags {
-		set[tag] = struct{}{}
-	}
-	return set, nil
 }
 
 // GetOnlineUsers returns connection-based online users (email + source IPs)

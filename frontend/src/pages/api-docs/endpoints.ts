@@ -562,18 +562,10 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/checkTag',
         summary:
-          'Pre-flight check for changing an inactive local inbound’s ID (tag): reports whether the target is usable and how many routing rules and loopback outbounds a rename would rewrite. Writes nothing. Enabled, node-hosted and sidecar inbounds are unsupported.',
+          'Advisory preview for the inbound editor: reports whether the proposed ID (tag) looks usable and how many routing rules and loopback outbounds currently reference it. Writes nothing and does not replace the normal save validation.',
         body: '{\n  "inboundId": 1,\n  "newTag": "in-8443-tcp"\n}',
         response:
           '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "loopbackRefs": 1\n  }\n}',
-      },
-      {
-        method: 'POST',
-        path: '/panel/api/inbounds/changeTag/:id',
-        summary:
-          'Safely rename an inactive local inbound’s ID (tag). Drains outstanding traffic first, then rewrites routing rules and loopback outbounds that point at the old tag in the same transaction and flags an xray restart when the template changes. Enabled, node-hosted and sidecar inbounds are rejected.',
-        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
-        body: '{\n  "expectedOldTag": "in-443-tcp",\n  "newTag": "in-8443-tcp"\n}',
       },
       {
         method: 'POST',

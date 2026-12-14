@@ -66,10 +66,6 @@ var startTime = time.Now()
 // A scheduler reload must retain the unacknowledged sample and its collector baselines.
 var xrayTrafficJob = job.NewXrayTrafficJob()
 
-func init() {
-	service.RegisterTrafficAccountingGate(xrayTrafficJob)
-}
-
 // cronPanicLogger adapts the package logger to cron's Printf-style logger so a
 // panicking scheduled job is recovered and logged instead of crashing the panel.
 type cronPanicLogger struct{}

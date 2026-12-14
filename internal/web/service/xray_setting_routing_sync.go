@@ -2,12 +2,7 @@ package service
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
-
-	"gorm.io/gorm"
-
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
 )
 
 var routingMatcherKeys = []string{
@@ -282,17 +277,24 @@ func inboundTagRefCounts(raw string, tag string) (routingRefs int, loopbackRefs 
 	return routingRefs, loopbackRefs, nil
 }
 
-// rewriteInboundTagRefs applies the shared rule and loopback rewrite to a template.
-func rewriteInboundTagRefs(raw, oldTag, newTag string) (string, bool, error) {
+// PropagateInboundTagRename rewrites routing rules and loopback outbound
+// references when a panel inbound tag changes.
+func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (bool, error) {
 	if oldTag == "" || newTag == "" || oldTag == newTag {
-		return raw, false, nil
+		return false, nil
 	}
-	return mutateXrayTemplateRouting(raw, func(cfg map[string]any) bool {
+	template, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return false, err
+	}
+	updated, changed, err := mutateXrayTemplateRouting(template, func(cfg map[string]any) bool {
 		mutated := false
 		rules := routingRulesFromCfg(cfg)
-		if len(rules) > 0 && replaceInboundTagInRules(rules, oldTag, newTag) {
-			setRoutingRulesInCfg(cfg, rules)
-			mutated = true
+		if len(rules) > 0 {
+			if replaceInboundTagInRules(rules, oldTag, newTag) {
+				setRoutingRulesInCfg(cfg, rules)
+				mutated = true
+			}
 		}
 		outbounds := outboundsFromCfg(cfg)
 		if len(outbounds) > 0 && replaceInboundTagInOutbounds(outbounds, oldTag, newTag) {
@@ -301,82 +303,13 @@ func rewriteInboundTagRefs(raw, oldTag, newTag string) (string, bool, error) {
 		}
 		return mutated
 	})
-}
-
-var (
-	errXrayTemplateSnapshotChanged = errors.New("xray template changed while preparing")
-
-	// ErrXrayTemplateConflict reports repeated automatic writer contention.
-	ErrXrayTemplateConflict = errors.New("xray template changed repeatedly; retry")
-
-	// beforeXrayTemplateCAS lets tests interleave another automatic writer.
-	beforeXrayTemplateCAS func()
-)
-
-const xrayTemplateCASAttempts = 3
-
-func currentXrayTemplateSnapshot() (string, error) {
-	setting, err := (&SettingService{}).getSetting(xrayTemplateSettingKey)
-	if database.IsNotFound(err) {
-		return defaultValueMap[xrayTemplateSettingKey], nil
+	if err != nil || !changed {
+		return false, err
 	}
-	if err != nil {
-		return "", err
+	if err := s.SaveXraySetting(updated); err != nil {
+		return false, err
 	}
-	return setting.Value, nil
-}
-
-// mutateXrayTemplateSerialized applies an automatic reference rewrite through
-// the serialized writer, retrying from a fresh snapshot on contention.
-func mutateXrayTemplateSerialized(mutate func(string) (string, bool, error)) (bool, error) {
-	for range xrayTemplateCASAttempts {
-		snapshot, err := currentXrayTemplateSnapshot()
-		if err != nil {
-			return false, err
-		}
-		mutated, changed, err := mutate(snapshot)
-		if err != nil || !changed {
-			return changed, err
-		}
-		prepared, err := (&XraySettingService{}).prepareXraySetting(mutated)
-		if err != nil {
-			return false, err
-		}
-		if beforeXrayTemplateCAS != nil {
-			beforeXrayTemplateCAS()
-		}
-		err = runSerializedTx(func(tx *gorm.DB) error {
-			current, setting, err := readXrayTemplateForUpdate(tx)
-			if err != nil {
-				return err
-			}
-			if current != snapshot {
-				return errXrayTemplateSnapshotChanged
-			}
-			return writeXrayTemplateTx(tx, setting, prepared)
-		})
-		if errors.Is(err, errXrayTemplateSnapshotChanged) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		InvalidateSettingKey(xrayTemplateSettingKey)
-		xrayState.noteConfigChange()
-		return true, nil
-	}
-	return false, ErrXrayTemplateConflict
-}
-
-// PropagateInboundTagRename rewrites routing rules and loopback outbound
-// references when a panel inbound tag changes.
-func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (bool, error) {
-	if oldTag == "" || newTag == "" || oldTag == newTag {
-		return false, nil
-	}
-	return mutateXrayTemplateSerialized(func(raw string) (string, bool, error) {
-		return rewriteInboundTagRefs(raw, oldTag, newTag)
-	})
+	return true, nil
 }
 
 // RemoveInboundTagReferences drops a deleted inbound tag from routing rules.
@@ -386,23 +319,32 @@ func (s *XraySettingService) RemoveInboundTagReferences(deletedTag string) (bool
 	if deletedTag == "" {
 		return false, nil
 	}
-	return mutateXrayTemplateSerialized(func(raw string) (string, bool, error) {
-		return mutateXrayTemplateRouting(raw, func(cfg map[string]any) bool {
-			mutated := false
-			rules := routingRulesFromCfg(cfg)
-			if len(rules) > 0 {
-				nextRules, rulesChanged := removeInboundTagFromRules(rules, deletedTag)
-				if rulesChanged {
-					setRoutingRulesInCfg(cfg, nextRules)
-					mutated = true
-				}
-			}
-			outbounds := outboundsFromCfg(cfg)
-			if len(outbounds) > 0 && removeInboundTagFromOutbounds(outbounds, deletedTag) {
-				cfg["outbounds"] = outbounds
+	template, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return false, err
+	}
+	updated, changed, err := mutateXrayTemplateRouting(template, func(cfg map[string]any) bool {
+		mutated := false
+		rules := routingRulesFromCfg(cfg)
+		if len(rules) > 0 {
+			nextRules, rulesChanged := removeInboundTagFromRules(rules, deletedTag)
+			if rulesChanged {
+				setRoutingRulesInCfg(cfg, nextRules)
 				mutated = true
 			}
-			return mutated
-		})
+		}
+		outbounds := outboundsFromCfg(cfg)
+		if len(outbounds) > 0 && removeInboundTagFromOutbounds(outbounds, deletedTag) {
+			cfg["outbounds"] = outbounds
+			mutated = true
+		}
+		return mutated
 	})
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := s.SaveXraySetting(updated); err != nil {
+		return false, err
+	}
+	return true, nil
 }
