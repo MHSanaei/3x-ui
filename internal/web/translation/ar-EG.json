@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "أسماء حزم تطبيقات Android المراد تضمينها أو استثناؤها، مفصولة بفواصل (مثل org.telegram.messenger).",
       "subHappPresetIran": "تجاوز إيران",
       "subHappPresetChina": "مباشر للصين (Bypass-CN)",
+      "subHappPresetRussia": "مباشر لروسيا (Bypass-RU)",
       "subHappIncludeAdblock": "تضمين AdBlock",
       "subHappApplyPreset": "تطبيق الإعداد المسبق",
       "subHappPresetGlobal": "بروكسي كامل",

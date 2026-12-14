@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "Назви пакетів програм Android через кому для включення або виключення (напр. org.telegram.messenger).",
       "subHappPresetIran": "Обхід для Ірану",
       "subHappPresetChina": "Китай напряму (Bypass-CN)",
+      "subHappPresetRussia": "Росія напряму (Bypass-RU)",
       "subHappIncludeAdblock": "Додати AdBlock",
       "subHappApplyPreset": "Застосувати шаблон",
       "subHappPresetGlobal": "Усе через проксі",

@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "以逗号分隔的 Android 应用包名，用于包含或排除（例如 org.telegram.messenger）。",
       "subHappPresetIran": "伊朗直连规则 (Iran Bypass)",
       "subHappPresetChina": "大陆直连规则 (Bypass-CN)",
+      "subHappPresetRussia": "俄罗斯直连规则 (Bypass-RU)",
       "subHappIncludeAdblock": "附加 AdBlock",
       "subHappApplyPreset": "应用预设",
       "subHappPresetGlobal": "全局代理规则 (Global)",

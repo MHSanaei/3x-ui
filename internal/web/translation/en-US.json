@@ -2054,6 +2054,7 @@
       "subHappPerAppListDesc": "Comma-separated package names of Android applications to include or exclude (e.g. org.telegram.messenger).",
       "subHappPresetIran": "Iran Bypass",
       "subHappPresetChina": "China Direct (Bypass-CN)",
+      "subHappPresetRussia": "Russia Direct (Bypass-RU)",
       "subHappIncludeAdblock": "Include AdBlock",
       "subHappApplyPreset": "Apply preset",
       "subHappPresetGlobal": "Full Proxy",

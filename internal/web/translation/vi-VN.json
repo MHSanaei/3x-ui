@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "Tên gói ứng dụng Android cách nhau bằng dấu phẩy để bao gồm hoặc loại trừ (ví dụ org.telegram.messenger).",
       "subHappPresetIran": "Bỏ qua Iran",
       "subHappPresetChina": "Trực tiếp Trung Quốc (Bypass-CN)",
+      "subHappPresetRussia": "Trực tiếp Nga (Bypass-RU)",
       "subHappIncludeAdblock": "Thêm AdBlock",
       "subHappApplyPreset": "Áp dụng mẫu",
       "subHappPresetGlobal": "Proxy toàn bộ",
