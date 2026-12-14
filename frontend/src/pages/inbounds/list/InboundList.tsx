@@ -169,6 +169,11 @@ export default function InboundList({
     if (ok) setSelectedRowKeys([]);
   }, [onBulkDelete, selectedRowKeys]);
 
+  const resetSort = useCallback(() => {
+    setSortState(null);
+    writeInboundSort(null);
+  }, []);
+
   const columns = useInboundColumns({
     hasAnyRemark,
     hasAnySubSortIndex,
@@ -264,6 +269,16 @@ export default function InboundList({
             style={{ maxWidth: isMobile ? 110 : 200 }}
             aria-label={t('search')}
           />
+          {!isMobile && sortState !== null && (
+            <Button
+              size="small"
+              icon={<ReloadOutlined aria-hidden />}
+              onClick={resetSort}
+              data-testid="inbound-reset-sort"
+            >
+              {t('pages.inbounds.resetSortOrder')}
+            </Button>
+          )}
           {selectedRowKeys.length > 0 && (
             <>
               <Tag
@@ -381,7 +396,8 @@ export default function InboundList({
               selectedRowKeys,
               onChange: (keys: Key[]) => setSelectedRowKeys(keys as number[]),
             }}
-            onChange={(_pagination, _filters, sorter) => {
+            onChange={(_pagination, _filters, sorter, extra) => {
+              if (extra.action !== 'sort') return;
               const one = Array.isArray(sorter) ? sorter[0] : sorter;
               const next =
                 one?.order && one.columnKey != null

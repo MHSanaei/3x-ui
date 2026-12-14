@@ -435,6 +435,7 @@
       "export": "リンクエクスポート",
       "clone": "複製",
       "resetAllTraffic": "すべてのインバウンドトラフィックをリセット",
+      "resetSortOrder": "並び順をパネル既定にリセット",
       "resetAllTrafficTitle": "すべてのインバウンドトラフィックをリセット",
       "resetAllTrafficContent": "すべてのインバウンドトラフィックをリセットしてもよろしいですか？",
       "email": "メール",

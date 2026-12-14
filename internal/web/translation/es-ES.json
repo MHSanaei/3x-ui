@@ -435,6 +435,7 @@
       "export": "Exportar Enlaces",
       "clone": "Clonar",
       "resetAllTraffic": "Restablecer Tráfico de Todas las Entradas",
+      "resetSortOrder": "Restablecer orden al valor predeterminado del panel",
       "resetAllTrafficTitle": "Restablecer tráfico de todas las entradas",
       "resetAllTrafficContent": "¿Estás seguro de que deseas restablecer el tráfico de todas las entradas?",
       "email": "Email",

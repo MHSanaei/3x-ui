@@ -12,13 +12,15 @@ export function readInboundSort(): InboundSortState | null {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
     if (
       raw &&
+      typeof raw === 'object' &&
       typeof raw.columnKey === 'string' &&
+      raw.columnKey.length > 0 &&
       (raw.order === 'ascend' || raw.order === 'descend')
     ) {
       return { columnKey: raw.columnKey, order: raw.order };
     }
   } catch {
-    // Unreadable storage or malformed JSON: start unsorted.
+    // Unreadable storage or malformed JSON: fall back to the server-provided order.
   }
   return null;
 }

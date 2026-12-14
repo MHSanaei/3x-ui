@@ -435,6 +435,7 @@
       "export": "Export All URLs",
       "clone": "Clone",
       "resetAllTraffic": "Reset Traffic for All Inbounds",
+      "resetSortOrder": "Reset sort to panel default",
       "resetAllTrafficTitle": "Reset Traffic for All Inbounds",
       "resetAllTrafficContent": "Are you sure you want to reset the traffic of all inbounds?",
       "email": "Email",
