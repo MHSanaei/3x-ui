@@ -505,13 +505,17 @@ function decodeRemark(url: URL): string {
   }
 }
 
+function percentDecoded(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 // URL.username stays percent-encoded, unlike Go's User.Username() the backend import uses.
 function decodeUserinfo(url: URL): string {
-  try {
-    return decodeURIComponent(url.username);
-  } catch {
-    return url.username;
-  }
+  return percentDecoded(url.username);
 }
 
 export function parseVmessLink(link: string): Raw | null {
@@ -755,6 +759,11 @@ export function parseShadowsocksLink(link: string): Raw | null {
   };
 }
 
+// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
+function hysteria2Auth(url: URL): string {
+  return percentDecoded(url.password ? `${url.username}:${url.password}` : url.username);
+}
+
 export function parseHysteria2Link(link: string): Raw | null {
   const url = parseUrlLink(link, 'hysteria2') ?? parseUrlLink(link, 'hy2');
   if (!url) return null;
@@ -762,7 +771,7 @@ export function parseHysteria2Link(link: string): Raw | null {
   // network branch is the dedicated 'hysteria' transport — the modal's
   // newStreamSlice('hysteria') initializer fills in receive-window
   // defaults; we override the user-set fields here.
-  const auth = decodeUserinfo(url);
+  const auth = hysteria2Auth(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
