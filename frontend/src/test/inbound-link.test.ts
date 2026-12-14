@@ -650,6 +650,38 @@ describe('genWireguardLink + genWireguardConfig multi allowedIPs', () => {
   });
 });
 
+describe('genWireguardLink peer parameters', () => {
+  // The subscription link carries these (internal/sub genWireguardLink); a panel QR
+  // without the preshared key imports a peer whose handshake the server drops.
+  it('carries the preshared key, keepalive and DNS like the subscription link', () => {
+    const settings = {
+      secretKey: '',
+      dns: '1.1.1.1, 1.0.0.1',
+      peers: [
+        {
+          privateKey: 'cLI',
+          allowedIPs: ['10.0.0.2/32'],
+          preSharedKey: 'q+3Lr/Hk0zYp7cXmVd2aWf9tGn1sBe4uJo6iR8lKwE0=',
+          keepAlive: 25,
+        },
+      ],
+    } as unknown as WireguardInboundSettings;
+
+    const link = genWireguardLink({
+      settings,
+      address: 'wg.example.test',
+      port: 51820,
+      remark: 'psk',
+      peerIndex: 0,
+    });
+
+    const params = new URL(link).searchParams;
+    expect(params.get('presharedkey')).toBe('q+3Lr/Hk0zYp7cXmVd2aWf9tGn1sBe4uJo6iR8lKwE0=');
+    expect(params.get('keepalive')).toBe('25');
+    expect(params.get('dns')).toBe('1.1.1.1, 1.0.0.1');
+  });
+});
+
 // Real AmneziaVPN app's import path (confirmed by reading its own source)
 // base64url-decodes a vpn:// link, best-effort decompresses it (falling back
 // to the raw bytes for plain text, which is never qCompress-framed), then
