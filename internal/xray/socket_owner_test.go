@@ -88,8 +88,14 @@ func TestProcessListeningSocketsCoversTCPUDPIPv6AndUnix(t *testing.T) {
 	udp4Port := uint16(udp4.LocalAddr().(*net.UDPAddr).Port)
 
 	var unixPath string
-	if runtime.GOOS == "linux" {
-		unixPath = filepath.Join(t.TempDir(), "probe.sock")
+	if runtime.GOOS != "windows" {
+		// t.TempDir() names the test, which overflows darwin's 104-byte sun_path.
+		dir, err := os.MkdirTemp("", "xui")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		unixPath = filepath.Join(dir, "probe.sock")
 		unixLn, err := net.Listen("unix", unixPath)
 		if err != nil {
 			t.Fatal(err)
@@ -128,6 +134,51 @@ func TestProcessListeningSocketsCoversTCPUDPIPv6AndUnix(t *testing.T) {
 	if !gotTCP4 || !gotUDP4 || (unixPath != "" && !gotUnix) || (tcp6Port != 0 && !gotTCP6) {
 		t.Fatalf("missing listening socket(s): tcp4=%v udp4=%v unix=%v (wantUnix=%v) tcp6=%v (wantTCP6=%v)",
 			gotTCP4, gotUDP4, gotUnix, unixPath != "", gotTCP6, tcp6Port != 0)
+	}
+}
+
+// An inbound without a listen address binds the wildcard, which lsof-backed platforms
+// print as "*": dropping that row leaves every such inbound unbound in the readiness check.
+func TestProcessListeningSocketsReportsWildcardBinds(t *testing.T) {
+	tcp4, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp4.Close()
+	udp4, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp4.Close()
+	dual, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dual.Close()
+
+	sockets, err := ProcessListeningSockets(os.Getpid())
+	if err != nil {
+		t.Fatalf("ProcessListeningSockets: %v", err)
+	}
+	owns := func(tcp bool, addr net.Addr, wantIP netip.Addr) bool {
+		port := netip.MustParseAddrPort(addr.String()).Port()
+		for _, s := range sockets {
+			isTCP := s.Network == "tcp" || s.Network == "tcp6"
+			if s.Listening && isTCP == tcp && s.LocalPort == port && s.LocalIP == wantIP {
+				return true
+			}
+		}
+		return false
+	}
+	if !owns(true, tcp4.Addr(), netip.IPv4Unspecified()) {
+		t.Errorf("IPv4 wildcard TCP listener %s is not reported: %+v", tcp4.Addr(), sockets)
+	}
+	if !owns(false, udp4.LocalAddr(), netip.IPv4Unspecified()) {
+		t.Errorf("IPv4 wildcard UDP socket %s is not reported: %+v", udp4.LocalAddr(), sockets)
+	}
+	// Go binds ":0" dual-stack where the host has IPv6, and IPv4-only where it has none.
+	if !owns(true, dual.Addr(), netip.MustParseAddrPort(dual.Addr().String()).Addr()) {
+		t.Errorf("wildcard TCP listener %s is not reported: %+v", dual.Addr(), sockets)
 	}
 }
 

@@ -50,6 +50,10 @@ func ProcessListeningSockets(pid int) ([]OwnedSocket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSocketOwnershipUnavailable, err)
 	}
+	// "all" is the inet view; lsof lists unix sockets only on request, and Windows has no such view.
+	if unixConns, err := psnet.ConnectionsPid("unix", int32(pid)); err == nil {
+		conns = append(conns, unixConns...)
+	}
 	out := make([]OwnedSocket, 0, len(conns))
 	for _, c := range conns {
 		switch c.Type {
@@ -63,8 +67,8 @@ func ProcessListeningSockets(pid int) ([]OwnedSocket, error) {
 			if c.Status != "LISTEN" || c.Laddr.Port == 0 {
 				continue
 			}
-			ip, err := netip.ParseAddr(c.Laddr.IP)
-			if err != nil {
+			ip, ok := ownedSocketLocalIP(c)
+			if !ok {
 				continue
 			}
 			network := "tcp"
@@ -76,8 +80,8 @@ func ProcessListeningSockets(pid int) ([]OwnedSocket, error) {
 			if c.Laddr.Port == 0 {
 				continue
 			}
-			ip, err := netip.ParseAddr(c.Laddr.IP)
-			if err != nil {
+			ip, ok := ownedSocketLocalIP(c)
+			if !ok {
 				continue
 			}
 			network := "udp"
@@ -88,4 +92,17 @@ func ProcessListeningSockets(pid int) ([]OwnedSocket, error) {
 		}
 	}
 	return out, nil
+}
+
+// lsof, which gopsutil reads on darwin and FreeBSD, prints an unspecified bind as "*"
+// and leaves the address family as the only sign of which wildcard it is.
+func ownedSocketLocalIP(c psnet.ConnectionStat) (netip.Addr, bool) {
+	if c.Laddr.IP == "*" {
+		if c.Family == syscall.AF_INET6 {
+			return netip.IPv6Unspecified(), true
+		}
+		return netip.IPv4Unspecified(), true
+	}
+	ip, err := netip.ParseAddr(c.Laddr.IP)
+	return ip, err == nil
 }
