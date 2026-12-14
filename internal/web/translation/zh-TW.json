@@ -435,6 +435,7 @@
       "export": "匯出連結",
       "clone": "複製",
       "resetAllTraffic": "重置所有入站流量",
+      "resetSortOrder": "重設為面板預設排序",
       "resetAllTrafficTitle": "重置所有入站流量",
       "resetAllTrafficContent": "確定要重置所有入站流量嗎？",
       "email": "電子郵件",

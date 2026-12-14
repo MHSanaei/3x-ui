@@ -435,6 +435,7 @@
       "export": "Експортувати всі URL-адреси",
       "clone": "Клон",
       "resetAllTraffic": "Скинути весь вхідний трафік",
+      "resetSortOrder": "Скинути сортування до типового порядку панелі",
       "resetAllTrafficTitle": "Скинути весь вхідний трафік",
       "resetAllTrafficContent": "Ви впевнені, що бажаєте скинути трафік усіх вхідних?",
       "email": "Email",

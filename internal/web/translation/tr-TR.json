@@ -435,6 +435,7 @@
       "export": "Tüm URL'leri Dışa Aktar",
       "clone": "Klonla",
       "resetAllTraffic": "Tüm Gelen Trafiği Sıfırla",
+      "resetSortOrder": "Sıralamayı panel varsayılanına sıfırla",
       "resetAllTrafficTitle": "Tüm Gelen Trafiği Sıfırla",
       "resetAllTrafficContent": "Tüm gelen bağlantılarnın trafiğini sıfırlamak istediğinizden emin misiniz?",
       "email": "E-posta",

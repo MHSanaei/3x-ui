@@ -435,6 +435,7 @@
       "export": "استخراج لینک‌ها",
       "clone": "شبیه‌سازی",
       "resetAllTraffic": "ریست ترافیک کل ورودی‌ها",
+      "resetSortOrder": "بازنشانی ترتیب به پیش‌فرض پنل",
       "resetAllTrafficTitle": "ریست ترافیک کل ورودی‌ها",
       "resetAllTrafficContent": "آیا مطمئن به ریست ترافیک تمام ورودی‌ها هستید؟",
       "email": "ایمیل",

@@ -435,6 +435,7 @@
       "export": "Ekspor Semua URL",
       "clone": "Duplikat",
       "resetAllTraffic": "Reset Semua Traffic Masuk",
+      "resetSortOrder": "Reset urutan ke bawaan panel",
       "resetAllTrafficTitle": "Reset Semua Traffic Masuk",
       "resetAllTrafficContent": "Apakah Anda yakin ingin mereset traffic semua masuk?",
       "email": "Email",

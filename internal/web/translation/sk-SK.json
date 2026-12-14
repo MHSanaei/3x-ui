@@ -435,6 +435,7 @@
       "export": "Exportovať všetky odkazy",
       "clone": "Vytvoriť kópiu",
       "resetAllTraffic": "Vynulovať spotrebu všetkých vstupov",
+      "resetSortOrder": "Obnoviť radenie na predvolené poradie panela",
       "resetAllTrafficTitle": "Vynulovať spotrebu všetkých vstupov",
       "resetAllTrafficContent": "Naozaj chcete vynulovať spotrebu všetkých vstupov?",
       "email": "Názov klienta",

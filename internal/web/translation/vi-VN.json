@@ -435,6 +435,7 @@
       "export": "Xuất liên kết",
       "clone": "Sao chép",
       "resetAllTraffic": "Đặt lại lưu lượng cho tất cả điểm vào",
+      "resetSortOrder": "Đặt lại thứ tự về mặc định của bảng",
       "resetAllTrafficTitle": "Đặt lại lưu lượng cho tất cả điểm vào",
       "resetAllTrafficContent": "Bạn có chắc chắn muốn đặt lại lưu lượng cho tất cả điểm vào không?",
       "email": "Email",
