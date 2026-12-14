@@ -140,6 +140,7 @@ describe('shared card classes', () => {
 // not a class a stylesheet owns.
 const documentState = /^(?:(?:(?:html|body)(?![\w-])[^\s>+~]*|\.(?:dark|light))[\s>+~]+)+/;
 
+// Checks the leading-class ownership convention. Browser tests cover actual cascade effects.
 function leadingClass(selector: string): string | undefined {
   const scoped = selector.replace(documentState, '');
   const name = /^[^\s>+~]*?\.([\w-]+)/.exec(scoped)?.[1];
