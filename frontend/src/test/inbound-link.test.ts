@@ -1255,6 +1255,32 @@ describe('external proxy pinned cert (pcs)', () => {
   });
 });
 
+// The edge of a CDN front is often a bare IP that cannot carry the certificate's name, so an entry
+// without its own SNI keeps the inbound's, as the subscription does since cda7f2ac.
+describe('external proxy without its own SNI', () => {
+  const edge = { forceTls: 'same', dest: '104.16.0.1', port: 443, remark: 'edge' } as const;
+
+  function edgeLink(protocol: string, fixture: string): string {
+    const [, raw] = fixturesForProtocol(protocol).find(([name]) => name === fixture)!;
+    const inbound = InboundSchema.parse(raw);
+    inbound.streamSettings!.externalProxy = [edge];
+    const client = (raw as { settings: { clients: Array<{ id: string }> } }).settings.clients[0];
+    const [entry] = genAllLinks({ inbound, client, fallbackHostname: 'panel.example.test' });
+    return entry.link;
+  }
+
+  it('keeps the inbound SNI on a VLESS link', () => {
+    const params = new URL(edgeLink('vless', 'vless-ws-tls')).searchParams;
+    expect(params.get('sni')).toBe('cdn.example.test');
+  });
+
+  it('keeps the inbound SNI on a VMess link', () => {
+    const link = edgeLink('vmess', 'vmess-tcp-tls');
+    const obj = JSON.parse(Base64.decode(link.slice('vmess://'.length)));
+    expect(obj).toMatchObject({ add: '104.16.0.1', sni: 'vmess.example.test' });
+  });
+});
+
 // #5322: the panel copy-link must carry XTLS Vision `flow` for VLESS+XHTTP
 // when VLESS encryption (vlessenc) is on, matching the form's flow display
 // and the backend subscription. Gating is via canEnableTlsFlow.
@@ -1454,7 +1480,7 @@ describe('masque share link', () => {
     expect(new URL(link).searchParams.get('alpn')).toBe(expected);
   });
 
-  it('keeps TLS on an endpoint that forces none and takes its address, SNI and ALPN', () => {
+  it('keeps TLS and the inbound SNI on an endpoint that forces none and takes its address and ALPN', () => {
     const externalProxy = [
       { forceTls: 'none', dest: 'edge.example.test', port: 2053, remark: 'edge', alpn: ['h2'] },
     ];
@@ -1463,7 +1489,7 @@ describe('masque share link', () => {
     expect(link.startsWith('masque://edge.example.test:2053?')).toBe(true);
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
       security: 'tls',
-      sni: 'edge.example.test',
+      sni: 'masque.example.test',
       alpn: 'h2',
     });
     expect(url.hash).toBe('#parity-test-edge');
