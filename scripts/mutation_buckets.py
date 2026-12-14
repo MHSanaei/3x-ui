@@ -49,8 +49,24 @@ WORKFLOW = os.path.join(ROOT, ".github", "workflows", "mutation.yml")
 
 
 def workflow_buckets():
+    # Parse the matrix for real: a comment-aware line scan would still miss
+    # quoted values, and the plain regex also matched commented-out jobs, so a
+    # disabled bucket passed `check` while its files were never mutated.
+    try:
+        import yaml
+    except ImportError:
+        out = set()
+        with open(WORKFLOW) as fh:
+            for line in fh:
+                stripped = line.split("#", 1)[0].strip()
+                mm = re.fullmatch(r"bucket:\s*['\"]?(service-\d+)['\"]?", stripped)
+                if mm:
+                    out.add(mm.group(1))
+        return out
     with open(WORKFLOW) as fh:
-        return set(re.findall(r"bucket:\s*(service-\d+)", fh.read()))
+        doc = yaml.safe_load(fh)
+    include = doc["jobs"]["gremlins"]["strategy"]["matrix"]["include"]
+    return {j["bucket"] for j in include if isinstance(j, dict) and "bucket" in j}
 
 
 def check(m):
