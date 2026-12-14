@@ -619,7 +619,7 @@ func (a *ServerController) getCertHash(c *gin.Context) {
 // its live certificate SHA-256 hash(es) for pinning.
 func (a *ServerController) getRemoteCertHash(c *gin.Context) {
 	allowPrivate := c.PostForm("allowPrivate") == "true"
-	hashes, err := a.serverService.GetRemoteCertHash(c.PostForm("server"), allowPrivate)
+	hashes, err := a.serverService.GetRemoteCertHash(c.PostForm("server"), c.PostForm("sni"), allowPrivate)
 	if errors.Is(err, netsafe.ErrPrivateAddressBlocked) {
 		jsonMsgObj(c, "get remote cert hash", gin.H{"privateTarget": true}, err)
 		return
