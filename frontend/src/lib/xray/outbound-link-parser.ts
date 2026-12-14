@@ -757,6 +757,16 @@ export function parseShadowsocksLink(link: string): Raw | null {
   };
 }
 
+// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
+function hysteria2Auth(url: URL): string {
+  const userinfo = url.password ? `${url.username}:${url.password}` : url.username;
+  try {
+    return decodeURIComponent(userinfo);
+  } catch {
+    return userinfo;
+  }
+}
+
 export function parseHysteria2Link(link: string): Raw | null {
   const url = parseUrlLink(link, 'hysteria2') ?? parseUrlLink(link, 'hy2');
   if (!url) return null;
@@ -764,7 +774,7 @@ export function parseHysteria2Link(link: string): Raw | null {
   // network branch is the dedicated 'hysteria' transport — the modal's
   // newStreamSlice('hysteria') initializer fills in receive-window
   // defaults; we override the user-set fields here.
-  const auth = url.username;
+  const auth = hysteria2Auth(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
