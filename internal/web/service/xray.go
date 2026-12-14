@@ -526,15 +526,16 @@ func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Co
 		return nil, err
 	}
 
-	xrayConfig := &xray.Config{}
-	err = json.Unmarshal([]byte(templateConfig), xrayConfig)
+	var template xrayTemplate
+	xrayConfig := &template.Config
+	err = json.Unmarshal([]byte(templateConfig), &template)
 	if err != nil {
 		return nil, err
 	}
 	xrayConfig.LogConfig = resolveXrayLogPaths(xrayConfig.LogConfig)
 	xrayConfig.API = ensureAPIServices(xrayConfig.API)
 	xrayConfig.Policy = ensureStatsPolicy(xrayConfig.Policy)
-	xrayConfig.RouterConfig = stripDisabledRules(xrayConfig.RouterConfig)
+	xrayConfig.RouterConfig = runtimeRouting(xrayConfig.RouterConfig, template.adGuardTokens())
 	// A pasted or restored template can carry pre-#6258 XHTTP keys, a pre-26.10.10 xdns mask or a
 	// pre-26.9.9 quicParams.udpHop, which the core ignores, or a udphop not last, which it cannot dial.
 	xrayConfig.OutboundConfigs = healOutboundStreams(xrayConfig.OutboundConfigs,
@@ -1694,12 +1695,9 @@ func resolveXrayLogPaths(logCfg json_util.RawMessage) json_util.RawMessage {
 	return out
 }
 
-// stripDisabledRules removes routing rules marked `enabled: false` from the
-// generated runtime config and strips panel-only keys (`enabled`, `comment`)
-// from the rest, since xray-core has no such fields. The internal api rule is
-// always kept (see isApiRule) so traffic stats can't be toggled off. The stored
-// template is untouched — only the generated config is filtered.
-func stripDisabledRules(routerCfg json_util.RawMessage) json_util.RawMessage {
+// runtimeRouting removes disabled rules and panel metadata, then inserts the
+// imported blocklists after the internal API rule without changing the saved template.
+func runtimeRouting(routerCfg json_util.RawMessage, blocklists []string) json_util.RawMessage {
 	if len(routerCfg) == 0 {
 		return routerCfg
 	}
@@ -1739,6 +1737,18 @@ func stripDisabledRules(routerCfg json_util.RawMessage) json_util.RawMessage {
 		activeRules = append(activeRules, rule)
 	}
 
+	if len(blocklists) > 0 {
+		pos := 0
+		if len(activeRules) > 0 {
+			if first, ok := activeRules[0].(map[string]any); ok && isApiRule(first) {
+				pos = 1
+			}
+		}
+		activeRules = slices.Insert(activeRules, pos, any(map[string]any{
+			"type": "field", "domain": blocklists, "outboundTag": "blocked",
+		}))
+		changed = true
+	}
 	if !changed {
 		return routerCfg
 	}

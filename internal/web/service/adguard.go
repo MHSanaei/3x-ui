@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray/geodata"
@@ -109,4 +112,50 @@ func installAdGuardList(file string, data []byte) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func (t *xrayTemplate) validateAdGuardLists() error {
+	if len(t.AdGuardLists) == 0 {
+		return nil
+	}
+	if len(t.AdGuardLists) > 8 {
+		return errors.New("at most 8 AdGuard lists are supported")
+	}
+	for i, raw := range t.AdGuardLists {
+		source, remote, err := common.ParseRemoteRoutingURL(raw)
+		if err != nil || !remote {
+			return fmt.Errorf("AdGuard list %d: expected an HTTPS filter URL without credentials", i+1)
+		}
+		if slices.Contains(t.AdGuardLists[:i], source) {
+			return fmt.Errorf("AdGuard list %d: duplicate URL", i+1)
+		}
+		t.AdGuardLists[i] = source
+	}
+	var outbounds []struct{ Tag, Protocol string }
+	if err := json.Unmarshal(t.OutboundConfigs, &outbounds); err == nil {
+		for _, outbound := range outbounds {
+			if outbound.Tag == "blocked" && strings.EqualFold(outbound.Protocol, "blackhole") {
+				return nil
+			}
+		}
+	}
+	return errors.New("AdGuard lists require a blackhole outbound tagged blocked")
+}
+
+func (t *xrayTemplate) adGuardTokens() []string {
+	if err := t.validateAdGuardLists(); err != nil {
+		logger.Warning("AdGuard lists:", err)
+		return nil
+	}
+	var tokens []string
+	for i, source := range t.AdGuardLists {
+		token, err := adGuardToken(source)
+		if err != nil {
+			// A restored database may precede the asset download. Keep other routes usable.
+			logger.Warningf("AdGuard list %d unavailable: %v", i+1, err)
+			continue
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens
 }

@@ -21,14 +21,14 @@ func rulesOf(t *testing.T, raw json_util.RawMessage) []map[string]any {
 
 func TestStripDisabledRules(t *testing.T) {
 	t.Run("empty config is returned untouched", func(t *testing.T) {
-		if got := stripDisabledRules(nil); got != nil {
+		if got := runtimeRouting(nil, nil); got != nil {
 			t.Fatalf("expected nil passthrough, got %s", got)
 		}
 	})
 
 	t.Run("missing or empty rules is a no-op", func(t *testing.T) {
 		in := json_util.RawMessage(`{"domainStrategy":"AsIs"}`)
-		if got := stripDisabledRules(in); string(got) != string(in) {
+		if got := runtimeRouting(in, nil); string(got) != string(in) {
 			t.Fatalf("config without rules was modified: %s", got)
 		}
 	})
@@ -39,7 +39,7 @@ func TestStripDisabledRules(t *testing.T) {
 			{"outboundTag":"block","domain":["b.com"],"enabled":false},
 			{"outboundTag":"proxy","domain":["c.com"]}
 		]}`)
-		rules := rulesOf(t, stripDisabledRules(in))
+		rules := rulesOf(t, runtimeRouting(in, nil))
 		if len(rules) != 2 {
 			t.Fatalf("expected 2 active rules, got %d: %v", len(rules), rules)
 		}
@@ -58,7 +58,7 @@ func TestStripDisabledRules(t *testing.T) {
 			{"inboundTag":["api"],"outboundTag":"api","enabled":false},
 			{"outboundTag":"block","domain":["b.com"],"enabled":false}
 		]}`)
-		rules := rulesOf(t, stripDisabledRules(in))
+		rules := rulesOf(t, runtimeRouting(in, nil))
 		if len(rules) != 1 {
 			t.Fatalf("expected only the api rule to survive, got %d: %v", len(rules), rules)
 		}
@@ -75,7 +75,7 @@ func TestStripDisabledRules(t *testing.T) {
 		var parsed struct {
 			Rules []any `json:"rules"`
 		}
-		if err := json.Unmarshal(stripDisabledRules(in), &parsed); err != nil {
+		if err := json.Unmarshal(runtimeRouting(in, nil), &parsed); err != nil {
 			t.Fatal(err)
 		}
 		if len(parsed.Rules) != 1 {

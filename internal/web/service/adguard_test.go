@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +84,83 @@ func TestAdGuardRejectsUnsafeDownloads(t *testing.T) {
 		_, err := updateAdGuardList(t.Context(), source+path+"?secret", true)
 		if err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: expected %q, got %v", path, want, err)
+		}
+	}
+}
+
+func TestAdGuardTemplateSaveAndRuntime(t *testing.T) {
+	setupSettingTestDB(t)
+	var calls atomic.Int32
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/bad" {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintln(w, "||ads.example^")
+	})
+	settings := &XraySettingService{}
+	const template = `{"adGuardLists":[%q],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"blocked","protocol":"blackhole"}],"routing":{"domainStrategy":"AsIs","rules":[{"outboundTag":"direct","network":"tcp"},{"enabled":false,"outboundTag":"blocked","domain":["disabled.example"]}]}}`
+	raw := fmt.Sprintf(template, source+"/list?key=private")
+	if err := settings.SaveXraySetting(raw); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := settings.GetXrayConfigTemplate()
+	if err != nil || !strings.Contains(saved, "key=private") || strings.Contains(saved, "ext:") {
+		t.Fatalf("unexpected template %s %v", saved, err)
+	}
+	if err := settings.SaveXraySetting(saved); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := (&XrayService{}).GetXrayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routing struct {
+		DomainStrategy string
+		Rules          []struct {
+			OutboundTag string
+			Domain      []string
+		}
+	}
+	if err := json.Unmarshal(cfg.RouterConfig, &routing); err != nil {
+		t.Fatal(err)
+	}
+	if len(routing.Rules) != 3 || routing.Rules[0].OutboundTag != "api" || routing.Rules[1].OutboundTag != "blocked" || routing.Rules[2].OutboundTag != "direct" || routing.DomainStrategy != "AsIs" {
+		t.Fatalf("wrong runtime precedence: %s", cfg.RouterConfig)
+	}
+	tokens := routing.Rules[1].Domain
+	if len(tokens) != 1 || !strings.HasPrefix(tokens[0], "ext:") || len((&GeodataService{}).Validate(false, tokens)) != 0 {
+		t.Fatalf("invalid runtime blocklist: %v", tokens)
+	}
+	if full, err := json.Marshal(cfg); err != nil || strings.Contains(string(full), "private") || calls.Load() != 1 {
+		t.Fatalf("runtime leaked URL or fetched again: %s (%d calls) %v", full, calls.Load(), err)
+	}
+	if err := settings.SaveXraySetting(fmt.Sprintf(template, source+"/bad")); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("failed initial import: %v", err)
+	}
+	if got, err := settings.GetXrayConfigTemplate(); err != nil || got != saved {
+		t.Fatalf("failed import changed template: %s %v", got, err)
+	}
+	if err := settings.SaveXraySetting(`{"routing":{"rules":[]}}`); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = (&XrayService{}).GetXrayConfig()
+	if err != nil || strings.Contains(string(cfg.RouterConfig), "ext:") {
+		t.Fatalf("deleted blocklist remained active: %v %v", cfg, err)
+	}
+}
+
+func TestAdGuardTemplateValidation(t *testing.T) {
+	for _, tc := range []struct{ urls, protocol, want string }{
+		{`["http://example.org"]`, "blackhole", "HTTPS"},
+		{`["https://a:b@example.org"]`, "blackhole", "credentials"},
+		{`["https://example.org","https://example.org#fragment"]`, "blackhole", "duplicate"},
+		{`["https://example.org"]`, "freedom", "blackhole"},
+	} {
+		raw := fmt.Sprintf(`{"adGuardLists":%s,"outbounds":[{"tag":"blocked","protocol":%q}]}`, tc.urls, tc.protocol)
+		if err := (&XraySettingService{}).CheckXrayConfig(raw); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: expected %q, got %v", raw, tc.want, err)
 		}
 	}
 }
