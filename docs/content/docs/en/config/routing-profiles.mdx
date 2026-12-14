@@ -114,14 +114,13 @@ A profile is one JSON object. Happ writes flag values as strings (`"true"`,
 | `RemoteDNSDomain`, `RemoteDNSIP`, `RemoteDNSType` | string | DNS for proxied traffic (`DoH` and an `https://.../dns-query` address). |
 | `DomesticDNSDomain`, `DomesticDNSIP`, `DomesticDNSType` | string | DNS for the "direct" domains. |
 | `DnsHosts` | object name → IP | Static records, so DoH hosts do not need DNS to resolve themselves. |
-| `Geoipurl`, `Geositeurl` | string (URL) | Where Happ downloads the `geoip.dat` / `geosite.dat` used for `geoip:` / `geosite:` entries. If absent, Happ uses its defaults, the Loyalsoldier `v2ray-rules-dat` files. |
-| `LastUpdated` | string (Unix time) | When the profile or its geo files last changed. A value later than the stored one (or a first value) makes Happ download the geo files again, even from unchanged URLs. |
+| `Geoipurl`, `Geositeurl` | string (URL) | Where Happ downloads the `geoip.dat` / `geosite.dat` used for `geoip:` / `geosite:` entries. If absent, Happ falls back to its default profile, which points at the Loyalsoldier `v2ray-rules-dat` files. |
+| `LastUpdated` | string (Unix time) | When the profile last changed, as a Unix timestamp. Happ compares it with the stored profile's value; its docs do not say more about its effect. |
 | `DomainStrategy` | string | Xray strategy: `AsIs`, `IPIfNonMatch`, `IPOnDemand`. |
 | `FakeDNS`, `UseChunkFiles` | `"true"`/`"false"` | Happ extensions; the panel passes them to the client unchanged. |
 
 A profile with the same `Name` replaces the stored one. Happ re-downloads geo
-files at most once a week, however often the profile is updated; raise
-`LastUpdated` to force a download.
+files at most once a week, however often the profile is updated.
 
 Unknown fields are **not lost**: the panel and the editor keep them and pass
 them to Happ.
