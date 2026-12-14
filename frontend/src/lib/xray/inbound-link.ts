@@ -1100,7 +1100,7 @@ export function wireguardServerPublicKey(secretKey: unknown): string {
 }
 
 // Wireguard share link: wireguard://<peerPrivKey>@<host>:<port>
-//   ?publickey=<serverPub>&address=<peerAllowedIP>&mtu=<mtu>#<remark>
+//   ?publickey=<serverPub>&address=<peerAllowedIP>&mtu&dns&presharedkey&keepalive#<remark>
 // pubKey is derived from the server's secretKey via Wireguard.generateKeypair
 // at call time (Zod's schema stores secretKey only — pubKey isn't on the
 // wire). Returns '' when the peer index is out of bounds.
@@ -1119,6 +1119,11 @@ export function genWireguardLink(input: GenWireguardLinkInput): string {
   }
   if (typeof settings.mtu === 'number' && settings.mtu > 0) {
     url.searchParams.set('mtu', String(settings.mtu));
+  }
+  if (settings.dns) url.searchParams.set('dns', settings.dns);
+  if (peer.preSharedKey) url.searchParams.set('presharedkey', peer.preSharedKey);
+  if (typeof peer.keepAlive === 'number' && peer.keepAlive > 0) {
+    url.searchParams.set('keepalive', String(peer.keepAlive));
   }
   applyFinalMaskToParams(input.finalmask, url.searchParams);
 
