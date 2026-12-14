@@ -254,9 +254,9 @@ export class RandomUtil {
     return Array.from(randomValues, (v) => seq[v % seqLength]).join('');
   }
 
-  static randomShortIds(): string {
+  static randomShortIds(): string[] {
     const lengths = [2, 4, 6, 8, 10, 12, 14, 16].sort(() => Math.random() - 0.5);
-    return lengths.map((len) => this.randomSeq(len, { type: 'hex' })).join(',');
+    return lengths.map((len) => this.randomSeq(len, { type: 'hex' }));
   }
 
   static randomLowerAndNum(len: number): string {
