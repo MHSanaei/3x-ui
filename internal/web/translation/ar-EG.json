@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "اسم الخادم",
         "verifyPeerName": "التحقق من اسم peer",
         "pinnedSha256": "SHA256 مثبت",
+        "pinnedSha256Invalid": "يجب أن تكون كل قيمة تثبيت SHA-256 ست عشرية من 64 حرفًا (يُسمح بالنقطتين)، مفصولة بفواصل.",
         "useSystemCA": "استخدام CA النظام",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

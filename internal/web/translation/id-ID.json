@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "nama server",
         "verifyPeerName": "Verifikasi nama peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Setiap pin harus berupa SHA-256 heksadesimal 64 karakter (titik dua diperbolehkan), dipisahkan koma.",
         "useSystemCA": "Gunakan CA sistem",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

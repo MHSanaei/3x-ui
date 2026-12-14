@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "サーバー名",
         "verifyPeerName": "peer 名を検証",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "各ピンは 64 文字の 16 進数 SHA-256（コロン可）で、カンマで区切ってください。",
         "useSystemCA": "システムの CA を使用",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

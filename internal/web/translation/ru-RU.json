@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "имя сервера",
         "verifyPeerName": "Проверять имя peer",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "Каждый пин — 64-символьный hex SHA-256 (двоеточия допустимы), пины разделяются запятыми.",
         "useSystemCA": "Использовать системные CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

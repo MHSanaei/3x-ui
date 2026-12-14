@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "伺服器名稱",
         "verifyPeerName": "驗證 peer 名稱",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "每個固定值必須是 64 字元的十六進位 SHA-256（允許冒號），以逗號分隔。",
         "useSystemCA": "使用系統 CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "tên máy chủ",
         "verifyPeerName": "Xác minh tên peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Mỗi mã ghim phải là SHA-256 dạng hex 64 ký tự (cho phép dấu hai chấm), phân tách bằng dấu phẩy.",
         "useSystemCA": "Dùng CA của hệ thống",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

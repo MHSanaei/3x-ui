@@ -2,7 +2,8 @@ import { useTranslation } from 'react-i18next';
 import { Input, Select, Switch } from 'antd';
 
 import { selectTagRender } from '@/components/form';
-import { FormField } from '@/components/form/rhf';
+import { FormField, rhfZodValidate } from '@/components/form/rhf';
+import { CertPinListSchema } from '@/schemas/protocols/security/tls';
 
 import { ALPN_OPTIONS, UTLS_OPTIONS } from '../outbound-form-constants';
 
@@ -35,8 +36,9 @@ export default function TlsForm() {
       <FormField
         label={t('pages.xray.outboundForm.pinnedSha256')}
         name={['streamSettings', 'tlsSettings', 'pinnedPeerCertSha256']}
+        rules={{ validate: rhfZodValidate(CertPinListSchema) }}
       >
-        <Input placeholder="base64 SHA256" />
+        <Input placeholder={t('pages.inbounds.form.pinnedPeerCertSha256Placeholder')} />
       </FormField>
       <FormField
         label={t('pages.xray.outboundForm.useSystemCA')}

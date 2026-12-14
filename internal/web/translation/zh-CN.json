@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "服务器名",
         "verifyPeerName": "验证 peer 名称",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "每个固定值必须是 64 个字符的十六进制 SHA-256（允许冒号），用逗号分隔。",
         "useSystemCA": "使用系统 CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

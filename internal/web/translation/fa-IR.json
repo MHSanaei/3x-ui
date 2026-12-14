@@ -2299,6 +2299,7 @@
         "serverNamePlaceholder": "نام سرور",
         "verifyPeerName": "تایید نام Peer",
         "pinnedSha256": "SHA256 پین‌شده",
+        "pinnedSha256Invalid": "هر پین باید یک SHA-256 هگز ۶۴ کاراکتری باشد (دونقطه مجاز است) و با کاما جدا شود.",
         "useSystemCA": "استفاده از CA سیستم",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

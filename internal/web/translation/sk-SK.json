@@ -2428,6 +2428,7 @@
         "serverNamePlaceholder": "názov servera",
         "verifyPeerName": "Overiť názov protistrany",
         "pinnedSha256": "Pevný odtlačok SHA256",
+        "pinnedSha256Invalid": "Každý odtlačok musí byť 64-znakový hexadecimálny SHA-256 (dvojbodky sú povolené), oddelený čiarkami.",
         "useSystemCA": "Použiť systémové certifikačné autority",
         "shortId": "Krátke ID",
         "sockopts": "Nastavenia socketu",

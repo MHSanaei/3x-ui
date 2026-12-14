@@ -2428,6 +2428,7 @@
         "serverNamePlaceholder": "server name",
         "verifyPeerName": "Verify peer name",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "Each pin must be a 64-character hex SHA-256 (colons allowed), separated by commas.",
         "useSystemCA": "Use system CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
