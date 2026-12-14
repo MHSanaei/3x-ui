@@ -179,6 +179,31 @@ func TestAdGuardTemplateSaveAndRuntime(t *testing.T) {
 	}
 }
 
+func TestAdGuardMissingAssetDoesNotBlockRoutingEdits(t *testing.T) {
+	setupSettingTestDB(t)
+	var calls atomic.Int32
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"inboundTag":["old"],"outboundTag":"blocked"}]}}`, source)
+	seedXrayTemplate(t, fmt.Sprintf(`{"xraySetting":%s}`, raw))
+	s := &XraySettingService{}
+	if err := s.SaveXraySetting(strings.Replace(raw, source, source+"#fragment", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := s.PropagateInboundTagRename("old", "renamed"); err != nil || !changed {
+		t.Fatalf("rename: changed=%t err=%v", changed, err)
+	}
+	if changed, err := s.RemoveInboundTagReferences("renamed"); err != nil || !changed {
+		t.Fatalf("delete: changed=%t err=%v", changed, err)
+	}
+	saved, err := s.GetXrayConfigTemplate()
+	if err != nil || !strings.Contains(saved, source) || len(routingRulesFromTemplate(t, saved)) != 1 || calls.Load() != 0 {
+		t.Fatalf("expected only API routing and no downloads, got %s (%d calls): %v", saved, calls.Load(), err)
+	}
+}
+
 func TestAdGuardTemplateValidation(t *testing.T) {
 	for _, tc := range []struct{ urls, protocol, want string }{
 		{`["http://example.org"]`, "blackhole", "HTTPS"},

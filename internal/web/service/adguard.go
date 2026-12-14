@@ -59,14 +59,39 @@ func adGuardToken(source string) (string, error) {
 	return "ext:" + file + ":" + page.Items[0].Code, nil
 }
 
+func (s *SettingService) storedAdGuardLists() ([]string, error) {
+	raw, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return nil, err
+	}
+	var template struct {
+		AdGuardLists []string `json:"adGuardLists"`
+	}
+	// A malformed old template must not prevent saving a repaired one.
+	if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &template) != nil {
+		return nil, nil
+	}
+	var sources []string
+	for _, url := range template.AdGuardLists {
+		if source, remote, err := common.ParseRemoteRoutingURL(url); err == nil && remote {
+			sources = append(sources, source)
+		}
+	}
+	return sources, nil
+}
+
 // Keep the entire batch within the panel's 30-second HTTP write timeout.
-func importAdGuardLists(ctx context.Context, sources []string) error {
+func importAdGuardLists(ctx context.Context, sources, previous []string) error {
 	if len(sources) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, adGuardTimeout)
 	defer cancel()
 	for i, source := range sources {
+		// Startup and daily refresh own recovery of missing assets, not routing edits.
+		if slices.Contains(previous, source) {
+			continue
+		}
 		if _, err := updateAdGuardList(ctx, source, false); err != nil {
 			return fmt.Errorf("AdGuard list %d: %w", i+1, err)
 		}

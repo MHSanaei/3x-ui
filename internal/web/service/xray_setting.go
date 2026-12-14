@@ -70,7 +70,11 @@ func (s *XraySettingService) SaveXraySettingContext(ctx context.Context, newXray
 	if err := template.check(newXraySettings); err != nil {
 		return err
 	}
-	if err := importAdGuardLists(ctx, template.AdGuardLists); err != nil {
+	previous, err := s.storedAdGuardLists()
+	if err != nil {
+		return err
+	}
+	if err := importAdGuardLists(ctx, template.AdGuardLists, previous); err != nil {
 		return err
 	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
