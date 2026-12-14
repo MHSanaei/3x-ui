@@ -1226,6 +1226,7 @@ export const InboundOptionSchema = z.object({
   ssMethod: z.string(),
   tag: z.string(),
   tlsFlowCapable: z.boolean(),
+  tlsServerName: z.string().optional(),
   tuicServer: z.lazy(() => TuicServerSettingsSchema).nullable().optional(),
   wgClientAllowedIPs: z.string().optional(),
   wgDns: z.string().optional(),

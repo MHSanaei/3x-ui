@@ -2313,6 +2313,7 @@
         "serverNamePlaceholder": "sunucu adı",
         "verifyPeerName": "Peer Adını Doğrula",
         "pinnedSha256": "Sabitlenmiş SHA256",
+        "pinnedSha256Invalid": "Her pin 64 karakterlik onaltılık bir SHA-256 olmalı (iki nokta üst üste kullanılabilir) ve virgülle ayrılmalıdır.",
         "useSystemCA": "Sistem CA'sını kullan",
         "shortId": "Kısa Kimlik",
         "sockopts": "Sockopts",
@@ -2744,7 +2745,8 @@
         "allowInsecure": "TLS sertifika doğrulamasını atla (allowInsecure / skip-cert-verify).",
         "vlessRoute": "UUID'ye gömülen tek bir VLESS rota değeri (0-65535), örn. 443. Hiçbiri için boş bırakın.",
         "mihomoX25519": "Yalnızca Mihomo: ML-KEM olmadan düz X25519 ile REALITY el sıkışması kullanır (support-x25519mlkem768: false). ML-KEM gerektirmeyen, 26.9.8'den eski Xray-core sunucuları için.",
-        "remark": "Bu ana bilgisayar için düz bir etiket. Yapılandırma adlarına eklemek için Açıklama Şablonuna {{HOST}} ekleyin."
+        "remark": "Bu ana bilgisayar için düz bir etiket. Yapılandırma adlarına eklemek için Açıklama Şablonuna {{HOST}} ekleyin.",
+        "pinFetchUnavailable": "Otomatik alma tek ve belirsiz olmayan bir TCP/TLS hedefi gerektirir ve tüm istemci/CDN yollarında kimlik doğrulaması yapmadan sunulan yaprak sertifikayı gözlemler. Manuel giriş etkin kalır."
       },
       "remarkVars": {
         "title": "Şablon Değişkenleri",

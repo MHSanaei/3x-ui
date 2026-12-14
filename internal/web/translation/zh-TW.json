@@ -2313,6 +2313,7 @@
         "serverNamePlaceholder": "伺服器名稱",
         "verifyPeerName": "驗證 peer 名稱",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "每個固定值必須是 64 字元的十六進位 SHA-256（允許冒號），以逗號分隔。",
         "useSystemCA": "使用系統 CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2744,7 +2745,8 @@
         "allowInsecure": "略過 TLS 憑證驗證（allowInsecure / skip-cert-verify）。",
         "vlessRoute": "嵌入 UUID 的單一 VLESS 路由值（0-65535），例如 443。留空表示無。",
         "mihomoX25519": "僅 Mihomo：REALITY 握手只使用一般 X25519，不帶 ML-KEM（support-x25519mlkem768: false）。適用於執行 Xray-core 26.9.8 以下、不要求 ML-KEM 的伺服器。",
-        "remark": "此 Host 的純文字標籤。在備註範本中使用 {{HOST}} 可將其包含在設定名稱中。"
+        "remark": "此 Host 的純文字標籤。在備註範本中使用 {{HOST}} 可將其包含在設定名稱中。",
+        "pinFetchUnavailable": "自動取得需要單一明確的 TCP/TLS 目標，僅讀取呈現的葉憑證，不驗證所有用戶端/CDN 路徑上的身分。仍可手動輸入。"
       },
       "remarkVars": {
         "title": "範本變數",
