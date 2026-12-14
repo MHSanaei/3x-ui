@@ -230,6 +230,12 @@ function externalProxyPins(value: ExternalProxyEntry['pinnedPeerCertSha256']): s
   return '';
 }
 
+// Xray accepts any one of its request paths, while mihomo reads the link path as one
+// literal path, so a comma-joined list would be refused. The subscription sends the first too.
+function tcpHttpSharePath(paths: readonly string[]): string {
+  return paths[0] ?? '';
+}
+
 // Xray drops cipherSuites under every uTLS fingerprint and reads an empty one as
 // chrome, so a link carrying cs must ask for unsafe; the sub server does the same.
 function pinUnsafeFingerprintForCipherSuites(
@@ -319,7 +325,7 @@ export function genVmessLink(input: GenVmessLinkInput): string {
       if (header.type === 'http') {
         const request = header.request;
         if (request) {
-          obj.path = request.path.join(',');
+          obj.path = tcpHttpSharePath(request.path);
           const host =
             getHeaderValue(header.response?.headers, 'host') ||
             getHeaderValue(request.headers, 'host');
@@ -493,7 +499,7 @@ export function genVlessLink(input: GenVlessLinkInput): string {
     if (tcp.header?.type === 'http') {
       const request = tcp.header.request;
       if (request) {
-        params.set('path', request.path.join(','));
+        params.set('path', tcpHttpSharePath(request.path));
         const host =
           getHeaderValue(tcp.header.response?.headers, 'host') ||
           getHeaderValue(request.headers, 'host');
@@ -601,7 +607,7 @@ function writeNetworkParams(
     if (tcp.header?.type === 'http') {
       const request = tcp.header.request;
       if (request) {
-        params.set('path', request.path.join(','));
+        params.set('path', tcpHttpSharePath(request.path));
         const host =
           getHeaderValue(tcp.header.response?.headers, 'host') ||
           getHeaderValue(request.headers, 'host');
