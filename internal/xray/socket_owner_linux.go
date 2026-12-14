@@ -4,6 +4,7 @@ package xray
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 func processSocketInodes(pid int) (map[uint64]struct{}, error) {
@@ -23,9 +25,8 @@ func processSocketInodes(pid int) (map[uint64]struct{}, error) {
 	fdDir := fmt.Sprintf("/proc/%d/fd", pid)
 	entries, err := os.ReadDir(fdDir)
 	if err != nil {
-		// A reaped pid has no /proc entry while /proc itself still reads: it owns nothing,
-		// which is an exit for the caller to see, not an inspection it cannot run.
-		if _, procErr := os.Stat("/proc/self/fd"); errors.Is(err, os.ErrNotExist) && procErr == nil {
+		// An exited pid owns nothing: an exit for the caller to see, not an inspection it cannot run.
+		if procShowsExit(pid) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("%w: read %s: %w", ErrSocketOwnershipUnavailable, fdDir, err)
@@ -45,6 +46,19 @@ func processSocketInodes(pid int) (map[uint64]struct{}, error) {
 		}
 	}
 	return inodes, nil
+}
+
+// procShowsExit reports a pid that /proc no longer lists, or lists without an address space:
+// until such a pid is reaped its fd directory belongs to root, and a non-root panel gets EACCES.
+func procShowsExit(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		_, procErr := os.Stat("/proc/self/stat")
+		return procErr == nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH))
+	}
+	// vsize is the 23rd field, the 21st after the command name, which may itself hold ")".
+	fields := bytes.Fields(stat[bytes.LastIndexByte(stat, ')')+1:])
+	return len(fields) > 20 && string(fields[20]) == "0"
 }
 
 // VerifyConnectedTCPPeer proves that the peer side of localAddr->remoteAddr belongs to pid.
