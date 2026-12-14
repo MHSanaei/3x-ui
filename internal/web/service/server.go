@@ -1301,8 +1301,10 @@ func (s *ServerService) UpdateXray(version string) error {
 	if err != nil {
 		return err
 	}
-	if err := xray.CheckConfig(staged, xrayConfig); err != nil {
-		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, err)
+	checkErr := xray.CheckConfig(staged, xrayConfig)
+	panelOpenVPN.Release(xrayConfig.OpenVPN)
+	if checkErr != nil {
+		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
 
 	if runtime.GOOS == "windows" {

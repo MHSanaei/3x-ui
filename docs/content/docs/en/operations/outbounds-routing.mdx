@@ -248,3 +248,43 @@ The isolated real-peer smoke test demonstrates TCP, UDP, tunnel DNS and
 administrative reconnect. It does not qualify sustained production load. The
 pinned OpenVPN-Go beta's independent security and provenance review remains
 an open release gate.
+
+Transient network, timeout, peer-restart and admission-capacity failures honor
+the profile's retry budget (`connect-retry-max`, unlimited with exponential
+backoff by default); once exhausted, a completed transient runtime recovers on
+the next panel reconciliation or **Reconnect OpenVPN**. Terminal
+authentication, certificate, configuration, peer-stop and DNS-policy failures
+remain stopped until the configuration is updated and saved or an administrator
+explicitly triggers **Reconnect OpenVPN**.
+
+### Downgrading to an earlier panel release
+
+Earlier 3x-ui binaries and stock Xray do not recognize persisted
+`"protocol": "openvpn"` entries in `xrayTemplateConfig`, even when
+`disabled: true` is set. Simply unsetting `XUI_EXPERIMENTAL_OPENVPN` or
+disabling the outbound in place is **not** a complete downgrade procedure: an
+earlier binary passes the raw entry to Xray, which rejects the unknown protocol
+and refuses to start across all inbounds.
+
+Before installing an earlier panel binary, prepare a compatible configuration
+using the panel's existing authorized settings and backup tools:
+
+1. Back up the current configuration first via **Xray Settings → Advanced**
+   (template export) or **Panel Settings → Backup** (full database backup).
+   Protect that backup at the same sensitivity as private keys because it
+   contains plaintext OpenVPN profiles and credentials.
+2. In **Xray Settings → Outbounds** (or **Xray Settings → Advanced**), replace
+   each `"protocol": "openvpn"` outbound with a `blackhole` outbound that keeps
+   the exact same `tag`, preserving routing rules, balancer selectors and
+   fail-closed behavior:
+
+```json title="downgrade-compatible fail-closed replacement"
+{ "tag": "<same-tag>", "protocol": "blackhole", "settings": {} }
+```
+
+   Alternatively, update any routing rules or balancers referencing that tag
+   and delete the outbound entirely.
+3. Click **Save** and confirm Xray restarts cleanly with no `"protocol": "openvpn"`
+   entries remaining in the saved template.
+4. Remove `XUI_EXPERIMENTAL_OPENVPN` from the service environment and install
+   the earlier panel binary.

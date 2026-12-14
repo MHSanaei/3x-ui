@@ -294,6 +294,7 @@ func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *
 	if err != nil {
 		return err
 	}
+	defer panelOpenVPN.Release(cfg.OpenVPN)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

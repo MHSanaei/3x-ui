@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
 import { QueryClientProvider } from '@tanstack/react-query';
 
 import { ThemeProvider } from '@/hooks/useTheme';
@@ -199,6 +200,38 @@ describe('OutboundFormModal', () => {
       protocol: 'openvpn',
       settings: { profile: 'client\ndev tun\n', username: '', password: '', disabled: true },
     });
+  });
+
+  it('shows sanitized line/category JSON validation feedback without leaking secrets', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        outbound={null}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'JSON' }));
+    const content = await screen.findByRole('textbox', { name: 'JSON editor' });
+    const view = EditorView.findFromDOM(content);
+    if (!view) throw new Error('CodeMirror editor not mounted');
+    const secret = 'SUPER_SECRET_OVPN_PASS_42';
+    const malformed = `{\n  "tag": "vpn",\n  "protocol": "openvpn",\n  "settings": {\n    "password": ${secret}\n  }\n}`;
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: malformed } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    });
+    expect(save).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.body.textContent ?? '').toContain('JSON:'));
+    const messageText = document.querySelector('.ant-message')?.textContent ?? '';
+    expect(messageText).toContain('JSON:');
+    expect(messageText).not.toContain(secret);
+    expect(messageText).not.toContain('SUPER_SECRET');
   });
 
   it('renders add mode without crashing', () => {

@@ -27,13 +27,14 @@ import (
 
 // Manager owns the loopback listener and one single-use runtime per active tag.
 type Manager struct {
-	opMu     sync.Mutex
-	mu       sync.Mutex
-	listener net.Listener
-	certPin  string
-	secret   [32]byte
-	live     map[string]*managedInstance
-	done     chan struct{}
+	opMu       sync.Mutex
+	mu         sync.Mutex
+	listener   net.Listener
+	certPin    string
+	secret     [32]byte
+	live       map[string]*managedInstance
+	candidates map[*Plan]struct{}
+	done       chan struct{}
 }
 
 type managedSpec struct {
@@ -226,10 +227,51 @@ func (m *Manager) transform(raw json.RawMessage, allocateBridge bool) (json.RawM
 			p.specs[tag] = managedSpec{config: entry.config, password: password}
 			entries[entry.index] = bridgeOutbound(tag, port, password, certPin)
 		}
+		if m.candidates == nil {
+			m.candidates = make(map[*Plan]struct{})
+		}
+		m.candidates[p] = struct{}{}
 		m.mu.Unlock()
 	}
 	result, err := json.Marshal(entries)
-	return result, p, err
+	if err != nil {
+		m.Release(p)
+		return nil, nil, err
+	}
+	return result, p, nil
+}
+
+// Release drops an abandoned candidate's listener claim without disturbing live runtimes.
+func (m *Manager) Release(plan *Plan) {
+	if m == nil || plan == nil {
+		return
+	}
+	m.mu.Lock()
+	if _, ok := m.candidates[plan]; !ok {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.candidates, plan)
+	listener, done := m.detachIdleListenerLocked()
+	m.mu.Unlock()
+	closeListener(listener, done)
+}
+
+func (m *Manager) detachIdleListenerLocked() (net.Listener, chan struct{}) {
+	if len(m.live) != 0 || len(m.candidates) != 0 || m.listener == nil {
+		return nil, nil
+	}
+	listener, done := m.listener, m.done
+	m.listener, m.certPin, m.done = nil, "", nil
+	clear(m.secret[:])
+	return listener, done
+}
+
+func closeListener(listener net.Listener, done chan struct{}) {
+	if listener != nil {
+		_ = listener.Close()
+		<-done
+	}
 }
 
 // Apply reconciles only after successful Xray application, never in preflight.
@@ -243,7 +285,7 @@ func (m *Manager) Apply(plan *Plan) {
 	m.mu.Lock()
 	var toStop []*managedInstance
 	for tag, instance := range m.live {
-		if wanted, ok := desired[tag]; ok && wanted.password == instance.spec.password {
+		if wanted, ok := desired[tag]; ok && wanted.password == instance.spec.password && !instance.shouldRecover() {
 			continue
 		}
 		instance.cancel()
@@ -273,17 +315,12 @@ func (m *Manager) Apply(plan *Plan) {
 	for tag, instance := range started {
 		m.live[tag] = instance
 	}
-	var listener net.Listener
-	var done chan struct{}
-	if len(m.live) == 0 && m.listener != nil {
-		listener, done = m.listener, m.done
-		m.listener, m.certPin, m.done = nil, "", nil
+	if plan != nil {
+		delete(m.candidates, plan)
 	}
+	listener, done := m.detachIdleListenerLocked()
 	m.mu.Unlock()
-	if listener != nil {
-		_ = listener.Close()
-		<-done
-	}
+	closeListener(listener, done)
 }
 
 // Close retires all runtime instances and releases the authenticated listener.
@@ -297,17 +334,16 @@ func (m *Manager) Close() {
 		toStop = append(toStop, instance)
 		delete(m.live, tag)
 	}
+	clear(m.candidates)
 	listener, done := m.listener, m.done
 	m.listener, m.certPin, m.done = nil, "", nil
+	clear(m.secret[:])
 	m.mu.Unlock()
 
 	for _, instance := range toStop {
 		instance.stop()
 	}
-	if listener != nil {
-		_ = listener.Close()
-		<-done
-	}
+	closeListener(listener, done)
 }
 
 // Reconnect replaces the requested single-use runtime without changing Xray.
@@ -435,13 +471,100 @@ func (i *managedInstance) status() Status {
 	return Status{State: state, Error: string(stats.LastError)}
 }
 
+func (i *managedInstance) shouldRecover() bool {
+	select {
+	case <-i.done:
+		return canRecoverFailure(i.err)
+	default:
+		return false
+	}
+}
+
+func isRecoverableCode(code client.ErrorCode) bool {
+	switch code {
+	case client.CodeNetwork, client.CodeTimeout, client.CodePeerRestart, client.CodeCapacity:
+		return true
+	default:
+		return false
+	}
+}
+
+func canRecoverFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	recoverable, terminal := false, false
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil || terminal {
+			return
+		}
+		if errors.Is(e, errDNSPolicy) || errors.Is(e, client.ErrTunnelCleanup) {
+			terminal = true
+			return
+		}
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, child := range multi.Unwrap() {
+				walk(child)
+			}
+			return
+		}
+		if inner := errors.Unwrap(e); inner != nil {
+			walk(inner)
+			return
+		}
+		var classified *client.Error
+		if errors.As(e, &classified) && isRecoverableCode(classified.Code) {
+			recoverable = true
+			return
+		}
+		terminal = true
+	}
+	walk(err)
+	return recoverable && !terminal
+}
+
 func failureCode(err error) string {
 	if errors.Is(err, errDNSPolicy) {
 		return "unsupported DNS policy"
 	}
-	var classified *client.Error
-	if errors.As(err, &classified) {
-		return string(classified.Code)
+	if errors.Is(err, client.ErrTunnelCleanup) {
+		return string(client.CodeCleanup)
+	}
+	var recoverable, terminal client.ErrorCode
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil || terminal != "" {
+			return
+		}
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, child := range multi.Unwrap() {
+				walk(child)
+			}
+			return
+		}
+		if inner := errors.Unwrap(e); inner != nil {
+			walk(inner)
+			return
+		}
+		var classified *client.Error
+		if !errors.As(e, &classified) {
+			return
+		}
+		if isRecoverableCode(classified.Code) {
+			if recoverable == "" {
+				recoverable = classified.Code
+			}
+			return
+		}
+		terminal = classified.Code
+	}
+	walk(err)
+	if terminal != "" {
+		return string(terminal)
+	}
+	if recoverable != "" {
+		return string(recoverable)
 	}
 	return "tunnel unavailable"
 }

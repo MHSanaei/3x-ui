@@ -7,6 +7,7 @@ import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { JsonEditor } from '@/components/form';
 import { Wireguard } from '@/utils';
 import { formValuesToWirePayload, rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
+import { parseJsonObject } from '@/lib/xray/json-error';
 import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
@@ -302,16 +303,13 @@ export default function OutboundFormModal({
    */
   function applyJsonToForm(): boolean {
     if (!jsonDirty) return true;
-    const raw = jsonText.trim();
-    if (!raw) return true;
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      messageApi.error(t('somethingWentWrong'));
+    if (!jsonText.trim()) return true;
+    const result = parseJsonObject(jsonText, 'JSON');
+    if (!result.ok) {
+      messageApi.error(result.error);
       return false;
     }
-    const next = rawOutboundToFormValues(parsed);
+    const next = rawOutboundToFormValues(result.value);
     methods.reset(next);
     setFormSession((n) => n + 1);
     setJsonDirty(false);
@@ -342,16 +340,13 @@ export default function OutboundFormModal({
   async function onOk() {
     let values: OutboundFormValues;
     if (activeKey === '2') {
-      const raw = jsonText.trim();
-      if (!raw) return;
-      let parsed: Record<string, unknown>;
-      try {
-        parsed = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        messageApi.error(t('somethingWentWrong'));
+      if (!jsonText.trim()) return;
+      const result = parseJsonObject(jsonText, 'JSON');
+      if (!result.ok) {
+        messageApi.error(result.error);
         return;
       }
-      values = rawOutboundToFormValues(parsed);
+      values = rawOutboundToFormValues(result.value);
       methods.reset(values);
       setFormSession((n) => n + 1);
       setJsonDirty(false);

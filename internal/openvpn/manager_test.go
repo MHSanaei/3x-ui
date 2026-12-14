@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,5 +298,317 @@ func TestAuthenticatedDNSPolicyTracksGenerationAndFamily(t *testing.T) {
 	}
 	if conn, err := adapter.dialGeneration(t.Context(), previous, "udp", server); conn != nil || !errors.Is(err, errNotReady) {
 		t.Fatalf("retired DNS lookup crossed a generation: %v", err)
+	}
+}
+
+func TestManagedOpenVPNRecoveryClassification(t *testing.T) {
+	recoverable := []client.ErrorCode{
+		client.CodeNetwork,
+		client.CodeTimeout,
+		client.CodePeerRestart,
+		client.CodeCapacity,
+	}
+	for _, code := range recoverable {
+		err := &client.Error{Op: "connect", Code: code}
+		if !canRecoverFailure(err) {
+			t.Fatalf("canRecoverFailure(%q) = false, want true", code)
+		}
+	}
+	terminal := []error{
+		nil,
+		errors.New("unclassified error"),
+		errDNSPolicy,
+		client.ErrTunnelCleanup,
+		&client.Error{Op: "connect", Code: client.CodeAuthentication},
+		&client.Error{Op: "connect", Code: client.CodeCertificate},
+		&client.Error{Op: "connect", Code: client.CodeConfig},
+		&client.Error{Op: "run", Code: client.CodePeerStopped},
+		&client.Error{Op: "run", Code: client.CodeProtocol},
+		&client.Error{Op: "run", Code: client.CodeKeyExhausted},
+		&client.Error{Op: "run", Code: client.CodeTunnel},
+		&client.Error{Op: "close", Code: client.CodeCleanup},
+		&client.Error{Op: "run", Code: client.CodeCanceled},
+		&client.Error{Op: "run", Code: client.CodeClosed},
+		errors.Join(&client.Error{Op: "connect", Code: client.CodeNetwork}, &client.Error{Op: "close", Code: client.CodeCleanup}),
+		errors.Join(&client.Error{Op: "run", Code: client.CodeTunnel}, errDNSPolicy),
+		errors.Join(&client.Error{Op: "run", Code: client.CodeNetwork}, client.ErrTunnelCleanup),
+	}
+	for _, err := range terminal {
+		if canRecoverFailure(err) {
+			t.Fatalf("canRecoverFailure(%v) = true, want false", err)
+		}
+	}
+	joinedCleanup := errors.Join(
+		&client.Error{Op: "connect", Code: client.CodeNetwork},
+		&client.Error{Op: "close", Code: client.CodeCleanup},
+	)
+	if got := failureCode(joinedCleanup); got != string(client.CodeCleanup) {
+		t.Fatalf("failureCode(joinedCleanup) = %q, want %q", got, client.CodeCleanup)
+	}
+	joinedTunnelCleanup := errors.Join(
+		&client.Error{Op: "run", Code: client.CodeNetwork},
+		client.ErrTunnelCleanup,
+	)
+	if got := failureCode(joinedTunnelCleanup); got != string(client.CodeCleanup) {
+		t.Fatalf("failureCode(joinedTunnelCleanup) = %q, want %q", got, client.CodeCleanup)
+	}
+}
+
+func TestManagedOpenVPNApplyRecoversTransientAndHoldsTerminalFailures(t *testing.T) {
+	var manager Manager
+	t.Cleanup(manager.Close)
+	base, err := (Settings{Profile: testProfile(t, true), Username: "user", Password: "password"}).clientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Retry = client.RetryPolicy{MaxAttempts: 1, InitialBackoff: time.Millisecond, MaxBackoff: time.Millisecond}
+
+	var transientAttempts, authAttempts, certAttempts, configAttempts, siblingAttempts atomic.Int32
+	transientBlocked := make(chan struct{}, 2)
+	siblingStarted := make(chan struct{}, 2)
+
+	transientCfg := base
+	transientCfg.Dialer = dialFunc(func(ctx context.Context, _, _ string) (transport.PacketConn, error) {
+		if transientAttempts.Add(1) == 1 {
+			return nil, errors.New("connection refused")
+		}
+		select {
+		case transientBlocked <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	terminalSpec := func(counter *atomic.Int32, dialErr error, password string) managedSpec {
+		cfg := base
+		cfg.Dialer = dialFunc(func(context.Context, string, string) (transport.PacketConn, error) {
+			counter.Add(1)
+			return nil, dialErr
+		})
+		return managedSpec{config: cfg, password: password}
+	}
+
+	siblingCfg := base
+	siblingCfg.Dialer = dialFunc(func(ctx context.Context, _, _ string) (transport.PacketConn, error) {
+		siblingAttempts.Add(1)
+		select {
+		case siblingStarted <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	plan := &Plan{specs: map[string]managedSpec{
+		"transient": {config: transientCfg, password: "pw-transient"},
+		"bad-auth":  terminalSpec(&authAttempts, transport.ErrProxyAuthentication, "pw-auth"),
+		"bad-cert":  terminalSpec(&certAttempts, transport.ErrPeerCertificate, "pw-cert"),
+		"bad-cfg":   terminalSpec(&configAttempts, transport.ErrUnsupportedNetwork, "pw-cfg"),
+		"sibling":   {config: siblingCfg, password: "pw-sibling"},
+	}}
+
+	manager.Apply(plan)
+	select {
+	case <-siblingStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sibling runtime did not start")
+	}
+
+	waitExited := func(tag string) *managedInstance {
+		t.Helper()
+		manager.mu.Lock()
+		inst := manager.live[tag]
+		manager.mu.Unlock()
+		if inst == nil {
+			t.Fatalf("missing instance for %q", tag)
+		}
+		select {
+		case <-inst.done:
+			return inst
+		case <-time.After(2 * time.Second):
+			t.Fatalf("instance %q did not exit", tag)
+			return nil
+		}
+	}
+
+	firstTransient := waitExited("transient")
+	firstAuth := waitExited("bad-auth")
+	firstCert := waitExited("bad-cert")
+	firstCfg := waitExited("bad-cfg")
+	manager.mu.Lock()
+	siblingInst := manager.live["sibling"]
+	manager.mu.Unlock()
+
+	// Retry-budget exhaustion stays stopped until reconciliation rather than spinning a background loop.
+	if got := manager.Statuses()["transient"]; got.State != "error" || got.Error != string(client.CodeNetwork) {
+		t.Fatalf("transient status = %+v, want network error", got)
+	}
+	if transientAttempts.Load() != 1 {
+		t.Fatalf("transient attempts before reconcile = %d, want 1", transientAttempts.Load())
+	}
+
+	// Reconciling the same plan recovers the transient failure, preserves sibling, and keeps terminal failures stopped.
+	manager.Apply(plan)
+	select {
+	case <-transientBlocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconciling did not recover exited transient runtime")
+	}
+	manager.mu.Lock()
+	recoveredTransient := manager.live["transient"]
+	keptAuth := manager.live["bad-auth"]
+	keptCert := manager.live["bad-cert"]
+	keptCfg := manager.live["bad-cfg"]
+	keptSibling := manager.live["sibling"]
+	manager.mu.Unlock()
+
+	if recoveredTransient == firstTransient {
+		t.Fatal("Apply retained the exited transient instance instead of starting a replacement")
+	}
+	if keptSibling != siblingInst || siblingAttempts.Load() != 1 {
+		t.Fatalf("unrelated sibling was disrupted: same=%v attempts=%d", keptSibling == siblingInst, siblingAttempts.Load())
+	}
+	if keptAuth != firstAuth || authAttempts.Load() != 1 {
+		t.Fatalf("terminal auth failure was retried by Apply: attempts=%d", authAttempts.Load())
+	}
+	if keptCert != firstCert || certAttempts.Load() != 1 {
+		t.Fatalf("terminal cert failure was retried by Apply: attempts=%d", certAttempts.Load())
+	}
+	if keptCfg != firstCfg || configAttempts.Load() != 1 {
+		t.Fatalf("terminal config failure was retried by Apply: attempts=%d", configAttempts.Load())
+	}
+
+	// An unchanged running recovered instance stays preserved on a subsequent Apply.
+	manager.Apply(plan)
+	manager.mu.Lock()
+	stillRecovered := manager.live["transient"]
+	manager.mu.Unlock()
+	if stillRecovered != recoveredTransient || transientAttempts.Load() != 2 {
+		t.Fatalf("idempotent Apply replaced running recovered instance: attempts=%d", transientAttempts.Load())
+	}
+
+	// Explicit Reconnect overrides a terminal failure without touching siblings.
+	if err := manager.Reconnect("bad-auth"); err != nil {
+		t.Fatal(err)
+	}
+	waitExited("bad-auth")
+	if authAttempts.Load() != 2 {
+		t.Fatalf("explicit Reconnect did not retry terminal auth instance: attempts=%d", authAttempts.Load())
+	}
+	if siblingAttempts.Load() != 1 {
+		t.Fatalf("explicit Reconnect disturbed sibling: attempts=%d", siblingAttempts.Load())
+	}
+
+	// Changing a terminal outbound's config replaces it via Apply.
+	plan.specs["bad-cert"] = terminalSpec(&certAttempts, transport.ErrPeerCertificate, "pw-cert-updated")
+	manager.Apply(plan)
+	waitExited("bad-cert")
+	if certAttempts.Load() != 2 {
+		t.Fatalf("updated terminal config did not restart instance: attempts=%d", certAttempts.Load())
+	}
+
+	// Removal and shutdown cancel, join, and clear all remaining runtimes.
+	manager.Apply(&Plan{specs: map[string]managedSpec{"sibling": plan.specs["sibling"]}})
+	select {
+	case <-recoveredTransient.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("removed recovered instance did not stop")
+	}
+	manager.Close()
+	select {
+	case <-siblingInst.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not stop remaining sibling instance")
+	}
+}
+
+func TestManagedOpenVPNCandidateReleaseOwnership(t *testing.T) {
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "1")
+	var manager Manager
+	t.Cleanup(manager.Close)
+	entry := configuredOutbound{Tag: "vpn", Protocol: Protocol, Settings: Settings{
+		Profile: testProfile(t, true), Username: "fixture", Password: "secret",
+	}}
+	raw, err := json.Marshal([]configuredOutbound{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Initial abandoned candidate must release its loopback listener cleanly.
+	_, abandoned, err := manager.Transform(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	opened := manager.listener != nil
+	manager.mu.Unlock()
+	if !opened {
+		t.Fatal("Transform did not open loopback listener for active candidate")
+	}
+	manager.Release(abandoned)
+	manager.mu.Lock()
+	stillOpen := manager.listener != nil
+	remainingCandidates := len(manager.candidates)
+	manager.mu.Unlock()
+	if stillOpen || remainingCandidates != 0 {
+		t.Fatalf("abandoned candidate leaked listener=%v candidates=%d", stillOpen, remainingCandidates)
+	}
+	// Release is idempotent and handles nil.
+	manager.Release(abandoned)
+	manager.Release(nil)
+
+	// Overlapping candidates keep the listener open until all unapplied candidates are released.
+	_, firstCandidate, err := manager.Transform(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secondCandidate, err := manager.Transform(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Release(firstCandidate)
+	manager.mu.Lock()
+	openForSecond := manager.listener != nil
+	manager.mu.Unlock()
+	if !openForSecond {
+		t.Fatal("releasing first candidate closed listener still owned by second candidate")
+	}
+
+	// Applying a candidate promotes listener ownership to live runtimes; later Release is a no-op.
+	manager.Apply(secondCandidate)
+	manager.Release(secondCandidate)
+	manager.mu.Lock()
+	appliedListener := manager.listener
+	manager.mu.Unlock()
+	if appliedListener == nil {
+		t.Fatal("Release after Apply closed applied listener")
+	}
+
+	// A rejected later candidate must not close the listener owned by the applied plan.
+	_, rejectedCandidate, err := manager.Transform(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Release(rejectedCandidate)
+	manager.mu.Lock()
+	preservedListener := manager.listener
+	manager.mu.Unlock()
+	if preservedListener != appliedListener {
+		t.Fatal("releasing abandoned candidate disturbed applied listener")
+	}
+
+	// Explicit Close releases both live runtimes and pending candidate claims.
+	_, beforeClose, err := manager.Transform(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Close()
+	manager.Release(beforeClose)
+	manager.mu.Lock()
+	leakedAfterClose := manager.listener != nil || len(manager.live) != 0 || len(manager.candidates) != 0
+	manager.mu.Unlock()
+	if leakedAfterClose {
+		t.Fatal("Close left OpenVPN resources behind")
 	}
 }

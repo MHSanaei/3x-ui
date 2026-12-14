@@ -531,7 +531,7 @@ func (s *XrayService) getXrayConfig(db *gorm.DB, requireComplete bool) (*xray.Co
 	return s.buildXrayConfig(db, requireComplete, false)
 }
 
-func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVPN bool) (*xray.Config, error) {
+func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVPN bool) (_ *xray.Config, retErr error) {
 	if ctx := db.Statement.Context; ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -832,6 +832,11 @@ func (s *XrayService) buildXrayConfig(db *gorm.DB, requireComplete, redactOpenVP
 		if err != nil {
 			return nil, err
 		}
+		defer func() {
+			if retErr != nil {
+				panelOpenVPN.Release(plan)
+			}
+		}()
 		xrayConfig.OutboundConfigs = json_util.RawMessage(managed)
 		xrayConfig.OpenVPN = plan
 	}
@@ -2164,6 +2169,19 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		origin == XrayOriginInboundMoveCompleted || origin == XrayOriginDatabaseRestore
 	recoveryAllowed := !requiresCutoff
 	pending := xrayState.pendingRecovery()
+	hadPendingRecovery := pending != nil
+	var builtOpenVPN *openvpn.Plan
+	stoppedCore := false
+	defer func() {
+		if builtOpenVPN != nil {
+			panelOpenVPN.Release(builtOpenVPN)
+		}
+		if (stoppedCore || hadPendingRecovery) && xrayState.pendingRecovery() == nil && !xrayState.hasUnreapedChild() {
+			if p := currentXrayProcess(); p == nil || !p.IsRunning() {
+				panelOpenVPN.Apply(nil)
+			}
+		}
+	}()
 	if pending != nil && (!recoveryAllowed || pending.generation != generation || s.IsXrayRunning()) {
 		xrayState.setPendingRecovery(nil)
 		pending = nil
@@ -2191,6 +2209,9 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		}
 		applySeq = xrayApplySeq.Add(1)
 		xrayConfig, err = s.GetXrayConfig()
+		if err == nil && xrayConfig != nil {
+			builtOpenVPN = xrayConfig.OpenVPN
+		}
 	}
 	if err != nil {
 		if previous != nil && previous.IsRunning() {
@@ -2199,6 +2220,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			if xrayState.hotStateUnconfirmed() || requiresCutoff {
 				exited, stopErr := s.stopAndCheckCoreExit(previous)
 				if exited {
+					stoppedCore = true
 					event.NewPID, event.StopResult = 0, "stopped"
 					xrayState.clearRevocationUpTo(buildRevocationGen)
 				} else {
@@ -2288,6 +2310,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			return errors.Join(err, stopErr)
 		}
 		event.NewPID, event.StopResult = 0, "stopped"
+		stoppedCore = true
 		reason := "candidate rejected; previous Xray handlers could not be kept safely"
 		if !unconfirmed && requiresCutoff {
 			reason = "candidate rejected; a required session cutoff stopped the previous Xray process"
@@ -2318,6 +2341,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			return ErrXrayNotRunning
 		}
 		logger.Debug("It does not need to restart Xray")
+		panelOpenVPN.Apply(xrayConfig.OpenVPN)
 		return repairUnavailableTuicRelays(process, xrayConfig)
 	}
 
@@ -2406,6 +2430,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			event.Event, event.Reason = "restart_failed", "stop_failed"
 			return stopErr
 		}
+		stoppedCore = true
 		switch {
 		case stopErr == nil:
 			event.StopResult = "stopped"
@@ -2720,6 +2745,7 @@ func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config,
 			return hotFailed, err
 		}
 		process.SetConfig(newCfg)
+		panelOpenVPN.Apply(newCfg.OpenVPN)
 		persistHotConfig(process)
 		return hotApplied, nil
 	}

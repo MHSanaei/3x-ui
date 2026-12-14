@@ -25,6 +25,7 @@ import type { XraySettingsValue } from '@/hooks/useXraySetting';
 import { XRAY_ROUTE_PATHS } from '@/routes/panelRoutes';
 import AppSidebar from '@/layouts/AppSidebar';
 import { JsonEditor } from '@/components/form';
+import { parseJsonObject } from '@/lib/xray/json-error';
 import { setMessageInstance } from '@/utils/messageBus';
 
 import { BasicsTab } from './basics';
@@ -207,10 +208,9 @@ export default function XrayPage() {
   }
 
   function onSaveAll() {
-    try {
-      JSON.parse(xraySetting);
-    } catch {
-      messageApi.error(t('somethingWentWrong'));
+    const parsed = parseJsonObject(xraySetting, 'Advanced JSON');
+    if (!parsed.ok) {
+      messageApi.error(parsed.error);
       navigate('/xray#advanced');
       return;
     }

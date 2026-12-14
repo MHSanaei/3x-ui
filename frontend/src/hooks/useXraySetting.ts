@@ -27,6 +27,19 @@ function normalizeOutboundTestUrl(url: string) {
   return url || DEFAULT_TEST_URL;
 }
 
+function hasActiveOpenVPNOutbound(outbounds: unknown): boolean {
+  if (!Array.isArray(outbounds)) return false;
+  return outbounds.some((outbound) => {
+    if (!isOutboundProtocol(outbound, 'openvpn')) return false;
+    const settings = (outbound as { settings?: unknown }).settings;
+    return !(
+      settings != null &&
+      typeof settings === 'object' &&
+      (settings as { disabled?: unknown }).disabled === true
+    );
+  });
+}
+
 // The core lowercases a protocol id and a transport name before resolving
 // either, so "WireGuard"/"KCP" still build a UDP handler a TCP dial misreports.
 export function isUdpOutbound(outbound: unknown): boolean {
@@ -149,8 +162,10 @@ export function useXraySetting(): UseXraySettingResult {
     queryFn: fetchOutboundsTraffic,
     staleTime: Infinity,
   });
+  const hasConfiguredOpenVPN = hasActiveOpenVPNOutbound(configQuery.data?.xraySetting?.outbounds);
   const openvpnStatusActive = Boolean(
-    configQuery.data?.openvpnEnabled && Object.keys(configQuery.data.openvpnStatuses ?? {}).length,
+    configQuery.data?.openvpnEnabled &&
+    (hasConfiguredOpenVPN || Object.keys(configQuery.data.openvpnStatuses ?? {}).length > 0),
   );
   const openvpnStatusQuery = useQuery({
     queryKey: keys.xray.openvpnStatus(),
@@ -160,7 +175,14 @@ export function useXraySetting(): UseXraySettingResult {
       return parseMsg(msg, OpenVPNStatusMapSchema, 'xray/openvpnStatus', { strict: true }).obj;
     },
     enabled: openvpnStatusActive,
-    refetchInterval: 5000,
+    refetchInterval: (query) => {
+      if (hasConfiguredOpenVPN) return 5000;
+      const live =
+        query.state.dataUpdatedAt >= configQuery.dataUpdatedAt && query.state.data != null
+          ? query.state.data
+          : configQuery.data?.openvpnStatuses;
+      return Object.keys(live ?? {}).length > 0 ? 5000 : false;
+    },
   });
 
   const [xraySetting, setXraySettingState] = useState('');
@@ -538,7 +560,8 @@ export function useXraySetting(): UseXraySettingResult {
       openvpnEnabled: config?.openvpnEnabled ?? false,
       openvpnStatuses: !openvpnStatusActive
         ? config?.openvpnStatuses
-        : openvpnStatusQuery.dataUpdatedAt >= configQuery.dataUpdatedAt && openvpnStatusQuery.data
+        : openvpnStatusQuery.dataUpdatedAt >= configQuery.dataUpdatedAt &&
+            openvpnStatusQuery.data != null
           ? openvpnStatusQuery.data
           : config?.openvpnStatuses,
       outboundsTraffic,
