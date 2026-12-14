@@ -3178,7 +3178,7 @@
   },
   "unsavedChanges": {
     "title": "Unsaved changes",
-    "description": "You have unsaved changes. Leave this page and discard them?",
+    "discardMessage": "You have unsaved changes. Leave this page and discard them?",
     "leave": "Leave"
   }
 }

@@ -41,7 +41,7 @@ export function useUnsavedChangesGuard({
       let active = true;
       const instance = modal.confirm({
         title: t('unsavedChanges.title'),
-        content: t('unsavedChanges.description'),
+        content: t('unsavedChanges.discardMessage'),
         okText: t('unsavedChanges.leave'),
         okButtonProps: { danger: true },
         cancelText: t('cancel'),

@@ -3178,7 +3178,7 @@
   },
   "unsavedChanges": {
     "title": "Alterações não salvas",
-    "description": "Você tem alterações não salvas. Sair desta página e descartá-las?",
+    "discardMessage": "Você tem alterações não salvas. Sair desta página e descartá-las?",
     "leave": "Sair"
   }
 }

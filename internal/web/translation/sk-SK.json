@@ -3178,7 +3178,7 @@
   },
   "unsavedChanges": {
     "title": "Neuložené zmeny",
-    "description": "Máte neuložené zmeny. Opustiť túto stránku a zahodiť ich?",
+    "discardMessage": "Máte neuložené zmeny. Opustiť túto stránku a zahodiť ich?",
     "leave": "Opustiť"
   }
 }

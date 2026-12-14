@@ -3178,7 +3178,7 @@
   },
   "unsavedChanges": {
     "title": "Thay đổi chưa lưu",
-    "description": "Bạn có thay đổi chưa được lưu. Rời khỏi trang này và hủy bỏ chúng?",
+    "discardMessage": "Bạn có thay đổi chưa được lưu. Rời khỏi trang này và hủy bỏ chúng?",
     "leave": "Rời khỏi"
   }
 }
