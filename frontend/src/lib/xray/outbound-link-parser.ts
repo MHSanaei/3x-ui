@@ -516,6 +516,15 @@ function decodeRemark(url: URL): string {
   }
 }
 
+// URL.username stays percent-encoded, unlike Go's User.Username() the backend import uses.
+function decodeUserinfo(url: URL): string {
+  try {
+    return decodeURIComponent(url.username);
+  } catch {
+    return url.username;
+  }
+}
+
 export function parseVmessLink(link: string): Raw | null {
   if (!link.startsWith('vmess://')) return null;
   try {
@@ -626,7 +635,7 @@ function parseUrlLink(link: string, expectedProto: string): URL | null {
 export function parseVlessLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'vless');
   if (!url) return null;
-  const id = url.username;
+  const id = decodeUserinfo(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
@@ -653,7 +662,7 @@ export function parseVlessLink(link: string): Raw | null {
 export function parseTrojanLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'trojan');
   if (!url) return null;
-  const password = url.username;
+  const password = decodeUserinfo(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
@@ -764,7 +773,7 @@ export function parseHysteria2Link(link: string): Raw | null {
   // network branch is the dedicated 'hysteria' transport — the modal's
   // newStreamSlice('hysteria') initializer fills in receive-window
   // defaults; we override the user-set fields here.
-  const auth = url.username;
+  const auth = decodeUserinfo(url);
   const address = url.hostname;
   const port = Number(url.port) || 443;
   const params = url.searchParams;
@@ -825,12 +834,7 @@ function masqueLinkHeaders(raw: string): Record<string, string> | null {
 export function parseMasqueLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'masque');
   if (!url) return null;
-  let privateKey: string;
-  try {
-    privateKey = decodeURIComponent(url.username);
-  } catch {
-    privateKey = url.username;
-  }
+  const privateKey = decodeUserinfo(url);
   // v2rayNG reads a query "+" as a literal plus, and WARP keys are base64.
   const params = new URLSearchParams(url.search.replace(/\+/g, '%2B'));
   const publicKey = params.get('publickey') ?? '';
@@ -889,12 +893,7 @@ function firstParam(params: URLSearchParams, ...keys: string[]): string | null {
 export function parseWireguardLink(link: string): Raw | null {
   const url = parseUrlLink(link, 'wireguard') ?? parseUrlLink(link, 'wg');
   if (!url) return null;
-  let secretKey: string;
-  try {
-    secretKey = decodeURIComponent(url.username);
-  } catch {
-    secretKey = url.username;
-  }
+  const secretKey = decodeUserinfo(url);
   const params = url.searchParams;
   const host = url.hostname;
   const port = url.port;

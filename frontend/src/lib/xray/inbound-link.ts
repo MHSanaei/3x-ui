@@ -580,9 +580,9 @@ export function genVlessLink(input: GenVlessLinkInput): string {
   }
 
   pinUnsafeFingerprintForCipherSuites(params);
-  const url = new URL(
-    `vless://${applyVlessRoute(clientId, externalProxy?.vlessRoute)}@${formatUrlHost(address)}:${port}`,
-  );
+  const url = new URL(`vless://${formatUrlHost(address)}:${port}`);
+  // The setter escapes the WHATWG userinfo set, the one internal/sub's encodeLinkUserinfo mirrors.
+  url.username = applyVlessRoute(clientId, externalProxy?.vlessRoute);
   for (const [key, value] of params) url.searchParams.set(key, value);
   url.hash = encodeURIComponent(remark);
   return url.toString();
@@ -938,7 +938,9 @@ export function genHysteriaLink(input: GenHysteriaLinkInput): string {
     params.set('mport', hopPorts);
   }
 
-  const url = new URL(`${scheme}://${clientAuth}@${formatUrlHost(address)}:${port}`);
+  const url = new URL(
+    `${scheme}://${encodeURIComponent(clientAuth)}@${formatUrlHost(address)}:${port}`,
+  );
   for (const [key, value] of params) url.searchParams.set(key, value);
   url.hash = encodeURIComponent(remark);
   return url.toString();
