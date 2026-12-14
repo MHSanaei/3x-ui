@@ -48,15 +48,77 @@
   color: var(--ant-color-error);
 }
 
-.online-dot {
+.online-dot,
+.xray-error-dot {
+  position: relative;
   display: inline-block;
   width: 7px;
   height: 7px;
+  flex-shrink: 0;
   border-radius: 50%;
   margin-inline-end: 5px;
   vertical-align: middle;
+  animation: status-dot-pulse 1.1s ease-in-out infinite;
+}
+
+.online-dot {
   background: var(--ant-color-success);
-  animation: online-blink 1.1s ease-in-out infinite;
+}
+
+/* Purple indicator for nodes that are reachable via the panel API (status=online)
+   but have Xray core in "error" or "stop" state. This is the new "xray failed on node"
+   monitoring state. */
+.xray-error-dot {
+  background: #722ed1;
+}
+
+/* The expanding halo is a pseudo-element animated with opacity and
+   transform only. Both are handled by the compositor, so the animation no
+   longer repaints the page on every frame. The previous keyframes animated
+   box-shadow, which is paint-bound: with one animation per online client
+   the clients table could burn most of a CPU core (see #7525). */
+.online-dot::after,
+.xray-error-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+  pointer-events: none;
+  /* Invisible unless the keyframes drive it: with the animation disabled
+     (prefers-reduced-motion) the halo must not render at all. */
+  opacity: 0;
+  animation: status-dot-halo 1.1s ease-in-out infinite;
+}
+
+@keyframes status-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes status-dot-halo {
+  0% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .online-dot,
+  .online-dot::after,
+  .xray-error-dot,
+  .xray-error-dot::after {
+    animation: none;
+  }
 }
 
 /* For Tags that carry a status dot: inline layout aligns the dot to
@@ -65,54 +127,4 @@
 .dot-tag {
   display: inline-flex;
   align-items: center;
-}
-
-@keyframes online-blink {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 0 0 rgba(82, 196, 26, 0.55);
-  }
-  50% {
-    opacity: 0.35;
-    box-shadow: 0 0 0 4px rgba(82, 196, 26, 0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .online-dot {
-    animation: none;
-  }
-}
-
-/* Purple indicator for nodes that are reachable via the panel API (status=online)
-   but have Xray core in "error" or "stop" state. This is the new "xray failed on node"
-   monitoring state. */
-.xray-error-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  margin-inline-end: 5px;
-  vertical-align: middle;
-  background: #722ed1;
-  animation: xray-error-blink 1.1s ease-in-out infinite;
-}
-
-@keyframes xray-error-blink {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 0 0 rgba(114, 46, 209, 0.55);
-  }
-  50% {
-    opacity: 0.35;
-    box-shadow: 0 0 0 4px rgba(114, 46, 209, 0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .xray-error-dot {
-    animation: none;
-  }
 }

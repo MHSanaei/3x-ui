@@ -1087,6 +1087,10 @@ type ClientRecord struct {
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
 	// The node whose merge orphaned the record: only that node may take it back.
 	SyncOrphanedBy int `json:"-" gorm:"column:sync_orphaned_by;default:0"`
+	// Receiver-side upstream ownership provenance for conditional replica retirement.
+	// Empty on all historical pre-upgrade rows and never backfilled by assumption.
+	ReplicaOwnerGuid  string `json:"-" gorm:"column:replica_owner_guid;not null;default:'';index:idx_clients_replica_owner"`
+	ReplicaProvenance string `json:"-" gorm:"column:replica_provenance;not null;default:''"`
 }
 
 func (ClientRecord) TableName() string { return "clients" }

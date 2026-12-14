@@ -92,6 +92,8 @@ func allModels() []any {
 		&model.ClientGlobalTraffic{},
 		&model.NodePendingReset{},
 		&model.NodePendingClientDelete{},
+		&model.NodeClientReplica{},
+		&model.NodePendingReplicaRetirement{},
 		&model.NodePendingDepletion{},
 		&model.OutboundSubscription{},
 		&model.SubBalancer{},

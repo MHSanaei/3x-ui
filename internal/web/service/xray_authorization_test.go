@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -54,12 +55,13 @@ func startAuthorizationCore(t *testing.T, cfg *xray.Config) *xray.Process {
 	if err := process.Start(); err != nil {
 		t.Fatalf("start fake core: %v", err)
 	}
+	t.Cleanup(func() { _ = process.Stop() })
+	waitForTestProcessAPIPort(t, process, process.GetAPIPort())
 	restore := SetXrayProcessForTest(process)
 	t.Cleanup(func() {
 		if current := XrayProcess(); current != nil {
 			_ = current.Stop()
 		}
-		_ = process.Stop()
 		restore()
 		xrayState.holdBack("")
 	})
@@ -227,7 +229,7 @@ func TestRejectedCandidateStopsCoreWithReaddedAuthorization(t *testing.T) {
 					user["id"] = rotationNewID
 				}
 				ib := &model.Inbound{Tag: inbound.Tag, Protocol: proto}
-				prior.InboundConfigs = append(prior.InboundConfigs, xray.InboundConfig{Tag: "api", Port: startAuthorizationHandler(t, changed)})
+				prior.InboundConfigs = append(prior.InboundConfigs, xray.InboundConfig{Tag: "api", Port: startAuthorizationHandler(t, changed, inbound.Port)})
 				before := startAuthorizationCore(t, prior)
 				if err := (&SettingService{}).SetRestartXrayOnClientDisable(false); err != nil {
 					t.Fatal(err)
@@ -258,7 +260,19 @@ func TestRejectedCandidateStopsCoreWithReaddedAuthorization(t *testing.T) {
 	}
 }
 
-func startAuthorizationHandler(t *testing.T, ambiguousAdd bool) int {
+func freeDistinctLoopbackPort(t *testing.T, exclude ...int) int {
+	t.Helper()
+	for range 32 {
+		port := freeLoopbackPort(t)
+		if !slices.Contains(exclude, port) {
+			return port
+		}
+	}
+	t.Fatalf("failed to allocate loopback port distinct from %v", exclude)
+	return 0
+}
+
+func startAuthorizationHandler(t *testing.T, ambiguousAdd bool, excludePorts ...int) int {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -292,7 +306,8 @@ func startAuthorizationHandler(t *testing.T, ambiguousAdd bool) int {
 	command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
 	go func() { _ = core.Serve(listener) }()
 	t.Cleanup(core.Stop)
-	return listener.Addr().(*net.TCPAddr).Port
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+	return freeDistinctLoopbackPort(t, append(excludePorts, listener.Addr().(*net.TCPAddr).Port)...)
 }
 
 func TestRejectedCandidateKeepsCoreForAnEquivalentHandlerRename(t *testing.T) {

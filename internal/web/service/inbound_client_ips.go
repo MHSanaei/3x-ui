@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -399,20 +402,68 @@ func (s *InboundService) PruneStaleClientIps() error {
 	return pruneStaleNodeClientIps(cutoff)
 }
 
-// nodeAttachedEmails is every client linked to one of the node's inbounds here: what a
-// node reports about any other client (online state, source IPs) is not its to report.
-func nodeAttachedEmails(db *gorm.DB, nodeID int) (map[string]struct{}, error) {
-	var emails []string
-	err := db.Table("clients").
-		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
-		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
-		Where("inbounds.node_id = ?", nodeID).
-		Distinct().Pluck("clients.email", &emails).Error
+func isPostgresText(s string) bool {
+	return strings.IndexByte(s, 0) < 0 && utf8.ValidString(s)
+}
+
+// nodeAttachedEmailSubset checks exact reported identities in one statement.
+func nodeAttachedEmailSubset(db *gorm.DB, nodeID int, candidates []string) (map[string]struct{}, error) {
+	if len(candidates) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	postgres := db.Name() == database.DialectPostgres
+	wanted := make(map[string]struct{}, len(candidates))
+	binarySQLite := false
+	for _, email := range candidates {
+		if !isPostgresText(email) {
+			// PostgreSQL text cannot contain these bytes; SQLite may already store them.
+			if postgres {
+				continue
+			}
+			binarySQLite = true
+		}
+		wanted[email] = struct{}{}
+	}
+	if len(wanted) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	emails := make([]string, 0, len(wanted))
+	for email := range wanted {
+		if binarySQLite {
+			email = hex.EncodeToString([]byte(email))
+		}
+		emails = append(emails, email)
+	}
+	encoded, err := json.Marshal(emails)
+	if err != nil {
+		return nil, err
+	}
+	source := "SELECT value FROM json_each(?)"
+	switch {
+	case postgres:
+		source = "SELECT value FROM json_array_elements_text(CAST(? AS json))"
+	case binarySQLite:
+		source = "SELECT CAST(unhex(value) AS TEXT) FROM json_each(?)"
+	}
+	emails = emails[:0]
+	err = db.Table("clients").
+		Where("clients.email IN ("+source+")", string(encoded)).
+		Where(`EXISTS (
+			SELECT 1 FROM client_inbounds
+			JOIN inbounds ON inbounds.id = client_inbounds.inbound_id
+			WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = ?
+		)`, nodeID).
+		Pluck("clients.email", &emails).Error
+	if err != nil {
+		return nil, err
+	}
 	attached := make(map[string]struct{}, len(emails))
 	for _, email := range emails {
-		attached[email] = struct{}{}
+		if _, exact := wanted[email]; exact {
+			attached[email] = struct{}{}
+		}
 	}
-	return attached, err
+	return attached, nil
 }
 
 // MergeNodeClientIps merges one node's flat client-IP report, cut to the node's clients.
@@ -458,7 +509,7 @@ func mergeNodeClientIps(ctx context.Context, reporter *model.Node, nodeID int, r
 	if len(kept) == 0 {
 		return nil
 	}
-	return mergeInboundClientIps(db, reporter, &flatNodeIPScope{nodeID: nodeID, bound: bound}, kept)
+	return mergeInboundClientIps(db, reporter, &flatNodeIPScope{nodeID: nodeID, bound: bound, lockReporter: reporter != nil}, kept)
 }
 
 type flatNodeIPMembership struct {
@@ -467,8 +518,9 @@ type flatNodeIPMembership struct {
 }
 
 type flatNodeIPScope struct {
-	nodeID int
-	bound  map[string][]flatNodeIPMembership
+	nodeID       int
+	bound        map[string][]flatNodeIPMembership
+	lockReporter bool
 }
 
 func flatNodeIPBindings(db *gorm.DB, nodeID int, emails []string, lock bool) (map[string][]flatNodeIPMembership, error) {
@@ -522,15 +574,27 @@ func (s *flatNodeIPScope) qualify(tx *gorm.DB, emails []string, previous map[str
 	if err != nil {
 		return nil, err
 	}
-	// An absent IP row cannot block a concurrent delete. Protect only insert
-	// candidates with parent and link locks. Skip an in-flight mutation's locks
-	// so it can finish even when this transaction already holds a flat IP row.
-	inserts, err := flatNodeIPBindings(tx, s.nodeID, missing, true)
-	if err != nil {
-		return nil, err
+	lockMissing := len(missing) > 0
+	if lockMissing && s.lockReporter && tx.Name() == database.DialectPostgres {
+		// Try locking the node first so missing-row locks never invert with merges (#7534).
+		var lockedNodeID int
+		if err := tx.Model(&model.Node{}).Select("id").Where("id = ?", s.nodeID).
+			Clauses(clause.Locking{Strength: "SHARE", Options: "SKIP LOCKED"}).
+			Scan(&lockedNodeID).Error; err != nil {
+			return nil, err
+		}
+		lockMissing = lockedNodeID == s.nodeID
 	}
-	for email, links := range inserts {
-		current[email] = links
+	if lockMissing {
+		// An absent IP row cannot block a concurrent delete. Protect only insert
+		// candidates with parent and link locks, skipping in-flight mutations.
+		inserts, err := flatNodeIPBindings(tx, s.nodeID, missing, true)
+		if err != nil {
+			return nil, err
+		}
+		for email, links := range inserts {
+			current[email] = links
+		}
 	}
 	eligible := make(map[string]bool, len(current))
 	for email, links := range current {

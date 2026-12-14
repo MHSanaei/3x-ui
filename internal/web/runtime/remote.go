@@ -71,6 +71,12 @@ var ErrNodeDeleteBindingMismatch = errors.New("receiver identity differs from th
 // ErrMigratedDeleteNeedsBoundPeer prevents unguarded replay of a pre-upgrade queue entry.
 var ErrMigratedDeleteNeedsBoundPeer = errors.New("migrated client deletion needs a binding-capable receiver; upgrade the node to verify or recover it")
 
+// ErrDepletionDesiredStatePending marks a receiver response that requested disables are still active.
+var ErrDepletionDesiredStatePending = errors.New("receiver depletion desired state is pending")
+
+// ErrDepletionReceiverBusy marks a receiver response rejecting a concurrent or contended cutoff.
+var ErrDepletionReceiverBusy = errors.New("receiver depletion cutoff is busy")
+
 // readCappedBody reads all of r but rejects bodies larger than limit, returning
 // errRemoteResponseTooLarge. It reads at most limit+1 bytes so a body of exactly
 // limit is accepted and the first oversize byte is detected without buffering
@@ -156,9 +162,13 @@ type Remote struct {
 	snapshotGeneration        uint64
 	snapshotUnsupportedUntil  time.Time
 	snapshotBudgetSteps       atomic.Uint32
-	snapshotFastSuccesses     uint8
-	snapshotStructure         *NodeSnapshotStructure
-	snapshotClients           map[int]snapshotClientIdentity
+	// snapshotBudgetLearned: a full response has sized the window since the last reset.
+	// snapshotBudgetBase is the caller's normal window that the steps are counted from.
+	snapshotBudgetLearned atomic.Bool
+	snapshotBudgetBase    atomic.Int64
+	snapshotFastSuccesses uint8
+	snapshotStructure     *NodeSnapshotStructure
+	snapshotClients       map[int]snapshotClientIdentity
 	// nodeCaps is nil until the first response, even if that response advertises no capabilities.
 	nodeCaps []string
 
@@ -229,7 +239,7 @@ func (r *Remote) inboundConfigLimit() int {
 func (r *Remote) recordCapsLocked(caps []string, configLimit int) {
 	if slices.Contains(caps, wirecodec.CapTrafficSnapshot) != slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot) {
 		r.snapshotEpochs.capability++
-		r.snapshotBudgetSteps.Store(0)
+		r.forgetSnapshotBudget()
 	}
 	r.nodeCaps = caps
 	r.supportsZstd = slices.Contains(caps, wirecodec.CapZstd)
@@ -482,6 +492,9 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set(wirecodec.MasterPushHeader, "1")
+	if guid := currentMasterGuid(); guid != "" {
+		req.Header.Set(wirecodec.MasterGuidHeader, guid)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -910,13 +923,23 @@ func (r *Remote) forgetInbound(tag string, forgetRetry bool) {
 // AdoptInboundAlias records a deployed alias without mutating either panel.
 // The runtime association is rediscovered after a master restart.
 func (r *Remote) AdoptInboundAlias(ib *model.Inbound, remote RemoteInboundOption) {
-	state := stampPushedInbound(ib, r.node.Id)
+	r.mu.RLock()
+	established := r.adoptedAliases[ib.Tag] == remote.Tag
+	r.mu.RUnlock()
+	// Only a new association accepts the node's deployed payload as the desired
+	// one; re-stamping an established alias would hide every later master edit.
+	var adopted pushedInboundState
+	if !established {
+		adopted = stampPushedInbound(ib, r.node.Id)
+	}
 	r.mu.Lock()
 	r.remoteIDByTag[remote.Tag] = remote.Id
 	r.remoteIDByTag[ib.Tag] = remote.Id
 	r.adoptedAliases[ib.Tag] = remote.Tag
 	r.catalogVersion++
-	r.pushedFP[ib.Tag] = state
+	if !established {
+		r.pushedFP[ib.Tag] = adopted
+	}
 	r.mu.Unlock()
 }
 
@@ -1264,11 +1287,26 @@ func (r *Remote) SupportsDepletionCutoff(ctx context.Context, recheckLegacy bool
 // ConfirmDepletionCutoff uses a separate route so a downgraded peer cannot
 // interpret a retry as an unconditional restart.
 func (r *Remote) ConfirmDepletionCutoff(ctx context.Context, guid string, emails []string) error {
-	_, err := r.doRequest(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
+	env, err := r.doRequest(ctx, http.MethodPost, "panel/api/server/dropDepletedSessions", struct {
 		Guid   string   `json:"guid"`
 		Emails []string `json:"emails"`
 	}{Guid: guid, Emails: emails}, true)
-	return err
+	if err != nil {
+		var apiErr *remoteAPIError
+		if errors.As(err, &apiErr) && env != nil {
+			switch env.Code {
+			case wirecodec.DepletionDesiredStatePendingCode:
+				return fmt.Errorf("%w: %w", ErrDepletionDesiredStatePending, err)
+			case wirecodec.DepletionReceiverBusyCode:
+				return fmt.Errorf("%w: %w", ErrDepletionReceiverBusy, err)
+			}
+		}
+		return err
+	}
+	if env != nil && env.Code != "" {
+		return &remoteAPIError{msg: "unexpected depletion cutoff code: " + env.Code}
+	}
+	return nil
 }
 
 // TryLegacyDepletionCutoff forces one whole-core cutoff for unupgraded receivers.

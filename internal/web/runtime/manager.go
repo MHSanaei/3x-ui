@@ -189,13 +189,19 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 }
 
 // SameNodeEnrollment compares the configured peer binding across heartbeat observations.
-func SameNodeEnrollment(a, b *model.Node) bool {
-	if a == nil || b == nil || !b.Enable || a.CreatedAt != b.CreatedAt {
+// SameNodeBinding reports whether b still represents the same node row and remote target.
+func SameNodeBinding(a, b *model.Node) bool {
+	if a == nil || b == nil || a.Enable != b.Enable || a.CreatedAt != b.CreatedAt {
 		return false
 	}
 	sampled := *a
-	sampled.Guid = b.Guid // A heartbeat can learn the GUID without changing the enrollment.
+	sampled.Guid = b.Guid // A heartbeat can learn the GUID without changing the binding.
 	return sameRemoteIdentity(&sampled, b)
+}
+
+// SameNodeEnrollment reports whether b is still the same enabled node enrollment.
+func SameNodeEnrollment(a, b *model.Node) bool {
+	return b != nil && b.Enable && SameNodeBinding(a, b)
 }
 
 // SameNodeSnapshotScope checks the peer identity and inbound selection sampled by a poll.
@@ -261,7 +267,7 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.snapshotEpochs.identity++
 	clear(r.inboundRetries)
 	r.nextInboundReconcileID = 0
-	r.snapshotBudgetSteps.Store(0)
+	r.forgetSnapshotBudget()
 }
 
 // NodeOnlineTagAliases returns the deployed tag bindings learned for this peer.

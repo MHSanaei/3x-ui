@@ -74,6 +74,12 @@ type XrayAPI struct {
 	StatsServiceClient   *statsService.StatsServiceClient
 	RoutingServiceClient *routerService.RoutingServiceClient
 	grpcClient           *grpc.ClientConn
+	connMu               sync.Mutex
+	connGen              uint64
+	boundProc            *Process
+	unregRetire          func()
+	closed               bool
+	lastDialErr          error
 	isConnected          bool
 	StatsLastValues      map[string]int64
 	statsBaselined       map[string]bool
@@ -109,20 +115,44 @@ func getOptionalUserString(user map[string]any, key string) (string, error) {
 
 // Init connects to the Xray API server and initializes handler and stats service clients.
 func (x *XrayAPI) Init(apiPort int) error {
+	return x.InitForProcess(apiPort, nil)
+}
+
+// InitForProcess binds the gRPC transport to proc so redials refuse retired or foreign children.
+func (x *XrayAPI) InitForProcess(apiPort int, proc *Process) error {
 	if apiPort <= 0 || apiPort > math.MaxUint16 {
 		return fmt.Errorf("invalid Xray API port: %d", apiPort)
 	}
+	if proc != nil && proc.Retired() {
+		return ErrXrayNotRunning
+	}
+	// Release any previous connection and retire subscription when re-initializing a reused client.
+	x.CloseConn()
+
+	x.connMu.Lock()
+	x.connGen++
+	myGen := x.connGen
+	x.connMu.Unlock()
 
 	addr := fmt.Sprintf("127.0.0.1:%d", apiPort)
-	conn, err := grpc.NewClient(addr,
+	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxStatsReplyBytes)),
-	)
+	}
+	if proc != nil {
+		opts = append(opts, grpc.WithContextDialer(x.processBoundDialer(proc, myGen)))
+	}
+	conn, err := grpc.NewClient(addr, opts...)
 	if err != nil {
 		return fmt.Errorf("failed to connect to Xray API: %w", err)
 	}
 
+	x.connMu.Lock()
 	x.grpcClient = conn
+	x.boundProc = proc
+	x.closed = false
+	x.lastDialErr = nil
+	x.connMu.Unlock()
 	x.isConnected = true
 	if x.StatsLastValues == nil {
 		x.StatsLastValues = make(map[string]int64)
@@ -137,7 +167,162 @@ func (x *XrayAPI) Init(apiPort int) error {
 	x.StatsServiceClient = &ssClient
 	x.RoutingServiceClient = &rsClient
 
+	if proc != nil {
+		unreg := proc.OnRetire(func() { x.closeConnIfGen(myGen, conn) })
+		x.connMu.Lock()
+		if x.connGen == myGen && !x.closed && x.grpcClient == conn {
+			x.unregRetire = unreg
+			x.connMu.Unlock()
+		} else {
+			x.connMu.Unlock()
+			unreg()
+		}
+	}
 	return nil
+}
+
+// IsConnectedFor reports whether x holds an active, unretired transport bound to proc.
+func (x *XrayAPI) IsConnectedFor(proc *Process) bool {
+	x.connMu.Lock()
+	ok := !x.closed && x.grpcClient != nil && x.boundProc == proc
+	x.connMu.Unlock()
+	if !ok {
+		return false
+	}
+	if proc != nil && (proc.Retired() || (proc.PID() > 0 && !proc.IsRunning())) {
+		return false
+	}
+	return true
+}
+
+func (x *XrayAPI) processBoundDialer(proc *Process, gen uint64) func(context.Context, string) (net.Conn, error) {
+	return func(ctx context.Context, addr string) (net.Conn, error) {
+		if proc.Retired() {
+			return nil, ErrXrayNotRunning
+		}
+		pid := proc.PID()
+		if pid > 0 && !proc.IsRunning() {
+			return nil, ErrXrayNotRunning
+		}
+		x.connMu.Lock()
+		stale := x.closed || x.connGen != gen
+		x.connMu.Unlock()
+		if stale {
+			return nil, ErrXrayNotRunning
+		}
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		if pid > 0 {
+			localTCP, _ := conn.LocalAddr().(*net.TCPAddr)
+			remoteTCP, _ := conn.RemoteAddr().(*net.TCPAddr)
+			if err := verifyConnectedPeerWithSettle(ctx, proc, pid, localTCP, remoteTCP); err != nil {
+				_ = conn.Close()
+				x.connMu.Lock()
+				if x.connGen == gen {
+					x.lastDialErr = err
+				}
+				x.connMu.Unlock()
+				return nil, err
+			}
+		}
+		x.connMu.Lock()
+		if x.closed || x.connGen != gen || proc.Retired() {
+			if x.connGen == gen {
+				x.lastDialErr = ErrXrayNotRunning
+			}
+			x.connMu.Unlock()
+			_ = conn.Close()
+			return nil, ErrXrayNotRunning
+		}
+		x.lastDialErr = nil
+		x.connMu.Unlock()
+		return conn, nil
+	}
+}
+
+const maxPeerOwnershipSettle = 500 * time.Millisecond
+
+func verifyConnectedPeerWithSettle(ctx context.Context, proc *Process, pid int, localTCP, remoteTCP *net.TCPAddr) error {
+	deadline := time.Now().Add(maxPeerOwnershipSettle)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	delay := 5 * time.Millisecond
+	var err error
+	for {
+		if proc.Retired() || !proc.IsRunning() {
+			return ErrXrayNotRunning
+		}
+		peerOwnershipScans.Add(1)
+		err = VerifyConnectedTCPPeer(pid, localTCP, remoteTCP)
+		if err == nil || errors.Is(err, ErrSocketOwnershipUnavailable) {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		wait := min(delay, remaining)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		delay = min(delay*2, 50*time.Millisecond)
+	}
+}
+
+func (x *XrayAPI) wrapDialErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	code := status.Code(err)
+	if code != codes.Unavailable && code != codes.DeadlineExceeded {
+		return err
+	}
+	x.connMu.Lock()
+	dialErr := x.lastDialErr
+	x.connMu.Unlock()
+	if dialErr != nil {
+		return errors.Join(dialErr, err)
+	}
+	return err
+}
+
+// ProbeReadOnly runs a single read-only API RPC without resetting stats or mutating state.
+func (x *XrayAPI) ProbeReadOnly(ctx context.Context, hasStats, hasHandler bool, handlerTag string) error {
+	if hasStats {
+		if x.StatsServiceClient == nil {
+			return common.NewError("xray StatsServiceClient is not initialized")
+		}
+		_, err := (*x.StatsServiceClient).GetSysStats(ctx, &statsService.SysStatsRequest{})
+		if err == nil {
+			return nil
+		}
+		if IsUnimplementedErr(err) {
+			_, err = (*x.StatsServiceClient).QueryStats(ctx, &statsService.QueryStatsRequest{Pattern: "inbound>>>api>>>", Reset_: false})
+		}
+		return x.wrapDialErr(err)
+	}
+	if hasHandler {
+		if x.HandlerServiceClient == nil {
+			return common.NewError("xray HandlerServiceClient is not initialized")
+		}
+		_, err := (*x.HandlerServiceClient).GetInboundUsersCount(ctx, &command.GetInboundUserRequest{Tag: handlerTag})
+		if err == nil {
+			return nil
+		}
+		// An application-level Unknown reply from HandlerService proves the gRPC server answered.
+		if status.Code(err) == codes.Unknown {
+			return nil
+		}
+		return x.wrapDialErr(err)
+	}
+	return errors.New("Xray API config declares neither StatsService nor HandlerService")
 }
 
 // ResetTrafficForManagedProcess starts counter tracking at zero for a fresh panel-owned core.
@@ -149,11 +334,42 @@ func (x *XrayAPI) ResetTrafficForManagedProcess() {
 	}
 }
 
+func (x *XrayAPI) closeConnIfGen(gen uint64, conn *grpc.ClientConn) {
+	x.connMu.Lock()
+	var unreg func()
+	if x.connGen == gen && x.grpcClient == conn {
+		x.closed = true
+		unreg = x.unregRetire
+		x.unregRetire = nil
+	}
+	x.connMu.Unlock()
+	if unreg != nil {
+		unreg()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+// CloseConn tears down the active gRPC transport and unregisters its retire hook safely.
+func (x *XrayAPI) CloseConn() {
+	x.connMu.Lock()
+	x.closed = true
+	gc := x.grpcClient
+	unreg := x.unregRetire
+	x.unregRetire = nil
+	x.connMu.Unlock()
+	if unreg != nil {
+		unreg()
+	}
+	if gc != nil {
+		_ = gc.Close()
+	}
+}
+
 // Close closes the gRPC connection and resets the XrayAPI client state.
 func (x *XrayAPI) Close() {
-	if x.grpcClient != nil {
-		x.grpcClient.Close()
-	}
+	x.CloseConn()
 	x.HandlerServiceClient = nil
 	x.StatsServiceClient = nil
 	x.RoutingServiceClient = nil
@@ -457,6 +673,9 @@ func PrepareAddOutbound(outbound []byte) (func(*XrayAPI) error, error) {
 		logger.Debug("Failed to unmarshal outbound:", err)
 		return nil, err
 	}
+	if (outboundJSON{Protocol: conf.Protocol, Settings: conf.Settings}).wireGuardMode().requiresCold() {
+		return nil, errors.New("WireGuard outbound with kernel or invalid TUN settings requires a cold transition")
+	}
 	if err := checkUntrustedBuildInput(conf.StreamSetting, outbound); err != nil {
 		return nil, err
 	}
@@ -680,19 +899,6 @@ func (x *XrayAPI) TestRoute(req RouteTestRequest) (*RouteTestResult, error) {
 	}, nil
 }
 
-// IsMissingHandlerErr reports whether err is xray's response to removing a
-// handler (inbound/outbound) that does not exist — e.g. it was already
-// removed through the runtime API while the panel's config snapshot was
-// stale. Safe to treat as success for removal operations.
-func IsMissingHandlerErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") ||
-		strings.Contains(msg, "not enough information")
-}
-
 // IsMissingUserErr reports whether err is xray removing a user the inbound does
 // not hold; a missing handler fails the same call and is not one.
 func IsMissingUserErr(err error) bool {
@@ -701,6 +907,33 @@ func IsMissingUserErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not found") && !strings.Contains(msg, "failed to get handler")
+}
+
+// HandlerRemovalConfirmed recognizes explicit inbound/outbound absence. A
+// transport failure does not prove absence even when its text says "not found".
+func HandlerRemovalConfirmed(err error) bool {
+	if err == nil {
+		return true
+	}
+	carrier, ok := errors.AsType[interface {
+		error
+		GRPCStatus() *status.Status
+	}](err)
+	if !ok {
+		return false
+	}
+	reply := carrier.GRPCStatus()
+	if reply == nil {
+		return false
+	}
+	switch reply.Code() {
+	case codes.Unknown, codes.NotFound:
+		message := strings.ToLower(strings.TrimSpace(reply.Message()))
+		return message == "not enough information for making a decision" ||
+			message == "common: not enough information for making a decision"
+	default:
+		return false
+	}
 }
 
 // UserRemovalConfirmed recognizes explicit user/handler absence. Transport

@@ -25,6 +25,9 @@ import (
 // endDroppedClientSessions is what restartXrayOnClientDisable asks for once the API removed a
 // client: it drops the credential only, so the restart is queued here, not left to a config diff.
 func endDroppedClientSessions(inbound *model.Inbound) bool {
+	if inbound != nil && inbound.NodeID == nil && (inbound.Protocol != model.MTProto || mtprotoRoutesThroughXray(inbound)) {
+		xrayState.noteConfigChange()
+	}
 	on := restartAfterClientRemoval()
 	if on && removalLeavesXraySessions(inbound) {
 		markSessionDropPending()
@@ -83,6 +86,10 @@ func clientRuntimeConfigChanged(oldClient, newClient *model.Client) bool {
 		!wireguardDevicesEqual(oldClient.WireguardDevices, newClient.WireguardDevices)
 }
 
+func clientEditRevokesAccess(oldClient, newClient *model.Client) bool {
+	return oldClient.Enable && (!newClient.Enable || clientRuntimeConfigChanged(oldClient, newClient))
+}
+
 func isClientTrafficDisabled(db *gorm.DB, email string) (bool, error) {
 	if email == "" {
 		return false, nil
@@ -130,6 +137,9 @@ func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []strin
 				needRestart = true
 			}
 		}
+		if needRestart {
+			noteLocalXrayRevocation(ib)
+		}
 		return removedAny, needRestart
 	}
 	for _, email := range emails {
@@ -140,6 +150,9 @@ func localBatchRemoveUsers(rt runtime.Runtime, ib *model.Inbound, emails []strin
 			logger.Debug("Error in removing client on", rt.Name(), ":", err1)
 			needRestart = true
 		}
+	}
+	if needRestart {
+		noteLocalXrayRevocation(ib)
 	}
 	return removedAny, needRestart
 }
@@ -440,6 +453,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 	if len(removeEmails) > 0 {
 		rt, rterr := inboundSvc.runtimeFor(oldInbound)
 		if rterr != nil {
+			noteLocalXrayRevocation(oldInbound)
 			needRestart = true
 		} else {
 			removedAny, nr := localBatchRemoveUsers(rt, oldInbound, removeEmails)
@@ -1293,7 +1307,11 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 	// serialized writer so a slow node call can't stall traffic accounting.
 	if len(oldEmail) > 0 {
 		if oldInbound.NodeID == nil {
+			revoking := clientEditRevokesAccess(&oldClients[clientIndex], &clients[0])
 			if !push {
+				if revoking {
+					noteLocalXrayRevocation(oldInbound)
+				}
 				needRestart = true
 			} else if oldInbound.Protocol == model.MTProto {
 				inboundSvc.applyLocalMtproto(oldInbound.Id)
@@ -1322,6 +1340,9 @@ func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *mo
 							logger.Debug("User is already deleted. Nothing to do more...")
 						} else {
 							logger.Debug("Error in deleting client on", rt.Name(), ":", err1)
+							if revoking {
+								noteLocalXrayRevocation(oldInbound)
+							}
 							needRestart = true
 						}
 					}
@@ -1548,6 +1569,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 				// Local inbound: a disabled client isn't in the running Xray, so only
 				// a live one (needApiDel) needs an API removal.
 				if !push {
+					noteLocalXrayRevocation(oldInbound)
 					needRestart = true
 				} else if err1 := rt.RemoveUser(context.Background(), oldInbound, email); err1 == nil {
 					logger.Debug("Client deleted on", rt.Name(), ":", email)
@@ -1556,6 +1578,7 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 					logger.Debug("User is already deleted. Nothing to do more...")
 				} else {
 					logger.Debug("Error in deleting client on", rt.Name(), ":", email)
+					noteLocalXrayRevocation(oldInbound)
 					needRestart = true
 				}
 			}
@@ -1715,14 +1738,9 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 	// overlap, so one node's round-trip no longer waits on the previous one.
 	applies := make([]inboundApply, 0, len(inboundIds))
 	for _, ibId := range inboundIds {
-		inbound, gErr := inboundSvc.GetInbound(ibId)
+		settings, gErr := clientSettingsForEdit(inboundSvc, ibId, clientEmail)
 		if gErr != nil {
 			return needRestart, gErr
-		}
-
-		var settings map[string]any
-		if uErr := json.Unmarshal([]byte(inbound.Settings), &settings); uErr != nil {
-			return needRestart, uErr
 		}
 		clients, _ := settings["clients"].([]any)
 		// UpdateInboundClient expects a single-client payload, so keep only the
@@ -1749,8 +1767,7 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 		if mErr != nil {
 			return needRestart, mErr
 		}
-		inbound.Settings = string(modifiedSettings)
-		data := inbound
+		data := &model.Inbound{Id: ibId, Settings: string(modifiedSettings)}
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
 			return s.updateInboundClient(inboundSvc, data, clientEmail, forceRuntimeSync)
 		}})
@@ -1761,6 +1778,39 @@ func (s *ClientService) applyClientFieldByEmail(inboundSvc *InboundService, clie
 	}
 	nr, applyErr := fanoutInboundApplies(applies)
 	return needRestart || nr, applyErr
+}
+
+// storedClientEntry has the database single out one client's entry so the rest of the
+// client array never reaches the panel. Anything but exactly one readable entry is not ok.
+func storedClientEntry(db *gorm.DB, inboundID int, email string) (string, bool) {
+	query := fmt.Sprintf("SELECT %s AS entry %s WHERE inbounds.id = ? AND %s = ? LIMIT 2",
+		database.JSONValueText("client.value"), database.JSONClientsFromInbound(),
+		database.JSONFieldText("client.value", "email"))
+	var entries []string
+	if err := db.Raw(query, inboundID, email).Scan(&entries).Error; err != nil || len(entries) != 1 {
+		return "", false
+	}
+	return entries[0], true
+}
+
+// clientSettingsForEdit returns the settings a by-email setter patches: only the
+// client's own entry when the database can single it out, the whole blob otherwise.
+func clientSettingsForEdit(inboundSvc *InboundService, inboundID int, clientEmail string) (map[string]any, error) {
+	if stored, ok := storedClientEntry(database.GetDB(), inboundID, clientEmail); ok {
+		var entry map[string]any
+		if json.Unmarshal([]byte(stored), &entry) == nil {
+			return map[string]any{"clients": []any{entry}}, nil
+		}
+	}
+	inbound, err := inboundSvc.GetInbound(inboundID)
+	if err != nil {
+		return nil, err
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(inbound.Settings), &settings); err != nil {
+		return nil, err
+	}
+	return settings, nil
 }
 
 func (s *ClientService) ResetClientIpLimitByEmail(inboundSvc *InboundService, clientEmail string, count int) (bool, error) {

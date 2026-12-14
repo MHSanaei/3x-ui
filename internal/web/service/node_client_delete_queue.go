@@ -43,7 +43,13 @@ func queueNodeClientDeletes(tx *gorm.DB, nodeID *int, emails []string) ([]model.
 		Columns:   []clause.Column{{Name: "node_id"}, {Name: "email"}},
 		DoUpdates: clause.AssignmentColumns([]string{"client_id", "generation", "last_attempt_at", "identity", "remote_record", "remote_version", "queued_at", "recovery_state"}),
 	}).CreateInBatches(rows, 200).Error
-	return rows, err
+	if err != nil {
+		return nil, err
+	}
+	if err := database.ClearNodeClientReplicasForFullDeleteTx(tx, *nodeID, emails); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func sameNodeClientDelete(db *gorm.DB, row model.NodePendingClientDelete) *gorm.DB {

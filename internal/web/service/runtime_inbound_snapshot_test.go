@@ -78,21 +78,45 @@ func TestReconcileKeepsAnInboundAddedAtRuntime(t *testing.T) {
 }
 
 func TestReconcileRestoresAnInboundRemovedAtRuntime(t *testing.T) {
-	ib := liveTestInbound(t)
-	cfg := withInbound(isolationConfig(t), ib)
-	instance, process, local := localRuntimeOnCore(t, cfg)
-	if err := local.DelInbound(context.Background(), ib); err != nil {
-		t.Fatal(err)
-	}
-	if coreInboundHandler(t, instance, ib.Tag) != nil {
-		t.Fatal("the runtime removal did not reach the core")
-	}
+	for _, alreadyAbsent := range []bool{false, true} {
+		name := "removed"
+		if alreadyAbsent {
+			name = "already absent"
+		}
+		t.Run(name, func(t *testing.T) {
+			ib := liveTestInbound(t)
+			cfg := withInbound(isolationConfig(t), ib)
+			instance, process, local := localRuntimeOnCore(t, cfg)
+			if alreadyAbsent {
+				api := &xray.XrayAPI{}
+				if err := api.Init(cfg.InboundConfigs[0].Port); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(api.Close)
+				if err := api.DelInbound(ib.Tag); err != nil {
+					t.Fatal(err)
+				}
+				if coreInboundHandler(t, instance, ib.Tag) != nil || !hasSnapshotInbound(process.GetConfig(), ib.Tag) {
+					t.Fatal("fixture did not leave an absent handler in the applied snapshot")
+				}
+			}
+			if err := local.DelInbound(context.Background(), ib); err != nil {
+				t.Fatalf("runtime removal: %v", err)
+			}
+			if coreInboundHandler(t, instance, ib.Tag) != nil || hasSnapshotInbound(process.GetConfig(), ib.Tag) {
+				t.Fatal("runtime removal did not clear the target in the core and applied snapshot")
+			}
 
-	// The row is enabled again by a path that only asks for a reconcile.
-	if applied, err := (&XrayService{}).tryHotApply(process, cfg); err != nil || !applied {
-		t.Fatalf("reconcile: applied=%t err=%v", applied, err)
+			if applied, err := (&XrayService{}).tryHotApply(process, cfg); err != nil || !applied {
+				t.Fatalf("reconcile: applied=%t err=%v", applied, err)
+			}
+			if coreInboundHandler(t, instance, ib.Tag) == nil {
+				t.Fatal("the reconcile left out the missing inbound")
+			}
+		})
 	}
-	if coreInboundHandler(t, instance, ib.Tag) == nil {
-		t.Fatal("the reconcile left out an inbound the core no longer runs: the snapshot still claimed it")
-	}
+}
+
+func hasSnapshotInbound(cfg *xray.Config, tag string) bool {
+	return slices.ContainsFunc(cfg.InboundConfigs, func(inbound xray.InboundConfig) bool { return inbound.Tag == tag })
 }
