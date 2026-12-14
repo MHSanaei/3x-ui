@@ -204,6 +204,85 @@ func TestAdGuardMissingAssetDoesNotBlockRoutingEdits(t *testing.T) {
 	}
 }
 
+func TestAdGuardCleansOnlyUnreferencedAssets(t *testing.T) {
+	setupSettingTestDB(t)
+	server := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintln(w, "||ads.example^")
+	})
+	s := &XraySettingService{}
+	save := func(paths ...string) error {
+		urls := make([]string, len(paths))
+		for i, path := range paths {
+			urls[i] = server + path
+		}
+		data, err := json.Marshal(urls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.SaveXraySetting(fmt.Sprintf(`{"adGuardLists":%s,"outbounds":[{"tag":"blocked","protocol":"blackhole"}]}`, data))
+	}
+	check := func(path string, present bool) {
+		t.Helper()
+		for _, suffix := range []string{"", ".stats"} {
+			_, err := os.Stat(filepath.Join(assetDir(), adGuardFile(server+path)+suffix))
+			if (present && err != nil) || (!present && !errors.Is(err, os.ErrNotExist)) {
+				t.Errorf("%s%s: want present=%t, stat: %v", path, suffix, present, err)
+			}
+		}
+	}
+	if err := save("/list?v=1", "/keep"); err != nil {
+		t.Fatal(err)
+	}
+	if err := save("/partial", "/bad"); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected failed second import: %v", err)
+	}
+	check("/partial", false)
+	check("/list?v=1", true)
+	if err := save("/keep", "/list?v=2"); err != nil {
+		t.Fatal(err)
+	}
+	check("/list?v=1", false)
+	check("/list?v=2", true)
+	check("/keep", true)
+	if err := save(); err != nil {
+		t.Fatal(err)
+	}
+	check("/list?v=2", false)
+	check("/keep", false)
+}
+
+func TestAdGuardRefreshCannotRestoreRemovedList(t *testing.T) {
+	setupSettingTestDB(t)
+	previous := isNeedXrayReconcile.Load()
+	t.Cleanup(func() { isNeedXrayReconcile.Store(previous) })
+	started, resume := make(chan struct{}), make(chan struct{})
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-resume
+		fmt.Fprintln(w, "||ads.example^")
+	})
+	seedXrayTemplate(t, fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"blocked","protocol":"blackhole"}]}`, source))
+	done := make(chan error, 1)
+	go func() { done <- (&XrayService{}).RefreshAdGuardLists(t.Context(), true) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("refresh stopped before download: %v", err)
+	}
+	err := (&XraySettingService{}).SaveXraySetting(`{"routing":{"rules":[]}}`)
+	close(resume)
+	if err := errors.Join(err, <-done); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(assetDir()); err != nil || len(files) != 0 {
+		t.Fatalf("refresh left orphaned assets: %v %v", files, err)
+	}
+}
+
 func TestAdGuardTemplateValidation(t *testing.T) {
 	for _, tc := range []struct{ urls, protocol, want string }{
 		{`["http://example.org"]`, "blackhole", "HTTPS"},

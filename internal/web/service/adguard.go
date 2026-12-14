@@ -80,13 +80,47 @@ func (s *SettingService) storedAdGuardLists() ([]string, error) {
 	return sources, nil
 }
 
-// Keep the entire batch within the panel's 30-second HTTP write timeout.
-func importAdGuardLists(ctx context.Context, sources, previous []string) error {
-	if len(sources) == 0 {
-		return nil
+// Serialize template publication and cleanup, but never hold this during a background download.
+var adGuardSaves = semaphore.NewWeighted(1)
+
+func removeAdGuardAssets(sources, keep []string) {
+	for _, source := range sources {
+		if slices.Contains(keep, source) {
+			continue
+		}
+		path := filepath.Join(assetDir(), adGuardFile(source))
+		for _, file := range []string{path, path + ".stats"} {
+			if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+				logger.Warningf("Could not remove AdGuard asset: %v", err)
+			}
+		}
 	}
+}
+
+func (s *SettingService) saveAdGuardTemplate(ctx context.Context, raw string, sources []string) error {
 	ctx, cancel := context.WithTimeout(ctx, adGuardTimeout)
 	defer cancel()
+	if err := adGuardSaves.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer adGuardSaves.Release(1)
+	previous, err := s.storedAdGuardLists()
+	if err != nil {
+		return err
+	}
+	if err := importAdGuardLists(ctx, sources, previous); err != nil {
+		removeAdGuardAssets(sources, previous)
+		return err
+	}
+	if err := s.saveSetting("xrayTemplateConfig", raw); err != nil {
+		removeAdGuardAssets(sources, previous)
+		return err
+	}
+	removeAdGuardAssets(previous, sources)
+	return nil
+}
+
+func importAdGuardLists(ctx context.Context, sources, previous []string) error {
 	for i, source := range sources {
 		// Startup and daily refresh own recovery of missing assets, not routing edits.
 		if slices.Contains(previous, source) {
@@ -281,6 +315,18 @@ func (s *XrayService) RefreshAdGuardLists(ctx context.Context, refresh bool) err
 		if changed {
 			s.SetToNeedReconcile()
 		}
+	}
+	// A save may have removed a URL while its database or statistics were downloading.
+	if len(template.AdGuardLists) != 0 {
+		if err := adGuardSaves.Acquire(ctx, 1); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		defer adGuardSaves.Release(1)
+		current, err := s.settingService.storedAdGuardLists()
+		if err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		removeAdGuardAssets(template.AdGuardLists, current)
 	}
 	return errors.Join(failures...)
 }

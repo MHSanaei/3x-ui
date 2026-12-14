@@ -70,13 +70,6 @@ func (s *XraySettingService) SaveXraySettingContext(ctx context.Context, newXray
 	if err := template.check(newXraySettings); err != nil {
 		return err
 	}
-	previous, err := s.storedAdGuardLists()
-	if err != nil {
-		return err
-	}
-	if err := importAdGuardLists(ctx, template.AdGuardLists, previous); err != nil {
-		return err
-	}
 	if hoisted, err := EnsureStatsRouting(newXraySettings); err == nil {
 		newXraySettings = hoisted
 	}
@@ -86,7 +79,7 @@ func (s *XraySettingService) SaveXraySettingContext(ctx context.Context, newXray
 	if spelled, changed, err := database.RewriteDNSOutboundQTypeZero(newXraySettings); err == nil && changed {
 		newXraySettings = spelled
 	}
-	return s.saveSetting("xrayTemplateConfig", newXraySettings)
+	return s.saveAdGuardTemplate(ctx, newXraySettings, template.AdGuardLists)
 }
 
 func (s *XraySettingService) CheckXrayConfig(raw string) error {
