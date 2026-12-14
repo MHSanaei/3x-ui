@@ -2528,7 +2528,8 @@
         "renewalEnabled": "Enabled (encrypted credentials)",
         "renewalDisabled": "Disabled (sign in again with automatic renewal checked to enable)",
         "renewalUnavailable": "Unavailable (enable NODE_TOKEN_ENCRYPTION on the server)",
-        "disableRenewal": "Disable automatic renewal"
+        "disableRenewal": "Disable automatic renewal",
+        "clearSavedCredentials": "Clear saved PIA credentials"
       },
       "tabBalancerSettings": "Balancer Settings",
       "tabObservatory": "Observatory",

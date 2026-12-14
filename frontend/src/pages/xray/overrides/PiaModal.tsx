@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Checkbox, Divider, Form, Input, message, Modal, Select } from 'antd';
+import { Button, Checkbox, Divider, Form, Input, message, Modal, Select, Space } from 'antd';
 import { LoginOutlined } from '@ant-design/icons';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 
@@ -386,15 +386,24 @@ export default function PiaModal({
                   {t('pages.xray.pia.enableAutoRenew')}
                 </Checkbox>
               </Form.Item>
-              <Button
-                type="primary"
-                className="mt-10"
-                loading={loading}
-                icon={<LoginOutlined aria-hidden />}
-                onClick={() => void login()}
-              >
-                {t('login')}
-              </Button>
+              <Space className="mt-10" wrap>
+                <Button
+                  type="primary"
+                  loading={loading}
+                  icon={<LoginOutlined aria-hidden />}
+                  onClick={() => void login()}
+                >
+                  {t('login')}
+                </Button>
+                <Button
+                  danger
+                  loading={loading}
+                  data-testid="pia-clear-credentials"
+                  onClick={() => void logout()}
+                >
+                  {t('pages.xray.pia.clearSavedCredentials')}
+                </Button>
+              </Space>
             </Form>
           ) : (
             <>

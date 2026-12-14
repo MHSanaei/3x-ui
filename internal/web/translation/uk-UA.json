@@ -2399,7 +2399,8 @@
         "renewalEnabled": "Увімкнено (зашифровані облікові дані)",
         "renewalDisabled": "Вимкнено (увійдіть знову з увімкненим автооновленням, щоб активувати)",
         "renewalUnavailable": "Недоступно (увімкніть NODE_TOKEN_ENCRYPTION на сервері)",
-        "disableRenewal": "Вимкнути автооновлення"
+        "disableRenewal": "Вимкнути автооновлення",
+        "clearSavedCredentials": "Очистити збережені облікові дані PIA"
       },
       "tabBalancerSettings": "Налаштування балансувальника",
       "tabObservatory": "Обсерваторія",

@@ -2399,7 +2399,8 @@
         "renewalEnabled": "已启用（加密凭据）",
         "renewalDisabled": "已禁用（重新登录并勾选自动续期即可启用）",
         "renewalUnavailable": "不可用（请在服务端启用 NODE_TOKEN_ENCRYPTION）",
-        "disableRenewal": "禁用自动续期"
+        "disableRenewal": "禁用自动续期",
+        "clearSavedCredentials": "清除已保存的 PIA 凭据"
       },
       "tabBalancerSettings": "负载均衡设置",
       "tabObservatory": "观测器",

@@ -2399,7 +2399,8 @@
         "renewalEnabled": "Đã bật (thông tin đăng nhập đã mã hóa)",
         "renewalDisabled": "Đã tắt (đăng nhập lại và chọn tự động gia hạn để bật)",
         "renewalUnavailable": "Không khả dụng (hãy bật NODE_TOKEN_ENCRYPTION trên máy chủ)",
-        "disableRenewal": "Tắt tự động gia hạn"
+        "disableRenewal": "Tắt tự động gia hạn",
+        "clearSavedCredentials": "Xóa thông tin đăng nhập PIA đã lưu"
       },
       "tabBalancerSettings": "Cài đặt Balancer",
       "tabObservatory": "Observatory",

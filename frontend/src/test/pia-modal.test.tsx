@@ -610,4 +610,44 @@ describe('PIA modal', () => {
     expect(onResetOutbound).not.toHaveBeenCalled();
     expect(onAddOutbound).not.toHaveBeenCalled();
   });
+
+  it('clears saved PIA credentials only on explicit user action after a failed renewal and preserves outbounds', async () => {
+    const post = vi.mocked(HttpUtil.post);
+    post.mockImplementation(async (url: string) => {
+      if (url === '/panel/api/xray/pia/data') {
+        return new Msg(false, 'PIA renewal failed', null);
+      }
+      if (url === '/panel/api/xray/pia/del') {
+        return new Msg(true, '', null);
+      }
+      return new Msg(false, `Unexpected POST ${url}`, null);
+    });
+    const onAddOutbound = vi.fn();
+    const onResetOutbound = vi.fn();
+
+    renderWithProviders(
+      <PiaModal
+        open
+        templateSettings={{ outbounds: [{ tag: 'pia-us-east-useast1', piaHostname: 'useast1' }] }}
+        onClose={vi.fn()}
+        onAddOutbound={onAddOutbound}
+        onResetOutbound={onResetOutbound}
+      />,
+    );
+
+    const clearBtn = await screen.findByTestId('pia-clear-credentials');
+    expect(clearBtn.textContent).toContain('Clear saved PIA credentials');
+    // Failed renewal alone must never automatically delete saved credentials.
+    expect(post).toHaveBeenCalledWith('/panel/api/xray/pia/data');
+    expect(post).not.toHaveBeenCalledWith('/panel/api/xray/pia/del');
+
+    fireEvent.change(screen.getByPlaceholderText('PIA username'), { target: { value: 'draft' } });
+    fireEvent.click(clearBtn);
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/panel/api/xray/pia/del'));
+    await waitFor(() =>
+      expect((screen.getByPlaceholderText('PIA username') as HTMLInputElement).value).toBe(''),
+    );
+    expect(onAddOutbound).not.toHaveBeenCalled();
+    expect(onResetOutbound).not.toHaveBeenCalled();
+  });
 });

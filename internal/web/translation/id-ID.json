@@ -2399,7 +2399,8 @@
         "renewalEnabled": "Aktif (kredensial terenkripsi)",
         "renewalDisabled": "Nonaktif (masuk kembali dengan mencentang pembaruan otomatis untuk mengaktifkan)",
         "renewalUnavailable": "Tidak tersedia (aktifkan NODE_TOKEN_ENCRYPTION di server)",
-        "disableRenewal": "Nonaktifkan pembaruan otomatis"
+        "disableRenewal": "Nonaktifkan pembaruan otomatis",
+        "clearSavedCredentials": "Hapus kredensial PIA tersimpan"
       },
       "tabBalancerSettings": "Pengaturan Balancer",
       "tabObservatory": "Observatory",

@@ -2399,7 +2399,8 @@
         "renewalEnabled": "Включено (зашифрованные учётные данные)",
         "renewalDisabled": "Отключено (войдите снова с включённым автообновлением, чтобы активировать)",
         "renewalUnavailable": "Недоступно (включите NODE_TOKEN_ENCRYPTION на сервере)",
-        "disableRenewal": "Отключить автообновление"
+        "disableRenewal": "Отключить автообновление",
+        "clearSavedCredentials": "Очистить сохранённые учётные данные PIA"
       },
       "tabBalancerSettings": "Настройки балансировщика",
       "tabObservatory": "Обсерватория",

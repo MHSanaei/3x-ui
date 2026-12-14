@@ -2399,7 +2399,8 @@
         "renewalEnabled": "已啟用（加密憑證）",
         "renewalDisabled": "已停用（重新登入並勾選自動續期即可啟用）",
         "renewalUnavailable": "無法使用（請於伺服器啟用 NODE_TOKEN_ENCRYPTION）",
-        "disableRenewal": "停用自動續期"
+        "disableRenewal": "停用自動續期",
+        "clearSavedCredentials": "清除已儲存的 PIA 憑證"
       },
       "tabBalancerSettings": "負載平衡設定",
       "tabObservatory": "觀測器",

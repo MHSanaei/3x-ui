@@ -2399,7 +2399,8 @@
         "renewalEnabled": "Ativada (credenciais criptografadas)",
         "renewalDisabled": "Desativada (entre novamente com a renovação automática marcada para ativar)",
         "renewalUnavailable": "Indisponível (ative NODE_TOKEN_ENCRYPTION no servidor)",
-        "disableRenewal": "Desativar renovação automática"
+        "disableRenewal": "Desativar renovação automática",
+        "clearSavedCredentials": "Limpar credenciais salvas da PIA"
       },
       "tabBalancerSettings": "Configurações do balanceador",
       "tabObservatory": "Observatório",

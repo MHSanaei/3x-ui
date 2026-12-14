@@ -114,7 +114,9 @@ that is about to expire; a token PIA rejects is renewed and retried once. You
 can disable automatic renewal at any time from the PIA dialog (or `disableRenewal`),
 which erases the stored password while keeping the current token. A failed renewal
 clears stale dialog state, shows the sign-in form with the error, and leaves saved
-credentials, outbounds, and routes untouched. With encryption off, automatic
+credentials, outbounds, and routes untouched; you can explicitly clear saved PIA
+credentials from the sign-in form (**Clear saved PIA credentials**) without
+affecting saved outbounds or routes. With encryption off, automatic
 renewal is unavailable and an expired token needs a manual sign-in. Renewal does
 not re-register or restart existing WireGuard outbounds.
 

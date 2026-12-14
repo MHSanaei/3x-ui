@@ -2399,7 +2399,8 @@
         "renewalEnabled": "Etkin (şifreli kimlik bilgileri)",
         "renewalDisabled": "Devre dışı (etkinleştirmek için otomatik yenileme seçili olarak tekrar giriş yapın)",
         "renewalUnavailable": "Kullanılamıyor (sunucuda NODE_TOKEN_ENCRYPTION özelliğini etkinleştirin)",
-        "disableRenewal": "Otomatik yenilemeyi devre dışı bırak"
+        "disableRenewal": "Otomatik yenilemeyi devre dışı bırak",
+        "clearSavedCredentials": "Kayıtlı PIA kimlik bilgilerini temizle"
       },
       "tabBalancerSettings": "Dengeleyici Ayarları",
       "tabObservatory": "Gözlemci",

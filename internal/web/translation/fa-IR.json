@@ -2399,7 +2399,8 @@
         "renewalEnabled": "فعال (اطلاعات ورود رمزگذاری‌شده)",
         "renewalDisabled": "غیرفعال (برای فعال‌سازی با تیک تمدید خودکار دوباره وارد شوید)",
         "renewalUnavailable": "در دسترس نیست (NODE_TOKEN_ENCRYPTION را روی سرور فعال کنید)",
-        "disableRenewal": "غیرفعال کردن تمدید خودکار"
+        "disableRenewal": "غیرفعال کردن تمدید خودکار",
+        "clearSavedCredentials": "پاک کردن اطلاعات ورود ذخیره‌شده PIA"
       },
       "tabBalancerSettings": "تنظیمات بالانسر",
       "tabObservatory": "رصدخانه",

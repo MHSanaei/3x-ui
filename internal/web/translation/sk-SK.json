@@ -2528,7 +2528,8 @@
         "renewalEnabled": "Zapnuté (šifrované prihlasovacie údaje)",
         "renewalDisabled": "Vypnuté (pre zapnutie sa prihláste znova so zaškrtnutým automatickým obnovením)",
         "renewalUnavailable": "Nedostupné (zapnite NODE_TOKEN_ENCRYPTION na serveri)",
-        "disableRenewal": "Vypnúť automatické obnovenie"
+        "disableRenewal": "Vypnúť automatické obnovenie",
+        "clearSavedCredentials": "Vymazať uložené prihlasovacie údaje PIA"
       },
       "tabBalancerSettings": "Nastavenia vyvažovania",
       "tabObservatory": "Kontrola dostupnosti",

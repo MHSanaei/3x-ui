@@ -2399,7 +2399,8 @@
         "renewalEnabled": "有効（暗号化された認証情報）",
         "renewalDisabled": "無効（有効にするには自動更新にチェックして再サインインしてください）",
         "renewalUnavailable": "利用不可（サーバーで NODE_TOKEN_ENCRYPTION を有効にしてください）",
-        "disableRenewal": "自動更新を無効にする"
+        "disableRenewal": "自動更新を無効にする",
+        "clearSavedCredentials": "保存済みの PIA 認証情報を削除"
       },
       "tabBalancerSettings": "バランサー設定",
       "tabObservatory": "オブザーバトリ",
