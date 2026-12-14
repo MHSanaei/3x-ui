@@ -5,7 +5,7 @@
 .nord-modal .ant-modal-body {
   max-height: min(720px, calc(100vh - 160px));
   overflow-y: auto;
-  padding-right: 2px;
+  padding-inline-end: 2px;
 }
 
 .nord-login-form {
@@ -14,7 +14,7 @@
 
 .nord-login-action {
   display: block;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .nord-account-card {
@@ -44,7 +44,7 @@
 
 .nord-data-table td:first-child {
   width: 112px;
-  padding-right: 12px;
+  padding-inline-end: 12px;
   color: var(--ant-color-text-secondary);
   font-size: 12px;
   font-weight: 500;
@@ -152,7 +152,7 @@
   flex-shrink: 0;
   align-items: center;
   gap: 5px;
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 2px 7px;
   border: 1px solid currentcolor;
   border-radius: 999px;
@@ -257,7 +257,7 @@
 }
 
 .nord-added-table td:first-child {
-  padding-right: 8px;
+  padding-inline-end: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -269,13 +269,13 @@
 }
 
 .nord-added-server-endpoint {
-  margin-left: 12px;
+  margin-inline-start: 12px;
 }
 
 .nord-added-table td:last-child {
   width: 1%;
   white-space: nowrap;
-  text-align: right;
+  text-align: end;
 }
 
 @media (max-width: 575px) {

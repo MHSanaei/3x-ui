@@ -78,7 +78,7 @@
   white-space: normal;
   word-break: break-all;
   display: inline-block;
-  margin-right: 0;
+  margin-inline-end: 0;
 }
 
 .value-block {

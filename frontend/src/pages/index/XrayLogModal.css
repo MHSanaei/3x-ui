@@ -8,7 +8,7 @@
 }
 
 .log-toolbar .download-item {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .log-container {

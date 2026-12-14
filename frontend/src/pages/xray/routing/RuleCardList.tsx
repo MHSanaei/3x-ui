@@ -132,7 +132,7 @@ export default function RuleCardList({
                 checked={rule.enabled !== false}
                 onChange={(checked) => toggleRule(index, checked)}
                 disabled={isApiRule(rule)}
-                style={{ marginLeft: 8 }}
+                style={{ marginInlineStart: 8 }}
               />
             </div>
 

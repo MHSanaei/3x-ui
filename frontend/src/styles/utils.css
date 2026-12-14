@@ -43,7 +43,7 @@
 }
 
 .danger-icon {
-  margin-left: 8px;
+  margin-inline-start: 8px;
   cursor: pointer;
   color: var(--ant-color-error);
 }
