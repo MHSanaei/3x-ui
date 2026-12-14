@@ -189,6 +189,7 @@ func TestUpdateXray(t *testing.T) {
 			if err := os.WriteFile(binary, []byte(installed), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			useFreeXrayAPIPort(t)
 			running := startFakeCore(t)
 			if tc.conflict {
 				for _, tag := range []string{"first", "second"} {

@@ -31,6 +31,7 @@ func TestXrayLifecycleReportsActualReplacement(t *testing.T) {
 	if err := os.WriteFile(binary, []byte(fakeXrayCore("26.10.21", true)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	useFreeXrayAPIPort(t)
 	first := startFakeCore(t)
 	stopped := isManuallyStopped.Swap(false)
 	pending := pendingXrayRestart.Swap(nil)
