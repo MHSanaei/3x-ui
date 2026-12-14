@@ -115,6 +115,12 @@ describe('Host form pinned certificate fetch', () => {
       { tlsServerName: 'real.example', network: 'ws', security: 'tls' },
       { server: 'edge.example.com:2096', sni: 'real.example' },
     ],
+    [
+      'an HTTP/2 MASQUE inbound',
+      { hosts: ['edge.example.com'], port: 443, alpn: ['h2'], security: 'tls' },
+      { protocol: 'masque', network: 'masque', security: 'tls', tlsServerName: 'masque.example' },
+      { server: 'edge.example.com:443', sni: 'masque.example' },
+    ],
   ])('pins the certificate of %s', async (_name, fields, inbound, request) => {
     const post = vi
       .spyOn(HttpUtil, 'post')
@@ -196,6 +202,31 @@ describe('Host form pinned certificate fetch', () => {
       [tlsInbound({ protocol: 'masque', network: 'masque' })],
     ],
     [
+      'masque inbound without h2 ALPN',
+      { hosts: ['edge.example.com'], port: 443, alpn: [] },
+      [tlsInbound({ protocol: 'masque', network: 'masque' })],
+    ],
+    [
+      'masque inbound with h2 and h3 ALPN',
+      { hosts: ['edge.example.com'], port: 443, alpn: ['h2', 'h3'] },
+      [tlsInbound({ protocol: 'masque', network: 'masque' })],
+    ],
+    [
+      'XHTTP inbound (ordinary TCP)',
+      { hosts: ['edge.example.com'], port: 443, alpn: [] },
+      [tlsInbound({ network: 'xhttp' })],
+    ],
+    [
+      'XHTTP inbound (HTTP/3 ALPN)',
+      { hosts: ['edge.example.com'], port: 443, alpn: ['h3'] },
+      [tlsInbound({ network: 'xhttp' })],
+    ],
+    [
+      'XDRIVE inbound',
+      { hosts: ['edge.example.com'], port: 443 },
+      [tlsInbound({ network: 'xdrive' })],
+    ],
+    [
       'REALITY inbound with same security',
       { hosts: ['edge.example.com'], port: 443, security: 'same' },
       [tlsInbound({ security: 'reality' })],
@@ -247,6 +278,49 @@ describe('Host form pinned certificate fetch', () => {
       expect.anything(),
       expect.anything(),
     );
+  });
+
+  it.each([
+    ['XHTTP', 'xhttp'],
+    ['XDRIVE', 'xdrive'],
+  ])('keeps manual pin entry and saving functional on %s inbounds', async (_name, network) => {
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', [FETCHED_HEX]));
+    const save = vi.fn().mockResolvedValue({ success: true });
+    const host = hostWith({
+      hosts: ['edge.example.com'],
+      port: 443,
+      pinnedPeerCertSha256: [],
+    });
+    renderWithProviders(
+      <HostFormModal
+        open
+        mode="edit"
+        host={host}
+        inboundOptions={[tlsInbound({ network })]}
+        existingHosts={[host]}
+        save={save}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('tab', { name: /Security/ }));
+    const button = screen.getByRole('button', { name: FETCH_BUTTON }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+
+    const pinsInput = screen.getByLabelText('Pinned cert SHA-256');
+    fireEvent.change(pinsInput, { target: { value: PINNED_HEX } });
+    fireEvent.keyDown(pinsInput, { key: 'Enter', code: 'Enter', keyCode: 13 });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+
+    expect(post).not.toHaveBeenCalledWith(
+      '/panel/api/server/getRemoteCertHash',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(save.mock.calls[0][0].pinnedPeerCertSha256).toEqual([PINNED_HEX]);
   });
 
   it('aborts without substituting browser hostname when default-settings retrieval fails', async () => {

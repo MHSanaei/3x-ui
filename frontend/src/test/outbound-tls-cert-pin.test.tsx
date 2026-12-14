@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
+import { FormProvider, useForm } from 'react-hook-form';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import OutboundFormModal from '@/pages/xray/outbounds/OutboundFormModal';
+import TlsForm from '@/pages/xray/outbounds/security/tls';
 import { HttpUtil, Msg } from '@/utils';
 import { makeTestQueryClient } from './test-utils';
 
@@ -176,33 +178,183 @@ describe('Outbound TLS pinned certificate fetch', () => {
     expect(savedPin(onConfirm)).toBe(FETCHED_HEX);
   });
 
-  // The fetch handshakes over TCP. xray-core dials hysteria over QUIC, and masque too unless
-  // its ALPN offers h2 without h3 (transport/internet/masque/dialer.go usesHTTP2).
+  // Only single-endpoint TCP/TLS transports and HTTP/2-only MASQUE offer automatic probing;
+  // QUIC, XHTTP, and XDRIVE hide the fetch button while preserving manual pin entry and saving.
   it.each([
-    ['hysteria', 'hysteria', ['h3'], false],
-    ['masque over HTTP/3', 'masque', [], false],
-    ['masque over HTTP/2', 'masque', ['h2'], true],
-  ])('offers the fetch on %s only when xray dials TCP', async (_name, protocol, alpn, offered) => {
-    await openModal({
-      protocol,
-      tag: 'quic-out',
-      settings: {
-        address: '203.0.113.10',
-        port: 443,
-        ...(protocol === 'hysteria' ? { version: 2 } : {}),
+    [
+      'hysteria',
+      {
+        protocol: 'hysteria',
+        tag: 'quic-out',
+        settings: { address: '203.0.113.10', port: 443, version: 2 },
+        streamSettings: {
+          network: 'hysteria',
+          security: 'tls',
+          tlsSettings: { serverName: 'quic.example', alpn: ['h3'], pinnedPeerCertSha256: '' },
+          hysteriaSettings: { version: 2, auth: 'a' },
+        },
       },
-      streamSettings: {
-        network: protocol,
-        security: 'tls',
-        tlsSettings: { serverName: 'quic.example', alpn },
-        ...(protocol === 'hysteria'
-          ? { hysteriaSettings: { version: 2, auth: 'a' } }
-          : { masqueSettings: { user: 'u', pass: 'p' } }),
+      false,
+    ],
+    [
+      'masque over HTTP/3 (empty ALPN)',
+      {
+        protocol: 'masque',
+        tag: 'quic-out',
+        settings: { address: '203.0.113.10', port: 443 },
+        streamSettings: {
+          network: 'masque',
+          security: 'tls',
+          tlsSettings: { serverName: 'quic.example', alpn: [], pinnedPeerCertSha256: '' },
+          masqueSettings: { user: 'u', pass: 'p' },
+        },
       },
+      false,
+    ],
+    [
+      'masque with h2 and h3 ALPN',
+      {
+        protocol: 'masque',
+        tag: 'quic-out',
+        settings: { address: '203.0.113.10', port: 443 },
+        streamSettings: {
+          network: 'masque',
+          security: 'tls',
+          tlsSettings: {
+            serverName: 'quic.example',
+            alpn: ['h2', 'h3'],
+            pinnedPeerCertSha256: '',
+          },
+          masqueSettings: { user: 'u', pass: 'p' },
+        },
+      },
+      false,
+    ],
+    [
+      'XHTTP with HTTP/3 ALPN',
+      {
+        ...tlsOutbound({ serverName: 'xhttp.example', alpn: ['h3'], pinnedPeerCertSha256: '' }),
+        streamSettings: {
+          network: 'xhttp',
+          security: 'tls',
+          tlsSettings: { serverName: 'xhttp.example', alpn: ['h3'], pinnedPeerCertSha256: '' },
+          xhttpSettings: { path: '/' },
+        },
+      },
+      false,
+    ],
+    [
+      'XHTTP with ordinary TCP configuration',
+      {
+        ...tlsOutbound({ serverName: 'xhttp.example', alpn: [], pinnedPeerCertSha256: '' }),
+        streamSettings: {
+          network: 'xhttp',
+          security: 'tls',
+          tlsSettings: { serverName: 'xhttp.example', alpn: [], pinnedPeerCertSha256: '' },
+          xhttpSettings: { path: '/' },
+        },
+      },
+      false,
+    ],
+    [
+      'XDRIVE',
+      {
+        ...tlsOutbound({ serverName: 'drive.example', alpn: [], pinnedPeerCertSha256: '' }),
+        streamSettings: {
+          network: 'xdrive',
+          security: 'tls',
+          tlsSettings: { serverName: 'drive.example', alpn: [], pinnedPeerCertSha256: '' },
+          xdriveSettings: { service: 'local', remoteFolder: '/var/lib/xdrive' },
+        },
+      },
+      false,
+    ],
+    [
+      'masque over HTTP/2',
+      {
+        protocol: 'masque',
+        tag: 'masque-h2-out',
+        settings: { address: '203.0.113.10', port: 443 },
+        streamSettings: {
+          network: 'masque',
+          security: 'tls',
+          tlsSettings: { serverName: 'h2.example', alpn: ['h2'], pinnedPeerCertSha256: '' },
+          masqueSettings: { user: 'u', pass: 'p' },
+        },
+      },
+      true,
+    ],
+  ])(
+    'handles automatic fetch eligibility and manual save for %s',
+    async (_name, outbound, offered) => {
+      const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', [FETCHED_HEX]));
+      const onConfirm = await openModal(outbound);
+
+      const pinInput = screen.getByPlaceholderText('hex hash(es), comma-separated');
+      expect(pinInput).toBeTruthy();
+      expect(screen.queryByRole('button', { name: FETCH_BUTTON }) !== null).toBe(offered);
+
+      if (offered) {
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+        });
+        await save();
+        expect(post).toHaveBeenCalledWith(
+          '/panel/api/server/getRemoteCertHash',
+          { server: '203.0.113.10:443', sni: 'h2.example', allowPrivate: false },
+          { silent: true },
+        );
+        expect(savedPin(onConfirm)).toBe(FETCHED_HEX);
+      } else {
+        fireEvent.change(pinInput, { target: { value: PIN_HEX } });
+        await save();
+        expect(post).not.toHaveBeenCalled();
+        expect(savedPin(onConfirm)).toBe(PIN_HEX);
+      }
+    },
+  );
+
+  it('blocks certificate probing in the outbound click handler if transport becomes ineligible', async () => {
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', [FETCHED_HEX]));
+    let mutateToIneligible!: () => void;
+
+    function Harness() {
+      const methods = useForm({
+        defaultValues: {
+          protocol: 'vless',
+          settings: { address: '203.0.113.10', port: 8443 },
+          streamSettings: {
+            network: 'tcp',
+            security: 'tls',
+            tlsSettings: {
+              serverName: 'example.com',
+              alpn: [] as string[],
+              pinnedPeerCertSha256: '',
+            },
+          },
+        },
+      });
+      mutateToIneligible = () => {
+        methods.setValue('streamSettings.network', 'xhttp', { shouldDirty: false });
+      };
+      return (
+        <ThemeProvider>
+          <FormProvider {...methods}>
+            <TlsForm open sessionKey={1} />
+          </FormProvider>
+        </ThemeProvider>
+      );
+    }
+
+    render(<Harness />);
+    const button = screen.getByRole('button', { name: FETCH_BUTTON });
+    // Mutate form values to xhttp before click executes so the click guard runs directly.
+    await act(async () => {
+      mutateToIneligible();
+      fireEvent.click(button);
     });
 
-    expect(screen.getByPlaceholderText('hex hash(es), comma-separated')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: FETCH_BUTTON }) !== null).toBe(offered);
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('discards an obsolete response when target SNI changes in flight', async () => {

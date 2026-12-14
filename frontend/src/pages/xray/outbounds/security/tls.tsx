@@ -9,7 +9,7 @@ import { selectTagRender } from '@/components/form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
 import { withHostPort } from '@/lib/hosts/host-port';
-import { dialsOverQuic } from '@/lib/xray/protocol-capabilities';
+import { supportsTcpTlsCertProbe } from '@/lib/xray/protocol-capabilities';
 import { CertPinListSchema } from '@/schemas/protocols/security/tls';
 
 import { ALPN_OPTIONS, UTLS_OPTIONS } from '../outbound-form-constants';
@@ -45,6 +45,12 @@ interface TlsFormProps {
   sessionKey?: number;
 }
 
+function cleanAlpn(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+    : [];
+}
+
 function outboundCertScopeKey(sessionKey: number, values: Record<string, unknown>): string {
   const settings = (values.settings ?? {}) as Record<string, unknown>;
   const stream = (values.streamSettings ?? {}) as Record<string, unknown>;
@@ -75,8 +81,9 @@ export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
   const alpn = useWatch({ control, name: 'streamSettings.tlsSettings.alpn' }) as
     | string[]
     | undefined;
-  // The fetch handshakes over TCP, so a pin for a QUIC dial could come from another server.
-  const fetchable = !dialsOverQuic(network, alpn);
+  // Only probe transports where a single TCP TLS handshake represents the dialed destination.
+  const fetchable =
+    security === 'tls' && supportsTcpTlsCertProbe(protocol, network, cleanAlpn(alpn));
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modal, modalContextHolder] = Modal.useModal();
   const [fetching, setFetching] = useState(false);
@@ -101,6 +108,16 @@ export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
 
   // xray-core dials the outbound address and sends serverName as SNI (the address when blank).
   const pinFromRemote = async () => {
+    const currentProtocol = getValues('protocol') as string | undefined;
+    const currentNetwork = getValues('streamSettings.network') as string | undefined;
+    const currentSecurity = getValues('streamSettings.security') as string | undefined;
+    const currentAlpn = cleanAlpn(getValues('streamSettings.tlsSettings.alpn'));
+    if (
+      currentSecurity !== 'tls' ||
+      !supportsTcpTlsCertProbe(currentProtocol, currentNetwork, currentAlpn)
+    ) {
+      return;
+    }
     const address = String(getValues('settings.address') ?? '').trim();
     if (!address) {
       messageApi.warning(t('pages.xray.outboundForm.addressRequired'));
