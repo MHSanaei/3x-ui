@@ -636,7 +636,11 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	if u.Scheme != "hysteria2" && u.Scheme != "hy2" {
 		return nil, fmt.Errorf("not hysteria2")
 	}
+	// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
 	auth := u.User.Username()
+	if password, ok := u.User.Password(); ok {
+		auth += ":" + password
+	}
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
@@ -746,6 +750,12 @@ func parseWireguard(link string) (*ParseResult, error) {
 		"protocol": "wireguard",
 		"tag":      decodeHash(u.EscapedFragment()),
 		"settings": settings,
+	}
+	// The core dials the peer through streamSettings.finalmask (proxy/wireguard/client.go).
+	stream := map[string]any{}
+	applyFinalMask(stream, params)
+	if len(stream) > 0 {
+		ob["streamSettings"] = stream
 	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
 }

@@ -152,6 +152,8 @@ export const InboundOptionSchema = z
     listen: z.string().optional(),
     shareAddr: z.string().optional(),
     shareAddrStrategy: z.string().optional(),
+    // A TLS inbound's serverName, the SNI its share links carry unless a host replaces it.
+    tlsServerName: z.string().optional(),
   })
   .loose();
 

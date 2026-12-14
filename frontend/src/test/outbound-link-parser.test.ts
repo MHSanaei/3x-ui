@@ -600,6 +600,14 @@ describe('parseHysteria2Link', () => {
     expect((stream.tlsSettings as Record<string, unknown>).serverName).toBe('example.com');
   });
 
+  it.each([
+    ['userpass auth', 'hysteria2://user:p%40ss@example.test:443/?sni=example.test#x', 'user:p@ss'],
+    ['plain auth', 'hysteria2://p%40ss@example.test:443/?sni=example.test#x', 'p@ss'],
+  ])('imports the decoded %s', (_name, link, want) => {
+    const stream = parseHysteria2Link(link)?.streamSettings as Record<string, unknown>;
+    expect((stream.hysteriaSettings as Record<string, unknown>).auth).toBe(want);
+  });
+
   it('also accepts hy2:// alias', () => {
     const out = parseHysteria2Link('hy2://auth@srv:443?sni=example.com');
     expect(out?.protocol).toBe('hysteria');
