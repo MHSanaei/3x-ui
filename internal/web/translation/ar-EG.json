@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "حذف {count} إدخال؟",
       "bulkDeleteConfirmContent": "سيؤدي هذا إلى إزالة الإدخالات المحددة وجميع عملائها. لا يمكن التراجع.",
       "cloneConfirmTitle": "نسخ الإدخال \"{remark}\"؟",
-      "cloneConfirmContent": "ينشئ نسخة معطّلة بمنفذ جديد وقائمة عملاء فارغة. تُنشأ من جديد كلمات المرور ومفاتيح WireGuard و AmneziaWG و Short IDs الخاصة بـ Reality.",
+      "cloneConfirmContent": "ينشئ نسخة بمنفذ جديد وقائمة عملاء فارغة.",
       "delAllClients": "حذف جميع العملاء",
       "delAllClientsConfirmTitle": "حذف جميع العملاء البالغ عددهم {count} من \"{remark}\"؟",
       "delAllClientsConfirmContent": "يزيل كل عميل من هذا الإدخال ويحذف سجلات حركة المرور الخاصة بهم. يتم الاحتفاظ بالإدخال نفسه. لا يمكن التراجع عن هذا.",

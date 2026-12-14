@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "حذف {count} اینباند؟",
       "bulkDeleteConfirmContent": "اینباندهای انتخاب‌شده و تمام کلاینت‌های آن‌ها حذف می‌شوند. این عمل غیرقابل بازگشت است.",
       "cloneConfirmTitle": "اینباند «{remark}» کپی شود؟",
-      "cloneConfirmContent": "یک نسخه غیرفعال با پورت جدید و لیست کلاینت خالی ساخته می‌شود. رمزها، کلیدهای WireGuard و AmneziaWG و Short IDهای Reality از نو ساخته می‌شوند.",
+      "cloneConfirmContent": "یک نسخه با پورت جدید و لیست کلاینت خالی ساخته می‌شود.",
       "delAllClients": "حذف همه کلاینت‌ها",
       "delAllClientsConfirmTitle": "حذف هر {count} کلاینت اینباند «{remark}»؟",
       "delAllClientsConfirmContent": "تمام کلاینت‌های این اینباند به همراه رکوردهای ترافیک‌شان حذف می‌شوند. خود اینباند باقی می‌ماند. این عمل غیرقابل بازگشت است.",

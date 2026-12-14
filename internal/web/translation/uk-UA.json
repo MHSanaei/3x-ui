@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "Видалити {count} вхідних підключень?",
       "bulkDeleteConfirmContent": "Будуть видалені вибрані вхідні підключення та всі їхні клієнти. Цю дію неможливо скасувати.",
       "cloneConfirmTitle": "Клонувати вхідні \"{remark}\"?",
-      "cloneConfirmContent": "Створює вимкнену копію з новим портом і порожнім списком клієнтів. Паролі, ключі WireGuard і AmneziaWG та Short IDs для Reality генеруються заново.",
+      "cloneConfirmContent": "Створює копію з новим портом і порожнім списком клієнтів.",
       "delAllClients": "Видалити всіх клієнтів",
       "delAllClientsConfirmTitle": "Видалити всіх {count} клієнтів із \"{remark}\"?",
       "delAllClientsConfirmContent": "Видаляє всіх клієнтів цього вхідного й скидає їхні записи трафіку. Сам вхідний зберігається. Цю дію не можна скасувати.",
