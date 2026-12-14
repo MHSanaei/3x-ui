@@ -179,7 +179,11 @@ func main() {
 	if os.Getenv("TESTXRAY_IGNORE_SIGTERM") == "1" {
 		signal.Ignore(syscall.SIGTERM)
 	}
-	select {}
+	// A pure-Go build (darwin) with no accept loop running has no other goroutine,
+	// and the runtime kills a bare select{} there as a deadlock.
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 type delayedAcceptListener struct {
