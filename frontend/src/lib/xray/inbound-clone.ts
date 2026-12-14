@@ -1,5 +1,5 @@
 import { RandomUtil, Wireguard } from '@/utils';
-import { generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
+import { type AwgObfuscation, generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
 import { createDefaultProxyAccount } from '@/lib/xray/inbound-defaults';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { Protocols } from '@/schemas/primitives';
@@ -10,18 +10,35 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// I1-I5, padding, timing and the trailer/cookie switches are the operator's mimicry and
-// client-compatibility profile, so only the values that fingerprint the server are renewed.
+const isOn = (value: unknown) => Number(value) > 0;
+
+// The backend renders a blank Hn as n, WireGuard's own message type (headerOrDefault).
+function isCustomHeader(value: unknown, n: number): boolean {
+  const header = String(value ?? '').trim();
+  return header !== '' && header !== String(n);
+}
+
+const AWG_HEADERS = ['h1', 'h2', 'h3', 'h4'] as const;
+
+// Only obfuscation the source turns on is renewed: a vanilla or older-client profile must stay
+// one (#6557). I1-I5, padding, timing and the switches are the operator's profile and are kept.
 function freshAmneziawgServer(server: JsonRecord): JsonRecord {
-  const { jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4, headerProtectionKey } =
-    generateAwgObfuscation();
-  const { privateKey, publicKey } = Wireguard.generateKeypair();
-  const fresh: JsonRecord = { privateKey, publicKey, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 };
-  // Left unset in the source, these stay unset so clients that lack them still connect.
-  if (server.s3) fresh.s3 = s3;
-  if (server.s4) fresh.s4 = s4;
-  if (server.headerProtectionKey) fresh.headerProtectionKey = headerProtectionKey;
-  return { ...server, ...fresh };
+  const generated = generateAwgObfuscation();
+  const fresh: JsonRecord = { ...server, ...Wireguard.generateKeypair() };
+  const renew = (...fields: (keyof AwgObfuscation)[]) => {
+    for (const field of fields) fresh[field] = generated[field];
+  };
+  if (isOn(server.jc)) renew('jc', 'jmin', 'jmax');
+  // As a pair, so the generator's s1 + 56 != s2 guarantee still holds.
+  if (isOn(server.s1) || isOn(server.s2)) renew('s1', 's2');
+  if (isOn(server.s3)) renew('s3');
+  if (isOn(server.s4)) renew('s4');
+  if (server.headerProtectionKey) renew('headerProtectionKey');
+  // A range becomes a single value, which every client that parses a range also accepts.
+  AWG_HEADERS.forEach((h, i) => {
+    if (isCustomHeader(server[h], i + 1)) renew(h);
+  });
+  return fresh;
 }
 
 // The clone has no clients yet, so no one can depend on these inbound-level secrets (#7559).

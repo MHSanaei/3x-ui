@@ -138,10 +138,10 @@ describe('buildClonePayload protocol credentials', () => {
       s2: 2,
       s3: 3,
       s4: 4,
-      h1: '1',
-      h2: '2',
-      h3: '3',
-      h4: '4',
+      h1: '100-800',
+      h2: '1000-2000',
+      h3: '3000-4000',
+      h4: '5000-6000',
       headerProtectionKey: 'source-key',
     };
     // Signature packets, padding, timing and switches an operator tunes for mimicry or
@@ -183,34 +183,65 @@ describe('buildClonePayload protocol credentials', () => {
     for (const [field, sourceValue] of Object.entries(sourceFingerprint)) {
       expect(server[field as keyof typeof server], field).not.toEqual(sourceValue);
     }
+    for (const h of [server.h1, server.h2, server.h3, server.h4]) expect(h).toMatch(/^\d+$/);
     expect(server).toMatchObject({ ...network, ...sourceProfile });
   });
 
-  it('keeps an AmneziaWG clone without s3/s4 or header protection compatible with older clients', () => {
+  it('keeps a vanilla AmneziaWG profile vanilla so plain WireGuard clients still connect', () => {
+    // A blank Hn is rendered as n, WireGuard's own message type, so both spellings are vanilla.
+    const vanilla = {
+      jc: 0,
+      jmin: 10,
+      jmax: 50,
+      s1: 0,
+      s2: 0,
+      s3: 0,
+      s4: 0,
+      h1: '',
+      h2: '2',
+      h3: '',
+      h4: '4',
+      headerProtectionKey: '',
+    };
+    const sourcePair = Wireguard.generateKeypair();
+    const source = inboundOf('amneziawg', { server: { ...sourcePair, ...vanilla }, clients: [] });
+
+    const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(server.privateKey).not.toBe(sourcePair.privateKey);
+    expect(server).toMatchObject(vanilla);
+  });
+
+  it('renews only the AmneziaWG obfuscation a partial profile turns on', () => {
+    const turnedOff = {
+      s1: 0,
+      s2: 0,
+      s3: 0,
+      s4: 0,
+      h2: '2',
+      h3: '',
+      h4: '4',
+      headerProtectionKey: '',
+    };
     const source = inboundOf('amneziawg', {
       server: {
         ...Wireguard.generateKeypair(),
-        subnetIp: '10.8.1.0',
-        jc: 4,
-        jmin: 40,
-        jmax: 70,
-        s1: 0,
-        s2: 0,
-        s3: 0,
-        s4: 0,
-        h1: '1',
-        h2: '2',
-        h3: '3',
-        h4: '4',
-        headerProtectionKey: '',
+        ...turnedOff,
+        jc: 120,
+        jmin: 1,
+        jmax: 2,
+        h1: '100-800',
       },
       clients: [],
     });
 
     const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
 
-    expect(server).toMatchObject({ s3: 0, s4: 0, headerProtectionKey: '' });
-    expect(server.h1).not.toBe('1');
+    expect(server).toMatchObject(turnedOff);
+    expect(server.jc).not.toBe(120);
+    expect(server.jmin).not.toBe(1);
+    expect(server.jmax).not.toBe(2);
+    expect(server.h1).toMatch(/^\d+$/);
   });
 
   it('leaves an AmneziaWG row without a server block for the backend to default', () => {
