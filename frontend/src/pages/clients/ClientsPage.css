@@ -114,7 +114,8 @@
 }
 
 .status-tag {
-  margin: 0 0 0 4px;
+  margin: 0;
+  margin-inline-start: 4px;
   font-size: 11px;
   padding: 0 6px;
   line-height: 18px;
