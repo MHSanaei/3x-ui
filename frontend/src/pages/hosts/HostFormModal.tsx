@@ -26,7 +26,9 @@ import {
   RocketOutlined,
 } from '@ant-design/icons';
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
+import { useQueryClient } from '@tanstack/react-query';
 
+import { defaultSettingsQuery, publicHostOf } from '@/api/queries/defaultSettings';
 import type { HostRecord } from '@/api/queries/useHostsQuery';
 import { BulkAddHostSchema, type BulkAddHostValues } from '@/schemas/api/host';
 import type { InboundOption } from '@/schemas/client';
@@ -39,6 +41,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
 import { splitHostEntry, withHostPort } from '@/lib/hosts/host-port';
+import { resolveShareHost } from '@/lib/xray/inbound-link';
 import HostAddressSelect from './HostAddressSelect';
 import { HostFinalMaskForm, HostMuxForm, HostSockoptForm } from './json-forms';
 
@@ -132,6 +135,7 @@ function HostFormSession({
   const [loading, setLoading] = useState(false);
   const [fetchingPin, setFetchingPin] = useState(false);
   const fetchRemoteCertPins = useRemoteCertPin({ messageApi, modal, setLoading: setFetchingPin });
+  const queryClient = useQueryClient();
   const active = useRef(false);
   const commitAddressEdit = useRef<(() => boolean) | null>(null);
 
@@ -218,22 +222,35 @@ function HostFormSession({
     return Array.from(snis).map((s) => ({ value: s, label: s }));
   }, [existingHosts]);
 
-  // Clients dial the first address at its own port, else the host's, else the inbound's,
-  // and send the SNI the subscription gives them: the address, the host SNI or none.
+  // The address a host without one inherits: the inbound's node, listen or custom share
+  // address, else the panel's public host (resolveInboundAddress in internal/sub).
+  const inboundShareAddress = async (inbound: InboundOption) => {
+    const defaults = await queryClient.fetchQuery(defaultSettingsQuery).catch(() => ({}));
+    const fallback = publicHostOf(defaults) || window.location.hostname;
+    return resolveShareHost(inbound, inbound.nodeAddress ?? '', fallback);
+  };
+
+  // Clients dial the first address (the inbound's when blank) at its own port, else the host's,
+  // else the inbound's. The host's SNI replaces the inbound serverName the link starts from.
   const pinFromRemote = async () => {
     const values = methods.getValues();
-    const entry = (values.hosts ?? []).find((h) => h.trim() !== '' && !h.includes('/'));
-    if (!entry) {
+    const inbound = inboundOptions.find((ib) => ib.id === values.inboundIds?.[0]);
+    const entries = (values.hosts ?? []).map((h) => h.trim()).filter(Boolean);
+    const entry = entries.find((h) => !h.includes('/'));
+    const { address: entryAddress, port: entryPort } = entry
+      ? splitHostEntry(entry)
+      : { address: '', port: 0 };
+    const address =
+      entries.length === 0 && inbound ? await inboundShareAddress(inbound) : entryAddress;
+    if (!address) {
       messageApi.warning(t('pages.xray.outboundForm.addressRequired'));
       return;
     }
-    const { address, port: entryPort } = splitHostEntry(entry);
-    const inboundPort = inboundOptions.find((ib) => ib.id === values.inboundIds?.[0])?.port ?? 0;
-    const port = entryPort || values.port || inboundPort;
+    const port = entryPort || values.port || inbound?.port || 0;
     const hostSni = values.overrideSniFromAddress
       ? address
       : ((values.snis ?? []).find((s) => s.trim() !== '')?.trim() ?? '');
-    const sni = values.keepSniBlank ? '' : hostSni;
+    const sni = (!values.keepSniBlank && hostSni) || inbound?.tlsServerName || '';
     await fetchRemoteCertPins({ server: withHostPort([address], port)[0], sni }, (hashes) =>
       methods.setValue(
         'pinnedPeerCertSha256',
