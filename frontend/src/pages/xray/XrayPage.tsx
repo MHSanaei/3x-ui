@@ -97,7 +97,7 @@ export default function XrayPage() {
       ),
     [],
   );
-  const unsavedModalHolder = useUnsavedChangesGuard({
+  const { modalHolder: unsavedModalHolder, confirmLeave } = useUnsavedChangesGuard({
     dirty: !saveDisabled,
     shouldBlock: shouldBlockNavigation,
   });
@@ -330,7 +330,7 @@ export default function XrayPage() {
       {messageContextHolder}
       {unsavedModalHolder}
       <Layout className={pageClass}>
-        <AppSidebar />
+        <AppSidebar confirmLeave={confirmLeave} />
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">

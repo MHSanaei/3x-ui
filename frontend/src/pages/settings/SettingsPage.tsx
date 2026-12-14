@@ -79,7 +79,9 @@ export default function SettingsPage() {
     saveAll,
     savePayload,
   } = useAllSettings();
-  const unsavedModalHolder = useUnsavedChangesGuard({ dirty: !saveDisabled });
+  const { modalHolder: unsavedModalHolder, confirmLeave } = useUnsavedChangesGuard({
+    dirty: !saveDisabled,
+  });
 
   const [alertVisible, setAlertVisible] = useState(true);
   const location = useLocation();
@@ -177,6 +179,7 @@ export default function SettingsPage() {
             allSetting={allSetting}
             updateSetting={updateSetting}
             saveSetting={savePayload}
+            confirmLeave={confirmLeave}
           />
         );
       case 'telegram':
@@ -202,7 +205,7 @@ export default function SettingsPage() {
       default:
         return <GeneralTab allSetting={allSetting} updateSetting={updateSetting} />;
     }
-  }, [activeSlug, allSetting, updateSetting, savePayload, saveDisabled]);
+  }, [activeSlug, allSetting, updateSetting, savePayload, saveDisabled, confirmLeave]);
 
   return (
     <ConfigProvider theme={antdThemeConfig}>
@@ -210,7 +213,7 @@ export default function SettingsPage() {
       {modalContextHolder}
       {unsavedModalHolder}
       <Layout className={pageClass}>
-        <AppSidebar />
+        <AppSidebar confirmLeave={confirmLeave} />
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">

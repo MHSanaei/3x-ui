@@ -45,6 +45,7 @@ interface SecurityTabProps {
   allSetting: AllSetting;
   updateSetting: (patch: Partial<AllSetting>) => void;
   saveSetting: (payload: Partial<AllSetting> & Record<string, unknown>) => Promise<unknown>;
+  confirmLeave?: (action: () => void | Promise<void>) => void;
 }
 
 const UNIX_MILLISECONDS_THRESHOLD = 100_000_000_000;
@@ -84,7 +85,12 @@ async function fetchApiTokenRows(): Promise<ApiTokenRow[] | null> {
   return Array.isArray(msg.obj) ? msg.obj : [];
 }
 
-export default function SecurityTab({ allSetting, updateSetting, saveSetting }: SecurityTabProps) {
+export default function SecurityTab({
+  allSetting,
+  updateSetting,
+  saveSetting,
+  confirmLeave,
+}: SecurityTabProps) {
   const { t } = useTranslation();
   const uid = useId();
   const { isMobile } = useMediaQuery();
@@ -144,7 +150,7 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
     [user],
   );
 
-  function onUpdateUserClick() {
+  function startUpdateUser() {
     if (allSetting.twoFactorEnable) {
       openTfa({
         title: t('pages.settings.security.twoFactorModalChangeCredentialsTitle'),
@@ -156,7 +162,15 @@ export default function SecurityTab({ allSetting, updateSetting, saveSetting }: 
         },
       });
     } else {
-      sendUpdateUser();
+      void sendUpdateUser();
+    }
+  }
+
+  function onUpdateUserClick() {
+    if (confirmLeave) {
+      confirmLeave(startUpdateUser);
+    } else {
+      startUpdateUser();
     }
   }
 
