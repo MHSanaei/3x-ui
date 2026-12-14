@@ -40,10 +40,38 @@ function PinnedCertInput({ fetchable, fetching, onFetch, ...inputProps }: Pinned
   );
 }
 
-export default function TlsForm() {
+interface TlsFormProps {
+  open?: boolean;
+  sessionKey?: number;
+}
+
+function outboundCertScopeKey(sessionKey: number, values: Record<string, unknown>): string {
+  const settings = (values.settings ?? {}) as Record<string, unknown>;
+  const stream = (values.streamSettings ?? {}) as Record<string, unknown>;
+  const tls = (stream.tlsSettings ?? {}) as Record<string, unknown>;
+  return JSON.stringify([
+    sessionKey,
+    String(values.protocol ?? ''),
+    String(settings.address ?? '').trim(),
+    Number(settings.port) || 0,
+    String(stream.network ?? ''),
+    String(stream.security ?? ''),
+    String(tls.serverName ?? '').trim(),
+    Array.isArray(tls.alpn) ? tls.alpn : [],
+  ]);
+}
+
+export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
   const { t } = useTranslation();
   const { control, getValues, setValue } = useFormContext();
+  const protocol = useWatch({ control, name: 'protocol' }) as string | undefined;
+  const address = useWatch({ control, name: 'settings.address' }) as string | undefined;
+  const port = useWatch({ control, name: 'settings.port' }) as number | string | undefined;
   const network = useWatch({ control, name: 'streamSettings.network' }) as string | undefined;
+  const security = useWatch({ control, name: 'streamSettings.security' }) as string | undefined;
+  const serverName = useWatch({ control, name: 'streamSettings.tlsSettings.serverName' }) as
+    | string
+    | undefined;
   const alpn = useWatch({ control, name: 'streamSettings.tlsSettings.alpn' }) as
     | string[]
     | undefined;
@@ -52,7 +80,24 @@ export default function TlsForm() {
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modal, modalContextHolder] = Modal.useModal();
   const [fetching, setFetching] = useState(false);
-  const fetchRemoteCertPins = useRemoteCertPin({ messageApi, modal, setLoading: setFetching });
+  const scopeKey = JSON.stringify([
+    sessionKey,
+    protocol ?? '',
+    String(address ?? '').trim(),
+    Number(port) || 0,
+    network ?? '',
+    security ?? '',
+    String(serverName ?? '').trim(),
+    Array.isArray(alpn) ? alpn : [],
+  ]);
+  const fetchRemoteCertPins = useRemoteCertPin({
+    messageApi,
+    modal,
+    setLoading: setFetching,
+    scopeKey,
+    getScopeKey: () => outboundCertScopeKey(sessionKey, getValues() as Record<string, unknown>),
+    active: open,
+  });
 
   // xray-core dials the outbound address and sends serverName as SNI (the address when blank).
   const pinFromRemote = async () => {

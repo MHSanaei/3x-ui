@@ -58,6 +58,18 @@ export function dialsOverQuic(network: string | undefined, alpn: readonly string
   return network === 'masque' && !(alpn.includes('h2') && !alpn.includes('h3'));
 }
 
+// Reports whether a TLS target with known protocol/network dials over TCP for cert probing.
+export function supportsTcpTlsCertProbe(
+  protocol: string | undefined,
+  network: string | undefined,
+  alpn: readonly string[] = [],
+): boolean {
+  if (!protocol || !network) return false;
+  if (protocol === 'masque' && network !== 'masque') return false;
+  if (dialsOverQuic(protocol, alpn) || dialsOverQuic(network, alpn)) return false;
+  return canEnableTls({ protocol, streamSettings: { network } });
+}
+
 export function canEnableReality(values: CapabilityProtocolSlice): boolean {
   const network = values.streamSettings?.network ?? '';
   // Shadowsocks native UDP is a separate transport that REALITY does not wrap.

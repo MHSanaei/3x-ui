@@ -12,7 +12,16 @@ const PIN_HEX = '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a488
 const PIN_OPENSSL = PIN_HEX.toUpperCase().match(/../g)!.join(':');
 const PIN_BASE64 = 'LXEWQrcmsEQBYnyp+6wy9chTD7GQPMTbAiWHF5IaSIE=';
 const FETCHED_HEX = 'a'.repeat(64);
+const FETCHED_HEX_2 = 'b'.repeat(64);
 const FETCH_BUTTON = 'Fetch the hash by pinging the SNI (xray tls ping)';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 function tlsOutbound(tlsSettings: Record<string, unknown>, address = '203.0.113.10') {
   return {
@@ -194,5 +203,134 @@ describe('Outbound TLS pinned certificate fetch', () => {
 
     expect(screen.getByPlaceholderText('hex hash(es), comma-separated')).toBeTruthy();
     expect(screen.queryByRole('button', { name: FETCH_BUTTON }) !== null).toBe(offered);
+  });
+
+  it('discards an obsolete response when target SNI changes in flight', async () => {
+    const first = deferred<Msg>();
+    vi.spyOn(HttpUtil, 'post').mockReturnValueOnce(first.promise);
+    const onConfirm = await openModal(
+      tlsOutbound({ serverName: 'old.example', pinnedPeerCertSha256: PIN_HEX }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+    const sniInput = screen.getByLabelText('SNI') as HTMLInputElement;
+    fireEvent.change(sniInput, { target: { value: 'new.example' } });
+
+    await act(async () => {
+      first.resolve(new Msg(true, '', [FETCHED_HEX]));
+      await Promise.resolve();
+    });
+    await flush();
+    await save();
+
+    expect(savedPin(onConfirm)).toBe(PIN_HEX);
+  });
+
+  it('discards an obsolete response across close, reopen, and reset to another outbound', async () => {
+    const first = deferred<Msg>();
+    vi.spyOn(HttpUtil, 'post').mockReturnValueOnce(first.promise);
+    const onConfirm = vi.fn();
+    const queryClient = makeTestQueryClient();
+    const renderTree = (open: boolean, outbound: Record<string, unknown>) => (
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <OutboundFormModal
+            open={open}
+            outbound={outbound}
+            existingTags={[]}
+            onClose={() => {}}
+            onConfirm={onConfirm}
+          />
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+    const initial = tlsOutbound({ serverName: 'same.example', pinnedPeerCertSha256: '' });
+    const { rerender } = render(renderTree(false, initial));
+    rerender(renderTree(true, initial));
+    await flush();
+
+    fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+    // Close and reopen the same outbound (resetting the editor session).
+    rerender(renderTree(false, initial));
+    await flush();
+    rerender(renderTree(true, initial));
+    await flush();
+
+    await act(async () => {
+      first.resolve(new Msg(true, '', [FETCHED_HEX]));
+      await Promise.resolve();
+    });
+    await flush();
+    await save();
+
+    expect(savedPin(onConfirm) ?? '').toBe('');
+  });
+
+  it('prevents a superseded response from modifying the current draft or loading state', async () => {
+    const first = deferred<Msg>();
+    const second = deferred<Msg>();
+    vi.spyOn(HttpUtil, 'post')
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const onConfirm = await openModal(
+      tlsOutbound({ serverName: 'first.example', pinnedPeerCertSha256: '' }),
+    );
+
+    const button = screen.getByRole('button', { name: FETCH_BUTTON });
+    fireEvent.click(button);
+    fireEvent.change(screen.getByLabelText('SNI'), { target: { value: 'second.example' } });
+    fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+
+    // Older request finishes while newer request is still active.
+    await act(async () => {
+      first.resolve(new Msg(true, '', [FETCHED_HEX]));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      screen.getByRole('button', { name: FETCH_BUTTON }).className.includes('ant-btn-loading'),
+    ).toBe(true);
+
+    // Newer request completes and applies only its own pin.
+    await act(async () => {
+      second.resolve(new Msg(true, '', [FETCHED_HEX_2]));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      screen.getByRole('button', { name: FETCH_BUTTON }).className.includes('ant-btn-loading'),
+    ).toBe(false);
+    await save();
+
+    expect(savedPin(onConfirm)).toBe(FETCHED_HEX_2);
+  });
+
+  it('does not initiate a retry for an obsolete private confirmation', async () => {
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(new Msg(false, 'blocked', { privateTarget: true }))
+      .mockResolvedValueOnce(new Msg(true, '', [FETCHED_HEX]));
+    const onConfirm = await openModal(
+      tlsOutbound({ serverName: 'fake.example', pinnedPeerCertSha256: '' }, '192.168.1.20'),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+    });
+    const title = await screen.findByText('Target on a local network', {
+      selector: '.ant-modal-confirm-title',
+    });
+    const confirm = title.closest('.ant-modal-confirm') as HTMLElement;
+
+    // Change SNI before clicking Confirm; the confirmation is now obsolete.
+    fireEvent.change(screen.getByLabelText('SNI'), { target: { value: 'changed.example' } });
+    await act(async () => {
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+    });
+    await flush();
+    await save();
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(savedPin(onConfirm) ?? '').toBe('');
   });
 });

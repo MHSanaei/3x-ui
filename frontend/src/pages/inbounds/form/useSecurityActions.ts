@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { UseFormReturn } from 'react-hook-form';
+import { useWatch, type UseFormReturn } from 'react-hook-form';
 import type { MessageInstance } from 'antd/es/message/interface';
 import type { HookAPI as ModalHookAPI } from 'antd/es/modal/useModal';
 
@@ -24,6 +24,8 @@ interface UseSecurityActionsArgs {
   nodeId: number | null;
   setScanResult: Dispatch<SetStateAction<RealityScanResult | null>>;
   setScanning: Dispatch<SetStateAction<boolean>>;
+  open?: boolean;
+  sessionKey?: number;
 }
 
 /*
@@ -40,6 +42,8 @@ export function useSecurityActions({
   nodeId,
   setScanResult,
   setScanning,
+  open = true,
+  sessionKey = 0,
 }: UseSecurityActionsArgs) {
   const { t } = useTranslation();
   const setValue = methods.setValue as unknown as (name: string, value: unknown) => void;
@@ -208,7 +212,49 @@ export function useSecurityActions({
     setValue('streamSettings.tlsSettings.settings.echConfigList', '');
   };
 
-  const fetchRemoteCertPins = useRemoteCertPin({ messageApi, modal, setLoading: setSaving });
+  const watchedProtocol = useWatch({ control: methods.control, name: 'protocol' }) as
+    | string
+    | undefined;
+  const watchedPort = useWatch({ control: methods.control, name: 'port' }) as
+    | number
+    | string
+    | undefined;
+  const watchedNetwork = useWatch({
+    control: methods.control,
+    name: 'streamSettings.network' as never,
+  }) as string | undefined;
+  const watchedSecurity = useWatch({
+    control: methods.control,
+    name: 'streamSettings.security' as never,
+  }) as string | undefined;
+  const watchedServerName = useWatch({
+    control: methods.control,
+    name: 'streamSettings.tlsSettings.serverName' as never,
+  }) as string | undefined;
+  const certPinScopeKey = JSON.stringify([
+    sessionKey,
+    watchedProtocol ?? '',
+    Number(watchedPort) || 0,
+    watchedNetwork ?? '',
+    watchedSecurity ?? '',
+    String(watchedServerName ?? '').trim(),
+  ]);
+  const fetchRemoteCertPins = useRemoteCertPin({
+    messageApi,
+    modal,
+    setLoading: setSaving,
+    scopeKey: certPinScopeKey,
+    getScopeKey: () =>
+      JSON.stringify([
+        sessionKey,
+        String(getValues('protocol') ?? ''),
+        Number(getValues('port')) || 0,
+        String(getValues('streamSettings.network') ?? ''),
+        String(getValues('streamSettings.security') ?? ''),
+        String(getValues('streamSettings.tlsSettings.serverName') ?? '').trim(),
+      ]),
+    active: open,
+  });
 
   const mergeIntoPinnedPeerCerts = (hashes: string[]) => {
     const current =
