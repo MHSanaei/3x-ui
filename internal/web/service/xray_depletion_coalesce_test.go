@@ -20,6 +20,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
+	statsService "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -764,6 +765,17 @@ func TestDepletionCutoffAfterWholeInboundAdd(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			const email = "added-inbound@test"
 			const rejectedEmail = "rejected-inbound@test"
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := grpc.NewServer()
+			handler := &depletionInboundAddCore{lostReply: mode != "hot-partial", added: make(chan string, 1)}
+			command.RegisterHandlerServiceServer(core, handler)
+			statsService.RegisterStatsServiceServer(core, fakeProbeStatsServer{})
+			go func() { _ = core.Serve(listener) }()
+			t.Cleanup(core.Stop)
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
 			_, previous := setupDepletionCoreFixture(t, "existing@test")
 			before := previous.GetConfig()
 
@@ -788,22 +800,11 @@ func TestDepletionCutoffAfterWholeInboundAdd(t *testing.T) {
 			if err := (&ClientService{}).SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
 				t.Fatal(err)
 			}
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			core := grpc.NewServer()
-			handler := &depletionInboundAddCore{lostReply: mode != "hot-partial", added: make(chan string, 1)}
-			command.RegisterHandlerServiceServer(core, handler)
-			go func() { _ = core.Serve(listener) }()
-			t.Cleanup(core.Stop)
-			port := listener.Addr().(*net.TCPAddr).Port
+			port := previous.GetAPIPort()
 			svc := &XrayService{}
 			wantCode, wantCalls := codes.InvalidArgument, int32(2)
 			if mode == "runtime-retry" {
-				deps := svc.LocalRuntimeDeps()
-				deps.APIPort = func() int { return port }
-				err = noderuntime.NewLocal(deps).AddInbound(t.Context(), inbound)
+				err = noderuntime.NewLocal(svc.LocalRuntimeDeps()).AddInbound(t.Context(), inbound)
 			} else {
 				var api xray.XrayAPI
 				if err := api.Init(port); err != nil {
@@ -897,20 +898,22 @@ func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			const email = "ambiguous-add@test"
 			const clientID = "00000000-0000-4000-8000-000000000012"
-			inbound, previous := setupDepletionCoreFixture(t, "existing@test")
-			if previous.HasServedInactiveEmail(nil, []string{email}) {
-				t.Fatal("test client must not be in the initial roster")
-			}
-			port := previous.GetAPIPort()
-			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			core := grpc.NewServer()
 			handler := &lostDepletionAddReply{added: make(chan string, 2), partial: mode == "wireguard-partial"}
 			command.RegisterHandlerServiceServer(core, handler)
+			statsService.RegisterStatsServiceServer(core, fakeProbeStatsServer{})
 			go func() { _ = core.Serve(listener) }()
 			t.Cleanup(core.Stop)
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+			inbound, previous := setupDepletionCoreFixture(t, "existing@test")
+			if previous.HasServedInactiveEmail(nil, []string{email}) {
+				t.Fatal("test client must not be in the initial roster")
+			}
+			port := previous.GetAPIPort()
 			svc := &XrayService{}
 			local := noderuntime.NewLocal(svc.LocalRuntimeDeps())
 			user := map[string]any{"email": email, "id": clientID}
@@ -982,20 +985,25 @@ func TestTrafficRemovalReconcilesOnlyConfirmedAbsence(t *testing.T) {
 	const email = "traffic-absent@test"
 	for _, code := range []codes.Code{codes.Unknown, codes.Unavailable} {
 		t.Run(code.String(), func(t *testing.T) {
-			inbound, process := setupDepletionCoreFixture(t, email)
-			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: process.GetAPIPort()})
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+				if _, ok := req.(*statsService.SysStatsRequest); ok {
+					return &statsService.SysStatsResponse{}, nil
+				}
 				if _, ok := req.(*command.AlterInboundRequest); !ok {
 					return nil, status.Error(codes.InvalidArgument, "unexpected RPC")
 				}
 				return nil, status.Error(code, "user not found")
 			}))
 			command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+			statsService.RegisterStatsServiceServer(core, statsService.UnimplementedStatsServiceServer{})
 			go func() { _ = core.Serve(listener) }()
 			t.Cleanup(core.Stop)
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+			inbound, process := setupDepletionCoreFixture(t, email)
 			manager := noderuntime.GetManager()
 			noderuntime.SetManager(noderuntime.NewManager((&XrayService{}).LocalRuntimeDeps()))
 			t.Cleanup(func() { noderuntime.SetManager(manager) })
@@ -1045,12 +1053,14 @@ func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
 		{"unknown not-found text", codes.Unknown, "handler not found", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inbound, process := setupDepletionCoreFixture(t, "handler-absent@test")
-			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: process.GetAPIPort()})
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+				if _, ok := req.(*statsService.SysStatsRequest); ok {
+					return &statsService.SysStatsResponse{}, nil
+				}
 				if _, ok := req.(*command.RemoveInboundRequest); !ok {
 					return nil, status.Error(codes.InvalidArgument, "unexpected RPC")
 				}
@@ -1060,8 +1070,11 @@ func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
 				return nil, status.Error(tc.code, tc.message)
 			}))
 			command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+			statsService.RegisterStatsServiceServer(core, statsService.UnimplementedStatsServiceServer{})
 			go func() { _ = core.Serve(listener) }()
 			t.Cleanup(core.Stop)
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+			inbound, process := setupDepletionCoreFixture(t, "handler-absent@test")
 			manager := noderuntime.GetManager()
 			noderuntime.SetManager(noderuntime.NewManager((&XrayService{}).LocalRuntimeDeps()))
 			t.Cleanup(func() { noderuntime.SetManager(manager) })

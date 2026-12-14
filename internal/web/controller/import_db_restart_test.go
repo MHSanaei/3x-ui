@@ -9,10 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -31,6 +34,13 @@ func TestImportDBSchedulesPanelRestart(t *testing.T) {
 	uploadPath := filepath.Join(t.TempDir(), "x-ui.db")
 	if err := database.InitDB(uploadPath); err != nil {
 		t.Fatalf("InitDB(upload): %v", err)
+	}
+	if tpl, err := (&service.SettingService{}).GetXrayConfigTemplate(); err == nil && strings.Contains(tpl, "62789") {
+		updated := strings.Replace(tpl, "62789", strconv.Itoa(freeControllerTestPort(t)), 1)
+		if err := database.GetDB().Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Update("value", updated).Error; err != nil {
+			t.Fatalf("set isolated API port: %v", err)
+		}
+		service.InvalidateSettingKey("xrayTemplateConfig")
 	}
 	if err := database.CloseDB(); err != nil {
 		t.Fatalf("CloseDB(upload): %v", err)
