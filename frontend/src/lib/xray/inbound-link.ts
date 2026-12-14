@@ -871,8 +871,8 @@ function udpHopPorts(stream: NonNullable<Inbound['streamSettings']>): string {
 // The scheme is always hysteria2 — xray-core builds version 2 only, so the
 // settings schema pins it there and the subscription server emits the same
 // scheme. Salamander obfuscation pulls its password from
-// finalmask.udp[type=salamander] when present; the broader finalmask payload
-// still rides under `fm` like the other links.
+// finalmask.udp[type=salamander] when present; unlike the other links, no
+// `fm` payload is emitted (dropped in #6325, as in the subscription link).
 //
 // Note: legacy genHysteriaLink reads stream.tls.settings.allowInsecure,
 // which isn't a field on TlsStreamSettings.Settings — the guard is always
