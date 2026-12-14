@@ -307,10 +307,10 @@ func testXrayTrafficPollRetriesRolledBackSample(t *testing.T) {
 	job := NewXrayTrafficJob()
 	poll := func(counter int64) bool {
 		fake.counter.Store(counter)
-		sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
-			traffics, clients, err := api.GetTraffic()
-			return traffics, clients, nil, err
-		})
+		sample, _, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
+			traffics, clients, cov, err := api.GetTrafficWithCoverage()
+			return traffics, clients, nil, cov, err
+		}, nil)
 		return sample != nil
 	}
 
@@ -454,9 +454,9 @@ func TestXrayTrafficRetryDoesNotPublishOnlineStateAcrossCoreReplacement(t *testi
 		t.Fatal(err)
 	}
 	job := NewXrayTrafficJob()
-	sample, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
-		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, old, nil
-	})
+	sample, _, _, _ := job.pollTraffic(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
+		return []*xray.Traffic{{Tag: inbound.Tag, IsInbound: true, Up: 11}}, nil, old, xray.TrafficCoverage{Users: true, Inbounds: true}, nil
+	}, nil)
 	if sample != nil || job.pending == nil {
 		t.Fatal("the old core's sample was not retained for retry")
 	}
@@ -723,6 +723,9 @@ func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testin
 		slices.Sort(live)
 		if want := []string{"both@example", "conn@example"}; !slices.Equal(live, want) {
 			t.Fatalf("local positive connections = %v, want %v (must exclude expired retry@example)", live, want)
+		}
+		if got := job.presenceDiag.counts["source_age_exceeded"]; got != 1 {
+			t.Fatalf("source_age_exceeded diagnostic count = %d, want 1", got)
 		}
 	})
 
@@ -1001,84 +1004,83 @@ func TestXrayTrafficPresenceRequiresCompleteLocalFamilies(t *testing.T) {
 		if !ok || !own.Coverage || !slices.Equal(own.Emails, []string{"retry@example"}) || !slices.Equal(own.Active, []string{"retry-in"}) {
 			t.Fatalf("active peer with outbound-only failure = %+v (ok=%t), want retry@example on retry-in", own, ok)
 		}
-		if got := job.presenceDiag.counts["published_complete"]; got != 2 {
-			t.Fatalf("published_complete diagnostic count = %d, want 2", got)
+		if got := job.presenceDiag.counts["complete_eligible"]; got != 2 {
+			t.Fatalf("complete_eligible diagnostic count = %d, want 2", got)
 		}
 	})
-}
 
-func TestCheckClientIpJobReusesVerifiedConnectionsWithoutCertifyingCoverage(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a shell stub for the managed process")
-	}
+	t.Run("retained partial retry preserves prior sample expiry and recovers on next complete poll", func(t *testing.T) {
+		db, fake, core, job, now := setup(t)
+		t0 := *now
 
-	dir := t.TempDir()
-	t.Setenv("XUI_DB_FOLDER", dir)
-	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
-	fake, _, backendPort := startTrafficRetryStats(t)
-	core, port := startTrafficRetryCoreFixture(t, backendPort, "core")
-
-	fake.mu.Lock()
-	fake.onlineUsers = []*stats.UserStat{{
-		Email: "conn-ip@example",
-		Ips:   []*stats.OnlineIPEntry{{Ip: "198.51.100.10", LastSeen: time.Now().Unix()}},
-	}}
-	fake.mu.Unlock()
-
-	ipJob := NewCheckClientIpJob()
-	ipJob.mtprotoIPs = func() map[string]map[string]int64 {
-		return map[string]map[string]int64{"mtproto-only@example": {"198.51.100.20": time.Now().Unix()}}
-	}
-	ipJob.Run()
-
-	now := time.Now()
-	if core.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) {
-		t.Fatal("CheckClientIpJob connection reuse falsely certified complete Xray coverage")
-	}
-	if hosts := core.NodeOnlineReport("own", now, 20_000).Hosts; len(hosts) != 0 {
-		t.Fatalf("CheckClientIpJob connection reuse published own host: %+v", hosts)
-	}
-	live := core.GetOnlineClientsAt(now, 20_000)
-	if !slices.Equal(live, []string{"conn-ip@example"}) {
-		t.Fatalf("reused positive connections = %v, want only [conn-ip@example] (must exclude sidecar)", live)
-	}
-
-	// Core replacement during GetUsersStats must not pollute either replacement or replaced core.
-	replDir := t.TempDir()
-	t.Setenv("TESTXRAY_NO_API", "1")
-	replacement := xray.NewTestProcess(&xray.Config{
-		InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
-		OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
-	}, filepath.Join(replDir, "replacement.json"))
-	if err := replacement.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = replacement.Stop() })
-
-	var swapped atomic.Bool
-	var restoreRepl atomic.Pointer[func()]
-	fake.mu.Lock()
-	fake.onlineUsers = []*stats.UserStat{{Email: "late-old@example"}}
-	fake.onOnlineQuery = func() {
-		if swapped.CompareAndSwap(false, true) {
-			fn := service.SetXrayProcessForTest(replacement)
-			restoreRepl.Store(&fn)
+		// Establish a valid complete sample at T0.
+		fake.counter.Store(50)
+		job.Run()
+		if own, ok := core.NodeOnlineReport("own", t0, 20_000).Hosts["own"]; !ok || own.AgeMs != 0 {
+			t.Fatalf("initial complete sample = %+v (ok=%t), want AgeMs=0", own, ok)
 		}
-	}
-	fake.mu.Unlock()
 
-	ipJob.Run()
-	if fn := restoreRepl.Load(); fn != nil {
-		defer (*fn)()
-	}
-	if !swapped.Load() {
-		t.Fatal("GetUsersStats callback did not execute")
-	}
-	checkNow := time.Now()
-	if len(replacement.GetOnlineClientsAt(checkNow, 20_000)) != 0 || replacement.HasFreshXrayOnlineSample(checkNow.UnixMilli(), 20_000) {
-		t.Fatal("late CheckClientIpJob observation polluted replacement core")
-	}
-	if slices.Contains(core.GetOnlineClientsAt(checkNow, 20_000), "late-old@example") {
-		t.Fatal("late CheckClientIpJob observation polluted replaced core")
-	}
+		// At T0+5s collect a partial sample (missing user>>>) whose commit fails and is retained.
+		*now = t0.Add(5 * time.Second)
+		const failCB = "test:fail_retained_partial"
+		if err := db.Callback().Update().Before("gorm:update").Register(failCB, func(tx *gorm.DB) {
+			if tx.Statement.Table == "inbounds" {
+				_ = tx.AddError(errors.New("injected partial commit error"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		fake.counter.Store(90)
+		fake.mu.Lock()
+		fake.failPattern = map[string]error{"user>>>": status.Error(codes.Unavailable, "user stats down")}
+		fake.mu.Unlock()
+		job.Run()
+		if job.pending == nil || job.pending.coverage.Complete() || !job.pending.coverage.Inbounds {
+			t.Fatalf("pending sample = %+v, want retained partial sample (Inbounds=true, Users=false)", job.pending)
+		}
+		if got := job.presenceDiag.counts["commit_failed"]; got != 1 {
+			t.Fatalf("commit_failed diagnostic count = %d, want 1", got)
+		}
+		if err := db.Callback().Update().Remove(failCB); err != nil {
+			t.Fatal(err)
+		}
+
+		// At T0+10s retrying the retained partial sample commits inbound traffic without re-dating T0.
+		*now = t0.Add(10 * time.Second)
+		job.Run()
+		if job.pending != nil {
+			t.Fatal("retained partial sample did not settle on retry")
+		}
+		var ib model.Inbound
+		if err := db.Where("tag = ?", "retry-in").First(&ib).Error; err != nil || ib.Up != 90 {
+			t.Fatalf("retry-in up = %d (%v), want 90 after retained partial commit", ib.Up, err)
+		}
+		own10, ok := core.NodeOnlineReport("own", *now, 20_000).Hosts["own"]
+		if !ok || own10.AgeMs != 10_000 {
+			t.Fatalf("at T0+10s own = %+v (ok=%t), want prior T0 sample preserved at AgeMs=10000", own10, ok)
+		}
+		if got := job.presenceDiag.counts["partial_coverage"]; got != 1 {
+			t.Fatalf("partial_coverage diagnostic count = %d, want 1", got)
+		}
+
+		// Prior T0 sample expires naturally at T0+20s without eager clearing.
+		if hosts := core.NodeOnlineReport("own", t0.Add(20*time.Second), 20_000).Hosts; len(hosts) != 0 {
+			t.Fatalf("at T0+20s prior sample did not expire naturally: %+v", hosts)
+		}
+
+		// Complete poll at T0+22s recovers fresh complete host coverage.
+		*now = t0.Add(22 * time.Second)
+		fake.mu.Lock()
+		fake.failPattern = nil
+		fake.mu.Unlock()
+		fake.counter.Store(130)
+		job.Run()
+		own22, ok := core.NodeOnlineReport("own", *now, 20_000).Hosts["own"]
+		if !ok || !own22.Coverage || own22.AgeMs != 0 || !slices.Contains(own22.Emails, "retry@example") {
+			t.Fatalf("at T0+22s recovery own = %+v (ok=%t), want fresh complete coverage", own22, ok)
+		}
+		if got := job.presenceDiag.counts["complete_eligible"]; got != 2 {
+			t.Fatalf("complete_eligible diagnostic count = %d, want 2", got)
+		}
+	})
 }

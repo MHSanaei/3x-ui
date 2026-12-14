@@ -65,13 +65,13 @@ type xrayPresenceAttempt struct {
 	total        time.Duration
 }
 
-// observe logs rate-limited aggregate local-presence phase timings without identifiers or payloads.
+// observe logs rate-limited aggregate handoff timings without identifiers; outcomes reflect local eligibility.
 func (d *xrayPresenceDiag) observe(now time.Time, a xrayPresenceAttempt) {
 	if d.counts == nil {
 		d.counts = make(map[string]uint64)
 	}
 	d.counts[a.outcome]++
-	degraded := a.outcome != "published_complete" || a.total >= xray.NodeOnlineMaxAge
+	degraded := a.outcome != "complete_eligible" || a.total >= xray.NodeOnlineMaxAge
 	if degraded {
 		d.omittedSinceLog = true
 	}
@@ -100,25 +100,6 @@ func (d *xrayPresenceDiag) observe(now time.Time, a xrayPresenceAttempt) {
 		logger.Debugf(format, a.outcome, a.pendingRetry, a.coverage.Users, a.coverage.Inbounds, a.hasConns, sampleAgeMs,
 			a.collect.Milliseconds(), a.commit.Milliseconds(), a.maintenance.Milliseconds(), a.online.Milliseconds(), a.bump.Milliseconds(), a.ws.Milliseconds(), a.total.Milliseconds(), d.counts)
 	}
-}
-
-func uniqueOnlineUserEmails(users []xray.OnlineUser) []string {
-	if len(users) == 0 {
-		return nil
-	}
-	emails := make([]string, 0, len(users))
-	seen := make(map[string]struct{}, len(users))
-	for _, u := range users {
-		if u.Email == "" {
-			continue
-		}
-		if _, dup := seen[u.Email]; dup {
-			continue
-		}
-		seen[u.Email] = struct{}{}
-		emails = append(emails, u.Email)
-	}
-	return emails
 }
 
 // clientStatsSnapshotMaxClients caps how many client_traffics rows the job
@@ -174,15 +155,7 @@ func (j *XrayTrafficJob) now() time.Time {
 
 type trafficCollectFunc func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error)
 
-func (j *XrayTrafficJob) pollTraffic(collect func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error)) (sample *xrayTrafficSample, needRestart, clientsDisabled bool) {
-	sample, needRestart, clientsDisabled, _ = j.pollTrafficWithCoverage(func() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
-		traffics, clients, core, err := collect()
-		return traffics, clients, core, xray.TrafficCoverage{Users: true, Inbounds: true}, err
-	}, nil)
-	return sample, needRestart, clientsDisabled
-}
-
-func (j *XrayTrafficJob) pollTrafficWithCoverage(collect trafficCollectFunc, diag *xrayPresenceAttempt) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
+func (j *XrayTrafficJob) pollTraffic(collect trafficCollectFunc, diag *xrayPresenceAttempt) (sample *xrayTrafficSample, needRestart, clientsDisabled bool, err error) {
 	sample, needRestart, clientsDisabled, err = j.persistTrafficSample(collect, nil, diag)
 	if err != nil && j.pending != nil {
 		logger.Warning("Xray traffic commit not confirmed, retaining sample for retry:", err)
@@ -301,7 +274,7 @@ func (j *XrayTrafficJob) Run() {
 		j.presenceDiag.observe(j.now(), diag)
 	}()
 
-	sample, needRestart, clientsDisabled, pollErr := j.pollTrafficWithCoverage(j.xrayService.GetXrayTrafficWithCoverage, &diag)
+	sample, needRestart, clientsDisabled, pollErr := j.pollTraffic(j.xrayService.GetXrayTrafficWithCoverage, &diag)
 	if sample == nil {
 		if pollErr != nil && j.xrayService.IsXrayRunning() {
 			recordDiag = true
@@ -352,12 +325,21 @@ func (j *XrayTrafficJob) Run() {
 		} else if apiMode && producer != nil && producer == sample.core && producer == service.XrayProcess() && producer.IsRunning() {
 			connCore = producer
 			connAt = queryAt
-			connEmails = uniqueOnlineUserEmails(onlineUsers)
-			idleOnline = make([]string, 0, len(connEmails))
-			for _, email := range connEmails {
-				if !deltaActive[email] {
-					activeEmails = append(activeEmails, email)
-					idleOnline = append(idleOnline, email)
+			connEmails = make([]string, 0, len(onlineUsers))
+			idleOnline = make([]string, 0, len(onlineUsers))
+			seenOnline := make(map[string]struct{}, len(onlineUsers))
+			for _, u := range onlineUsers {
+				if u.Email == "" {
+					continue
+				}
+				if _, dup := seenOnline[u.Email]; dup {
+					continue
+				}
+				seenOnline[u.Email] = struct{}{}
+				connEmails = append(connEmails, u.Email)
+				if !deltaActive[u.Email] {
+					activeEmails = append(activeEmails, u.Email)
+					idleOnline = append(idleOnline, u.Email)
 				}
 			}
 		}
@@ -405,9 +387,9 @@ func (j *XrayTrafficJob) Run() {
 			diag.sampleAge = max(0, publishAt.Sub(sample.collectedAt))
 			diag.hasSampleAge = true
 			if diag.sampleAge >= xray.NodeOnlineMaxAge {
-				diag.outcome = "expired_at_publish"
+				diag.outcome = "source_age_exceeded"
 			} else {
-				diag.outcome = "published_complete"
+				diag.outcome = "complete_eligible"
 			}
 		}
 	}

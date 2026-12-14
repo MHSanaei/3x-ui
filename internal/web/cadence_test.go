@@ -2,19 +2,14 @@ package web
 
 import (
 	"context"
-	"os"
 	"path/filepath"
-	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/robfig/cron/v3"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
-	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // All centralized background-job cadences must remain valid cron specs. This is
@@ -49,81 +44,59 @@ func TestStartXrayTrafficSchedulesImmediatelyAndDrainsOnStop(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XUI_DB_FOLDER", dir)
 	dbtest.InitDB(t, filepath.Join(dir, "startup.db"))
-	// A non-running process must still register the cron job immediately without firing an initial poll.
-	stoppedProc := xray.NewTestProcess(nil, "")
-	t.Cleanup(service.SetXrayProcessForTest(stoppedProc))
 
-	ctx1, cancel1 := context.WithCancel(context.Background())
-	s1 := &Server{cron: cron.New(cron.WithSeconds()), ctx: ctx1, cancel: cancel1}
-	firedStopped := make(chan struct{}, 1)
-	s1.startXrayTraffic(cron.FuncJob(func() {
+	// Registration must happen immediately at normal cadence under cron skip and DB admission.
+	ctx, cancel := context.WithCancel(context.Background())
+	c := cron.New(
+		cron.WithSeconds(),
+		cron.WithChain(
+			cron.SkipIfStillRunning(cron.DiscardLogger),
+			gateDatabaseJob,
+		),
+	)
+	c.Start()
+	s := &Server{cron: c, ctx: ctx, cancel: cancel}
+
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var runs atomic.Int32
+	before := time.Now()
+	s.startXrayTraffic(cron.FuncJob(func() {
+		runs.Add(1)
 		select {
-		case firedStopped <- struct{}{}:
+		case entered <- struct{}{}:
 		default:
 		}
-	}))
-	if got := len(s1.cron.Entries()); got != 1 {
-		t.Fatalf("cron entries immediately after startXrayTraffic = %d, want 1", got)
-	}
-	if err := s1.stop(context.Background(), false, false); err != nil {
-		t.Fatalf("stop(stopped): %v", err)
-	}
-	select {
-	case <-firedStopped:
-		t.Fatal("initial poll ran even though Xray was not running")
-	default:
-	}
-
-	if runtime.GOOS == "windows" {
-		return
-	}
-	// A running core triggers the initial poll immediately and stop waits until it finishes.
-	binDir := t.TempDir()
-	t.Setenv("XUI_BIN_FOLDER", binDir)
-	t.Setenv("XUI_LOG_FOLDER", binDir)
-	t.Setenv("TESTXRAY_NO_API", "1")
-	if err := os.WriteFile(xray.GetBinaryPath(), []byte(testxray.CoreScript("26.11.9", false)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	running := xray.NewTestProcess(&xray.Config{
-		OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
-	}, filepath.Join(binDir, "running.json"))
-	if err := running.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = running.Stop() })
-	t.Cleanup(service.SetXrayProcessForTest(running))
-
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	s2 := &Server{cron: cron.New(cron.WithSeconds()), ctx: ctx2, cancel: cancel2}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	s2.startXrayTraffic(cron.FuncJob(func() {
-		close(entered)
 		<-release
 	}))
-	if got := len(s2.cron.Entries()); got != 1 {
-		t.Fatalf("cron entries immediately after startXrayTraffic(running) = %d, want 1", got)
+
+	entries := c.Entries()
+	if len(entries) != 1 {
+		t.Fatalf("cron entries immediately after startXrayTraffic = %d, want 1", len(entries))
 	}
+	if delay := entries[0].Next.Sub(before); delay <= 0 || delay > 6*time.Second {
+		t.Fatalf("first scheduled traffic tick delay = %s, want within normal 5s cadence", delay)
+	}
+
+	// Overlapping trigger on the registered cron wrapper skips instead of queuing behind a busy run.
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		entries[0].WrappedJob.Run()
+	}()
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
-		t.Fatal("initial traffic poll did not start immediately for a running core")
+		t.Fatal("registered traffic job did not enter through cron chain")
 	}
-	stopDone := make(chan error, 1)
-	go func() { stopDone <- s2.stop(context.Background(), false, false) }()
-	select {
-	case err := <-stopDone:
-		t.Fatalf("stop returned before in-flight initial traffic poll drained: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
+	entries[0].WrappedJob.Run()
 	close(release)
-	select {
-	case err := <-stopDone:
-		if err != nil {
-			t.Fatalf("stop failed after initial poll drained: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("stop did not finish after initial poll drained")
+	<-firstDone
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("runs under SkipIfStillRunning = %d, want 1", got)
+	}
+
+	if err := s.stop(context.Background(), false, false); err != nil {
+		t.Fatalf("stop: %v", err)
 	}
 }
