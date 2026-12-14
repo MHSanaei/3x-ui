@@ -83,12 +83,12 @@ export function buildHappPresetDeeplink(preset: string, includeAdblock = false):
           }),
         )
       );
-    case 'russia-direct':
+    case 'russia-bypass':
       return (
         'happ://routing/onadd/' +
         toBase64Utf8(
           JSON.stringify({
-            Name: 'Bypass-RU',
+            Name: 'Russia Bypass',
             GlobalProxy: 'true',
             RouteOrder: 'block-proxy-direct',
             RemoteDNSType: 'DoH',

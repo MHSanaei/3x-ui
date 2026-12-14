@@ -1925,7 +1925,7 @@
       "subHappPerAppListDesc": "نام بسته برنامه‌های اندروید برای شامل یا مستثنی کردن، جدا شده با کاما (مانند org.telegram.messenger).",
       "subHappPresetIran": "دور زدن سایت‌های ایران (Iran Bypass)",
       "subHappPresetChina": "اتصال مستقیم چین (Bypass-CN)",
-      "subHappPresetRussia": "اتصال مستقیم روسیه (Bypass-RU)",
+      "subHappPresetRussia": "دور زدن سایت‌های روسیه (Russia Bypass)",
       "subHappIncludeAdblock": "افزودن AdBlock",
       "subHappApplyPreset": "اعمال الگو",
       "subHappPresetGlobal": "پراکسی کل ترافیک (Global)",

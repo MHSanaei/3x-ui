@@ -2054,7 +2054,7 @@
       "subHappPerAppListDesc": "Názvy balíkov aplikácií Android na zahrnutie alebo vynechanie, oddelené čiarkou (napr. org.telegram.messenger).",
       "subHappPresetIran": "Obísť proxy pre Irán",
       "subHappPresetChina": "Priamo pre Čínu (Bypass-CN)",
-      "subHappPresetRussia": "Priamo pre Rusko (Bypass-RU)",
+      "subHappPresetRussia": "Obísť proxy pre Rusko",
       "subHappIncludeAdblock": "Pridať blokovanie reklám",
       "subHappApplyPreset": "Použiť predvoľbu",
       "subHappPresetGlobal": "Všetko cez proxy",

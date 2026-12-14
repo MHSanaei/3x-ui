@@ -1925,7 +1925,7 @@
       "subHappPerAppListDesc": "Имена пакетов Android-приложений для включения или исключения через запятую (например, org.telegram.messenger).",
       "subHappPresetIran": "Обход сайтов Ирана (Iran Bypass)",
       "subHappPresetChina": "Китай напрямую (Bypass-CN)",
-      "subHappPresetRussia": "Россия напрямую (Bypass-RU)",
+      "subHappPresetRussia": "Обход сайтов России (Russia Bypass)",
       "subHappIncludeAdblock": "Добавить AdBlock",
       "subHappApplyPreset": "Применить шаблон",
       "subHappPresetGlobal": "Полный прокси (Global)",
