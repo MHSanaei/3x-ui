@@ -156,11 +156,12 @@ _openapi:
         flag.'
       url: '#replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag'
     - depth: 2
-      title: 'Advisory preview for the inbound editor: reports whether the proposed ID
-        (tag) looks usable and how many routing rules and loopback outbounds
-        currently reference it. Writes nothing and does not replace the normal
-        save validation.'
-      url: '#advisory-preview-for-the-inbound-editor-reports-whether-the-proposed-id-tag-looks-usable-and-how-many-routing-rules-and-loopback-outbounds-currently-reference-it-writes-nothing-and-does-not-replace-the-normal-save-validation'
+      title: 'Advisory preview for the inbound editor: checks whether the proposed ID
+        (tag) looks usable on this panel (up to 128 UTF-8 bytes) and counts
+        local routing rules and loopback outbounds currently referencing the
+        current inbound ID (does not check remote node tags or guarantee
+        rewrites). Writes nothing and does not replace normal save validation.'
+      url: '#advisory-preview-for-the-inbound-editor-checks-whether-the-proposed-id-tag-looks-usable-on-this-panel-up-to-128-utf-8-bytes-and-counts-local-routing-rules-and-loopback-outbounds-currently-referencing-the-current-inbound-id-does-not-check-remote-node-tags-or-guarantee-rewrites-writes-nothing-and-does-not-replace-normal-save-validation'
     - depth: 2
       title: Toggle only the enable flag without serialising the whole settings JSON.
         Recommended for UI switches on large inbounds.
@@ -329,11 +330,13 @@ _openapi:
           settings.fallbacks are still validated; master-push requests ignore
           the flag.'
         id: replace-an-inbounds-configuration-body-shape-mirrors-add-but-the-inbound-keeps-its-stored-client-list-and-enable-flag-settingsclients-and-enable-in-the-body-are-ignored-manage-clients-through-the-panelapiclients-endpoints-and-toggle-the-inbound-with-setenable-set-clearfallbackstrue-to-delete-this-inbounds-managed-fallback-rows-atomically-when-the-new-configuration-cannot-host-fallbacks-security-none-non-tcp-transport-or-active-vless-decryption-raw-settingsfallbacks-are-still-validated-master-push-requests-ignore-the-flag
-      - content: 'Advisory preview for the inbound editor: reports whether the proposed
-          ID (tag) looks usable and how many routing rules and loopback
-          outbounds currently reference it. Writes nothing and does not replace
-          the normal save validation.'
-        id: advisory-preview-for-the-inbound-editor-reports-whether-the-proposed-id-tag-looks-usable-and-how-many-routing-rules-and-loopback-outbounds-currently-reference-it-writes-nothing-and-does-not-replace-the-normal-save-validation
+      - content: 'Advisory preview for the inbound editor: checks whether the proposed
+          ID (tag) looks usable on this panel (up to 128 UTF-8 bytes) and counts
+          local routing rules and loopback outbounds currently referencing the
+          current inbound ID (does not check remote node tags or guarantee
+          rewrites). Writes nothing and does not replace normal save
+          validation.'
+        id: advisory-preview-for-the-inbound-editor-checks-whether-the-proposed-id-tag-looks-usable-on-this-panel-up-to-128-utf-8-bytes-and-counts-local-routing-rules-and-loopback-outbounds-currently-referencing-the-current-inbound-id-does-not-check-remote-node-tags-or-guarantee-rewrites-writes-nothing-and-does-not-replace-normal-save-validation
       - content: Toggle only the enable flag without serialising the whole settings
           JSON. Recommended for UI switches on large inbounds.
         id: toggle-only-the-enable-flag-without-serialising-the-whole-settings-json-recommended-for-ui-switches-on-large-inbounds

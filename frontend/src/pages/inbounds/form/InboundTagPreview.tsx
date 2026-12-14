@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Alert, Space, Spin, Typography } from 'antd';
@@ -14,12 +14,11 @@ interface InboundTagPreviewProps {
 
 const DEBOUNCE_MS = 400;
 
-interface BoundCheck {
-  sequence: number;
-  inboundId: number;
-  input: string;
+interface RemoteCheckState {
+  checking: boolean;
   check?: InboundTagChangeCheck;
-  error?: string;
+  failed?: boolean;
+  errorMsg?: string;
 }
 
 function reasonLabel(reason: string, t: TFunction): string {
@@ -33,87 +32,71 @@ function reasonLabel(reason: string, t: TFunction): string {
   }
 }
 
-// Advisory only: the normal inbound save still performs validation and repair.
-export default function InboundTagPreview({ inboundId, originalTag, tag }: InboundTagPreviewProps) {
+// Mounted per (inboundId, originalTag, tag) session so stale spinners and late responses cannot leak.
+function InboundTagRemoteCheck({ inboundId, tag }: { inboundId: number; tag: string }) {
   const { t } = useTranslation();
-  const hasOriginal = originalTag !== '';
-  const automatic = hasOriginal && tag === '';
-  const unchanged = hasOriginal && tag === originalTag;
-  const eligible = inboundId > 0 && hasOriginal && !automatic && !unchanged;
-  const [remote, setRemote] = useState<BoundCheck | null>(null);
-  const [pending, setPending] = useState<BoundCheck | null>(null);
-  const sequence = useRef(0);
+  const [state, setState] = useState<RemoteCheckState>({ checking: false });
 
   useEffect(() => {
-    if (!eligible) return;
     const controller = new AbortController();
-    const seq = ++sequence.current;
     const timer = window.setTimeout(async () => {
       if (controller.signal.aborted) return;
-      setPending({ sequence: seq, inboundId, input: tag });
-      const response = await HttpUtil.post<InboundTagChangeCheck>(
-        '/panel/api/inbounds/checkTag',
-        { inboundId, newTag: tag },
-        { silent: true, signal: controller.signal },
-      );
-      if (controller.signal.aborted) return;
-      setPending((previous) => (previous && previous.sequence === seq ? null : previous));
-      setRemote((previous) =>
-        previous && previous.sequence > seq
-          ? previous
-          : {
-              sequence: seq,
-              inboundId,
-              input: tag,
-              ...(response?.success && response.obj
-                ? { check: response.obj }
-                : { error: response?.msg || t('somethingWentWrong') }),
-            },
-      );
+      setState({ checking: true });
+      try {
+        const response = await HttpUtil.post<InboundTagChangeCheck>(
+          '/panel/api/inbounds/checkTag',
+          { inboundId, newTag: tag },
+          { silent: true, signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        setState(
+          response?.success && response.obj
+            ? { checking: false, check: response.obj }
+            : { checking: false, failed: true, errorMsg: response?.msg || '' },
+        );
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setState({
+          checking: false,
+          failed: true,
+          errorMsg: err instanceof Error ? err.message : '',
+        });
+      }
     }, DEBOUNCE_MS);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [eligible, inboundId, tag, t]);
-
-  if (!hasOriginal) return null;
-
-  const checking = pending !== null && pending.inboundId === inboundId && pending.input === tag;
-  const current =
-    remote !== null && remote.inboundId === inboundId && remote.input === tag ? remote : null;
-  const check = unchanged
-    ? { unchanged: true, valid: true, reason: '', routingRefs: 0, loopbackRefs: 0 }
-    : current?.check;
+  }, [inboundId, tag]);
 
   let alert = null;
-  if (automatic) {
-    alert = <Alert type="info" showIcon title={t('pages.inbounds.changeIdAuto')} />;
-  } else if (unchanged) {
-    alert = <Alert type="info" showIcon title={t('pages.inbounds.changeIdUnchanged')} />;
-  } else if (current?.error) {
+  if (state.failed) {
     alert = (
       <Alert
         type="error"
         showIcon
-        title={t('pages.inbounds.changeIdCheckFailed', { reason: current.error })}
+        title={t('pages.inbounds.changeIdCheckFailed', {
+          reason: state.errorMsg || t('somethingWentWrong'),
+        })}
       />
     );
-  } else if (check && !check.valid) {
+  } else if (state.check && !state.check.valid) {
     alert = (
       <Alert
         type="error"
         showIcon
-        title={t('pages.inbounds.changeIdInvalid', { reason: reasonLabel(check.reason, t) })}
+        title={t('pages.inbounds.changeIdInvalid', {
+          reason: reasonLabel(state.check.reason, t),
+        })}
       />
     );
-  } else if (check?.valid) {
+  } else if (state.check?.valid) {
     const impacts: string[] = [];
-    if (check.routingRefs > 0) {
-      impacts.push(t('pages.inbounds.changeIdRoutingRefs', { count: check.routingRefs }));
+    if (state.check.routingRefs > 0) {
+      impacts.push(t('pages.inbounds.changeIdRoutingRefs', { count: state.check.routingRefs }));
     }
-    if (check.loopbackRefs > 0) {
-      impacts.push(t('pages.inbounds.changeIdLoopbackRefs', { count: check.loopbackRefs }));
+    if (state.check.loopbackRefs > 0) {
+      impacts.push(t('pages.inbounds.changeIdLoopbackRefs', { count: state.check.loopbackRefs }));
     }
     alert = (
       <Alert
@@ -135,10 +118,38 @@ export default function InboundTagPreview({ inboundId, originalTag, tag }: Inbou
   }
 
   return (
+    <>
+      {state.checking && <Spin size="small" />}
+      {alert}
+    </>
+  );
+}
+
+// Advisory only: normal inbound save remains authoritative and non-blocking.
+export default function InboundTagPreview({ inboundId, originalTag, tag }: InboundTagPreviewProps) {
+  const { t } = useTranslation();
+  const hasOriginal = originalTag !== '';
+  if (!hasOriginal) return null;
+
+  const automatic = tag === '';
+  const unchanged = tag === originalTag;
+  const eligible = inboundId > 0 && !automatic && !unchanged;
+
+  return (
     <div className="inbound-tag-preview">
       <Typography.Text type="secondary">{t('pages.inbounds.changeIdDesc')}</Typography.Text>
-      {checking && <Spin size="small" />}
-      {alert}
+      {!unchanged && (
+        <Alert type="warning" showIcon title={t('pages.inbounds.changeIdRenameWarning')} />
+      )}
+      {automatic && <Alert type="info" showIcon title={t('pages.inbounds.changeIdAuto')} />}
+      {unchanged && <Alert type="info" showIcon title={t('pages.inbounds.changeIdUnchanged')} />}
+      {eligible && (
+        <InboundTagRemoteCheck
+          key={`${inboundId}\0${originalTag}\0${tag}`}
+          inboundId={inboundId}
+          tag={tag}
+        />
+      )}
     </div>
   );
 }

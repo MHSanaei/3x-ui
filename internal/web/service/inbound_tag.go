@@ -13,20 +13,20 @@ const (
 	inboundTagReasonInUse   = "in-use"
 )
 
-// InboundTagChangeCheck reports whether an advisory tag preview is usable and
-// how many template references a save would rewrite.
+// InboundTagChangeCheck reports advisory availability for a proposed tag and
+// counts of local template references to the inbound's current tag (not a guaranteed rewrite).
 type InboundTagChangeCheck struct {
 	Unchanged bool   `json:"unchanged" example:"false"`
 	Valid     bool   `json:"valid" example:"true"`
 	Reason    string `json:"reason"`
-	// RoutingRefs counts rules on this panel that reference the current tag.
+	// RoutingRefs counts local routing rules currently referencing the inbound's current tag.
 	RoutingRefs int `json:"routingRefs" example:"2"`
-	// LoopbackRefs counts loopback outbounds whose inboundTag is the current tag.
+	// LoopbackRefs counts local loopback outbounds currently referencing the inbound's current tag.
 	LoopbackRefs int `json:"loopbackRefs" example:"1"`
 }
 
-// CheckTagChange is a read-only advisory preview for the existing inbound
-// editor. An empty target is valid because the save path generates one.
+// CheckTagChange is a read-only advisory preview for the existing inbound editor;
+// newTag length is checked in UTF-8 bytes and empty targets stay valid for auto-generation.
 func (s *InboundService) CheckTagChange(userID, inboundID int, newTag string) (*InboundTagChangeCheck, error) {
 	var meta struct {
 		UserId int    `gorm:"column:user_id"`

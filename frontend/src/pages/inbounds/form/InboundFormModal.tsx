@@ -740,7 +740,7 @@ export default function InboundFormModal({
       {open && mode === 'edit' && dbInbound && (
         <>
           <FormField name="tag" label={t('pages.inbounds.changeIdLabel')}>
-            <Input maxLength={128} />
+            <Input />
           </FormField>
           <InboundTagPreview inboundId={dbInbound.id} originalTag={dbInbound.tag} tag={wTag} />
         </>

@@ -114,6 +114,15 @@ func TestCheckTagChangePreviewIsReadOnly(t *testing.T) {
 	if err != nil || check.Valid || check.Reason != inboundTagReasonTooLong {
 		t.Fatalf("oversized check = %+v, %v; want too-long reason", check, err)
 	}
+	// Advisory length uses UTF-8 bytes: 64 two-byte runes = 128 bytes (valid), 65 = 130 bytes (too-long).
+	check, err = svc.CheckTagChange(1, ib.Id, strings.Repeat("é", maxInboundTagLength/2))
+	if err != nil || !check.Valid || check.Reason != "" {
+		t.Fatalf("multibyte exact-boundary check = %+v, %v; want valid", check, err)
+	}
+	check, err = svc.CheckTagChange(1, ib.Id, strings.Repeat("é", maxInboundTagLength/2+1))
+	if err != nil || check.Valid || check.Reason != inboundTagReasonTooLong {
+		t.Fatalf("multibyte over-boundary check = %+v, %v; want too-long reason", check, err)
+	}
 	check, err = svc.CheckTagChange(1, ib.Id, other.Tag)
 	if err != nil || check.Valid || check.Reason != inboundTagReasonInUse {
 		t.Fatalf("occupied check = %+v, %v; want in-use reason", check, err)
