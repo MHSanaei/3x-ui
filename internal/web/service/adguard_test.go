@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -255,4 +258,52 @@ func TestAdGuardRefreshRealXray(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(map[string]string{"sub.one.example": "direct", "two.example": "blocked"})
+}
+
+func TestAdGuardCachedSaveBypassesSlowRefresh(t *testing.T) {
+	setupSettingTestDB(t)
+	started := make(chan struct{})
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			close(started)
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprintln(w, "||cached.example^")
+	})
+	settings := &XraySettingService{}
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"blocked","protocol":"blackhole"}]}`, source)
+	if err := settings.SaveXraySetting(raw); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = updateAdGuardList(ctx, source+"/slow", true)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("refresh never started")
+	}
+	saveCtx, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	saved := make(chan error, 1)
+	go func() { saved <- settings.SaveXraySettingContext(saveCtx, raw) }()
+	select {
+	case err := <-saved:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-saveCtx.Done():
+		cancel()
+		<-saved
+		t.Fatal("cached save blocked by network refresh")
+	}
+	stop()
+	if _, err := updateAdGuardList(saveCtx, source+"/missing", false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queued import did not respect cancellation: %v", err)
+	}
 }

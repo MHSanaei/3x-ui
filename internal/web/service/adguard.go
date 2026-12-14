@@ -12,8 +12,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
@@ -21,8 +22,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray/geodata"
 )
 
+const adGuardTimeout = 20 * time.Second
+
 var adGuardClient = &http.Client{
-	Timeout: 20 * time.Second,
+	Timeout: adGuardTimeout,
 	Transport: &http.Transport{
 		DialContext:       netsafe.SSRFGuardedDialContext,
 		DisableKeepAlives: true,
@@ -55,16 +58,39 @@ func adGuardToken(source string) (string, error) {
 	return "ext:" + file + ":" + page.Items[0].Code, nil
 }
 
+// Keep the entire batch within the panel's 30-second HTTP write timeout.
+func importAdGuardLists(ctx context.Context, sources []string) error {
+	if len(sources) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, adGuardTimeout)
+	defer cancel()
+	for i, source := range sources {
+		if _, err := updateAdGuardList(ctx, source, false); err != nil {
+			return fmt.Errorf("AdGuard list %d: %w", i+1, err)
+		}
+	}
+	return ctx.Err()
+}
+
 // Serialize compiles across concurrent saves and refreshes to bound peak memory.
-var adGuardUpdateMu sync.Mutex
+var adGuardUpdates = semaphore.NewWeighted(1)
 
 func updateAdGuardList(ctx context.Context, source string, refresh bool) (bool, error) {
 	source, remote, err := common.ParseRemoteRoutingURL(source)
 	if err != nil || !remote {
 		return false, errors.New("expected an HTTPS filter URL without credentials")
 	}
-	adGuardUpdateMu.Lock()
-	defer adGuardUpdateMu.Unlock()
+	if !refresh {
+		if _, err := adGuardToken(source); err == nil {
+			return false, nil
+		}
+	}
+	if err := adGuardUpdates.Acquire(ctx, 1); err != nil {
+		return false, err
+	}
+	defer adGuardUpdates.Release(1)
+	// Another save may have installed this list while we waited.
 	if !refresh {
 		if _, err := adGuardToken(source); err == nil {
 			return false, nil
