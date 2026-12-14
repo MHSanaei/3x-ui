@@ -377,7 +377,7 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 		case <-done:
 			return false, "", errors.New("Xray exited during startup")
 		case <-deadlineCtx.Done():
-			return false, "", formatStartupFailure(ctx, deadlineCtx, lastReason)
+			return false, "", formatStartupFailure(ctx, lastReason)
 		default:
 		}
 
@@ -439,7 +439,7 @@ func (s *XrayService) verifyXrayStartup(ctx context.Context, candidate *xray.Pro
 			return false, "", errors.New("Xray exited during startup")
 		case <-deadlineCtx.Done():
 			timer.Stop()
-			return false, "", formatStartupFailure(ctx, deadlineCtx, lastReason)
+			return false, "", formatStartupFailure(ctx, lastReason)
 		case <-timer.C:
 		}
 		delay = min(delay*2, xrayStartupPollMax)
@@ -462,7 +462,7 @@ func waitXrayLiveness(ctx context.Context, candidate *xray.Process, done <-chan 
 	}
 }
 
-func formatStartupFailure(parentCtx, deadlineCtx context.Context, reason string) error {
+func formatStartupFailure(parentCtx context.Context, reason string) error {
 	if errors.Is(parentCtx.Err(), context.Canceled) {
 		return fmt.Errorf("Xray startup canceled: %w", parentCtx.Err())
 	}
