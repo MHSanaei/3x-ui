@@ -1,6 +1,55 @@
-import { RandomUtil } from '@/utils';
-import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
+import { RandomUtil, Wireguard } from '@/utils';
+import { generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
+import {
+  createDefaultInboundSettings,
+  createDefaultProxyAccount,
+} from '@/lib/xray/inbound-defaults';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
+import { Protocols } from '@/schemas/primitives';
+
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// The clone has no clients yet, so no one can depend on these inbound-level secrets (#7559).
+// Each comes from the generator the add form uses, so its format matches a new inbound.
+function withFreshCredentials(protocol: string, settings: JsonRecord): JsonRecord {
+  switch (protocol) {
+    case Protocols.WIREGUARD:
+      return { ...settings, secretKey: Wireguard.generateKeypair().privateKey };
+    case Protocols.AMNEZIAWG: {
+      // No server block: the backend builds a fresh one on add, so leave it to that.
+      if (!isRecord(settings.server)) return settings;
+      const { privateKey, publicKey } = Wireguard.generateKeypair();
+      const server = { ...settings.server, privateKey, publicKey, ...generateAwgObfuscation() };
+      return { ...settings, server };
+    }
+    case Protocols.SHADOWSOCKS: {
+      const method = typeof settings.method === 'string' ? settings.method : undefined;
+      return { ...settings, password: RandomUtil.randomShadowsocksPassword(method) };
+    }
+    case Protocols.HTTP:
+    case Protocols.MIXED:
+      if (!Array.isArray(settings.accounts)) return settings;
+      return { ...settings, accounts: settings.accounts.map(() => createDefaultProxyAccount()) };
+    default:
+      return settings;
+  }
+}
+
+// Only Reality short IDs are renewed: the key pair, target and SNI are transport
+// identity an operator may share on purpose, and the form rotates them on demand.
+function cloneStreamSettings(value: unknown): string {
+  const stream = coerceInboundJsonField(value);
+  const reality = stream.realitySettings;
+  if (isRecord(reality) && Array.isArray(reality.shortIds)) {
+    const realitySettings = { ...reality, shortIds: RandomUtil.randomShortIds() };
+    return JSON.stringify({ ...stream, realitySettings });
+  }
+  return typeof value === 'string' ? value : JSON.stringify(value ?? {});
+}
 
 /*
  * Payload for POST /panel/api/inbounds/add reproducing `dbInbound` as a
@@ -15,15 +64,12 @@ export function buildClonePayload(dbInbound: DBInbound, port: number, nodeId: nu
   try {
     const raw = { ...coerceInboundJsonField(dbInbound.settings) };
     raw.clients = [];
-    clonedSettings = JSON.stringify(raw);
+    clonedSettings = JSON.stringify(withFreshCredentials(dbInbound.protocol, raw));
   } catch {
     const fallback = createDefaultInboundSettings(dbInbound.protocol);
     clonedSettings = fallback ? JSON.stringify(fallback, null, 2) : '{}';
   }
-  const streamSettingsString =
-    typeof dbInbound.streamSettings === 'string'
-      ? dbInbound.streamSettings
-      : JSON.stringify(dbInbound.streamSettings ?? {});
+  const streamSettingsString = cloneStreamSettings(dbInbound.streamSettings);
   const sniffingString =
     typeof dbInbound.sniffing === 'string'
       ? dbInbound.sniffing

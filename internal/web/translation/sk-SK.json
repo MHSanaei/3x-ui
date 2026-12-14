@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "Odstrániť vybrané vstupy ({count})?",
       "bulkDeleteConfirmContent": "Odstránia sa vybrané vstupy aj všetci ich klienti. Túto akciu nemožno vrátiť späť.",
       "cloneConfirmTitle": "Vytvoriť kópiu vstupu „{remark}“?",
-      "cloneConfirmContent": "Vytvorí sa kópia s novým portom a prázdnym zoznamom klientov.",
+      "cloneConfirmContent": "Vytvorí sa vypnutá kópia s novým portom a prázdnym zoznamom klientov. Heslá, kľúče WireGuard a AmneziaWG a Short ID pre Reality sa vygenerujú nanovo.",
       "delAllClients": "Odstrániť všetkých klientov",
       "delAllClientsConfirmTitle": "Odstrániť všetkých klientov ({count}) zo vstupu „{remark}“?",
       "delAllClientsConfirmContent": "Zo vstupu sa odstránia všetci klienti aj ich záznamy o spotrebe. Samotný vstup zostane zachovaný. Túto akciu nemožno vrátiť späť.",

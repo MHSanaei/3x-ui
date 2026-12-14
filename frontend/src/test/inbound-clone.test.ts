@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { buildClonePayload, pickClonePort } from '@/lib/xray/inbound-clone';
 import { DBInbound } from '@/models/dbinbound';
+import { AmneziawgInboundSettingsSchema } from '@/schemas/protocols/inbound/amneziawg';
+import { HttpInboundSettingsSchema } from '@/schemas/protocols/inbound/http';
+import { MixedInboundSettingsSchema } from '@/schemas/protocols/inbound/mixed';
+import { ShadowsocksInboundSettingsSchema } from '@/schemas/protocols/inbound/shadowsocks';
+import { WireguardInboundSettingsSchema } from '@/schemas/protocols/inbound/wireguard';
+import { RandomUtil, Wireguard } from '@/utils';
 
 function sourceInbound() {
   return new DBInbound({
@@ -69,6 +75,245 @@ describe('buildClonePayload', () => {
     const payload = buildClonePayload(broken, 23456, null);
     const settings = JSON.parse(payload.settings);
     expect(settings.clients ?? []).toEqual([]);
+  });
+});
+
+function inboundOf(
+  protocol: string,
+  settings: Record<string, unknown>,
+  streamSettings: Record<string, unknown> = {},
+) {
+  return new DBInbound({
+    id: 9,
+    port: 51820,
+    protocol,
+    remark: protocol,
+    enable: true,
+    settings: JSON.stringify(settings),
+    streamSettings,
+    sniffing: {},
+  });
+}
+
+function clonedSettings(source: DBInbound) {
+  return JSON.parse(buildClonePayload(source, 23456, null).settings);
+}
+
+function decodedLength(base64: string): number {
+  return atob(base64).length;
+}
+
+describe('buildClonePayload protocol credentials', () => {
+  it('gives a WireGuard clone its own server key and keeps the tunnel settings', () => {
+    const sourceKey = Wireguard.generateKeypair().privateKey;
+    const source = inboundOf('wireguard', {
+      mtu: 1380,
+      secretKey: sourceKey,
+      clients: [{ email: 'peer@test', publicKey: 'cGVlcg==' }],
+      subnetIp: '10.9.0.0',
+      subnetCidr: 24,
+      clientAllowedIPs: '10.0.0.0/8',
+    });
+
+    const settings = WireguardInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(settings.secretKey).not.toBe(sourceKey);
+    expect(decodedLength(settings.secretKey)).toBe(32);
+    expect(settings).toMatchObject({
+      mtu: 1380,
+      subnetIp: '10.9.0.0',
+      subnetCidr: 24,
+      clientAllowedIPs: '10.0.0.0/8',
+      clients: [],
+    });
+  });
+
+  it('gives an AmneziaWG clone a fresh matching key pair and obfuscation set', () => {
+    const sourcePair = Wireguard.generateKeypair();
+    // Values outside every generator range, so a copied field cannot pass by chance.
+    const sourceObfuscation = {
+      jc: 120,
+      jmin: 1,
+      jmax: 2,
+      s1: 1,
+      s2: 2,
+      s3: 3,
+      s4: 4,
+      h1: '1',
+      h2: '2',
+      h3: '3',
+      h4: '4',
+      i1: '<b 0xdeadbeef>',
+      i2: '<b 0x01>',
+      i3: '<b 0x02>',
+      i4: '<b 0x03>',
+      i5: '<b 0x04>',
+      headerProtectionKey: 'source-key',
+      contentPaddingAddition: '',
+      rekeyAfterTime: '',
+      rekeyTimeout: '',
+      rejectAfterTime: '',
+      keepaliveTimeout: '',
+      maxHandshakeAttempts: '',
+      randomTrailers: false,
+      disableCookies: false,
+    };
+    const source = inboundOf('amneziawg', {
+      server: {
+        privateKey: sourcePair.privateKey,
+        publicKey: sourcePair.publicKey,
+        subnetIp: '10.20.0.0',
+        subnetCidr: 22,
+        mtu: 1360,
+        primaryDns: '1.1.1.1',
+        secondaryDns: '9.9.9.9',
+        clientAllowedIPs: '10.0.0.0/8',
+        externalInterface: 'eth1',
+        kernelMode: true,
+        ...sourceObfuscation,
+      },
+      clients: [{ email: 'peer@test' }],
+    });
+
+    const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(server.privateKey).not.toBe(sourcePair.privateKey);
+    expect(server.publicKey).toBe(Wireguard.generateKeypair(server.privateKey).publicKey);
+    for (const [field, sourceValue] of Object.entries(sourceObfuscation)) {
+      expect(server[field as keyof typeof server], field).not.toEqual(sourceValue);
+    }
+    expect(server).toMatchObject({
+      subnetIp: '10.20.0.0',
+      subnetCidr: 22,
+      mtu: 1360,
+      primaryDns: '1.1.1.1',
+      secondaryDns: '9.9.9.9',
+      clientAllowedIPs: '10.0.0.0/8',
+      externalInterface: 'eth1',
+      kernelMode: true,
+    });
+  });
+
+  it('leaves an AmneziaWG row without a server block for the backend to default', () => {
+    const settings = clonedSettings(inboundOf('amneziawg', { clients: [] }));
+    expect(settings).toEqual({ clients: [] });
+  });
+
+  it('gives a Shadowsocks clone a fresh password sized for its method', () => {
+    const method = '2022-blake3-aes-128-gcm';
+    const sourcePassword = RandomUtil.randomShadowsocksPassword(method);
+    const source = inboundOf('shadowsocks', {
+      method,
+      password: sourcePassword,
+      network: 'tcp',
+      clients: [{ email: 'a@test', password: RandomUtil.randomShadowsocksPassword(method) }],
+      ivCheck: true,
+    });
+
+    const settings = ShadowsocksInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(settings.password).not.toBe(sourcePassword);
+    expect(decodedLength(settings.password)).toBe(16);
+    expect(settings).toMatchObject({ method, network: 'tcp', ivCheck: true, clients: [] });
+  });
+
+  it.each([
+    ['http', HttpInboundSettingsSchema, { allowTransparent: true }],
+    ['mixed', MixedInboundSettingsSchema, { auth: 'password', udp: true, ip: '10.0.0.1' }],
+  ] as const)('replaces every %s account with fresh credentials', (protocol, schema, rest) => {
+    const sourceAccounts = [
+      { user: 'alice', pass: 'alice-pass' },
+      { user: 'bob', pass: 'bob-pass' },
+    ];
+    const source = inboundOf(protocol, { accounts: sourceAccounts, ...rest });
+
+    const settings = schema.parse(clonedSettings(source));
+
+    const accounts = settings.accounts ?? [];
+    expect(accounts).toHaveLength(2);
+    const sourceValues = sourceAccounts.flatMap((a) => [a.user, a.pass]);
+    const clonedValues = accounts.flatMap((a) => [a.user, a.pass]);
+    expect(new Set([...sourceValues, ...clonedValues]).size).toBe(8);
+    expect(settings).toMatchObject(rest);
+  });
+
+  it('keeps a no-auth Mixed clone without accounts', () => {
+    const source = inboundOf('mixed', { auth: 'noauth', udp: false, ip: '127.0.0.1' });
+    expect(clonedSettings(source)).toEqual({
+      auth: 'noauth',
+      udp: false,
+      ip: '127.0.0.1',
+      clients: [],
+    });
+  });
+
+  it('gives a Reality clone fresh short IDs and keeps its key pair and target', () => {
+    const realitySettings = {
+      show: false,
+      target: 'www.example.com:443',
+      serverNames: ['www.example.com'],
+      privateKey: 'source-private-key',
+      shortIds: ['ab', '0123456789abcdef'],
+      settings: { publicKey: 'source-public-key', fingerprint: 'chrome', spiderX: '/x' },
+    };
+    const source = inboundOf(
+      'vless',
+      { clients: [], decryption: 'none' },
+      { network: 'tcp', security: 'reality', realitySettings },
+    );
+
+    const stream = JSON.parse(buildClonePayload(source, 23456, null).streamSettings);
+
+    const shortIds: string[] = stream.realitySettings.shortIds;
+    expect(shortIds.length).toBeGreaterThan(0);
+    for (const id of shortIds) {
+      expect(id).toMatch(/^(?:[0-9a-f]{2}){1,8}$/);
+      expect(realitySettings.shortIds).not.toContain(id);
+    }
+    expect(stream).toEqual({
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: { ...realitySettings, shortIds },
+    });
+  });
+
+  it('never mutates the source inbound', () => {
+    const settings = {
+      server: { ...Wireguard.generateKeypair(), subnetIp: '10.8.1.0', jc: 5, h1: '1' },
+      clients: [{ email: 'peer@test' }],
+    };
+    const streamSettings = {
+      network: 'tcp',
+      security: 'reality',
+      realitySettings: { privateKey: 'k', shortIds: ['ab'] },
+    };
+    const source = new DBInbound({
+      protocol: 'amneziawg',
+      remark: 'awg',
+      settings: structuredClone(settings),
+      streamSettings: structuredClone(streamSettings),
+    });
+
+    buildClonePayload(source, 23456, null);
+
+    expect(source.settings).toEqual(settings);
+    expect(source.streamSettings).toEqual(streamSettings);
+  });
+
+  it('gives each clone target its own credentials', () => {
+    const source = inboundOf(
+      'wireguard',
+      { secretKey: Wireguard.generateKeypair().privateKey },
+      { security: 'reality', realitySettings: { shortIds: ['ab'] } },
+    );
+
+    const first = buildClonePayload(source, 23456, 1);
+    const second = buildClonePayload(source, 23457, 2);
+
+    expect(JSON.parse(first.settings).secretKey).not.toBe(JSON.parse(second.settings).secretKey);
+    expect(JSON.parse(first.streamSettings).realitySettings.shortIds).not.toEqual(
+      JSON.parse(second.streamSettings).realitySettings.shortIds,
+    );
   });
 });
 

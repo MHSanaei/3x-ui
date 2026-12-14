@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "{count} gelen bağlantı silinsin mi?",
       "bulkDeleteConfirmContent": "Bu işlem seçili gelen bağlantılarnı ve tüm kullanıcılarını siler. Geri alınamaz.",
       "cloneConfirmTitle": "\"{remark}\" gelen bağlantı klonlansın mı?",
-      "cloneConfirmContent": "Yeni bir port ve boş kullanıcı listesiyle bir kopya oluşturur.",
+      "cloneConfirmContent": "Yeni bir port ve boş kullanıcı listesiyle devre dışı bir kopya oluşturur. Parolalar, WireGuard ve AmneziaWG anahtarları ve Reality Short ID'leri yeniden üretilir.",
       "delAllClients": "Tüm Kullanıcıları Sil",
       "delAllClientsConfirmTitle": "\"{remark}\" içindeki {count} kullanıcının tamamı silinsin mi?",
       "delAllClientsConfirmContent": "Bu gelen bağlantıya ait tüm kullanıcıları ve trafik kayıtlarını siler. Gelen bağlantı silinmez. Bu işlem geri alınamaz.",

@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "Excluir {count} inbounds?",
       "bulkDeleteConfirmContent": "Isto remove os inbounds selecionados e todos os seus clientes. Não é possível desfazer.",
       "cloneConfirmTitle": "Clonar o inbound \"{remark}\"?",
-      "cloneConfirmContent": "Cria uma cópia com uma nova porta e lista de clientes vazia.",
+      "cloneConfirmContent": "Cria uma cópia desativada com uma nova porta e lista de clientes vazia. Senhas, chaves do WireGuard e do AmneziaWG e Short IDs do Reality são gerados novamente.",
       "delAllClients": "Excluir todos os clientes",
       "delAllClientsConfirmTitle": "Excluir todos os {count} clientes de \"{remark}\"?",
       "delAllClientsConfirmContent": "Remove todos os clientes deste inbound e descarta seus registros de tráfego. O inbound em si é mantido. Esta ação não pode ser desfeita.",
