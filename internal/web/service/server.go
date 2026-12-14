@@ -3210,8 +3210,9 @@ func walkCertFiles(node any, out []string) []string {
 // proxy). A native handshake replaces the old `xray tls ping` subprocess so the
 // real dial/handshake failure (connection refused, timeout, …) surfaces
 // verbatim. `server` may be host or host:port; the port defaults to 443.
+// sni, when set, replaces the dial host as the SNI, as an outbound's serverName does.
 // allowPrivate lifts the SSRF guard for this one probe (the panel's confirmed opt-in).
-func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]string, error) {
+func (s *ServerService) GetRemoteCertHash(server, sni string, allowPrivate bool) ([]string, error) {
 	server = strings.TrimSpace(server)
 	if server == "" {
 		return nil, common.NewError("no server provided")
@@ -3220,6 +3221,10 @@ func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]s
 	host, port := server, "443"
 	if h, p, err := stdnet.SplitHostPort(server); err == nil {
 		host, port = h, p
+	}
+	serverName := strings.TrimSpace(sni)
+	if serverName == "" {
+		serverName = host
 	}
 
 	ctx, cancel := context.WithTimeout(netsafe.ContextWithAllowPrivate(context.Background(), allowPrivate), 10*time.Second)
@@ -3232,7 +3237,7 @@ func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]s
 	_ = tcpConn.SetDeadline(time.Now().Add(15 * time.Second))
 
 	tlsConn := utls.UClient(tcpConn, &utls.Config{
-		ServerName:         host,
+		ServerName:         serverName,
 		InsecureSkipVerify: true,
 		NextProtos:         []string{"h2", "http/1.1"},
 	}, utls.HelloChrome_Auto)

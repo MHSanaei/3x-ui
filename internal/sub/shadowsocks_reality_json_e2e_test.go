@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testport"
 )
 
 func ssRealityE2EKey(n int, seed byte) string {
@@ -32,12 +33,7 @@ func ssRealityE2EKey(n int, seed byte) string {
 
 func ssRealityE2EPort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return testport.TCP(t)
 }
 
 func ssRealityE2EKeys(t *testing.T, bin string) (string, string) {

@@ -17,6 +17,7 @@ const inboundOptionHintsMaxEntries = 2048
 type inboundOptionHints struct {
 	network        string
 	security       string
+	tlsServerName  string
 	tlsFlowCapable bool
 	ssMethod       string
 	wireguard      wireguardHints
@@ -30,6 +31,7 @@ func deriveInboundOptionHints(protocol, streamSettings, settings string) inbound
 	return inboundOptionHints{
 		network:        network,
 		security:       security,
+		tlsServerName:  inboundTlsServerName(streamSettings),
 		tlsFlowCapable: inboundCanEnableTlsFlow(protocol, streamSettings, settings),
 		ssMethod:       inboundShadowsocksMethod(protocol, settings),
 		wireguard:      inboundWireguardHints(protocol, settings),
