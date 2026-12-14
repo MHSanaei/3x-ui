@@ -38,9 +38,10 @@ type piaStored struct {
 }
 
 type PiaAccountView struct {
-	Username    string `json:"username"`
-	AccountHint string `json:"accountHint"`
-	AutoRenew   bool   `json:"autoRenew"`
+	Username          string `json:"username"`
+	AccountHint       string `json:"accountHint"`
+	AutoRenew         bool   `json:"autoRenew"`
+	EncryptionEnabled bool   `json:"encryptionEnabled"`
 }
 
 type PiaCountryView struct {
@@ -81,9 +82,15 @@ func NewPiaService() *PiaService {
 	}
 }
 
-func (s *PiaService) Login(username, password string) (*PiaAccountView, error) {
+// Login authenticates with PIA and stores the token; password retention for automatic
+// renewal requires explicit opt-in (autoRenew=true) while NODE_TOKEN_ENCRYPTION is enabled.
+func (s *PiaService) Login(username, password string, autoRenew ...bool) (*PiaAccountView, error) {
+	wantRenew := len(autoRenew) > 0 && autoRenew[0]
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	if wantRenew && !nodetoken.Enabled() {
+		return nil, piaprotocol.NewError(piaprotocol.CodeInvalidInput, "Enable NODE_TOKEN_ENCRYPTION before enabling automatic PIA renewal.")
+	}
 	tok, err := s.Auth.Authenticate(context.Background(), username, []byte(password))
 	if err != nil {
 		return nil, err
@@ -93,7 +100,7 @@ func (s *PiaService) Login(username, password string) (*PiaAccountView, error) {
 		Token:          string(tok.Value),
 		TokenExpiresAt: tok.ExpiresAt.Unix(),
 	}
-	if nodetoken.Enabled() {
+	if wantRenew {
 		stored.Password = password
 	}
 	if err := s.saveStored(stored); err != nil {
@@ -101,6 +108,28 @@ func (s *PiaService) Login(username, password string) (*PiaAccountView, error) {
 	}
 	s.accountGen++
 	return accountView(stored), nil
+}
+
+// DisableRenewal erases the stored PIA password while keeping the current token and expiry.
+func (s *PiaService) DisableRenewal() (*PiaAccountView, error) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	stored, err := s.loadStored()
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil || stored.Token == "" {
+		return nil, piaprotocol.NewError(piaprotocol.CodeTokenRejected, "Sign in with a PIA account first.")
+	}
+	if stored.Password == "" {
+		return accountView(*stored), nil
+	}
+	stored.Password = ""
+	if err := s.saveStored(*stored); err != nil {
+		return nil, err
+	}
+	s.accountGen++
+	return accountView(*stored), nil
 }
 
 func (s *PiaService) GetPiaData() (*PiaAccountView, error) {
@@ -382,7 +411,12 @@ func (s *PiaService) renewStoredLocked(stored *piaStored) error {
 }
 
 func accountView(stored piaStored) *PiaAccountView {
-	return &PiaAccountView{Username: stored.Username, AccountHint: piaAccountHint(stored.Username), AutoRenew: stored.Password != ""}
+	return &PiaAccountView{
+		Username:          stored.Username,
+		AccountHint:       piaAccountHint(stored.Username),
+		AutoRenew:         stored.Password != "",
+		EncryptionEnabled: nodetoken.Enabled(),
+	}
 }
 
 func piaAccountHint(username string) string {

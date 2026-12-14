@@ -2393,10 +2393,13 @@
         "addedServers": "Máy chủ đã thêm",
         "alreadyAdded": "Máy chủ này đã có trong danh sách outbound. Dùng {reset} để gia hạn khóa.",
         "provisionFailed": "Không tạo được outbound PIA. Hãy thử lại.",
-        "renewalNotice": "Khi bật mã hóa thông tin xác thực máy chủ, mật khẩu PIA được lưu dưới dạng mã hóa để token hết hạn được gia hạn tự động.",
-        "automaticRenewal": "Gia hạn tự động",
-        "renewalEnabled": "Đã bật (thông tin xác thực được mã hóa)",
-        "renewalSignIn": "Đăng nhập lại khi đã bật mã hóa thông tin xác thực máy chủ"
+        "renewalNotice": "Token quản lý PIA hết hạn sau 24 giờ. Mặc định đăng nhập chỉ lưu token; bật tự động gia hạn bên dưới (cần NODE_TOKEN_ENCRYPTION) để lưu mật khẩu đã mã hóa và có thể xóa bất cứ lúc nào mà không cần đăng xuất.",
+        "enableAutoRenew": "Ghi nhớ mật khẩu (đã mã hóa) để tự động gia hạn token",
+        "automaticRenewal": "Tự động gia hạn",
+        "renewalEnabled": "Đã bật (thông tin đăng nhập đã mã hóa)",
+        "renewalDisabled": "Đã tắt (đăng nhập lại và chọn tự động gia hạn để bật)",
+        "renewalUnavailable": "Không khả dụng (hãy bật NODE_TOKEN_ENCRYPTION trên máy chủ)",
+        "disableRenewal": "Tắt tự động gia hạn"
       },
       "tabBalancerSettings": "Cài đặt Balancer",
       "tabObservatory": "Observatory",

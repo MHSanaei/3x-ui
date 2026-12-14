@@ -259,7 +259,16 @@ func (a *XraySettingController) pia(c *gin.Context) {
 	case "servers":
 		resp, err = a.PiaService.GetServers(c.PostForm("countryCode"))
 	case "reg":
-		resp, err = a.PiaService.Login(c.PostForm("username"), c.PostForm("password"))
+		var req struct {
+			Username  string `form:"username" json:"username"`
+			Password  string `form:"password" json:"password"`
+			AutoRenew bool   `form:"autoRenew" json:"autoRenew"`
+		}
+		if err = c.ShouldBind(&req); err == nil {
+			resp, err = a.PiaService.Login(req.Username, req.Password, req.AutoRenew)
+		}
+	case "disableRenewal":
+		resp, err = a.PiaService.DisableRenewal()
 	case "data":
 		resp, err = a.PiaService.GetPiaData()
 	case "del":

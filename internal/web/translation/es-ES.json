@@ -2393,10 +2393,13 @@
         "addedServers": "Servidores añadidos",
         "alreadyAdded": "Este servidor ya está en la lista de salidas. Usa {reset} para renovar la clave.",
         "provisionFailed": "No se pudo crear la salida PIA. Inténtalo de nuevo.",
-        "renewalNotice": "Con el cifrado de credenciales del servidor activado, tu contraseña de PIA se guarda cifrada para que los tokens que caducan se renueven automáticamente.",
+        "renewalNotice": "Los tokens de gestión de PIA caducan a las 24 horas. Por defecto solo se guarda el token; activa la renovación automática abajo (requiere NODE_TOKEN_ENCRYPTION) para guardar la contraseña cifrada y borrala cuando quieras sin cerrar sesión.",
+        "enableAutoRenew": "Recordar contraseña (cifrada) para la renovación automática del token",
         "automaticRenewal": "Renovación automática",
         "renewalEnabled": "Activada (credenciales cifradas)",
-        "renewalSignIn": "Vuelve a iniciar sesión con el cifrado de credenciales del servidor activado"
+        "renewalDisabled": "Desactivada (vuelve a iniciar sesión con la renovación automática marcada para activarla)",
+        "renewalUnavailable": "No disponible (activa NODE_TOKEN_ENCRYPTION en el servidor)",
+        "disableRenewal": "Desactivar renovación automática"
       },
       "tabBalancerSettings": "Ajustes del balanceador",
       "tabObservatory": "Observatorio",

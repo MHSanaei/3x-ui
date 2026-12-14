@@ -2393,10 +2393,13 @@
         "addedServers": "Eklenen sunucular",
         "alreadyAdded": "Bu sunucu zaten çıkış listesinde. Anahtarı yenilemek için {reset} kullanın.",
         "provisionFailed": "PIA çıkışı oluşturulamadı. Yeniden deneyin.",
-        "renewalNotice": "Sunucu kimlik bilgisi şifrelemesi etkinken PIA parolanız şifreli saklanır, böylece süresi dolan belirteçler otomatik yenilenir.",
+        "renewalNotice": "PIA yönetim belirteçleri 24 saat sonra sona erer. Varsayılan olarak oturum açma yalnızca belirteci saklar; şifreli parolayı saklamak için aşağıda otomatik yenilemeyi etkinleştirin (NODE_TOKEN_ENCRYPTION gerekir), oturumu kapatmadan istediğiniz zaman silebilirsiniz.",
+        "enableAutoRenew": "Otomatik belirteç yenilemesi için parolayı (şifreli) hatırla",
         "automaticRenewal": "Otomatik yenileme",
         "renewalEnabled": "Etkin (şifreli kimlik bilgileri)",
-        "renewalSignIn": "Sunucu kimlik bilgisi şifrelemesini etkinleştirip yeniden oturum açın"
+        "renewalDisabled": "Devre dışı (etkinleştirmek için otomatik yenileme seçili olarak tekrar giriş yapın)",
+        "renewalUnavailable": "Kullanılamıyor (sunucuda NODE_TOKEN_ENCRYPTION özelliğini etkinleştirin)",
+        "disableRenewal": "Otomatik yenilemeyi devre dışı bırak"
       },
       "tabBalancerSettings": "Dengeleyici Ayarları",
       "tabObservatory": "Gözlemci",

@@ -105,15 +105,18 @@ The same hostname cannot be added twice. Logout clears the stored credentials;
 delete unused PIA outbounds from the Outbounds list. Reset and delete do not
 revoke the WireGuard peer on the PIA account.
 
-With `NODE_TOKEN_ENCRYPTION=migration` or `required` and a configured key,
-signing in stores the PIA API token and the password, both encrypted with the
-same key as node API tokens. Opening PIA or adding/resetting a server renews a
-token that is about to expire; a token PIA rejects is renewed and retried once.
-Accounts saved by an older version hold only a token and need one new sign-in.
-A failed renewal shows the sign-in form and leaves saved outbounds and routes
-untouched. With encryption off the password is never stored, and an expired
-token needs a manual sign-in. Renewal does not re-register or restart existing
-WireGuard outbounds.
+By default, signing in stores only the PIA management API token (24h default TTL),
+encrypted with `NODE_TOKEN_ENCRYPTION` when enabled. To renew expiring tokens
+automatically, opt in during sign-in with `NODE_TOKEN_ENCRYPTION=migration` or
+`required` and a configured key: the password is stored encrypted with a separate
+AAD under the same key. Opening PIA or adding/resetting a server renews a token
+that is about to expire; a token PIA rejects is renewed and retried once. You
+can disable automatic renewal at any time from the PIA dialog (or `disableRenewal`),
+which erases the stored password while keeping the current token. A failed renewal
+clears stale dialog state, shows the sign-in form with the error, and leaves saved
+credentials, outbounds, and routes untouched. With encryption off, automatic
+renewal is unavailable and an expired token needs a manual sign-in. Renewal does
+not re-register or restart existing WireGuard outbounds.
 
 Back up `XUI_NODE_TOKEN_KEY` separately from the database. If you retire a key
 that still encrypts the PIA credentials, Add/Reset fail until you sign in again.

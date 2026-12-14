@@ -2393,10 +2393,13 @@
         "addedServers": "Server yang ditambahkan",
         "alreadyAdded": "Server ini sudah ada di daftar outbound. Gunakan {reset} untuk memperbarui kuncinya.",
         "provisionFailed": "Gagal membuat outbound PIA. Coba lagi.",
-        "renewalNotice": "Saat enkripsi kredensial server aktif, kata sandi PIA disimpan terenkripsi agar token yang kedaluwarsa diperbarui otomatis.",
+        "renewalNotice": "Token manajemen PIA kedaluwarsa setelah 24 jam. Secara bawaan login hanya menyimpan token; aktifkan pembaruan otomatis di bawah (memerlukan NODE_TOKEN_ENCRYPTION) untuk menyimpan kata sandi terenkripsi, yang dapat dihapus kapan saja tanpa keluar.",
+        "enableAutoRenew": "Simpan kata sandi (terenkripsi) untuk pembaruan token otomatis",
         "automaticRenewal": "Pembaruan otomatis",
         "renewalEnabled": "Aktif (kredensial terenkripsi)",
-        "renewalSignIn": "Masuk lagi dengan enkripsi kredensial server aktif"
+        "renewalDisabled": "Nonaktif (masuk kembali dengan mencentang pembaruan otomatis untuk mengaktifkan)",
+        "renewalUnavailable": "Tidak tersedia (aktifkan NODE_TOKEN_ENCRYPTION di server)",
+        "disableRenewal": "Nonaktifkan pembaruan otomatis"
       },
       "tabBalancerSettings": "Pengaturan Balancer",
       "tabObservatory": "Observatory",

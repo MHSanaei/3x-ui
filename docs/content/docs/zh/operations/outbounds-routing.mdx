@@ -97,11 +97,15 @@ NordVPN 凭据刷新该出站内嵌的私钥。登出只清除保存的凭据，
 同一 hostname 不能添加两次。登出会清除保存的账户凭据；删除出站请在出站列表里操作。
 Reset 或删除出站不会撤销 PIA 账户侧的 WireGuard peer。
 
-启用 `NODE_TOKEN_ENCRYPTION=migration` 或 `required` 并配置密钥后，登录会保存 PIA API token
-和密码，二者都用与节点 API token 相同的密钥加密。打开 PIA 或添加/重置服务器时，会续期即将
-过期的 token；被 PIA 拒绝的 token 会续期并重试一次。旧版本保存的账户只有 token，需要重新登录
-一次。续期失败会显示登录表单，不改动已保存的出站和路由。关闭加密时绝不保存密码，token 过期后
-必须手动登录。续期不会重新注册或重启现有 WireGuard 出站。
+默认情况下，登录仅保存 PIA 管理 API token（默认有效期 24 小时），在启用
+`NODE_TOKEN_ENCRYPTION` 时加密存储。如需自动续期即将过期的 token，请在启用
+`NODE_TOKEN_ENCRYPTION=migration` 或 `required` 并配置密钥后，于登录时主动勾选自动
+续期：密码将使用独立 AAD 和相同密钥加密保存。打开 PIA 或添加/重置服务器时会续期即将
+过期的 token；被 PIA 拒绝的 token 会续期并重试一次。你可以随时在 PIA 对话框中（或
+通过 `disableRenewal`）关闭自动续期，仅清除保存的密码而保留当前 token。续期失败会
+清空对话框中的过期状态并显示登录表单和错误提示，不改动已保存的凭据、出站和路由。关闭
+加密时自动续期不可用，token 过期后需要手动登录。续期不会重新注册或重启现有 WireGuard
+出站。
 
 请将 `XUI_NODE_TOKEN_KEY` 与数据库分开备份。若淘汰仍用于加密 PIA 凭据的密钥，Add/Reset 会失败，
 直到再次登录。对端 `allowedIPs` 仅为 `0.0.0.0/0`（IPv4）。

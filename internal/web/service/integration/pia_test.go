@@ -13,8 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/crypto/nodetoken"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 )
 
@@ -232,17 +236,38 @@ func enablePiaTokenEncryption(t *testing.T) {
 func TestPiaLoginEncryptsTokenWhenRequired(t *testing.T) {
 	svc := setupPiaService(t)
 	enablePiaTokenEncryption(t)
-	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+	// Default sign-in (omitted / false autoRenew) stores only the encrypted token, never the password.
+	view, err := svc.Login("p1234567", "password-long-enough")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if view.AutoRenew || !view.EncryptionEnabled {
+		t.Fatalf("default encrypted login view = %+v, want AutoRenew=false EncryptionEnabled=true", view)
 	}
 	stored, err := svc.GetPia()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(stored, "tokentokentokentoken12") {
-		t.Fatalf("plaintext token at rest: %s", stored)
+	if strings.Contains(stored, "tokentokentokentoken12") || strings.Contains(stored, "password-long-enough") {
+		t.Fatalf("secret leaked at rest: %s", stored)
 	}
 	var parsed piaStored
+	if err := json.Unmarshal([]byte(stored), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !nodetoken.IsEncrypted(parsed.Token) || parsed.Password != "" {
+		t.Fatalf("default login must encrypt token and omit password: %+v", parsed)
+	}
+
+	// Explicit opt-in (autoRenew=true) stores both token and password encrypted at rest.
+	if _, err := svc.Login("p1234567", "password-long-enough", true); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = svc.GetPia()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed = piaStored{}
 	if err := json.Unmarshal([]byte(stored), &parsed); err != nil {
 		t.Fatal(err)
 	}
@@ -253,11 +278,11 @@ func TestPiaLoginEncryptsTokenWhenRequired(t *testing.T) {
 		t.Fatalf("PIA password is not encrypted at rest: %q", parsed.Password)
 	}
 	data, err := svc.GetPiaData()
-	if err != nil || data == nil || data.AccountHint != "p1****67" || !data.AutoRenew {
+	if err != nil || data == nil || data.AccountHint != "p1****67" || !data.AutoRenew || !data.EncryptionEnabled {
 		t.Fatalf("data: %+v err=%v", data, err)
 	}
 	raw, _ := json.Marshal(data)
-	if strings.Contains(string(raw), "tokentokentokentoken12") {
+	if strings.Contains(string(raw), "tokentokentokentoken12") || strings.Contains(string(raw), "password-long-enough") {
 		t.Fatalf("secret leaked in data: %s", raw)
 	}
 }
@@ -417,7 +442,7 @@ func expirePiaToken(t *testing.T, svc *PiaService) {
 func TestPiaRenewsExpiredEncryptedCredentialsOnce(t *testing.T) {
 	svc := setupPiaService(t)
 	enablePiaTokenEncryption(t)
-	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+	if _, err := svc.Login("p1234567", "password-long-enough", true); err != nil {
 		t.Fatal(err)
 	}
 	expirePiaToken(t, svc)
@@ -451,7 +476,7 @@ func TestPiaRenewsExpiredEncryptedCredentialsOnce(t *testing.T) {
 func TestPiaRenewalFailurePreservesEncryptedAccount(t *testing.T) {
 	svc := setupPiaService(t)
 	enablePiaTokenEncryption(t)
-	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+	if _, err := svc.Login("p1234567", "password-long-enough", true); err != nil {
 		t.Fatal(err)
 	}
 	expirePiaToken(t, svc)
@@ -474,7 +499,7 @@ func TestPiaRenewalFailurePreservesEncryptedAccount(t *testing.T) {
 func TestPiaRejectedTokenIsRenewedAndRetriedOnce(t *testing.T) {
 	svc := setupPiaService(t)
 	enablePiaTokenEncryption(t)
-	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+	if _, err := svc.Login("p1234567", "password-long-enough", true); err != nil {
 		t.Fatal(err)
 	}
 	reg := &rejectFirstPiaRegistrar{}
@@ -570,7 +595,7 @@ func (c *countingPiaAuth) Authenticate(_ context.Context, user string, pass []by
 func TestPiaConcurrentRejectedTokenRenewalIsCoalesced(t *testing.T) {
 	svc := setupPiaService(t)
 	enablePiaTokenEncryption(t)
-	if _, err := svc.Login("p1234567", "password-long-enough"); err != nil {
+	if _, err := svc.Login("p1234567", "password-long-enough", true); err != nil {
 		t.Fatal(err)
 	}
 	const workers = 4
@@ -629,7 +654,7 @@ func TestPiaRejectedTokenRetryFencedAcrossLoginAndLogout(t *testing.T) {
 		{
 			name: "account_switch_via_login",
 			mutate: func(t *testing.T, svc *PiaService) {
-				if _, err := svc.Login("p2222222", "password-account-b"); err != nil {
+				if _, err := svc.Login("p2222222", "password-account-b", true); err != nil {
 					t.Fatalf("switch login: %v", err)
 				}
 			},
@@ -648,8 +673,16 @@ func TestPiaRejectedTokenRetryFencedAcrossLoginAndLogout(t *testing.T) {
 				if err := svc.DelPiaData(); err != nil {
 					t.Fatalf("logout: %v", err)
 				}
-				if _, err := svc.Login("p1111111", "password-account-a"); err != nil {
+				if _, err := svc.Login("p1111111", "password-account-a", true); err != nil {
 					t.Fatalf("relogin: %v", err)
+				}
+			},
+		},
+		{
+			name: "disable_renewal_in_flight",
+			mutate: func(t *testing.T, svc *PiaService) {
+				if _, err := svc.DisableRenewal(); err != nil {
+					t.Fatalf("disableRenewal: %v", err)
 				}
 			},
 		},
@@ -663,7 +696,7 @@ func TestPiaRejectedTokenRetryFencedAcrossLoginAndLogout(t *testing.T) {
 				},
 			}
 			svc.Auth = auth
-			if _, err := svc.Login("p1111111", "password-account-a"); err != nil {
+			if _, err := svc.Login("p1111111", "password-account-a", true); err != nil {
 				t.Fatal(err)
 			}
 			reg := &blockingRejectRegistrar{
@@ -707,7 +740,7 @@ func TestPiaPasswordWithEncPrefixSignsInAndRenews(t *testing.T) {
 			enablePiaTokenEncryption(t)
 			auth := &countingPiaAuth{}
 			svc.Auth = auth
-			view, err := svc.Login("p1234567", password)
+			view, err := svc.Login("p1234567", password, true)
 			if err != nil || !view.AutoRenew {
 				t.Fatalf("Login(%q) = (%+v, %v), want AutoRenew=true", password, view, err)
 			}
@@ -771,7 +804,7 @@ func TestPiaPasswordSecurityAADRotationAndRemoval(t *testing.T) {
 			off, _ := nodetoken.NewCodec(nodetoken.ModeOff, nil)
 			nodetoken.Init(off)
 		})
-		if _, err := svc.Login("p1234567", "enc:rotatable-password"); err != nil {
+		if _, err := svc.Login("p1234567", "enc:rotatable-password", true); err != nil {
 			t.Fatal(err)
 		}
 		c2, err := nodetoken.NewCodec(nodetoken.ModeRequired, &nodetoken.Keyring{
@@ -817,7 +850,7 @@ func TestPiaPasswordSecurityAADRotationAndRemoval(t *testing.T) {
 	t.Run("DelPiaData erases both token and encrypted password", func(t *testing.T) {
 		svc := setupPiaService(t)
 		enablePiaTokenEncryption(t)
-		if _, err := svc.Login("p1234567", "password-to-remove"); err != nil {
+		if _, err := svc.Login("p1234567", "password-to-remove", true); err != nil {
 			t.Fatal(err)
 		}
 		if err := svc.DelPiaData(); err != nil {
@@ -836,6 +869,89 @@ func TestPiaPasswordSecurityAADRotationAndRemoval(t *testing.T) {
 		}
 		if auth.calls != 0 || svc.Registrar.(*fakePiaRegistrar).n != 0 {
 			t.Fatalf("removed credentials still triggered auth=%d reg=%d", auth.calls, svc.Registrar.(*fakePiaRegistrar).n)
+		}
+	})
+}
+
+func TestPiaOptInConsentAndDisableRenewal(t *testing.T) {
+	t.Run("opt-in rejected before auth when encryption is unavailable", func(t *testing.T) {
+		svc := setupPiaService(t)
+		auth := &countingPiaAuth{}
+		svc.Auth = auth
+		if _, err := svc.Login("p1234567", "password-long-enough", true); piaprotocol.CodeOf(err) != piaprotocol.CodeInvalidInput {
+			t.Fatalf("opt-in without encryption = %v, want CodeInvalidInput", err)
+		}
+		if auth.calls != 0 {
+			t.Fatalf("opt-in without encryption called Authenticate %d time(s), want 0", auth.calls)
+		}
+		if raw, err := svc.GetPia(); err != nil || raw != "" {
+			t.Fatalf("rejected opt-in stored setting %q err=%v", raw, err)
+		}
+	})
+
+	t.Run("disableRenewal erases password, keeps token and expiry, and handles persistence error", func(t *testing.T) {
+		svc := setupPiaService(t)
+		enablePiaTokenEncryption(t)
+		if _, err := svc.Login("p1234567", "password-to-erase", true); err != nil {
+			t.Fatal(err)
+		}
+		before, err := svc.loadStored()
+		if err != nil || before.Password == "" {
+			t.Fatalf("expected saved password before disable: %+v err=%v", before, err)
+		}
+		genBefore := svc.accountGen
+
+		// Inject a persistence failure on settings update: DB and accountGen must stay untouched.
+		db := database.GetDB()
+		const cb = "test:fail_pia_disable_renewal"
+		if err := db.Callback().Update().Before("gorm:update").Register(cb, func(tx *gorm.DB) {
+			if st, ok := tx.Statement.Model.(*model.Setting); ok && st.Key == "pia" {
+				tx.AddError(piaprotocol.NewError(piaprotocol.CodeAuthenticationUnavailable, "injected db error"))
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.DisableRenewal(); err == nil {
+			t.Fatal("DisableRenewal succeeded despite injected DB write error")
+		}
+		_ = db.Callback().Update().Remove(cb)
+		if svc.accountGen != genBefore {
+			t.Fatalf("failed DisableRenewal advanced accountGen %d -> %d", genBefore, svc.accountGen)
+		}
+		afterFail, err := svc.loadStored()
+		if err != nil || afterFail.Password != "password-to-erase" {
+			t.Fatalf("failed DisableRenewal mutated stored password: %+v err=%v", afterFail, err)
+		}
+
+		// Successful DisableRenewal clears only Password while preserving Username, Token, and TokenExpiresAt.
+		view, err := svc.DisableRenewal()
+		if err != nil || view == nil || view.AutoRenew || !view.EncryptionEnabled || view.AccountHint != "p1****67" {
+			t.Fatalf("DisableRenewal view = (%+v, %v), want AutoRenew=false EncryptionEnabled=true", view, err)
+		}
+		if svc.accountGen != genBefore+1 {
+			t.Fatalf("DisableRenewal did not advance accountGen: got %d want %d", svc.accountGen, genBefore+1)
+		}
+		viewJSON, _ := json.Marshal(view)
+		if strings.Contains(string(viewJSON), "password-to-erase") || strings.Contains(string(viewJSON), "tokentokentokentoken12") {
+			t.Fatalf("DisableRenewal response leaked secret: %s", viewJSON)
+		}
+		after, err := svc.loadStored()
+		if err != nil || after.Password != "" || after.Token != before.Token || after.TokenExpiresAt != before.TokenExpiresAt || after.Username != before.Username {
+			t.Fatalf("stored after DisableRenewal = %+v, want password empty and token/expiry preserved", after)
+		}
+		// Current token still works for AddKey after disabling renewal.
+		if _, err := svc.AddKey("useast1"); err != nil {
+			t.Fatalf("AddKey after DisableRenewal failed: %v", err)
+		}
+		// Rejected token no longer renews once password is erased.
+		svc.Registrar = &rejectFirstPiaRegistrar{}
+		auth := &countingPiaAuth{}
+		svc.Auth = auth
+		if _, err := svc.AddKey("useast1"); piaprotocol.CodeOf(err) != piaprotocol.CodeTokenRejected {
+			t.Fatalf("AddKey rejected after DisableRenewal = %v, want CodeTokenRejected", err)
+		}
+		if auth.calls != 0 {
+			t.Fatalf("disabled renewal still called Authenticate %d time(s)", auth.calls)
 		}
 	})
 }
