@@ -1,0 +1,112 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray/geodata"
+)
+
+var adGuardClient = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{
+		DialContext:       netsafe.SSRFGuardedDialContext,
+		DisableKeepAlives: true,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		if req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Hostname() == "" {
+			return errors.New("redirect must use HTTPS without credentials")
+		}
+		return nil
+	},
+}
+
+func adGuardFile(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return fmt.Sprintf("geosite_3xui_adguard_%x.dat", sum[:16])
+}
+
+func adGuardToken(source string) (string, error) {
+	file := adGuardFile(source)
+	page, err := assetStore().Categories(file, "", 0, 1)
+	if err != nil {
+		return "", err
+	}
+	if page.Total != 1 || page.Items[0].Entries == 0 || !strings.HasPrefix(strings.ToUpper(page.Items[0].Code), "BLOCK-") {
+		return "", errors.New("invalid AdGuard database")
+	}
+	return "ext:" + file + ":" + page.Items[0].Code, nil
+}
+
+// Serialize compiles across concurrent saves and refreshes to bound peak memory.
+var adGuardUpdateMu sync.Mutex
+
+func updateAdGuardList(ctx context.Context, source string, refresh bool) (bool, error) {
+	source, remote, err := common.ParseRemoteRoutingURL(source)
+	if err != nil || !remote {
+		return false, errors.New("expected an HTTPS filter URL without credentials")
+	}
+	adGuardUpdateMu.Lock()
+	defer adGuardUpdateMu.Unlock()
+	if !refresh {
+		if _, err := adGuardToken(source); err == nil {
+			return false, nil
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return false, errors.New("invalid filter URL")
+	}
+	resp, err := adGuardClient.Do(req)
+	if err != nil {
+		// The outer url.Error can contain a signed URL.
+		return false, fmt.Errorf("download filter: %w", errors.Unwrap(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("download filter: HTTP %d", resp.StatusCode)
+	}
+	data, err := geodata.CompileAdGuard(resp.Body)
+	if err != nil {
+		return false, err
+	}
+	return installAdGuardList(adGuardFile(source), data)
+}
+
+func installAdGuardList(file string, data []byte) (bool, error) {
+	dir := assetDir()
+	path := filepath.Join(dir, file)
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
+		if previous, err := os.ReadFile(path); err == nil && bytes.Equal(previous, data) {
+			return false, nil
+		}
+	}
+	tmp, err := os.CreateTemp(dir, ".adguard-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return false, err
+	}
+	return true, nil
+}
