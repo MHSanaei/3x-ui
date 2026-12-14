@@ -13,19 +13,30 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// I1-I5, padding, timing and the trailer/cookie switches are the operator's mimicry and
+// client-compatibility profile, so only the values that fingerprint the server are renewed.
+function freshAmneziawgServer(server: JsonRecord): JsonRecord {
+  const { jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4, headerProtectionKey } =
+    generateAwgObfuscation();
+  const { privateKey, publicKey } = Wireguard.generateKeypair();
+  const fresh: JsonRecord = { privateKey, publicKey, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 };
+  // Left unset in the source, these stay unset so clients that lack them still connect.
+  if (server.s3) fresh.s3 = s3;
+  if (server.s4) fresh.s4 = s4;
+  if (server.headerProtectionKey) fresh.headerProtectionKey = headerProtectionKey;
+  return { ...server, ...fresh };
+}
+
 // The clone has no clients yet, so no one can depend on these inbound-level secrets (#7559).
 // Each comes from the generator the add form uses, so its format matches a new inbound.
 function withFreshCredentials(protocol: string, settings: JsonRecord): JsonRecord {
   switch (protocol) {
     case Protocols.WIREGUARD:
       return { ...settings, secretKey: Wireguard.generateKeypair().privateKey };
-    case Protocols.AMNEZIAWG: {
+    case Protocols.AMNEZIAWG:
       // No server block: the backend builds a fresh one on add, so leave it to that.
       if (!isRecord(settings.server)) return settings;
-      const { privateKey, publicKey } = Wireguard.generateKeypair();
-      const server = { ...settings.server, privateKey, publicKey, ...generateAwgObfuscation() };
-      return { ...settings, server };
-    }
+      return { ...settings, server: freshAmneziawgServer(settings.server) };
     case Protocols.SHADOWSOCKS: {
       const method = typeof settings.method === 'string' ? settings.method : undefined;
       return { ...settings, password: RandomUtil.randomShadowsocksPassword(method) };

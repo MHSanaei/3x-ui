@@ -128,10 +128,10 @@ describe('buildClonePayload protocol credentials', () => {
     });
   });
 
-  it('gives an AmneziaWG clone a fresh matching key pair and obfuscation set', () => {
+  it('gives an AmneziaWG clone a fresh key pair and fingerprint and keeps its profile', () => {
     const sourcePair = Wireguard.generateKeypair();
     // Values outside every generator range, so a copied field cannot pass by chance.
-    const sourceObfuscation = {
+    const sourceFingerprint = {
       jc: 120,
       jmin: 1,
       jmax: 2,
@@ -143,46 +143,26 @@ describe('buildClonePayload protocol credentials', () => {
       h2: '2',
       h3: '3',
       h4: '4',
+      headerProtectionKey: 'source-key',
+    };
+    // Signature packets, padding, timing and switches an operator tunes for mimicry or
+    // client compatibility.
+    const sourceProfile = {
       i1: '<b 0xdeadbeef>',
       i2: '<b 0x01>',
       i3: '<b 0x02>',
       i4: '<b 0x03>',
       i5: '<b 0x04>',
-      headerProtectionKey: 'source-key',
-      contentPaddingAddition: '',
-      rekeyAfterTime: '',
-      rekeyTimeout: '',
-      rejectAfterTime: '',
-      keepaliveTimeout: '',
-      maxHandshakeAttempts: '',
+      contentPaddingAddition: '1-2',
+      rekeyAfterTime: '90-95',
+      rekeyTimeout: '2-3',
+      rejectAfterTime: '200-210',
+      keepaliveTimeout: '7-8',
+      maxHandshakeAttempts: '10-11',
       randomTrailers: false,
       disableCookies: false,
     };
-    const source = inboundOf('amneziawg', {
-      server: {
-        privateKey: sourcePair.privateKey,
-        publicKey: sourcePair.publicKey,
-        subnetIp: '10.20.0.0',
-        subnetCidr: 22,
-        mtu: 1360,
-        primaryDns: '1.1.1.1',
-        secondaryDns: '9.9.9.9',
-        clientAllowedIPs: '10.0.0.0/8',
-        externalInterface: 'eth1',
-        kernelMode: true,
-        ...sourceObfuscation,
-      },
-      clients: [{ email: 'peer@test' }],
-    });
-
-    const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
-
-    expect(server.privateKey).not.toBe(sourcePair.privateKey);
-    expect(server.publicKey).toBe(Wireguard.generateKeypair(server.privateKey).publicKey);
-    for (const [field, sourceValue] of Object.entries(sourceObfuscation)) {
-      expect(server[field as keyof typeof server], field).not.toEqual(sourceValue);
-    }
-    expect(server).toMatchObject({
+    const network = {
       subnetIp: '10.20.0.0',
       subnetCidr: 22,
       mtu: 1360,
@@ -191,7 +171,47 @@ describe('buildClonePayload protocol credentials', () => {
       clientAllowedIPs: '10.0.0.0/8',
       externalInterface: 'eth1',
       kernelMode: true,
+    };
+    const source = inboundOf('amneziawg', {
+      server: { ...sourcePair, ...network, ...sourceFingerprint, ...sourceProfile },
+      clients: [{ email: 'peer@test' }],
     });
+
+    const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(server.privateKey).not.toBe(sourcePair.privateKey);
+    expect(server.publicKey).toBe(Wireguard.generateKeypair(server.privateKey).publicKey);
+    for (const [field, sourceValue] of Object.entries(sourceFingerprint)) {
+      expect(server[field as keyof typeof server], field).not.toEqual(sourceValue);
+    }
+    expect(server).toMatchObject({ ...network, ...sourceProfile });
+  });
+
+  it('keeps an AmneziaWG clone without s3/s4 or header protection compatible with older clients', () => {
+    const source = inboundOf('amneziawg', {
+      server: {
+        ...Wireguard.generateKeypair(),
+        subnetIp: '10.8.1.0',
+        jc: 4,
+        jmin: 40,
+        jmax: 70,
+        s1: 0,
+        s2: 0,
+        s3: 0,
+        s4: 0,
+        h1: '1',
+        h2: '2',
+        h3: '3',
+        h4: '4',
+        headerProtectionKey: '',
+      },
+      clients: [],
+    });
+
+    const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
+
+    expect(server).toMatchObject({ s3: 0, s4: 0, headerProtectionKey: '' });
+    expect(server.h1).not.toBe('1');
   });
 
   it('leaves an AmneziaWG row without a server block for the backend to default', () => {
@@ -253,7 +273,8 @@ describe('buildClonePayload protocol credentials', () => {
       target: 'www.example.com:443',
       serverNames: ['www.example.com'],
       privateKey: 'source-private-key',
-      shortIds: ['ab', '0123456789abcdef'],
+      // Upper case: the generator emits lower-case hex, so no fresh ID can repeat these.
+      shortIds: ['AB', '0123456789ABCDEF'],
       settings: { publicKey: 'source-public-key', fingerprint: 'chrome', spiderX: '/x' },
     };
     const source = inboundOf(
