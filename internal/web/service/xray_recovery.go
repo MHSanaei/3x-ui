@@ -218,6 +218,7 @@ func (s *XrayService) restoreAdditiveXrayConfig(candidate *xrayRecoveryCandidate
 	if err != nil {
 		return nil, fmt.Errorf("restore Xray: %w", err)
 	}
+	panelOpenVPN.Apply(prior.OpenVPN)
 	return restored, publishTuicRelayReadiness(prior)
 }
 

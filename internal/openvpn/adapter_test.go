@@ -90,6 +90,16 @@ func TestPacketAdapterExchangesOwnedIPPackets(t *testing.T) {
 		Length: uint16(header.UDPMinimumSize + len(payload)),
 	})
 	copy(replyUDP.Payload(), payload)
+	// A real IPv4-only peer can emit unsolicited IPv6 neighbor discovery.
+	discovery := make([]byte, header.IPv6MinimumSize+8)
+	header.IPv6(discovery).Encode(&header.IPv6Fields{
+		PayloadLength: 8, TransportProtocol: header.ICMPv6ProtocolNumber, HopLimit: 255,
+		DstAddr: tcpip.AddrFrom16(netip.MustParseAddr("ff02::2").As16()),
+	})
+	discovery[header.IPv6MinimumSize] = 133
+	if err := adapter.WritePacket(t.Context(), discovery); err != nil {
+		t.Fatalf("unsolicited IPv6 on the IPv4-only tunnel stopped forwarding: %v", err)
+	}
 	if err := adapter.WritePacket(t.Context(), reply); err != nil {
 		t.Fatal(err)
 	}

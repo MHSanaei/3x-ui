@@ -209,8 +209,8 @@ export default function XrayPage() {
   function onSaveAll() {
     try {
       JSON.parse(xraySetting);
-    } catch (e) {
-      messageApi.error(`Advanced JSON: ${(e as Error).message}`);
+    } catch {
+      messageApi.error(t('somethingWentWrong'));
       navigate('/xray#advanced');
       return;
     }
@@ -260,6 +260,8 @@ export default function XrayPage() {
             inboundTags={inboundTags}
             subscriptionOutbounds={subscriptionOutbounds}
             subscriptionOutboundTags={subscriptionOutboundTags}
+            openvpnEnabled={xs.openvpnEnabled}
+            openvpnStatuses={xs.openvpnStatuses}
             isMobile={isMobile}
             onResetTraffic={resetOutboundsTraffic}
             onTest={onTestOutbound}

@@ -52,6 +52,8 @@ type generationStack struct {
 	mtu       int
 	ipv4      bool
 	ipv6      bool
+	blockIPv6 bool
+	dns       []netip.AddrPort
 	retired   bool // Guarded by packetAdapter.mu.
 	dials     sync.WaitGroup
 	destroyed sync.Once
@@ -97,6 +99,10 @@ func newGenerationStack(ctx context.Context, info client.ControlInfo) (*generati
 	if mtu == 0 || !tunnel.ValidMTU(mtu) || v6.IsValid() && mtu < 1280 {
 		return nil, errors.New("invalid OpenVPN tunnel packet limit")
 	}
+	dns, err := tunnelDNS(info.Tunnel.DNS(), v4.IsValid(), v6.IsValid())
+	if err != nil {
+		return nil, errors.Join(errDNSPolicy, err)
+	}
 
 	protocols := make([]stack.NetworkProtocolFactory, 0, 2)
 	if v4.IsValid() {
@@ -111,13 +117,15 @@ func newGenerationStack(ctx context.Context, info client.ControlInfo) (*generati
 			NetworkProtocols:   protocols,
 			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		}),
-		link:    channel.New(maxQueuedPackets, uint32(mtu), ""),
-		ctx:     ctx,
-		cancel:  cancel,
-		mtu:     mtu,
-		ipv4:    v4.IsValid(),
-		ipv6:    v6.IsValid(),
-		sockets: make(chan struct{}, maxSockets),
+		link:      channel.New(maxQueuedPackets, uint32(mtu), ""),
+		ctx:       ctx,
+		cancel:    cancel,
+		mtu:       mtu,
+		ipv4:      v4.IsValid(),
+		ipv6:      v6.IsValid(),
+		blockIPv6: info.Tunnel.BlockIPv6,
+		dns:       dns,
+		sockets:   make(chan struct{}, maxSockets),
 	}
 	if err := g.setAddresses(v4, v6); err != nil {
 		g.destroy()
@@ -256,6 +264,11 @@ func (a *packetAdapter) WritePacket(ctx context.Context, packet []byte) error {
 	}
 
 	protocol, err := g.packetProtocol(packet)
+	// A valid packet for an unassigned family is consumed by local policy,
+	// like a packet delivered to a kernel interface without that family.
+	if errors.Is(err, errAddressFamily) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -269,12 +282,18 @@ func (g *generationStack) packetProtocol(packet []byte) (tcpip.NetworkProtocolNu
 	switch header.IPVersion(packet) {
 	case 4:
 		ip := header.IPv4(packet)
-		if g.ipv4 && ip.IsValid(len(packet)) && int(ip.TotalLength()) == len(packet) {
+		if ip.IsValid(len(packet)) && int(ip.TotalLength()) == len(packet) {
+			if !g.ipv4 {
+				return 0, errAddressFamily
+			}
 			return ipv4.ProtocolNumber, nil
 		}
 	case 6:
 		ip := header.IPv6(packet)
-		if g.ipv6 && ip.IsValid(len(packet)) && int(ip.PayloadLength())+header.IPv6MinimumSize == len(packet) {
+		if !g.blockIPv6 && ip.IsValid(len(packet)) && int(ip.PayloadLength())+header.IPv6MinimumSize == len(packet) {
+			if !g.ipv6 {
+				return 0, errAddressFamily
+			}
 			return ipv6.ProtocolNumber, nil
 		}
 	}
@@ -282,6 +301,10 @@ func (g *generationStack) packetProtocol(packet []byte) (tcpip.NetworkProtocolNu
 }
 
 func (a *packetAdapter) dialContext(ctx context.Context, network string, remote netip.AddrPort) (net.Conn, error) {
+	return a.dialGeneration(ctx, nil, network, remote)
+}
+
+func (a *packetAdapter) dialGeneration(ctx context.Context, expected *generationStack, network string, remote netip.AddrPort) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -295,6 +318,9 @@ func (a *packetAdapter) dialContext(ctx context.Context, network string, remote 
 
 	a.mu.Lock()
 	g, err := a.packetGeneration()
+	if err == nil && expected != nil && g != expected {
+		err = errNotReady
+	}
 	if err == nil {
 		err = g.admitDial(addr)
 	}
@@ -380,4 +406,11 @@ func (c *tunnelConn) Close() error {
 		<-c.slots
 	})
 	return c.err
+}
+
+func (c *tunnelConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return c.Close()
 }

@@ -21282,6 +21282,85 @@
         }
       }
     },
+    "/panel/api/xray/reconnectOpenVPN": {
+      "post": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Reconnect an applied, panel-managed OpenVPN outbound by tag.",
+        "operationId": "post_panel_api_xray_reconnectOpenVPN",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "description": "Existing managed outbound tag."
+                  }
+                },
+                "required": [
+                  "tag"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/xray/openvpnStatus": {
+      "get": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Read sanitized runtime status by tag for applied local OpenVPN outbounds.",
+        "operationId": "get_panel_api_xray_openvpnStatus",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/xray/resetOutboundsTraffic": {
       "post": {
         "tags": [

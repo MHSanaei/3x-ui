@@ -1708,11 +1708,11 @@ func logEntryContains(line string, suffixes []string) bool {
 }
 
 func (s *ServerService) GetConfigJson() (any, error) {
-	config, err := s.xrayService.GetXrayConfig()
+	config, err := s.xrayService.GetRedactedXrayConfig()
 	if err != nil {
 		return nil, err
 	}
-	contents, err := json.MarshalIndent(config, "", "  ")
+	contents, err := json.MarshalIndent(config.Redacted(), "", "  ")
 	if err != nil {
 		return nil, err
 	}

@@ -58,6 +58,149 @@ function toggleSwitch(label: string) {
 }
 
 describe('OutboundFormModal', () => {
+  it('imports OpenVPN files into the paste field and saves the exact profile', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        outbound={null}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    chooseSelectOption('protocol', 'openvpn');
+    const profile = await screen.findByLabelText('OpenVPN profile');
+    const original = 'client\r\ndev tun\r\n';
+    const file = new File([original], 'example.ovpn', { type: 'text/plain' });
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => new TextEncoder().encode(original).buffer,
+    });
+    fireEvent.click(screen.getByText('Import .ovpn file'));
+    const upload = document.querySelector('input[type="file"]');
+    expect(upload).toBeTruthy();
+    fireEvent.change(upload!, { target: { files: [file] } });
+    await act(async () => {});
+    expect((profile as HTMLTextAreaElement).value).toBe('client\ndev tun\n');
+    fireEvent.click(screen.getByText('Paste profile'));
+    expect((profile as HTMLTextAreaElement).value).toBe('client\ndev tun\n');
+    fireEvent.change(screen.getByLabelText('Tag'), {
+      target: { value: 'vpn' },
+    });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'fixture' } });
+    const password = screen.getByLabelText('Password');
+    expect(password.getAttribute('type')).toBe('password');
+    fireEvent.change(password, { target: { value: ' fixture-password ' } });
+    toggleSwitch('Disabled');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: {
+        profile: original,
+        username: 'fixture',
+        password: ' fixture-password ',
+        disabled: true,
+      },
+    });
+  });
+
+  it('keeps OpenVPN credentials on edit and supports explicitly clearing them', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+        outbound={{
+          tag: 'vpn',
+          protocol: 'openvpn',
+          settings: {
+            profile: 'client\ndev tun\nauth-user-pass\n',
+            username: 'fixture',
+            password: 'private',
+          },
+        }}
+      />,
+    );
+    const password = await screen.findByLabelText('Password');
+    expect(password.getAttribute('type')).toBe('password');
+    expect((password as HTMLInputElement).value).toBe('private');
+    const visibilityToggle = password
+      .closest('.ant-input-affix-wrapper')
+      ?.querySelector('[aria-label="eye-invisible"]');
+    expect(visibilityToggle).toBeTruthy();
+    fireEvent.click(visibilityToggle!);
+    expect(password.getAttribute('type')).toBe('text');
+    fireEvent.change(password, { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('OpenVPN profile'), {
+      target: { value: 'client\ndev tun\n' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: { profile: 'client\ndev tun\n', username: '', password: '', disabled: false },
+    });
+  });
+
+  it('hides OpenVPN in create mode when disabled but still allows editing an existing profile', async () => {
+    const save = vi.fn();
+    const { unmount } = renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled={false}
+        outbound={null}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+      />,
+    );
+    const select = document.getElementById('protocol');
+    expect(select).toBeTruthy();
+    fireEvent.mouseDown(select!.closest('.ant-select-selector') ?? select!);
+    expect(screen.queryByTitle('openvpn')).toBeNull();
+    unmount();
+
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled={false}
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+        outbound={{
+          tag: 'vpn',
+          protocol: 'OpenVPN',
+          settings: {
+            profile: 'client\ndev tun\n',
+            username: '',
+            password: '',
+            disabled: false,
+          },
+        }}
+      />,
+    );
+    await screen.findByLabelText('OpenVPN profile');
+    toggleSwitch('Disabled');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'vpn',
+      protocol: 'openvpn',
+      settings: { profile: 'client\ndev tun\n', username: '', password: '', disabled: true },
+    });
+  });
+
   it('renders add mode without crashing', () => {
     renderModal(null);
     expect(document.querySelector('.ant-modal')).toBeTruthy();

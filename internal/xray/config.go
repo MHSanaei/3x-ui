@@ -3,6 +3,7 @@ package xray
 import (
 	"bytes"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 )
 
@@ -25,6 +26,18 @@ type Config struct {
 	Metrics          json_util.RawMessage `json:"metrics"`
 	Geodata          json_util.RawMessage `json:"geodata,omitempty"`
 	Env              json_util.RawMessage `json:"env,omitempty"`
+	OpenVPN          *openvpn.Plan        `json:"-"`
+}
+
+// Redacted removes process-local bridge credentials from exported snapshots.
+func (c *Config) Redacted() *Config {
+	if c == nil || c.OpenVPN == nil {
+		return c
+	}
+	snapshot := *c
+	snapshot.OutboundConfigs = json_util.RawMessage(c.OpenVPN.Redact(c.OutboundConfigs))
+	snapshot.OpenVPN = nil
+	return &snapshot
 }
 
 // Equals compares two Config instances for deep equality.

@@ -8,6 +8,7 @@ import { keys } from '@/api/queryKeys';
 import { isOutboundProtocol } from '@/schemas/primitives';
 import {
   OutboundTrafficListSchema,
+  OpenVPNStatusMapSchema,
   OutboundTestResultListSchema,
   XrayConfigPayloadSchema,
   XraySettingsValueSchema,
@@ -39,6 +40,7 @@ export function isUdpOutbound(outbound: unknown): boolean {
     isOutboundProtocol(o, 'wireguard') ||
     isOutboundProtocol(o, 'hysteria') ||
     isOutboundProtocol(o, 'amneziawg') ||
+    isOutboundProtocol(o, 'openvpn') ||
     network === 'hysteria' ||
     network === 'kcp' ||
     // The core resolves "kcp" and "mkcp" to the same mKCP transport.
@@ -78,6 +80,8 @@ export interface UseXraySettingResult {
   clientReverseTags: string[];
   subscriptionOutbounds: unknown[];
   subscriptionOutboundTags: string[];
+  openvpnEnabled: boolean;
+  openvpnStatuses: XrayConfigPayload['openvpnStatuses'];
   outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<number, OutboundTestState>;
   subscriptionTestStates: Record<string, OutboundTestState>;
@@ -144,6 +148,19 @@ export function useXraySetting(): UseXraySettingResult {
     queryKey: keys.xray.outboundsTraffic(),
     queryFn: fetchOutboundsTraffic,
     staleTime: Infinity,
+  });
+  const openvpnStatusActive = Boolean(
+    configQuery.data?.openvpnEnabled && Object.keys(configQuery.data.openvpnStatuses ?? {}).length,
+  );
+  const openvpnStatusQuery = useQuery({
+    queryKey: keys.xray.openvpnStatus(),
+    queryFn: async () => {
+      const msg = await HttpUtil.get('/panel/api/xray/openvpnStatus', undefined, { silent: true });
+      if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch OpenVPN status');
+      return parseMsg(msg, OpenVPNStatusMapSchema, 'xray/openvpnStatus', { strict: true }).obj;
+    },
+    enabled: openvpnStatusActive,
+    refetchInterval: 5000,
   });
 
   const [xraySetting, setXraySettingState] = useState('');
@@ -243,7 +260,10 @@ export function useXraySetting(): UseXraySettingResult {
   }, []);
 
   const fetchAll = useCallback(async () => {
-    await queryClient.invalidateQueries({ queryKey: keys.xray.config() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: keys.xray.config() }),
+      queryClient.invalidateQueries({ queryKey: keys.xray.openvpnStatus() }),
+    ]);
   }, [queryClient]);
 
   const fetchOutboundsTrafficCb = useCallback(async () => {
@@ -265,6 +285,7 @@ export function useXraySetting(): UseXraySettingResult {
       setSavedXraySetting(sentXraySetting);
       setSavedOutboundTestUrl(sentTestUrl);
       queryClient.invalidateQueries({ queryKey: keys.xray.config() });
+      queryClient.invalidateQueries({ queryKey: keys.xray.openvpnStatus() });
     },
   });
 
@@ -514,6 +535,12 @@ export function useXraySetting(): UseXraySettingResult {
       clientReverseTags,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      openvpnEnabled: config?.openvpnEnabled ?? false,
+      openvpnStatuses: !openvpnStatusActive
+        ? config?.openvpnStatuses
+        : openvpnStatusQuery.dataUpdatedAt >= configQuery.dataUpdatedAt && openvpnStatusQuery.data
+          ? openvpnStatusQuery.data
+          : config?.openvpnStatuses,
       outboundsTraffic,
       outboundTestStates,
       subscriptionTestStates,
@@ -542,6 +569,11 @@ export function useXraySetting(): UseXraySettingResult {
       clientReverseTags,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      config,
+      configQuery.dataUpdatedAt,
+      openvpnStatusActive,
+      openvpnStatusQuery.data,
+      openvpnStatusQuery.dataUpdatedAt,
       outboundsTraffic,
       outboundTestStates,
       subscriptionTestStates,
