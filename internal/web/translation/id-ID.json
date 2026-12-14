@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Halo",
       "title": "Selamat Datang",
       "loginAgain": "Sesi Anda telah berakhir, harap masuk kembali",
       "toasts": {
@@ -711,6 +710,8 @@
         "scanRescan": "Pindai ulang",
         "spiderX": "SpiderX",
         "spiderXHint": "Seed per-klien — panel menurunkan jalur spx unik untuk tiap klien darinya; regenerasi untuk merotasi jalur semua klien",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY mengharuskan jaringan Shadowsocks hanya TCP. UDP native tidak dilindungi REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY hanya didistribusikan melalui langganan JSON Xray. Ekspor ss://, QR, Clash/Mihomo, dan URI lain menghilangkan inbound ini alih-alih menurunkannya.",
         "getNewCert": "Dapatkan sertifikat baru",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +851,18 @@
         "peerNumberConfig": "Konfig Peer {n}"
       },
       "sniffingDestOverride": "Penggantian tujuan",
+      "changeIdLabel": "ID Inbound (tag)",
+      "changeIdDesc": "Hanya saran: hanya memeriksa referensi templat panel lokal untuk ID saat ini (tag node jarak jauh tidak diperiksa). Penyimpanan menggunakan editor inbound biasa dan tidak bergantung pada pratinjau ini.",
+      "changeIdRenameWarning": "Mengubah ID inbound tidak bersifat atomik: trafik aktif dapat terputus, pencatatan trafik inbound dapat terpengaruh, ID yang sudah dipakai dapat diganti dengan ID otomatis saat disimpan, dan penulisan ulang referensi routing/loopback dapat gagal. Tag node jarak jauh tidak diperiksa; hindari mengganti nama saat ada trafik aktif.",
+      "changeIdValid": "ID baru tampak tersedia di panel ini.",
+      "changeIdUnchanged": "ID tidak berubah.",
+      "changeIdAuto": "Kosongkan untuk membuat ID secara otomatis saat disimpan.",
+      "changeIdInvalid": "ID baru mungkin tidak dapat digunakan: {reason}.",
+      "changeIdRoutingRefs": "{count} aturan routing lokal saat ini merujuk ke ID ini.",
+      "changeIdLoopbackRefs": "{count} outbound loopback lokal saat ini merujuk ke ID ini.",
+      "changeIdReasonTooLong": "melebihi {max} byte UTF-8",
+      "changeIdReasonInUse": "sudah digunakan oleh inbound lain atau templat Xray",
+      "changeIdCheckFailed": "Tidak dapat memeriksa ID baru: {reason}",
       "advancedTitle": "Pengaturan Lanjutan",
       "realityWatch": {
         "title": "Jaga REALITY tetap jalan",
@@ -1249,6 +1262,7 @@
     },
     "nodes": {
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
+      "configSyncPaused": "Sinkronisasi konfigurasi dijeda",
       "restartXray": "Mulai ulang Xray",
       "restartPanel": "Mulai ulang panel",
       "restartConfirmTitle": "Mulai ulang {name}?",
@@ -2306,6 +2320,9 @@
         "targetStrategy": "Strategi Target",
         "modeRealDelay": "Delay nyata",
         "testModeTooltip": "TCP: probe dial-only cepat. HTTP: permintaan penuh via xray. Delay nyata: total waktu termasuk pembentukan koneksi.",
+        "bulkDelete": "Hapus yang dipilih",
+        "bulkDeleteTitle": "Hapus {count} outbound?",
+        "bulkDeleteStale": "Daftar outbound berubah. Tinjau pilihan dan konfirmasi lagi.",
         "testAll": "Tes semua",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Koneksi proxy",
@@ -2375,7 +2392,15 @@
         "outboundUpdated": "Outbound PIA diperbarui",
         "addedServers": "Server yang ditambahkan",
         "alreadyAdded": "Server ini sudah ada di daftar outbound. Gunakan {reset} untuk memperbarui kuncinya.",
-        "provisionFailed": "Gagal membuat outbound PIA. Coba lagi."
+        "provisionFailed": "Gagal membuat outbound PIA. Coba lagi.",
+        "renewalNotice": "Token manajemen PIA kedaluwarsa setelah 24 jam. Secara bawaan login hanya menyimpan token; aktifkan pembaruan otomatis di bawah (memerlukan NODE_TOKEN_ENCRYPTION) untuk menyimpan kata sandi terenkripsi, yang dapat dihapus kapan saja tanpa keluar.",
+        "enableAutoRenew": "Simpan kata sandi (terenkripsi) untuk pembaruan token otomatis",
+        "automaticRenewal": "Pembaruan otomatis",
+        "renewalEnabled": "Aktif (kredensial terenkripsi)",
+        "renewalDisabled": "Nonaktif (masuk kembali dengan mencentang pembaruan otomatis untuk mengaktifkan)",
+        "renewalUnavailable": "Tidak tersedia (aktifkan NODE_TOKEN_ENCRYPTION di server)",
+        "disableRenewal": "Nonaktifkan pembaruan otomatis",
+        "clearSavedCredentials": "Hapus kredensial PIA tersimpan"
       },
       "tabBalancerSettings": "Pengaturan Balancer",
       "tabObservatory": "Observatory",
@@ -2756,7 +2781,9 @@
         "badTag": "Tag tidak valid",
         "badVlessRoute": "Masukkan satu angka antara 0 dan 65535"
       },
-      "dragToReorder": "Seret untuk mengurutkan ulang {name}"
+      "dragToReorder": "Seret untuk mengurutkan ulang {name}",
+      "dialerProxyPlaceholder": "Masukkan tag outbound di sisi klien",
+      "dialerProxyHint": "Masukkan tag outbound yang persis sama dengan konfigurasi akhir klien. Panel tidak membuat atau memvalidasi outbound tersebut. Kosongkan untuk menghapus nilai. Format langganan atau protokol yang tidak didukung mungkin tidak menyertakan opsi ini."
     },
     "sponsors": {
       "title": "Sponsor",

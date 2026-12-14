@@ -86,3 +86,72 @@ func (j *NodeTrafficSyncJob) syncConfig(ctx context.Context, mgr *runtime.Manage
 		logger.Warningf("node configuration reconcile: node_id=%d generation=%d elapsed_ms=%d: %v", node.Id, dirtyAt, time.Since(started).Milliseconds(), err)
 	}
 }
+
+const nodeReplicaRetireConcurrency = 2
+
+type nodeReplicaRetireState struct {
+	busy   bool
+	cancel context.CancelFunc
+	node   *model.Node
+}
+
+// dispatchReplicaRetirements runs bounded conditional cleanup on clean, observed
+// peers using its own concurrency cap so it never starves config reconciliation.
+func (j *NodeTrafficSyncJob) dispatchReplicaRetirements(mgr *runtime.Manager, nodes []*model.Node, now time.Time) {
+	if j.retirements == nil {
+		j.retirements = make(map[int]*nodeReplicaRetireState)
+	}
+	for remaining := len(nodes); remaining > 0 && j.retireInFlight < nodeReplicaRetireConcurrency; remaining-- {
+		j.nextRetire %= len(nodes)
+		node := nodes[j.nextRetire]
+		j.nextRetire++
+		if !node.Enable || node.Status != "online" || node.ConfigDirty {
+			continue
+		}
+		if !service.NodeHasDueReplicaRetirements(node.Id, now) {
+			continue
+		}
+		if cfg := j.configs[node.Id]; cfg != nil && cfg.busy {
+			continue
+		}
+		if fence := j.fences[node.Id]; fence != nil && !fence.IsObservedClean() {
+			continue
+		}
+		state := j.retirements[node.Id]
+		if state == nil {
+			state = &nodeReplicaRetireState{}
+			j.retirements[node.Id] = state
+		}
+		if state.busy {
+			continue
+		}
+		ctx, cancel := context.WithCancel(j.ctx)
+		state.busy, state.cancel, state.node = true, cancel, node
+		j.retireInFlight++
+		j.startWorker("node-replica-retire:"+node.Name, func() {
+			defer func() {
+				cancel()
+				j.dispatch.Lock()
+				state.busy, state.cancel = false, nil
+				j.retireInFlight--
+				j.dispatch.Unlock()
+			}()
+			if end, allowed := service.BeginDatabaseWork(); allowed {
+				defer end()
+				j.syncReplicaRetirements(ctx, mgr, node)
+			}
+		})
+	}
+}
+
+func (j *NodeTrafficSyncJob) syncReplicaRetirements(ctx context.Context, mgr *runtime.Manager, node *model.Node) {
+	ctx, cancel := context.WithTimeout(ctx, nodeReconcileTimeout)
+	defer cancel()
+	rt, err := service.ScheduledRemote(ctx, mgr, node)
+	if err != nil {
+		return
+	}
+	if err := j.inboundService.DeliverNodeReplicaRetirements(ctx, rt, node); err != nil && !errors.Is(err, context.Canceled) {
+		logger.Debugf("node replica retirement worker: node_id=%d: %v", node.Id, err)
+	}
+}

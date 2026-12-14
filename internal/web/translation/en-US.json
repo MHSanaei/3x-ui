@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Hello",
       "title": "Welcome",
       "loginAgain": "Your session has expired, please log in again",
       "toasts": {
@@ -755,6 +754,8 @@
         "scanRescan": "Rescan",
         "spiderX": "SpiderX",
         "spiderXHint": "Per-client seed — the panel derives a unique spx path for each client from it; regenerate to rotate everyone's paths",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY requires the Shadowsocks network to be TCP only. Native UDP is not protected by REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY is distributed through the Xray JSON subscription only. ss://, QR, Clash/Mihomo and other URI exports omit this inbound instead of downgrading it.",
         "getNewCert": "Get New Cert",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -851,6 +852,18 @@
         "peerNumberConfig": "Peer {n} config"
       },
       "sniffingDestOverride": "Destination override",
+      "changeIdLabel": "Inbound ID (tag)",
+      "changeIdDesc": "Advisory only: checks local panel template references for the current ID only (remote node tags are not checked). Saving uses the normal inbound editor and does not block on this preview.",
+      "changeIdRenameWarning": "Changing an inbound ID is not atomic: active traffic may be interrupted, inbound traffic accounting may be affected, an occupied ID may be replaced with an auto-generated ID on save, and routing/loopback reference rewrites may fail. Remote node tags are not checked; avoid renaming during active traffic.",
+      "changeIdValid": "The new ID looks available on this panel.",
+      "changeIdUnchanged": "The ID is unchanged.",
+      "changeIdAuto": "Leave empty to generate an ID automatically when saved.",
+      "changeIdInvalid": "The new ID may not be usable: {reason}.",
+      "changeIdRoutingRefs": "{count} local routing rule(s) currently reference this ID.",
+      "changeIdLoopbackRefs": "{count} local loopback outbound(s) currently reference this ID.",
+      "changeIdReasonTooLong": "it exceeds {max} UTF-8 bytes",
+      "changeIdReasonInUse": "it is already used by another inbound or the Xray template",
+      "changeIdCheckFailed": "Could not check the new ID: {reason}",
       "realityWatch": {
         "title": "Keep REALITY working",
         "savedWithInbound": "They are saved together with the inbound.",
@@ -1372,10 +1385,13 @@
         "badTag": "Invalid tag",
         "badVlessRoute": "Enter a single number between 0 and 65535"
       },
-      "dragToReorder": "Drag to reorder {name}"
+      "dragToReorder": "Drag to reorder {name}",
+      "dialerProxyPlaceholder": "Enter client-side outbound tag",
+      "dialerProxyHint": "Enter the exact outbound tag in the final client configuration. The panel does not create or validate this outbound. Leave empty to unset. Unsupported subscription formats or protocols may not carry this option."
     },
     "nodes": {
       "configSyncPending": "Config sync pending",
+      "configSyncPaused": "Config sync paused",
       "restartXray": "Restart Xray",
       "restartPanel": "Restart Panel",
       "restartConfirmTitle": "Restart {name}?",
@@ -2433,6 +2449,9 @@
         "targetStrategy": "Target Strategy",
         "modeRealDelay": "Real delay",
         "testModeTooltip": "TCP: fast dial-only probe. HTTP: full request through xray. Real delay: total time including connection setup.",
+        "bulkDelete": "Delete selected",
+        "bulkDeleteTitle": "Delete {count} outbounds?",
+        "bulkDeleteStale": "The outbound list changed. Review the selection and confirm again.",
         "testAll": "Test all",
         "httpStatus": "HTTP status",
         "breakdownConnect": "Proxy connect",
@@ -2502,7 +2521,15 @@
         "outboundUpdated": "PIA outbound updated",
         "addedServers": "Added servers",
         "alreadyAdded": "This server is already in the outbound list. Use {reset} to renew its key.",
-        "provisionFailed": "Could not build the PIA outbound. Try again."
+        "provisionFailed": "Could not build the PIA outbound. Try again.",
+        "renewalNotice": "PIA management tokens expire after 24 hours. Sign-in stores only the token by default; enable automatic renewal below (requires NODE_TOKEN_ENCRYPTION) to store your encrypted password, which you can erase anytime without signing out.",
+        "enableAutoRenew": "Remember password (encrypted) for automatic token renewal",
+        "automaticRenewal": "Automatic renewal",
+        "renewalEnabled": "Enabled (encrypted credentials)",
+        "renewalDisabled": "Disabled (sign in again with automatic renewal checked to enable)",
+        "renewalUnavailable": "Unavailable (enable NODE_TOKEN_ENCRYPTION on the server)",
+        "disableRenewal": "Disable automatic renewal",
+        "clearSavedCredentials": "Clear saved PIA credentials"
       },
       "tabBalancerSettings": "Balancer Settings",
       "tabObservatory": "Observatory",
