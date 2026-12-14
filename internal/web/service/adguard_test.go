@@ -51,17 +51,40 @@ func TestAdGuardRefreshKeepsLastGoodDatabase(t *testing.T) {
 	if update(false, "") != initial {
 		t.Fatal("comment caused a reload")
 	}
+	body.Store("||ads.example^\n||other.example^$third-party")
+	if update(false, "") != initial {
+		t.Fatal("statistics-only change caused a reload")
+	}
+	raw := fmt.Sprintf(`{"adGuardLists":[%q]}`, source)
+	stats := AdGuardImportStats(raw)[source]
+	if stats.Accepted != 1 || stats.Skipped != 1 || stats.Active != 1 {
+		t.Fatalf("unexpected statistics %+v", stats)
+	}
 	body.Store("<html>error</html>")
 	if update(false, "text filter list") != initial {
 		t.Fatal("invalid update replaced last good database")
+	}
+	if AdGuardImportStats(raw)[source] != stats {
+		t.Fatal("failed refresh replaced last good statistics")
 	}
 	body.Store("||tracker.example^")
 	if update(true, "") == initial {
 		t.Fatal("changed content did not invalidate matcher")
 	}
 	files, err := os.ReadDir(assetDir())
-	if err != nil || len(files) != 1 || filepath.Ext(files[0].Name()) != ".dat" {
+	if err != nil || len(files) != 2 || filepath.Ext(files[0].Name()) != ".dat" || files[1].Name() != files[0].Name()+".stats" {
 		t.Fatalf("unexpected cache files: %v %v", files, err)
+	}
+	for _, metadata := range []string{"broken", fmt.Sprintf(`{"code":%q,"active":1,"accepted":1}`, stats.Code)} {
+		if err := os.WriteFile(filepath.Join(assetDir(), files[1].Name()), []byte(metadata), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if len(AdGuardImportStats(raw)) != 0 {
+			t.Fatal("exposed corrupt or stale statistics")
+		}
+		if _, err := adGuardToken(source); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

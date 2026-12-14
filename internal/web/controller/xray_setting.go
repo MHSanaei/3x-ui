@@ -120,6 +120,10 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 		"geodataSources":    service.StandardGeodataSources(),
 	}
 
+	if stats := service.AdGuardImportStats(xraySetting); len(stats) > 0 {
+		xrayResponse["adGuardStats"] = stats
+	}
+
 	// Surface subscription outbounds (and their tags) so the frontend can:
 	// - show them as read-only items in the Outbounds tab
 	// - let users pick them in balancers and routing rules

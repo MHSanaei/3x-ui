@@ -74,8 +74,18 @@ type adGuardPattern struct {
 	kind  core.Domain_Type
 }
 
-// CompileAdGuard converts the domain-only subset of a DNS filter into a geosite database.
-func CompileAdGuard(r io.Reader) ([]byte, error) {
+// AdGuardStats describes the inputs and resulting matchers for one successful import.
+type AdGuardStats struct {
+	Code     string `json:"code"`
+	Accepted int    `json:"accepted"`
+	Skipped  int    `json:"skipped"`
+	Active   int    `json:"active"`
+}
+
+// CompileAdGuard converts supported DNS filter rules into a geosite database.
+func CompileAdGuard(r io.Reader) ([]byte, AdGuardStats, error) {
+	var stats AdGuardStats
+	lines := 0
 	limited := &io.LimitedReader{R: r, N: maxAdGuardBytes + 1}
 	scanner := bufio.NewScanner(limited)
 	// Match badfilter against the original rule text before normalizing hostnames.
@@ -83,25 +93,26 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 	for scanner.Scan() {
 		line := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
 		if strings.ContainsRune(line, '\x00') || strings.HasPrefix(line, "<") {
-			return nil, errors.New("expected a text filter list")
+			return nil, stats, errors.New("expected a text filter list")
 		}
 		if line == "" || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
 			continue
 		}
+		lines++
 		rule, badfilter := parseAdGuardRule(line)
 		if rule.mask == "" {
 			continue
 		}
 		disabled[rule] = disabled[rule] || badfilter
 		if len(disabled) > maxAdGuardRules {
-			return nil, errors.New("filter list exceeds 400000 rules")
+			return nil, stats, errors.New("filter list exceeds 400000 rules")
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read filter list: %w", err)
+		return nil, stats, fmt.Errorf("read filter list: %w", err)
 	}
 	if limited.N == 0 {
-		return nil, errors.New("filter list exceeds 16 MiB")
+		return nil, stats, errors.New("filter list exceeds 16 MiB")
 	}
 
 	blocked := make(adGuardRules)
@@ -118,7 +129,7 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 		if kind == core.Domain_Regex {
 			ok, err := budget.accept(host)
 			if err != nil {
-				return nil, err
+				return nil, stats, err
 			}
 			if !ok {
 				continue
@@ -132,8 +143,11 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 		rules[pattern] = rules[pattern] || rule.important
 	}
 
+	// Count distinct enabled rules, including exceptions, before resolving overlaps.
+	stats.Accepted = len(blocked) + len(allowed)
+	stats.Skipped = lines - stats.Accepted
 	if err := blocked.except(allowed, &budget); err != nil {
-		return nil, err
+		return nil, stats, err
 	}
 	site := &core.GeoSite{}
 	digest := sha256.New()
@@ -150,11 +164,13 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 		_, _ = io.WriteString(digest, pattern.value)
 	}
 	if len(site.Domain) == 0 {
-		return nil, errors.New("filter list has no supported blocking rules")
+		return nil, stats, errors.New("filter list has no supported blocking rules")
 	}
 	// Xray's matcher cache is keyed by file and category, even across hot reloads.
 	site.Code = fmt.Sprintf("BLOCK-%X", digest.Sum(nil)[:12])
-	return proto.Marshal(&core.GeoSiteList{Entry: []*core.GeoSite{site}})
+	stats.Code, stats.Active = site.Code, len(site.Domain)
+	data, err := proto.Marshal(&core.GeoSiteList{Entry: []*core.GeoSite{site}})
+	return data, stats, err
 }
 
 func parentDomain(host string) string {

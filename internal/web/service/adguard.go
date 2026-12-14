@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -110,14 +111,60 @@ func updateAdGuardList(ctx context.Context, source string, refresh bool) (bool, 
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("download filter: HTTP %d", resp.StatusCode)
 	}
-	data, err := geodata.CompileAdGuard(resp.Body)
+	data, stats, err := geodata.CompileAdGuard(resp.Body)
 	if err != nil {
 		return false, err
 	}
-	return installAdGuardList(adGuardFile(source), data)
+	file := adGuardFile(source)
+	changed, err := installAdGuardAsset(file, data)
+	if err != nil {
+		return false, err
+	}
+	// Count-only changes must not invalidate Xray's matcher cache.
+	metadata, err := json.Marshal(stats)
+	if err == nil {
+		_, err = installAdGuardAsset(file+".stats", metadata)
+	}
+	if err != nil {
+		logger.Warningf("Could not save AdGuard import statistics: %v", err)
+	}
+	return changed, nil
 }
 
-func installAdGuardList(file string, data []byte) (bool, error) {
+// AdGuardImportStats returns only counters that match the installed category.
+// Keep these outside the editable template and never download on a settings read.
+func AdGuardImportStats(raw string) map[string]geodata.AdGuardStats {
+	var template struct {
+		AdGuardLists []string `json:"adGuardLists"`
+	}
+	if json.Unmarshal([]byte(raw), &template) != nil || len(template.AdGuardLists) > 8 {
+		return nil
+	}
+	result := make(map[string]geodata.AdGuardStats)
+	for _, url := range template.AdGuardLists {
+		source, remote, err := common.ParseRemoteRoutingURL(url)
+		if err != nil || !remote {
+			continue
+		}
+		file := adGuardFile(source)
+		f, err := os.OpenInRoot(assetDir(), file+".stats")
+		if err != nil {
+			continue
+		}
+		var stats geodata.AdGuardStats
+		err = json.NewDecoder(io.LimitReader(f, 1024)).Decode(&stats)
+		f.Close()
+		if err != nil || stats.Accepted < stats.Active || stats.Skipped < 0 || stats.Active < 1 {
+			continue
+		}
+		if category, err := assetStore().Lookup(file, stats.Code); err == nil && category.Entries == stats.Active {
+			result[url] = stats
+		}
+	}
+	return result
+}
+
+func installAdGuardAsset(file string, data []byte) (bool, error) {
 	dir := assetDir()
 	path := filepath.Join(dir, file)
 	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {

@@ -36,7 +36,7 @@ bad..example
 ||except.example^
 ||sibling.parent.example^
 `
-	data, err := CompileAdGuard(strings.NewReader(input))
+	data, _, err := CompileAdGuard(strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ bad..example
 	if !proto.Equal(want, list.Entry[0]) {
 		t.Fatalf("compiled %v, want %v", list.Entry[0], want)
 	}
-	again, err := CompileAdGuard(strings.NewReader("tracker.example\n||sibling.parent.example^\nipv6.example\nexact.example\n||ads.example^"))
+	again, _, err := CompileAdGuard(strings.NewReader("tracker.example\n||sibling.parent.example^\nipv6.example\nexact.example\n||ads.example^"))
 	if err != nil || !bytes.Equal(again, data) {
 		t.Fatalf("reordering or comments changed compiled database: %v", err)
 	}
@@ -64,7 +64,7 @@ bad..example
 
 func TestAdGuardRejectsUnusableUpdates(t *testing.T) {
 	for _, raw := range []string{"<html>not a list</html>", "||ads.example^\n@@||ads.example^", "||ads.example^\n" + strings.Repeat("!", 65536), "||ads.example^\n\x00"} {
-		if data, err := CompileAdGuard(strings.NewReader(raw)); err == nil || data != nil {
+		if data, _, err := CompileAdGuard(strings.NewReader(raw)); err == nil || data != nil {
 			t.Fatalf("accepted invalid update starting %.30q: %x", raw, data)
 		}
 	}
@@ -85,7 +85,7 @@ func TestAdGuardRefreshChangesXrayMatcher(t *testing.T) {
 
 func TestAdGuardDoesNotPublishTruncatedList(t *testing.T) {
 	input := "||ads.example^\n" + strings.Repeat("!12345678901234\n", 1<<20)
-	if _, err := CompileAdGuard(strings.NewReader(input)); err == nil || err.Error() != "filter list exceeds 16 MiB" {
+	if _, _, err := CompileAdGuard(strings.NewReader(input)); err == nil || err.Error() != "filter list exceeds 16 MiB" {
 		t.Fatalf("oversized list: %v", err)
 	}
 }
@@ -104,7 +104,7 @@ func TestAdGuardModifierPrecedence(t *testing.T) {
 		"||keep.example^$important", "||keep.example^$badfilter",
 	}
 	for range 2 {
-		data, err := CompileAdGuard(strings.NewReader(strings.Join(lines, "\n")))
+		data, _, err := CompileAdGuard(strings.NewReader(strings.Join(lines, "\n")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +239,7 @@ also.example
 
 func buildAdGuardMatcher(t *testing.T, dir, input string) core.DomainMatcher {
 	t.Helper()
-	data, err := CompileAdGuard(strings.NewReader(input))
+	data, _, err := CompileAdGuard(strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,27 @@ func TestAdGuardBoundsGeneratedPatterns(t *testing.T) {
 	for i := 0; i <= maxAdGuardPatterns; i++ {
 		fmt.Fprintf(&input, "||*.d%d.example^\n", i)
 	}
-	if data, err := CompileAdGuard(strings.NewReader(input.String())); err == nil || data != nil || !strings.Contains(err.Error(), "2048") {
+	if data, _, err := CompileAdGuard(strings.NewReader(input.String())); err == nil || data != nil || !strings.Contains(err.Error(), "2048") {
 		t.Fatalf("generated regex limit: %v", err)
+	}
+}
+
+func TestAdGuardImportCounts(t *testing.T) {
+	_, stats, err := CompileAdGuard(strings.NewReader(`[Adblock Plus 2.0]
+! version
+# comment
+
+||ads.example^
+||ADS.example^
+@@||safe.ads.example^
+||old.example^
+||old.example^$badfilter
+example.com##banner
+||bad.example^$third-party
+/(?=invalid)/
+||*.wild.example^
+`))
+	if err != nil || stats.Accepted != 3 || stats.Skipped != 6 || stats.Active != 2 {
+		t.Fatalf("unexpected import counts %+v: %v", stats, err)
 	}
 }
