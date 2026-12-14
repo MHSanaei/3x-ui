@@ -24,7 +24,7 @@ exact.example
 ||*.glob.example^$third-party
 example.org##banner
 ||example.org/path^
-/foo.bar/
+/foo(?=bar)/
 127.0.0.1
 ||10.0.0.1^
 bad..example
@@ -194,5 +194,27 @@ base.example
 		"sub.static42.assets.net": false, "sub.prefix.testing": true, "notprefix.testing": false,
 		"foo12bar.test": false, "bad.abc.test": false, "a.path.test": false,
 		"a.widget.test": true, "exact.example": true, "sub.exact.example": false,
+	})
+}
+
+func TestAdGuardRegularExpressions(t *testing.T) {
+	checkAdGuardMatches(t, `
+base.example
+/^(?:cdn|ads)[0-9]+\.EXAMPLE$/
+/^disabled\.example$/
+/^disabled\.example$/$badfilter
+/^keep\.example$/$important
+@@/^keep\.example$/
+/^unknown\.example$/$dnstype=A
+/^(?=look)look\.example$/
+/(unclosed/
+/^cancel\.example$/
+@@/^cancel\.example$/$important
+/^huge(x{100}){100}\.example$/
+/^broken.example$/not-a-modifier
+`, map[string]bool{
+		"ads42.example": true, "cdn8.example": true, "sub.cdn8.example": false, "ads1xexample": false,
+		"keep.example": true, "disabled.example": false, "unknown.example": false, "look.example": false,
+		"cancel.example": false, "broken.example": false,
 	})
 }

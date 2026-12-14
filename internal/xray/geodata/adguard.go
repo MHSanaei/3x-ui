@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 
@@ -31,6 +32,19 @@ type adGuardRule struct {
 func parseAdGuardRule(line string) (rule adGuardRule, disabled bool) {
 	mask, exception := strings.CutPrefix(line, "@@")
 	body, modifiers, modified := strings.Cut(mask, "$")
+	if strings.HasPrefix(mask, "/") {
+		// A dollar before the closing slash is part of the expression.
+		end := strings.LastIndexByte(mask, '/')
+		if end <= 1 || end > 1025 {
+			return adGuardRule{}, false
+		}
+		body = mask[:end+1]
+		tail := mask[end+1:]
+		modifiers, modified = strings.CutPrefix(tail, "$")
+		if tail != "" && !modified {
+			return adGuardRule{}, false
+		}
+	}
 	rule = adGuardRule{mask: body, exception: exception}
 	if !modified {
 		return rule, false
@@ -89,7 +103,7 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 
 	blocked := make(map[adGuardPattern]bool)
 	allowed := make(map[string]bool)
-	patternCount := 0
+	patternCount, instructions := 0, 0
 	for rule, skip := range disabled {
 		if skip {
 			continue
@@ -102,6 +116,14 @@ func CompileAdGuard(r io.Reader) ([]byte, error) {
 			patternCount++
 			if patternCount > maxAdGuardPatterns {
 				return nil, errors.New("filter list exceeds 2048 wildcard or regular expression rules")
+			}
+			size := adGuardRegexSize(host)
+			if size == 0 || size > 4096 {
+				continue
+			}
+			instructions += size
+			if instructions > 131072 {
+				return nil, errors.New("filter list exceeds the regular expression complexity limit")
 			}
 		}
 		if rule.exception {
@@ -161,6 +183,9 @@ func adGuardAllowed(host string, allowed map[string]bool, important bool) bool {
 }
 
 func adGuardDomain(line string) (string, core.Domain_Type) {
+	if strings.HasPrefix(line, "/") {
+		return "(?i)" + line[1:len(line)-1], core.Domain_Regex
+	}
 	kind := core.Domain_Full
 	if strings.ContainsAny(line, " \t") {
 		before, _, _ := strings.Cut(line, "#")
@@ -219,4 +244,18 @@ func adGuardMask(mask, start string, anchored bool) string {
 		pattern += "$"
 	}
 	return pattern
+}
+
+// Count expanded instructions because short counted repetitions can build large
+// matchers. Xray uses Go's regexp engine with the same syntax flags.
+func adGuardRegexSize(pattern string) int {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return 0
+	}
+	program, err := syntax.Compile(re.Simplify())
+	if err != nil {
+		return 0
+	}
+	return len(program.Inst)
 }
