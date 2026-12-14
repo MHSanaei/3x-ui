@@ -12097,7 +12097,11 @@
                 "properties": {
                   "server": {
                     "type": "string",
-                    "description": "Remote server as domain or domain:port (default port 443), e.g. cloudflare-dns.com."
+                    "description": "Remote server to dial as host or host:port (default port 443), e.g. cloudflare-dns.com."
+                  },
+                  "sni": {
+                    "type": "string",
+                    "description": "SNI the handshake sends (an outbound serverName), so a server that picks its certificate by SNI returns the one clients will pin. Defaults to the server host."
                   },
                   "allowPrivate": {
                     "type": "boolean",
