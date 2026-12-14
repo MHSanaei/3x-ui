@@ -357,6 +357,88 @@ describe('Outbound TLS pinned certificate fetch', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['missing port', undefined],
+    ['empty port', ''],
+    ['zero port', 0],
+    ['negative port', -1],
+    ['fractional port', 443.5],
+    ['out-of-range port', 65536],
+  ])(
+    'rejects %s in button eligibility and click handler without probing',
+    async (_name, badPort) => {
+      const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', [FETCHED_HEX]));
+      let setInvalidPort!: () => void;
+
+      function Harness() {
+        const methods = useForm({
+          defaultValues: {
+            protocol: 'vless',
+            settings: { address: '203.0.113.10', port: 8443 as unknown },
+            streamSettings: {
+              network: 'tcp',
+              security: 'tls',
+              tlsSettings: {
+                serverName: 'example.com',
+                alpn: [] as string[],
+                pinnedPeerCertSha256: '',
+              },
+            },
+          },
+        });
+        setInvalidPort = () => {
+          methods.setValue('settings.port', badPort, { shouldDirty: false });
+        };
+        return (
+          <ThemeProvider>
+            <FormProvider {...methods}>
+              <TlsForm open sessionKey={1} />
+            </FormProvider>
+          </ThemeProvider>
+        );
+      }
+
+      render(<Harness />);
+      const button = screen.getByRole('button', { name: FETCH_BUTTON }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+
+      // Mutate port and click synchronously to verify the click handler guard directly.
+      await act(async () => {
+        setInvalidPort();
+        fireEvent.click(button);
+      });
+      expect(post).not.toHaveBeenCalled();
+      expect(button.disabled).toBe(true);
+
+      // Clicking the now-disabled button also sends no probe.
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
+  it('probes and saves pins for a valid non-default outbound port', async () => {
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', [FETCHED_HEX]));
+    const outbound = tlsOutbound({ serverName: 'alt.example', pinnedPeerCertSha256: '' });
+    outbound.settings.vnext[0].port = 2096;
+    const onConfirm = await openModal(outbound);
+
+    const button = screen.getByRole('button', { name: FETCH_BUTTON }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    await save();
+
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/server/getRemoteCertHash',
+      { server: '203.0.113.10:2096', sni: 'alt.example', allowPrivate: false },
+      { silent: true },
+    );
+    expect(savedPin(onConfirm)).toBe(FETCHED_HEX);
+  });
+
   it('discards an obsolete response when target SNI changes in flight', async () => {
     const first = deferred<Msg>();
     vi.spyOn(HttpUtil, 'post').mockReturnValueOnce(first.promise);

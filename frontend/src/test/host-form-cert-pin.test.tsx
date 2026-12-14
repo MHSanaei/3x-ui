@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { keys } from '@/api/queryKeys';
 import type { HostRecord } from '@/api/queries/useHostsQuery';
 import { ThemeProvider } from '@/hooks/useTheme';
 import type { InboundOption } from '@/schemas/client';
@@ -357,6 +358,73 @@ describe('Host form pinned certificate fetch', () => {
       expect.anything(),
     );
     expect(save.mock.calls[0][0].pinnedPeerCertSha256).toEqual([PINNED_HEX]);
+  });
+
+  it('aborts without browser-hostname fallback when default settings have no public host, keeps manual edit/save working, and refreshes after invalidation', async () => {
+    let defaultsPayload: Record<string, unknown> = {};
+    const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (url) => {
+      if (url === '/panel/api/setting/defaultSettings') {
+        return new Msg(true, '', defaultsPayload);
+      }
+      return new Msg(true, '', [FETCHED_HEX]);
+    });
+    const save = vi.fn().mockResolvedValue({ success: true });
+    const host = hostWith({
+      hosts: [],
+      port: 443,
+      snis: ['dash.example.com'],
+      pinnedPeerCertSha256: [PINNED_HEX],
+    });
+    const queryClient = makeTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <HostFormModal
+            open
+            mode="edit"
+            host={host}
+            inboundOptions={[tlsInbound()]}
+            existingHosts={[host]}
+            save={save}
+            onOpenChange={() => {}}
+          />
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('tab', { name: /Security/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+    });
+
+    expect(post).not.toHaveBeenCalledWith(
+      '/panel/api/server/getRemoteCertHash',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(await screen.findByText(UNAVAILABLE_HINT)).toBeTruthy();
+
+    // Manual pin entry and saving remain functional while inherited defaults are empty.
+    const manualPin = 'c'.repeat(64);
+    const pinsInput = screen.getByLabelText('Pinned cert SHA-256');
+    fireEvent.change(pinsInput, { target: { value: manualPin } });
+    fireEvent.keyDown(pinsInput, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0].pinnedPeerCertSha256).toEqual([PINNED_HEX, manualPin]);
+
+    // After settings invalidation populates a public host, automatic fetch refreshes and probes it.
+    defaultsPayload = { subDomain: 'updated.example.com' };
+    await queryClient.invalidateQueries({ queryKey: keys.settings.defaults() });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+    });
+
+    expect(post).toHaveBeenCalledWith(
+      '/panel/api/server/getRemoteCertHash',
+      { server: 'updated.example.com:443', sni: 'dash.example.com', allowPrivate: false },
+      { silent: true },
+    );
   });
 
   it('commits a pending inline address edit before resolving and aborts when invalid', async () => {

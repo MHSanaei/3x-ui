@@ -384,12 +384,23 @@ function HostFormSession({
       messageApi.warning(t('pages.hosts.hints.pinFetchUnavailable'));
       return;
     }
+    const capturedScope = hostCertPinScopeKey(methods.getValues(), inboundOptionsRef.current);
     const targetSource = plan.needsDefaultSettings
       ? async () => {
           const defaults = await queryClient.fetchQuery(defaultSettingsQuery);
-          const fallback = publicHostOf(defaults) || window.location.hostname;
-          const address = resolveShareHost(plan.inbound, plan.inbound.nodeAddress ?? '', fallback);
-          if (!address) throw new Error('missing inherited host');
+          const fallback = publicHostOf(defaults).trim();
+          const address = fallback
+            ? resolveShareHost(plan.inbound, plan.inbound.nodeAddress ?? '', fallback)
+            : '';
+          if (!address) {
+            if (
+              active.current &&
+              hostCertPinScopeKey(methods.getValues(), inboundOptionsRef.current) === capturedScope
+            ) {
+              messageApi.warning(t('pages.hosts.hints.pinFetchUnavailable'));
+            }
+            return null;
+          }
           return {
             server: withHostPort([address], plan.port)[0],
             sni: resolveHostEffectiveSni(plan, address),

@@ -18,12 +18,21 @@ const PINNED_CERT_PATH = 'streamSettings.tlsSettings.pinnedPeerCertSha256';
 
 interface PinnedCertInputProps extends InputProps {
   fetchable: boolean;
+  fetchDisabled?: boolean;
+  fetchDisabledTitle?: string;
   fetching: boolean;
   onFetch: () => void;
 }
 
 // FormField hands its value props to this wrapper, so a bad pin still shows its error.
-function PinnedCertInput({ fetchable, fetching, onFetch, ...inputProps }: PinnedCertInputProps) {
+function PinnedCertInput({
+  fetchable,
+  fetchDisabled = false,
+  fetchDisabledTitle,
+  fetching,
+  onFetch,
+  ...inputProps
+}: PinnedCertInputProps) {
   const { t } = useTranslation();
   if (!fetchable) return <Input {...inputProps} />;
   return (
@@ -33,8 +42,13 @@ function PinnedCertInput({ fetchable, fetching, onFetch, ...inputProps }: Pinned
         icon={<CloudDownloadOutlined aria-hidden />}
         onClick={onFetch}
         loading={fetching}
+        disabled={fetchDisabled}
         aria-label={t('pages.inbounds.form.pinFromRemote')}
-        title={t('pages.inbounds.form.pinFromRemote')}
+        title={
+          fetchDisabled && fetchDisabledTitle
+            ? fetchDisabledTitle
+            : t('pages.inbounds.form.pinFromRemote')
+        }
       />
     </Space.Compact>
   );
@@ -49,6 +63,13 @@ function cleanAlpn(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
     : [];
+}
+
+function parseProbePort(value: unknown): number | null {
+  if (typeof value === 'string' && value.trim() === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const port = Number(value);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
 }
 
 function outboundCertScopeKey(sessionKey: number, values: Record<string, unknown>): string {
@@ -84,6 +105,7 @@ export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
   // Only probe transports where a single TCP TLS handshake represents the dialed destination.
   const fetchable =
     security === 'tls' && supportsTcpTlsCertProbe(protocol, network, cleanAlpn(alpn));
+  const portValid = parseProbePort(port) !== null;
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modal, modalContextHolder] = Modal.useModal();
   const [fetching, setFetching] = useState(false);
@@ -123,9 +145,13 @@ export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
       messageApi.warning(t('pages.xray.outboundForm.addressRequired'));
       return;
     }
-    const port = Number(getValues('settings.port')) || 0;
+    const validPort = parseProbePort(getValues('settings.port'));
+    if (validPort === null) {
+      messageApi.warning(t('pages.xray.outboundForm.portRequired'));
+      return;
+    }
     const sni = String(getValues('streamSettings.tlsSettings.serverName') ?? '').trim();
-    await fetchRemoteCertPins({ server: withHostPort([address], port)[0], sni }, (hashes) => {
+    await fetchRemoteCertPins({ server: withHostPort([address], validPort)[0], sni }, (hashes) => {
       const current = String(getValues(PINNED_CERT_PATH) ?? '')
         .split(',')
         .map((pin) => pin.trim())
@@ -171,6 +197,8 @@ export default function TlsForm({ open = true, sessionKey = 0 }: TlsFormProps) {
         <PinnedCertInput
           placeholder={t('pages.inbounds.form.pinnedPeerCertSha256Placeholder')}
           fetchable={fetchable}
+          fetchDisabled={!portValid}
+          fetchDisabledTitle={t('pages.xray.outboundForm.portRequired')}
           fetching={fetching}
           onFetch={() => void pinFromRemote()}
         />
