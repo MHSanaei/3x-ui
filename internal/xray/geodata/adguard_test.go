@@ -1,0 +1,112 @@
+package geodata
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	core "github.com/xtls/xray-core/common/geodata"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestAdGuardCompilesOnlyDomainFilters(t *testing.T) {
+	input := "\ufeff[Adblock Plus 2.0]\r\n" + `
+! updated today
+# comment
+||ADS.Example^
+||ads.example^
+exact.example
+0.0.0.0 tracker.example # sinkhole
+127.0.0.1 localhost
+:: ipv6.example
+||bad.example^$third-party
+||*.glob.example^
+example.org##banner
+||example.org/path^
+/foo.bar/
+127.0.0.1
+||10.0.0.1^
+bad..example
+||-bad.example^
+||test^
+@@||except.example^
+||sub.except.example^
+||except.example^
+||parent.example^
+@@||child.parent.example^
+||sibling.parent.example^
+`
+	data, err := CompileAdGuard(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list core.GeoSiteList
+	if err := proto.Unmarshal(data, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Entry) != 1 || list.Entry[0].Code == "" {
+		t.Fatalf("invalid category: %v", &list)
+	}
+	want := site(list.Entry[0].Code,
+		domain(core.Domain_Domain, "ads.example"),
+		domain(core.Domain_Full, "exact.example"),
+		domain(core.Domain_Full, "ipv6.example"),
+		domain(core.Domain_Domain, "sibling.parent.example"),
+		domain(core.Domain_Full, "tracker.example"))
+	if !proto.Equal(want, list.Entry[0]) {
+		t.Fatalf("compiled %v, want %v", list.Entry[0], want)
+	}
+	again, err := CompileAdGuard(strings.NewReader("tracker.example\n||sibling.parent.example^\nipv6.example\nexact.example\n||ads.example^"))
+	if err != nil || !bytes.Equal(again, data) {
+		t.Fatalf("reordering or comments changed compiled database: %v", err)
+	}
+}
+
+func TestAdGuardRejectsUnusableUpdates(t *testing.T) {
+	for _, raw := range []string{"<html>not a list</html>", "||ads.example^\n@@||ads.example^", "||ads.example^\n" + strings.Repeat("!", 65536), "||ads.example^\n\x00"} {
+		if data, err := CompileAdGuard(strings.NewReader(raw)); err == nil || data != nil {
+			t.Fatalf("accepted invalid update starting %.30q: %x", raw, data)
+		}
+	}
+}
+
+func TestAdGuardRefreshChangesXrayMatcher(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XRAY_LOCATION_ASSET", dir)
+	build := func(input string) core.DomainMatcher {
+		t.Helper()
+		data, err := CompileAdGuard(strings.NewReader(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, "geosite_adguard.dat", data)
+		page, err := NewStore(dir).Categories("geosite_adguard.dat", "", 0, 1)
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("read geosite: %+v, %v", page, err)
+		}
+		rules, err := core.ParseDomainRules([]string{"ext:geosite_adguard.dat:" + page.Items[0].Code}, core.Domain_Substr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matcher, err := core.DomainReg.BuildDomainMatcher(rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return matcher
+	}
+	before := build("||first.example^\nexact.example")
+	after := build("||second.example^")
+	if !before.MatchAny("sub.first.example") || !before.MatchAny("exact.example") || before.MatchAny("sub.exact.example") {
+		t.Fatal("Xray did not distinguish suffix and exact matches")
+	}
+	if after.MatchAny("first.example") || !after.MatchAny("second.example") {
+		t.Fatal("Xray reused the previous list after a refresh")
+	}
+}
+
+func TestAdGuardDoesNotPublishTruncatedList(t *testing.T) {
+	input := "||ads.example^\n" + strings.Repeat("!12345678901234\n", 1<<20)
+	if _, err := CompileAdGuard(strings.NewReader(input)); err == nil || err.Error() != "filter list exceeds 16 MiB" {
+		t.Fatalf("oversized list: %v", err)
+	}
+}
