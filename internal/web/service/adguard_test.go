@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func adGuardServer(t *testing.T, handler http.HandlerFunc) string {
@@ -163,4 +165,94 @@ func TestAdGuardTemplateValidation(t *testing.T) {
 			t.Errorf("%s: expected %q, got %v", raw, tc.want, err)
 		}
 	}
+}
+
+func TestAdGuardRefreshRecoversMissingAssetsAndIsolatesFailures(t *testing.T) {
+	setupSettingTestDB(t)
+	previous := isNeedXrayReconcile.Swap(false)
+	t.Cleanup(func() { isNeedXrayReconcile.Store(previous) })
+	var changed atomic.Bool
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if changed.Load() {
+			if r.URL.Path == "/first" {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprintln(w, "||updated.example^")
+			return
+		}
+		fmt.Fprintln(w, "||initial.example^")
+	})
+	s := &XrayService{}
+	template := fmt.Sprintf(`{"adGuardLists":[%q,%q],"outbounds":[{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"inboundTag":["api"],"outboundTag":"api"}]}}`, source+"/first", source+"/second")
+	if err := s.settingService.saveSetting("xrayTemplateConfig", template); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshAdGuardLists(t.Context(), false); err != nil || !isNeedXrayReconcile.Swap(false) {
+		t.Fatalf("missing lists not recovered: %v", err)
+	}
+	first, err := adGuardToken(source + "/first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := adGuardToken(source + "/second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshAdGuardLists(t.Context(), true); err != nil || isNeedXrayReconcile.Load() {
+		t.Fatalf("unchanged lists requested reload: %v", err)
+	}
+	changed.Store(true)
+	if err := s.RefreshAdGuardLists(t.Context(), true); err == nil || !strings.Contains(err.Error(), "503") || !isNeedXrayReconcile.Load() {
+		t.Fatalf("expected partial refresh and reload: %v", err)
+	}
+	cfg, err := s.GetXrayConfig()
+	if err != nil || !strings.Contains(string(cfg.RouterConfig), first) || strings.Contains(string(cfg.RouterConfig), second) {
+		t.Fatalf("wrong lists after partial refresh: %v %v", cfg, err)
+	}
+}
+
+func TestAdGuardRefreshRealXray(t *testing.T) {
+	if os.Getenv("XRAY_E2E_BINARY") == "" {
+		t.Skip("set XRAY_E2E_BINARY to verify live blocklist refresh")
+	}
+	setupSettingTestDB(t)
+	previous := isNeedXrayReconcile.Swap(false)
+	t.Cleanup(func() { isNeedXrayReconcile.Store(previous) })
+	var body atomic.Value
+	body.Store("||one.example^\nexact.example")
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, body.Load()) })
+	_, port := startBalancerTestXray(t, balancerTestConfig{outbounds: allBalancerTestOutbounds})
+	api := &xray.XrayAPI{}
+	if err := api.Init(port); err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"network":"tcp","outboundTag":"direct"}]}}`, source)
+	if err := (&XraySettingService{}).SaveXraySetting(raw); err != nil {
+		t.Fatal(err)
+	}
+	s := &XrayService{}
+	check := func(want map[string]string) {
+		t.Helper()
+		cfg, err := s.GetXrayConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := api.ApplyRoutingConfig(cfg.RouterConfig); err != nil {
+			t.Fatal(err)
+		}
+		for host, tag := range want {
+			result, err := api.TestRoute(xray.RouteTestRequest{Domain: host, Port: 443, Network: "tcp"})
+			if err != nil || result.OutboundTag != tag {
+				t.Fatalf("route %s: got %+v %v, want %s", host, result, err, tag)
+			}
+		}
+	}
+	check(map[string]string{"sub.one.example": "blocked", "exact.example": "blocked", "sub.exact.example": "direct"})
+	body.Store("||two.example^")
+	if err := s.RefreshAdGuardLists(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]string{"sub.one.example": "direct", "two.example": "blocked"})
 }

@@ -159,3 +159,30 @@ func (t *xrayTemplate) adGuardTokens() []string {
 	}
 	return tokens
 }
+
+// RefreshAdGuardLists restores missing databases on startup and checks all lists daily.
+// Each download stands alone so one unavailable host cannot hold up the others.
+func (s *XrayService) RefreshAdGuardLists(ctx context.Context, refresh bool) error {
+	raw, err := s.settingService.GetXrayConfigTemplate()
+	if err != nil {
+		return err
+	}
+	var template xrayTemplate
+	if err := json.Unmarshal([]byte(raw), &template); err != nil {
+		return err
+	}
+	if err := template.validateAdGuardLists(); err != nil {
+		return err
+	}
+	var failures []error
+	for i, source := range template.AdGuardLists {
+		changed, err := updateAdGuardList(ctx, source, refresh)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("AdGuard list %d: %w", i+1, err))
+		}
+		if changed {
+			s.SetToNeedReconcile()
+		}
+	}
+	return errors.Join(failures...)
+}
