@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { Base64 } from '@/utils';
 
+import { KCP_HEADER_TYPE_TO_MASK } from './mkcp-legacy-mask';
 import { normalizeUdpHop, upgradeLegacyUdpHop } from './udphop-mask';
 import { upgradeLegacyXdnsMasks } from './xdns-mask';
 
@@ -269,15 +270,6 @@ function kcpParamInRange(raw: string | null, min: number, max: number): number |
   return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
 }
 
-const kcpHeaderTypeToMask: Record<string, string> = {
-  dns: 'dns',
-  dtls: 'dtls',
-  srtp: 'srtp',
-  utp: 'utp',
-  'wechat-video': 'wechat',
-  wireguard: 'wireguard',
-};
-
 // The inbound link emits the entire finalmask object as a JSON-encoded
 // `fm` query param. Decode and attach to streamSettings so quicParams and the
 // tcp+udp masks round-trip on outbound import; a legacy udpHop becomes the mask.
@@ -309,8 +301,8 @@ function applyMkcpLegacyFromShare(stream: Raw, params: URLSearchParams): void {
 
   let maskHeader = '';
   if (headerType) {
-    if (!Object.hasOwn(kcpHeaderTypeToMask, headerType)) return;
-    maskHeader = kcpHeaderTypeToMask[headerType];
+    if (!Object.hasOwn(KCP_HEADER_TYPE_TO_MASK, headerType)) return;
+    maskHeader = KCP_HEADER_TYPE_TO_MASK[headerType];
   }
 
   const finalmask = (stream.finalmask as Raw) ?? {};
