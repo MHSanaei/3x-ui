@@ -852,6 +852,18 @@
         "peerNumberConfig": "Peer {n} config"
       },
       "sniffingDestOverride": "Destination override",
+      "changeIdLabel": "Inbound ID (tag)",
+      "changeIdDesc": "Advisory only: checks local panel template references for the current ID only (remote node tags are not checked). Saving uses the normal inbound editor and does not block on this preview.",
+      "changeIdRenameWarning": "Changing an inbound ID is not atomic: active traffic may be interrupted, inbound traffic accounting may be affected, an occupied ID may be replaced with an auto-generated ID on save, and routing/loopback reference rewrites may fail. Remote node tags are not checked; avoid renaming during active traffic.",
+      "changeIdValid": "The new ID looks available on this panel.",
+      "changeIdUnchanged": "The ID is unchanged.",
+      "changeIdAuto": "Leave empty to generate an ID automatically when saved.",
+      "changeIdInvalid": "The new ID may not be usable: {reason}.",
+      "changeIdRoutingRefs": "{count} local routing rule(s) currently reference this ID.",
+      "changeIdLoopbackRefs": "{count} local loopback outbound(s) currently reference this ID.",
+      "changeIdReasonTooLong": "it exceeds {max} UTF-8 bytes",
+      "changeIdReasonInUse": "it is already used by another inbound or the Xray template",
+      "changeIdCheckFailed": "Could not check the new ID: {reason}",
       "realityWatch": {
         "title": "Keep REALITY working",
         "savedWithInbound": "They are saved together with the inbound.",

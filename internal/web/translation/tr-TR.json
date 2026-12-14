@@ -851,6 +851,18 @@
         "peerNumberConfig": "Peer {n} Yapılandırması"
       },
       "sniffingDestOverride": "Hedef geçersiz kılma",
+      "changeIdLabel": "Gelen Kimliği (tag)",
+      "changeIdDesc": "Yalnızca bilgi amaçlıdır: yalnızca mevcut kimlik için yerel panel şablonu başvurularını kontrol eder (uzak düğüm etiketleri kontrol edilmez). Kaydetme işlemi normal düzenleyiciyi kullanır ve bu önizlemeye takılmaz.",
+      "changeIdRenameWarning": "Gelen kimliğini değiştirmek atomik değildir: aktif trafik kesilebilir, gelen trafik muhasebesi etkilenebilir, dolu bir kimlik kaydedilirken otomatik üretilen bir kimlikle değiştirilebilir ve yönlendirme/loopback başvuru güncellemeleri başarısız olabilir. Uzak düğüm etiketleri kontrol edilmez; aktif trafik sırasında yeniden adlandırmaktan kaçının.",
+      "changeIdValid": "Yeni kimlik bu panelde kullanılabilir görünüyor.",
+      "changeIdUnchanged": "Kimlik değişmedi.",
+      "changeIdAuto": "Kaydederken otomatik kimlik oluşturmak için boş bırakın.",
+      "changeIdInvalid": "Yeni kimlik kullanılamayabilir: {reason}.",
+      "changeIdRoutingRefs": "{count} yerel yönlendirme kuralı şu anda bu kimliğe başvuruyor.",
+      "changeIdLoopbackRefs": "{count} yerel loopback çıkışı şu anda bu kimliğe başvuruyor.",
+      "changeIdReasonTooLong": "{max} UTF-8 baytını aşıyor",
+      "changeIdReasonInUse": "başka bir gelen kuralı veya Xray şablonu tarafından zaten kullanılıyor",
+      "changeIdCheckFailed": "Yeni kimlik kontrol edilemedi: {reason}",
       "advancedTitle": "Gelişmiş Ayarlar",
       "realityWatch": {
         "title": "REALITY'yi çalışır tut",

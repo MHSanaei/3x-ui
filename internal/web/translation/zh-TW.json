@@ -851,6 +851,18 @@
         "peerNumberConfig": "Peer {n} 設定"
       },
       "sniffingDestOverride": "目標覆寫",
+      "changeIdLabel": "入站 ID（tag）",
+      "changeIdDesc": "僅供參考：僅檢查本面板本地範本中對目前 ID 的參照（不會檢查遠端節點標籤）。儲存仍使用一般入站編輯流程，不會受此預覽阻擋。",
+      "changeIdRenameWarning": "變更入站 ID 並非原子操作：使用中的流量可能會中斷、入站流量統計可能受影響、已被佔用的 ID 在儲存時可能會被自動產生的 ID 取代，且路由/loopback 參照改寫可能會失敗。不會檢查遠端節點標籤；請避免在有活躍流量時重新命名。",
+      "changeIdValid": "新 ID 在此面板上看起來可用。",
+      "changeIdUnchanged": "ID 未變更。",
+      "changeIdAuto": "留空將在儲存時自動產生 ID。",
+      "changeIdInvalid": "新 ID 可能無法使用：{reason}。",
+      "changeIdRoutingRefs": "目前有 {count} 條本地路由規則參照此 ID。",
+      "changeIdLoopbackRefs": "目前有 {count} 個本地 loopback 出站參照此 ID。",
+      "changeIdReasonTooLong": "超過 {max} 個 UTF-8 位元組",
+      "changeIdReasonInUse": "已被其他入站或 Xray 範本使用",
+      "changeIdCheckFailed": "無法檢查新 ID：{reason}",
       "advancedTitle": "進階設定",
       "realityWatch": {
         "title": "保持 REALITY 可用",

@@ -851,6 +851,18 @@
         "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Substituição de destino",
+      "changeIdLabel": "ID do Inbound (tag)",
+      "changeIdDesc": "Apenas informativo: verifica somente referências do modelo local do painel para o ID atual (tags de nós remotos não são verificadas). O salvamento usa o editor normal e não bloqueia nesta prévia.",
+      "changeIdRenameWarning": "Alterar um ID de inbound não é atômico: o tráfego ativo pode ser interrompido, a contabilização de tráfego do inbound pode ser afetada, um ID ocupado pode ser substituído por um ID gerado automaticamente ao salvar e a reescrita de referências de roteamento/loopback pode falhar. Tags de nós remotos não são verificadas; evite renomear durante tráfego ativo.",
+      "changeIdValid": "O novo ID parece disponível neste painel.",
+      "changeIdUnchanged": "O ID não foi alterado.",
+      "changeIdAuto": "Deixe em branco para gerar um ID automaticamente ao salvar.",
+      "changeIdInvalid": "O novo ID pode não ser utilizável: {reason}.",
+      "changeIdRoutingRefs": "{count} regra(s) de roteamento local(is) referenciam este ID atualmente.",
+      "changeIdLoopbackRefs": "{count} saída(s) loopback local(is) referenciam este ID atualmente.",
+      "changeIdReasonTooLong": "excede {max} bytes UTF-8",
+      "changeIdReasonInUse": "já está em uso por outro inbound ou pelo modelo do Xray",
+      "changeIdCheckFailed": "Não foi possível verificar o novo ID: {reason}",
       "advancedTitle": "Configurações avançadas",
       "realityWatch": {
         "title": "Manter o REALITY funcionando",

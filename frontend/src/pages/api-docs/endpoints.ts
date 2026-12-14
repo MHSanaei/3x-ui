@@ -560,6 +560,15 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/inbounds/checkTag',
+        summary:
+          'Advisory preview for the inbound editor: checks whether the proposed ID (tag) looks usable on this panel (up to 128 UTF-8 bytes) and counts local routing rules and loopback outbounds currently referencing the current inbound ID (does not check remote node tags or guarantee rewrites). Writes nothing and does not replace normal save validation.',
+        body: '{\n  "inboundId": 1,\n  "newTag": "in-8443-tcp"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "loopbackRefs": 1\n  }\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/inbounds/setEnable/:id',
         summary:
           'Toggle only the enable flag without serialising the whole settings JSON. Recommended for UI switches on large inbounds.',

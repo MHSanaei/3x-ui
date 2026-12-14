@@ -852,6 +852,18 @@
         "peerNumberConfig": "Konfigurácia peeru {n}"
       },
       "sniffingDestOverride": "Prepísať cieľ",
+      "changeIdLabel": "ID inboundu (tag)",
+      "changeIdDesc": "Len informatívne: kontroluje iba lokálne odkazy šablóny panela na aktuálne ID (tagy vzdialených uzlov sa nekontrolujú). Uloženie používa bežný editor a tento náhľad ho neblokuje.",
+      "changeIdRenameWarning": "Zmena ID inboundu nie je atomická: aktívna prevádzka sa môže prerušiť, účtovanie prenosu inboundu môže byť ovplyvnené, obsadené ID môže byť pri uložení nahradené automaticky vygenerovaným ID a prepis odkazov smerovania/loopback môže zlyhať. Tagy vzdialených uzlov sa nekontrolujú; nepremenúvajte počas aktívnej prevádzky.",
+      "changeIdValid": "Nové ID sa na tomto paneli zdá byť voľné.",
+      "changeIdUnchanged": "ID sa nezmenilo.",
+      "changeIdAuto": "Ponechajte prázdne pre automatické vygenerovanie ID pri uložení.",
+      "changeIdInvalid": "Nové ID nemusí byť použiteľné: {reason}.",
+      "changeIdRoutingRefs": "{count} lokálnych pravidiel smerovania momentálne odkazuje na toto ID.",
+      "changeIdLoopbackRefs": "{count} lokálnych loopback outboundov momentálne odkazuje na toto ID.",
+      "changeIdReasonTooLong": "prekračuje {max} bajtov UTF-8",
+      "changeIdReasonInUse": "už je použité iným inboundom alebo šablónou Xray",
+      "changeIdCheckFailed": "Nepodarilo sa skontrolovať nové ID: {reason}",
       "realityWatch": {
         "title": "Udržať REALITY v chode",
         "savedWithInbound": "Uložia sa spolu s inboundom.",

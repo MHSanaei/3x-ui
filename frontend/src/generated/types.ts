@@ -1186,6 +1186,14 @@ export interface InboundSummaryRow {
   up: number;
 }
 
+export interface InboundTagChangeCheck {
+  loopbackRefs: number;
+  reason: string;
+  routingRefs: number;
+  unchanged: boolean;
+  valid: boolean;
+}
+
 export interface InboundTrafficSummary {
   down: number;
   enable: boolean;

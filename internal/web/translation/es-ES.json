@@ -851,6 +851,18 @@
         "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Anulación de destino",
+      "changeIdLabel": "ID de entrada (tag)",
+      "changeIdDesc": "Solo informativo: comprueba únicamente las referencias locales de la plantilla del panel para el ID actual (no se comprueban los tags de nodos remotos). Guardar usa el editor normal y no depende de esta vista previa.",
+      "changeIdRenameWarning": "Cambiar un ID de entrada no es atómico: el tráfico activo puede interrumpirse, el conteo de tráfico de la entrada puede verse afectado, un ID ocupado puede sustituirse por uno autogenerado al guardar y la reescritura de referencias de enrutamiento/loopback puede fallar. No se comprueban los tags de nodos remotos; evita renombrar con tráfico activo.",
+      "changeIdValid": "El nuevo ID parece estar disponible en este panel.",
+      "changeIdUnchanged": "El ID no ha cambiado.",
+      "changeIdAuto": "Déjalo vacío para generar un ID automáticamente al guardar.",
+      "changeIdInvalid": "Es posible que el nuevo ID no sea utilizable: {reason}.",
+      "changeIdRoutingRefs": "{count} regla(s) de enrutamiento local(es) referencian actualmente este ID.",
+      "changeIdLoopbackRefs": "{count} salida(s) loopback local(es) referencian actualmente este ID.",
+      "changeIdReasonTooLong": "supera los {max} bytes UTF-8",
+      "changeIdReasonInUse": "ya está en uso por otra entrada o la plantilla de Xray",
+      "changeIdCheckFailed": "No se pudo comprobar el nuevo ID: {reason}",
       "advancedTitle": "Configuración avanzada",
       "realityWatch": {
         "title": "Mantener REALITY funcionando",

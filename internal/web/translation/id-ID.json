@@ -851,6 +851,18 @@
         "peerNumberConfig": "Konfig Peer {n}"
       },
       "sniffingDestOverride": "Penggantian tujuan",
+      "changeIdLabel": "ID Inbound (tag)",
+      "changeIdDesc": "Hanya saran: hanya memeriksa referensi templat panel lokal untuk ID saat ini (tag node jarak jauh tidak diperiksa). Penyimpanan menggunakan editor inbound biasa dan tidak bergantung pada pratinjau ini.",
+      "changeIdRenameWarning": "Mengubah ID inbound tidak bersifat atomik: trafik aktif dapat terputus, pencatatan trafik inbound dapat terpengaruh, ID yang sudah dipakai dapat diganti dengan ID otomatis saat disimpan, dan penulisan ulang referensi routing/loopback dapat gagal. Tag node jarak jauh tidak diperiksa; hindari mengganti nama saat ada trafik aktif.",
+      "changeIdValid": "ID baru tampak tersedia di panel ini.",
+      "changeIdUnchanged": "ID tidak berubah.",
+      "changeIdAuto": "Kosongkan untuk membuat ID secara otomatis saat disimpan.",
+      "changeIdInvalid": "ID baru mungkin tidak dapat digunakan: {reason}.",
+      "changeIdRoutingRefs": "{count} aturan routing lokal saat ini merujuk ke ID ini.",
+      "changeIdLoopbackRefs": "{count} outbound loopback lokal saat ini merujuk ke ID ini.",
+      "changeIdReasonTooLong": "melebihi {max} byte UTF-8",
+      "changeIdReasonInUse": "sudah digunakan oleh inbound lain atau templat Xray",
+      "changeIdCheckFailed": "Tidak dapat memeriksa ID baru: {reason}",
       "advancedTitle": "Pengaturan Lanjutan",
       "realityWatch": {
         "title": "Jaga REALITY tetap jalan",
