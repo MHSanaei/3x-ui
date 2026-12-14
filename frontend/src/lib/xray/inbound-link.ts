@@ -12,6 +12,7 @@ import type {
 } from '@/schemas/protocols/inbound/wireguard';
 import type { ExternalProxyEntry } from '@/schemas/protocols/stream/external-proxy';
 import type { FinalMaskStreamSettings } from '@/schemas/protocols/stream/finalmask';
+import type { KcpStreamSettings } from '@/schemas/protocols/stream/kcp';
 import type { XHttpStreamSettings } from '@/schemas/protocols/stream/xhttp';
 
 import { resolveXmuxExclusivity } from './stream-wire-normalize';
@@ -19,6 +20,7 @@ import { parseGeckoPacketSize } from '@/lib/xray/forms/transport/FinalMaskForm';
 import { UTLS_FINGERPRINT } from '@/schemas/primitives';
 import { hasWgQuickHook, joinConfLines, peerAllowedIPsLine } from './conf-lines';
 import { getHeaderValue } from './headers';
+import { kcpLegacyShareFields } from './mkcp-legacy-mask';
 import { canEnableTlsFlow } from './protocol-capabilities';
 import { deriveSpiderX } from './spider-x';
 import { vlessEncryptionAuthKind } from './vless-encryption';
@@ -331,6 +333,9 @@ export function genVmessLink(input: GenVmessLinkInput): string {
     const kcp = stream.kcpSettings;
     obj.mtu = kcp.mtu;
     obj.tti = kcp.tti;
+    const { headerType, seed } = kcpLegacyShareFields(stream.finalmask);
+    if (headerType) obj.type = headerType;
+    if (seed) obj.path = seed;
   } else if (stream.network === 'ws') {
     const ws = stream.wsSettings;
     obj.path = ws.path;
@@ -401,6 +406,18 @@ function applyXhttpExtraToParams(
   }
   const extra = buildXhttpExtra(xhttp);
   if (extra) params.set('extra', JSON.stringify(extra));
+}
+
+function applyKcpToParams(
+  kcp: KcpStreamSettings,
+  finalmask: FinalMaskStreamSettings | undefined,
+  params: URLSearchParams,
+): void {
+  params.set('mtu', String(kcp.mtu));
+  params.set('tti', String(kcp.tti));
+  const { headerType, seed } = kcpLegacyShareFields(finalmask);
+  if (headerType) params.set('headerType', headerType);
+  if (seed) params.set('seed', seed);
 }
 
 function applyFinalMaskToParams(
@@ -498,9 +515,7 @@ export function genVlessLink(input: GenVlessLinkInput): string {
       }
     }
   } else if (stream.network === 'kcp') {
-    const kcp = stream.kcpSettings;
-    params.set('mtu', String(kcp.mtu));
-    params.set('tti', String(kcp.tti));
+    applyKcpToParams(stream.kcpSettings, stream.finalmask, params);
   } else if (stream.network === 'ws') {
     const ws = stream.wsSettings;
     params.set('path', ws.path);
@@ -606,9 +621,7 @@ function writeNetworkParams(
       }
     }
   } else if (stream.network === 'kcp') {
-    const kcp = stream.kcpSettings;
-    params.set('mtu', String(kcp.mtu));
-    params.set('tti', String(kcp.tti));
+    applyKcpToParams(stream.kcpSettings, stream.finalmask, params);
   } else if (stream.network === 'ws') {
     const ws = stream.wsSettings;
     params.set('path', ws.path);

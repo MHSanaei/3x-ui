@@ -454,6 +454,85 @@ describe('genTrojanLink', () => {
   }
 });
 
+// Clients without fm support read the mKCP obfuscation from headerType/seed (vmess: type/path),
+// so the panel link carries them like the subscription's applyKcpShareParams.
+describe('mKCP legacy share params', () => {
+  const seedThenHeader: FinalMaskStreamSettings = {
+    tcp: [],
+    udp: [
+      { type: 'mkcp-legacy', settings: { header: '', value: 'secret-seed' } },
+      { type: 'mkcp-legacy', settings: { header: 'wechat', value: '' } },
+    ],
+  };
+
+  function kcpInbound(protocol: string, finalmask: FinalMaskStreamSettings) {
+    const [, raw] = fixturesForProtocol(protocol)[0];
+    return InboundSchema.parse({
+      ...raw,
+      streamSettings: {
+        network: 'kcp',
+        kcpSettings: { mtu: 1400, tti: 50 },
+        security: 'none',
+        finalmask,
+      },
+    });
+  }
+
+  it('flattens the mkcp-legacy masks into a VLESS link', () => {
+    const link = genVlessLink({
+      inbound: kcpInbound('vless', seedThenHeader),
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    });
+    const params = new URL(link).searchParams;
+    expect(params.get('headerType')).toBe('wechat-video');
+    expect(params.get('seed')).toBe('secret-seed');
+    expect(params.get('mtu')).toBe('1400');
+  });
+
+  it('flattens them into Trojan and Shadowsocks links', () => {
+    const trojan = genTrojanLink({
+      inbound: kcpInbound('trojan', seedThenHeader),
+      address: 'example.test',
+      clientPassword: 'pw',
+    });
+    const ss = genShadowsocksLink({
+      inbound: kcpInbound('shadowsocks', seedThenHeader),
+      address: 'example.test',
+      clientPassword: 'pw',
+    });
+    for (const link of [trojan, ss]) {
+      const params = new URL(link).searchParams;
+      expect(params.get('headerType')).toBe('wechat-video');
+      expect(params.get('seed')).toBe('secret-seed');
+    }
+  });
+
+  it('carries them as type and path in a VMess link', () => {
+    const link = genVmessLink({
+      inbound: kcpInbound('vmess', seedThenHeader),
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    });
+    const obj = JSON.parse(Base64.decode(link.slice('vmess://'.length)));
+    expect(obj).toMatchObject({ net: 'kcp', type: 'wechat-video', path: 'secret-seed' });
+  });
+
+  it('adds neither for the default plain mask', () => {
+    const link = genVlessLink({
+      inbound: kcpInbound('vless', {
+        tcp: [],
+        udp: [{ type: 'mkcp-legacy', settings: { header: '', value: '' } }],
+      }),
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    });
+    const params = new URL(link).searchParams;
+    expect(params.has('headerType')).toBe(false);
+    expect(params.has('seed')).toBe(false);
+  });
+});
+
 describe('genHysteriaLink', () => {
   const fixtures = fixturesForProtocol('hysteria');
   expect(fixtures.length, 'need at least one hysteria full-inbound fixture').toBeGreaterThan(0);
