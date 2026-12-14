@@ -4,6 +4,7 @@ import { Alert, Select, Switch } from 'antd';
 
 import { selectTagRender } from '@/components/form';
 import { SettingListItem } from '@/components/ui';
+import type { AdGuardStats } from '@/schemas/xray';
 import type { XraySettingsValue, SetTemplate } from '@/hooks/useXraySetting';
 import {
   BITTORRENT_PROTOCOLS,
@@ -26,10 +27,15 @@ import {
 interface RoutingBasicProps {
   templateSettings: XraySettingsValue | null;
   setTemplateSettings: SetTemplate;
+  adGuardStats?: AdGuardStats;
 }
 
-export default function RoutingBasic({ templateSettings, setTemplateSettings }: RoutingBasicProps) {
-  const { t } = useTranslation();
+export default function RoutingBasic({
+  templateSettings,
+  setTemplateSettings,
+  adGuardStats,
+}: RoutingBasicProps) {
+  const { t, i18n } = useTranslation();
 
   const mutate = useCallback(
     (mutator: (next: XraySettingsValue) => void) => {
@@ -133,7 +139,25 @@ export default function RoutingBasic({ templateSettings, setTemplateSettings }: 
 
       <SettingListItem
         title={t('pages.xray.adGuardLists')}
-        description={t('pages.xray.adGuardListsDesc')}
+        description={
+          <>
+            {t('pages.xray.adGuardListsDesc')}
+            {templateSettings?.adGuardLists?.map((url, index) => {
+              const stats = adGuardStats?.[url];
+              if (!stats) return null;
+              return (
+                <div key={url}>
+                  {t('pages.xray.adGuardStats', {
+                    index: index + 1,
+                    accepted: stats.accepted.toLocaleString(i18n.language),
+                    skipped: stats.skipped.toLocaleString(i18n.language),
+                    active: stats.active.toLocaleString(i18n.language),
+                  })}
+                </div>
+              );
+            })}
+          </>
+        }
         paddings="small"
         control={
           <Select

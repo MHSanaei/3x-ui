@@ -225,6 +225,7 @@ export default function XrayPage() {
       case 'routing':
         return (
           <RoutingTab
+            adGuardStats={xs.adGuardStats}
             templateSettings={templateSettings}
             setTemplateSettings={setTemplateSettings}
             inboundTags={inboundTags}

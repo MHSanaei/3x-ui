@@ -58,6 +58,16 @@ export const XrayConfigPayloadSchema = z
     // balancers / routing rules.
     subscriptionOutbounds: z.array(z.unknown()).optional(),
     subscriptionOutboundTags: z.array(z.string()).optional(),
+    adGuardStats: z
+      .record(
+        z.string(),
+        z.object({
+          accepted: z.number(),
+          skipped: z.number(),
+          active: z.number(),
+        }),
+      )
+      .optional(),
     geodataSources: z.array(z.object({ url: z.string(), file: z.string() })).optional(),
   })
   .loose();
@@ -151,5 +161,6 @@ export type BalancerFormValues = z.infer<typeof BalancerFormSchema>;
 export type RuleFormValues = z.infer<typeof RuleFormSchema>;
 export type XraySettingsValue = z.infer<typeof XraySettingsValueSchema>;
 export type XrayConfigPayload = z.infer<typeof XrayConfigPayloadSchema>;
+export type AdGuardStats = XrayConfigPayload['adGuardStats'];
 export type OutboundTrafficRow = z.infer<typeof OutboundTrafficRowSchema>;
 export type OutboundTestResult = z.infer<typeof OutboundTestResultSchema>;

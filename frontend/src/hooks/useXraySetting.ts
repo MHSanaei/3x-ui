@@ -78,6 +78,7 @@ export interface UseXraySettingResult {
   clientReverseTags: string[];
   subscriptionOutbounds: unknown[];
   subscriptionOutboundTags: string[];
+  adGuardStats?: XrayConfigPayload['adGuardStats'];
   outboundsTraffic: OutboundTrafficRow[];
   outboundTestStates: Record<number, OutboundTestState>;
   subscriptionTestStates: Record<string, OutboundTestState>;
@@ -158,6 +159,7 @@ export function useXraySetting(): UseXraySettingResult {
     () => config?.subscriptionOutbounds || [],
     [config],
   );
+  const adGuardStats = config?.adGuardStats;
   const subscriptionOutboundTags = useMemo(() => config?.subscriptionOutboundTags || [], [config]);
   const [outboundTestStates, setOutboundTestStates] = useState<Record<number, OutboundTestState>>(
     {},
@@ -514,6 +516,7 @@ export function useXraySetting(): UseXraySettingResult {
       clientReverseTags,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      adGuardStats,
       outboundsTraffic,
       outboundTestStates,
       subscriptionTestStates,
@@ -542,6 +545,7 @@ export function useXraySetting(): UseXraySettingResult {
       clientReverseTags,
       subscriptionOutbounds,
       subscriptionOutboundTags,
+      adGuardStats,
       outboundsTraffic,
       outboundTestStates,
       subscriptionTestStates,
