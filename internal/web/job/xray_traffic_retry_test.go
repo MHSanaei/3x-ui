@@ -45,6 +45,7 @@ type trafficRetryStats struct {
 	queryCalls    atomic.Int64
 	mu            sync.Mutex
 	extraClients  []string
+	failPattern   map[string]error
 	onlineUsers   []*stats.UserStat
 	onlineErr     error
 	onOnlineQuery func()
@@ -68,6 +69,12 @@ func (s *trafficRetryStats) GetUsersStats(_ context.Context, _ *stats.GetUsersSt
 func (s *trafficRetryStats) QueryStats(_ context.Context, req *stats.QueryStatsRequest) (*stats.QueryStatsResponse, error) {
 	if req.Pattern == "user>>>" {
 		s.queryCalls.Add(1)
+	}
+	s.mu.Lock()
+	failErr := s.failPattern[req.Pattern]
+	s.mu.Unlock()
+	if failErr != nil {
+		return nil, failErr
 	}
 	keys := map[string]string{"inbound>>>": "retry-in", "outbound>>>": "retry-out", "user>>>": "retry@example"}
 	value := s.counter.Load()
@@ -892,4 +899,186 @@ func TestXrayTrafficRetryPreservesOriginalSampleAgeAndSeparatesSignals(t *testin
 			t.Fatalf("replaced core accepted publication after replacement")
 		}
 	})
+}
+
+func TestXrayTrafficPresenceRequiresCompleteLocalFamilies(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+
+	setup := func(t *testing.T) (*gorm.DB, *trafficRetryStats, *xray.Process, *XrayTrafficJob, *time.Time) {
+		t.Helper()
+		dir := t.TempDir()
+		t.Setenv("XUI_DB_FOLDER", dir)
+		dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+		db := database.GetDB()
+		ib := model.Inbound{Tag: "retry-in", Protocol: model.VLESS, Enable: true, Settings: "{}"}
+		if err := db.Create(&ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, email := range []string{"retry@example", "conn@example"} {
+			ct := xray.ClientTraffic{Email: email, InboundId: ib.Id, Enable: true}
+			if err := db.Create(&ct).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		fake, _, backendPort := startTrafficRetryStats(t)
+		core, _ := startTrafficRetryCoreFixture(t, backendPort, "core")
+		now := time.Now().Truncate(time.Millisecond)
+		job := NewXrayTrafficJob()
+		job.clockFn = func() time.Time { return now }
+		return db, fake, core, job, &now
+	}
+
+	t.Run("missing user family accounts inbound traffic without certifying complete coverage", func(t *testing.T) {
+		db, fake, core, job, now := setup(t)
+		fake.counter.Store(120)
+		fake.mu.Lock()
+		fake.failPattern = map[string]error{"user>>>": status.Error(codes.Unavailable, "user stats failed")}
+		fake.onlineUsers = []*stats.UserStat{{Email: "conn@example"}}
+		fake.mu.Unlock()
+
+		job.Run()
+
+		var ib model.Inbound
+		if err := db.Where("tag = ?", "retry-in").First(&ib).Error; err != nil || ib.Up != 120 {
+			t.Fatalf("inbound retry-in up = %d (%v), want 120 from successful inbound family", ib.Up, err)
+		}
+		if core.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) {
+			t.Fatal("missing user family falsely certified complete Xray traffic coverage")
+		}
+		if hosts := core.NodeOnlineReport("own", *now, 20_000).Hosts; len(hosts) != 0 {
+			t.Fatalf("missing user family published own host: %+v", hosts)
+		}
+		if live := core.GetOnlineClientsAt(*now, 20_000); !slices.Equal(live, []string{"conn@example"}) {
+			t.Fatalf("positive connection evidence = %v, want [conn@example]", live)
+		}
+		if got := job.presenceDiag.counts["partial_coverage"]; got != 1 {
+			t.Fatalf("partial_coverage diagnostic count = %d, want 1", got)
+		}
+	})
+
+	t.Run("missing inbound family accounts user traffic without certifying complete coverage", func(t *testing.T) {
+		db, fake, core, job, now := setup(t)
+		fake.counter.Store(140)
+		fake.mu.Lock()
+		fake.failPattern = map[string]error{"inbound>>>": status.Error(codes.Unavailable, "inbound stats failed")}
+		fake.mu.Unlock()
+
+		job.Run()
+
+		var row xray.ClientTraffic
+		if err := db.Where("email = ?", "retry@example").First(&row).Error; err != nil || row.Up != 140 {
+			t.Fatalf("retry@example up = %d (%v), want 140 from successful user family", row.Up, err)
+		}
+		if core.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) {
+			t.Fatal("missing inbound family falsely certified complete Xray traffic coverage")
+		}
+		if hosts := core.NodeOnlineReport("own", *now, 20_000).Hosts; len(hosts) != 0 {
+			t.Fatalf("missing inbound family published own host: %+v", hosts)
+		}
+	})
+
+	t.Run("unrelated outbound failure preserves complete quiet and active local coverage", func(t *testing.T) {
+		_, fake, core, job, now := setup(t)
+		fake.mu.Lock()
+		fake.failPattern = map[string]error{"outbound>>>": status.Error(codes.ResourceExhausted, "outbound stats too large")}
+		fake.mu.Unlock()
+
+		// Quiet core: zero deltas across user and inbound families must publish explicit empty complete host.
+		fake.counter.Store(0)
+		job.Run()
+		own, ok := core.NodeOnlineReport("own", *now, 20_000).Hosts["own"]
+		if !ok || !own.Coverage || own.Emails == nil || len(own.Emails) != 0 || own.Active == nil || len(own.Active) != 0 {
+			t.Fatalf("quiet peer with outbound-only failure = %+v (ok=%t), want complete empty host", own, ok)
+		}
+
+		// Active core: user and inbound deltas still publish complete coverage despite outbound failure.
+		*now = now.Add(5 * time.Second)
+		fake.counter.Store(80)
+		job.Run()
+		own, ok = core.NodeOnlineReport("own", *now, 20_000).Hosts["own"]
+		if !ok || !own.Coverage || !slices.Equal(own.Emails, []string{"retry@example"}) || !slices.Equal(own.Active, []string{"retry-in"}) {
+			t.Fatalf("active peer with outbound-only failure = %+v (ok=%t), want retry@example on retry-in", own, ok)
+		}
+		if got := job.presenceDiag.counts["published_complete"]; got != 2 {
+			t.Fatalf("published_complete diagnostic count = %d, want 2", got)
+		}
+	})
+}
+
+func TestCheckClientIpJobReusesVerifiedConnectionsWithoutCertifyingCoverage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for the managed process")
+	}
+
+	dir := t.TempDir()
+	t.Setenv("XUI_DB_FOLDER", dir)
+	dbtest.InitDB(t, filepath.Join(dir, "x-ui.db"))
+	fake, _, backendPort := startTrafficRetryStats(t)
+	core, port := startTrafficRetryCoreFixture(t, backendPort, "core")
+
+	fake.mu.Lock()
+	fake.onlineUsers = []*stats.UserStat{{
+		Email: "conn-ip@example",
+		Ips:   []*stats.OnlineIPEntry{{Ip: "198.51.100.10", LastSeen: time.Now().Unix()}},
+	}}
+	fake.mu.Unlock()
+
+	ipJob := NewCheckClientIpJob()
+	ipJob.mtprotoIPs = func() map[string]map[string]int64 {
+		return map[string]map[string]int64{"mtproto-only@example": {"198.51.100.20": time.Now().Unix()}}
+	}
+	ipJob.Run()
+
+	now := time.Now()
+	if core.HasFreshXrayOnlineSample(now.UnixMilli(), 20_000) {
+		t.Fatal("CheckClientIpJob connection reuse falsely certified complete Xray coverage")
+	}
+	if hosts := core.NodeOnlineReport("own", now, 20_000).Hosts; len(hosts) != 0 {
+		t.Fatalf("CheckClientIpJob connection reuse published own host: %+v", hosts)
+	}
+	live := core.GetOnlineClientsAt(now, 20_000)
+	if !slices.Equal(live, []string{"conn-ip@example"}) {
+		t.Fatalf("reused positive connections = %v, want only [conn-ip@example] (must exclude sidecar)", live)
+	}
+
+	// Core replacement during GetUsersStats must not pollute either replacement or replaced core.
+	replDir := t.TempDir()
+	t.Setenv("TESTXRAY_NO_API", "1")
+	replacement := xray.NewTestProcess(&xray.Config{
+		InboundConfigs:  []xray.InboundConfig{{Tag: "api", Port: port, Protocol: "dokodemo-door"}},
+		OutboundConfigs: json_util.RawMessage(`[{"tag":"direct","protocol":"freedom"}]`),
+	}, filepath.Join(replDir, "replacement.json"))
+	if err := replacement.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = replacement.Stop() })
+
+	var swapped atomic.Bool
+	var restoreRepl atomic.Pointer[func()]
+	fake.mu.Lock()
+	fake.onlineUsers = []*stats.UserStat{{Email: "late-old@example"}}
+	fake.onOnlineQuery = func() {
+		if swapped.CompareAndSwap(false, true) {
+			fn := service.SetXrayProcessForTest(replacement)
+			restoreRepl.Store(&fn)
+		}
+	}
+	fake.mu.Unlock()
+
+	ipJob.Run()
+	if fn := restoreRepl.Load(); fn != nil {
+		defer (*fn)()
+	}
+	if !swapped.Load() {
+		t.Fatal("GetUsersStats callback did not execute")
+	}
+	checkNow := time.Now()
+	if len(replacement.GetOnlineClientsAt(checkNow, 20_000)) != 0 || replacement.HasFreshXrayOnlineSample(checkNow.UnixMilli(), 20_000) {
+		t.Fatal("late CheckClientIpJob observation polluted replacement core")
+	}
+	if slices.Contains(core.GetOnlineClientsAt(checkNow, 20_000), "late-old@example") {
+		t.Fatal("late CheckClientIpJob observation polluted replaced core")
+	}
 }

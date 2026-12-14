@@ -148,6 +148,7 @@ type Server struct {
 	wechatScheduleMu     sync.Mutex
 	wechatScheduler      *cron.Cron
 	wechatReportSpec     string
+	startupWG            sync.WaitGroup
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -357,10 +358,7 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 		s.xrayService.ApplyPendingRestart()
 	})
 
-	go func() {
-		time.Sleep(time.Second * 5)
-		_, _ = s.cron.AddJob(cadenceXrayTraffic, xrayTrafficJob)
-	}()
+	s.startXrayTraffic(xrayTrafficJob)
 
 	// Reconcile mtproto (mtg) sidecars and scrape their traffic
 	mtJob := job.NewMtprotoJob()
@@ -461,6 +459,22 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 			job.NewMemoryReleaseJob().Run()
 		}()
 	}
+}
+
+// startXrayTraffic schedules periodic polling immediately and primes once when Xray is already ready.
+func (s *Server) startXrayTraffic(trafficJob cron.Job) {
+	_, _ = s.cron.AddJob(cadenceXrayTraffic, trafficJob)
+	if !s.xrayService.IsXrayRunning() {
+		return
+	}
+	s.startupWG.Add(1)
+	common.GoRecover("xray-traffic-initial", func() {
+		defer s.startupWG.Done()
+		if s.ctx.Err() != nil {
+			return
+		}
+		gateDatabaseJob(trafficJob).Run()
+	})
 }
 
 // cpuAlarmWanted reports whether any notifier is configured to receive cpu.high
@@ -856,6 +870,7 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 			return nil
 		})
 	}
+	s.startupWG.Wait()
 	if s.nodeHeartbeatJob != nil {
 		_ = runPanelStopPhase("node heartbeat drain", func() error {
 			s.nodeHeartbeatJob.Close()

@@ -33,6 +33,10 @@ type onlineUsersSource interface {
 	GetOnlineUsers() ([]xray.OnlineUser, bool, error)
 }
 
+type onlineUsersWithProcessSource interface {
+	GetOnlineUsersWithProcess() ([]xray.OnlineUser, bool, *xray.Process, error)
+}
+
 // CheckClientIpJob monitors client IP addresses and manages IP blocking based
 // on configured limits. The per-client IPs come from the core's online-stats
 // API; no access log is involved. On a core too old to expose that API the job
@@ -133,13 +137,32 @@ func (j *CheckClientIpJob) resolveEnforce(f2bEnabled, hasLimit, f2bInstalled, ne
 // API is unavailable — xray not running, an older core, or a transient gRPC
 // failure — and the caller skips the run (there is no access-log fallback).
 func (j *CheckClientIpJob) collectFromOnlineAPI() (map[string]map[string]int64, bool) {
-	onlineUsers, ok, err := j.onlineUsers.GetOnlineUsers()
+	var (
+		onlineUsers []xray.OnlineUser
+		ok          bool
+		proc        *xray.Process
+		err         error
+	)
+	queryAt := time.Now()
+	if sourced, hasProc := j.onlineUsers.(onlineUsersWithProcessSource); hasProc {
+		onlineUsers, ok, proc, err = sourced.GetOnlineUsersWithProcess()
+	} else {
+		onlineUsers, ok, err = j.onlineUsers.GetOnlineUsers()
+	}
 	if err != nil {
 		logger.Debug("[LimitIP] online-stats API unavailable this run:", err)
 		return nil, false
 	}
 	if !ok {
 		return nil, false
+	}
+	if proc != nil {
+		// Reuse verified Xray connection observations as positive-only; never certify traffic coverage.
+		(&service.InboundService{}).PublishXrayOnlineSample(proc, xray.XrayOnlineSample{
+			ConnectionEmails: uniqueOnlineUserEmails(onlineUsers),
+			ConnectionAt:     queryAt.UnixMilli(),
+			HasConnections:   true,
+		}, time.Now().UnixMilli())
 	}
 	now := time.Now().Unix()
 	observed := make(map[string]map[string]int64, len(onlineUsers))
