@@ -155,7 +155,11 @@ function saveSidebarPinned(pinned: boolean) {
   } catch {}
 }
 
-export default function AppSidebar() {
+export interface AppSidebarProps {
+  confirmLeave?: (action: () => void | Promise<void>) => void;
+}
+
+export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   const { t } = useTranslation();
   const { mode, isDark, isUltra, cycleTheme: advanceTheme } = useTheme();
   const { open: openCommandPalette } = useCommandPalette();
@@ -331,16 +335,23 @@ export default function AppSidebar() {
   );
 
   const openLink = useCallback(
-    async (key: string) => {
+    (key: string) => {
       if (key === LOGOUT_KEY) {
-        endPanelSession();
-        await HttpUtil.post('/logout');
-        window.location.href = window.X_UI_BASE_PATH || '/';
+        const logout = async () => {
+          endPanelSession();
+          await HttpUtil.post('/logout');
+          window.location.href = window.X_UI_BASE_PATH || '/';
+        };
+        if (confirmLeave) {
+          confirmLeave(logout);
+        } else {
+          void logout();
+        }
         return;
       }
       navigate(key);
     },
-    [navigate],
+    [confirmLeave, navigate],
   );
 
   const onMenuClick = useCallback<NonNullable<MenuProps['onClick']>>(

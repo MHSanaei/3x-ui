@@ -3178,5 +3178,10 @@
       "trafficRemaining": "Tráfico restante de 3x-ui",
       "trafficQuotaUnset": "Cuota no configurada"
     }
+  },
+  "unsavedChanges": {
+    "title": "Cambios sin guardar",
+    "discardMessage": "Tienes cambios sin guardar. ¿Salir de esta página y descartarlos?",
+    "leave": "Salir"
   }
 }
