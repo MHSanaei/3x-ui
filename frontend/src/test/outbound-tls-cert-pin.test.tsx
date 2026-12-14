@@ -1,24 +1,27 @@
-import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import OutboundFormModal from '@/pages/xray/outbounds/OutboundFormModal';
+import { HttpUtil, Msg } from '@/utils';
 import { makeTestQueryClient } from './test-utils';
 
 // SHA-256 of "x" in the encodings an operator may paste.
 const PIN_HEX = '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881';
 const PIN_OPENSSL = PIN_HEX.toUpperCase().match(/../g)!.join(':');
 const PIN_BASE64 = 'LXEWQrcmsEQBYnyp+6wy9chTD7GQPMTbAiWHF5IaSIE=';
+const FETCHED_HEX = 'a'.repeat(64);
+const FETCH_BUTTON = 'Fetch the hash by pinging the SNI (xray tls ping)';
 
-function tlsOutbound(tlsSettings: Record<string, unknown>) {
+function tlsOutbound(tlsSettings: Record<string, unknown>, address = '203.0.113.10') {
   return {
     protocol: 'vless',
     tag: 'pinned-out',
     settings: {
       vnext: [
         {
-          address: '203.0.113.10',
+          address,
           port: 8443,
           users: [{ id: 'c9f0c2d0-0000-4000-8000-000000000000', encryption: 'none' }],
         },
@@ -94,5 +97,73 @@ describe('Outbound TLS pinned certificate format', () => {
       streamSettings: { tlsSettings: { pinnedPeerCertSha256?: string } };
     };
     expect(payload.streamSettings.tlsSettings.pinnedPeerCertSha256).toBe(pins);
+  });
+});
+
+function savedPin(onConfirm: ReturnType<typeof vi.fn>): string | undefined {
+  const payload = onConfirm.mock.calls[0][0] as {
+    streamSettings: { tlsSettings: { pinnedPeerCertSha256?: string } };
+  };
+  return payload.streamSettings.tlsSettings.pinnedPeerCertSha256;
+}
+
+describe('Outbound TLS pinned certificate fetch', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // xray-core dials the outbound address and sends serverName as SNI (the address when
+  // blank), so the pin must come from that handshake, not from the SNI's own DNS target.
+  it.each([
+    ['an IPv4 address with a separate SNI', '203.0.113.10', 'fake.example', '203.0.113.10:8443'],
+    ['an IPv6 address without an SNI', '2001:db8::1', '', '[2001:db8::1]:8443'],
+  ])('pins the certificate %s serves', async (_name, address, serverName, server) => {
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', [FETCHED_HEX]));
+    const onConfirm = await openModal(
+      tlsOutbound({ serverName, pinnedPeerCertSha256: PIN_HEX }, address),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+    });
+    await save();
+
+    const body = serverName
+      ? { server, sni: serverName, allowPrivate: false }
+      : { server, allowPrivate: false };
+    expect(post).toHaveBeenCalledWith('/panel/api/server/getRemoteCertHash', body, {
+      silent: true,
+    });
+    expect(savedPin(onConfirm)).toBe(`${PIN_HEX},${FETCHED_HEX}`);
+  });
+
+  it('asks before pinning an endpoint on a private address', async () => {
+    const post = vi
+      .spyOn(HttpUtil, 'post')
+      .mockResolvedValueOnce(new Msg(false, 'blocked', { privateTarget: true }))
+      .mockResolvedValueOnce(new Msg(true, '', [FETCHED_HEX]));
+    const onConfirm = await openModal(
+      tlsOutbound({ serverName: 'fake.example', pinnedPeerCertSha256: '' }, '192.168.1.20'),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: FETCH_BUTTON }));
+    });
+    const title = await screen.findByText('Target on a local network', {
+      selector: '.ant-modal-confirm-title',
+    });
+    const confirm = title.closest('.ant-modal-confirm') as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+    });
+    await flush();
+    await save();
+
+    expect(post).toHaveBeenLastCalledWith(
+      '/panel/api/server/getRemoteCertHash',
+      { server: '192.168.1.20:8443', sni: 'fake.example', allowPrivate: true },
+      { silent: true },
+    );
+    expect(savedPin(onConfirm)).toBe(FETCHED_HEX);
   });
 });

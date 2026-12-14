@@ -1,18 +1,21 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
+  Button,
   Form,
   Input,
   InputNumber,
   Modal,
   Select,
+  Space,
   Switch,
   Tabs,
   Typography,
   message,
 } from 'antd';
 import {
+  CloudDownloadOutlined,
   ProfileOutlined,
   SafetyCertificateOutlined,
   ControlOutlined,
@@ -33,8 +36,9 @@ import DynamicEchHelper from '@/components/form/DynamicEchHelper';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
 import { catTabLabel } from '@/pages/settings/catTabLabel';
-import { withHostPort } from '@/lib/hosts/host-port';
+import { splitHostEntry, withHostPort } from '@/lib/hosts/host-port';
 import HostAddressSelect from './HostAddressSelect';
 import { HostFinalMaskForm, HostMuxForm, HostSockoptForm } from './json-forms';
 
@@ -120,10 +124,14 @@ function HostFormSession({
   onOpenChange,
 }: HostFormModalProps) {
   const { t } = useTranslation();
+  const uid = useId();
   const { isMobile } = useMediaQuery();
   const methods = useForm<FormShape>({ defaultValues: defaultsFor(mode === 'edit' ? host : null) });
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [modal, modalContextHolder] = Modal.useModal();
   const [loading, setLoading] = useState(false);
+  const [fetchingPin, setFetchingPin] = useState(false);
+  const fetchRemoteCertPins = useRemoteCertPin({ messageApi, modal, setLoading: setFetchingPin });
   const active = useRef(false);
   const commitAddressEdit = useRef<(() => boolean) | null>(null);
 
@@ -210,6 +218,31 @@ function HostFormSession({
     return Array.from(snis).map((s) => ({ value: s, label: s }));
   }, [existingHosts]);
 
+  // Clients dial the first address at its own port, else the host's, else the inbound's,
+  // and send the SNI the subscription gives them: the address, the host SNI or none.
+  const pinFromRemote = async () => {
+    const values = methods.getValues();
+    const entry = (values.hosts ?? []).find((h) => h.trim() !== '' && !h.includes('/'));
+    if (!entry) {
+      messageApi.warning(t('pages.xray.outboundForm.addressRequired'));
+      return;
+    }
+    const { address, port: entryPort } = splitHostEntry(entry);
+    const inboundPort = inboundOptions.find((ib) => ib.id === values.inboundIds?.[0])?.port ?? 0;
+    const port = entryPort || values.port || inboundPort;
+    const hostSni = values.overrideSniFromAddress
+      ? address
+      : ((values.snis ?? []).find((s) => s.trim() !== '')?.trim() ?? '');
+    const sni = values.keepSniBlank ? '' : hostSni;
+    await fetchRemoteCertPins({ server: withHostPort([address], port)[0], sni }, (hashes) =>
+      methods.setValue(
+        'pinnedPeerCertSha256',
+        mergeCertPins(methods.getValues('pinnedPeerCertSha256') ?? [], hashes),
+        { shouldDirty: true },
+      ),
+    );
+  };
+
   const onFinish = async (values: FormShape) => {
     if (loading) return;
     const { enable, ...rest } = values;
@@ -259,6 +292,7 @@ function HostFormSession({
       styles={{ body: { maxHeight: '70vh', overflowY: 'auto', overflowX: 'hidden' } }}
     >
       {messageContextHolder}
+      {modalContextHolder}
       <FormProvider {...methods}>
         <Form
           colon={false}
@@ -452,14 +486,30 @@ function HostFormSession({
                             placeholder={t('pages.inbounds.form.autoOption')}
                           />
                         </FormField>
-                        <FormField name="pinnedPeerCertSha256" label={t('pages.hosts.fields.pins')}>
-                          <Select
-                            mode="tags"
-                            tagRender={selectTagRender}
-                            allowClear
-                            tokenSeparators={[',']}
-                          />
-                        </FormField>
+                        <Form.Item htmlFor={`${uid}-pins`} label={t('pages.hosts.fields.pins')}>
+                          <Space.Compact block>
+                            <FormField name="pinnedPeerCertSha256" noStyle>
+                              <Select
+                                id={`${uid}-pins`}
+                                mode="tags"
+                                tagRender={selectTagRender}
+                                allowClear
+                                tokenSeparators={[',']}
+                                placeholder={t(
+                                  'pages.inbounds.form.pinnedPeerCertSha256Placeholder',
+                                )}
+                                style={{ width: 'calc(100% - 32px)' }}
+                              />
+                            </FormField>
+                            <Button
+                              icon={<CloudDownloadOutlined aria-hidden />}
+                              onClick={() => void pinFromRemote()}
+                              loading={fetchingPin}
+                              aria-label={t('pages.inbounds.form.pinFromRemote')}
+                              title={t('pages.inbounds.form.pinFromRemote')}
+                            />
+                          </Space.Compact>
+                        </Form.Item>
                         <FormField
                           name="verifyPeerCertByName"
                           label={t('pages.hosts.fields.verifyPeerCertByName')}

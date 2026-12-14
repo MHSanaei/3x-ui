@@ -1,16 +1,75 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Input, Select, Switch } from 'antd';
+import { Button, Input, Modal, Select, Space, Switch, message } from 'antd';
+import type { InputProps } from 'antd';
+import { CloudDownloadOutlined } from '@ant-design/icons';
+import { useFormContext } from 'react-hook-form';
 
 import { selectTagRender } from '@/components/form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
+import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
+import { withHostPort } from '@/lib/hosts/host-port';
 import { CertPinListSchema } from '@/schemas/protocols/security/tls';
 
 import { ALPN_OPTIONS, UTLS_OPTIONS } from '../outbound-form-constants';
 
-export default function TlsForm() {
+const PINNED_CERT_PATH = 'streamSettings.tlsSettings.pinnedPeerCertSha256';
+
+interface PinnedCertInputProps extends InputProps {
+  fetching: boolean;
+  onFetch: () => void;
+}
+
+// FormField hands its value props to this wrapper, so a bad pin still shows its error.
+function PinnedCertInput({ fetching, onFetch, ...inputProps }: PinnedCertInputProps) {
   const { t } = useTranslation();
   return (
+    <Space.Compact block>
+      <Input {...inputProps} />
+      <Button
+        icon={<CloudDownloadOutlined aria-hidden />}
+        onClick={onFetch}
+        loading={fetching}
+        aria-label={t('pages.inbounds.form.pinFromRemote')}
+        title={t('pages.inbounds.form.pinFromRemote')}
+      />
+    </Space.Compact>
+  );
+}
+
+export default function TlsForm() {
+  const { t } = useTranslation();
+  const { getValues, setValue } = useFormContext();
+  const [messageApi, messageContextHolder] = message.useMessage();
+  const [modal, modalContextHolder] = Modal.useModal();
+  const [fetching, setFetching] = useState(false);
+  const fetchRemoteCertPins = useRemoteCertPin({ messageApi, modal, setLoading: setFetching });
+
+  // xray-core dials the outbound address and sends serverName as SNI (the address when blank).
+  const pinFromRemote = async () => {
+    const address = String(getValues('settings.address') ?? '').trim();
+    if (!address) {
+      messageApi.warning(t('pages.xray.outboundForm.addressRequired'));
+      return;
+    }
+    const port = Number(getValues('settings.port')) || 0;
+    const sni = String(getValues('streamSettings.tlsSettings.serverName') ?? '').trim();
+    await fetchRemoteCertPins({ server: withHostPort([address], port)[0], sni }, (hashes) => {
+      const current = String(getValues(PINNED_CERT_PATH) ?? '')
+        .split(',')
+        .map((pin) => pin.trim())
+        .filter(Boolean);
+      setValue(PINNED_CERT_PATH, mergeCertPins(current, hashes).join(','), {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+    });
+  };
+
+  return (
     <>
+      {messageContextHolder}
+      {modalContextHolder}
       <FormField label="SNI" name={['streamSettings', 'tlsSettings', 'serverName']}>
         <Input placeholder={t('pages.xray.outboundForm.serverNamePlaceholder')} />
       </FormField>
@@ -38,7 +97,11 @@ export default function TlsForm() {
         name={['streamSettings', 'tlsSettings', 'pinnedPeerCertSha256']}
         rules={{ validate: rhfZodValidate(CertPinListSchema) }}
       >
-        <Input placeholder={t('pages.inbounds.form.pinnedPeerCertSha256Placeholder')} />
+        <PinnedCertInput
+          placeholder={t('pages.inbounds.form.pinnedPeerCertSha256Placeholder')}
+          fetching={fetching}
+          onFetch={() => void pinFromRemote()}
+        />
       </FormField>
       <FormField
         label={t('pages.xray.outboundForm.useSystemCA')}
