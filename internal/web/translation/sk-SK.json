@@ -3175,5 +3175,10 @@
       "trafficRemaining": "Zostávajúci prenos 3x-ui",
       "trafficQuotaUnset": "Limit nie je nastavený"
     }
+  },
+  "unsavedChanges": {
+    "title": "Neuložené zmeny",
+    "discardMessage": "Máte neuložené zmeny. Opustiť túto stránku a zahodiť ich?",
+    "leave": "Opustiť"
   }
 }

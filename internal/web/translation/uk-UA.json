@@ -3175,5 +3175,10 @@
       "trafficRemaining": "Залишок трафіку 3x-ui",
       "trafficQuotaUnset": "Ліміт не задано"
     }
+  },
+  "unsavedChanges": {
+    "title": "Незбережені зміни",
+    "discardMessage": "У вас є незбережені зміни. Залишити сторінку та скасувати їх?",
+    "leave": "Залишити"
   }
 }

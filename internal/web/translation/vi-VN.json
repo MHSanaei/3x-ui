@@ -3175,5 +3175,10 @@
       "trafficRemaining": "Lưu lượng 3x-ui còn lại",
       "trafficQuotaUnset": "Chưa đặt hạn mức"
     }
+  },
+  "unsavedChanges": {
+    "title": "Thay đổi chưa lưu",
+    "discardMessage": "Bạn có thay đổi chưa được lưu. Rời khỏi trang này và hủy bỏ chúng?",
+    "leave": "Rời khỏi"
   }
 }
