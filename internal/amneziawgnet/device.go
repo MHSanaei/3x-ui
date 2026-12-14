@@ -40,19 +40,8 @@ type DeviceOptions struct {
 	RejectAfterTime        string
 	KeepaliveTimeout       string
 	MaxHandshakeAttempts   string
-	// RandomTrailers and DisableCookies are AmneziaWG 3.1's two device-wide
-	// bool toggles (confirmed against amneziawg-go v3.1.20260814's
-	// device/uapi.go: "random_trailers"/"disable_cookies", both
-	// strconv.ParseBool). Like every device line, buildUAPIConfig emits
-	// them on every call, so an in-place reconfigure applies a true->false
-	// edit, not just false->true. RandomTrailers requires the peer to also run AmneziaWG
-	// 3.1+ with it enabled: amneziawg-go's own receive path only accepts
-	// an oversized (trailer-padded) packet when the RECEIVING side's own
-	// RandomTrailers is also true, so a one-sided setting makes that
-	// side's packets start getting silently dropped by the other.
-	// DisableCookies is purely local (no peer-side coordination needed)
-	// but trades away WireGuard's handshake-flood DoS-protection cookie
-	// replies for a less distinctive packet shape during a flood.
+	// RandomTrailers must match the peer (amneziawg-go drops trailer-padded packets otherwise);
+	// both bools are sent on every call so an in-place reconfigure also applies true->false.
 	RandomTrailers bool
 	DisableCookies bool
 	// Logger is passed to device.NewDevice as-is; nil uses a silent logger
@@ -178,11 +167,8 @@ func hostAddresses(addresses []string) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// buildUAPIConfig renders inst (plus opts' AWG 3.0 fields) as a WireGuard
-// UAPI "set" configuration string -- private_key/listen_port/jc.../s1-s4/
-// h1-h4/i1-i5 device lines, the AWG 3.0 device lines, then one
-// public_key/preshared_key/allowed_ip block per peer. Field names and format match amneziawg-go v3.0.3's device/uapi.go exactly (confirmed
-// against its real source during Phase 0 spiking, not just its docs).
+// buildUAPIConfig renders inst and opts as an amneziawg-go UAPI "set" string (device/uapi.go):
+// the device lines, then one public_key/preshared_key/allowed_ip block per peer.
 func buildUAPIConfig(inst amneziawg.Instance, opts DeviceOptions) (string, error) {
 	var b strings.Builder
 
