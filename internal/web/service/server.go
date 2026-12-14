@@ -2286,6 +2286,9 @@ func checkRestrictedRestoreSQL(path string) error {
 		}
 		break
 	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read rendered PostgreSQL restore: %w", err)
+	}
 	return errors.New("pg_restore did not produce a restricted SQL script")
 }
 
