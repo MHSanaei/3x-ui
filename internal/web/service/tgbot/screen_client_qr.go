@@ -28,7 +28,7 @@ type subscriptionQRCode struct {
 
 // subscriptionQRCodes collects every code for a client in the order Telegram
 // used to deliver them: subscription, JSON subscription, then the app links.
-func (t *Tgbot) subscriptionQRCodes(email, subURL string) []subscriptionQRCode {
+func (t *Tgbot) subscriptionQRCodes(chatID int64, email, subURL string) []subscriptionQRCode {
 	if subURL == "" {
 		return nil
 	}
@@ -36,7 +36,7 @@ func (t *Tgbot) subscriptionQRCodes(email, subURL string) []subscriptionQRCode {
 	if _, subJSON, err := t.buildSubscriptionURLs(email); err == nil && subJSON != "" {
 		codes = append(codes, subscriptionQRCode{content: subJSON, kind: "json"})
 	}
-	if links, err := t.clientSubLinks(email, subURL); err == nil {
+	if links, err := t.clientSubLinks(chatID, email, subURL); err == nil {
 		for i, link := range links {
 			if i >= qrSheetMaxLinks {
 				break

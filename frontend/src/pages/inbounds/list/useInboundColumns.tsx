@@ -40,7 +40,7 @@ import type {
 
 function ClientBadgeEmails({ emails }: { emails: string[] }) {
   return (
-    <div className="client-email-list">
+    <div className="client-badge-emails">
       {emails.map((email, index) => (
         <div key={`${email}:${index}`}>{email}</div>
       ))}
@@ -76,7 +76,7 @@ function ClientBadgeDetails({ id, category }: { id: number; category: ClientBadg
   const currentRevision = details.data.revision;
   return (
     <>
-      <div className="client-email-list">
+      <div className="client-badge-emails">
         {details.data.items.map((item, index) => (
           <div key={`${item.email}:${index}`} title={item.comment}>
             {item.email}

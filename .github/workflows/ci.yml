@@ -53,6 +53,27 @@ jobs:
           go list ./... | grep -v '/frontend/node_modules/' > /tmp/go-packages.txt
           mapfile -t go_packages < /tmp/go-packages.txt
           go test -shuffle=on -count=1 "${go_packages[@]}"
+      - name: SQLite explicit orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^(TestDeleteOrphans|TestClientMembershipOwnerGuardReopen$|TestBulkAttachFanout)' -count=1 -v | tee /tmp/sqlite-orphan-cleanup.log
+          for name in TestDeleteOrphans{LinearizesWithAttach,TransactionalEffects,RejectsAttachFromPreviousDatabaseGeneration,Scale,FencesQueuedGlobalTraffic,FencesStaleBulkAttachment} TestClientMembershipOwnerGuardReopen TestBulkAttachFanout{BindsLegacyIdentity,PreservesTunnelOwnership}; do
+            grep -q "^--- PASS: $name " /tmp/sqlite-orphan-cleanup.log
+          done
+      - name: SQLite sync orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestReapSyncOrphans(ClearsGlobalTraffic|CommitsBatchesIndependently|FencesQueuedTraffic|FencesStaleAttachment|RejectsPreviousDatabaseGeneration)$' -count=1 -v | tee /tmp/sqlite-sync-orphans.log
+          for name in ClearsGlobalTraffic CommitsBatchesIndependently FencesQueuedTraffic FencesStaleAttachment RejectsPreviousDatabaseGeneration; do
+            grep -q "^--- PASS: TestReapSyncOrphans$name " /tmp/sqlite-sync-orphans.log
+          done
+      - name: SQLite bulk delete accounting
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|RejectsPreviousDatabaseGeneration|RejectsSnapshotCapturedBeforeDetach)$' -count=1 -v | tee /tmp/sqlite-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsPreviousDatabaseGeneration RejectsSnapshotCapturedBeforeDetach; do
+            grep -q "^--- PASS: TestBulkDelete$name " /tmp/sqlite-bulk-delete.log
+          done
 
   postgres-durable-first:
     runs-on: ubuntu-latest
@@ -81,6 +102,14 @@ jobs:
           cache: true
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: PostgreSQL explicit orphan cleanup regressions
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^(TestDeleteOrphans|TestClientMembershipOwnerGuardReopen$|TestBulkAttachFanout)' -count=1 -v | tee /tmp/postgres-orphan-cleanup.log
+          for name in TestDeleteOrphans{LinearizesWithAttach,TransactionalEffects,RejectsAttachFromPreviousDatabaseGeneration,Scale,FencesQueuedGlobalTraffic,FencesStaleBulkAttachment,LocksAgainstDirectMembershipInsert,RejectsDirectInsertAfterCleanupWins} TestClientMembershipOwnerGuardReopen TestBulkAttachFanout{BindsLegacyIdentity,PreservesTunnelOwnership}; do
+            grep -q "^--- PASS: $name " /tmp/postgres-orphan-cleanup.log
+          done
+
       - name: PostgreSQL durable-first tests
         run: |
           set -o pipefail
@@ -92,6 +121,15 @@ jobs:
             echo "expected at least 5 passing durable-first tests, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL legacy membership upgrade and admission
+        run: |
+          set -o pipefail
+          go test ./internal/database -run '^TestClientInboundIncarnation(Upgrade|FailureBlocksPublication)$' -count=1 -v | tee /tmp/postgres-membership-incarnations.log
+          grep -q '^--- PASS: TestClientInboundIncarnationFailureBlocksPublication ' /tmp/postgres-membership-incarnations.log
+          for fixture in pre-column mixed; do
+            grep -q "^    --- PASS: TestClientInboundIncarnationUpgrade/$fixture " /tmp/postgres-membership-incarnations.log
+          done
 
       - name: PostgreSQL maintenance fencing and recovery
         run: |
@@ -116,12 +154,13 @@ jobs:
       - name: PostgreSQL sync orphan recovery
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(SyncOrphanRecoveryScope|LegacySyncOrphanMarksAcrossLinkChanges)Postgres$' -count=1 -v | tee /tmp/postgres-sync-orphans.log
-          passed=$(grep -c -- '^--- PASS' /tmp/postgres-sync-orphans.log || true)
-          if [ "$passed" -ne 2 ]; then
-            echo "expected both PostgreSQL sync orphan recovery tests to pass, got $passed" >&2
-            exit 1
-          fi
+          go test ./internal/web/service -run '^(Test(SyncOrphanRecoveryScope|LegacySyncOrphanMarksAcrossLinkChanges)Postgres|TestReapSyncOrphans(ClearsGlobalTraffic|CommitsBatchesIndependently|FencesQueuedTraffic|FencesStaleAttachment|DirectMembershipPostgres))$' -count=1 -v | tee /tmp/postgres-sync-orphans.log
+          for name in TestSyncOrphanRecoveryScopePostgres TestLegacySyncOrphanMarksAcrossLinkChangesPostgres TestReapSyncOrphans{ClearsGlobalTraffic,CommitsBatchesIndependently,FencesQueuedTraffic,FencesStaleAttachment,DirectMembershipPostgres}; do
+            grep -q "^--- PASS: $name " /tmp/postgres-sync-orphans.log
+          done
+          for order in true false; do
+            grep -q "^    --- PASS: TestReapSyncOrphansDirectMembershipPostgres/insert_first_$order " /tmp/postgres-sync-orphans.log
+          done
 
       - name: PostgreSQL client traffic lifecycle edits
         run: |
@@ -131,6 +170,17 @@ jobs:
             echo "expected the PostgreSQL client traffic lifecycle suite to pass" >&2
             exit 1
           fi
+
+      - name: PostgreSQL bulk delete accounting
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^TestBulkDelete(FinalAccounting|RollbackPreservesAccounting|PreservesConcurrentAttachment|RejectsStaleFanout|RejectsSnapshotCapturedBeforeDetach|DirectMembershipPostgres)$' -count=1 -v | tee /tmp/postgres-bulk-delete.log
+          for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsSnapshotCapturedBeforeDetach DirectMembershipPostgres; do
+            grep -q "^--- PASS: TestBulkDelete$name " /tmp/postgres-bulk-delete.log
+          done
+          for order in true false; do
+            grep -q "^    --- PASS: TestBulkDeleteDirectMembershipPostgres/insert_first_$order " /tmp/postgres-bulk-delete.log
+          done
 
       - name: PostgreSQL batched stats identities
         run: |
@@ -155,21 +205,24 @@ jobs:
       - name: PostgreSQL IP reporter lock order and lifecycle
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^TestPostgres(NodeIPReporterClientLockOrder|FlatIPReporterLifecycleCommit|PolledAttributionSurvivesConcurrentPrune)$' -count=1 -v | tee /tmp/postgres-ip-reporter-locks.log
-          for test in NodeIPReporterClientLockOrder FlatIPReporterLifecycleCommit PolledAttributionSurvivesConcurrentPrune; do
+          go test ./internal/web/service -run '^TestPostgres(NodeIPReporterClientLockOrder|FlatIPReporterLifecycleCommit|FlatIPReportFencesRecreatedMembership|PolledAttributionSurvivesConcurrentPrune)$' -count=1 -v | tee /tmp/postgres-ip-reporter-locks.log
+          for test in NodeIPReporterClientLockOrder FlatIPReporterLifecycleCommit FlatIPReportFencesRecreatedMembership PolledAttributionSurvivesConcurrentPrune; do
             if ! grep -q -- "^--- PASS: TestPostgres${test} " /tmp/postgres-ip-reporter-locks.log; then
               echo "expected PostgreSQL reporter test TestPostgres${test} to pass" >&2
               exit 1
             fi
           done
+          for order in delete rename bulk_delete bulk_after_detach bulk_report_first; do
+            grep -q "^    --- PASS: TestPostgresNodeIPReporterClientLockOrder/$order " /tmp/postgres-ip-reporter-locks.log
+          done
 
-      - name: PostgreSQL Xray traffic retry
+      - name: PostgreSQL Xray traffic retry and recovery
         run: |
           set -o pipefail
-          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXrayTraffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)Postgres$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
-          passed=$(grep -c -- '^--- PASS: TestXrayTraffic' /tmp/postgres-xray-traffic-retry.log || true)
-          if [ "$passed" -ne 3 ]; then
-            echo "expected 3 passing PostgreSQL Xray traffic retry tests, got $passed" >&2
+          go test -p=1 ./internal/web/job ./internal/web/service -run '^TestXray(Traffic(PollRetriesRolledBackSample|BatchSurvivesFullQueueAndWriterRestart|BatchRetriesDeferredCommitFailure)|RecoveryWaitsForTrafficCommit)Postgres$|^TestXrayRecovery(WithSingleDBConnection|RetriesAfterTrafficLockTimeout|RequiresCompleteSharedClientTraffic)$' -count=1 -v | tee /tmp/postgres-xray-traffic-retry.log
+          passed=$(grep -c -- '^--- PASS: TestXray' /tmp/postgres-xray-traffic-retry.log || true)
+          if [ "$passed" -ne 7 ]; then
+            echo "expected 7 passing PostgreSQL Xray traffic retry and recovery tests, got $passed" >&2
             exit 1
           fi
 
@@ -185,6 +238,14 @@ jobs:
             echo "expected 3 passing PostgreSQL online attribution tests, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL legacy report membership scoping
+        run: |
+          set -o pipefail
+          go test ./internal/web/service -run '^Test(NodeAttachedEmailSubsetScopesCandidates|LegacyNodeReportsKeepValidAttachedEmails)$' -count=1 -v | tee /tmp/postgres-legacy-report-scope.log
+          for test in TestNodeAttachedEmailSubsetScopesCandidates TestLegacyNodeReportsKeepValidAttachedEmails; do
+            grep -q "^--- PASS: $test " /tmp/postgres-legacy-report-scope.log
+          done
 
       - name: PostgreSQL node client push ordering
         run: |
@@ -350,6 +411,11 @@ jobs:
             TestServingSnapshotNegotiatedLifecycleAccounting
             TestNodePresenceFencesAndCoverage
             TestNodePresenceSurvivesPostgresAccountingFailure
+            TestNodePresenceWriterFence
+            TestNodePresenceFairAdmissionAndHardening
+            TestNodePresenceExpiredOwnPreservesAuthorizedRelay
+            TestNodePresenceReplacementDoesNotDropItsFirstQueuedPoll
+            TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-serving-presence.log
@@ -392,13 +458,26 @@ jobs:
       - name: PostgreSQL node client reconciliation
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(NodeFullReconciliation|NodeMerge(BatchesBaselinesForActiveClients|LetsSubscriptionTouchDuringClientReconciliationPostgres)$)' -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
+          tests=(
+            TestNodeMergeBatchesBaselinesForActiveClients
+            TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres
+            TestNodeMergeLegacyMixedClientsKeyDegradedAndRepeatedNullLifecycle
+            TestNodeMergeWarmNoopSQLAndCounters
+            TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres
+            TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence
+            TestNodeTrafficBatchesPreserveSequentialUpdates
+            TestNodeTrafficBatchLockOrderPostgres
+            TestNodeMergeRollsBackConfigTrafficAndBaselineOnLateWriteFailure
+            TestNodeClaimOwnershipAcrossSpellingBatches
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^TestNodeFullReconciliation|^($pattern)$" -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
           passed=$(grep -c -- '^--- PASS: TestNodeFullReconciliation' /tmp/postgres-node-client-reconciliation.log || true)
           if [ "$passed" -ne 4 ]; then
             echo "expected 4 passing node client reconciliation tests, got $passed" >&2
             exit 1
           fi
-          for test in TestNodeMergeBatchesBaselinesForActiveClients TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres; do
+          for test in "${tests[@]}"; do
             if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-client-reconciliation.log; then
               echo "expected PostgreSQL regression to pass: $test" >&2
               exit 1
@@ -420,11 +499,14 @@ jobs:
           set -o pipefail
           test "$XUI_DB_TYPE" = postgres
           test -n "$XUI_DB_DSN"
-          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce)
+          tests=(TestMigratedNodeDeleteQueuePreservesOriginalGeneration TestBoundNodeDeleteRepairsMatchingLegacyMembership TestBoundNodeDeleteRetainsEvidenceUntilRuntimeRecovers TestFailedDeleteAndSnapshotRecoverAccountingExactlyOnce TestRetireManagedReplica_DirectMembershipInsertPostgres)
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-delete-recovery.log
           for test in "${tests[@]}"; do
             grep -q -- "^--- PASS: $test " /tmp/postgres-node-delete-recovery.log
+          done
+          for order in true false; do
+            grep -q -- "^    --- PASS: TestRetireManagedReplica_DirectMembershipInsertPostgres/insert_first_$order " /tmp/postgres-node-delete-recovery.log
           done
 
       - name: PostgreSQL node merge contention
@@ -436,6 +518,28 @@ jobs:
             echo "expected all eight PostgreSQL node merge contention tests to pass, got $passed" >&2
             exit 1
           fi
+
+      - name: PostgreSQL scheduled Node accounting and configuration
+        run: |
+          set -o pipefail
+          required=(
+            TestBlockedNodeConfigAllowsRepeatedDurableAccounting
+            TestNodeConfigCapacityLeavesAccountingAdmissionAvailable
+            TestScheduledReconcileQueuesBehindForeground
+            TestScheduledSnapshotKeepsUsageWhenDirtyClearsDuringFetch
+            TestScheduledSnapshotKeepsCanonicalSharedCounter
+            TestScheduledSnapshotPreservesLegacyCounterEpoch
+            TestScheduledSnapshotPostgresDoesNotReplayFencedUsage
+            TestNodeAccountingHeartbeatConflictPostgres
+            TestNodeAccountingEarlyWindowConflictAndAuthorityPostgres
+            TestNodeAccountingLockOrderAndMaintenancePostgres
+            TestNodeHeartbeatEnrollmentCancelAndProgressPostgres
+          )
+          pattern=$(IFS='|'; echo "${required[*]}")
+          go test -p=1 ./internal/web/service ./internal/web/job -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-scheduled.log
+          for test in "${required[@]}"; do
+            grep -q "^--- PASS: $test " /tmp/postgres-node-scheduled.log
+          done
 
       - name: PostgreSQL inbound move reservations
         run: |
@@ -739,16 +843,27 @@ jobs:
             echo "Required job results: $DEPENDENCY_RESULTS" >&2
             exit 1
           fi
-          # Keep successful jobs from earlier attempts on a partial rerun.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
-            jq -e --argjson required "$REQUIRED_JOBS" '
-              [.[] | .jobs[]] as $jobs
-              | [$required[] as $name
-                 | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
-                 | select($latest.status != "completed" or $latest.conclusion != "success")
-                 | "\($name): \($latest.conclusion // $latest.status // "missing")"]
-              | if length == 0 then true else error(join("\n")) end
-            '
+          # The jobs API can still show a queued or running shard after needs succeeds.
+          for delay in 0 2 4 8 16; do
+            sleep "$delay"
+            # Keep successful jobs from earlier attempts on a partial rerun.
+            unresolved=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+              jq -c --argjson required "$REQUIRED_JOBS" '
+                [.[] | .jobs[]] as $jobs
+                | [$required[] as $name
+                   | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
+                   | select($latest.status != "completed" or $latest.conclusion != "success")
+                   | {name: $name, status: ($latest.status // "missing"), conclusion: $latest.conclusion}]
+              ')
+            if [[ "$unresolved" == '[]' ]]; then
+              exit 0
+            fi
+            if jq -e 'any(.[]; .conclusion != null or (.status != "queued" and .status != "in_progress"))' <<< "$unresolved" > /dev/null; then
+              break
+            fi
+          done
+          jq -r '.[] | "\(.name): \(.conclusion // .status)"' <<< "$unresolved" >&2
+          exit 1
 
   # Build the panels, core and test runner once for all Node E2E shards.
   node-e2e-build:
@@ -798,8 +913,8 @@ jobs:
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
-              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
-              "crud-recovery": ["TestNodeMixedCreateConverges", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
                   "TestNodePanelRestartPreservesNodeAndMaster",
@@ -808,8 +923,8 @@ jobs:
               ],
           }
           postgres = {
-              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade"],
-              "crud-accounting": ["TestNodeMixedCreateConverges", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
@@ -818,7 +933,11 @@ jobs:
           required_postgres = [
               "TestNodeSnapshotVersionCompatibility/new-master-new-node",
               "TestPersistedMasterDeleteQueueAcrossUpgrade",
+              "TestNodeUpgradeBackfillsMembershipIncarnations",
               "TestNodeMixedCreateConverges",
+              "TestNodeMixedOrphanCleanupPreservesDeferredAttach",
+              "TestNodeMixedBulkDeleteRecreationAccounting",
+              "TestNodeReplicaLifecycleRetiresDetachedManagedClients",
               "TestEnabledAliasDeleteRemovesLiveVLESSUser",
               "TestNodeMixedCRUDAndAccountingAfterRestart",
           ]
@@ -994,6 +1113,7 @@ jobs:
           set -o pipefail
           make xray-e2e 2>&1 | tee /tmp/xray-e2e.log
           if grep -q -- '_test.go:[0-9]*: .*XRAY_E2E_BINARY' /tmp/xray-e2e.log; then echo "a real-core test skipped"; exit 1; fi
+          grep -q '^--- PASS: TestManagedXrayKeepsTrafficWhenColdReplacementIsRejected ' /tmp/xray-e2e.log
 
   # Brief native-fuzz smoke on the security-/parser-critical decoders. Each runs the
   # generated corpus plus 30s of exploration; a crash here is a real input-handling bug.

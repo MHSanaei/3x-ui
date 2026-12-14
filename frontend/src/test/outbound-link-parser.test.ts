@@ -958,7 +958,7 @@ describe('parseVlessLink — extra / fm / x_padding_bytes (B20)', () => {
     // XMUX sub-form populates rather than silently dropping it (#5353).
     const extra = encodeURIComponent(
       JSON.stringify({
-        xmux: { maxConcurrency: '8-16', hMaxRequestTimes: '700-1000' },
+        xmux: { maxConcurrency: '8-16', hMaxRequestTimes: '700-1000', hKeepAlivePeriod: -2 },
       }),
     );
     const link =
@@ -972,6 +972,7 @@ describe('parseVlessLink — extra / fm / x_padding_bytes (B20)', () => {
     expect(xmux).toBeDefined();
     expect(xmux.maxConcurrency).toBe('8-16');
     expect(xmux.hMaxRequestTimes).toBe('700-1000');
+    expect(xmux.hKeepAlivePeriod).toBe(-2);
   });
 
   it('ignores malformed extra JSON without breaking the rest of the link', () => {

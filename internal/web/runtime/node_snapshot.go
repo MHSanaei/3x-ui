@@ -88,13 +88,36 @@ type snapshotEpochs struct {
 	capability, identity uint64
 }
 
-// SnapshotFetchBudget bounds deadline growth before shifting the duration.
+// SnapshotFetchBudget is the deadline for the next snapshot fetch.
 func (r *Remote) SnapshotFetchBudget(normal time.Duration) time.Duration {
-	steps := min(r.snapshotBudgetSteps.Load(), 5)
+	r.snapshotBudgetBase.Store(int64(normal))
+	// A peer's first compact response is its whole snapshot, of unknown size: a
+	// short window only discards the transfer and repeats it on a longer one.
+	if !r.snapshotBudgetLearned.Load() && r.advertisesCompactSnapshot() {
+		return maxSnapshotFetchTimeout
+	}
+	return snapshotFetchWindow(normal, r.snapshotBudgetSteps.Load())
+}
+
+// snapshotFetchWindow bounds deadline growth before shifting the duration.
+func snapshotFetchWindow(normal time.Duration, steps uint32) time.Duration {
+	steps = min(steps, 5)
 	if normal > maxSnapshotFetchTimeout>>steps {
 		return maxSnapshotFetchTimeout
 	}
 	return max(normal, 0) << steps
+}
+
+func (r *Remote) advertisesCompactSnapshot() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Contains(r.nodeCaps, wirecodec.CapTrafficSnapshot)
+}
+
+// forgetSnapshotBudget makes the next compact fetch size the window again.
+func (r *Remote) forgetSnapshotBudget() {
+	r.snapshotBudgetSteps.Store(0)
+	r.snapshotBudgetLearned.Store(false)
 }
 
 // SnapshotFetchFailure describes an outcome without including an address or a
@@ -214,7 +237,9 @@ func (r *Remote) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, er
 			return nil, err
 		}
 		r.snapshotUnsupportedUntil = time.Now().Add(5 * time.Minute)
+		// Legacy fetches are not sized from a transfer: they keep the normal window.
 		r.snapshotBudgetSteps.Store(0)
+		r.snapshotBudgetLearned.Store(true)
 		if a != nil {
 			a.Mode = "legacy_fallback"
 		}
@@ -265,6 +290,19 @@ func retryableSnapshotInterruption(err error) bool {
 // A half-window is a conservative lower step even when the current step was
 // capped. Include slack for variation and for gate/admission time on the next poll.
 func (r *Remote) observeSnapshotSuccess(elapsed, window time.Duration) {
+	if !r.snapshotBudgetLearned.Swap(true) {
+		// The first full transfer picks the smallest window that leaves it the
+		// slack the decay below asks for; without a known base the steps stand.
+		r.snapshotFastSuccesses = 0
+		if base := time.Duration(r.snapshotBudgetBase.Load()); base > 0 {
+			var sized uint32
+			for sized < 5 && elapsed > snapshotFetchWindow(base, sized)*3/4 {
+				sized++
+			}
+			r.snapshotBudgetSteps.Store(sized)
+		}
+		return
+	}
 	steps := r.snapshotBudgetSteps.Load()
 	if steps == 0 || elapsed > (window/2)*3/4 {
 		r.snapshotFastSuccesses = 0

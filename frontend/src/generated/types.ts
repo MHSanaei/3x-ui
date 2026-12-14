@@ -5,9 +5,11 @@ export type Counts = InboundSummaryCounts;
 export type DeletePendingReason = string;
 export type GeoKind = string;
 export type MasterClientCertProvider = unknown;
+export type MasterGuidProvider = unknown;
 export type OnlineAPISupport = number;
 export type ProcessState = string;
 export type Protocol = string;
+export type ReplicaRetireConflict = string;
 export type Row = InboundSummaryRow;
 
 export interface AllSetting {
@@ -1182,6 +1184,14 @@ export interface InboundSummaryRow {
   trafficResetDay: number;
   udpSupported: boolean;
   up: number;
+}
+
+export interface InboundTagChangeCheck {
+  loopbackRefs: number;
+  reason: string;
+  routingRefs: number;
+  unchanged: boolean;
+  valid: boolean;
 }
 
 export interface InboundTrafficSummary {

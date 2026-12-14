@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "سلام",
       "title": "خوش‌آمدید",
       "loginAgain": "مدت زمان استفاده به‌اتمام‌رسیده، لطفا دوباره وارد شوید",
       "toasts": {
@@ -753,6 +752,8 @@
         "scanRescan": "اسکن مجدد",
         "spiderX": "SpiderX",
         "spiderXHint": "دانه‌ی هر کاربر — پنل از روی آن مسیر spx یکتا برای هر کاربر می‌سازد؛ برای چرخش مسیر همه، دوباره تولید کنید",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY نیازمند شبکه Shadowsocks فقط TCP است. UDP بومی توسط REALITY محافظت نمی‌شود.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY فقط از طریق اشتراک JSON ‏Xray توزیع می‌شود. خروجی‌های ss://، QR، Clash/Mihomo و سایر URIها این inbound را حذف می‌کنند و آن را به حالت کم‌امن‌تر تبدیل نمی‌کنند.",
         "getNewCert": "دریافت گواهی جدید",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +851,18 @@
         "peerNumberConfig": "پیکربندی Peer {n}"
       },
       "sniffingDestOverride": "بازنویسی مقصد",
+      "changeIdLabel": "شناسه ورودی (tag)",
+      "changeIdDesc": "فقط اطلاع‌رسانی: تنها ارجاعات قالب محلی پنل برای شناسه فعلی بررسی می‌شود (تگ نودهای ریموت بررسی نمی‌شود). ذخیره از مسیر عادی ویرایشگر انجام می‌شود و به این پیش‌نمایش وابسته نیست.",
+      "changeIdRenameWarning": "تغییر شناسه ورودی اتمیک نیست: ممکن است ترافیک فعال قطع شود، محاسبه ترافیک ورودی تحت تأثیر قرار گیرد، شناسه تکراری هنگام ذخیره با شناسه خودکار جایگزین شود و بازنویسی ارجاعات مسیریابی/لوپ‌بک ناموفق بماند. تگ نودهای ریموت بررسی نمی‌شود؛ از تغییر نام هنگام ترافیک فعال خودداری کنید.",
+      "changeIdValid": "شناسه جدید روی این پنل در دسترس به نظر می‌رسد.",
+      "changeIdUnchanged": "شناسه تغییری نکرده است.",
+      "changeIdAuto": "برای تولید خودکار شناسه هنگام ذخیره، خالی بگذارید.",
+      "changeIdInvalid": "شناسه جدید ممکن است قابل استفاده نباشد: {reason}.",
+      "changeIdRoutingRefs": "{count} قانون مسیریابی محلی در حال حاضر به این شناسه اشاره دارد.",
+      "changeIdLoopbackRefs": "{count} خروجی لوپ‌بک محلی در حال حاضر به این شناسه اشاره دارد.",
+      "changeIdReasonTooLong": "بیش از {max} بایت UTF-8 است",
+      "changeIdReasonInUse": "قبلاً توسط ورودی دیگری یا قالب Xray استفاده شده است",
+      "changeIdCheckFailed": "بررسی شناسه جدید ممکن نشد: {reason}",
       "advancedTitle": "تنظیمات پیشرفته",
       "realityWatch": {
         "title": "زنده نگه داشتن REALITY",
@@ -1249,6 +1262,7 @@
     },
     "nodes": {
       "configSyncPending": "همگام‌سازی پیکربندی در انتظار",
+      "configSyncPaused": "همگام‌سازی پیکربندی موقتاً متوقف است",
       "restartXray": "راه‌اندازی مجدد Xray",
       "restartPanel": "راه‌اندازی مجدد پنل",
       "restartConfirmTitle": "راه‌اندازی مجدد {name}؟",
@@ -2306,6 +2320,9 @@
         "targetStrategy": "استراتژی مقصد",
         "modeRealDelay": "تأخیر واقعی",
         "testModeTooltip": "TCP: فقط dial سریع. HTTP: درخواست کامل از طریق xray. تأخیر واقعی: کل زمان همراه با برقراری اتصال.",
+        "bulkDelete": "حذف انتخاب‌شده‌ها",
+        "bulkDeleteTitle": "{count} خروجی حذف شود؟",
+        "bulkDeleteStale": "فهرست خروجی‌ها تغییر کرد. انتخاب را بررسی و دوباره تأیید کنید.",
         "testAll": "تست همه",
         "httpStatus": "وضعیت HTTP",
         "breakdownConnect": "اتصال پروکسی",
@@ -2760,7 +2777,9 @@
         "badTag": "برچسب نامعتبر",
         "badVlessRoute": "یک عدد بین 0 تا 65535 وارد کنید"
       },
-      "dragToReorder": "برای تغییر ترتیب {name} بکشید"
+      "dragToReorder": "برای تغییر ترتیب {name} بکشید",
+      "dialerProxyPlaceholder": "تگ Outbound سمت کلاینت را وارد کنید",
+      "dialerProxyHint": "تگ دقیق Outbound را همان‌طور که در پیکربندی نهایی کلاینت آمده وارد کنید. پنل این Outbound را ایجاد یا اعتبارسنجی نمی‌کند. برای حذف مقدار، فیلد را خالی بگذارید. برخی قالب‌های اشتراک یا پروتکل‌ها ممکن است این گزینه را منتقل نکنند."
     },
     "sponsors": {
       "title": "اسپانسرها",

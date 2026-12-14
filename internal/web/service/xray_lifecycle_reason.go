@@ -38,9 +38,10 @@ const (
 )
 
 type hotApplyFailure struct {
-	step    string
-	subject string
-	err     error
+	uncertain bool
+	step      string
+	subject   string
+	err       error
 }
 
 // code keeps the lifecycle entry to fixed fields; cause carries the core's own words.

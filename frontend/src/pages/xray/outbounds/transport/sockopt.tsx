@@ -15,6 +15,9 @@ import { ADDRESS_PORT_STRATEGY_OPTIONS } from '../outbound-form-constants';
 
 interface SockoptFormProps {
   outboundTags?: string[];
+  dialerProxyMode?: 'select' | 'text';
+  dialerProxyPlaceholder?: string;
+  dialerProxyHint?: string;
   // Only valid where outboundTags is the set the dial actually resolves against.
   warnMissingDialerProxy?: boolean;
   showDomainStrategy?: boolean;
@@ -24,6 +27,9 @@ interface SockoptFormProps {
 // this field rather than letting two controls fight over one value.
 export default function SockoptForm({
   outboundTags,
+  dialerProxyMode = 'select',
+  dialerProxyPlaceholder,
+  dialerProxyHint,
   warnMissingDialerProxy = false,
   showDomainStrategy = true,
 }: SockoptFormProps) {
@@ -38,6 +44,7 @@ export default function SockoptForm({
   const hasHe = happyEyeballs != null;
   // Unknown tags (still loading) must not read as missing, so only warn on a real list.
   const dialerProxyMissing =
+    dialerProxyMode === 'select' &&
     warnMissingDialerProxy &&
     !!dialerProxy &&
     !!outboundTags &&
@@ -64,7 +71,7 @@ export default function SockoptForm({
           <FormField
             label={t('pages.inbounds.form.dialerProxy')}
             name={['streamSettings', 'sockopt', 'dialerProxy']}
-            tooltip={t('pages.xray.outboundForm.dialerProxyHint')}
+            tooltip={dialerProxyHint ?? t('pages.xray.outboundForm.dialerProxyHint')}
             extra={
               dialerProxyMissing && (
                 <Typography.Text type="warning">
@@ -73,12 +80,16 @@ export default function SockoptForm({
               )
             }
           >
-            <Select
-              allowClear
-              showSearch
-              placeholder={t('pages.xray.outboundForm.dialerProxyPlaceholder')}
-              options={dialerProxyOptions}
-            />
+            {dialerProxyMode === 'text' ? (
+              <Input allowClear placeholder={dialerProxyPlaceholder} />
+            ) : (
+              <Select
+                allowClear
+                showSearch
+                placeholder={t('pages.xray.outboundForm.dialerProxyPlaceholder')}
+                options={dialerProxyOptions}
+              />
+            )}
           </FormField>
           {showDomainStrategy && (
             <FormField
@@ -103,7 +114,7 @@ export default function SockoptForm({
             label={t('pages.xray.outboundForm.keepAliveInterval')}
             name={['streamSettings', 'sockopt', 'tcpKeepAliveInterval']}
           >
-            <InputNumber min={0} />
+            <InputNumber min={-2_147_483_648} max={2_147_483_647} precision={0} />
           </FormField>
           <FormField
             label={t('pages.inbounds.form.tcpFastOpen')}
@@ -168,7 +179,7 @@ export default function SockoptForm({
             label={t('pages.xray.outboundForm.tcpKeepAliveIdleS')}
             name={['streamSettings', 'sockopt', 'tcpKeepAliveIdle']}
           >
-            <InputNumber min={0} />
+            <InputNumber min={-2_147_483_648} max={2_147_483_647} precision={0} />
           </FormField>
           <FormField
             label={t('pages.inbounds.form.tcpMaxSeg')}

@@ -219,7 +219,7 @@ func (t *Tgbot) buildSubscriptionURLs(email string) (string, string, error) {
 
 // clientSubLinks builds the subscription's links in-process for the host subURL
 // names; fetching subURL instead fails whenever that host does not resolve here.
-func (t *Tgbot) clientSubLinks(email, subURL string) ([]string, error) {
+func (t *Tgbot) clientSubLinks(chatID int64, email, subURL string) ([]string, error) {
 	u, err := url.Parse(subURL)
 	if err != nil {
 		return nil, err
@@ -228,12 +228,34 @@ func (t *Tgbot) clientSubLinks(email, subURL string) ([]string, error) {
 	if err != nil || client == nil {
 		return nil, errors.New("client not found")
 	}
+	if t.configsWithheld(chatID, client.SubID) {
+		return nil, nil
+	}
 	// A client stored without a subId has no subscription to look up; build
 	// its own links by email, as the panel's client page does.
 	if strings.TrimSpace(client.SubID) == "" {
 		return t.inboundService.GetAllClientLinks(u.Hostname(), email)
 	}
 	return t.inboundService.GetSubLinks(u.Hostname(), client.SubID)
+}
+
+// configsWithheld reports whether chatID is the customer of a device-limited
+// subscription: its configs go to registered devices only, an admin reads them all.
+func (t *Tgbot) configsWithheld(chatID int64, subID string) bool {
+	if checkAdmin(chatID) {
+		return false
+	}
+	limited, err := t.clientService.HwidLimitActiveForSubID(subID)
+	if err != nil {
+		logger.Warning("read device limit for the bot's links failed:", err)
+	}
+	return limited || err != nil
+}
+
+// configsWithheldFrom lets a screen leave out the buttons clientSubLinks would answer with nothing.
+func (t *Tgbot) configsWithheldFrom(chatID int64, email string) bool {
+	_, client, err := t.inboundService.GetClientByEmail(email)
+	return err == nil && client != nil && t.configsWithheld(chatID, client.SubID)
 }
 
 // clientInfoMsg formats client information message based on traffic and flags.
