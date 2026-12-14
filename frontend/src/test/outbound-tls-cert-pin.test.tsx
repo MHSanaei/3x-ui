@@ -166,4 +166,33 @@ describe('Outbound TLS pinned certificate fetch', () => {
     );
     expect(savedPin(onConfirm)).toBe(FETCHED_HEX);
   });
+
+  // The fetch handshakes over TCP. xray-core dials hysteria over QUIC, and masque too unless
+  // its ALPN offers h2 without h3 (transport/internet/masque/dialer.go usesHTTP2).
+  it.each([
+    ['hysteria', 'hysteria', ['h3'], false],
+    ['masque over HTTP/3', 'masque', [], false],
+    ['masque over HTTP/2', 'masque', ['h2'], true],
+  ])('offers the fetch on %s only when xray dials TCP', async (_name, protocol, alpn, offered) => {
+    await openModal({
+      protocol,
+      tag: 'quic-out',
+      settings: {
+        address: '203.0.113.10',
+        port: 443,
+        ...(protocol === 'hysteria' ? { version: 2 } : {}),
+      },
+      streamSettings: {
+        network: protocol,
+        security: 'tls',
+        tlsSettings: { serverName: 'quic.example', alpn },
+        ...(protocol === 'hysteria'
+          ? { hysteriaSettings: { version: 2, auth: 'a' } }
+          : { masqueSettings: { user: 'u', pass: 'p' } }),
+      },
+    });
+
+    expect(screen.getByPlaceholderText('hex hash(es), comma-separated')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: FETCH_BUTTON }) !== null).toBe(offered);
+  });
 });

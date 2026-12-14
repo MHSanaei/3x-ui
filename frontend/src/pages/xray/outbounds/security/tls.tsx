@@ -3,12 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { Button, Input, Modal, Select, Space, Switch, message } from 'antd';
 import type { InputProps } from 'antd';
 import { CloudDownloadOutlined } from '@ant-design/icons';
-import { useFormContext } from 'react-hook-form';
+import { useFormContext, useWatch } from 'react-hook-form';
 
 import { selectTagRender } from '@/components/form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { mergeCertPins, useRemoteCertPin } from '@/hooks/useRemoteCertPin';
 import { withHostPort } from '@/lib/hosts/host-port';
+import { dialsOverQuic } from '@/lib/xray/protocol-capabilities';
 import { CertPinListSchema } from '@/schemas/protocols/security/tls';
 
 import { ALPN_OPTIONS, UTLS_OPTIONS } from '../outbound-form-constants';
@@ -16,13 +17,15 @@ import { ALPN_OPTIONS, UTLS_OPTIONS } from '../outbound-form-constants';
 const PINNED_CERT_PATH = 'streamSettings.tlsSettings.pinnedPeerCertSha256';
 
 interface PinnedCertInputProps extends InputProps {
+  fetchable: boolean;
   fetching: boolean;
   onFetch: () => void;
 }
 
 // FormField hands its value props to this wrapper, so a bad pin still shows its error.
-function PinnedCertInput({ fetching, onFetch, ...inputProps }: PinnedCertInputProps) {
+function PinnedCertInput({ fetchable, fetching, onFetch, ...inputProps }: PinnedCertInputProps) {
   const { t } = useTranslation();
+  if (!fetchable) return <Input {...inputProps} />;
   return (
     <Space.Compact block>
       <Input {...inputProps} />
@@ -39,7 +42,13 @@ function PinnedCertInput({ fetching, onFetch, ...inputProps }: PinnedCertInputPr
 
 export default function TlsForm() {
   const { t } = useTranslation();
-  const { getValues, setValue } = useFormContext();
+  const { control, getValues, setValue } = useFormContext();
+  const network = useWatch({ control, name: 'streamSettings.network' }) as string | undefined;
+  const alpn = useWatch({ control, name: 'streamSettings.tlsSettings.alpn' }) as
+    | string[]
+    | undefined;
+  // The fetch handshakes over TCP, so a pin for a QUIC dial could come from another server.
+  const fetchable = !dialsOverQuic(network, alpn);
   const [messageApi, messageContextHolder] = message.useMessage();
   const [modal, modalContextHolder] = Modal.useModal();
   const [fetching, setFetching] = useState(false);
@@ -99,6 +108,7 @@ export default function TlsForm() {
       >
         <PinnedCertInput
           placeholder={t('pages.inbounds.form.pinnedPeerCertSha256Placeholder')}
+          fetchable={fetchable}
           fetching={fetching}
           onFetch={() => void pinFromRemote()}
         />

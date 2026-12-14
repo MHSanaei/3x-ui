@@ -51,6 +51,13 @@ export function canEnableOutboundTls(values: CapabilityProtocolSlice): boolean {
   );
 }
 
+// xray-core dials hysteria over QUIC, and masque too unless its ALPN offers h2 without h3
+// (transport/internet/masque/dialer.go usesHTTP2).
+export function dialsOverQuic(network: string | undefined, alpn: readonly string[] = []): boolean {
+  if (network === 'hysteria') return true;
+  return network === 'masque' && !(alpn.includes('h2') && !alpn.includes('h3'));
+}
+
 export function canEnableReality(values: CapabilityProtocolSlice): boolean {
   const network = values.streamSettings?.network ?? '';
   // Shadowsocks native UDP is a separate transport that REALITY does not wrap.
