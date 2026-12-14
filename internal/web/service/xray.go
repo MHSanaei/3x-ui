@@ -1826,6 +1826,12 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 
 // GetXrayTrafficWithProcess fetches traffic and returns the exact producing process.
 func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, error) {
+	traffic, clientTraffic, process, _, err := s.GetXrayTrafficWithCoverage()
+	return traffic, clientTraffic, process, err
+}
+
+// GetXrayTrafficWithCoverage fetches traffic with producing process and local presence family coverage.
+func (s *XrayService) GetXrayTrafficWithCoverage() ([]*xray.Traffic, []*xray.ClientTraffic, *xray.Process, xray.TrafficCoverage, error) {
 	s.trafficMu.Lock()
 	defer s.trafficMu.Unlock()
 
@@ -1833,7 +1839,7 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 	if process == nil || !process.IsRunning() {
 		err := ErrXrayNotRunning
 		logger.Debug("Attempted to fetch Xray traffic, but Xray is not running:", err)
-		return nil, nil, nil, err
+		return nil, nil, nil, xray.TrafficCoverage{}, err
 	}
 	if s.trafficProcess != process {
 		s.trafficAPI.Close()
@@ -1841,26 +1847,26 @@ func (s *XrayService) GetXrayTrafficWithProcess() ([]*xray.Traffic, []*xray.Clie
 		s.trafficProcess = process
 	}
 	if xrayState.isOwnershipUnverified() {
-		return nil, nil, nil, xray.ErrSocketOwnershipUnavailable
+		return nil, nil, nil, xray.TrafficCoverage{}, xray.ErrSocketOwnershipUnavailable
 	}
 	if !s.trafficAPI.IsConnectedFor(process) {
 		if err := s.trafficAPI.InitForProcess(process.GetAPIPort(), process); err != nil {
 			logger.Debug("Failed to initialize Xray API:", err)
-			return nil, nil, nil, err
+			return nil, nil, nil, xray.TrafficCoverage{}, err
 		}
 	}
 
-	traffic, clientTraffic, err := s.trafficAPI.GetTraffic()
+	traffic, clientTraffic, coverage, err := s.trafficAPI.GetTrafficWithCoverage()
 	if err != nil {
 		s.trafficAPI.CloseConn()
 		logger.Debug("Failed to fetch Xray traffic:", err)
-		return nil, nil, nil, err
+		return nil, nil, nil, xray.TrafficCoverage{}, err
 	}
 	// A restarted core can reuse this port between the family RPCs.
 	if currentXrayProcess() != process || process.Retired() {
-		return nil, nil, nil, errors.New("Xray process changed during traffic collection")
+		return nil, nil, nil, xray.TrafficCoverage{}, errors.New("Xray process changed during traffic collection")
 	}
-	return traffic, clientTraffic, process, nil
+	return traffic, clientTraffic, process, coverage, nil
 }
 
 // GetOnlineUsers returns connection-based online users (email + source IPs)
