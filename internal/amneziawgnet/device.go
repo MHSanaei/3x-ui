@@ -43,11 +43,9 @@ type DeviceOptions struct {
 	// RandomTrailers and DisableCookies are AmneziaWG 3.1's two device-wide
 	// bool toggles (confirmed against amneziawg-go v3.1.20260814's
 	// device/uapi.go: "random_trailers"/"disable_cookies", both
-	// strconv.ParseBool). Unlike the string fields above, buildUAPIConfig
-	// emits these unconditionally on every call -- a bool has no "absent"
-	// value to gate on, and always emitting both means the reconfigure-
-	// in-place diff correctly notices a true->false edit, not just
-	// false->true. RandomTrailers requires the peer to also run AmneziaWG
+	// strconv.ParseBool). Like every device line, buildUAPIConfig emits
+	// them on every call, so an in-place reconfigure applies a true->false
+	// edit, not just false->true. RandomTrailers requires the peer to also run AmneziaWG
 	// 3.1+ with it enabled: amneziawg-go's own receive path only accepts
 	// an oversized (trailer-padded) packet when the RECEIVING side's own
 	// RandomTrailers is also true, so a one-sided setting makes that
