@@ -296,12 +296,14 @@ export function useInboundColumns({
         render: (_, record) => {
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
           if (hostRemarks.length === 0) {
-            return record.remark || null;
+            return record.remark ? <bdi>{record.remark}</bdi> : null;
           }
           const { display, full } = formatHostRemarksLabel(hostRemarks);
           return (
             <div className="inbound-remark-cell">
-              <div className="inbound-remark">{record.remark}</div>
+              <div className="inbound-remark" dir="auto">
+                {record.remark}
+              </div>
               <Tooltip title={full}>
                 <div className="inbound-host-remarks">({display})</div>
               </Tooltip>
