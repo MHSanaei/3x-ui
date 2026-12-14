@@ -28,7 +28,7 @@ import type { HostRecord } from '@/api/queries/useHostsQuery';
 import { BulkAddHostSchema, type BulkAddHostValues } from '@/schemas/api/host';
 import type { InboundOption } from '@/schemas/client';
 import { ALPN_OPTION, UTLS_FINGERPRINT } from '@/schemas/primitives';
-import { CipherSuitesSelect, selectTagRender } from '@/components/form';
+import { CipherSuitesSelect, RemarkTemplateField, selectTagRender } from '@/components/form';
 import DynamicEchHelper from '@/components/form/DynamicEchHelper';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
@@ -285,7 +285,7 @@ function HostFormSession({
                       tooltip={t('pages.hosts.hints.remark')}
                       rules={{ validate: rhfZodValidate(BulkAddHostSchema.shape.remark) }}
                     >
-                      <Input maxLength={256} />
+                      <RemarkTemplateField maxLength={256} />
                     </FormField>
                     <FormField
                       name="serverDescription"

@@ -36,6 +36,7 @@ Thumbs.db
 x-ui.db
 x-ui.db-shm
 x-ui.db-wal
+x-ui.db.maintenance-*
 system_metrics.gob
 *.dump
 

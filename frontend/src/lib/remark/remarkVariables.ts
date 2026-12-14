@@ -16,7 +16,7 @@ export interface RemarkVar {
 export const REMARK_VAR_GROUPS: RemarkVarGroup[] = ['client', 'traffic', 'time', 'connection'];
 
 export const REMARK_VARIABLES: RemarkVar[] = [
-  // Client identity
+  // Client identity — EMAIL is the username shown to the client
   { token: 'EMAIL', group: 'client', sample: 'john' },
   { token: 'INBOUND', group: 'client', sample: 'Germany' },
   { token: 'HOST', group: 'client', sample: 'CDN' },
@@ -44,6 +44,8 @@ export const REMARK_VARIABLES: RemarkVar[] = [
   { token: 'JALALI_EXPIRE_DATE', group: 'time', sample: '1405/06/10' },
   { token: 'EXPIRE_UNIX', group: 'time', sample: '1788300000' },
   { token: 'CREATED_UNIX', group: 'time', sample: '1700000000' },
+  { token: 'VALID_THROUGH_DATE', group: 'time', sample: '2026-09-02' },
+  { token: 'VALID_THROUGH_UNIX', group: 'time', sample: '1788386400' },
   { token: 'RESET_DAYS', group: 'time', sample: '30' },
   { token: 'RESET_DAY', group: 'time', sample: '15' },
   // Connection (inbound config descriptors)
