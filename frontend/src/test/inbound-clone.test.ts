@@ -73,8 +73,7 @@ describe('buildClonePayload', () => {
     const broken = sourceInbound();
     broken.settings = '{not json';
     const payload = buildClonePayload(broken, 23456, null);
-    const settings = JSON.parse(payload.settings);
-    expect(settings.clients ?? []).toEqual([]);
+    expect(JSON.parse(payload.settings)).toEqual({ clients: [] });
   });
 });
 

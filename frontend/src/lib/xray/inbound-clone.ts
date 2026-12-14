@@ -1,9 +1,6 @@
 import { RandomUtil, Wireguard } from '@/utils';
 import { generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
-import {
-  createDefaultInboundSettings,
-  createDefaultProxyAccount,
-} from '@/lib/xray/inbound-defaults';
+import { createDefaultProxyAccount } from '@/lib/xray/inbound-defaults';
 import { coerceInboundJsonField, type DBInbound } from '@/models/dbinbound';
 import { Protocols } from '@/schemas/primitives';
 
@@ -71,15 +68,9 @@ function cloneStreamSettings(value: unknown): string {
  * field is omitted from the wire payload then, matching the add-form adapter.
  */
 export function buildClonePayload(dbInbound: DBInbound, port: number, nodeId: number | null) {
-  let clonedSettings: string;
-  try {
-    const raw = { ...coerceInboundJsonField(dbInbound.settings) };
-    raw.clients = [];
-    clonedSettings = JSON.stringify(withFreshCredentials(dbInbound.protocol, raw));
-  } catch {
-    const fallback = createDefaultInboundSettings(dbInbound.protocol);
-    clonedSettings = fallback ? JSON.stringify(fallback, null, 2) : '{}';
-  }
+  // A malformed source coerces to {}, so the clone gets just an empty client list.
+  const raw = { ...coerceInboundJsonField(dbInbound.settings), clients: [] };
+  const clonedSettings = JSON.stringify(withFreshCredentials(dbInbound.protocol, raw));
   const streamSettingsString = cloneStreamSettings(dbInbound.streamSettings);
   const sniffingString =
     typeof dbInbound.sniffing === 'string'
