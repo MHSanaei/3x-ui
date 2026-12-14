@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -131,13 +130,6 @@ func freeControllerTestPort(t *testing.T) int {
 func startControllerTestFakeXrayCore(t *testing.T, servedEmail string) *xray.Process {
 	t.Helper()
 	newHostTestDB(t)
-	if tpl, err := (&service.SettingService{}).GetXrayConfigTemplate(); err == nil && strings.Contains(tpl, "62789") {
-		updated := strings.Replace(tpl, "62789", strconv.Itoa(freeControllerTestPort(t)), 1)
-		if err := database.GetDB().Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Update("value", updated).Error; err != nil {
-			t.Fatalf("set isolated API port: %v", err)
-		}
-		service.InvalidateSettingKey("xrayTemplateConfig")
-	}
 
 	binDir := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", binDir)
