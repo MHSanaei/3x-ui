@@ -26,6 +26,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -39,7 +40,8 @@ func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
-	slowRequests := make(chan struct{}, 8)
+	reconcileStarted := make(chan struct{})
+	var recoveredSnapshots atomic.Int32
 	fastRequests := make(chan struct{}, 8)
 	var slowReconciles atomic.Int32
 	var slowID int
@@ -47,13 +49,25 @@ func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case slow && strings.HasSuffix(r.URL.Path, "/inbounds/catalog"):
-				slowReconciles.Add(1)
-				slowRequests <- struct{}{}
-				<-release
+				if slowReconciles.Add(1) == 1 {
+					close(reconcileStarted)
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
 			case slow && strings.HasSuffix(r.URL.Path, "/inbounds/list"):
-				slowRequests <- struct{}{}
+				select {
+				case <-release:
+					recoveredSnapshots.Add(1)
+				default:
+				}
 			case !slow && strings.HasSuffix(r.URL.Path, "/inbounds/list"):
-				fastRequests <- struct{}{}
+				select {
+				case fastRequests <- struct{}{}:
+				default:
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, "{\"success\":true,\"obj\":[]}")
@@ -91,7 +105,7 @@ func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
 			t.Fatalf("%s did not start", which)
 		}
 	}
-	wait(slowRequests, "blocked reconcile")
+	wait(reconcileStarted, "blocked reconcile")
 	wait(fastRequests, "first healthy snapshot")
 
 	deadline := time.After(2 * time.Second)
@@ -112,9 +126,21 @@ waiting:
 		}
 	}
 	unblock()
-	wait(slowRequests, "recovered node snapshot")
-	if _, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID); err != nil || dirty {
-		t.Fatalf("reconcile did not clear the recovered node's dirty flag: dirty=%t err=%v", dirty, err)
+	recoveryDeadline := time.After(2 * time.Second)
+	for {
+		_, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !dirty && recoveredSnapshots.Load() > 0 {
+			return
+		}
+		select {
+		case <-recoveryDeadline:
+			t.Fatalf("slow node did not recover: dirty=%t snapshots after release=%d", dirty, recoveredSnapshots.Load())
+		case <-ticker.C:
+			j.Run()
+		}
 	}
 }
 
@@ -552,7 +578,7 @@ func TestNodeTrafficSyncRecoversSlowWarmPeerWithoutBlockingAccounting(t *testing
 }
 
 func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T) {
-	for _, stage := range []string{"move_stamp", "prepare_scope"} {
+	for _, stage := range []string{"move_stamp", "authority"} {
 		t.Run(stage, func(t *testing.T) {
 			dbtest.InitDB(t, filepath.Join(t.TempDir(), "master.db"))
 			db := database.GetDB()
@@ -603,10 +629,11 @@ func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T)
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = row.Remove(callback) })
-			case "prepare_scope":
+			case "authority":
 				query := db.Callback().Query()
 				if err := query.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "config_dirty_at") {
+					if tx.Statement.Table == "nodes" && slices.Contains(tx.Statement.Selects, "config_dirty_at") &&
+						snapshotdiag.From(tx.Statement.Context) != nil {
 						_ = tx.AddError(failure)
 					}
 				}); err != nil {
@@ -629,15 +656,11 @@ func TestSnapshotPollWarnsForMoveStampAndPreparationDatabaseErrors(t *testing.T)
 				}
 				warnings++
 				if strings.Contains(entry, failure.Error()) || strings.Contains(entry, node.Name) ||
-					strings.Contains(entry, "fetch_total_ms=missing") || (stage == "prepare_scope" && strings.Contains(entry, "prepare_ms=missing")) {
+					strings.Contains(entry, "fetch_total_ms=missing") {
 					t.Fatalf("unsafe or incomplete warning: %s", entry)
 				}
 			}
-			wantFetches := int32(0)
-			if stage == "prepare_scope" {
-				wantFetches = 5
-			}
-			if warnings != 3 || fetched.Load() != wantFetches || !state.lastAccounting.IsZero() || state.consecutiveSnapshotFailures != 0 {
+			if warnings != 3 || fetched.Load() != 0 || !state.lastAccounting.IsZero() || state.consecutiveSnapshotFailures != 0 {
 				t.Fatalf("warnings=%d fetches=%d accounting=%v transport_failures=%d", warnings, fetched.Load(), state.lastAccounting, state.consecutiveSnapshotFailures)
 			}
 		})
@@ -859,10 +882,11 @@ func TestNodeTrafficSyncKeepsConfigDirtyAfterInboundPreparationFailure(t *testin
 
 	job := NewNodeTrafficSyncJob()
 	t.Cleanup(job.Close)
-	state := &nodePollState{}
+	state := &nodeConfigPollState{}
+	fence := &service.NodeConfigFence{}
 	sync := func() {
 		t.Helper()
-		job.syncOne(t.Context(), mgr, node, false, false, time.Second, xray.NodeOnlinePoll{}, state, 0)
+		job.syncConfig(t.Context(), mgr, node, state, fence)
 		if err := db.First(node, node.Id).Error; err != nil {
 			t.Fatal(err)
 		}

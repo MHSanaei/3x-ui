@@ -329,6 +329,21 @@ func tombstoneClientEmails(emails []string) {
 	}
 }
 
+func hasActiveDeleteTombstones() bool {
+	recentlyDeletedMu.Lock()
+	defer recentlyDeletedMu.Unlock()
+	if len(recentlyDeleted) == 0 {
+		return false
+	}
+	cutoff := time.Now().Add(-deleteTombstoneTTL)
+	for e, ts := range recentlyDeleted {
+		if ts.Before(cutoff) {
+			delete(recentlyDeleted, e)
+		}
+	}
+	return len(recentlyDeleted) > 0
+}
+
 func isClientEmailTombstoned(email string) bool {
 	if email == "" {
 		return false
@@ -390,21 +405,46 @@ func joinSettingsClients(settings string, members map[string]json.RawMessage, en
 	return string(b), true
 }
 
-// dedupeSettingsClients collapses duplicate same-email client entries inside a
-// settings JSON blob, keeping the first occurrence. Node snapshots produced by
-// builds without the addInboundClient duplicate guard can carry duplicates
-// (#5770); adopting them verbatim would copy the duplication into the central
-// inbound. Returns the filtered JSON and whether anything was removed.
-func dedupeSettingsClients(settings string) (string, bool) {
+// dedupeSettingsClientsCached keeps the first of several same-email entries: snapshots from
+// builds without the duplicate guard would otherwise copy the duplication here (#5770).
+func dedupeSettingsClientsCached(settings string, cache *nodeSettingsCache) (string, bool) {
+	raw := cache.rawMeta(settings)
+	if !raw.ok || len(raw.meta) < 2 {
+		return settings, false
+	}
+	seen := make(map[string]struct{}, len(raw.meta))
+	hasDup := false
+	for _, m := range raw.meta {
+		if m.ok && m.email != "" {
+			key := strings.ToLower(m.email)
+			if _, dup := seen[key]; dup {
+				hasDup = true
+				break
+			}
+			seen[key] = struct{}{}
+		}
+	}
+	if !hasDup {
+		return settings, false
+	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok || len(entries) < 2 {
 		return settings, false
 	}
-	seen := make(map[string]struct{}, len(entries))
+	metaAligned := len(raw.meta) == len(entries)
+	clear(seen)
 	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		if c, ok := readSettingsClient(entry); ok && c.Email != "" {
-			key := strings.ToLower(c.Email)
+	for i, entry := range entries {
+		var email string
+		var entryOK bool
+		if metaAligned {
+			email, entryOK = raw.meta[i].email, raw.meta[i].ok
+		} else {
+			c, cOK := readSettingsClient(entry)
+			email, entryOK = c.Email, cOK
+		}
+		if entryOK && email != "" {
+			key := strings.ToLower(email)
 			if _, dup := seen[key]; dup {
 				continue
 			}
@@ -418,18 +458,42 @@ func dedupeSettingsClients(settings string) (string, bool) {
 	return joinSettingsClients(settings, members, kept)
 }
 
-// stripTombstonedClients drops just-deleted client entries from a node
-// snapshot's settings JSON so adopting a stale snapshot can't re-add them to
-// the central inbound while the delete tombstone is live. Returns the filtered
-// JSON and whether anything was removed.
-func stripTombstonedClients(settings string) (string, bool) {
+// stripTombstonedClientsCached drops just-deleted clients from a node's settings so a
+// stale snapshot cannot re-add them while the delete tombstone is live.
+func stripTombstonedClientsCached(settings string, cache *nodeSettingsCache) (string, bool) {
+	if !hasActiveDeleteTombstones() {
+		return settings, false
+	}
+	raw := cache.rawMeta(settings)
+	if !raw.ok || len(raw.meta) == 0 {
+		return settings, false
+	}
+	hasMatch := false
+	for _, m := range raw.meta {
+		if m.ok && m.email != "" && isClientEmailTombstoned(m.email) {
+			hasMatch = true
+			break
+		}
+	}
+	if !hasMatch {
+		return settings, false
+	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok || len(entries) == 0 {
 		return settings, false
 	}
+	metaAligned := len(raw.meta) == len(entries)
 	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		if c, ok := readSettingsClient(entry); ok && c.Email != "" && isClientEmailTombstoned(c.Email) {
+	for i, entry := range entries {
+		var email string
+		var entryOK bool
+		if metaAligned {
+			email, entryOK = raw.meta[i].email, raw.meta[i].ok
+		} else {
+			c, cOK := readSettingsClient(entry)
+			email, entryOK = c.Email, cOK
+		}
+		if entryOK && email != "" && isClientEmailTombstoned(email) {
 			continue
 		}
 		kept = append(kept, entry)
@@ -440,36 +504,41 @@ func stripTombstonedClients(settings string) (string, bool) {
 	return joinSettingsClients(settings, members, kept)
 }
 
-// liftClientLifecycleInSettings rewrites adopted settings from master traffic
+// liftClientLifecycleInSettingsCached rewrites adopted settings from master traffic
 // so a lagging node blob cannot store pre-extension expiry/enable (#6228).
-func liftClientLifecycleInSettings(settings string, trafficByEmail map[string]*xray.ClientTraffic) (string, bool) {
+func liftClientLifecycleInSettingsCached(settings string, trafficByEmail map[string]*xray.ClientTraffic, cache *nodeSettingsCache) (string, bool) {
 	if len(trafficByEmail) == 0 {
+		return settings, false
+	}
+	raw := cache.rawMeta(settings)
+	if !raw.ok || len(raw.meta) == 0 {
+		return settings, false
+	}
+	needsLift := false
+	for _, m := range raw.meta {
+		if _, _, change := nodeLifecycleLift(m, trafficByEmail); change {
+			needsLift = true
+			break
+		}
+	}
+	if !needsLift {
 		return settings, false
 	}
 	members, entries, ok := splitSettingsClients(settings)
 	if !ok || len(entries) == 0 {
 		return settings, false
 	}
+	metaAligned := len(raw.meta) == len(entries)
 	changed := false
 	for i, entry := range entries {
-		c, ok := readSettingsClient(entry)
-		if !ok || c.Email == "" {
-			continue
+		if metaAligned {
+			if _, _, change := nodeLifecycleLift(raw.meta[i], trafficByEmail); !change {
+				continue
+			}
 		}
-		tr := trafficByEmail[c.Email]
-		if tr == nil {
-			continue
-		}
-		nodeExpiry, hasExpiry := jsonClientInt64(c.ExpiryTime)
-		if !hasExpiry {
-			continue
-		}
-		merged := mergeActivationExpiry(tr.ExpiryTime, nodeExpiry)
-		var nodeEnable bool
-		_ = json.Unmarshal(c.Enable, &nodeEnable)
-		// tr is the already-merged master row, authoritative in both directions:
-		// a lagging blob must not re-enable a disabled client either (#4917).
-		if merged == nodeExpiry && nodeEnable == tr.Enable {
+		// Even the cached fast path must read the raw field to distinguish an omitted expiry.
+		merged, enabled, change := nodeLifecycleLift(parseSingleSettingsMeta(entry), trafficByEmail)
+		if !change {
 			continue
 		}
 		var fields map[string]json.RawMessage
@@ -477,7 +546,7 @@ func liftClientLifecycleInSettings(settings string, trafficByEmail map[string]*x
 			continue
 		}
 		fields["expiryTime"] = json.RawMessage(strconv.FormatInt(merged, 10))
-		fields["enable"] = json.RawMessage(strconv.FormatBool(tr.Enable))
+		fields["enable"] = json.RawMessage(strconv.FormatBool(enabled))
 		rewritten, err := json.Marshal(fields)
 		if err != nil {
 			continue
@@ -491,21 +560,30 @@ func liftClientLifecycleInSettings(settings string, trafficByEmail map[string]*x
 	return joinSettingsClients(settings, members, entries)
 }
 
-// settingsClientAbsoluteExpiries indexes the absolute (>0) expiryTime of every
+func nodeLifecycleLift(m parsedSettingsMeta, trafficByEmail map[string]*xray.ClientTraffic) (expiry int64, enable, changed bool) {
+	if !m.ok || m.email == "" || !m.mayHaveExpiry {
+		return 0, false, false
+	}
+	tr := trafficByEmail[m.email]
+	if tr == nil {
+		return 0, false, false
+	}
+	expiry = mergeActivationExpiry(tr.ExpiryTime, m.expiryTime)
+	// The merged master row also prevents a lagging node from re-enabling a client (#4917).
+	return expiry, tr.Enable, expiry != m.expiryTime || tr.Enable != m.enable
+}
+
+// settingsClientAbsoluteExpiriesCached indexes the absolute (>0) expiryTime of every
 // client in a settings blob. Never nil, so callers can cache it per inbound.
-func settingsClientAbsoluteExpiries(settings string) map[string]int64 {
+func settingsClientAbsoluteExpiriesCached(settings string, cache *nodeSettingsCache) map[string]int64 {
 	out := map[string]int64{}
-	_, entries, ok := splitSettingsClients(settings)
-	if !ok {
+	raw := cache.rawMeta(settings)
+	if !raw.ok {
 		return out
 	}
-	for _, entry := range entries {
-		c, ok := readSettingsClient(entry)
-		if !ok || c.Email == "" {
-			continue
-		}
-		if exp, has := jsonClientInt64(c.ExpiryTime); has && exp > 0 {
-			out[c.Email] = exp
+	for _, m := range raw.meta {
+		if m.ok && m.email != "" && m.expiryTime > 0 {
+			out[m.email] = m.expiryTime
 		}
 	}
 	return out

@@ -35,15 +35,7 @@ func snapshotSourceFixture(t *testing.T, n, inbounds int) (*gorm.DB, scaleDatase
 	ds := seedScaleDataset(t, n, inbounds)
 	source := database.GetDB()
 	shareSnapshotScaleClients(t, source, ds, n, inbounds)
-	reader, err := gorm.Open(source.Dialector, &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := reader.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
+	reader := openSnapshotTestReader(t, source)
 	// The node has its own connection pool; replacing the global DB below opens the master.
 	if source.Name() == database.DialectPostgres {
 		schema := fmt.Sprintf("snapshot_master_%d", time.Now().UnixNano())
@@ -60,6 +52,21 @@ func snapshotSourceFixture(t *testing.T, n, inbounds int) (*gorm.DB, scaleDatase
 		t.Fatal(err)
 	}
 	return reader, ds
+}
+
+// Keep the slave available after opening the master's process-global database.
+func openSnapshotTestReader(t *testing.T, source *gorm.DB) *gorm.DB {
+	t.Helper()
+	reader, err := gorm.Open(source.Dialector, &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := reader.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	return reader
 }
 
 func seedSnapshotMaster(t *testing.T, source *gorm.DB, nodeCount int) {

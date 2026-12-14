@@ -18,6 +18,9 @@ export type GeoKind = z.infer<typeof GeoKindSchema>;
 export const MasterClientCertProviderSchema = z.unknown();
 export type MasterClientCertProvider = z.infer<typeof MasterClientCertProviderSchema>;
 
+export const MasterGuidProviderSchema = z.unknown();
+export type MasterGuidProvider = z.infer<typeof MasterGuidProviderSchema>;
+
 export const OnlineAPISupportSchema = z.number().int();
 export type OnlineAPISupport = z.infer<typeof OnlineAPISupportSchema>;
 
@@ -26,6 +29,9 @@ export type ProcessState = z.infer<typeof ProcessStateSchema>;
 
 export const ProtocolSchema = z.string();
 export type Protocol = z.infer<typeof ProtocolSchema>;
+
+export const ReplicaRetireConflictSchema = z.string();
+export type ReplicaRetireConflict = z.infer<typeof ReplicaRetireConflictSchema>;
 
 export const RowSchema = z.lazy(() => InboundSummaryRowSchema);
 export type Row = z.infer<typeof RowSchema>;
@@ -1276,6 +1282,15 @@ export const InboundSummaryRowSchema = z.object({
 });
 export type InboundSummaryRow = z.infer<typeof InboundSummaryRowSchema>;
 
+export const InboundTagChangeCheckSchema = z.object({
+  loopbackRefs: z.number().int(),
+  reason: z.string(),
+  routingRefs: z.number().int(),
+  unchanged: z.boolean(),
+  valid: z.boolean(),
+});
+export type InboundTagChangeCheck = z.infer<typeof InboundTagChangeCheckSchema>;
+
 export const InboundTrafficSummarySchema = z.object({
   down: z.number().int(),
   enable: z.boolean(),
@@ -1512,6 +1527,7 @@ export const NodeTrafficSnapshotV1Schema = z.object({
   onlineTree: z.record(z.string(), z.array(z.string())),
   revision: z.string(),
   structure: z.lazy(() => NodeSnapshotStructureSchema).nullable().optional(),
+  structureRevision: z.string().optional(),
   version: z.number().int(),
 });
 export type NodeTrafficSnapshotV1 = z.infer<typeof NodeTrafficSnapshotV1Schema>;

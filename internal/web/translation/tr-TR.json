@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Merhaba",
       "title": "Hoş Geldiniz",
       "loginAgain": "Oturum süreniz doldu, lütfen tekrar giriş yapın.",
       "toasts": {
@@ -711,6 +710,8 @@
         "scanRescan": "Yeniden tara",
         "spiderX": "SpiderX",
         "spiderXHint": "İstemci başına tohum — panel bundan her istemci için benzersiz bir spx yolu türetir; herkesin yolunu döndürmek için yeniden üretin",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY, Shadowsocks ağının yalnızca TCP olmasını gerektirir. Yerel UDP REALITY tarafından korunmaz.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY yalnızca Xray JSON aboneliğiyle dağıtılır. ss://, QR, Clash/Mihomo ve diğer URI dışa aktarımları bu inbound'u düşürmeden atlar.",
         "getNewCert": "Yeni Sertifika Al",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Doğrula",
@@ -850,6 +851,18 @@
         "peerNumberConfig": "Peer {n} Yapılandırması"
       },
       "sniffingDestOverride": "Hedef geçersiz kılma",
+      "changeIdLabel": "Gelen Kimliği (tag)",
+      "changeIdDesc": "Yalnızca bilgi amaçlıdır: yalnızca mevcut kimlik için yerel panel şablonu başvurularını kontrol eder (uzak düğüm etiketleri kontrol edilmez). Kaydetme işlemi normal düzenleyiciyi kullanır ve bu önizlemeye takılmaz.",
+      "changeIdRenameWarning": "Gelen kimliğini değiştirmek atomik değildir: aktif trafik kesilebilir, gelen trafik muhasebesi etkilenebilir, dolu bir kimlik kaydedilirken otomatik üretilen bir kimlikle değiştirilebilir ve yönlendirme/loopback başvuru güncellemeleri başarısız olabilir. Uzak düğüm etiketleri kontrol edilmez; aktif trafik sırasında yeniden adlandırmaktan kaçının.",
+      "changeIdValid": "Yeni kimlik bu panelde kullanılabilir görünüyor.",
+      "changeIdUnchanged": "Kimlik değişmedi.",
+      "changeIdAuto": "Kaydederken otomatik kimlik oluşturmak için boş bırakın.",
+      "changeIdInvalid": "Yeni kimlik kullanılamayabilir: {reason}.",
+      "changeIdRoutingRefs": "{count} yerel yönlendirme kuralı şu anda bu kimliğe başvuruyor.",
+      "changeIdLoopbackRefs": "{count} yerel loopback çıkışı şu anda bu kimliğe başvuruyor.",
+      "changeIdReasonTooLong": "{max} UTF-8 baytını aşıyor",
+      "changeIdReasonInUse": "başka bir gelen kuralı veya Xray şablonu tarafından zaten kullanılıyor",
+      "changeIdCheckFailed": "Yeni kimlik kontrol edilemedi: {reason}",
       "advancedTitle": "Gelişmiş Ayarlar",
       "realityWatch": {
         "title": "REALITY'yi çalışır tut",
@@ -1249,6 +1262,7 @@
     },
     "nodes": {
       "configSyncPending": "Yapılandırma eşitlemesi bekliyor",
+      "configSyncPaused": "Yapılandırma eşitlemesi duraklatıldı",
       "restartXray": "Xray yeniden başlat",
       "restartPanel": "Paneli yeniden başlat",
       "restartConfirmTitle": "{name} yeniden başlatılsın mı?",
@@ -2306,6 +2320,9 @@
         "targetStrategy": "Hedef Stratejisi",
         "modeRealDelay": "Gerçek gecikme",
         "testModeTooltip": "TCP: hızlı sadece arama (dial-only) testi. HTTP: Xray üzerinden tam istek. Gerçek gecikme: bağlantı kurulumu dahil toplam süre.",
+        "bulkDelete": "Seçilenleri sil",
+        "bulkDeleteTitle": "{count} giden bağlantı silinsin mi?",
+        "bulkDeleteStale": "Giden bağlantı listesi değişti. Seçimi gözden geçirip yeniden onaylayın.",
         "testAll": "Tümünü Test Et",
         "httpStatus": "HTTP durumu",
         "breakdownConnect": "Proxy bağlantısı",
@@ -2756,7 +2773,9 @@
         "badTag": "Geçersiz etiket",
         "badVlessRoute": "0 ile 65535 arasında tek bir sayı girin"
       },
-      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin"
+      "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin",
+      "dialerProxyPlaceholder": "İstemci tarafındaki outbound etiketini girin",
+      "dialerProxyHint": "İstemcinin son yapılandırmasındaki outbound etiketini aynen girin. Panel bu outbound'u oluşturmaz veya doğrulamaz. Değeri kaldırmak için boş bırakın. Desteklenmeyen abonelik biçimleri veya protokoller bu seçeneği içermeyebilir."
     },
     "sponsors": {
       "title": "Sponsorlar",

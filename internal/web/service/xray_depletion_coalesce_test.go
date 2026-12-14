@@ -20,9 +20,11 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
+	statsService "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
 )
 
 func setupDepletionCoreFixture(t *testing.T, email string) (*model.Inbound, *xray.Process) {
@@ -554,6 +556,182 @@ func TestDepletionStrictRequestWaitsForDisabledConfig(t *testing.T) {
 	}
 }
 
+func TestDepletionStrictMixedActiveAndInactiveBatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const disabledEmail = "mixed-disabled@test"
+	const activeEmail = "mixed-still-active@test"
+	inbound, _ := setupDepletionCoreFixture(t, disabledEmail)
+	both := []model.Client{
+		{Email: disabledEmail, Enable: true, ID: "00000000-0000-4000-8000-000000000011"},
+		{Email: activeEmail, Enable: true, ID: "00000000-0000-4000-8000-000000000012"},
+	}
+	inbound.Settings = clientsSettings(t, both)
+	if err := database.GetDB().Model(inbound).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(nil, inbound.Id, both); err != nil {
+		t.Fatal(err)
+	}
+	svc := &XrayService{}
+	if err := svc.RestartXray(true); err != nil {
+		t.Fatalf("restart core with both clients: %v", err)
+	}
+	previous := XrayProcess()
+
+	// Disable only the first client; strict cutoff must drop its sessions yet stay pending.
+	both[0].Enable = false
+	inbound.Settings = clientsSettings(t, both)
+	if err := database.GetDB().Model(inbound).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", disabledEmail).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.dropDepletedSessions([]string{disabledEmail, activeEmail}, true); !errors.Is(err, ErrDepletionDesiredStatePending) {
+		t.Fatalf("mixed batch err = %v, want ErrDepletionDesiredStatePending", err)
+	}
+	mid := XrayProcess()
+	if mid == previous || previous.IsRunning() || !mid.IsRunning() {
+		t.Fatal("mixed batch did not drop sessions for the already-disabled client")
+	}
+
+	// Disable the second client; cutoff now drops its sessions and confirms the batch.
+	both[1].Enable = false
+	inbound.Settings = clientsSettings(t, both)
+	if err := database.GetDB().Model(inbound).Update("settings", inbound.Settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("email = ?", activeEmail).Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.dropDepletedSessions([]string{disabledEmail, activeEmail}, true); err != nil {
+		t.Fatalf("converged mixed batch err = %v", err)
+	}
+	after := XrayProcess()
+	if after == mid || mid.IsRunning() || !after.IsRunning() {
+		t.Fatal("converged mixed batch did not drop sessions for the newly disabled client")
+	}
+	if err := svc.dropDepletedSessions([]string{disabledEmail, activeEmail}, true); err != nil || XrayProcess() != after {
+		t.Fatalf("idempotent replay replaced core or failed: %v", err)
+	}
+}
+
+func TestDepletionCancellationDuringStartedReplacementCompletesSafely(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "cancel-mid-replace@test"
+	inbound, previous := setupDepletionCoreFixture(t, email)
+	disableClientInInbound(t, inbound, email)
+
+	reqCtx, cancelReq := context.WithCancel(t.Context())
+	var stoppedOld atomic.Bool
+	svc := &XrayService{stopCore: func(proc *xray.Process) error {
+		// Client disconnects once irreversible core replacement has started.
+		cancelReq()
+		stoppedOld.Store(true)
+		return proc.Stop()
+	}}
+	if err := svc.dropDepletedSessionsContext(reqCtx, []string{email}, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller err = %v, want context.Canceled (never acknowledge canceled caller)", err)
+	}
+	if !stoppedOld.Load() {
+		t.Fatal("stopCore was not invoked")
+	}
+	after := XrayProcess()
+	if after == previous || previous.IsRunning() || after == nil || !after.IsRunning() {
+		t.Fatal("replacement did not complete safely after client disconnect")
+	}
+	if remoteDepletionInFlight.Load() {
+		t.Fatal("admission leaked after mid-replacement cancellation")
+	}
+	// Master replay after lost acknowledgement must succeed idempotently without a second restart.
+	if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil || XrayProcess() != after {
+		t.Fatalf("idempotent replay after lost ack failed or restarted core: %v", err)
+	}
+}
+
+func TestDepletionSlowAdmittedReceiverReplacesCoreAfterCallerTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	for _, tc := range []struct {
+		name            string
+		requireInactive bool
+	}{
+		{name: "modern_strict", requireInactive: true},
+		{name: "legacy_client_depletion", requireInactive: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const email = "slow-cutoff-real@test"
+			inbound, previous := setupDepletionCoreFixture(t, email)
+			disableClientInInbound(t, inbound, email)
+
+			db := database.GetDB()
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var once sync.Once
+			const hook = "test:slow_get_xray_config_barrier"
+			if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == "inbounds" && remoteDepletionInFlight.Load() {
+					once.Do(func() {
+						close(entered)
+						<-release
+					})
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+				_ = db.Callback().Query().Remove(hook)
+			})
+
+			svc := &XrayService{}
+			shortCtx, cancelShort := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancelShort()
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- svc.dropDepletedSessionsContext(shortCtx, []string{email}, tc.requireInactive)
+			}()
+			<-entered
+			<-shortCtx.Done()
+
+			// Concurrent retry while admitted op is still working must fail fast without queuing.
+			if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); !errors.Is(err, ErrDepletionReceiverBusy) {
+				t.Fatalf("concurrent cutoff err = %v, want ErrDepletionReceiverBusy", err)
+			}
+
+			// Release barrier: admitted op completes core replacement despite expired caller context.
+			close(release)
+			if err := <-errCh; !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expired caller err = %v, want context.DeadlineExceeded", err)
+			}
+			after := XrayProcess()
+			if after == previous || previous.IsRunning() || after == nil || !after.IsRunning() {
+				t.Fatal("slow admitted receiver failed to replace core and cut depleted session after caller timeout")
+			}
+			if remoteDepletionInFlight.Load() {
+				t.Fatal("remoteDepletionInFlight remained set after slow completion")
+			}
+
+			// Subsequent strict retry confirms immediately without a second core replacement.
+			if err := svc.dropDepletedSessionsContext(t.Context(), []string{email}, true); err != nil {
+				t.Fatalf("post-cutoff strict retry err = %v", err)
+			}
+			if XrayProcess() != after {
+				t.Fatal("strict retry unnecessarily replaced already-converged core")
+			}
+		})
+	}
+}
+
 type lostDepletionAddReply struct {
 	command.UnimplementedHandlerServiceServer
 	added   chan string
@@ -587,6 +765,17 @@ func TestDepletionCutoffAfterWholeInboundAdd(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			const email = "added-inbound@test"
 			const rejectedEmail = "rejected-inbound@test"
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := grpc.NewServer()
+			handler := &depletionInboundAddCore{lostReply: mode != "hot-partial", added: make(chan string, 1)}
+			command.RegisterHandlerServiceServer(core, handler)
+			statsService.RegisterStatsServiceServer(core, fakeProbeStatsServer{})
+			go func() { _ = core.Serve(listener) }()
+			t.Cleanup(core.Stop)
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
 			_, previous := setupDepletionCoreFixture(t, "existing@test")
 			before := previous.GetConfig()
 
@@ -611,22 +800,11 @@ func TestDepletionCutoffAfterWholeInboundAdd(t *testing.T) {
 			if err := (&ClientService{}).SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
 				t.Fatal(err)
 			}
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			core := grpc.NewServer()
-			handler := &depletionInboundAddCore{lostReply: mode != "hot-partial", added: make(chan string, 1)}
-			command.RegisterHandlerServiceServer(core, handler)
-			go func() { _ = core.Serve(listener) }()
-			t.Cleanup(core.Stop)
-			port := listener.Addr().(*net.TCPAddr).Port
+			port := previous.GetAPIPort()
 			svc := &XrayService{}
 			wantCode, wantCalls := codes.InvalidArgument, int32(2)
 			if mode == "runtime-retry" {
-				deps := svc.LocalRuntimeDeps()
-				deps.APIPort = func() int { return port }
-				err = noderuntime.NewLocal(deps).AddInbound(t.Context(), inbound)
+				err = noderuntime.NewLocal(svc.LocalRuntimeDeps()).AddInbound(t.Context(), inbound)
 			} else {
 				var api xray.XrayAPI
 				if err := api.Init(port); err != nil {
@@ -720,24 +898,24 @@ func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			const email = "ambiguous-add@test"
 			const clientID = "00000000-0000-4000-8000-000000000012"
-			inbound, previous := setupDepletionCoreFixture(t, "existing@test")
-			if previous.HasServedInactiveEmail(nil, []string{email}) {
-				t.Fatal("test client must not be in the initial roster")
-			}
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			core := grpc.NewServer()
 			handler := &lostDepletionAddReply{added: make(chan string, 2), partial: mode == "wireguard-partial"}
 			command.RegisterHandlerServiceServer(core, handler)
+			statsService.RegisterStatsServiceServer(core, fakeProbeStatsServer{})
 			go func() { _ = core.Serve(listener) }()
 			t.Cleanup(core.Stop)
-			port := listener.Addr().(*net.TCPAddr).Port
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+			inbound, previous := setupDepletionCoreFixture(t, "existing@test")
+			if previous.HasServedInactiveEmail(nil, []string{email}) {
+				t.Fatal("test client must not be in the initial roster")
+			}
+			port := previous.GetAPIPort()
 			svc := &XrayService{}
-			deps := svc.LocalRuntimeDeps()
-			deps.APIPort = func() int { return port }
-			local := noderuntime.NewLocal(deps)
+			local := noderuntime.NewLocal(svc.LocalRuntimeDeps())
 			user := map[string]any{"email": email, "id": clientID}
 			wantCode := codes.Unavailable
 			switch mode {
@@ -795,6 +973,132 @@ func TestDepletionCutoffAfterCommittedAddLostReply(t *testing.T) {
 			}
 			if err := svc.dropDepletedSessions([]string{email}, true); err != nil || XrayProcess() != replacement {
 				t.Fatalf("replayed verified cutoff replaced the core: %v", err)
+			}
+		})
+	}
+}
+
+func TestTrafficRemovalReconcilesOnlyConfirmedAbsence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	const email = "traffic-absent@test"
+	for _, code := range []codes.Code{codes.Unknown, codes.Unavailable} {
+		t.Run(code.String(), func(t *testing.T) {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+				if _, ok := req.(*statsService.SysStatsRequest); ok {
+					return &statsService.SysStatsResponse{}, nil
+				}
+				if _, ok := req.(*command.AlterInboundRequest); !ok {
+					return nil, status.Error(codes.InvalidArgument, "unexpected RPC")
+				}
+				return nil, status.Error(code, "user not found")
+			}))
+			command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+			statsService.RegisterStatsServiceServer(core, statsService.UnimplementedStatsServiceServer{})
+			go func() { _ = core.Serve(listener) }()
+			t.Cleanup(core.Stop)
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+			inbound, process := setupDepletionCoreFixture(t, email)
+			manager := noderuntime.GetManager()
+			noderuntime.SetManager(noderuntime.NewManager((&XrayService{}).LocalRuntimeDeps()))
+			t.Cleanup(func() { noderuntime.SetManager(manager) })
+			original := process.GetConfig()
+			desired := *original
+			desired.InboundConfigs = slices.Clone(original.InboundConfigs)
+			for i := range desired.InboundConfigs {
+				if desired.InboundConfigs[i].Tag == inbound.Tag {
+					desired.InboundConfigs[i].Settings = []byte(`{"clients":[],"decryption":"none"}`)
+				}
+			}
+			batch := &trafficMutationBatch{localPlans: []trafficLocalApplyPlan{{
+				action: trafficRemoveUser, inbound: *inbound, email: email,
+			}}}
+			restart := (&InboundService{}).applyTrafficMutationBatch(batch)
+			lost, _ := process.AuthorizationLoss(&desired, false)
+			ambiguous := code == codes.Unavailable
+			if restart != ambiguous || lost != ambiguous || (process.GetConfig() == original) != ambiguous {
+				t.Fatalf("restart=%t lost=%t snapshot unchanged=%t, ambiguous=%t",
+					restart, lost, process.GetConfig() == original, ambiguous)
+			}
+			if !ambiguous {
+				if lost, _ := process.AuthorizationLoss(process.GetConfig(), true); lost {
+					t.Fatal("confirmed absence left a stale grant on an unchanged snapshot")
+				}
+			}
+			if !process.HasServedInactiveEmail(nil, []string{email}) {
+				t.Fatal("removal must preserve the evidence for a separate session cutoff")
+			}
+		})
+	}
+}
+
+func TestTrafficDisableReconcilesOnlyConfirmedHandlerAbsence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	for _, tc := range []struct {
+		name        string
+		code        codes.Code
+		message     string
+		wantRestart bool
+	}{
+		{"successful removal", codes.OK, "", false},
+		{"confirmed unknown", codes.Unknown, "not enough information for making a decision", false},
+		{"unavailable with absence text", codes.Unavailable, "not enough information for making a decision", true},
+		{"unknown not-found text", codes.Unknown, "handler not found", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+				if _, ok := req.(*statsService.SysStatsRequest); ok {
+					return &statsService.SysStatsResponse{}, nil
+				}
+				if _, ok := req.(*command.RemoveInboundRequest); !ok {
+					return nil, status.Error(codes.InvalidArgument, "unexpected RPC")
+				}
+				if tc.code == codes.OK {
+					return &command.RemoveInboundResponse{}, nil
+				}
+				return nil, status.Error(tc.code, tc.message)
+			}))
+			command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
+			statsService.RegisterStatsServiceServer(core, statsService.UnimplementedStatsServiceServer{})
+			go func() { _ = core.Serve(listener) }()
+			t.Cleanup(core.Stop)
+			t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+			inbound, process := setupDepletionCoreFixture(t, "handler-absent@test")
+			manager := noderuntime.GetManager()
+			noderuntime.SetManager(noderuntime.NewManager((&XrayService{}).LocalRuntimeDeps()))
+			t.Cleanup(func() { noderuntime.SetManager(manager) })
+
+			other := liveTestInbound(t)
+			process.PutInbound(other.GenXrayInboundConfig())
+			desired := *process.GetConfig()
+			desired.InboundConfigs = slices.DeleteFunc(slices.Clone(desired.InboundConfigs), func(row xray.InboundConfig) bool {
+				return row.Tag == inbound.Tag
+			})
+			batch := &trafficMutationBatch{localPlans: []trafficLocalApplyPlan{{
+				action: trafficDisableInbound, inbound: *inbound,
+			}}}
+			if restart := (&InboundService{}).applyTrafficMutationBatch(batch); restart != tc.wantRestart {
+				t.Fatalf("restart = %t, want %t for %s %q", restart, tc.wantRestart, tc.code, tc.message)
+			}
+			if got := hasSnapshotInbound(process.GetConfig(), inbound.Tag); got != tc.wantRestart {
+				t.Fatalf("target remains in applied snapshot = %t, want %t", got, tc.wantRestart)
+			}
+			if !hasSnapshotInbound(process.GetConfig(), other.Tag) {
+				t.Fatal("removal changed an unrelated handler")
+			}
+			if lost, _ := process.AuthorizationLoss(&desired, false); lost != tc.wantRestart {
+				t.Fatalf("target still authorized = %t, want %t", lost, tc.wantRestart)
 			}
 		})
 	}

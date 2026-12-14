@@ -742,6 +742,17 @@ export interface GenShadowsocksLinkInput {
   externalProxy?: ExternalProxyEntry | null;
 }
 
+// Match encoding/json's Unicode case-folded field lookup; an inactive REALITY
+// block with ordinary security is still a valid legacy ss link.
+const SECURITY_FIELD = /^security$/iu;
+
+function hasShadowsocksRealityStream(stream: Record<string, unknown>): boolean {
+  return Object.entries(stream).some(
+    ([key, value]) =>
+      SECURITY_FIELD.test(key) && typeof value === 'string' && value.toLowerCase() === 'reality',
+  );
+}
+
 // Shadowsocks share link: base64(method:clientPw) for legacy SS, and
 // percent-encoded method:serverPw:clientPw for 2022-blake3 (SIP022).
 export function genShadowsocksLink(input: GenShadowsocksLinkInput): string {
@@ -761,6 +772,8 @@ export function genShadowsocksLink(input: GenShadowsocksLinkInput): string {
   const settings = inbound.settings;
 
   const security = forceTls === 'same' ? stream.security : forceTls;
+  // No supported ss:// client imports REALITY; never emit a plaintext downgrade.
+  if (hasShadowsocksRealityStream(stream as unknown as Record<string, unknown>)) return '';
   const params = new URLSearchParams();
   params.set('type', stream.network ?? 'tcp');
 

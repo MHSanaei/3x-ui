@@ -9,6 +9,7 @@ import { MemoryRouter } from 'react-router';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { SizeFormatter } from '@/utils';
 import faIR from '../../../../internal/web/translation/fa-IR.json';
+import ruRU from '../../../../internal/web/translation/ru-RU.json';
 import ClientsPage from './ClientsPage';
 
 const api = '/panel/api/clients';
@@ -306,7 +307,7 @@ async function assertTableFitsWithoutOverflow(canvasElement: HTMLElement) {
   const actionButtons = Array.from(
     firstRow!.querySelectorAll<HTMLElement>('td:nth-child(2) button'),
   );
-  expect(actionButtons).toHaveLength(5);
+  expect(actionButtons).toHaveLength(6);
   for (const btn of actionButtons) {
     const rect = btn.getBoundingClientRect();
     expect(rect.left).toBeGreaterThanOrEqual(contentRect.left - 1);
@@ -370,6 +371,36 @@ export const DesktopLayoutFitCollapsed1536: Story = {
   },
 };
 
+// Russian carries the longest Enabled, Online and Duration labels of the panel's languages;
+// the lang cookie makes the relative expiry ("через 25 дней") Russian too, as in the panel.
+export const DesktopLayoutFitCollapsed1536Russian: Story = {
+  parameters: { a11y: { disable: true } },
+  render: () => <Fixture width={1536} />,
+  beforeEach: async () => {
+    const cleanupApi = mockWorstCaseClientsApi(false);
+    const originalLng = i18next.language;
+    const originalCookie = document.cookie.match(/(?:^|; )lang=([^;]*)/)?.[1];
+    if (!i18next.hasResourceBundle('ru-RU', 'translation')) {
+      i18next.addResourceBundle('ru-RU', 'translation', ruRU, true, true);
+    }
+    document.cookie = 'lang=ru-RU; path=/';
+    await i18next.changeLanguage('ru-RU');
+    return async () => {
+      await i18next.changeLanguage(originalLng);
+      document.cookie = originalCookie
+        ? `lang=${originalCookie}; path=/`
+        : 'lang=; path=/; max-age=0';
+      cleanupApi();
+    };
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    await expect(canvas.getByText(/^через \d+ дн/)).toBeVisible();
+    await assertTableFitsWithoutOverflow(canvasElement);
+  },
+};
+
 export const DesktopLayoutFitRTL: Story = {
   parameters: { a11y: { disable: true } },
   render: () => <Fixture width={1920} rtl />,
@@ -389,5 +420,28 @@ export const DesktopLayoutFitRTL: Story = {
     const canvas = within(canvasElement);
     await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
     await assertTableFitsWithoutOverflow(canvasElement);
+  },
+};
+
+export const MobileCloneMenu: Story = {
+  parameters: {
+    a11y: { context: '.ant-dropdown-menu' },
+    layout: 'fullscreen',
+    viewport: {
+      options: { mobile390: { name: 'Mobile 390', styles: { width: '390px', height: '844px' } } },
+    },
+  },
+  globals: { viewport: { value: 'mobile390', isRotated: false } },
+  beforeEach: () => mockWorstCaseClientsApi(false),
+  play: async ({ canvasElement, userEvent }) => {
+    const canvas = within(canvasElement);
+    const email = await canvas.findByText(WORST_CASE_CLIENTS[0]!.email);
+    const card = email.closest<HTMLElement>('.client-card');
+    expect(card).not.toBeNull();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth + 1);
+    await userEvent.click(within(card!).getByRole('button', { name: /^more$/i }));
+    const body = within(canvasElement.ownerDocument.body);
+    const clone = await body.findByRole('menuitem', { name: 'Clone' });
+    await waitFor(() => expect(clone).toBeVisible());
   },
 };

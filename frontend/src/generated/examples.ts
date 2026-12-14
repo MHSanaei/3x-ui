@@ -1405,6 +1405,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "udpSupported": false,
     "up": 0
   },
+  "InboundTagChangeCheck": {
+    "loopbackRefs": 1,
+    "reason": "",
+    "routingRefs": 2,
+    "unchanged": false,
+    "valid": true
+  },
   "InboundTrafficSummary": {
     "down": 2097152,
     "enable": true,
@@ -1677,6 +1684,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "onlineTree": {},
     "revision": "0000000000000000000000000000000000000000000000000000000000000001",
     "structure": null,
+    "structureRevision": "",
     "version": 1
   },
   "NodeView": {

@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "أهلا",
       "title": "أهلاً وسهلاً",
       "loginAgain": "انتهت صلاحية الجلسة، سجل دخول تاني",
       "toasts": {
@@ -711,6 +710,8 @@
         "scanRescan": "إعادة الفحص",
         "spiderX": "SpiderX",
         "spiderXHint": "بذرة لكل عميل — تشتق اللوحة مسار spx فريدًا لكل عميل منها؛ أعد التوليد لتدوير مسارات الجميع",
+        "shadowsocksRealityTcpOnly": "يتطلب Shadowsocks REALITY أن تكون شبكة Shadowsocks TCP فقط. لا يحمي REALITY حركة UDP الأصلية.",
+        "shadowsocksRealityJsonOnly": "يُوزَّع Shadowsocks REALITY عبر اشتراك Xray JSON فقط. تُحذف روابط ss:// ورموز QR وClash/Mihomo وغيرها من تصديرات URI هذا الـ inbound بدلاً من خفض الحماية.",
         "getNewCert": "احصل على شهادة جديدة",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +851,18 @@
         "peerNumberConfig": "تكوين Peer {n}"
       },
       "sniffingDestOverride": "تجاوز الوجهة",
+      "changeIdLabel": "معرّف الإدخال (tag)",
+      "changeIdDesc": "استشاري فقط: يفحص مراجع قالب اللوحة المحلي للمعرّف الحالي فقط (لا يتم فحص وسوم العقد البعيدة). يستخدم الحفظ محرر الإدخال العادي ولا يتوقف على هذه المعاينة.",
+      "changeIdRenameWarning": "تغيير معرّف الإدخال ليس ذريًا: قد ينقطع الاتصال النشط، وقد يتأثر احتساب حركة الإدخال، وقد يُستبدل المعرّف المستخدم بمعرّف مُولَّد تلقائيًا عند الحفظ، وقد يفشل تحديث مراجع التوجيه/loopback. لا يتم فحص وسوم العقد البعيدة؛ تجنب إعادة التسمية أثناء وجود حركة نشطة.",
+      "changeIdValid": "يبدو أن المعرّف الجديد متاح على هذه اللوحة.",
+      "changeIdUnchanged": "لم يتغير المعرّف.",
+      "changeIdAuto": "اتركه فارغًا لتوليد معرّف تلقائيًا عند الحفظ.",
+      "changeIdInvalid": "قد لا يكون المعرّف الجديد صالحًا للاستخدام: {reason}.",
+      "changeIdRoutingRefs": "يشير {count} من قواعد التوجيه المحلية حاليًا إلى هذا المعرّف.",
+      "changeIdLoopbackRefs": "يشير {count} من مخارج loopback المحلية حاليًا إلى هذا المعرّف.",
+      "changeIdReasonTooLong": "يتجاوز {max} بايت UTF-8",
+      "changeIdReasonInUse": "مستخدم بالفعل من قِبل إدخال آخر أو قالب Xray",
+      "changeIdCheckFailed": "تعذّر فحص المعرّف الجديد: {reason}",
       "advancedTitle": "الإعدادات المتقدمة",
       "realityWatch": {
         "title": "إبقاء REALITY يعمل",
@@ -1249,6 +1262,7 @@
     },
     "nodes": {
       "configSyncPending": "مزامنة الإعدادات معلّقة",
+      "configSyncPaused": "مزامنة الإعدادات متوقفة مؤقتًا",
       "restartXray": "إعادة تشغيل Xray",
       "restartPanel": "إعادة تشغيل اللوحة",
       "restartConfirmTitle": "إعادة تشغيل {name}؟",
@@ -2306,6 +2320,9 @@
         "targetStrategy": "استراتيجية الوجهة",
         "modeRealDelay": "التأخير الفعلي",
         "testModeTooltip": "TCP: فحص dial سريع. HTTP: طلب كامل عبر xray. التأخير الفعلي: الوقت الكامل شاملاً إنشاء الاتصال.",
+        "bulkDelete": "حذف المحدد",
+        "bulkDeleteTitle": "حذف {count} من المخرجات؟",
+        "bulkDeleteStale": "تغيّرت قائمة المخرجات. راجع التحديد وأكّد مرة أخرى.",
         "testAll": "اختبار الكل",
         "httpStatus": "حالة HTTP",
         "breakdownConnect": "اتصال البروكسي",
@@ -2756,7 +2773,9 @@
         "badTag": "وسم غير صالح",
         "badVlessRoute": "أدخل رقماً واحداً بين 0 و65535"
       },
-      "dragToReorder": "اسحب لتغيير ترتيب {name}"
+      "dragToReorder": "اسحب لتغيير ترتيب {name}",
+      "dialerProxyPlaceholder": "أدخل وسم Outbound على جهة العميل",
+      "dialerProxyHint": "أدخل وسم Outbound كما يظهر في التهيئة النهائية للعميل. لا تنشئ اللوحة هذا المسار الصادر ولا تتحقق منه. اترك الحقل فارغًا لإلغاء تعيينه. قد لا تدعم بعض صيغ الاشتراك أو البروتوكولات هذا الخيار."
     },
     "sponsors": {
       "title": "الرعاة",

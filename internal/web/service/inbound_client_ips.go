@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -79,20 +82,10 @@ func mergeClientIpEntries(old, incoming []model.ClientIpEntry, cutoff int64) []m
 
 // MergeInboundClientIps unions remote observations without losing concurrent scanner writes.
 func (s *InboundService) MergeInboundClientIps(incomingIps []model.InboundClientIps) error {
-	return mergeInboundClientIps(database.GetDB(), nil, incomingIps)
+	return mergeInboundClientIps(database.GetDB(), nil, nil, incomingIps)
 }
 
-func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []model.InboundClientIps) error {
-	var currentIps []model.InboundClientIps
-	if err := db.Model(&model.InboundClientIps{}).Find(&currentIps).Error; err != nil {
-		return err
-	}
-
-	currentMap := make(map[string]*model.InboundClientIps, len(currentIps))
-	for i := range currentIps {
-		currentMap[currentIps[i].ClientEmail] = &currentIps[i]
-	}
-
+func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, scope *flatNodeIPScope, incomingIps []model.InboundClientIps) error {
 	now := time.Now().Unix()
 	cutoff := now - clientIpStaleAfterSeconds
 
@@ -100,6 +93,31 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []mode
 	sort.Slice(incomingIps, func(i, j int) bool {
 		return incomingIps[i].ClientEmail < incomingIps[j].ClientEmail
 	})
+	var emails []string
+	currentMap := make(map[string]*model.InboundClientIps)
+	if scope == nil {
+		var rows []model.InboundClientIps
+		if err := db.Find(&rows).Error; err != nil {
+			return err
+		}
+		for i := range rows {
+			currentMap[rows[i].ClientEmail] = &rows[i]
+		}
+	} else {
+		for _, row := range incomingIps {
+			emails = append(emails, row.ClientEmail)
+		}
+		emails = slices.Compact(emails)
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			var rows []model.InboundClientIps
+			if err := db.Where("client_email IN ?", batch).Find(&rows).Error; err != nil {
+				return err
+			}
+			for i := range rows {
+				currentMap[rows[i].ClientEmail] = &rows[i]
+			}
+		}
+	}
 
 	tx := db.Begin()
 	if tx.Error != nil {
@@ -116,9 +134,18 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []mode
 			tx.Rollback()
 		}
 	}()
+	var eligible map[string]bool
+	if scope != nil {
+		var err error
+		eligible, err = scope.qualify(tx, emails, currentMap)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
 
 	for _, incoming := range incomingIps {
-		if incoming.ClientEmail == "" || incoming.Ips == "" {
+		if incoming.ClientEmail == "" || incoming.Ips == "" || (scope != nil && !eligible[incoming.ClientEmail]) {
 			continue
 		}
 
@@ -149,7 +176,7 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []mode
 			}
 			current = &model.InboundClientIps{}
 			if err := tx.Where("client_email = ?", incoming.ClientEmail).First(current).Error; err != nil {
-				if reporter != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+				if scope != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 					continue
 				}
 				tx.Rollback()
@@ -160,10 +187,10 @@ func mergeInboundClientIps(db *gorm.DB, reporter *model.Node, incomingIps []mode
 
 		// check_client_ip_job rewrites this blob too; an unconditional Update loses
 		// whichever writer commits second and its remote IPs with it (#6587).
-		err := mergeExistingClientIps(tx, current, incomingEntries, cutoff, reporter != nil)
+		err := mergeExistingClientIps(tx, current, incomingEntries, cutoff, scope != nil)
 		// The observation belongs to the email in the report. A concurrent
 		// delete or rename can remove it while the poll waits for the row.
-		if reporter != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+		if scope != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 			continue
 		}
 		if err != nil {
@@ -375,41 +402,100 @@ func (s *InboundService) PruneStaleClientIps() error {
 	return pruneStaleNodeClientIps(cutoff)
 }
 
-// nodeAttachedEmails is every client linked to one of the node's inbounds here: what a
-// node reports about any other client (online state, source IPs) is not its to report.
-func nodeAttachedEmails(db *gorm.DB, nodeID int) (map[string]struct{}, error) {
-	var emails []string
-	err := db.Table("clients").
-		Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
-		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
-		Where("inbounds.node_id = ?", nodeID).
-		Distinct().Pluck("clients.email", &emails).Error
+func isPostgresText(s string) bool {
+	return strings.IndexByte(s, 0) < 0 && utf8.ValidString(s)
+}
+
+// nodeAttachedEmailSubset checks exact reported identities in one statement.
+func nodeAttachedEmailSubset(db *gorm.DB, nodeID int, candidates []string) (map[string]struct{}, error) {
+	if len(candidates) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	postgres := db.Name() == database.DialectPostgres
+	wanted := make(map[string]struct{}, len(candidates))
+	binarySQLite := false
+	for _, email := range candidates {
+		if !isPostgresText(email) {
+			// PostgreSQL text cannot contain these bytes; SQLite may already store them.
+			if postgres {
+				continue
+			}
+			binarySQLite = true
+		}
+		wanted[email] = struct{}{}
+	}
+	if len(wanted) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	emails := make([]string, 0, len(wanted))
+	for email := range wanted {
+		if binarySQLite {
+			email = hex.EncodeToString([]byte(email))
+		}
+		emails = append(emails, email)
+	}
+	encoded, err := json.Marshal(emails)
+	if err != nil {
+		return nil, err
+	}
+	source := "SELECT value FROM json_each(?)"
+	switch {
+	case postgres:
+		source = "SELECT value FROM json_array_elements_text(CAST(? AS json))"
+	case binarySQLite:
+		source = "SELECT CAST(unhex(value) AS TEXT) FROM json_each(?)"
+	}
+	emails = emails[:0]
+	err = db.Table("clients").
+		Where("clients.email IN ("+source+")", string(encoded)).
+		Where(`EXISTS (
+			SELECT 1 FROM client_inbounds
+			JOIN inbounds ON inbounds.id = client_inbounds.inbound_id
+			WHERE client_inbounds.client_id = clients.id AND inbounds.node_id = ?
+		)`, nodeID).
+		Pluck("clients.email", &emails).Error
+	if err != nil {
+		return nil, err
+	}
 	attached := make(map[string]struct{}, len(emails))
 	for _, email := range emails {
-		attached[email] = struct{}{}
+		if _, exact := wanted[email]; exact {
+			attached[email] = struct{}{}
+		}
 	}
-	return attached, err
+	return attached, nil
 }
 
 // MergeNodeClientIps merges one node's flat client-IP report, cut to the node's clients.
 func (s *InboundService) MergeNodeClientIps(nodeID int, rows []model.InboundClientIps) error {
-	return mergeNodeClientIps(database.GetDB(), nil, nodeID, rows)
+	return mergeNodeClientIps(context.Background(), nil, nodeID, rows)
 }
 
 // MergePolledNodeClientIps preserves the flat union with an online reporter fence.
 func (s *InboundService) MergePolledNodeClientIps(ctx context.Context, node *model.Node, rows []model.InboundClientIps) error {
-	return mergeNodeClientIps(database.GetDB().WithContext(ctx), node, node.Id, rows)
+	return mergeNodeClientIps(ctx, node, node.Id, rows)
 }
 
-func mergeNodeClientIps(db *gorm.DB, reporter *model.Node, nodeID int, rows []model.InboundClientIps) error {
-	attached, err := nodeAttachedEmails(db, nodeID)
+func mergeNodeClientIps(ctx context.Context, reporter *model.Node, nodeID int, rows []model.InboundClientIps) error {
+	end, allowed := BeginDatabaseWork()
+	if !allowed {
+		return ErrDatabaseRestoring
+	}
+	defer end()
+	db := database.GetDB().WithContext(ctx)
+	emails := make([]string, 0, len(rows))
+	for _, row := range rows {
+		emails = append(emails, row.ClientEmail)
+	}
+	slices.Sort(emails)
+	bound, err := flatNodeIPBindings(db, nodeID, slices.Compact(emails), false)
 	if err != nil {
 		return err
 	}
 	now := time.Now().Unix()
 	kept := make([]model.InboundClientIps, 0, len(rows))
 	for _, row := range rows {
-		if _, ok := attached[row.ClientEmail]; !ok {
+		if len(bound[row.ClientEmail]) == 0 {
 			continue
 		}
 		var entries []model.ClientIpEntry
@@ -423,7 +509,103 @@ func mergeNodeClientIps(db *gorm.DB, reporter *model.Node, nodeID int, rows []mo
 	if len(kept) == 0 {
 		return nil
 	}
-	return mergeInboundClientIps(db, reporter, kept)
+	return mergeInboundClientIps(db, reporter, &flatNodeIPScope{nodeID: nodeID, bound: bound, lockReporter: reporter != nil}, kept)
+}
+
+type flatNodeIPMembership struct {
+	ClientID, InboundID int
+	Incarnation         string
+}
+
+type flatNodeIPScope struct {
+	nodeID       int
+	bound        map[string][]flatNodeIPMembership
+	lockReporter bool
+}
+
+func flatNodeIPBindings(db *gorm.DB, nodeID int, emails []string, lock bool) (map[string][]flatNodeIPMembership, error) {
+	bindings := make(map[string][]flatNodeIPMembership)
+	for _, batch := range chunkStrings(emails, sqlInChunk) {
+		var rows []struct {
+			Email      string
+			Membership flatNodeIPMembership `gorm:"embedded"`
+		}
+		q := db.Table("client_inbounds AS ci").
+			Select("c.email, ci.client_id, ci.inbound_id, ci.incarnation").
+			Joins("JOIN clients c ON c.id = ci.client_id").
+			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
+			Where("i.node_id = ? AND c.email IN ? AND ci.incarnation <> ''", nodeID, batch)
+		if lock && db.Name() == database.DialectPostgres {
+			q = q.Clauses(clause.Locking{
+				Strength: "KEY SHARE",
+				Table:    clause.Table{Name: "c, ci", Raw: true},
+				Options:  "SKIP LOCKED",
+			})
+		}
+		if err := q.Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			bindings[row.Email] = append(bindings[row.Email], row.Membership)
+		}
+	}
+	return bindings, nil
+}
+
+func (s *flatNodeIPScope) qualify(tx *gorm.DB, emails []string, previous map[string]*model.InboundClientIps) (map[string]bool, error) {
+	if tx.Name() == database.DialectPostgres {
+		// Keep the flat-row order used by deletes and renames. After any wait,
+		// take a fresh membership snapshot before any CAS.
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			if _, err := lockFlatClientIPRows(tx, batch); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var existing, missing []string
+	for _, email := range emails {
+		if previous[email] != nil {
+			existing = append(existing, email)
+		} else {
+			missing = append(missing, email)
+		}
+	}
+	current, err := flatNodeIPBindings(tx, s.nodeID, existing, false)
+	if err != nil {
+		return nil, err
+	}
+	lockMissing := len(missing) > 0
+	if lockMissing && s.lockReporter && tx.Name() == database.DialectPostgres {
+		// Try locking the node first so missing-row locks never invert with merges (#7534).
+		var lockedNodeID int
+		if err := tx.Model(&model.Node{}).Select("id").Where("id = ?", s.nodeID).
+			Clauses(clause.Locking{Strength: "SHARE", Options: "SKIP LOCKED"}).
+			Scan(&lockedNodeID).Error; err != nil {
+			return nil, err
+		}
+		lockMissing = lockedNodeID == s.nodeID
+	}
+	if lockMissing {
+		// An absent IP row cannot block a concurrent delete. Protect only insert
+		// candidates with parent and link locks, skipping in-flight mutations.
+		inserts, err := flatNodeIPBindings(tx, s.nodeID, missing, true)
+		if err != nil {
+			return nil, err
+		}
+		for email, links := range inserts {
+			current[email] = links
+		}
+	}
+	eligible := make(map[string]bool, len(current))
+	for email, links := range current {
+		for _, link := range links {
+			if slices.Contains(s.bound[email], link) {
+				eligible[email] = true
+				break
+			}
+		}
+	}
+	return eligible, nil
 }
 
 // clampClientIpEntries caps reported timestamps at now: a future-dated entry would never

@@ -19,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -106,7 +107,7 @@ func sqliteImportTestCore(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("XUI_BIN_FOLDER", bin)
 	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
-	stub := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'Xray 0.0.0 test'; exit 0; fi\nexec sleep 60\n"
+	stub := testxray.CoreScript("0.0.0", true)
 	if err := os.WriteFile(filepath.Join(bin, xray.GetBinaryName()), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}

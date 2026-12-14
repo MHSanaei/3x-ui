@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Xin chào",
       "title": "Chào mừng",
       "loginAgain": "Thời hạn đăng nhập đã hết. Vui lòng đăng nhập lại.",
       "toasts": {
@@ -762,6 +761,8 @@
         "scanRescan": "Quét lại",
         "spiderX": "SpiderX",
         "spiderXHint": "Hạt giống theo từng client — bảng điều khiển suy ra đường dẫn spx riêng cho mỗi client từ đó; tạo lại để xoay đường dẫn của tất cả",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY yêu cầu mạng Shadowsocks chỉ dùng TCP. UDP gốc không được REALITY bảo vệ.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY chỉ được phân phối qua đăng ký JSON của Xray. Các xuất ss://, QR, Clash/Mihomo và URI khác sẽ bỏ qua inbound này thay vì hạ cấp bảo vệ.",
         "getNewCert": "Lấy chứng chỉ mới",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +851,18 @@
         "peerNumberConfig": "Cấu hình Peer {n}"
       },
       "sniffingDestOverride": "Ghi đè đích",
+      "changeIdLabel": "ID Inbound (tag)",
+      "changeIdDesc": "Chỉ mang tính tham khảo: chỉ kiểm tra các tham chiếu mẫu cục bộ của bảng điều khiển đối với ID hiện tại (không kiểm tra tag trên node từ xa). Việc lưu dùng trình chỉnh sửa thông thường và không bị chặn bởi bản xem trước này.",
+      "changeIdRenameWarning": "Đổi ID inbound không phải thao tác nguyên tử: lưu lượng đang hoạt động có thể bị gián đoạn, thống kê lưu lượng inbound có thể bị ảnh hưởng, ID đã tồn tại có thể bị thay bằng ID tự động khi lưu và việc cập nhật tham chiếu định tuyến/loopback có thể thất bại. Tag của node từ xa không được kiểm tra; tránh đổi tên khi đang có lưu lượng hoạt động.",
+      "changeIdValid": "ID mới có vẻ khả dụng trên bảng điều khiển này.",
+      "changeIdUnchanged": "ID không thay đổi.",
+      "changeIdAuto": "Để trống để tự động tạo ID khi lưu.",
+      "changeIdInvalid": "ID mới có thể không dùng được: {reason}.",
+      "changeIdRoutingRefs": "{count} quy tắc định tuyến cục bộ hiện đang tham chiếu đến ID này.",
+      "changeIdLoopbackRefs": "{count} outbound loopback cục bộ hiện đang tham chiếu đến ID này.",
+      "changeIdReasonTooLong": "vượt quá {max} byte UTF-8",
+      "changeIdReasonInUse": "đã được inbound khác hoặc mẫu Xray sử dụng",
+      "changeIdCheckFailed": "Không thể kiểm tra ID mới: {reason}",
       "advancedTitle": "Cài đặt nâng cao",
       "realityWatch": {
         "title": "Giữ REALITY hoạt động",
@@ -1249,6 +1262,7 @@
     },
     "nodes": {
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
+      "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
       "restartXray": "Khởi động lại Xray",
       "restartPanel": "Khởi động lại bảng điều khiển",
       "restartConfirmTitle": "Khởi động lại {name}?",
@@ -2306,6 +2320,9 @@
         "targetStrategy": "Chiến lược đích",
         "modeRealDelay": "Độ trễ thực",
         "testModeTooltip": "TCP: probe dial nhanh. HTTP: yêu cầu đầy đủ qua xray. Độ trễ thực: tổng thời gian gồm cả thiết lập kết nối.",
+        "bulkDelete": "Xóa mục đã chọn",
+        "bulkDeleteTitle": "Xóa {count} outbound?",
+        "bulkDeleteStale": "Danh sách outbound đã thay đổi. Hãy xem lại lựa chọn và xác nhận lại.",
         "testAll": "Kiểm tra tất cả",
         "httpStatus": "Trạng thái HTTP",
         "breakdownConnect": "Kết nối proxy",
@@ -2756,7 +2773,9 @@
         "badTag": "Tag không hợp lệ",
         "badVlessRoute": "Nhập một số duy nhất từ 0 đến 65535"
       },
-      "dragToReorder": "Kéo để sắp xếp lại {name}"
+      "dragToReorder": "Kéo để sắp xếp lại {name}",
+      "dialerProxyPlaceholder": "Nhập thẻ outbound phía máy khách",
+      "dialerProxyHint": "Nhập chính xác thẻ outbound trong cấu hình cuối cùng của máy khách. Bảng điều khiển không tạo hoặc xác thực outbound này. Để trống để bỏ thiết lập. Định dạng đăng ký hoặc giao thức không được hỗ trợ có thể không mang theo tùy chọn này."
     },
     "sponsors": {
       "title": "Nhà tài trợ",
