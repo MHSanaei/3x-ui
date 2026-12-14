@@ -944,11 +944,12 @@ export function parseWireguardLink(link: string): Raw | null {
     if (reserved.length > 0) settings.reserved = reserved;
   }
 
-  return {
-    protocol: 'wireguard',
-    tag: decodeRemark(url),
-    settings,
-  };
+  const outbound: Raw = { protocol: 'wireguard', tag: decodeRemark(url), settings };
+  // The core dials the peer through streamSettings.finalmask (proxy/wireguard/client.go).
+  const stream: Raw = {};
+  applyFinalMaskParam(stream, params);
+  if (Object.keys(stream).length > 0) outbound.streamSettings = stream;
+  return outbound;
 }
 
 const AWG_CONF_INTS: Record<string, string> = {
