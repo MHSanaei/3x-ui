@@ -182,6 +182,32 @@ func TestProcessListeningSocketsReportsWildcardBinds(t *testing.T) {
 	}
 }
 
+// A core that has exited owns nothing. Calling that an inspection failure hides the exit
+// from the readiness check, which then holds back instead of restoring the prior config.
+func TestReapedProcessOwnsNoSockets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX child process helper required")
+	}
+	child := exec.Command("sh", "-c", "exit 0")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := child.Process.Pid
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	sockets, err := ProcessListeningSockets(pid)
+	if err != nil || len(sockets) != 0 {
+		t.Fatalf("ProcessListeningSockets(reaped pid) = %+v, %v; want no sockets and no error", sockets, err)
+	}
+	client := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
+	server := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 50002}
+	if err := VerifyConnectedTCPPeer(pid, client, server); !errors.Is(err, ErrXrayEndpointOwnership) {
+		t.Fatalf("VerifyConnectedTCPPeer(reaped pid) = %v, want ErrXrayEndpointOwnership", err)
+	}
+}
+
 func TestXrayAPIInitForProcessFencesForeignAndRetiredProcess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX child process helper required")

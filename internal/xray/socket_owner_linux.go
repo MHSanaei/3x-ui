@@ -23,6 +23,11 @@ func processSocketInodes(pid int) (map[uint64]struct{}, error) {
 	fdDir := fmt.Sprintf("/proc/%d/fd", pid)
 	entries, err := os.ReadDir(fdDir)
 	if err != nil {
+		// A reaped pid has no /proc entry while /proc itself still reads: it owns nothing,
+		// which is an exit for the caller to see, not an inspection it cannot run.
+		if _, procErr := os.Stat("/proc/self/fd"); errors.Is(err, os.ErrNotExist) && procErr == nil {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("%w: read %s: %w", ErrSocketOwnershipUnavailable, fdDir, err)
 	}
 	inodes := make(map[uint64]struct{}, len(entries))
