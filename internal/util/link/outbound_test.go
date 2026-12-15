@@ -560,22 +560,23 @@ func TestParseShadowsocksBadPort(t *testing.T) {
 	}
 }
 
+var ssLinkForms = map[string]func(userInfo, hostPort string) string{
+	"modern": func(userInfo, hostPort string) string {
+		return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(userInfo)) + "@" + hostPort + "#node"
+	},
+	// Plain-text userinfo, the only modern form that can carry a raw "@".
+	"modern plain": func(userInfo, hostPort string) string {
+		return "ss://" + userInfo + "@" + hostPort + "#node"
+	},
+	"legacy": func(userInfo, hostPort string) string {
+		return "ss://" + base64.StdEncoding.EncodeToString([]byte(userInfo+"@"+hostPort)) + "#node"
+	},
+}
+
 // Neither shadowsocks form parses as a URL as a whole, but its host:port follows the
 // rules the other schemes get from url.Parse.
 func TestParseShadowsocksHostLikeOtherSchemes(t *testing.T) {
-	builds := map[string]func(userInfo, hostPort string) string{
-		"modern": func(userInfo, hostPort string) string {
-			return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(userInfo)) + "@" + hostPort + "#node"
-		},
-		// Plain-text userinfo, the only modern form that can carry a raw "@".
-		"modern plain": func(userInfo, hostPort string) string {
-			return "ss://" + userInfo + "@" + hostPort + "#node"
-		},
-		"legacy": func(userInfo, hostPort string) string {
-			return "ss://" + base64.StdEncoding.EncodeToString([]byte(userInfo+"@"+hostPort)) + "#node"
-		},
-	}
-	for name, build := range builds {
+	for name, build := range ssLinkForms {
 		t.Run(name, func(t *testing.T) {
 			for hostPort, want := range map[string]string{
 				"exa%zzmple.com:8388": `bad ss host:port: invalid URL escape "%zz"`,
@@ -587,15 +588,38 @@ func TestParseShadowsocksHostLikeOtherSchemes(t *testing.T) {
 					t.Errorf("%q: error = %v, want %q", hostPort, err, want)
 				}
 			}
-			res, err := ParseLink(build("aes-256-gcm:p@ss", "[2001:db8::1]:8388"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			server := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
-			if server["address"] != "2001:db8::1" || server["port"] != 8388 || server["password"] != "p@ss" {
-				t.Errorf("server = %v, want 2001:db8::1:8388 with password p@ss", server)
-			}
 		})
+	}
+}
+
+// The address is the host url.Parse reads, but the identity keeps the host as written:
+// subscription tags stored under the identities of earlier releases must still match.
+func TestParseShadowsocksEndpoints(t *testing.T) {
+	cases := []struct{ hostPort, address, identity string }{
+		{"1.2.3.4:8388", "1.2.3.4", "ss:aes-256-gcm:p@ss@1.2.3.4:8388"},
+		{"example.com:8388", "example.com", "ss:aes-256-gcm:p@ss@example.com:8388"},
+		{"[2001:db8::1]:8388", "2001:db8::1", "ss:aes-256-gcm:p@ss@[2001:db8::1]:8388"},
+		{
+			"%D0%BF%D1%80%D0%B8%D0%BC%D0%B5%D1%80.%D1%80%D1%84:8388", "пример.рф",
+			"ss:aes-256-gcm:p@ss@%D0%BF%D1%80%D0%B8%D0%BC%D0%B5%D1%80.%D1%80%D1%84:8388",
+		},
+	}
+	for name, build := range ssLinkForms {
+		for _, c := range cases {
+			t.Run(name+" "+c.address, func(t *testing.T) {
+				res, err := ParseLink(build("aes-256-gcm:p@ss", c.hostPort))
+				if err != nil {
+					t.Fatal(err)
+				}
+				server := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+				if server["address"] != c.address || server["port"] != 8388 || server["password"] != "p@ss" {
+					t.Errorf("server = %v, want %s:8388 with password p@ss", server, c.address)
+				}
+				if res.Identity != c.identity {
+					t.Errorf("identity = %q, want %q", res.Identity, c.identity)
+				}
+			})
+		}
 	}
 }
 
