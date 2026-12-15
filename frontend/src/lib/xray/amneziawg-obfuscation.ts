@@ -102,7 +102,7 @@ const generateJunkAndHandshakePadding = () => {
   return { jc: randInt(3, 6), jmin, jmax: jmin + randInt(50, 250), s1, s2 };
 };
 
-// Everything newer than 1.0: 2.0 brought S3, S4, I1-I5 and H ranges, 3.x the rest.
+// Everything 1.0 does not read: S3, S4, I1-I5 and H ranges (2.0 reads them all), then 3.x lines.
 const UNSET_AFTER_1_0 = {
   s3: 0,
   s4: 0,
@@ -137,7 +137,8 @@ const generateAwgObfuscation20 = (): AwgObfuscation => {
     handshake = generateJunkAndHandshakePadding();
   }
   let s3 = randInt(12, 55);
-  while (!offTransportLengths(s3, 64, s4)) {
+  // A cookie reply as long as a response would be tested against the H2 range first.
+  while (!offTransportLengths(s3, 64, s4) || s3 + 64 === handshake.s2 + 92) {
     s3 = randInt(12, 55);
   }
   return {
@@ -185,7 +186,7 @@ export function awgClientVersion(server: unknown): AwgClientVersion {
   // An invalid draft cannot be saved, so claim no compatibility with older clients.
   if (!parsed.success) return '3.1';
   const o = parsed.data;
-  const isSet = (v: string) => v.trim() !== '';
+  const isSet = (v: string) => v !== '';
   const v3Lines = [
     o.headerProtectionKey,
     o.contentPaddingAddition,

@@ -161,6 +161,8 @@ describe('generateAwgObfuscation client version presets', () => {
       for (let payload = 0; payload <= 1440; payload += 16) {
         expect(handshakes).not.toContain(o.s4 + 32 + payload);
       }
+      // A cookie reply of a response's length would be tested against the H2 range first.
+      expect(new Set(handshakes).size).toBe(3);
     }
   });
 
@@ -175,6 +177,9 @@ describe('generateAwgObfuscation client version presets', () => {
     const v31WithoutKey = { ...generateAwgObfuscation('3.1'), headerProtectionKey: '' };
     expect(awgClientVersion(v31WithoutKey)).toBe('3.1');
     expect(awgClientVersion({ ...v10, keepaliveTimeout: '8-12' })).toBe('3.1');
+    // The save keeps a blank-looking value and every emitter writes its line.
+    expect(awgClientVersion({ ...v10, i1: ' ' })).toBe('2.0');
+    expect(awgClientVersion({ ...v10, rekeyTimeout: ' ' })).toBe('3.1');
   });
 
   // What the inbound form sends: the form schema, then the wire adapter.
