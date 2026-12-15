@@ -47,12 +47,21 @@ export const XraySettingsValueSchema = z
   })
   .loose();
 
+const OpenVPNStatusSchema = z.object({
+  state: z.enum(['connecting', 'connected', 'reconnecting', 'error']),
+  error: z.string().optional(),
+});
+export type OpenVPNStatus = z.infer<typeof OpenVPNStatusSchema>;
+export const OpenVPNStatusMapSchema = z.record(z.string(), OpenVPNStatusSchema);
+
 export const XrayConfigPayloadSchema = z
   .object({
     xraySetting: XraySettingsValueSchema,
     inboundTags: z.array(z.string()).optional(),
     clientReverseTags: z.array(z.string()).optional(),
     outboundTestUrl: z.string().optional(),
+    openvpnEnabled: z.boolean().optional(),
+    openvpnStatuses: OpenVPNStatusMapSchema.optional(),
     // Subscription outbounds are injected at runtime (not persisted in xraySetting).
     // They are provided here so the UI can display them and use their tags in
     // balancers / routing rules.

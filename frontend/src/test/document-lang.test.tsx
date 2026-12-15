@@ -7,6 +7,7 @@ describe('readyI18n page language', () => {
     document.cookie = 'lang=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
     document.cookie = 'subLang=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
     document.documentElement.lang = 'en';
+    document.documentElement.removeAttribute('dir');
   });
 
   it.each([
@@ -20,6 +21,23 @@ describe('readyI18n page language', () => {
     await readyI18n(scope);
 
     expect(document.documentElement.lang).toBe(locale);
+  });
+
+  // <html dir> sets native text flow and scrollbars, and covers the portals (static
+  // message toasts) that render outside the antd ConfigProvider tree.
+  it.each([
+    ['fa-IR', 'panel', 'lang', 'rtl'],
+    ['ar-EG', 'panel', 'lang', 'rtl'],
+    ['fa-IR', 'subscription', 'subLang', 'rtl'],
+    ['en-US', 'panel', 'lang', 'ltr'],
+  ] as const)('sets <html dir> for %s on the %s page', async (locale, scope, cookie, dir) => {
+    vi.resetModules();
+    document.cookie = `${cookie}=${locale}; path=/`;
+    const { readyI18n } = await import('@/i18n/react');
+
+    await readyI18n(scope);
+
+    expect(document.documentElement.dir).toBe(dir);
   });
 
   it('falls back to en-US when the cookie names an unknown locale', async () => {

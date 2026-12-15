@@ -36,7 +36,8 @@
   justify-content: space-between;
   gap: 8px;
   height: 58px;
-  padding: 0 16px 0 24px;
+  padding-block: 0;
+  padding-inline: 24px 16px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
   user-select: none;
   white-space: nowrap;
@@ -165,7 +166,7 @@
 .drawer-handle {
   position: fixed;
   top: 12px;
-  left: 12px;
+  inset-inline-start: 12px;
   z-index: 1100;
   background: rgba(0, 0, 0, 0.55);
   color: #fff;

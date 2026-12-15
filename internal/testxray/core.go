@@ -65,7 +65,7 @@ func CoreScriptWithPreStart(version string, acceptsConfig bool, preStart string)
 	return "#!/bin/sh\n" +
 		"case \"$*\" in\n" +
 		"-version) echo 'Xray " + version + " (fake)' ;;\n" +
-		"'run -test -c '*) [ -s \"$4\" ] || exit 98; " + check + " ;;\n" +
+		"'run -test -c '*) [ \"$4\" = \"stdin:\" ] || [ -s \"$4\" ] || exit 98; " + check + " ;;\n" +
 		"'-c '*) " + runCmd + " ;;\n" +
 		"*) exit 99 ;;\n" +
 		"esac\n"

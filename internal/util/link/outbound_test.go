@@ -228,6 +228,30 @@ func hopPorts(t *testing.T, res *ParseResult) (string, bool) {
 	return ports, true
 }
 
+func TestParseHysteria2_Auth(t *testing.T) {
+	cases := []struct {
+		name string
+		link string
+		want string
+	}{
+		{"userpass keeps the password", "hysteria2://user:p%40ss@example.test:443/?sni=example.test#x", "user:p@ss"},
+		{"plain auth stays as is", "hysteria2://p%40ss@example.test:443/?sni=example.test#x", "p@ss"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := ParseLink(c.link)
+			if err != nil {
+				t.Fatalf("parse hysteria2: %v", err)
+			}
+			stream, _ := res.Outbound["streamSettings"].(map[string]any)
+			hysteria, _ := stream["hysteriaSettings"].(map[string]any)
+			if got := hysteria["auth"]; got != c.want {
+				t.Errorf("auth = %v, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestParseHysteria2_Obfs(t *testing.T) {
 	cases := []struct {
 		name    string

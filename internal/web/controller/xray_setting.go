@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
@@ -36,6 +37,7 @@ type XraySettingController struct {
 // NewXraySettingController creates a new XraySettingController and initializes its routes.
 func NewXraySettingController(g *gin.RouterGroup) *XraySettingController {
 	a := &XraySettingController{PiaService: integration.NewPiaService()}
+	a.OutboundService.OpenVPN = a.XrayService.OpenVPNManager()
 	a.initRouter(g)
 	return a
 }
@@ -46,6 +48,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.GET("/getDefaultJsonConfig", a.getDefaultXrayConfig)
 	g.GET("/getOutboundsTraffic", a.getOutboundsTraffic)
 	g.GET("/getXrayResult", a.getXrayResult)
+	g.GET("/openvpnStatus", a.getOpenVPNStatus)
 
 	g.POST("/", a.getXraySetting)
 	g.POST("/warp/:action", a.warp)
@@ -55,6 +58,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
 	g.POST("/testOutbound", a.testOutbound)
 	g.POST("/testOutbounds", a.testOutbounds)
+	g.POST("/reconnectOpenVPN", a.reconnectOpenVPN)
 	g.POST("/balancerStatus", a.balancerStatus)
 	g.POST("/balancerOverride", a.balancerOverride)
 	g.POST("/routeTest", a.routeTest)
@@ -116,6 +120,8 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 		"xraySetting":       json.RawMessage(xraySetting),
 		"inboundTags":       json.RawMessage(inboundTags),
 		"clientReverseTags": json.RawMessage(clientReverseTags),
+		"openvpnEnabled":    openvpn.ExperimentalEnabled(),
+		"openvpnStatuses":   a.XrayService.OpenVPNManager().Statuses(),
 		"outboundTestUrl":   outboundTestUrl,
 		"geodataSources":    service.StandardGeodataSources(),
 	}
@@ -140,6 +146,15 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 		return
 	}
 	jsonObj(c, string(result), nil)
+}
+
+func (a *XraySettingController) reconnectOpenVPN(c *gin.Context) {
+	err := a.XrayService.OpenVPNManager().Reconnect(c.PostForm("tag"))
+	jsonMsg(c, I18nWeb(c, "pages.xray.openvpnReconnect"), err)
+}
+
+func (a *XraySettingController) getOpenVPNStatus(c *gin.Context) {
+	jsonObj(c, a.XrayService.OpenVPNManager().Statuses(), nil)
 }
 
 // updateSetting updates the Xray configuration settings and applies them to

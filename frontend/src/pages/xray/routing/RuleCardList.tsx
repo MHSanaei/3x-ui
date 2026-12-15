@@ -132,7 +132,7 @@ export default function RuleCardList({
                 checked={rule.enabled !== false}
                 onChange={(checked) => toggleRule(index, checked)}
                 disabled={isApiRule(rule)}
-                style={{ marginLeft: 8 }}
+                style={{ marginInlineStart: 8 }}
               />
             </div>
 
@@ -149,7 +149,7 @@ export default function RuleCardList({
                   <span className="criterion-empty">any</span>
                 )}
               </div>
-              <span className="flow-arrow">→</span>
+              <span className="flow-arrow mirror-rtl">→</span>
               <div className="flow-side flow-side-target">
                 <span className="flow-label">
                   {rule.balancerTag ? t('pages.xray.rules.balancer') : t('pages.xray.Outbounds')}
