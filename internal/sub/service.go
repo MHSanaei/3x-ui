@@ -466,7 +466,7 @@ func countHiddenClients(clients []model.Client, seenEmails map[string]struct{}) 
 	return anyEnabled
 }
 
-// importedByHand names the protocols whose configs no device-checked app fetches:
+// importedByHand names the protocols whose configs people usually import by hand:
 // Telegram takes the MTProto link, WireGuard apps and routers take the .conf.
 func importedByHand(protocol model.Protocol) bool {
 	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG

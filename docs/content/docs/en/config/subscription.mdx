@@ -77,12 +77,14 @@ individual configs are served by the device-checked body routes alone. The limit
 governs which devices may fetch the subscription, not how many devices connect
 with a config.
 
-MTProto, WireGuard and AmneziaWG configs are imported by hand (Telegram,
-AmneziaVPN, routers) rather than fetched by an app. To keep them on the page of a
+MTProto, WireGuard and AmneziaWG configs are usually imported by hand (Telegram,
+AmneziaVPN, routers). To keep them on the page of a
 limited subscription, enable **Show hand-imported configs under an HWID limit**
 (`subHwidManualImportOnPage`, off by default) in **Panel settings → Subscription**.
 The page then lists those three and still leaves out every other config. Anyone
-who opens the subscription link can copy them, and they are not bound to a device.
+who opens the subscription link can copy them, and they are not bound to a device,
+including the WireGuard and AmneziaWG configs a Mihomo/Clash profile otherwise
+gives only to a checked device.
 
 Use `/mihomo/<sub-id>` for Clash Verge Rev, Mihomo, and other maintained
 Mihomo-based clients. Use `/clash-legacy/<sub-id>` only for the discontinued

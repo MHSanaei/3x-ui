@@ -470,7 +470,7 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 		writeSubError(c, err)
 		return PageData{}, false
 	}
-	// Opted in: a limited page still lists the configs no device-checked app fetches.
+	// Opted in: a limited page still lists the configs people usually import by hand.
 	if manualImport {
 		if subReq.handImportOnly, err = a.clientService.HwidLimitActiveForSubID(subId); err != nil {
 			writeSubError(c, err)
