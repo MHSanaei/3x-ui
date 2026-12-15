@@ -36,7 +36,7 @@ function SelectorTags({ tags }: { tags: string[] }) {
         <Tag
           key={sel}
           className="info-large-tag"
-          style={{ margin: 0, marginRight: 4, marginBottom: 4 }}
+          style={{ margin: 0, marginInlineEnd: 4, marginBottom: 4 }}
         >
           {sel}
         </Tag>

@@ -27,8 +27,8 @@
   margin-bottom: 12px;
 }
 
-.ml-8 {
-  margin-left: 8px;
+.ms-8 {
+  margin-inline-start: 8px;
 }
 
 .my-8 {
@@ -43,7 +43,7 @@
 }
 
 .danger-icon {
-  margin-left: 8px;
+  margin-inline-start: 8px;
   cursor: pointer;
   color: var(--ant-color-error);
 }

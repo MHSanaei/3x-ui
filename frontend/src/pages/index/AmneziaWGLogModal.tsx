@@ -176,7 +176,7 @@ export default function AmneziaWGLogModal({ open, onClose }: AmneziaWGLogModalPr
         </Form.Item>
       </Form>
 
-      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`}>
+      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`} dir="ltr">
         {peers.length === 0 ? (
           <div className="log-empty">
             <Empty
@@ -257,9 +257,11 @@ export default function AmneziaWGLogModal({ open, onClose }: AmneziaWGLogModalPr
       </div>
 
       <div className="awglog-events-title">{t('pages.index.amneziawgEvents')}</div>
-      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`}>
+      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`} dir="ltr">
         {events.length === 0 ? (
-          <div className="log-empty">{t('pages.index.amneziawgNoEvents')}</div>
+          <div className="log-empty" dir="auto">
+            {t('pages.index.amneziawgNoEvents')}
+          </div>
         ) : (
           events.map((line, idx) => (
             <div key={idx} className="awglog-event-line">

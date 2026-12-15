@@ -133,7 +133,9 @@ export default function TwoFactorModal({
                 errorLevel="L"
                 title={t('copy')}
               />
-              <span className="qr-token">{token}</span>
+              <span className="qr-token" dir="ltr">
+                {token}
+              </span>
             </div>
             <Divider />
             <p>{t('pages.settings.security.twoFactorModalSecondStep')}</p>
