@@ -150,7 +150,7 @@ func TestGenAmneziaWGLinkOlderClientVersionSets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client keypair: %v", err)
 	}
-	newerThan31 := []string{
+	v3Lines := []string{
 		"HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
 		"RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers", "DisableCookies",
 	}
@@ -162,14 +162,14 @@ func TestGenAmneziaWGLinkOlderClientVersionSets(t *testing.T) {
 			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":40,"s2":110,"s3":0,"s4":0,` +
 				`"h1":"123456789","h2":"623456789","h3":"1123456789","h4":"1623456789","i1":""`,
 			want:    []string{"S1 = 40", "S2 = 110", "H1 = 123456789", "H4 = 1623456789"},
-			without: append([]string{"S3 =", "S4 =", "I1 ="}, newerThan31...),
+			without: append([]string{"S3 =", "S4 =", "I1 ="}, v3Lines...),
 		},
 		"2.0": {
 			obfuscation: `"jc":4,"jmin":45,"jmax":160,"s1":41,"s2":111,"s3":23,"s4":15,` +
 				`"h1":"100000000-150000000","h2":"700000000-750000000",` +
 				`"h3":"1200000000-1250000000","h4":"1800000000-1850000000","i1":"<r 64>"`,
 			want:    []string{"S3 = 23", "S4 = 15", "H1 = 100000000-150000000", "I1 = <r 64>"},
-			without: append([]string{"I2 ="}, newerThan31...),
+			without: append([]string{"I2 ="}, v3Lines...),
 		},
 	}
 	for version, tc := range cases {
