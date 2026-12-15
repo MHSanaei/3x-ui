@@ -80,3 +80,40 @@ func TestClashExternalShadowsocksMatchesInboundPath(t *testing.T) {
 		})
 	}
 }
+
+// xray-core falls back to "/" only for an empty path list, so an explicit "" entry
+// is a path of its own; a string splits on commas like its StringList.
+func TestTCPHeaderAcceptsRootPath(t *testing.T) {
+	tests := []struct {
+		name string
+		path any
+		want bool
+	}{
+		{"missing", nil, true},
+		{"empty []any", []any{}, true},
+		{"empty []string", []string{}, true},
+		{"root []any", []any{"/"}, true},
+		{"root []string", []string{"/"}, true},
+		{"other path", []any{"/foo"}, false},
+		{"mixed paths", []string{"/foo", "/"}, true},
+		{"explicit empty []any", []any{""}, false},
+		{"explicit empty []string", []string{""}, false},
+		{"scalar empty", "", false},
+		{"scalar root", "/", true},
+		{"scalar comma-separated", "/foo,/", true},
+		{"scalar other", "/foo,/bar", false},
+		{"non-string element", []any{"/", 1}, false},
+		{"unsupported shape", 1, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			request := map[string]any{}
+			if tc.path != nil {
+				request["path"] = tc.path
+			}
+			if got := tcpHeaderAcceptsRootPath(map[string]any{"request": request}); got != tc.want {
+				t.Fatalf("tcpHeaderAcceptsRootPath(%#v) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}

@@ -1250,20 +1250,30 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 	}
 }
 
-// tcpHeaderAcceptsRootPath reports whether the HTTP header accepts "/", xray-core's default for an
-// absent path; an inbound carries the paths as []any, an external link as []string.
+// tcpHeaderAcceptsRootPath reports whether the HTTP header accepts "/", which xray-core uses only for
+// an empty path list; a listed "" stays an exact path, as do the entries of a comma-separated string.
 func tcpHeaderAcceptsRootPath(header map[string]any) bool {
 	request, _ := header["request"].(map[string]any)
-	paths := clashStringList(request["path"])
-	if len(paths) == 0 {
+	var paths []string
+	switch p := request["path"].(type) {
+	case nil:
 		return true
-	}
-	for _, p := range paths {
-		if p == "/" {
-			return true
+	case []string:
+		paths = p
+	case []any:
+		for _, item := range p {
+			s, ok := item.(string)
+			if !ok {
+				return false
+			}
+			paths = append(paths, s)
 		}
+	case string:
+		paths = strings.Split(p, ",")
+	default:
+		return false
 	}
-	return false
+	return len(paths) == 0 || slices.Contains(paths, "/")
 }
 
 func extractTCPHeaderHost(header map[string]any) string {
