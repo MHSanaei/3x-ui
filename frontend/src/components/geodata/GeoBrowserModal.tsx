@@ -17,8 +17,9 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 
 import { useGeodataCategories, useGeodataEntries, useGeodataFiles } from '@/api/queries/useGeodata';
+import { useDatepicker } from '@/hooks/useDatepicker';
 import { canonicalToken, mergeSelection, selectionFromValue, tokenFor } from '@/lib/xray/geoTokens';
-import { SizeFormatter } from '@/utils';
+import { IntlUtil, SizeFormatter } from '@/utils';
 import type { GeoCategory, GeoEntry, GeoFile, GeoKind } from '@/generated/types';
 
 import './GeoBrowserModal.css';
@@ -64,7 +65,9 @@ export default function GeoBrowserModal({
   onApply,
   onClose,
 }: GeoBrowserModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { datepicker } = useDatepicker();
+  const count = useMemo(() => new Intl.NumberFormat(i18n.language), [i18n.language]);
   const [file, setFile] = useState<string | undefined>(undefined);
   const [categoryQuery, setCategoryQuery] = useState('');
   const [activeCode, setActiveCode] = useState<string | undefined>(undefined);
@@ -222,10 +225,10 @@ export default function GeoBrowserModal({
         dataIndex: 'entries',
         align: 'right',
         width: 90,
-        render: (entries: number) => <span className="geo-count">{entries.toLocaleString()}</span>,
+        render: (entries: number) => <span className="geo-count">{count.format(entries)}</span>,
       },
     ],
-    [t],
+    [t, count],
   );
 
   const entryRows: GeoEntryRow[] = useMemo(
@@ -262,9 +265,9 @@ export default function GeoBrowserModal({
 
   const meta = activeFile
     ? t('pages.xray.geoBrowser.fileMeta', {
-        count: activeFile.categories.toLocaleString(),
+        count: count.format(activeFile.categories),
         size: SizeFormatter.sizeFormat(activeFile.size),
-        date: new Date(activeFile.modifiedAt).toLocaleString(),
+        date: IntlUtil.formatDate(activeFile.modifiedAt, datepicker),
       })
     : '';
 
@@ -276,7 +279,7 @@ export default function GeoBrowserModal({
           ? 'pages.xray.geoBrowser.subnetsCount'
           : 'pages.xray.geoBrowser.entriesCount',
         {
-          count: activeCategory.entries.toLocaleString(),
+          count: count.format(activeCategory.entries),
         },
       )
     : '';
@@ -341,7 +344,7 @@ export default function GeoBrowserModal({
               }
               disabled={visibleCategories.length === 0}
             >
-              {`${t('pages.xray.geoBrowser.selectFound')} (${visibleCategories.length.toLocaleString()})`}
+              {`${t('pages.xray.geoBrowser.selectFound')} (${count.format(visibleCategories.length)})`}
             </Button>
             <span className="geo-meta">{meta}</span>
           </div>
@@ -424,9 +427,9 @@ export default function GeoBrowserModal({
                       onChange={setEntryPage}
                       showTotal={(total, range) =>
                         t('pages.xray.geoBrowser.shownRange', {
-                          from: range[0].toLocaleString(),
-                          to: range[1].toLocaleString(),
-                          total: total.toLocaleString(),
+                          from: count.format(range[0]),
+                          to: count.format(range[1]),
+                          total: count.format(total),
                         })
                       }
                     />

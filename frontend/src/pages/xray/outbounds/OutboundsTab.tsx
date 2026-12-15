@@ -39,7 +39,8 @@ import {
 } from '@ant-design/icons';
 
 import { isOutboundProtocol } from '@/schemas/primitives';
-import { HttpUtil } from '@/utils';
+import { useDatepicker } from '@/hooks/useDatepicker';
+import { HttpUtil, IntlUtil } from '@/utils';
 import { onNumber } from '@/utils/onNumber';
 import PromptModal from '@/components/feedback/PromptModal';
 import TextModal from '@/components/feedback/TextModal';
@@ -193,6 +194,7 @@ export default function OutboundsTab({
 }: OutboundsTabProps) {
   const { t } = useTranslation();
   const uid = useId();
+  const { datepicker } = useDatepicker();
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
   const [testMode, setTestMode] = useState<OutboundTestMode>('tcp');
@@ -1190,7 +1192,9 @@ export default function OutboundsTab({
                     dataIndex: 'lastUpdated',
                     key: 'lastUpdated',
                     render: (v: number) =>
-                      v ? new Date(v * 1000).toLocaleString() : t('pages.xray.outboundSub.never'),
+                      v
+                        ? IntlUtil.formatDate(v * 1000, datepicker)
+                        : t('pages.xray.outboundSub.never'),
                   },
                   {
                     title: t('pages.xray.outboundSub.colEnabled'),
