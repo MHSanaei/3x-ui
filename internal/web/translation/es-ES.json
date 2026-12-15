@@ -2505,6 +2505,8 @@
         "regenerateObfuscation": "Regenerar",
         "clientVersion": "Versión de AmneziaWG de los clientes",
         "clientVersionHint": "Elige la versión más reciente que admitan todos los clientes. Al elegir una versión se generan parámetros nuevos.",
+        "regenerateConfirmTitle": "¿Generar nuevos parámetros de ofuscación?",
+        "regenerateConfirmContent": "Después de guardar, cada cliente existente tendrá que volver a importar su configuración para conectarse.",
         "jc": "Jc (cantidad de paquetes basura)",
         "jmin": "Jmin (tamaño mínimo de paquete basura)",
         "jmax": "Jmax (tamaño máximo de paquete basura)",

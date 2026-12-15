@@ -2635,6 +2635,8 @@
         "regenerateObfuscation": "Regenerate",
         "clientVersion": "AmneziaWG version of the clients",
         "clientVersionHint": "Choose the newest version every client supports. Choosing a version generates new parameters.",
+        "regenerateConfirmTitle": "Generate new obfuscation parameters?",
+        "regenerateConfirmContent": "After you save, every existing client has to import its configuration again to connect.",
         "jc": "Jc (junk packet count)",
         "jmin": "Jmin (junk packet min size)",
         "jmax": "Jmax (junk packet max size)",

@@ -2635,6 +2635,8 @@
         "regenerateObfuscation": "Vygenerovať znova",
         "clientVersion": "Verzia AmneziaWG u klientov",
         "clientVersionHint": "Vyberte najnovšiu verziu, ktorú podporujú všetci klienti. Výberom verzie sa vygenerujú nové parametre.",
+        "regenerateConfirmTitle": "Vygenerovať nové parametre maskovania?",
+        "regenerateConfirmContent": "Po uložení musí každý existujúci klient znova importovať svoju konfiguráciu, aby sa pripojil.",
         "jc": "Jc (počet šumových paketov)",
         "jmin": "Jmin (najmenšia veľkosť šumového paketu)",
         "jmax": "Jmax (najväčšia veľkosť šumového paketu)",

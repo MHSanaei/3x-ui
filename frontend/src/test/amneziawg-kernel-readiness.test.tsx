@@ -19,7 +19,7 @@ function Harness({ nodeId, kernelMode }: { nodeId: number | null; kernelMode: bo
   return (
     <FormProvider {...form}>
       <Form>
-        <AmneziawgFields awgPubKey="public-key" regenInboundAwg={() => {}} />
+        <AmneziawgFields awgPubKey="public-key" regenInboundAwg={() => {}} editing={false} />
       </Form>
     </FormProvider>
   );

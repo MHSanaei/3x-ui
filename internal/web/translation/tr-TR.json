@@ -2505,6 +2505,8 @@
         "regenerateObfuscation": "Yeniden oluştur",
         "clientVersion": "İstemcilerin AmneziaWG sürümü",
         "clientVersionHint": "Tüm istemcilerin desteklediği en yeni sürümü seçin. Sürüm seçildiğinde yeni parametreler oluşturulur.",
+        "regenerateConfirmTitle": "Yeni gizleme parametreleri oluşturulsun mu?",
+        "regenerateConfirmContent": "Kaydettikten sonra mevcut her istemcinin bağlanmak için yapılandırmasını yeniden içe aktarması gerekir.",
         "jc": "Jc (gereksiz paket sayısı)",
         "jmin": "Jmin (min gereksiz paket boyutu)",
         "jmax": "Jmax (maks gereksiz paket boyutu)",

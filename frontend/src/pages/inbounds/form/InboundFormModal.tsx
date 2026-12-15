@@ -911,7 +911,11 @@ export default function InboundFormModal({
       )}
 
       {protocol === Protocols.AMNEZIAWG && (
-        <AmneziawgFields awgPubKey={awgPubKey} regenInboundAwg={regenInboundAwg} />
+        <AmneziawgFields
+          awgPubKey={awgPubKey}
+          regenInboundAwg={regenInboundAwg}
+          editing={mode === 'edit'}
+        />
       )}
 
       {protocol === Protocols.TUIC && <TuicFields />}
