@@ -1215,6 +1215,20 @@ func parseXrayDigestSHA256(dgst []byte) (string, error) {
 	return "", fmt.Errorf("xray checksum: no SHA2-256 entry in digest")
 }
 
+func (s *ServerService) checkXrayCandidate(staged, version string) error {
+	_ = adGuardAssets.Acquire(context.Background(), 1)
+	defer adGuardAssets.Release(1)
+	cfg, err := s.xrayService.getXrayConfig(database.GetDB(), false)
+	if err != nil {
+		return err
+	}
+	defer panelOpenVPN.Release(cfg.OpenVPN)
+	if err := xray.CheckConfig(staged, cfg); err != nil {
+		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, err)
+	}
+	return nil
+}
+
 func (s *ServerService) UpdateXray(version string) error {
 	versions, err := s.GetXrayVersions()
 	if err != nil {
@@ -1297,14 +1311,8 @@ func (s *ServerService) UpdateXray(version string) error {
 	}
 	defer os.Remove(staged)
 
-	xrayConfig, err := s.xrayService.GetXrayConfig()
-	if err != nil {
+	if err := s.checkXrayCandidate(staged, version); err != nil {
 		return err
-	}
-	checkErr := xray.CheckConfig(staged, xrayConfig)
-	panelOpenVPN.Release(xrayConfig.OpenVPN)
-	if checkErr != nil {
-		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
 
 	if runtime.GOOS == "windows" {

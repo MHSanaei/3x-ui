@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 )
@@ -306,7 +307,7 @@ func (s *XraySettingService) PropagateInboundTagRename(oldTag, newTag string) (b
 	if err != nil || !changed {
 		return false, err
 	}
-	if err := s.SaveXraySetting(updated); err != nil {
+	if err := s.SaveXraySettingIfCurrent(context.Background(), template, updated); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -343,7 +344,7 @@ func (s *XraySettingService) RemoveInboundTagReferences(deletedTag string) (bool
 	if err != nil || !changed {
 		return false, err
 	}
-	if err := s.SaveXraySetting(updated); err != nil {
+	if err := s.SaveXraySettingIfCurrent(context.Background(), template, updated); err != nil {
 		return false, err
 	}
 	return true, nil

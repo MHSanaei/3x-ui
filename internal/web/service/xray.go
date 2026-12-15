@@ -515,11 +515,15 @@ func RemoveIndex(s []any, index int) []any {
 
 // GetXrayConfig retrieves and builds the Xray configuration from settings and inbounds.
 func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
+	_ = adGuardAssets.Acquire(context.Background(), 1)
+	defer adGuardAssets.Release(1)
 	return s.getXrayConfig(database.GetDB(), false)
 }
 
 // GetRedactedXrayConfig builds an exportable snapshot without allocating OpenVPN bridges.
 func (s *XrayService) GetRedactedXrayConfig() (*xray.Config, error) {
+	_ = adGuardAssets.Acquire(context.Background(), 1)
+	defer adGuardAssets.Release(1)
 	return s.buildXrayConfig(database.GetDB(), false, true)
 }
 
@@ -2129,6 +2133,9 @@ func (s *XrayService) restartXrayFromForDropGen(isForce bool, origin, trigger Xr
 			return nil
 		}
 	}
+	// Keep the selected categories available through preflight, hot apply and start.
+	_ = adGuardAssets.Acquire(context.Background(), 1)
+	defer adGuardAssets.Release(1)
 	preDropGen := sessionDropRequestedGen.Load()
 	return s.restartXrayFromLockedWithStopSeq(isForce, origin, trigger, dropSessions, preDropGen, nil, startStopSeq)
 }
@@ -2218,7 +2225,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 			}
 		}
 		applySeq = xrayApplySeq.Add(1)
-		xrayConfig, err = s.GetXrayConfig()
+		xrayConfig, err = s.getXrayConfig(database.GetDB(), false)
 		if err == nil && xrayConfig != nil {
 			builtOpenVPN = xrayConfig.OpenVPN
 		}

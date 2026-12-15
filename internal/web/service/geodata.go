@@ -66,11 +66,17 @@ func (s *GeodataService) Files() ([]geodata.GeoFile, error) {
 
 // Categories returns one page of a database's categories.
 func (s *GeodataService) Categories(file, query string, offset, limit int) (geodata.GeoCategoryPage, error) {
+	if geodata.IsAdGuardFile(file) {
+		return geodata.GeoCategoryPage{}, geodata.ErrInvalidName
+	}
 	return assetStore().Categories(file, query, offset, limit)
 }
 
 // Entries returns one page of the rules inside a category.
 func (s *GeodataService) Entries(file, code, query string, offset, limit int) (geodata.GeoEntryPage, error) {
+	if geodata.IsAdGuardFile(file) {
+		return geodata.GeoEntryPage{}, geodata.ErrInvalidName
+	}
 	return assetStore().Entries(file, code, query, offset, limit)
 }
 
@@ -98,6 +104,10 @@ func (s *GeodataService) Validate(isIP bool, tokens []string) []GeodataTokenIssu
 			continue
 		}
 		if reference.File == "" {
+			continue
+		}
+		if geodata.IsAdGuardFile(reference.File) {
+			issues = append(issues, GeodataTokenIssue{Token: token, Reason: geodataReasonSyntax})
 			continue
 		}
 		category, err := assetStore().Lookup(reference.File, reference.Code)

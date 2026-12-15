@@ -10,11 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray/geodata"
 )
 
 func adGuardServer(t *testing.T, handler http.HandlerFunc) string {
@@ -29,11 +34,13 @@ func adGuardServer(t *testing.T, handler http.HandlerFunc) string {
 }
 
 func TestAdGuardRefreshKeepsLastGoodDatabase(t *testing.T) {
+	setupSettingTestDB(t)
 	var body atomic.Value
 	body.Store("||ads.example^")
 	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, body.Load())
 	}) + "/list?key=private"
+	seedXrayTemplate(t, fmt.Sprintf(`{"adGuardLists":[%q]}`, source))
 	update := func(wantChanged bool, wantErr string) string {
 		t.Helper()
 		changed, err := updateAdGuardList(t.Context(), source, true)
@@ -158,8 +165,15 @@ func TestAdGuardTemplateSaveAndRuntime(t *testing.T) {
 		t.Fatalf("wrong runtime precedence: %s", cfg.RouterConfig)
 	}
 	tokens := routing.Rules[1].Domain
-	if len(tokens) != 1 || !strings.HasPrefix(tokens[0], "ext:") || len((&GeodataService{}).Validate(false, tokens)) != 0 {
+	if len(tokens) != 1 || !strings.HasPrefix(tokens[0], "ext:") {
 		t.Fatalf("invalid runtime blocklist: %v", tokens)
+	}
+	ref, err := geodata.ParseReference(tokens[0], geodata.KindSite)
+	if err != nil || ref.File != adGuardFile(source+"/list?key=private") {
+		t.Fatalf("invalid runtime reference: %+v %v", ref, err)
+	}
+	if category, err := assetStore().Lookup(ref.File, ref.Code); err != nil || category.Entries != 1 {
+		t.Fatalf("runtime category: %+v %v", category, err)
 	}
 	if full, err := json.Marshal(cfg); err != nil || strings.Contains(string(full), "private") || calls.Load() != 1 {
 		t.Fatalf("runtime leaked URL or fetched again: %s (%d calls) %v", full, calls.Load(), err)
@@ -176,6 +190,88 @@ func TestAdGuardTemplateSaveAndRuntime(t *testing.T) {
 	cfg, err = (&XrayService{}).GetXrayConfig()
 	if err != nil || strings.Contains(string(cfg.RouterConfig), "ext:") {
 		t.Fatalf("deleted blocklist remained active: %v %v", cfg, err)
+	}
+}
+
+func TestAdGuardInitialImportDoesNotBlockRenameOrOverwriteIt(t *testing.T) {
+	setupSettingTestDB(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	var calls atomic.Int32
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		fmt.Fprintln(w, "||ads.example^")
+	})
+	const base = `{"outbounds":[{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"inboundTag":["old"],"outboundTag":"blocked"}]}}`
+	seedXrayTemplate(t, base)
+	s := &XraySettingService{}
+	var wg sync.WaitGroup
+	defer func() { resume(); wg.Wait() }()
+	imported := make(chan error, 1)
+	wg.Go(func() { imported <- s.SaveXraySetting(fmt.Sprintf(`{"adGuardLists":[%q],`, source) + base[1:]) })
+	select {
+	case <-started:
+	case err := <-imported:
+		t.Fatalf("import stopped before download: %v", err)
+	}
+	renamed := make(chan error, 1)
+	wg.Go(func() {
+		_, err := s.PropagateInboundTagRename("old", "new")
+		renamed <- err
+	})
+	select {
+	case err := <-renamed:
+		if err != nil || calls.Load() != 1 {
+			t.Fatalf("rename: %v, HTTP calls: %d", err, calls.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("routing rename waited for initial import")
+	}
+	resume()
+	if err := <-imported; err == nil || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("stale import should report a retryable conflict: %v", err)
+	}
+	got, err := s.GetXrayConfigTemplate()
+	if err != nil || !strings.Contains(got, `"new"`) || strings.Contains(got, source) || calls.Load() != 1 {
+		t.Fatalf("rename lost or downloaded lists: %s %v (%d calls)", got, err, calls.Load())
+	}
+	if files, err := os.ReadDir(assetDir()); err != nil || len(files) != 0 {
+		t.Fatalf("conflict left staged files: %v %v", files, err)
+	}
+}
+
+func TestAdGuardCanceledBatchLeavesActiveTemplateAndAssets(t *testing.T) {
+	setupSettingTestDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cancel" {
+			cancel()
+		}
+		fmt.Fprintf(w, "||%s.example^", r.URL.Path[1:])
+	})
+	s := &XraySettingService{}
+	const template = `{"adGuardLists":[%s],"outbounds":[{"tag":"blocked","protocol":"blackhole"}]}`
+	if err := s.SaveXraySetting(fmt.Sprintf(template, fmt.Sprintf(`%q`, server+"/old"))); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := AdGuardImportStats(before)[server+"/old"]
+	batch := fmt.Sprintf(template, fmt.Sprintf(`%q,%q`, server+"/new", server+"/cancel"))
+	if err := s.SaveXraySettingContext(ctx, batch); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled batch, got %v", err)
+	}
+	if got, err := s.GetXrayConfigTemplate(); err != nil || got != before || old.Active != 1 || AdGuardImportStats(got)[server+"/old"] != old {
+		t.Fatalf("cancellation changed active list: %s %v", got, err)
+	}
+	if files, err := os.ReadDir(assetDir()); err != nil || len(files) != 2 {
+		t.Fatalf("unexpected files after cancellation: %v %v", files, err)
 	}
 }
 
@@ -342,6 +438,185 @@ func TestAdGuardRefreshRecoversMissingAssetsAndIsolatesFailures(t *testing.T) {
 	}
 }
 
+func TestAdGuardEmptyRefreshWithdrawsOnlyGeneratedRule(t *testing.T) {
+	setupSettingTestDB(t)
+	previous := isNeedXrayReconcile.Swap(false)
+	stopped := isManuallyStopped.Swap(true)
+	t.Cleanup(func() { isNeedXrayReconcile.Store(previous); isManuallyStopped.Store(stopped) })
+	var body atomic.Value
+	body.Store("||ads.example^")
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, body.Load()) })
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"blocked","protocol":"blackhole"}],"routing":{"rules":[{"network":"tcp","outboundTag":"direct"},{"enabled":false,"outboundTag":"blocked","domain":["disabled.example"]}]}}`, source)
+	if err := (&XraySettingService{}).SaveXraySetting(raw); err != nil {
+		t.Fatal(err)
+	}
+	s := &XrayService{}
+	for _, tc := range []struct {
+		body      string
+		active    int
+		reconcile bool
+	}{
+		{"||ads.example^\n@@||ads.example^", 0, true},
+		{"||ads.example^\n||ads.example^$badfilter", 0, false},
+		{"||again.example^", 1, true},
+	} {
+		body.Store(tc.body)
+		if err := s.RefreshAdGuardLists(t.Context(), true); err != nil || isNeedXrayReconcile.Swap(false) != tc.reconcile {
+			t.Fatalf("refresh %q: want reconcile=%t, err=%v", tc.body, tc.reconcile, err)
+		}
+		stats, ok := AdGuardImportStats(raw)[source]
+		if !ok || stats.Active != tc.active || !isManuallyStopped.Load() {
+			t.Fatalf("refresh %q: stats=%+v present=%t stopped=%t", tc.body, stats, ok, isManuallyStopped.Load())
+		}
+		cfg, err := s.GetXrayConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules := routingRulesFromTemplate(t, `{"routing":`+string(cfg.RouterConfig)+`}`)
+		if len(rules) != 2+tc.active || rules[0]["outboundTag"] != "api" || rules[len(rules)-1]["outboundTag"] != "direct" || strings.Count(string(cfg.RouterConfig), "ext:") != tc.active {
+			t.Fatalf("unexpected routing after %q: %s", tc.body, cfg.RouterConfig)
+		}
+	}
+}
+
+func TestAdGuardManagedGeodataCannotBreakManualReferences(t *testing.T) {
+	setupSettingTestDB(t)
+	var body atomic.Value
+	body.Store("||first.example^")
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, body.Load()) })
+	s := &XraySettingService{}
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"blocked","protocol":"blackhole"}]}`, source)
+	if err := s.SaveXraySetting(raw); err != nil {
+		t.Fatal(err)
+	}
+	token, err := adGuardToken(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := adGuardFile(source)
+	code := AdGuardImportStats(raw)[source].Code
+	const ordinary = "geosite_3xui_adguard_personal.dat"
+	data, err := os.ReadFile(filepath.Join(assetDir(), file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetDir(), ordinary), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	browser := &GeodataService{}
+	if files, err := browser.Files(); err != nil || len(files) != 1 || files[0].Name != ordinary || files[0].Categories != 1 {
+		t.Fatalf("manual file list: %+v %v", files, err)
+	}
+	if _, err := browser.Categories(file, "", 0, 1); !errors.Is(err, geodata.ErrInvalidName) {
+		t.Fatalf("managed categories exposed: %v", err)
+	}
+	if _, err := browser.Entries(file, code, "", 0, 1); !errors.Is(err, geodata.ErrInvalidName) {
+		t.Fatalf("managed entries exposed: %v", err)
+	}
+	if issues := browser.Validate(false, []string{token, "ext:" + ordinary + ":" + code}); len(issues) != 1 || issues[0].Token != token {
+		t.Fatalf("manual validation: %+v", issues)
+	}
+	for _, conflict := range []string{
+		fmt.Sprintf(`{"geodata":{"assets":[{"file":%q}]}}`, file),
+		fmt.Sprintf(`{"dns":{"servers":[{"domains":["ext-domain:\u0067%s:%s"]}]}}`, file[1:], code),
+	} {
+		if err := s.CheckXrayConfig(conflict); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("expected reserved filename conflict for %s: %v", conflict, err)
+		}
+	}
+	manual := fmt.Sprintf(`"routing":{"rules":[{"domain":[%q],"outboundTag":"direct"}]}`, strings.Replace(token, "ext:", "ext-site:", 1))
+	legacy := raw[:len(raw)-1] + "," + manual + "}"
+	seedXrayTemplate(t, legacy)
+	body.Store("||updated.example^")
+	if err := (&XrayService{}).RefreshAdGuardLists(t.Context(), true); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("expected manual reference conflict on refresh: %v", err)
+	}
+	if err := s.SaveXraySetting("{" + manual + "}"); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("expected manual reference conflict on removal: %v", err)
+	}
+	if got, err := s.GetXrayConfigTemplate(); err != nil || got != legacy {
+		t.Fatalf("rewrote manual routing: %s %v", got, err)
+	}
+	if got, err := adGuardToken(source); err != nil || got != token {
+		t.Fatalf("invalidated manual category: %s %v", got, err)
+	}
+	if err := s.SaveXraySetting(strings.ReplaceAll("{"+manual+"}", file, ordinary)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := browser.Entries(ordinary, code, "", 0, 1); err != nil || got.Total != 1 || got.Items[0].Value != "first.example" {
+		t.Fatalf("ordinary geodata changed: %+v %v", got, err)
+	}
+}
+
+func TestAdGuardBuildPinsAssetsUntilConfigIsReady(t *testing.T) {
+	setupSettingTestDB(t)
+	var body atomic.Value
+	body.Store("||first.example^")
+	source := adGuardServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, body.Load()) })
+	s := &XraySettingService{}
+	raw := fmt.Sprintf(`{"adGuardLists":[%q],"outbounds":[{"tag":"blocked","protocol":"blackhole"}]}`, source)
+	if err := s.SaveXraySetting(raw); err != nil {
+		t.Fatal(err)
+	}
+	token, err := adGuardToken(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	building, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	queries := database.GetDB().Callback().Query()
+	const hook = "test:pause_adguard_build"
+	var once sync.Once
+	if err := queries.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" {
+			once.Do(func() { close(building); <-release })
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = queries.Remove(hook) })
+	var wg sync.WaitGroup
+	defer func() { resume(); wg.Wait() }()
+	built := make(chan error, 1)
+	wg.Go(func() {
+		cfg, err := (&XrayService{}).GetXrayConfig()
+		if err == nil && !strings.Contains(string(cfg.RouterConfig), token) {
+			err = fmt.Errorf("missing original category: %s", cfg.RouterConfig)
+		}
+		built <- err
+	})
+	select {
+	case <-building:
+	case err := <-built:
+		t.Fatalf("config did not reach inbound read: %v", err)
+	}
+	body.Store("||other.example^")
+	for _, publish := range []func(context.Context) error{
+		func(ctx context.Context) error { return (&XrayService{}).RefreshAdGuardLists(ctx, true) },
+		func(ctx context.Context) error { return s.SaveXraySettingContext(ctx, `{"routing":{"rules":[]}}`) },
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		err := publish(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("publication did not wait for in-flight config: %v", err)
+		}
+		if got, err := adGuardToken(source); err != nil || got != token {
+			t.Fatalf("in-flight category changed: %s %v", got, err)
+		}
+	}
+	resume()
+	if err := <-built; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveXraySetting(`{"routing":{"rules":[]}}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(assetDir(), adGuardFile(source))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed list survived completed build: %v", err)
+	}
+}
+
 func TestAdGuardRefreshRealXray(t *testing.T) {
 	if os.Getenv("XRAY_E2E_BINARY") == "" {
 		t.Skip("set XRAY_E2E_BINARY to verify live blocklist refresh")
@@ -393,6 +668,11 @@ exact.example
 		"ads.example": "blocked", "track42.example": "blocked",
 		"priority.example": "blocked", "disabled.example": "direct",
 	})
+	body.Store("||one.example^\n@@||one.example^")
+	if err := s.RefreshAdGuardLists(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]string{"sub.one.example": "direct", "safe.one.example": "proxy-a", "exact.example": "direct"})
 	body.Store("||two.example^")
 	if err := s.RefreshAdGuardLists(t.Context(), true); err != nil {
 		t.Fatal(err)

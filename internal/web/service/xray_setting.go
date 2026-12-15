@@ -61,6 +61,15 @@ func (s *XraySettingService) SaveXraySetting(newXraySettings string) error {
 }
 
 func (s *XraySettingService) SaveXraySettingContext(ctx context.Context, newXraySettings string) error {
+	base, err := s.GetXrayConfigTemplate()
+	if err != nil {
+		return err
+	}
+	return s.SaveXraySettingIfCurrent(ctx, base, newXraySettings)
+}
+
+// SaveXraySettingIfCurrent checks the snapshot used by a read-modify-write caller at publication.
+func (s *XraySettingService) SaveXraySettingIfCurrent(ctx context.Context, base, newXraySettings string) error {
 	// The frontend round-trips the whole getXraySetting response back
 	// through the textarea, so if it has ever received a wrapped
 	// payload (see UnwrapXrayTemplateConfig) it sends that same wrapper
@@ -80,7 +89,7 @@ func (s *XraySettingService) SaveXraySettingContext(ctx context.Context, newXray
 	if spelled, changed, err := database.RewriteDNSOutboundQTypeZero(newXraySettings); err == nil && changed {
 		newXraySettings = spelled
 	}
-	return s.saveAdGuardTemplate(ctx, newXraySettings, template.AdGuardLists)
+	return s.saveAdGuardTemplate(ctx, base, newXraySettings, template.AdGuardLists)
 }
 
 func (s *XraySettingService) CheckXrayConfig(raw string) error {
@@ -98,6 +107,9 @@ func (t *xrayTemplate) check(raw string) error {
 		return common.NewError("xray template config invalid:", err)
 	}
 	if err := t.validateAdGuardLists(); err != nil {
+		return err
+	}
+	if err := t.checkAdGuardReferences(""); err != nil {
 		return err
 	}
 	xrayConfig := &t.Config
@@ -390,7 +402,7 @@ func (s *XraySettingService) UpdateWarpXraySetting(warpData map[string]string, w
 		if err != nil {
 			return err
 		}
-		return s.SaveXraySetting(string(outJSON))
+		return s.SaveXraySettingIfCurrent(context.Background(), template, string(outJSON))
 	}
 
 	return nil

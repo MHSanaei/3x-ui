@@ -82,7 +82,7 @@ type AdGuardStats struct {
 	Active   int    `json:"active"`
 }
 
-// CompileAdGuard converts supported DNS filter rules into a geosite database.
+// CompileAdGuard emits one geosite category, empty when supported rules leave no active blocks.
 func CompileAdGuard(r io.Reader) ([]byte, AdGuardStats, error) {
 	var stats AdGuardStats
 	lines := 0
@@ -122,20 +122,13 @@ func CompileAdGuard(r io.Reader) ([]byte, AdGuardStats, error) {
 		if skip {
 			continue
 		}
-		host, kind := adGuardDomain(rule.mask)
-		if host == "" {
+		pattern, err := rule.pattern(&budget)
+		if err != nil {
+			return nil, stats, err
+		}
+		if pattern.value == "" {
 			continue
 		}
-		if kind == core.Domain_Regex {
-			ok, err := budget.accept(host)
-			if err != nil {
-				return nil, stats, err
-			}
-			if !ok {
-				continue
-			}
-		}
-		pattern := adGuardPattern{host, kind}
 		rules := blocked
 		if rule.exception {
 			rules = allowed
@@ -146,6 +139,23 @@ func CompileAdGuard(r io.Reader) ([]byte, AdGuardStats, error) {
 	// Count distinct enabled rules, including exceptions, before resolving overlaps.
 	stats.Accepted = len(blocked) + len(allowed)
 	stats.Skipped = lines - stats.Accepted
+	if stats.Accepted == 0 {
+		// Only validate disabled masks when they are the sole evidence of a real list.
+		recognized := false
+		for rule, skip := range disabled {
+			if !skip {
+				continue
+			}
+			pattern, err := rule.pattern(&budget)
+			if err != nil {
+				return nil, stats, err
+			}
+			recognized = recognized || pattern.value != ""
+		}
+		if !recognized {
+			return nil, stats, errors.New("filter list has no supported rules")
+		}
+	}
 	if err := blocked.except(allowed, &budget); err != nil {
 		return nil, stats, err
 	}
@@ -163,15 +173,26 @@ func CompileAdGuard(r io.Reader) ([]byte, AdGuardStats, error) {
 		digest.Write([]byte{byte(pattern.kind)})
 		_, _ = io.WriteString(digest, pattern.value)
 	}
-	if len(site.Domain) == 0 {
-		return nil, stats, errors.New("filter list has no supported blocking rules")
-	}
 	// Xray's matcher cache is keyed by file and category, even across hot reloads.
-	site.Code = fmt.Sprintf("BLOCK-%X", digest.Sum(nil)[:12])
+	site.Code = adGuardCategory(digest.Sum(nil))
 	stats.Code, stats.Active = site.Code, len(site.Domain)
 	data, err := proto.Marshal(&core.GeoSiteList{Entry: []*core.GeoSite{site}})
 	return data, stats, err
 }
+
+func (r adGuardRule) pattern(budget *adGuardRegexBudget) (adGuardPattern, error) {
+	host, kind := adGuardDomain(r.mask)
+	if host != "" && kind == core.Domain_Regex {
+		if ok, err := budget.accept(host); !ok {
+			return adGuardPattern{}, err
+		}
+	}
+	return adGuardPattern{host, kind}, nil
+}
+
+func adGuardCategory(sum []byte) string { return fmt.Sprintf("BLOCK-%X", sum[:12]) }
+
+var emptyAdGuardCategory = strings.ToLower(adGuardCategory(sha256.New().Sum(nil)))
 
 func parentDomain(host string) string {
 	_, parent, _ := strings.Cut(host, ".")

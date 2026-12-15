@@ -290,6 +290,10 @@ func (s *XrayService) dropDepletedSessionsLocked(ctx context.Context, previous *
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := adGuardAssets.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer adGuardAssets.Release(1)
 	cfg, err := s.getXrayConfig(database.GetDB().WithContext(ctx), false)
 	if err != nil {
 		return err

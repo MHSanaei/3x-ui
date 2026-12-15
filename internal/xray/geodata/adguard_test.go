@@ -62,10 +62,54 @@ bad..example
 	}
 }
 
+func TestAdGuardPublishesEmptyCategoryForWithdrawnRules(t *testing.T) {
+	const emptyCode = "BLOCK-E3B0C44298FC1C149AFBF4C8"
+	for _, tc := range []struct {
+		name, input       string
+		accepted, skipped int
+	}{
+		{"excepted", "||ads.example^\n@@||ads.example^", 2, 0},
+		{"exception only", "@@||ads.example^", 1, 0},
+		{"disabled", "||ads.example^$badfilter\n||ads.example^", 0, 2},
+		{"disabled regex", `/^ads\.example$/$badfilter`, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, stats, err := CompileAdGuard(strings.NewReader(tc.input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := AdGuardStats{Code: emptyCode, Accepted: tc.accepted, Skipped: tc.skipped, Active: 0}
+			if stats != want {
+				t.Fatalf("got %+v, want %+v", stats, want)
+			}
+			var list core.GeoSiteList
+			if err := proto.Unmarshal(data, &list); err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Entry) != 1 || !proto.Equal(list.Entry[0], site(emptyCode)) {
+				t.Fatalf("expected one empty category, got %v", &list)
+			}
+		})
+	}
+}
+
 func TestAdGuardRejectsUnusableUpdates(t *testing.T) {
-	for _, raw := range []string{"<html>not a list</html>", "||ads.example^\n@@||ads.example^", "||ads.example^\n" + strings.Repeat("!", 65536), "||ads.example^\n\x00"} {
-		if data, _, err := CompileAdGuard(strings.NewReader(raw)); err == nil || data != nil {
-			t.Fatalf("accepted invalid update starting %.30q: %x", raw, data)
+	const unsupported = "filter list has no supported rules"
+	for _, tc := range []struct{ input, want string }{
+		{"<html>not a list</html>", "expected a text filter list"},
+		{"||ads.example^\n" + strings.Repeat("!", 65536), "read filter list:"},
+		{"||ads.example^\n\x00", "expected a text filter list"},
+		{"[Adblock Plus 2.0]\n! no rules", unsupported},
+		{"service unavailable", unsupported},
+		{"||ads.example^$third-party", unsupported},
+		{"||bad..example^\n||bad..example^$badfilter", unsupported},
+		{"||*.ads.example/path^$badfilter", unsupported},
+		{"/(unclosed/$badfilter", unsupported},
+		{"/^(x{100}){100}$/$badfilter", unsupported},
+	} {
+		data, _, err := CompileAdGuard(strings.NewReader(tc.input))
+		if err == nil || !strings.HasPrefix(err.Error(), tc.want) || data != nil {
+			t.Fatalf("update starting %.30q: got %x, %v; want no data and %q", tc.input, data, err, tc.want)
 		}
 	}
 }

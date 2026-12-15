@@ -53,23 +53,22 @@ func adGuardToken(source string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if page.Total != 1 || page.Items[0].Entries == 0 || !strings.HasPrefix(strings.ToUpper(page.Items[0].Code), "BLOCK-") {
+	if page.Total != 1 || !strings.HasPrefix(strings.ToUpper(page.Items[0].Code), "BLOCK-") {
 		return "", errors.New("invalid AdGuard database")
+	}
+	if page.Items[0].Entries == 0 {
+		return "", nil
 	}
 	return "ext:" + file + ":" + page.Items[0].Code, nil
 }
 
-func (s *SettingService) storedAdGuardLists() ([]string, error) {
-	raw, err := s.GetXrayConfigTemplate()
-	if err != nil {
-		return nil, err
-	}
+func storedAdGuardLists(raw string) []string {
 	var template struct {
 		AdGuardLists []string `json:"adGuardLists"`
 	}
 	// A malformed old template must not prevent saving a repaired one.
 	if json.Unmarshal([]byte(UnwrapXrayTemplateConfig(raw)), &template) != nil {
-		return nil, nil
+		return nil
 	}
 	var sources []string
 	for _, url := range template.AdGuardLists {
@@ -77,18 +76,27 @@ func (s *SettingService) storedAdGuardLists() ([]string, error) {
 			sources = append(sources, source)
 		}
 	}
-	return sources, nil
+	return sources
 }
 
-// Serialize template publication and cleanup, but never hold this during a background download.
-var adGuardSaves = semaphore.NewWeighted(1)
+// Builds pin one share through apply. Only changes to asset files need all shares;
+// unrelated template writes take only adGuardSaves, never the download slot.
+const adGuardExclusive = 1 << 30
+
+var (
+	adGuardAssets  = semaphore.NewWeighted(adGuardExclusive)
+	adGuardSaves   = semaphore.NewWeighted(1)
+	adGuardUpdates = semaphore.NewWeighted(1)
+)
 
 func removeAdGuardAssets(sources, keep []string) {
 	for _, source := range sources {
 		if slices.Contains(keep, source) {
 			continue
 		}
-		path := filepath.Join(assetDir(), adGuardFile(source))
+		name := adGuardFile(source)
+		path := filepath.Join(assetDir(), name)
+		assetStore().Invalidate(name)
 		for _, file := range []string{path, path + ".stats"} {
 			if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 				logger.Warningf("Could not remove AdGuard asset: %v", err)
@@ -97,97 +105,182 @@ func removeAdGuardAssets(sources, keep []string) {
 	}
 }
 
-func (s *SettingService) saveAdGuardTemplate(ctx context.Context, raw string, sources []string) error {
+func (s *SettingService) saveAdGuardTemplate(ctx context.Context, base, raw string, sources []string) error {
 	ctx, cancel := context.WithTimeout(ctx, adGuardTimeout)
 	defer cancel()
+	previous := storedAdGuardLists(base)
+	var staged []*stagedAdGuardList
+	if slices.ContainsFunc(sources, func(source string) bool { return !slices.Contains(previous, source) }) {
+		if err := adGuardUpdates.Acquire(ctx, 1); err != nil {
+			return err
+		}
+		defer adGuardUpdates.Release(1)
+	}
+	for i, source := range sources {
+		// Only startup and daily refresh recover missing assets for existing URLs.
+		if slices.Contains(previous, source) {
+			continue
+		}
+		if _, err := adGuardToken(source); err == nil {
+			continue
+		}
+		list, err := stageAdGuardList(ctx, source)
+		if err != nil {
+			return fmt.Errorf("AdGuard list %d: %w", i+1, err)
+		}
+		defer os.RemoveAll(list.dir)
+		staged = append(staged, list)
+	}
+	if !slices.Equal(previous, sources) {
+		if err := adGuardAssets.Acquire(ctx, adGuardExclusive); err != nil {
+			return err
+		}
+		defer adGuardAssets.Release(adGuardExclusive)
+	}
 	if err := adGuardSaves.Acquire(ctx, 1); err != nil {
 		return err
 	}
 	defer adGuardSaves.Release(1)
-	previous, err := s.storedAdGuardLists()
+	current, err := s.GetXrayConfigTemplate()
 	if err != nil {
 		return err
 	}
-	if err := importAdGuardLists(ctx, sources, previous); err != nil {
-		removeAdGuardAssets(sources, previous)
+	if current != base {
+		return errors.New("Xray settings changed concurrently; reload and retry")
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var installed []string
+	for _, list := range staged {
+		if err := list.publish(); err != nil {
+			removeAdGuardAssets(installed, nil)
+			return err
+		}
+		installed = append(installed, list.source)
+	}
 	if err := s.saveSetting("xrayTemplateConfig", raw); err != nil {
-		removeAdGuardAssets(sources, previous)
+		removeAdGuardAssets(installed, nil)
 		return err
 	}
 	removeAdGuardAssets(previous, sources)
 	return nil
 }
 
-func importAdGuardLists(ctx context.Context, sources, previous []string) error {
-	for i, source := range sources {
-		// Startup and daily refresh own recovery of missing assets, not routing edits.
-		if slices.Contains(previous, source) {
-			continue
-		}
-		if _, err := updateAdGuardList(ctx, source, false); err != nil {
-			return fmt.Errorf("AdGuard list %d: %w", i+1, err)
-		}
-	}
-	return ctx.Err()
+type stagedAdGuardList struct {
+	dir, file, source string
+	changed           bool
+	active            int
 }
 
-// Serialize compiles across concurrent saves and refreshes to bound peak memory.
-var adGuardUpdates = semaphore.NewWeighted(1)
+func stageAdGuardList(ctx context.Context, source string) (*stagedAdGuardList, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return nil, errors.New("invalid filter URL")
+	}
+	resp, err := adGuardClient.Do(req)
+	if err != nil {
+		// The outer url.Error can contain a signed URL.
+		return nil, fmt.Errorf("download filter: %w", errors.Unwrap(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download filter: HTTP %d", resp.StatusCode)
+	}
+	data, stats, err := geodata.CompileAdGuard(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	metadata, err := json.Marshal(stats)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(assetDir(), ".adguard-*")
+	if err != nil {
+		return nil, err
+	}
+	list := &stagedAdGuardList{dir: dir, file: adGuardFile(source), source: source, changed: true, active: stats.Active}
+	path := filepath.Join(assetDir(), list.file)
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
+		old, err := os.ReadFile(path)
+		list.changed = err != nil || !bytes.Equal(old, data)
+	}
+	if list.changed {
+		err = os.WriteFile(filepath.Join(dir, list.file), data, 0o600)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, list.file+".stats"), metadata, 0o600)
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	return list, nil
+}
+
+func (list *stagedAdGuardList) publish() error {
+	from, to := filepath.Join(list.dir, list.file), filepath.Join(assetDir(), list.file)
+	if list.changed {
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		assetStore().Invalidate(list.file)
+	}
+	if err := os.Rename(from+".stats", to+".stats"); err != nil {
+		logger.Warningf("Could not save AdGuard import statistics: %v", err)
+	}
+	return nil
+}
 
 func updateAdGuardList(ctx context.Context, source string, refresh bool) (bool, error) {
 	source, remote, err := common.ParseRemoteRoutingURL(source)
 	if err != nil || !remote {
 		return false, errors.New("expected an HTTPS filter URL without credentials")
 	}
-	if !refresh {
-		if _, err := adGuardToken(source); err == nil {
-			return false, nil
-		}
-	}
 	if err := adGuardUpdates.Acquire(ctx, 1); err != nil {
 		return false, err
 	}
 	defer adGuardUpdates.Release(1)
-	// Another save may have installed this list while we waited.
-	if !refresh {
-		if _, err := adGuardToken(source); err == nil {
-			return false, nil
-		}
+	previous, err := adGuardToken(source)
+	if !refresh && err == nil {
+		return false, nil
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-	if err != nil {
-		return false, errors.New("invalid filter URL")
-	}
-	resp, err := adGuardClient.Do(req)
-	if err != nil {
-		// The outer url.Error can contain a signed URL.
-		return false, fmt.Errorf("download filter: %w", errors.Unwrap(err))
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("download filter: HTTP %d", resp.StatusCode)
-	}
-	data, stats, err := geodata.CompileAdGuard(resp.Body)
+	list, err := stageAdGuardList(ctx, source)
 	if err != nil {
 		return false, err
 	}
-	file := adGuardFile(source)
-	changed, err := installAdGuardAsset(file, data)
+	defer os.RemoveAll(list.dir)
+	if err := adGuardAssets.Acquire(ctx, adGuardExclusive); err != nil {
+		return false, err
+	}
+	defer adGuardAssets.Release(adGuardExclusive)
+	current, err := (&SettingService{}).GetXrayConfigTemplate()
 	if err != nil {
 		return false, err
 	}
-	// Count-only changes must not invalidate Xray's matcher cache.
-	metadata, err := json.Marshal(stats)
-	if err == nil {
-		_, err = installAdGuardAsset(file+".stats", metadata)
+	var template xrayTemplate
+	if err := json.Unmarshal([]byte(UnwrapXrayTemplateConfig(current)), &template); err != nil {
+		return false, err
 	}
-	if err != nil {
-		logger.Warningf("Could not save AdGuard import statistics: %v", err)
+	if !slices.ContainsFunc(template.AdGuardLists, func(raw string) bool {
+		url, remote, err := common.ParseRemoteRoutingURL(raw)
+		return err == nil && remote && url == source
+	}) {
+		return false, nil
 	}
-	return changed, nil
+	if err := template.checkAdGuardReferences(list.file); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := list.publish(); err != nil {
+		return false, err
+	}
+	return list.changed && (previous != "" || list.active != 0), nil
 }
 
 // AdGuardImportStats returns only counters that match the installed category.
@@ -199,6 +292,8 @@ func AdGuardImportStats(raw string) map[string]geodata.AdGuardStats {
 	if json.Unmarshal([]byte(raw), &template) != nil || len(template.AdGuardLists) > 8 {
 		return nil
 	}
+	_ = adGuardAssets.Acquire(context.Background(), 1)
+	defer adGuardAssets.Release(1)
 	result := make(map[string]geodata.AdGuardStats)
 	for _, url := range template.AdGuardLists {
 		source, remote, err := common.ParseRemoteRoutingURL(url)
@@ -213,7 +308,7 @@ func AdGuardImportStats(raw string) map[string]geodata.AdGuardStats {
 		var stats geodata.AdGuardStats
 		err = json.NewDecoder(io.LimitReader(f, 1024)).Decode(&stats)
 		f.Close()
-		if err != nil || stats.Accepted < stats.Active || stats.Skipped < 0 || stats.Active < 1 {
+		if err != nil || stats.Accepted < stats.Active || stats.Skipped < 0 || stats.Active < 0 {
 			continue
 		}
 		if category, err := assetStore().Lookup(file, stats.Code); err == nil && category.Entries == stats.Active {
@@ -223,27 +318,44 @@ func AdGuardImportStats(raw string) map[string]geodata.AdGuardStats {
 	return result
 }
 
-func installAdGuardAsset(file string, data []byte) (bool, error) {
-	dir := assetDir()
-	path := filepath.Join(dir, file)
-	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
-		if previous, err := os.ReadFile(path); err == nil && bytes.Equal(previous, data) {
-			return false, nil
+// Inspect decoded strings so escaped names, DNS selectors and disabled manual rules
+// cannot accidentally pin a generated category. A refresh checks just its own file.
+func (t *xrayTemplate) checkAdGuardReferences(target string) error {
+	reserved := func(name string) bool {
+		file := filepath.Base(name)
+		return geodata.IsAdGuardFile(file) && (target == "" || strings.EqualFold(target, file))
+	}
+	for _, raw := range [][]byte{t.RouterConfig, t.DNSConfig} {
+		if !bytes.Contains(raw, []byte("ext")) && !bytes.Contains(raw, []byte(`\u`)) {
+			continue
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		for {
+			token, err := decoder.Token()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			value, ok := token.(string)
+			if !ok {
+				continue
+			}
+			if ref, _ := geodata.ParseReference(value, geodata.KindSite); ref.File != "" && reserved(ref.File) {
+				return fmt.Errorf("%s is reserved for AdGuard; remove the manual reference or use a separate geodata file", ref.File)
+			}
 		}
 	}
-	tmp, err := os.CreateTemp(dir, ".adguard-*")
-	if err != nil {
-		return false, err
+	var config struct{ Assets []struct{ File string } }
+	if len(t.Geodata) != 0 && json.Unmarshal(t.Geodata, &config) == nil {
+		for _, asset := range config.Assets {
+			if reserved(asset.File) {
+				return fmt.Errorf("%s is reserved for AdGuard; use a different geodata filename", asset.File)
+			}
+		}
 	}
-	defer os.Remove(tmp.Name())
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return false, err
-	}
-	return true, nil
+	return nil
 }
 
 func (t *xrayTemplate) validateAdGuardLists() error {
@@ -287,7 +399,9 @@ func (t *xrayTemplate) adGuardTokens() []string {
 			logger.Warningf("AdGuard list %d unavailable: %v", i+1, err)
 			continue
 		}
-		tokens = append(tokens, token)
+		if token != "" {
+			tokens = append(tokens, token)
+		}
 	}
 	return tokens
 }
@@ -315,18 +429,6 @@ func (s *XrayService) RefreshAdGuardLists(ctx context.Context, refresh bool) err
 		if changed {
 			s.SetToNeedReconcile()
 		}
-	}
-	// A save may have removed a URL while its database or statistics were downloading.
-	if len(template.AdGuardLists) != 0 {
-		if err := adGuardSaves.Acquire(ctx, 1); err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		defer adGuardSaves.Release(1)
-		current, err := s.settingService.storedAdGuardLists()
-		if err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		removeAdGuardAssets(template.AdGuardLists, current)
 	}
 	return errors.Join(failures...)
 }

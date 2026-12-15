@@ -14,6 +14,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -137,9 +138,19 @@ func NewStore(dir string) *Store {
 	return &Store{dir: dir, indexes: make(map[fileKey]*index)}
 }
 
-// ListFiles reports every .dat database in the asset directory. A database that
-// cannot be parsed is still listed, with the reason in GeoFile.Error, so the panel
-// can show a broken download instead of hiding it.
+var adGuardName = regexp.MustCompile(`(?i)^geosite_3xui_adguard_[0-9a-f]{32}\.dat$`)
+
+// IsAdGuardFile identifies panel-owned databases whose categories change on refresh.
+func IsAdGuardFile(name string) bool { return adGuardName.MatchString(name) }
+
+// Invalidate drops a replaced database even when its size and filesystem timestamp coincide.
+func (s *Store) Invalidate(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropStaleIndexesLocked(name, fileKey{})
+}
+
+// ListFiles includes broken user databases but not generated runtime selectors.
 func (s *Store) ListFiles() ([]GeoFile, error) {
 	dirEntries, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -147,7 +158,7 @@ func (s *Store) ListFiles() ([]GeoFile, error) {
 	}
 	files := make([]GeoFile, 0, len(dirEntries))
 	for _, dirEntry := range dirEntries {
-		if dirEntry.IsDir() || !strings.HasSuffix(strings.ToLower(dirEntry.Name()), ".dat") {
+		if dirEntry.IsDir() || !strings.HasSuffix(strings.ToLower(dirEntry.Name()), ".dat") || IsAdGuardFile(dirEntry.Name()) {
 			continue
 		}
 		info, err := dirEntry.Info()

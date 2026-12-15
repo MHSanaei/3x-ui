@@ -180,12 +180,22 @@ The generated rule runs after the internal API rule and before your own rules.
 Keep the `blocked` outbound in your configuration. To stop using a list, remove
 its URL and save again.
 
+The panel reserves `geosite_3xui_adguard_<32hex>.dat` files for these lists.
+You can't select them manually. If a manual rule already references one, the
+panel reports a conflict and leaves the rule intact. Remove or replace the
+reference and save again.
+
 After a successful import, **Basic Routing** shows counts in URL order.
 **Accepted** counts distinct, enabled blocking and exception rules.
 **Skipped** includes duplicates, disabled rules, `$badfilter` directives,
 and unsupported entries. Comments, headers, and blank lines do not count.
 **Active** counts the blocking patterns Xray receives after exceptions are
 applied. A single pattern can match many hosts.
+
+If exceptions or `$badfilter` cancel all recognized blocking rules, the import
+succeeds with **Active** at zero. The list stops blocking hosts, and the panel
+omits its empty category from routing. A response with no recognizable rules
+(such as an HTML error page) fails to import.
 
 | Filter entry | Effect |
 | --- | --- |
