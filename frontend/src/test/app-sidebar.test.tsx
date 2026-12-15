@@ -31,6 +31,10 @@ async function renderSidebar(initialEntries: string[] = ['/']) {
   return { ...view, navigateTo: (to: string) => navFn!(to) };
 }
 
+function submenuTitle(root: ParentNode, key: string) {
+  return root.querySelector(`.sider-nav .ant-menu-submenu-title[data-menu-id$="-${key}"]`);
+}
+
 test('keeps the sidebar expanded after pinning it from the header and restores the choice', async () => {
   const first = await renderSidebar();
   const sidebar = first.container.querySelector('.ant-layout-sider');
@@ -106,9 +110,7 @@ test.each([
 test('allows collapsing the active settings submenu and keeps it collapsed across hash changes', async () => {
   localStorage.setItem('sidebar-pinned', 'true');
   const view = await renderSidebar(['/settings#general']);
-  const nav = view.container.querySelector('.sider-nav')!;
-
-  const settingsTitle = nav.querySelector('.ant-menu-submenu-title')!;
+  const settingsTitle = submenuTitle(view.container, '/settings')!;
   expect(settingsTitle.getAttribute('aria-expanded')).toBe('true');
 
   fireEvent.click(settingsTitle);
@@ -127,8 +129,7 @@ test('allows collapsing the active settings submenu and keeps it collapsed acros
     view.navigateTo('/xray#basic');
   });
   await act(async () => {});
-  const submenuTitles = Array.from(nav.querySelectorAll('.ant-menu-submenu-title'));
-  expect(submenuTitles[1].getAttribute('aria-expanded')).toBe('true');
+  expect(submenuTitle(view.container, '/xray')?.getAttribute('aria-expanded')).toBe('true');
 });
 
 test('preserves the active submenu open state across unpinned rail hover collapse and re-expand', async () => {
@@ -137,22 +138,14 @@ test('preserves the active submenu open state across unpinned rail hover collaps
 
   fireEvent.mouseEnter(sidebarRoot);
   await act(async () => {});
-  expect(
-    view.container
-      .querySelector('.sider-nav .ant-menu-submenu-title')
-      ?.getAttribute('aria-expanded'),
-  ).toBe('true');
+  expect(submenuTitle(view.container, '/settings')?.getAttribute('aria-expanded')).toBe('true');
 
   // Collapsing to the icon rail makes rc-menu emit onOpenChange([]); ignore it while collapsed.
   fireEvent.mouseLeave(sidebarRoot);
   await act(async () => {});
   fireEvent.mouseEnter(sidebarRoot);
   await act(async () => {});
-  expect(
-    view.container
-      .querySelector('.sider-nav .ant-menu-submenu-title')
-      ?.getAttribute('aria-expanded'),
-  ).toBe('true');
+  expect(submenuTitle(view.container, '/settings')?.getAttribute('aria-expanded')).toBe('true');
 
   // Reset module-level hoveredAcrossRemounts so later tests start unhovered.
   fireEvent.mouseLeave(sidebarRoot);

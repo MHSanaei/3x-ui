@@ -313,7 +313,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   if (openSubmenu !== prevOpenSubmenu) {
     setPrevOpenSubmenu(openSubmenu);
     if (openSubmenu && !openKeys.includes(openSubmenu)) {
-      setOpenKeys((prev) => (prev.includes(openSubmenu) ? prev : [...prev, openSubmenu]));
+      setOpenKeys([...openKeys, openSubmenu]);
     }
   }
 
