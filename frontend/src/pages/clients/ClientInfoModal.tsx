@@ -470,7 +470,7 @@ export default function ClientInfoModal({
                   <dt>{label}</dt>
                   <dd>
                     <span className="info-copy-value">
-                      <Tag className="info-large-tag" title={value || undefined}>
+                      <Tag className="client-info-id" title={value || undefined}>
                         {value || '-'}
                       </Tag>
                       {value && (

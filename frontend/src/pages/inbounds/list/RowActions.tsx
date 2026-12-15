@@ -138,7 +138,7 @@ export function RowActionsCell({
 }: RowActionsMenuProps) {
   const { t } = useTranslation();
   return (
-    <div className="action-buttons">
+    <div className="inbound-row-actions">
       <Button
         type="text"
         size="small"

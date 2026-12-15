@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"maps"
 	"slices"
@@ -57,183 +56,200 @@ func parseFencedUsageClients(snap *runtime.TrafficSnapshot) [][]model.Client {
 // mergeFencedNodeUsage commits metrics for existing verified bindings only.
 // A serialization conflict requires a new acquisition so a stale sample
 // cannot be replayed against changed bindings or a newly acknowledged reset.
-func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, scope model.Node, snap *runtime.TrafficSnapshot, authority *NodeSnapshotAuthority, poll *xray.NodeOnlinePoll, observedAt time.Time) (*runtime.TrafficSnapshot, error) {
+func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, snap *runtime.TrafficSnapshot, authority *NodeSnapshotAuthority, poll *xray.NodeOnlinePoll, observedAt time.Time) (*runtime.TrafficSnapshot, model.Node, model.Node, error) {
 	configured := authority.configured
 	if configured == nil {
 		configured = parseFencedUsageClients(snap)
-	}
-	var options []*sql.TxOptions
-	if db.Name() == database.DialectPostgres {
-		options = append(options, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	}
 	matchedInbounds := make(map[string]*model.Inbound)
 	clients := make(map[string]fencedUsageCounter)
 	speedEmails := make(map[string]struct{})
 	verifiedByHost := make(map[string]map[string]struct{})
-	previousLegacy := authority.previousLegacyCounters(scope)
 	var nextLegacy map[string]legacyCounterDomain
 	if len(authority.domains) != 0 {
 		nextLegacy = make(map[string]legacyCounterDomain, len(authority.domains))
 	}
 	now := time.Now().UnixMilli()
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := database.LockPostgresWriter(tx); err != nil {
-			return err
-		}
-		fences, err := readNodeMoveFences(tx, node.Id)
-		if err != nil {
-			return err
-		}
-		moving, err := fences.clientEmails(tx)
-		if err != nil {
-			return err
-		}
-		remoteByInbound, err := fencedUsageInbounds(tx, node.Id, scope.Guid, snap, fences)
-		if err != nil {
-			return err
-		}
-		var rows []fencedUsageMembership
-		if err := tx.Table("client_inbounds ci").
-			Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online").
-			Joins("JOIN clients c ON c.id = ci.client_id").
-			Joins("JOIN client_traffics ct ON ct.email = c.email").
-			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
-			Where("i.node_id = ?", node.Id).
-			Where("NOT EXISTS (SELECT 1 FROM node_pending_resets nr WHERE nr.node_id = ? AND nr.email = c.email)", node.Id).
-			Where("NOT EXISTS (SELECT 1 FROM node_pending_client_deletes nd WHERE nd.node_id = ? AND nd.email = c.email)", node.Id).
-			Scan(&rows).Error; err != nil {
-			return err
-		}
-		byRemote := make(map[*model.Inbound]*model.Inbound, len(remoteByInbound))
-		for _, inbound := range remoteByInbound {
-			byRemote[inbound.remote] = inbound.local
-		}
-		members := make(map[int]map[string]fencedUsageMembership, len(byRemote))
-		expected := make(map[string]int)
-		for _, row := range rows {
-			expected[row.Email]++
-			if _, protected := moving[strings.ToLower(row.Email)]; protected {
-				continue
-			}
-			inboundID := row.Membership.InboundID
-			if members[inboundID] == nil {
-				members[inboundID] = make(map[string]fencedUsageMembership)
-			}
-			members[inboundID][row.Email] = row
-		}
-		for i, remote := range snap.Inbounds {
-			if remote == nil {
-				continue
-			}
-			local := byRemote[remote]
-			accepted := make(map[string]bool)
-			if local != nil {
-				matchedInbounds[remote.Tag] = local
-				if err := mergeFencedInboundCounters(tx, local, remote, now); err != nil {
-					return err
-				}
-				key := remote.OriginNodeGuid
-				if key == "" {
-					key = scope.Guid
-				}
-				if verifiedByHost[key] == nil {
-					verifiedByHost[key] = make(map[string]struct{})
-				}
-				for _, client := range configured[i] {
-					_, duplicate := accepted[client.Email]
-					accepted[client.Email] = !duplicate && members[local.Id][client.Email].matches(client)
-				}
-				for email, verified := range accepted {
-					if verified {
-						verifiedByHost[key][email] = struct{}{}
-					}
-				}
-			}
-			for _, stat := range remote.ClientStats {
-				cur := clients[stat.Email]
-				cur.divergent = cur.divergent || cur.reported > 0 && cur.all != (nodeTrafficCounter{Up: stat.Up, Down: stat.Down})
-				cur.reported++
-				cur.all.Up, cur.all.Down = max(cur.all.Up, stat.Up), max(cur.all.Down, stat.Down)
-				if accepted[stat.Email] && stat.Up >= 0 && stat.Down >= 0 {
-					member := members[local.Id][stat.Email]
-					cur.matched++
-					cur.lastOnline = max(cur.lastOnline, stat.LastOnline)
-					cur.storedLastOnline = member.LastOnline
-					if snap.StructuralRevision == "" {
-						cur.membership ^= member.Membership.fingerprint()
-					}
-				}
-				clients[stat.Email] = cur
-			}
-		}
-		for email := range expected {
-			if _, reported := clients[email]; !reported {
-				clients[email] = fencedUsageCounter{}
-			}
-		}
-		var baselines []model.NodeClientTraffic
-		if err := tx.Where("node_id = ?", node.Id).Find(&baselines).Error; err != nil {
-			return err
-		}
-		prior := make(map[string]model.NodeClientTraffic, len(baselines))
-		for _, baseline := range baselines {
-			prior[baseline.Email] = baseline
-		}
-		changes := make(map[string]model.NodeClientTraffic)
-		var writes []nodeClientTrafficWrite
-		for _, email := range slices.Sorted(maps.Keys(clients)) {
-			sample := clients[email]
-			if sample.matched == 0 {
-				continue
-			}
-			if sample.matched == sample.reported {
-				sample.lastOnline = max(sample.lastOnline, snap.LastOnlineMap[email])
-			}
-			base, seen := prior[email]
-			dip := sample.all.Up < base.Up || sample.all.Down < base.Down
-			complete := !sample.divergent && sample.matched == sample.reported && sample.matched == expected[email]
-			domain := authority.domains[email]
-			domain.membership = sample.membership
-			// Compact snapshots have one accumulator per email. Legacy snapshots
-			// must also agree with the domain that supplied the prior baseline.
-			provenDip := complete && (snap.StructuralRevision != "" || sameLegacyCounterDomain(previousLegacy[email], domain, base))
-			canonical := sample.matched == sample.reported && (!dip || provenDip)
-			var up, down int64
-			if canonical {
-				if complete && domain.copies != 0 {
-					nextLegacy[email] = domain
-				}
-				speedEmails[email] = struct{}{}
-				if seen {
-					up, down = max(0, sample.all.Up-base.Up), max(0, sample.all.Down-base.Down)
-				}
-				if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down {
-					changes[email] = model.NodeClientTraffic{
-						NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down,
-						DippedWhileFrozen: base.DippedWhileFrozen || dip,
-					}
-				}
-			}
-			if up != 0 || down != 0 || sample.lastOnline > sample.storedLastOnline {
-				writes = append(writes, nodeClientTrafficWrite{
-					stats: xray.ClientTraffic{Email: email, LastOnline: sample.lastOnline}, deltaUp: up, deltaDown: down,
-				})
-			}
-		}
-		if err := persistFencedClientCounters(tx, writes); err != nil {
-			return err
-		}
-		if err := upsertNodeBaselines(tx, changes); err != nil {
-			return err
-		}
-		_, err = loadLockedNodeScope(tx, node)
-		return err
-	}, options...)
+	tx, scope, err := beginNodeAccountingTx(ctx, db, node, true)
 	if err != nil {
-		return nil, err
+		if tx != nil {
+			_ = tx.Rollback().Error
+		}
+		return nil, model.Node{}, model.Node{}, err
 	}
-	if _, err := loadCurrentNodeScope(ctx, node); err != nil {
-		return nil, err
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback().Error
+		}
+	}()
+	nodeLockedInTx := tx.Name() == database.DialectPostgres
+	if !nodeLockedInTx {
+		scope, err = loadLockedNodeScope(tx, node)
+		if err != nil {
+			return nil, model.Node{}, model.Node{}, err
+		}
+	}
+	previousLegacy := authority.previousLegacyCounters(scope)
+	fences, err := readNodeMoveFences(tx, node.Id)
+	if err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	moving, err := fences.clientEmails(tx)
+	if err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	remoteByInbound, err := fencedUsageInbounds(tx, node.Id, scope.Guid, snap, fences)
+	if err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	var rows []fencedUsageMembership
+	if err := tx.Table("client_inbounds ci").
+		Select("ci.inbound_id, ci.client_id, ci.incarnation, c.email, c.uuid, c.password, c.auth, c.secret, c.wg_public_key AS public_key, c.wg_pre_shared_key AS pre_shared_key, c.sub_id, c.created_at, c.wg_devices, ct.last_online").
+		Joins("JOIN clients c ON c.id = ci.client_id").
+		Joins("JOIN client_traffics ct ON ct.email = c.email").
+		Joins("JOIN inbounds i ON i.id = ci.inbound_id").
+		Where("i.node_id = ?", node.Id).
+		Where("NOT EXISTS (SELECT 1 FROM node_pending_resets nr WHERE nr.node_id = ? AND nr.email = c.email)", node.Id).
+		Where("NOT EXISTS (SELECT 1 FROM node_pending_client_deletes nd WHERE nd.node_id = ? AND nd.email = c.email)", node.Id).
+		Scan(&rows).Error; err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	byRemote := make(map[*model.Inbound]*model.Inbound, len(remoteByInbound))
+	for _, inbound := range remoteByInbound {
+		byRemote[inbound.remote] = inbound.local
+	}
+	members := make(map[int]map[string]fencedUsageMembership, len(byRemote))
+	expected := make(map[string]int)
+	for _, row := range rows {
+		expected[row.Email]++
+		if _, protected := moving[strings.ToLower(row.Email)]; protected {
+			continue
+		}
+		inboundID := row.Membership.InboundID
+		if members[inboundID] == nil {
+			members[inboundID] = make(map[string]fencedUsageMembership)
+		}
+		members[inboundID][row.Email] = row
+	}
+	for i, remote := range snap.Inbounds {
+		if remote == nil {
+			continue
+		}
+		local := byRemote[remote]
+		accepted := make(map[string]bool)
+		if local != nil {
+			matchedInbounds[remote.Tag] = local
+			if err := mergeFencedInboundCounters(tx, local, remote, now); err != nil {
+				return nil, model.Node{}, model.Node{}, err
+			}
+			key := remote.OriginNodeGuid
+			if key == "" {
+				key = scope.Guid
+			}
+			if verifiedByHost[key] == nil {
+				verifiedByHost[key] = make(map[string]struct{})
+			}
+			for _, client := range configured[i] {
+				_, duplicate := accepted[client.Email]
+				accepted[client.Email] = !duplicate && members[local.Id][client.Email].matches(client)
+			}
+			for email, verified := range accepted {
+				if verified {
+					verifiedByHost[key][email] = struct{}{}
+				}
+			}
+		}
+		for _, stat := range remote.ClientStats {
+			cur := clients[stat.Email]
+			cur.divergent = cur.divergent || cur.reported > 0 && cur.all != (nodeTrafficCounter{Up: stat.Up, Down: stat.Down})
+			cur.reported++
+			cur.all.Up, cur.all.Down = max(cur.all.Up, stat.Up), max(cur.all.Down, stat.Down)
+			if accepted[stat.Email] && stat.Up >= 0 && stat.Down >= 0 {
+				member := members[local.Id][stat.Email]
+				cur.matched++
+				cur.lastOnline = max(cur.lastOnline, stat.LastOnline)
+				cur.storedLastOnline = member.LastOnline
+				if snap.StructuralRevision == "" {
+					cur.membership ^= member.Membership.fingerprint()
+				}
+			}
+			clients[stat.Email] = cur
+		}
+	}
+	for email := range expected {
+		if _, reported := clients[email]; !reported {
+			clients[email] = fencedUsageCounter{}
+		}
+	}
+	var baselines []model.NodeClientTraffic
+	if err := tx.Where("node_id = ?", node.Id).Find(&baselines).Error; err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	prior := make(map[string]model.NodeClientTraffic, len(baselines))
+	for _, baseline := range baselines {
+		prior[baseline.Email] = baseline
+	}
+	changes := make(map[string]model.NodeClientTraffic)
+	var writes []nodeClientTrafficWrite
+	for _, email := range slices.Sorted(maps.Keys(clients)) {
+		sample := clients[email]
+		if sample.matched == 0 {
+			continue
+		}
+		if sample.matched == sample.reported {
+			sample.lastOnline = max(sample.lastOnline, snap.LastOnlineMap[email])
+		}
+		base, seen := prior[email]
+		dip := sample.all.Up < base.Up || sample.all.Down < base.Down
+		complete := !sample.divergent && sample.matched == sample.reported && sample.matched == expected[email]
+		domain := authority.domains[email]
+		domain.membership = sample.membership
+		// Compact snapshots have one accumulator per email. Legacy snapshots
+		// must also agree with the domain that supplied the prior baseline.
+		provenDip := complete && (snap.StructuralRevision != "" || sameLegacyCounterDomain(previousLegacy[email], domain, base))
+		canonical := sample.matched == sample.reported && (!dip || provenDip)
+		var up, down int64
+		if canonical {
+			if complete && domain.copies != 0 {
+				nextLegacy[email] = domain
+			}
+			speedEmails[email] = struct{}{}
+			if seen {
+				up, down = max(0, sample.all.Up-base.Up), max(0, sample.all.Down-base.Down)
+			}
+			if !seen || sample.all.Up != base.Up || sample.all.Down != base.Down {
+				changes[email] = model.NodeClientTraffic{
+					NodeId: node.Id, Email: email, Up: sample.all.Up, Down: sample.all.Down,
+					DippedWhileFrozen: base.DippedWhileFrozen || dip,
+				}
+			}
+		}
+		if up != 0 || down != 0 || sample.lastOnline > sample.storedLastOnline {
+			writes = append(writes, nodeClientTrafficWrite{
+				stats: xray.ClientTraffic{Email: email, LastOnline: sample.lastOnline}, deltaUp: up, deltaDown: down,
+			})
+		}
+	}
+	if err := persistFencedClientCounters(tx, writes); err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	if err := upsertNodeBaselines(tx, changes); err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	if !nodeLockedInTx {
+		scope, err = loadLockedNodeScope(tx, node)
+		if err != nil {
+			return nil, model.Node{}, model.Node{}, err
+		}
+	}
+	if err := tx.Commit().Error; err != nil {
+		return nil, model.Node{}, model.Node{}, err
+	}
+	committed = true
+	current, err := loadCurrentNodeScope(ctx, node)
+	if err != nil {
+		return nil, model.Node{}, model.Node{}, err
 	}
 	authority.rememberLegacyCounters(scope, nextLegacy)
 	if diag := snapshotdiag.From(ctx); diag != nil {
@@ -248,7 +264,7 @@ func mergeFencedNodeUsage(ctx context.Context, db *gorm.DB, node *model.Node, sc
 		missing = "unavailable"
 	}
 	publishNodeSnapshotOnline(ctx, poll, metrics, scope, matchedInbounds, observedAt, reportedOwnOnlineTotal(snap, scope.Guid), missing)
-	return metrics, nil
+	return metrics, scope, current, nil
 }
 
 func filterFencedMetrics(snap *runtime.TrafficSnapshot, guid string, inbounds map[string]*model.Inbound,

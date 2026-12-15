@@ -1,7 +1,6 @@
 package xray
 
 import (
-	"slices"
 	"time"
 )
 
@@ -89,12 +88,14 @@ func (poll NodeOnlinePoll) AllowLegacy(p *Process) NodePresenceOutcome {
 	return PresenceLegacyAllowed
 }
 
-func (poll NodeOnlinePoll) PublishPresence(p *Process, tree, active map[string][]string, ownKey string, total int, received time.Time, hostTimes map[string]time.Time, partial bool) NodePresenceOutcome {
+func (poll NodeOnlinePoll) PublishPresence(p *Process, tree, active map[string][]string, ownKey string, total int, ownAt time.Time, hostTimes map[string]time.Time, partial bool) NodePresenceOutcome {
 	failure := ""
 	at := hostTimes[ownKey]
+	if at.IsZero() {
+		at = ownAt
+	}
 	if at.IsZero() || partial {
 		failure = "unavailable"
-		at = received
 	}
 	return poll.publish(p, tree, active, ownKey, total, at, hostTimes, failure)
 }
@@ -146,7 +147,12 @@ func (p *Process) NodeOnlineReport(guid string, now time.Time, graceMs int64) No
 	}
 	ms := now.UnixMilli()
 	if p.hasFreshXrayOnlineSample(ms, graceMs) {
-		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-p.localXraySampleAt), Emails: slices.Clone(p.onlineClients), Coverage: true, Active: slices.Clone(p.localActiveInbounds)}
+		hosts[guid] = NodeOnlineHost{
+			AgeMs:    max(0, ms-p.localXraySampleAt),
+			Emails:   liveOnlineKeys(p.onlineClients, p.localLastOnline, p.localOnlineMinAt, ms, graceMs),
+			Coverage: true,
+			Active:   liveOnlineKeys(p.localActiveInbounds, p.localInboundLastActive, p.localInboundMinAt, ms, graceMs),
+		}
 	} else if tags := recentOnlineObservations(p.localSidecarInboundLastActive, ms, graceMs); len(tags) > 0 {
 		oldest := ms
 		for _, tag := range tags {
@@ -156,7 +162,7 @@ func (p *Process) NodeOnlineReport(guid string, now time.Time, graceMs int64) No
 		for _, email := range emails {
 			oldest = min(oldest, p.localSidecarLastOnline[email])
 		}
-		hosts[guid] = NodeOnlineHost{AgeMs: ms - oldest, Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
+		hosts[guid] = NodeOnlineHost{AgeMs: max(0, ms-oldest), Emails: emails, Coverage: true, Active: append(tags, PartialInboundActivityTag)}
 	}
 	return NodeOnlineReport{Hosts: hosts}
 }

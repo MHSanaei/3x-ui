@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -88,5 +89,48 @@ func TestInboundOptionsReadSettingsOnlyForAChangedRevision(t *testing.T) {
 	}
 	if len(queries) != 2 || !strings.Contains(queries[1], "settings") {
 		t.Fatalf("one edited inbound should add one settings read, got %v", queries)
+	}
+}
+
+// Share links carry a TLS inbound's serverName as their SNI unless a host replaces it, so the
+// Hosts form probes a pin with it; REALITY's serverNames are not that SNI.
+func TestInboundOptionsCarryTheTLSServerName(t *testing.T) {
+	cleanup, err := testpg.IsolatePackage("inbound_option_server_name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	setupBulkDB(t)
+	settings := `{"clients":[{"email":"%s@test","id":"0b6d5c2e-7c1a-4f4e-9d3b-00000000000%d"}],"decryption":"none"}`
+	inbounds := []*model.Inbound{
+		{
+			UserId: 1, Port: 31011, Tag: "opt-tls", Protocol: model.VLESS, Enable: true,
+			StreamSettings: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":" real.example "}}`,
+			Settings:       fmt.Sprintf(settings, "tls", 1),
+		},
+		{
+			UserId: 1, Port: 31012, Tag: "opt-reality", Protocol: model.VLESS, Enable: true,
+			StreamSettings: `{"network":"tcp","security":"reality","tlsSettings":{"serverName":"stale.example"},` +
+				`"realitySettings":{"serverNames":["cover.example"]}}`,
+			Settings: fmt.Sprintf(settings, "reality", 2),
+		},
+	}
+	for _, inbound := range inbounds {
+		if err := database.GetDB().Create(inbound).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	options, err := new(InboundService).GetInboundOptions(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string, len(options))
+	for _, option := range options {
+		got[option.Tag] = option.TlsServerName
+	}
+	want := map[string]string{"opt-tls": "real.example", "opt-reality": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tlsServerName by tag = %v, want %v", got, want)
 	}
 }

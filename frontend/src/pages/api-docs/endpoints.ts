@@ -247,6 +247,7 @@ export const sections: readonly Section[] = [
         summary:
           'Mint a CSRF token for the current session. The SPA replays it in the X-CSRF-Token header on unsafe requests. Bearer-token callers can skip this — the middleware short-circuits CSRF for authenticated API requests.',
         response: '{\n  "success": true,\n  "obj": "csrf-token-string"\n}',
+        security: [],
       },
       {
         method: 'GET',
@@ -254,6 +255,7 @@ export const sections: readonly Section[] = [
         summary:
           'Public. Active paid sponsor placements read from the project sponsors.json (cached for 1h); entries outside their from/until window are dropped. Logos are proxied by the panel at /sponsors/logo/{name}. Used by the login page and panel sponsor slots.',
         responseSchema: 'SponsorList',
+        security: [],
       },
       {
         method: 'POST',
@@ -543,9 +545,27 @@ export const sections: readonly Section[] = [
         method: 'POST',
         path: '/panel/api/inbounds/update/:id',
         summary:
-          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Remove effective fallback rules before enabling VLESS server decryption.',
-        params: [{ name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' }],
+          'Replace an inbound’s configuration. Body shape mirrors /add, but the inbound keeps its stored client list and enable flag: settings.clients and enable in the body are ignored. Manage clients through the /panel/api/clients endpoints and toggle the inbound with /setEnable. Set clearFallbacks=true to delete this inbound’s managed fallback rows atomically when the new configuration cannot host fallbacks (Security none, non-TCP transport, or active VLESS decryption). Raw settings.fallbacks are still validated; master-push requests ignore the flag.',
+        params: [
+          { name: 'id', in: 'path', type: 'number', desc: 'Inbound ID.' },
+          {
+            name: 'clearFallbacks',
+            in: 'query',
+            type: 'boolean',
+            optional: true,
+            desc: 'Explicit destructive opt-in. Deletes only this inbound’s managed fallback rows, in the same transaction as the update, when the target configuration cannot host fallbacks. Absent or false keeps legacy behavior; node-sync pushes ignore it.',
+          },
+        ],
         body: inboundBody,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/inbounds/checkTag',
+        summary:
+          'Advisory preview for the inbound editor: checks whether the proposed ID (tag) looks usable on this panel (up to 128 UTF-8 bytes) and counts local routing rules and loopback outbounds currently referencing the current inbound ID (does not check remote node tags or guarantee rewrites). Writes nothing and does not replace normal save validation.',
+        body: '{\n  "inboundId": 1,\n  "newTag": "in-8443-tcp"\n}',
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "unchanged": false,\n    "valid": true,\n    "reason": "",\n    "routingRefs": 2,\n    "loopbackRefs": 1\n  }\n}',
       },
       {
         method: 'POST',
@@ -1165,7 +1185,14 @@ export const sections: readonly Section[] = [
             name: 'server',
             in: 'body (form)',
             type: 'string',
-            desc: 'Remote server as domain or domain:port (default port 443), e.g. cloudflare-dns.com.',
+            desc: 'Remote server to dial as host or host:port (default port 443), e.g. cloudflare-dns.com.',
+          },
+          {
+            name: 'sni',
+            in: 'body (form)',
+            type: 'string',
+            optional: true,
+            desc: 'SNI the handshake sends (an outbound serverName), so a server that picks its certificate by SNI returns the one clients will pin. Defaults to the server host.',
           },
           {
             name: 'allowPrivate',
@@ -2745,7 +2772,7 @@ export const sections: readonly Section[] = [
           'Aggregated metric history for a node — same shape as /server/history, scoped to one node.',
         params: [
           { name: 'id', in: 'path', type: 'number', desc: 'Node ID.' },
-          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem.' },
+          { name: 'metric', in: 'path', type: 'string', desc: 'cpu | mem | netUp | netDown.' },
           {
             name: 'bucket',
             in: 'path',
@@ -3298,7 +3325,7 @@ export const sections: readonly Section[] = [
             name: 'action',
             in: 'path',
             type: 'string',
-            desc: 'countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password). data — return the signed-in account hint. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound.',
+            desc: 'countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password, optional autoRenew default false); only when autoRenew=true and NODE_TOKEN_ENCRYPTION is enabled is the password stored encrypted so expiring 24h tokens renew automatically. data — return the signed-in account hint, autoRenew, and encryptionEnabled, renewing an expiring token first when enabled. disableRenewal — erase the stored PIA password while keeping the current token. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound; a token rejected by PIA is renewed and retried once when autoRenew is enabled.',
           },
           {
             name: 'username',
@@ -3312,6 +3339,13 @@ export const sections: readonly Section[] = [
             in: 'body (form)',
             type: 'string',
             desc: 'Required when action=reg.',
+            optional: true,
+          },
+          {
+            name: 'autoRenew',
+            in: 'body (form)',
+            type: 'boolean',
+            desc: 'Optional when action=reg (default false): store the PIA password encrypted with NODE_TOKEN_ENCRYPTION so expiring 24h tokens renew automatically.',
             optional: true,
           },
           {
@@ -3329,6 +3363,25 @@ export const sections: readonly Section[] = [
             optional: true,
           },
         ],
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/xray/reconnectOpenVPN',
+        summary: 'Reconnect an applied, panel-managed OpenVPN outbound by tag.',
+        params: [
+          {
+            name: 'tag',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Existing managed outbound tag.',
+          },
+        ],
+        body: 'tag=openvpn-de-01',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/xray/openvpnStatus',
+        summary: 'Read sanitized runtime status by tag for applied local OpenVPN outbounds.',
       },
       {
         method: 'POST',

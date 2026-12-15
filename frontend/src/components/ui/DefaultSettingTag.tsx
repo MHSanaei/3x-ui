@@ -36,5 +36,5 @@ export default function DefaultSettingTag({ settingKey, value }: DefaultSettingT
 
   if (!matchesFactoryDefault(value, defaults.data?.[settingKey])) return null;
 
-  return <Tag style={{ marginLeft: 8 }}>{t('pages.settings.defaultTag')}</Tag>;
+  return <Tag style={{ marginInlineStart: 8 }}>{t('pages.settings.defaultTag')}</Tag>;
 }

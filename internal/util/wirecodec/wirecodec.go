@@ -20,6 +20,10 @@ const (
 	ConfigLimitHeader = "X-3x-Config-Max-Decoded"
 	// ConfigTooLargeCode identifies a request that exceeds the envelope limit.
 	ConfigTooLargeCode = "CONFIG_TOO_LARGE"
+	// DepletionDesiredStatePendingCode marks a strict cutoff rejected while desired disables are pending.
+	DepletionDesiredStatePendingCode = "DEPLETION_DESIRED_STATE_PENDING"
+	// DepletionReceiverBusyCode marks a remote depletion rejected because the receiver is busy.
+	DepletionReceiverBusyCode = "DEPLETION_RECEIVER_BUSY"
 
 	// HashHeader carries the lowercase-hex SHA-256 of the (uncompressed) body.
 	HashHeader = "X-Config-Sha256"

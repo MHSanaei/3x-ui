@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"testing"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 func TestRemoteLegacyDepletionCutoffWireContract(t *testing.T) {
@@ -93,6 +95,153 @@ func TestRemoteLegacyDepletionWriteFailure(t *testing.T) {
 				if dispatched, err := remote.TryLegacyDepletionCutoff(t.Context()); !dispatched || err != nil || requests != 2 {
 					t.Fatalf("retry dispatched=%t, requests=%d, error=%v", dispatched, requests, err)
 				}
+			}
+		})
+	}
+}
+
+func TestConfirmDepletionCutoffClassifiesOnlyExactPendingAndBusyCodes(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		body        string
+		hijackClose bool
+		wantErr     bool
+		wantPending bool
+		wantBusy    bool
+	}{
+		{
+			name:        "classified_pending",
+			status:      http.StatusOK,
+			body:        fmt.Sprintf(`{"success":false,"code":%q,"msg":"depletion cutoff is waiting for disabled credentials","obj":null}`, wirecodec.DepletionDesiredStatePendingCode),
+			wantErr:     true,
+			wantPending: true,
+		},
+		{
+			name:     "classified_receiver_busy",
+			status:   http.StatusOK,
+			body:     fmt.Sprintf(`{"success":false,"code":%q,"msg":"depletion cutoff receiver is busy","obj":null}`, wirecodec.DepletionReceiverBusyCode),
+			wantErr:  true,
+			wantBusy: true,
+		},
+		{
+			name:    "older_receiver_without_code",
+			status:  http.StatusOK,
+			body:    `{"success":false,"msg":"depletion cutoff is waiting for disabled credentials","obj":null}`,
+			wantErr: true,
+		},
+		{
+			name:    "busy_message_without_code_not_classified",
+			status:  http.StatusOK,
+			body:    `{"success":false,"msg":"DEPLETION_RECEIVER_BUSY","obj":null}`,
+			wantErr: true,
+		},
+		{
+			name:    "unknown_code_never_acknowledged",
+			status:  http.StatusOK,
+			body:    `{"success":false,"code":"UNKNOWN_PENDING_CODE","msg":"unknown"}`,
+			wantErr: true,
+		},
+		{
+			name:    "malformed_code_with_whitespace",
+			status:  http.StatusOK,
+			body:    `{"success":false,"code":"DEPLETION_DESIRED_STATE_PENDING ","msg":"pending"}`,
+			wantErr: true,
+		},
+		{
+			name:    "malformed_busy_code",
+			status:  http.StatusOK,
+			body:    `{"success":false,"code":"DEPLETION_RECEIVER_BUSY ","msg":"busy"}`,
+			wantErr: true,
+		},
+		{
+			name:    "code_in_message_only",
+			status:  http.StatusOK,
+			body:    `{"success":false,"msg":"DEPLETION_DESIRED_STATE_PENDING"}`,
+			wantErr: true,
+		},
+		{
+			name:    "success_true_with_pending_code_rejected",
+			status:  http.StatusOK,
+			body:    fmt.Sprintf(`{"success":true,"code":%q}`, wirecodec.DepletionDesiredStatePendingCode),
+			wantErr: true,
+		},
+		{
+			name:    "success_true_with_busy_code_rejected",
+			status:  http.StatusOK,
+			body:    fmt.Sprintf(`{"success":true,"code":%q}`, wirecodec.DepletionReceiverBusyCode),
+			wantErr: true,
+		},
+		{
+			name:    "http_500_with_pending_code_not_classified",
+			status:  http.StatusInternalServerError,
+			body:    fmt.Sprintf(`{"success":false,"code":%q}`, wirecodec.DepletionDesiredStatePendingCode),
+			wantErr: true,
+		},
+		{
+			name:    "http_503_with_busy_code_not_classified",
+			status:  http.StatusServiceUnavailable,
+			body:    fmt.Sprintf(`{"success":false,"code":%q}`, wirecodec.DepletionReceiverBusyCode),
+			wantErr: true,
+		},
+		{
+			name:    "http_401_auth_error_not_classified",
+			status:  http.StatusUnauthorized,
+			body:    fmt.Sprintf(`{"success":false,"code":%q}`, wirecodec.DepletionDesiredStatePendingCode),
+			wantErr: true,
+		},
+		{
+			name:    "malformed_json_not_classified",
+			status:  http.StatusOK,
+			body:    `{"success":false,"code":`,
+			wantErr: true,
+		},
+		{
+			name:        "network_eof_not_classified",
+			hijackClose: true,
+			wantErr:     true,
+		},
+		{
+			name:    "clean_success",
+			status:  http.StatusOK,
+			body:    `{"success":true,"msg":"","obj":null}`,
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/panel/api/server/dropDepletedSessions" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if tc.hijackClose {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			remote := NewRemote(nodeForPlainServer(t, srv, "peer", "tok"), nil)
+			err := remote.ConfirmDepletionCutoff(t.Context(), "peer-guid", []string{"depleted@example.test"})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr = %t", err, tc.wantErr)
+			}
+			if got := errors.Is(err, ErrDepletionDesiredStatePending); got != tc.wantPending {
+				t.Fatalf("Is(ErrDepletionDesiredStatePending) = %t, want %t (err=%v)", got, tc.wantPending, err)
+			}
+			if got := errors.Is(err, ErrDepletionReceiverBusy); got != tc.wantBusy {
+				t.Fatalf("Is(ErrDepletionReceiverBusy) = %t, want %t (err=%v)", got, tc.wantBusy, err)
 			}
 		})
 	}

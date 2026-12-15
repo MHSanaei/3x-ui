@@ -26,20 +26,34 @@ import (
 const depletedClientsClause = "reset = 0 and reset_day = 0 and reset_weekday = 0 and ((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?))"
 
 func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (bool, bool, error) {
-	return s.addTraffic(func(tx *gorm.DB) error {
+	return s.AddTrafficContext(context.Background(), inboundTraffics, clientTraffics)
+}
+
+func (s *InboundService) AddTrafficContext(ctx context.Context, inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (bool, bool, error) {
+	return s.addTrafficContext(ctx, func(tx *gorm.DB) error {
 		return s.accountInboundTraffic(tx, inboundTraffics, clientTraffics)
 	})
 }
 
 func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
+	return s.addTrafficContext(context.Background(), account)
+}
+
+func (s *InboundService) addTrafficContext(ctx context.Context, account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err = ctx.Err(); err != nil {
+		return false, false, err
+	}
 	var remotePlans []trafficInboundUpdatePlan
 	var remoteTurns []*nodeConfigTurn
 	var renewed []string
 	committed := false
 	// The periodic poll takes the background lane: an operator's save or reset
 	// queued while a poll runs must not sit behind the next merge batch.
-	err = submitTrafficWriteBackground(func() error {
-		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+	err = submitTrafficWriteContext(ctx, func() error {
+		if err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := database.LockPostgresWriter(tx); err != nil {
 				return err
 			}
@@ -50,12 +64,12 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 		// safeApply can recover a panic during maintenance after accounting committed.
 		committed = true
 		var inner error
-		needRestart, clientsDisabled, remotePlans, renewed, inner = s.maintainTrafficLocked()
+		needRestart, clientsDisabled, remotePlans, renewed, inner = s.maintainTrafficLockedContext(ctx)
 		if inner == nil {
 			remoteTurns = reserveTrafficRemoteTurns(remotePlans)
 		}
 		return inner
-	})
+	}, true)
 	if err != nil {
 		if committed {
 			logger.Warning("traffic lifecycle maintenance failed after traffic commit:", err)
@@ -84,7 +98,7 @@ func (s *InboundService) accountInboundTraffic(tx *gorm.DB, inboundTraffics []*x
 	return s.addClientTraffic(tx, clientTraffics)
 }
 
-func (s *InboundService) maintainTrafficLocked() (bool, bool, []trafficInboundUpdatePlan, []string, error) {
+func (s *InboundService) maintainTrafficLockedContext(ctx context.Context) (bool, bool, []trafficInboundUpdatePlan, []string, error) {
 	var (
 		needRestart          bool
 		clientsDisabled      bool
@@ -95,7 +109,7 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, []trafficInboundUp
 		logger.Warning("get RestartXrayOnClientDepleted failed:", settingErr)
 	}
 	batch := newTrafficMutationBatch()
-	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := database.LockPostgresWriter(tx); err != nil {
 			return err
 		}
@@ -1203,7 +1217,7 @@ func (s *InboundService) DelDepletedClients(id int) (err error) {
 		inbound := &deletedInbounds[i]
 		if rt, rtErr := s.runtimeFor(inbound); rtErr != nil {
 			logger.Warning("DelDepletedClients: runtime lookup failed after commit:", rtErr)
-		} else if rtErr = rt.DelInbound(context.Background(), inbound); rtErr != nil && !xray.IsMissingHandlerErr(rtErr) {
+		} else if rtErr = rt.DelInbound(context.Background(), inbound); rtErr != nil && !xray.HandlerRemovalConfirmed(rtErr) {
 			logger.Warning("DelDepletedClients: runtime cleanup failed after commit:", rtErr)
 		}
 		if inbound.Tag != "" {

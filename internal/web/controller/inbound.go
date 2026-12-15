@@ -141,6 +141,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.POST("/del/:id", a.delInbound)
 	g.POST("/bulkDel", a.bulkDelInbounds)
 	g.POST("/update/:id", a.updateInbound)
+	g.POST("/checkTag", a.checkTag)
 	g.POST("/setEnable/:id", a.setInboundEnable)
 	g.POST("/:id/subSortIndex", a.setInboundSubSortIndex)
 	g.POST("/:id/resetTraffic", a.resetInboundTraffic)
@@ -348,6 +349,7 @@ func (a *InboundController) bulkDelInbounds(c *gin.Context) {
 // updateInbound updates an existing inbound configuration.
 func (a *InboundController) updateInbound(c *gin.Context) {
 	svc := a.inboundServiceFor(c)
+	svc.ClearIncompatibleFallbacks = !svc.FromNodeSync && c.Query("clearFallbacks") == "true"
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		if svc.FromNodeSync {
@@ -382,6 +384,21 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 	user := session.GetLoginUser(c)
 	a.broadcastInboundsUpdate(user.Id)
 	notifyClientsChanged()
+}
+
+// checkTag reports an advisory ID preview without committing anything.
+func (a *InboundController) checkTag(c *gin.Context) {
+	user := session.GetLoginUser(c)
+	var req struct {
+		InboundId int    `json:"inboundId" form:"inboundId"`
+		NewTag    string `json:"newTag" form:"newTag"`
+	}
+	if err := c.ShouldBind(&req); err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	result, err := a.inboundService.CheckTagChange(user.Id, req.InboundId, req.NewTag)
+	jsonObj(c, result, err)
 }
 
 // setInboundSubSortIndex changes only subscription ordering without sending
@@ -651,7 +668,11 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 	}
 	snapshot.OnlineTree = a.inboundService.GetOnlineClientsByGuid()
 	if len(snapshot.OnlineTree) == 0 {
-		snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
+		if a.inboundService.HasFreshXrayOnlineSample() {
+			snapshot.OnlineEmails = a.inboundService.GetOnlineClients()
+		} else if kernelOnline := a.inboundService.GetKernelOnlineClients(); len(kernelOnline) > 0 {
+			snapshot.OnlineEmails = kernelOnline
+		}
 	}
 	snapshot.ActiveInboundTree = a.inboundService.GetActiveInboundsByGuid()
 	if diagnostic == nil {

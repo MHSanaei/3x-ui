@@ -387,7 +387,7 @@ export default function BalancersTab({
       align: 'center',
       render: (_v, record) =>
         (record.selector || []).map((sel) => (
-          <Tag key={sel} className="info-large-tag" style={{ margin: 0, marginRight: 4 }}>
+          <Tag key={sel} className="info-large-tag" style={{ margin: 0, marginInlineEnd: 4 }}>
             {sel}
           </Tag>
         )),
@@ -446,7 +446,7 @@ export default function BalancersTab({
               value: resolvedFB,
               label: (
                 <span>
-                  <Tag color="blue" style={{ marginRight: 4 }}>
+                  <Tag color="blue" style={{ marginInlineEnd: 4 }}>
                     {t('pages.xray.rules.balancer')}
                   </Tag>
                   {resolvedFB}

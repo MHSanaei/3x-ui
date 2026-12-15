@@ -40,7 +40,8 @@ func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
-	slowRequests := make(chan struct{}, 8)
+	reconcileStarted := make(chan struct{})
+	var recoveredSnapshots atomic.Int32
 	fastRequests := make(chan struct{}, 8)
 	var slowReconciles atomic.Int32
 	var slowID int
@@ -48,13 +49,25 @@ func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case slow && strings.HasSuffix(r.URL.Path, "/inbounds/catalog"):
-				slowReconciles.Add(1)
-				slowRequests <- struct{}{}
-				<-release
+				if slowReconciles.Add(1) == 1 {
+					close(reconcileStarted)
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
 			case slow && strings.HasSuffix(r.URL.Path, "/inbounds/list"):
-				slowRequests <- struct{}{}
+				select {
+				case <-release:
+					recoveredSnapshots.Add(1)
+				default:
+				}
 			case !slow && strings.HasSuffix(r.URL.Path, "/inbounds/list"):
-				fastRequests <- struct{}{}
+				select {
+				case fastRequests <- struct{}{}:
+				default:
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, "{\"success\":true,\"obj\":[]}")
@@ -92,7 +105,7 @@ func TestNodeTrafficSyncAllowsHealthyNextTickDuringSlowReconcile(t *testing.T) {
 			t.Fatalf("%s did not start", which)
 		}
 	}
-	wait(slowRequests, "blocked reconcile")
+	wait(reconcileStarted, "blocked reconcile")
 	wait(fastRequests, "first healthy snapshot")
 
 	deadline := time.After(2 * time.Second)
@@ -113,18 +126,20 @@ waiting:
 		}
 	}
 	unblock()
-	wait(slowRequests, "recovered node snapshot")
+	recoveryDeadline := time.After(2 * time.Second)
 	for {
-		if _, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID); err != nil || !dirty {
-			if err != nil {
-				t.Fatal(err)
-			}
-			break
+		_, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(slowID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !dirty && recoveredSnapshots.Load() > 0 {
+			return
 		}
 		select {
-		case <-deadline:
-			t.Fatal("reconcile did not clear the recovered node's dirty flag")
+		case <-recoveryDeadline:
+			t.Fatalf("slow node did not recover: dirty=%t snapshots after release=%d", dirty, recoveredSnapshots.Load())
 		case <-ticker.C:
+			j.Run()
 		}
 	}
 }

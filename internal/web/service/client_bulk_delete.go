@@ -396,6 +396,7 @@ func (s *ClientService) bulkDelInboundClients(inboundSvc *InboundService, inboun
 		if len(removeEmails) > 0 {
 			rt, err := inboundSvc.runtimeFor(inbound)
 			if err != nil {
+				noteLocalXrayRevocation(inbound)
 				res.needRestart = true
 			} else {
 				removed, restart := localBatchRemoveUsers(rt, inbound, removeEmails)

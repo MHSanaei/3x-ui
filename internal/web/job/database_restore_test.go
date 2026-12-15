@@ -42,7 +42,20 @@ func TestDatabaseRestoreDrainsAnInFlightNodePoll(t *testing.T) {
 	if err := database.InitDB(uploadPath); err != nil {
 		t.Fatal(err)
 	}
-	restored := &model.Inbound{Tag: "restored", Port: 21023, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp"}`, Sniffing: "{}"}
+	// Isolate both API and inbound ports so parallel test packages cannot collide on 62789 or 21023.
+	apiPort := freeJobLoopbackPort(t)
+	inboundPort := freeJobLoopbackPort(t)
+	// A fresh database has no template row to UPDATE, so the isolated template is created.
+	tpl, err := (&service.SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated := &model.Setting{Key: "xrayTemplateConfig", Value: strings.Replace(tpl, "62789", strconv.Itoa(apiPort), 1)}
+	if err := database.GetDB().Create(isolated).Error; err != nil {
+		t.Fatal(err)
+	}
+	service.InvalidateSettingKey("xrayTemplateConfig")
+	restored := &model.Inbound{Tag: "restored", Port: inboundPort, Protocol: model.VLESS, Settings: `{"clients":[],"decryption":"none"}`, StreamSettings: `{"network":"tcp"}`, Sniffing: "{}"}
 	if err := database.GetDB().Create(restored).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { coerceInboundJsonField } from '@/models/dbinbound';
 
 import { RowActionsCell } from './RowActions';
+import type { InboundSortState } from './sortState';
 import {
   SPEED_COLUMN_WIDTH,
   SPEED_TAG_CLASS_NAME,
@@ -40,7 +41,7 @@ import type {
 
 function ClientBadgeEmails({ emails }: { emails: string[] }) {
   return (
-    <div className="client-email-list">
+    <div className="client-badge-emails">
       {emails.map((email, index) => (
         <div key={`${email}:${index}`}>{email}</div>
       ))}
@@ -76,7 +77,7 @@ function ClientBadgeDetails({ id, category }: { id: number; category: ClientBadg
   const currentRevision = details.data.revision;
   return (
     <>
-      <div className="client-email-list">
+      <div className="client-badge-emails">
         {details.data.items.map((item, index) => (
           <div key={`${item.email}:${index}`} title={item.comment}>
             {item.email}
@@ -128,7 +129,7 @@ function ClientEmailBadge({
     <Tag
       color={color}
       className="client-count-tag"
-      style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
+      style={{ margin: 0, marginInlineEnd: 4, padding: '0 2px' }}
       role={paged && count ? 'button' : undefined}
       tabIndex={paged && count ? 0 : undefined}
       aria-expanded={paged && count ? open : undefined}
@@ -177,6 +178,7 @@ interface UseInboundColumnsParams {
   subEnable: boolean;
   expireDiff: number;
   trafficDiff: number;
+  sortState: InboundSortState | null;
   onRowAction: (action: { key: RowAction; dbInbound: DBInboundRecord }) => void;
   onSwitchEnable: (dbInbound: DBInboundRecord, next: boolean) => void;
 }
@@ -193,6 +195,7 @@ export function useInboundColumns({
   subEnable,
   expireDiff,
   trafficDiff,
+  sortState,
   onRowAction,
   onSwitchEnable,
 }: UseInboundColumnsParams): TableColumnType<DBInboundRecord>[] {
@@ -293,12 +296,14 @@ export function useInboundColumns({
         render: (_, record) => {
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
           if (hostRemarks.length === 0) {
-            return record.remark || null;
+            return record.remark ? <bdi>{record.remark}</bdi> : null;
           }
           const { display, full } = formatHostRemarksLabel(hostRemarks);
           return (
             <div className="inbound-remark-cell">
-              <div className="inbound-remark">{record.remark}</div>
+              <div className="inbound-remark" dir="auto">
+                {record.remark}
+              </div>
               <Tooltip title={full}>
                 <div className="inbound-host-remarks">({display})</div>
               </Tooltip>
@@ -444,7 +449,7 @@ export function useInboundColumns({
             <>
               <Tag
                 className="client-count-tag"
-                style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
+                style={{ margin: 0, marginInlineEnd: 4, padding: '0 2px' }}
               >
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
@@ -577,7 +582,16 @@ export function useInboundColumns({
       },
     );
 
-    return cols;
+    // Controlled sortOrder lets the page restore a saved sort. A saved key whose
+    // column is not shown (e.g. node with no nodes) simply matches nothing.
+    return cols.map((col) =>
+      col.sorter
+        ? {
+            ...col,
+            sortOrder: sortState && sortState.columnKey === col.key ? sortState.order : null,
+          }
+        : col,
+    );
   }, [
     t,
     hasAnyRemark,
@@ -592,6 +606,7 @@ export function useInboundColumns({
     expireDiff,
     trafficDiff,
     datepicker,
+    sortState,
     onRowAction,
     onSwitchEnable,
   ]);

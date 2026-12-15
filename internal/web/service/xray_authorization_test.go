@@ -54,12 +54,13 @@ func startAuthorizationCore(t *testing.T, cfg *xray.Config) *xray.Process {
 	if err := process.Start(); err != nil {
 		t.Fatalf("start fake core: %v", err)
 	}
+	t.Cleanup(func() { _ = process.Stop() })
+	waitForTestProcessAPIPort(t, process, process.GetAPIPort())
 	restore := SetXrayProcessForTest(process)
 	t.Cleanup(func() {
 		if current := XrayProcess(); current != nil {
 			_ = current.Stop()
 		}
-		_ = process.Stop()
 		restore()
 		xrayState.holdBack("")
 	})
@@ -292,7 +293,8 @@ func startAuthorizationHandler(t *testing.T, ambiguousAdd bool) int {
 	command.RegisterHandlerServiceServer(core, command.UnimplementedHandlerServiceServer{})
 	go func() { _ = core.Serve(listener) }()
 	t.Cleanup(core.Stop)
-	return listener.Addr().(*net.TCPAddr).Port
+	t.Setenv("TESTXRAY_API_FORWARD_ADDR", listener.Addr().String())
+	return freeLoopbackPort(t)
 }
 
 func TestRejectedCandidateKeepsCoreForAnEquivalentHandlerRename(t *testing.T) {

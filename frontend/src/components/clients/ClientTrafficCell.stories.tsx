@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { ConfigProvider } from 'antd';
+import { expect } from 'storybook/test';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 
@@ -76,5 +78,40 @@ export const DisabledCompact: Story = {
     total: 40 * GiB,
     enabled: false,
     compact: true,
+  },
+};
+
+function textRect(owner: HTMLElement, needle: string): DOMRect {
+  const text = owner.firstChild as Text;
+  const range = document.createRange();
+  range.setStart(text, text.data.indexOf(needle));
+  range.setEnd(text, text.data.indexOf(needle) + needle.length);
+  return range.getBoundingClientRect();
+}
+
+// In a Persian or Arabic panel the bidi algorithm drew "41.00 GB" as "GB 41.00";
+// the byte counts must keep their own left-to-right order inside the mirrored cell.
+export const RightToLeft: Story = {
+  args: {
+    up: 6 * GiB,
+    down: 35 * GiB,
+    total: 100 * GiB,
+    trafficDiff: 5 * GiB,
+  },
+  render: (args) => (
+    <div dir="rtl">
+      <ConfigProvider direction="rtl">
+        <ClientTrafficCell {...args} />
+      </ConfigProvider>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const used = canvasElement.querySelector<HTMLElement>('.client-traffic-cell-used')!;
+    const limit = canvasElement.querySelector<HTMLElement>('.client-traffic-cell-limit')!;
+    await expect(used.getBoundingClientRect().left).toBeGreaterThan(
+      limit.getBoundingClientRect().right,
+    );
+    await expect(textRect(used, '41.00').right).toBeLessThanOrEqual(textRect(used, 'GB').left);
+    await expect(textRect(limit, '100.00').right).toBeLessThanOrEqual(textRect(limit, 'GB').left);
   },
 };

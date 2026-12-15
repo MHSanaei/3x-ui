@@ -8,6 +8,7 @@ import { HttpUtil, FileManager, IntlUtil, PromiseUtil } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import './log-viewer.css';
 import './XrayLogModal.css';
 
 interface XrayLogModalProps {
@@ -238,7 +239,7 @@ export default function XrayLogModal({ open, onClose }: XrayLogModalProps) {
         </Form.Item>
       </Form>
 
-      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`}>
+      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`} dir="ltr">
         {orderedLogs.length === 0 ? (
           <div className="log-empty">No Record...</div>
         ) : isMobile ? (

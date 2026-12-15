@@ -1973,12 +1973,19 @@ func (s *ClientService) updateBatchedNonTunnel(
 	var errs []error
 	outcomes, panics := fanoutInboundResults(planIDs, localFanoutConcurrency, func(i int) inboundApplyOutcome {
 		wp := activePlans[i]
+		revoking := clientEditRevokesAccess(&wp.oldClient, &wp.newClient)
 		rt, push, _, perr := inboundSvc.nodePushPlan(wp.inbound)
 		if perr != nil {
+			if revoking {
+				noteLocalXrayRevocation(wp.inbound)
+			}
 			return inboundApplyOutcome{err: fmt.Errorf("inbound %d: %w", wp.inbound.Id, perr)}
 		}
 		var out inboundApplyOutcome
 		if !push {
+			if revoking {
+				noteLocalXrayRevocation(wp.inbound)
+			}
 			out.needRestart = true
 		} else if wp.inbound.Protocol == model.MTProto {
 			inboundSvc.applyLocalMtproto(wp.inbound.Id)
@@ -1992,6 +1999,9 @@ func (s *ClientService) updateBatchedNonTunnel(
 						out.needRestart = true
 					}
 				} else if !strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", existing.Email)) {
+					if revoking {
+						noteLocalXrayRevocation(wp.inbound)
+					}
 					out.needRestart = true
 				}
 			}

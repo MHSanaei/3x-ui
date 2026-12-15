@@ -479,7 +479,7 @@ func TestMultiAttach_SameNode_DivergentSiblings(t *testing.T) {
 	assertUpDown(t, readTraffic(t, db, email), 100, 100, "equal siblings accrue the single increment")
 }
 
-var clientWriteSQL = regexp.MustCompile(`(?i)^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+["` + "`" + `]?(clients|client_inbounds|client_traffics|node_client_traffics)\b`)
+var clientWriteSQL = regexp.MustCompile(`(?im)^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+["` + "`" + `]?(clients|client_inbounds|client_traffics|node_client_traffics)\b`)
 
 // countClientRowWrites returns, per client table, how many rows fn's
 // INSERT/UPDATE/DELETE statements touched.
@@ -572,7 +572,7 @@ func TestNodeMerge_WritesOnlyChangedClients(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			db := initTrafficTestDB(t)
+			db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "changed-clients.db"))
 			svc := &InboundService{}
 
 			emails := make([]string, clientCount)

@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Dobrý deň",
       "title": "Vitajte",
       "loginAgain": "Platnosť prihlásenia vypršala. Prihláste sa znova.",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "Exportovať všetky odkazy",
       "clone": "Vytvoriť kópiu",
       "resetAllTraffic": "Vynulovať spotrebu všetkých vstupov",
+      "resetSortOrder": "Obnoviť radenie na predvolené poradie panela",
       "resetAllTrafficTitle": "Vynulovať spotrebu všetkých vstupov",
       "resetAllTrafficContent": "Naozaj chcete vynulovať spotrebu všetkých vstupov?",
       "email": "Názov klienta",
@@ -755,6 +755,8 @@
         "scanRescan": "Preveriť znova",
         "spiderX": "SpiderX",
         "spiderXHint": "Z tejto počiatočnej hodnoty panel odvodí jedinečnú cestu spx každého klienta. Nová hodnota zmení cesty všetkým klientom.",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY vyžaduje, aby sieť Shadowsocks bola iba TCP. Natívne UDP nie je chránené REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY sa distribuuje iba cez JSON odber Xray. Exporty ss://, QR, Clash/Mihomo a iné URI tento inbound vynechajú namiesto zníženia ochrany.",
         "getNewCert": "Získať nový certifikát",
         "mldsa65Seed": "Počiatočná hodnota mldsa65",
         "mldsa65Verify": "Overovací kľúč mldsa65",
@@ -851,6 +853,18 @@
         "peerNumberConfig": "Konfigurácia peeru {n}"
       },
       "sniffingDestOverride": "Prepísať cieľ",
+      "changeIdLabel": "ID inboundu (tag)",
+      "changeIdDesc": "Len informatívne: kontroluje iba lokálne odkazy šablóny panela na aktuálne ID (tagy vzdialených uzlov sa nekontrolujú). Uloženie používa bežný editor a tento náhľad ho neblokuje.",
+      "changeIdRenameWarning": "Zmena ID inboundu nie je atomická: aktívna prevádzka sa môže prerušiť, účtovanie prenosu inboundu môže byť ovplyvnené, obsadené ID môže byť pri uložení nahradené automaticky vygenerovaným ID a prepis odkazov smerovania/loopback môže zlyhať. Tagy vzdialených uzlov sa nekontrolujú; nepremenúvajte počas aktívnej prevádzky.",
+      "changeIdValid": "Nové ID sa na tomto paneli zdá byť voľné.",
+      "changeIdUnchanged": "ID sa nezmenilo.",
+      "changeIdAuto": "Ponechajte prázdne pre automatické vygenerovanie ID pri uložení.",
+      "changeIdInvalid": "Nové ID nemusí byť použiteľné: {reason}.",
+      "changeIdRoutingRefs": "{count} lokálnych pravidiel smerovania momentálne odkazuje na toto ID.",
+      "changeIdLoopbackRefs": "{count} lokálnych loopback outboundov momentálne odkazuje na toto ID.",
+      "changeIdReasonTooLong": "prekračuje {max} bajtov UTF-8",
+      "changeIdReasonInUse": "už je použité iným inboundom alebo šablónou Xray",
+      "changeIdCheckFailed": "Nepodarilo sa skontrolovať nové ID: {reason}",
       "realityWatch": {
         "title": "Udržať REALITY v chode",
         "savedWithInbound": "Uložia sa spolu s inboundom.",
@@ -1322,7 +1336,8 @@
         "allowInsecure": "Vynechať overenie certifikátu TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Jedna hodnota trasy VLESS (0-65535) vložená do UUID, napr. 443. Prázdne pole znamená žiadnu trasu.",
         "mihomoX25519": "Len pre Mihomo: použiť obyčajný REALITY hello s X25519 bez ML-KEM (support-x25519mlkem768: false). Pre servery s Xray-core starším ako 26.9.8, ktoré ML-KEM nevyžadujú.",
-        "remark": "Bežný názov tejto adresy servera. Vložte {{HOST}} do šablóny poznámky, aby sa zahrnul do názvov konfigurácií."
+        "remark": "Bežný názov tejto adresy servera. Vložte {{HOST}} do šablóny poznámky, aby sa zahrnul do názvov konfigurácií.",
+        "pinFetchUnavailable": "Automatické načítanie vyžaduje jeden jednoznačný cieľ TCP/TLS a číta predložený listový certifikát bez overenia identity vo všetkých cestách klienta/CDN. Manuálne zadanie zostáva povolené."
       },
       "remarkVars": {
         "title": "Premenné šablóny",
@@ -1374,7 +1389,9 @@
         "badTag": "Neplatná značka",
         "badVlessRoute": "Zadajte jedno číslo od 0 do 65535"
       },
-      "dragToReorder": "Presunutím zmeníte poradie {name}"
+      "dragToReorder": "Presunutím zmeníte poradie {name}",
+      "dialerProxyPlaceholder": "Zadajte značku outboundu na strane klienta",
+      "dialerProxyHint": "Zadajte presnú značku outboundu z konečnej konfigurácie klienta. Panel tento outbound nevytvára ani neoveruje. Ak chcete hodnotu odstrániť, nechajte pole prázdne. Nepodporované formáty odberu alebo protokoly nemusia túto možnosť prenášať."
     },
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
@@ -2040,6 +2057,7 @@
       "subHappPerAppListDesc": "Názvy balíkov aplikácií Android na zahrnutie alebo vynechanie, oddelené čiarkou (napr. org.telegram.messenger).",
       "subHappPresetIran": "Obísť proxy pre Irán",
       "subHappPresetChina": "Priamo pre Čínu (Bypass-CN)",
+      "subHappPresetRussia": "Obísť proxy pre Rusko",
       "subHappIncludeAdblock": "Pridať blokovanie reklám",
       "subHappApplyPreset": "Použiť predvoľbu",
       "subHappPresetGlobal": "Všetko cez proxy",
@@ -2229,6 +2247,20 @@
       "wechatEventsDesc": "Vyberte udalosti pre oznámenia a nastavte prahy upozornení."
     },
     "xray": {
+      "openvpnInput": "Vstup profilu",
+      "openvpnPaste": "Vložiť profil",
+      "openvpnUpload": "Importovať súbor .ovpn",
+      "openvpnChooseFile": "Vyberte alebo presuňte súbor .ovpn",
+      "openvpnProfile": "Profil OpenVPN",
+      "openvpnInvalidProfile": "Neplatný profil. Použite neprázdny súbor .ovpn v UTF-8 do 128 KiB.",
+      "openvpnInvalidCredentials": "Zadajte oba platné prihlasovacie údaje alebo vymažte obe polia.",
+      "openvpnDisabled": "Zakázané",
+      "openvpnNotApplied": "Nepoužité",
+      "openvpnConnecting": "Pripája sa",
+      "openvpnConnected": "Pripojené",
+      "openvpnReconnecting": "Opätovné pripájanie",
+      "openvpnError": "Chyba tunela",
+      "openvpnReconnect": "Znovu pripojiť OpenVPN",
       "save": "Uložiť",
       "restartSuccess": "Xray bol úspešne reštartovaný.",
       "stopSuccess": "Xray bol úspešne zastavený.",
@@ -2414,6 +2446,7 @@
         "serverNamePlaceholder": "názov servera",
         "verifyPeerName": "Overiť názov protistrany",
         "pinnedSha256": "Pevný odtlačok SHA256",
+        "pinnedSha256Invalid": "Každý odtlačok musí byť 64-znakový hexadecimálny SHA-256 (dvojbodky sú povolené), oddelený čiarkami.",
         "useSystemCA": "Použiť systémové certifikačné autority",
         "shortId": "Krátke ID",
         "sockopts": "Nastavenia socketu",
@@ -2436,6 +2469,9 @@
         "targetStrategy": "Spôsob výberu cieľa",
         "modeRealDelay": "Skutočná odozva",
         "testModeTooltip": "TCP: rýchly test nadviazania spojenia. HTTP: celá požiadavka cez Xray. Skutočná odozva: celkový čas vrátane nadviazania spojenia.",
+        "bulkDelete": "Odstrániť vybrané",
+        "bulkDeleteTitle": "Odstrániť {count} odchádzajúcich pripojení?",
+        "bulkDeleteStale": "Zoznam odchádzajúcich pripojení sa zmenil. Skontrolujte výber a potvrďte znova.",
         "testAll": "Otestovať všetko",
         "httpStatus": "Stav HTTP",
         "breakdownConnect": "Pripojenie proxy",
@@ -2505,7 +2541,15 @@
         "outboundUpdated": "Výstup PIA bol aktualizovaný",
         "addedServers": "Pridané servery",
         "alreadyAdded": "Tento server už je v zozname výstupov. Na obnovenie jeho kľúča použite {reset}.",
-        "provisionFailed": "Nepodarilo sa vytvoriť výstup PIA. Skúste to znova."
+        "provisionFailed": "Nepodarilo sa vytvoriť výstup PIA. Skúste to znova.",
+        "renewalNotice": "Správcovské tokeny PIA vypršia po 24 hodinách. Prihlásenie predvolene uloží iba token; pre automatické obnovovanie zaškrtnite možnosť nižšie (vyžaduje NODE_TOKEN_ENCRYPTION) na uloženie šifrovaného hesla, ktoré môžete kedykoľvek vymazať bez odhlásenia.",
+        "enableAutoRenew": "Zapamätať heslo (šifrované) pre automatické obnovenie tokenu",
+        "automaticRenewal": "Automatické obnovenie",
+        "renewalEnabled": "Zapnuté (šifrované prihlasovacie údaje)",
+        "renewalDisabled": "Vypnuté (pre zapnutie sa prihláste znova so zaškrtnutým automatickým obnovením)",
+        "renewalUnavailable": "Nedostupné (zapnite NODE_TOKEN_ENCRYPTION na serveri)",
+        "disableRenewal": "Vypnúť automatické obnovenie",
+        "clearSavedCredentials": "Vymazať uložené prihlasovacie údaje PIA"
       },
       "tabBalancerSettings": "Nastavenia vyvažovania",
       "tabObservatory": "Kontrola dostupnosti",
@@ -3150,5 +3194,10 @@
       "trafficRemaining": "Zostávajúci prenos 3x-ui",
       "trafficQuotaUnset": "Limit nie je nastavený"
     }
+  },
+  "unsavedChanges": {
+    "title": "Neuložené zmeny",
+    "discardMessage": "Máte neuložené zmeny. Opustiť túto stránku a zahodiť ich?",
+    "leave": "Opustiť"
   }
 }

@@ -1134,6 +1134,7 @@ export interface InboundOption {
   ssMethod: string;
   tag: string;
   tlsFlowCapable: boolean;
+  tlsServerName?: string;
   tuicServer?: TuicServerSettings | null;
   wgClientAllowedIPs?: string;
   wgDns?: string;
@@ -1184,6 +1185,14 @@ export interface InboundSummaryRow {
   trafficResetDay: number;
   udpSupported: boolean;
   up: number;
+}
+
+export interface InboundTagChangeCheck {
+  loopbackRefs: number;
+  reason: string;
+  routingRefs: number;
+  unchanged: boolean;
+  valid: boolean;
 }
 
 export interface InboundTrafficSummary {

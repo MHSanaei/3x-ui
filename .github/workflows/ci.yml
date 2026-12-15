@@ -40,12 +40,27 @@ permissions:
 jobs:
   go-test:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: test
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - &setup-go
+        uses: actions/setup-go@v7
+        id: setup-go
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      # setup-go gives every job one cache key, so the first job to finish wrote it for
+      # all: 11 MB from a job that compiles nothing. Here each key has one saving job.
+      - &restore-go-cache
+        name: Restore the Go module and build cache
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.setup-go.outputs.GOMODCACHE }}
+            ${{ steps.setup-go.outputs.GOCACHE }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ env.GO_CACHE }}-${{ hashFiles('go.sum') }}
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Test
@@ -74,6 +89,17 @@ jobs:
           for name in FinalAccounting RollbackPreservesAccounting PreservesConcurrentAttachment RejectsStaleFanout RejectsPreviousDatabaseGeneration RejectsSnapshotCapturedBeforeDetach; do
             grep -q "^--- PASS: TestBulkDelete$name " /tmp/sqlite-bulk-delete.log
           done
+      # This job builds every package with its tests, so the other non-race jobs restore
+      # its cache. A failed or cancelled run saves nothing: its build may be partial.
+      - &save-go-cache
+        name: Save the Go module and build cache
+        if: ${{ steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.setup-go.outputs.GOMODCACHE }}
+            ${{ steps.setup-go.outputs.GOCACHE }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   postgres-durable-first:
     runs-on: ubuntu-latest
@@ -92,14 +118,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GO_CACHE: test
       XUI_DB_TYPE: postgres
       XUI_DB_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=xui_durable sslmode=disable"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: PostgreSQL explicit orphan cleanup regressions
@@ -411,6 +436,11 @@ jobs:
             TestServingSnapshotNegotiatedLifecycleAccounting
             TestNodePresenceFencesAndCoverage
             TestNodePresenceSurvivesPostgresAccountingFailure
+            TestNodePresenceWriterFence
+            TestNodePresenceFairAdmissionAndHardening
+            TestNodePresenceExpiredOwnPreservesAuthorizedRelay
+            TestNodePresenceReplacementDoesNotDropItsFirstQueuedPoll
+            TestTrafficWriterSubscriptionFetchNotStarvedByPresenceAndAccounting
           )
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-serving-presence.log
@@ -453,13 +483,26 @@ jobs:
       - name: PostgreSQL node client reconciliation
         run: |
           set -o pipefail
-          go test ./internal/web/service -run '^Test(NodeFullReconciliation|NodeMerge(BatchesBaselinesForActiveClients|LetsSubscriptionTouchDuringClientReconciliationPostgres)$)' -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
+          tests=(
+            TestNodeMergeBatchesBaselinesForActiveClients
+            TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres
+            TestNodeMergeLegacyMixedClientsKeyDegradedAndRepeatedNullLifecycle
+            TestNodeMergeWarmNoopSQLAndCounters
+            TestNodeMergeStructuralConflictRetryPreservesClaimsAndUsagePostgres
+            TestNodeMergeWriterOrderingReleasesQueuedForegroundAndPresence
+            TestNodeTrafficBatchesPreserveSequentialUpdates
+            TestNodeTrafficBatchLockOrderPostgres
+            TestNodeMergeRollsBackConfigTrafficAndBaselineOnLateWriteFailure
+            TestNodeClaimOwnershipAcrossSpellingBatches
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          go test ./internal/web/service -run "^TestNodeFullReconciliation|^($pattern)$" -count=1 -v | tee /tmp/postgres-node-client-reconciliation.log
           passed=$(grep -c -- '^--- PASS: TestNodeFullReconciliation' /tmp/postgres-node-client-reconciliation.log || true)
           if [ "$passed" -ne 4 ]; then
             echo "expected 4 passing node client reconciliation tests, got $passed" >&2
             exit 1
           fi
-          for test in TestNodeMergeBatchesBaselinesForActiveClients TestNodeMergeLetsSubscriptionTouchDuringClientReconciliationPostgres; do
+          for test in "${tests[@]}"; do
             if ! grep -q -- "^--- PASS: $test " /tmp/postgres-node-client-reconciliation.log; then
               echo "expected PostgreSQL regression to pass: $test" >&2
               exit 1
@@ -512,6 +555,10 @@ jobs:
             TestScheduledSnapshotKeepsCanonicalSharedCounter
             TestScheduledSnapshotPreservesLegacyCounterEpoch
             TestScheduledSnapshotPostgresDoesNotReplayFencedUsage
+            TestNodeAccountingHeartbeatConflictPostgres
+            TestNodeAccountingEarlyWindowConflictAndAuthorityPostgres
+            TestNodeAccountingLockOrderAndMaintenancePostgres
+            TestNodeHeartbeatEnrollmentCancelAndProgressPostgres
           )
           pattern=$(IFS='|'; echo "${required[*]}")
           go test -p=1 ./internal/web/service ./internal/web/job -run "^($pattern)$" -count=1 -v | tee /tmp/postgres-node-scheduled.log
@@ -617,13 +664,12 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      GO_CACHE: test
       XUI_TEST_PG_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=xui_scratch sslmode=disable"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: PostgreSQL migration tests
@@ -665,10 +711,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -684,10 +727,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Install govulncheck
@@ -703,12 +743,12 @@ jobs:
       fail-fast: false
       matrix:
         shard: [service, controller, subscription, remaining]
+    env:
+      GO_CACHE: race
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Discover and validate race package assignments
@@ -799,6 +839,17 @@ jobs:
                       print(f"| {label} | {elapsed:.3f} | {status} |", file=summary)
           PY
 
+      # Only this shard saves: its packages import what the three dedicated ones build,
+      # so one race cache serves all four.
+      - name: Save the Go module and race build cache
+        if: ${{ matrix.shard == 'remaining' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.setup-go.outputs.GOMODCACHE }}
+            ${{ steps.setup-go.outputs.GOCACHE }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   # Keep the required Race and Node E2E checks stable. Matrix dependencies expose
   # a summarized result, so require the latest execution of every named shard.
   race:
@@ -850,12 +901,12 @@ jobs:
       sqlite: ${{ steps.shards.outputs.sqlite }}
       postgres: ${{ steps.shards.outputs.postgres }}
       required-jobs: ${{ steps.shards.outputs.required-jobs }}
+    env:
+      GO_CACHE: node-e2e
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Build Node E2E binaries and pinned baselines
         shell: bash
         run: |
@@ -991,6 +1042,9 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+      # The pinned baselines build against their own dependency versions, so this job
+      # keeps a cache of its own.
+      - *save-go-cache
 
   node-e2e-sqlite:
     name: node-e2e-sqlite (${{ matrix.shard }})
@@ -1080,12 +1134,12 @@ jobs:
   # A skip naming the binary means it was never handed over, so it fails the job.
   xray-e2e:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: test
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Real core end to end
         run: |
           set -o pipefail
@@ -1097,27 +1151,29 @@ jobs:
   # generated corpus plus 30s of exploration; a crash here is a real input-handling bug.
   fuzz-smoke:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: fuzz
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Fuzz critical parsers (smoke)
         run: |
           go test -run '^$' -fuzz 'FuzzParseLink$' -fuzztime=30s ./internal/util/link/
           go test -run '^$' -fuzz 'FuzzDecodeCertPin$' -fuzztime=30s ./internal/web/runtime/
+      # A fuzz build instruments its packages for coverage, which no other job compiles.
+      - *save-go-cache
 
   golangci:
     runs-on: ubuntu-latest
+    env:
+      GO_CACHE: test
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
+      - *restore-go-cache
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: golangci-lint
@@ -1135,10 +1191,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
+      - *setup-go
       - name: actionlint
         # The shellcheck integration is off: it reports the stylistic rules
         # (SC2086, SC2046) that main's own workflows trip. The shell scripts

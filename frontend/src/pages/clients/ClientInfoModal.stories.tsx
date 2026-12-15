@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ConfigProvider } from 'antd';
@@ -45,7 +45,17 @@ const SUB_SETTINGS = {
   publicHost: '',
 };
 
-function Fixture({ rtl = false, flowCapable = true }: { rtl?: boolean; flowCapable?: boolean }) {
+type ShownClient = NonNullable<ComponentProps<typeof ClientInfoModal>['client']>;
+
+function Fixture({
+  rtl = false,
+  flowCapable = true,
+  overrides = {},
+}: {
+  rtl?: boolean;
+  flowCapable?: boolean;
+  overrides?: Partial<ShownClient>;
+}) {
   const [query] = useState(() => new QueryClient());
   const modal = (
     <QueryClientProvider client={query}>
@@ -71,6 +81,7 @@ function Fixture({ rtl = false, flowCapable = true }: { rtl?: boolean; flowCapab
             resetCount: 1,
             resetMax: 3,
           },
+          ...overrides,
         }}
         inboundsById={inboundsWith(flowCapable)}
         isOnline={false}
@@ -111,10 +122,9 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-async function openModal(modalWidth?: number) {
+async function openModal() {
   const dialog = await within(document.body).findByRole('dialog');
   await within(dialog).findByText(LONG_COMMENT);
-  if (modalWidth) dialog.closest<HTMLElement>('.ant-modal')!.style.width = `${modalWidth}px`;
   await within(dialog).findByText(new RegExp(SHARE_REMARKS[1]!));
   await new Promise(requestAnimationFrame);
   return { dialog, body: dialog.querySelector<HTMLElement>('.ant-modal-body')! };
@@ -134,6 +144,25 @@ async function expectNothingOverflows(dialog: HTMLElement, body: HTMLElement) {
 
   const title = dialog.querySelector<HTMLElement>('.ant-modal-title')!;
   await expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth + 1);
+  await expect(bounds.left).toBeGreaterThanOrEqual(0);
+  await expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
+}
+
+// Every label, value, hint and button stays inside its own box or value cell, on both sides.
+function strayBoxes(body: HTMLElement) {
+  const containers = [
+    ...body.querySelectorAll<HTMLElement>('.client-info-box'),
+    ...body.querySelectorAll<HTMLElement>('.client-info-ids dd'),
+  ];
+  return containers.flatMap((container) => {
+    const outer = container.getBoundingClientRect();
+    return Array.from(container.querySelectorAll<HTMLElement>('*'))
+      .filter((el) => {
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && (box.left < outer.left - 1 || box.right > outer.right + 1);
+      })
+      .map((el) => `${container.className || 'dd'} > ${el.textContent?.trim() || el.tagName}`);
+  });
 }
 
 async function expectFullShareLinkNames(body: HTMLElement) {
@@ -176,7 +205,7 @@ async function expectValuesBesideLabels(body: HTMLElement) {
     await expect(valueBox.top).toBeLessThan(labelBox.bottom);
     await expect(valueBox.bottom).toBeGreaterThan(labelBox.top);
   }
-  for (const tag of ids.querySelectorAll<HTMLElement>('.info-large-tag')) {
+  for (const tag of ids.querySelectorAll<HTMLElement>('.client-info-id')) {
     await expect(tag.scrollWidth).toBeLessThanOrEqual(tag.clientWidth + 1);
     await expect(tag.getAttribute('title')).toBe(tag.textContent);
   }
@@ -218,9 +247,30 @@ export const LongValuesStayInsideTheModal: Story = {
     await expectSections(body);
     await expectValuesBesideLabels(body);
 
+    await expect(strayBoxes(body)).toEqual([]);
     const { traffic, duration } = usageBoxes(body);
     await expect(duration.top).toBeCloseTo(traffic.top, 0);
     await expect(duration.left).toBeGreaterThanOrEqual(traffic.right);
+
+    // Each copy button copies the raw identifier, whatever the tag shows.
+    const copied: string[] = [];
+    const writeText = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = async (text) => void copied.push(text);
+    try {
+      for (const button of within(
+        body.querySelector<HTMLElement>('.client-info-ids')!,
+      ).getAllByRole('button', { name: 'Copy' })) {
+        await userEvent.click(button);
+      }
+    } finally {
+      navigator.clipboard.writeText = writeText;
+    }
+    await expect(copied).toEqual([
+      LONG_SUB_ID,
+      '56cf8ca6-c838-41ae-95d0-58e51ffae387',
+      'a-long-trojan-password-generated-for-this-client-0001',
+      'a-long-hysteria-auth-secret-generated-for-this-client-0001',
+    ]);
 
     const dates = Array.from(body.querySelectorAll<HTMLElement>('.last-seen-date'));
     await expect(dates).toHaveLength(2);
@@ -255,6 +305,18 @@ export const NoFlowTagWhenNoInboundTakesAFlow: Story = {
   },
 };
 
+const viewport = (width: number) => ({
+  parameters: {
+    layout: 'fullscreen',
+    viewport: {
+      options: {
+        [`w${width}`]: { name: `${width}px`, styles: { width: `${width}px`, height: '800px' } },
+      },
+    },
+  },
+  globals: { viewport: { value: `w${width}`, isRotated: false } },
+});
+
 const LOCALES = import.meta.glob<Record<string, unknown>>(
   '../../../../internal/web/translation/*.json',
   { eager: true, import: 'default' },
@@ -263,6 +325,7 @@ const LOCALES = import.meta.glob<Record<string, unknown>>(
 // On a phone the label column is capped at 40% so values keep room; a long
 // translated label must wrap inside it instead of widening it or spilling over.
 export const PhoneLabelsFitInEveryLocale: Story = {
+  ...viewport(320),
   beforeEach: () => {
     const originalLng = i18next.language;
     return async () => {
@@ -270,7 +333,8 @@ export const PhoneLabelsFitInEveryLocale: Story = {
     };
   },
   play: async () => {
-    const { body } = await openModal(344);
+    const { body } = await openModal();
+    await expect(Object.keys(LOCALES).length).toBeGreaterThan(0);
     const ids = body.querySelector<HTMLElement>('.client-info-ids')!;
     const LABELS = '.client-info-ids dt, .client-info-label';
     await expect(body.querySelectorAll(LABELS)).toHaveLength(11);
@@ -288,25 +352,27 @@ export const PhoneLabelsFitInEveryLocale: Story = {
         const widens = label.tagName === 'DT' && label.offsetWidth > ids.clientWidth * 0.4 + 1;
         if (spills || widens) tooWide.push(`${lng}: ${label.textContent}`);
       }
+      tooWide.push(...strayBoxes(body).map((stray) => `${lng}: ${stray}`));
+      if (body.scrollWidth > body.clientWidth + 1) tooWide.push(`${lng}: modal body overflows`);
     }
-    await expect(Object.keys(LOCALES)).toHaveLength(14);
     await expect(tooWide).toEqual([]);
   },
 };
 
-function phoneLayoutPlay(modalWidth: number) {
+function phoneLayoutPlay() {
   return async () => {
-    const { dialog, body } = await openModal(modalWidth);
+    const { dialog, body } = await openModal();
     await expectNothingOverflows(dialog, body);
+    await expect(strayBoxes(body)).toEqual([]);
     await expectSections(body);
     await expectValuesBesideLabels(body);
 
     const { traffic, duration } = usageBoxes(body);
     await expect(duration.top).toBeGreaterThanOrEqual(traffic.bottom);
 
-    const labels = Array.from(body.querySelectorAll<HTMLElement>('.client-info-ids dt'));
-    for (const label of labels) {
-      await expect(label.getBoundingClientRect().width).toBeLessThanOrEqual(modalWidth * 0.4);
+    const idsWidth = body.querySelector<HTMLElement>('.client-info-ids')!.clientWidth;
+    for (const label of body.querySelectorAll<HTMLElement>('.client-info-ids dt')) {
+      await expect(label.getBoundingClientRect().width).toBeLessThanOrEqual(idsWidth * 0.4 + 1);
     }
 
     const [online, subFetch] = Array.from(body.querySelectorAll<HTMLElement>('.last-seen-item'));
@@ -321,11 +387,46 @@ function phoneLayoutPlay(modalWidth: number) {
   };
 }
 
-// Modal widths antd gives a 360px and a 390px wide phone (viewport minus its 16px gutter).
-export const PhoneWidth360UsesACompactLayout: Story = { play: phoneLayoutPlay(344) };
-export const PhoneWidth390UsesACompactLayout: Story = { play: phoneLayoutPlay(374) };
+export const PhoneWidth360UsesACompactLayout: Story = {
+  ...viewport(360),
+  play: phoneLayoutPlay(),
+};
+export const PhoneWidth390UsesACompactLayout: Story = {
+  ...viewport(390),
+  play: phoneLayoutPlay(),
+};
+
+// Either side of the 480px container query: one column just below it, two just above.
+function breakpointPlay(compact: boolean) {
+  return async () => {
+    const { dialog, body } = await openModal();
+    const style = getComputedStyle(body);
+    const width = body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    await expect(width <= 480).toBe(compact);
+    await expectNothingOverflows(dialog, body);
+    await expect(strayBoxes(body)).toEqual([]);
+    const { traffic, duration } = usageBoxes(body);
+    if (compact) {
+      await expect(duration.top).toBeGreaterThanOrEqual(traffic.bottom);
+      // Only the compact layout gives a share link name its own full line.
+      await expectFullShareLinkNames(body);
+    } else {
+      await expect(duration.left).toBeGreaterThanOrEqual(traffic.right);
+    }
+  };
+}
+
+export const JustBelowTheCompactBreakpoint: Story = {
+  ...viewport(520),
+  play: breakpointPlay(true),
+};
+export const JustAboveTheCompactBreakpoint: Story = {
+  ...viewport(560),
+  play: breakpointPlay(false),
+};
 
 export const PhoneWidthRightToLeftStaysInside: Story = {
+  ...viewport(360),
   render: () => <Fixture rtl />,
   beforeEach: async () => {
     const originalLng = i18next.language;
@@ -338,9 +439,68 @@ export const PhoneWidthRightToLeftStaysInside: Story = {
     };
   },
   play: async () => {
-    const { dialog, body } = await openModal(344);
+    const { dialog, body } = await openModal();
     await expect(getComputedStyle(body).direction).toBe('rtl');
     await expectNothingOverflows(dialog, body);
+    await expect(strayBoxes(body)).toEqual([]);
     await expectFullShareLinkNames(body);
+  },
+};
+
+const DAY_MS = 86_400_000;
+
+// No quota, a start delayed until first use, and a stored flow that no attached
+// inbound takes any more: each still reads as the client actually has it.
+export const UnlimitedDelayedAndLeftoverFlow: Story = {
+  render: () => (
+    <Fixture
+      flowCapable={false}
+      overrides={{ totalGB: 0, expiryTime: -7 * DAY_MS, flow: 'xtls-rprx-vision' }}
+    />
+  ),
+  play: async () => {
+    const { dialog, body } = await openModal();
+    await expectNothingOverflows(dialog, body);
+    const [traffic, duration] = Array.from(
+      body.querySelectorAll<HTMLElement>('.client-info-usage > .client-info-box'),
+    );
+    await expect(within(traffic!).getByText(/\/ ∞$/)).toBeTruthy();
+    await expect(within(traffic!).queryByText(/Remaining/)).toBeNull();
+    const start = within(duration!).getByText(/^Start After First Use: 7d$/);
+    await expect(start.closest('.ant-tag')!.className).toMatch(/ant-tag-blue/);
+    const tags = body.querySelector<HTMLElement>('.client-info-tags')!;
+    await waitFor(() => expect(within(tags).getByText('Flow: xtls-rprx-vision')).toBeVisible());
+  },
+};
+
+// A used-up quota, a past expiry and every renewal spent all show as exhausted.
+export const DepletedAndExpired: Story = {
+  render: () => (
+    <Fixture
+      overrides={{
+        totalGB: 10 * GB,
+        expiryTime: SEEN_AT - 3 * DAY_MS,
+        traffic: {
+          up: 4 * GB,
+          down: 7 * GB,
+          lastOnline: SEEN_AT,
+          lastSubFetch: SEEN_AT,
+          resetCount: 3,
+          resetMax: 3,
+        },
+      }}
+    />
+  ),
+  play: async () => {
+    const { dialog, body } = await openModal();
+    await expectNothingOverflows(dialog, body);
+    const [traffic, duration] = Array.from(
+      body.querySelectorAll<HTMLElement>('.client-info-usage > .client-info-box'),
+    );
+    const left = within(traffic!).getByText('0 B');
+    await expect(left.closest('.ant-tag')!.className).toMatch(/ant-tag-red/);
+    const renewals = within(duration!).getByText('3 / 3');
+    await expect(renewals.closest('.ant-tag')!.className).toMatch(/ant-tag-red/);
+    await expect(within(duration!).getByText(/ ago$/)).toBeTruthy();
   },
 };
