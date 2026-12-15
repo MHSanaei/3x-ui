@@ -151,7 +151,7 @@ export default function FreedomFields() {
           <Button
             size="small"
             type="primary"
-            className="ms-8"
+            className="ml-8"
             icon={<PlusOutlined aria-hidden />}
             aria-label={t('add')}
             onClick={() =>
@@ -231,7 +231,7 @@ export default function FreedomFields() {
             })
           }
         />
-        <span className="ms-8" style={{ opacity: 0.6 }}>
+        <span className="ml-8" style={{ opacity: 0.6 }}>
           {t('pages.xray.outboundForm.overrideXrayPrivateIp')}
         </span>
       </Form.Item>
