@@ -465,6 +465,14 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
 	subReq.linkRemarks = map[string]string{}
+	deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
+	if err != nil {
+		writeSubError(c, err)
+		return PageData{}, false
+	}
+	// A browser sends no X-HWID and cannot pass the device gate, so the page leaves the
+	// configs to the body routes, except those no device-checked app ever fetches.
+	subReq.handImportOnly = deviceLimited
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
 		writeSubError(c, err)
@@ -485,16 +493,6 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
-	deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
-	if err != nil {
-		writeSubError(c, err)
-		return PageData{}, false
-	}
-	// A browser sends no X-HWID and cannot pass the device gate, so the page lists
-	// the gated subscription URLs and leaves the configs to the body routes.
-	if deviceLimited {
-		page.Result, page.LinkRemarks = []string{}, []string{}
-	}
 	return page, true
 }
 

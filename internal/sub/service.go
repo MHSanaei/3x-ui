@@ -114,6 +114,10 @@ type SubService struct {
 	// sets it, so the Configs tab can name the row.
 	linkRemarks      map[string]string
 	fetchObservation *subscriptionFetchObservation
+	// handImportOnly is set for the sub page of a device-limited subscription;
+	// omittedOwners keeps the emails of the configs that page leaves out.
+	handImportOnly bool
+	omittedOwners  []string
 }
 
 // tuicLinkInstance indexes a decoded TUIC inbound's clients by email
@@ -184,6 +188,7 @@ func (s *SubService) PrepareForRequest(host string) {
 	s.hostGroupsByClientGroup = nil
 	s.clientGroupIndexLoaded = false
 	s.rendered = 0
+	s.omittedOwners = nil
 	s.wireguardDeviceSelected = false
 	s.hostsFirst = settings.HostSortMode == "hosts-first"
 	s.loadNodes()
@@ -461,6 +466,12 @@ func countHiddenClients(clients []model.Client, seenEmails map[string]struct{}) 
 	return anyEnabled
 }
 
+// importedByHand names the protocols whose configs no device-checked app fetches:
+// Telegram takes the MTProto link, WireGuard apps and routers take the .conf.
+func importedByHand(protocol model.Protocol) bool {
+	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG
+}
+
 // overlayInboundTunnelIdentity copies per-inbound tunnel fields from settings.
 // An unmatched peer is dropped, malformed settings yield nothing, and empty optional secrets replace shared values (#6641).
 func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, clients []model.Client) ([]model.Client, error) {
@@ -602,6 +613,18 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			}
 			continue
 		}
+		if s.handImportOnly && !importedByHand(inbound.Protocol) {
+			if countHiddenClients(clients, seenEmails) {
+				hasEnabledClient = true
+			}
+			for _, client := range clients {
+				s.omittedOwners = append(s.omittedOwners, client.Email)
+			}
+			if result == nil {
+				result = []string{}
+			}
+			continue
+		}
 		s.projectThroughFallbackMaster(inbound)
 		// Host overrides apply AFTER fallback projection so a host's
 		// address/TLS wins over the projected master stream.
@@ -669,8 +692,11 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		if ext.Enable {
 			hasEnabledClient = true
 		}
-		if !ext.Active {
+		if !ext.Active || s.handImportOnly {
 			seenEmails[ext.Email] = struct{}{}
+			if ext.Active {
+				s.omittedOwners = append(s.omittedOwners, ext.Email)
+			}
 			if result == nil {
 				result = []string{}
 			}
@@ -3606,13 +3632,15 @@ func (s *SubService) BuildPageData(subId string, hostHeader string, traffic xray
 			pageRemarks = append(pageRemarks, s.linkRemarks[link])
 		}
 	}
+	// Owners of left-out configs follow the listed links, so emails[i] still owns links[i].
+	pageEmails = append(pageEmails, s.omittedOwners...)
 
 	return PageData{
 		Host:          hostHeader,
 		BasePath:      basePath,
 		SId:           subId,
 		Enabled:       traffic.Enable,
-		IsOnline:      subIsOnline(emails, s.inboundService.GetOnlineClients()),
+		IsOnline:      subIsOnline(append(slices.Clip(emails), s.omittedOwners...), s.inboundService.GetOnlineClients()),
 		Download:      download,
 		Upload:        upload,
 		Total:         total,
