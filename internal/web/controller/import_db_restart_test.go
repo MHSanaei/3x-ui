@@ -9,10 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/testxray"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
@@ -32,6 +35,17 @@ func TestImportDBSchedulesPanelRestart(t *testing.T) {
 	if err := database.InitDB(uploadPath); err != nil {
 		t.Fatalf("InitDB(upload): %v", err)
 	}
+	// A fresh database has no template row, so an UPDATE would leave the default API port
+	// 62789, which every package's stand-in core shares: create the row with an isolated one.
+	tpl, err := (&service.SettingService{}).GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatalf("read xray template: %v", err)
+	}
+	isolated := strings.Replace(tpl, "62789", strconv.Itoa(freeControllerTestPort(t)), 1)
+	if err := database.GetDB().Create(&model.Setting{Key: "xrayTemplateConfig", Value: isolated}).Error; err != nil {
+		t.Fatalf("set isolated API port: %v", err)
+	}
+	service.InvalidateSettingKey("xrayTemplateConfig")
 	if err := database.CloseDB(); err != nil {
 		t.Fatalf("CloseDB(upload): %v", err)
 	}

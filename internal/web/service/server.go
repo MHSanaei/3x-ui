@@ -1051,16 +1051,26 @@ func (s *ServerService) RestartXrayService() error {
 
 // DropDepletedSessions coalesces a remote master depletion request on this node (#7411).
 func (s *ServerService) DropDepletedSessions(emails []string) error {
-	err := s.xrayService.DropDepletedSessions(emails)
+	return s.DropDepletedSessionsContext(context.Background(), emails)
+}
+
+func (s *ServerService) DropDepletedSessionsContext(ctx context.Context, emails []string) error {
+	err := s.xrayService.DropDepletedSessionsContext(ctx, emails)
 	if err != nil {
-		logger.Error("drop depleted xray sessions failed:", err)
+		if !errors.Is(err, ErrDepletionReceiverBusy) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			logger.Error("drop depleted xray sessions failed:", err)
+		}
 		return err
 	}
 	return nil
 }
 
 func (s *ServerService) ConfirmDepletionCutoff(emails []string) error {
-	return s.xrayService.dropDepletedSessions(emails, true)
+	return s.ConfirmDepletionCutoffContext(context.Background(), emails)
+}
+
+func (s *ServerService) ConfirmDepletionCutoffContext(ctx context.Context, emails []string) error {
+	return s.xrayService.dropDepletedSessionsContext(ctx, emails, true)
 }
 
 func (s *ServerService) restartXrayService(origin XrayOrigin) error {
@@ -1291,8 +1301,10 @@ func (s *ServerService) UpdateXray(version string) error {
 	if err != nil {
 		return err
 	}
-	if err := xray.CheckConfig(staged, xrayConfig); err != nil {
-		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, err)
+	checkErr := xray.CheckConfig(staged, xrayConfig)
+	panelOpenVPN.Release(xrayConfig.OpenVPN)
+	if checkErr != nil {
+		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -1698,11 +1710,11 @@ func logEntryContains(line string, suffixes []string) bool {
 }
 
 func (s *ServerService) GetConfigJson() (any, error) {
-	config, err := s.xrayService.GetXrayConfig()
+	config, err := s.xrayService.GetRedactedXrayConfig()
 	if err != nil {
 		return nil, err
 	}
-	contents, err := json.MarshalIndent(config, "", "  ")
+	contents, err := json.MarshalIndent(config.Redacted(), "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -2275,6 +2287,9 @@ func checkRestrictedRestoreSQL(path string) error {
 			return nil
 		}
 		break
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read rendered PostgreSQL restore: %w", err)
 	}
 	return errors.New("pg_restore did not produce a restricted SQL script")
 }
@@ -3197,8 +3212,9 @@ func walkCertFiles(node any, out []string) []string {
 // proxy). A native handshake replaces the old `xray tls ping` subprocess so the
 // real dial/handshake failure (connection refused, timeout, …) surfaces
 // verbatim. `server` may be host or host:port; the port defaults to 443.
+// sni, when set, replaces the dial host as the SNI, as an outbound's serverName does.
 // allowPrivate lifts the SSRF guard for this one probe (the panel's confirmed opt-in).
-func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]string, error) {
+func (s *ServerService) GetRemoteCertHash(server, sni string, allowPrivate bool) ([]string, error) {
 	server = strings.TrimSpace(server)
 	if server == "" {
 		return nil, common.NewError("no server provided")
@@ -3207,6 +3223,10 @@ func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]s
 	host, port := server, "443"
 	if h, p, err := stdnet.SplitHostPort(server); err == nil {
 		host, port = h, p
+	}
+	serverName := strings.TrimSpace(sni)
+	if serverName == "" {
+		serverName = host
 	}
 
 	ctx, cancel := context.WithTimeout(netsafe.ContextWithAllowPrivate(context.Background(), allowPrivate), 10*time.Second)
@@ -3219,7 +3239,7 @@ func (s *ServerService) GetRemoteCertHash(server string, allowPrivate bool) ([]s
 	_ = tcpConn.SetDeadline(time.Now().Add(15 * time.Second))
 
 	tlsConn := utls.UClient(tcpConn, &utls.Config{
-		ServerName:         host,
+		ServerName:         serverName,
 		InsecureSkipVerify: true,
 		NextProtos:         []string{"h2", "http/1.1"},
 	}, utls.HelloChrome_Auto)

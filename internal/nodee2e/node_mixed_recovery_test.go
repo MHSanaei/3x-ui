@@ -3,6 +3,7 @@ package nodee2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -401,13 +402,20 @@ func waitMixedLoad(ctx context.Context, timeout time.Duration, check func(contex
 	defer cancel()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	var lastMismatch error
 	for {
 		err := check(ctx)
 		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			lastMismatch = err
+		}
 		select {
 		case <-ctx.Done():
+			if lastMismatch != nil {
+				return fmt.Errorf("%w (last mismatch: %w)", ctx.Err(), lastMismatch)
+			}
 			return fmt.Errorf("%w: %w", ctx.Err(), err)
 		case <-ticker.C:
 		}

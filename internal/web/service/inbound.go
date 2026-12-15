@@ -3,10 +3,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"slices"
@@ -449,6 +451,8 @@ type InboundOption struct {
 	Listen            string `json:"listen,omitempty"`
 	ShareAddr         string `json:"shareAddr,omitempty"`
 	ShareAddrStrategy string `json:"shareAddrStrategy,omitempty"`
+	// TlsServerName is a TLS inbound's serverName: the SNI its share links carry unless a host replaces it.
+	TlsServerName string `json:"tlsServerName,omitempty"`
 }
 
 // GetInboundCatalog selects the fields needed for remote inbound lookup and reconciliation.
@@ -551,6 +555,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			Enable:             r.Enable,
 			Network:            h.network,
 			Security:           h.security,
+			TlsServerName:      h.tlsServerName,
 			TlsFlowCapable:     !r.DisableFlow && h.tlsFlowCapable,
 			SsMethod:           h.ssMethod,
 			WgPublicKey:        h.wireguard.PublicKey,
@@ -698,6 +703,24 @@ func inboundMtprotoDomain(protocol string, settings string) string {
 		return ""
 	}
 	return strings.TrimSpace(parsed.FakeTLSDomain)
+}
+
+// inboundTlsServerName returns a TLS inbound's serverName, the SNI the subscription's share links
+// start from (applyShareTLSParams); "" for any other security.
+func inboundTlsServerName(streamSettings string) string {
+	if strings.TrimSpace(streamSettings) == "" {
+		return ""
+	}
+	var parsed struct {
+		Security    string `json:"security"`
+		TlsSettings struct {
+			ServerName string `json:"serverName"`
+		} `json:"tlsSettings"`
+	}
+	if err := json.Unmarshal([]byte(streamSettings), &parsed); err != nil || parsed.Security != "tls" {
+		return ""
+	}
+	return strings.TrimSpace(parsed.TlsSettings.ServerName)
 }
 
 // GetAllInbounds retrieves all inbounds with client stats.
@@ -869,6 +892,9 @@ func canonicalizeStreamNetworkKey(streamSettings string) string {
 // validateInboundBuildInput refuses what xray-core's in-process build would expand without
 // bound; certificate paths are checked only where this host is the one opening them.
 func validateInboundBuildInput(inbound *model.Inbound) error {
+	if err := validateShadowsocksReality(inbound); err != nil {
+		return err
+	}
 	if err := validateXhttpDownload(inbound.StreamSettings); err != nil {
 		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundValidationFailed)
 	}
@@ -882,6 +908,208 @@ func validateInboundBuildInput(inbound *model.Inbound) error {
 		return wirecodec.WithInboundConfigRejection(err, wirecodec.InboundTLSInvalid)
 	}
 	return nil
+}
+
+// ShadowsocksRealityState is the one export-facing classification: ordinary
+// Shadowsocks, valid protected Shadowsocks, or untrustworthy/ambiguous input.
+type ShadowsocksRealityState int
+
+const (
+	ShadowsocksRealityOrdinary ShadowsocksRealityState = iota
+	ShadowsocksRealityProtected
+	ShadowsocksRealityInvalid
+)
+
+// ClassifyShadowsocksReality detects effective REALITY with core semantics and
+// requires the canonical lowercase projection every export path understands.
+func ClassifyShadowsocksReality(inbound *model.Inbound) (ShadowsocksRealityState, error) {
+	return shadowsocksRealityProtection(inbound)
+}
+
+// validateShadowsocksReality keeps the opt-in combination to the one real-core
+// path proven safe: RAW/TCP with the Shadowsocks listener restricted to TCP.
+func validateShadowsocksReality(inbound *model.Inbound) error {
+	_, err := shadowsocksRealityProtection(inbound)
+	return err
+}
+
+func shadowsocksRealityProtection(inbound *model.Inbound) (ShadowsocksRealityState, error) {
+	if inbound == nil || inbound.Protocol != model.Shadowsocks || inbound.StreamSettings == "" {
+		return ShadowsocksRealityOrdinary, nil
+	}
+	stream, err := decodeUniqueTopLevelObject([]byte(inbound.StreamSettings), "network", "method", "security")
+	if err != nil {
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("invalid Shadowsocks streamSettings: %v", err)
+	}
+	securityRaw, hasSecurity := stream["security"]
+	if !hasSecurity || jsonNullValue(securityRaw) {
+		return ShadowsocksRealityOrdinary, nil
+	}
+	security, err := jsonStringValue(securityRaw)
+	if err != nil {
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("invalid Shadowsocks streamSettings security: %v", err)
+	}
+	// xray-core lowercases security but does not trim it; match that exactly.
+	switch strings.ToLower(security) {
+	case "", "none", "tls":
+		return ShadowsocksRealityOrdinary, nil
+	case "reality":
+	default:
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("unknown Shadowsocks streamSettings security %q", security)
+	}
+	if err := canonicalShadowsocksReality([]byte(inbound.StreamSettings)); err != nil {
+		return ShadowsocksRealityInvalid, err
+	}
+	// StreamConfig.Build gives Method precedence over Network; null means absent.
+	transportRaw, hasTransport := stream["method"]
+	if !hasTransport || jsonNullValue(transportRaw) {
+		transportRaw, hasTransport = stream["network"]
+		if !hasTransport || jsonNullValue(transportRaw) {
+			hasTransport = false
+		}
+	}
+	if hasTransport {
+		transport, err := jsonStringValue(transportRaw)
+		if err != nil || !isTCPTransport(transport) {
+			return ShadowsocksRealityInvalid, shadowsocksRealityRejection("Shadowsocks REALITY requires the RAW/TCP transport")
+		}
+	}
+	settings, err := decodeUniqueTopLevelObject([]byte(inbound.Settings), "network")
+	if err != nil {
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection("invalid Shadowsocks settings: %v", err)
+	}
+	networkRaw, ok := settings["network"]
+	if !ok || jsonNullValue(networkRaw) {
+		// NetworkList.Build defaults a nil list to TCP; absent/null is safe.
+		return ShadowsocksRealityProtected, nil
+	}
+	network, err := jsonStringValue(networkRaw)
+	if err != nil || !strings.EqualFold(network, "tcp") {
+		return ShadowsocksRealityInvalid, shadowsocksRealityRejection(`Shadowsocks REALITY requires settings.network="tcp"; native UDP is not protected by REALITY`)
+	}
+	return ShadowsocksRealityProtected, nil
+}
+
+// canonicalShadowsocksReality rejects protected streams that exports cannot
+// project safely: alias keys/values or anything but one REALITY object.
+func canonicalShadowsocksReality(streamSettings []byte) error {
+	values, err := scanTopLevelValues(streamSettings, "security", "realitySettings")
+	if err != nil {
+		return shadowsocksRealityRejection("invalid Shadowsocks streamSettings: %v", err)
+	}
+	security, ok := values["security"]
+	if !ok || security.key != "security" {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires the lowercase "security" field`)
+	}
+	value, err := jsonStringValue(security.value)
+	if err != nil || value != "reality" {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires "security":"reality" (lowercase)`)
+	}
+	block, ok := values["realitySettings"]
+	if !ok || block.key != "realitySettings" {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires a lowercase "realitySettings" object`)
+	}
+	var object map[string]json.RawMessage
+	if jsonNullValue(block.value) || json.Unmarshal(block.value, &object) != nil || object == nil {
+		return shadowsocksRealityRejection(`Shadowsocks REALITY requires a non-null "realitySettings" object`)
+	}
+	return nil
+}
+
+func shadowsocksRealityRejection(format string, args ...any) error {
+	return wirecodec.WithInboundConfigRejection(common.NewErrorf(format, args...), wirecodec.InboundValidationFailed)
+}
+
+func isTCPTransport(network string) bool {
+	return strings.EqualFold(network, "tcp") || strings.EqualFold(network, "raw")
+}
+
+func jsonNullValue(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// topLevelValue keeps the original key spelling so protected configs can
+// require the canonical lowercase form every export path understands.
+type topLevelValue struct {
+	key   string
+	value json.RawMessage
+}
+
+// decodeUniqueTopLevelObject rejects duplicate watched keys so a last-wins
+// decode cannot wash out an unsafe value. Only watched keys are returned.
+func decodeUniqueTopLevelObject(raw []byte, watched ...string) (map[string]json.RawMessage, error) {
+	values, err := scanTopLevelValues(raw, watched...)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]json.RawMessage, len(values))
+	for key, value := range values {
+		out[key] = value.value
+	}
+	return out, nil
+}
+
+func scanTopLevelValues(raw []byte, watched ...string) (map[string]topLevelValue, error) {
+	if !json.Valid(raw) {
+		return nil, errors.New("invalid JSON")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("not a JSON object")
+	}
+	out := make(map[string]topLevelValue, len(watched))
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("invalid object key")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		canonical, ok := watchedField(watched, key)
+		if !ok {
+			continue
+		}
+		if _, exists := out[canonical]; exists {
+			return nil, fmt.Errorf("ambiguous duplicate %q", key)
+		}
+		out[canonical] = topLevelValue{key: key, value: value}
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("trailing data")
+	}
+	return out, nil
+}
+
+// watchedField matches like encoding/json field lookup (Unicode case folding)
+// while keeping the caller's canonical spelling as the result key.
+func watchedField(watched []string, key string) (string, bool) {
+	for _, field := range watched {
+		if strings.EqualFold(field, key) {
+			return field, true
+		}
+	}
+	return "", false
+}
+
+func jsonStringValue(raw json.RawMessage) (string, error) {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", err
+	}
+	return value, nil
 }
 
 // finalMaskRealityTcpMasks returns the stream's finalmask.tcp masks when the
@@ -1801,6 +2029,13 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 	if postCommitApply != nil {
 		postCommitApply()
 	}
+	if loadErr == nil && ib.NodeID == nil {
+		if ib.Enable && needRestart {
+			noteLocalXrayRevocation(&ib)
+		} else {
+			xrayState.noteConfigChange()
+		}
+	}
 	if loadErr == nil && ib.Tag != "" {
 		if routingChanged, syncErr := (&XraySettingService{}).RemoveInboundTagReferences(ib.Tag); syncErr != nil {
 			logger.Warning("DelInbound: sync routing on inbound delete failed:", syncErr)
@@ -2068,6 +2303,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	if !changed {
 		return false, nil
 	}
+	if inbound.NodeID == nil {
+		xrayState.noteConfigChange()
+	}
 	inbound.Enable = enable
 
 	needRestart := false
@@ -2095,6 +2333,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 	}
 
 	if !push {
+		if !enable {
+			noteLocalXrayRevocation(inbound)
+		}
 		return true, nil
 	}
 
@@ -2104,6 +2345,9 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		needRestart = true
 	}
 	if !enable {
+		if needRestart {
+			noteLocalXrayRevocation(inbound)
+		}
 		return needRestart, nil
 	}
 
@@ -2235,6 +2479,8 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	oldTagWasAuto := isAutoGeneratedTag(tag, oldInbound.Port, oldInbound.NodeID, oldBits)
 
 	needRestart := false
+	var xrayConfigChanged bool
+	var revokesAccess bool
 	var postCommitApply func()
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
@@ -2463,6 +2709,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					}
 					if err2 := rt.DelInbound(context.Background(), &oldSnapshot); err2 == nil {
 						logger.Debug("Old inbound deleted on", rt.Name(), ":", tag)
+					} else if runtimeInbound == nil && !strings.Contains(err2.Error(), "not found") {
+						logger.Debug("Unable to delete disabled inbound on", rt.Name(), ":", err2)
+						needRestart = true
 					}
 					if runtimeInbound == nil {
 						return
@@ -2487,6 +2736,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 		// A master's running fallback was built from this child's listen, port and PROXY flag;
 		// re-adding only the child would leave the master pointing at the old ones.
+		fallbackChanged := false
 		if fallbackTargetChanged(&running, oldInbound) {
 			linked, err := s.fallbackService.HasDerivedFallbackTo(tx, oldInbound.Id)
 			if err != nil {
@@ -2494,6 +2744,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 			}
 			if linked {
 				needRestart = true
+				fallbackChanged = true
 			}
 		}
 		if err := s.clientSyncService().SyncInbound(tx, oldInbound.Id, newClients); err != nil {
@@ -2507,8 +2758,15 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		// (Re)generate the Xray config whenever routing was or is now enabled, so
 		// the egress SOCKS bridge is added, moved, or dropped to match the new
 		// settings.
-		if mtprotoRoutesThroughXray(inbound) || oldRoutedMtproto {
+		mtprotoRoutingChanged := mtprotoRoutesThroughXray(inbound) || oldRoutedMtproto
+		if mtprotoRoutingChanged {
 			needRestart = true
+		}
+		if oldInbound.NodeID == nil {
+			xrayConfigChanged = fallbackChanged || mtprotoRoutingChanged || inboundXrayConfigChanged(&running, oldInbound, storedClients, newClients)
+			if xrayConfigChanged {
+				revokesAccess = inboundUpdateRevokesAccess(&running, oldInbound, storedClients, newClients)
+			}
 		}
 		return nil
 	})
@@ -2516,8 +2774,14 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return inbound, false, txErr
 	}
 	InvalidateInboundSettingsCache(oldInbound.Id)
+	if inbound.NodeID == nil && xrayConfigChanged {
+		xrayState.noteConfigChange()
+	}
 	if postCommitApply != nil {
 		postCommitApply()
+	}
+	if revokesAccess && needRestart {
+		noteLocalXrayRevocation(oldInbound)
 	}
 	// After the rename is committed, point any routing rules / loopback outbounds
 	// in xrayTemplateConfig at the new tag (oldInbound.Tag now holds the resolved
@@ -2531,6 +2795,100 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		}
 	}
 	return inbound, needRestart, nil
+}
+
+func inboundUpdateRevokesAccess(before, after *model.Inbound, beforeClients, afterClients []model.Client) bool {
+	if !before.Enable {
+		return false
+	}
+	if !after.Enable || before.Protocol != after.Protocol {
+		return true
+	}
+	if len(beforeClients) <= len(afterClients) {
+		allKept := true
+		for i := range beforeClients {
+			if clientEditRevokesAccess(&beforeClients[i], &afterClients[i]) {
+				allKept = false
+				break
+			}
+		}
+		if allKept {
+			return false
+		}
+	}
+	nextByEmail := make(map[string]*model.Client, len(afterClients))
+	var blankEnabled []*model.Client
+	for i := range afterClients {
+		if !afterClients[i].Enable {
+			continue
+		}
+		if email := strings.ToLower(strings.TrimSpace(afterClients[i].Email)); email != "" {
+			nextByEmail[email] = &afterClients[i]
+		} else {
+			blankEnabled = append(blankEnabled, &afterClients[i])
+		}
+	}
+	for i := range beforeClients {
+		oldC := &beforeClients[i]
+		if !oldC.Enable {
+			continue
+		}
+		if email := strings.ToLower(strings.TrimSpace(oldC.Email)); email != "" {
+			newC, ok := nextByEmail[email]
+			if !ok || clientEditRevokesAccess(oldC, newC) {
+				return true
+			}
+			continue
+		}
+		matched := false
+		for _, cand := range blankEnabled {
+			if !clientEditRevokesAccess(oldC, cand) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true
+		}
+	}
+	return false
+}
+
+func inboundXrayConfigChanged(before, after *model.Inbound, beforeClients, afterClients []model.Client) bool {
+	if before.Enable != after.Enable ||
+		before.DisableFlow != after.DisableFlow ||
+		before.Port != after.Port ||
+		before.Protocol != after.Protocol ||
+		before.Tag != after.Tag ||
+		before.Listen != after.Listen ||
+		before.StreamSettings != after.StreamSettings ||
+		before.Sniffing != after.Sniffing {
+		return true
+	}
+	if len(beforeClients) != len(afterClients) {
+		return true
+	}
+	for i := range beforeClients {
+		if clientRuntimeConfigChanged(&beforeClients[i], &afterClients[i]) {
+			return true
+		}
+	}
+	if before.Settings == after.Settings {
+		return false
+	}
+	return !inboundSettingsWithoutClientsEqual(before.Settings, after.Settings)
+}
+
+func inboundSettingsWithoutClientsEqual(a, b string) bool {
+	var ma, mb map[string]any
+	if json.Unmarshal([]byte(a), &ma) != nil || json.Unmarshal([]byte(b), &mb) != nil {
+		return a == b
+	}
+	delete(ma, "clients")
+	delete(mb, "clients")
+	ba, errA := json.Marshal(ma)
+	bb, errB := json.Marshal(mb)
+	return errA == nil && errB == nil && string(ba) == string(bb)
 }
 
 // servedOutsideXray: these protocols run under their own manager, whose update
@@ -2548,6 +2906,9 @@ func applyInboundUserOps(rt runtime.Runtime, running, next *model.Inbound) bool 
 	}
 	if next.Protocol == model.WireGuard {
 		if !diff.Empty() {
+			if len(diff.RemovedUsers) > 0 {
+				xrayState.noteLocalRevocation()
+			}
 			// Peers and the config snapshot move together, and now: a peer removed on a
 			// node kept its tunnel until the node's next reconcile tick.
 			(&XrayService{}).ReconcileNow()

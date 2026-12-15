@@ -4912,6 +4912,10 @@
             "example": true,
             "type": "boolean"
           },
+          "tlsServerName": {
+            "description": "TlsServerName is a TLS inbound's serverName: the SNI its share links carry unless a host replaces it.",
+            "type": "string"
+          },
           "tuicServer": {
             "anyOf": [
               {
@@ -5133,6 +5137,40 @@
           "trafficResetDay",
           "udpSupported",
           "up"
+        ],
+        "type": "object"
+      },
+      "InboundTagChangeCheck": {
+        "description": "InboundTagChangeCheck reports advisory availability for a proposed tag and\ncounts of local template references to the inbound's current tag (not a guaranteed rewrite).",
+        "properties": {
+          "loopbackRefs": {
+            "description": "LoopbackRefs counts local loopback outbounds currently referencing the inbound's current tag.",
+            "example": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "routingRefs": {
+            "description": "RoutingRefs counts local routing rules currently referencing the inbound's current tag.",
+            "example": 2,
+            "type": "integer"
+          },
+          "unchanged": {
+            "example": false,
+            "type": "boolean"
+          },
+          "valid": {
+            "example": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "loopbackRefs",
+          "reason",
+          "routingRefs",
+          "unchanged",
+          "valid"
         ],
         "type": "object"
       },
@@ -9020,6 +9058,7 @@
                       "ssMethod": "",
                       "tag": "in-443-tcp",
                       "tlsFlowCapable": true,
+                      "tlsServerName": "",
                       "tuicServer": null,
                       "wgClientAllowedIPs": "",
                       "wgDns": "",
@@ -9642,6 +9681,60 @@
                       "type": "string"
                     },
                     "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/inbounds/checkTag": {
+      "post": {
+        "tags": [
+          "Inbounds"
+        ],
+        "summary": "Advisory preview for the inbound editor: checks whether the proposed ID (tag) looks usable on this panel (up to 128 UTF-8 bytes) and counts local routing rules and loopback outbounds currently referencing the current inbound ID (does not check remote node tags or guarantee rewrites). Writes nothing and does not replace normal save validation.",
+        "operationId": "post_panel_api_inbounds_checkTag",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "inboundId": 1,
+                "newTag": "in-8443-tcp"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "unchanged": false,
+                    "valid": true,
+                    "reason": "",
+                    "routingRefs": 2,
+                    "loopbackRefs": 1
                   }
                 }
               }
@@ -12009,7 +12102,11 @@
                 "properties": {
                   "server": {
                     "type": "string",
-                    "description": "Remote server as domain or domain:port (default port 443), e.g. cloudflare-dns.com."
+                    "description": "Remote server to dial as host or host:port (default port 443), e.g. cloudflare-dns.com."
+                  },
+                  "sni": {
+                    "type": "string",
+                    "description": "SNI the handshake sends (an outbound serverName), so a server that picks its certificate by SNI returns the one clients will pin. Defaults to the server host."
                   },
                   "allowPrivate": {
                     "type": "boolean",
@@ -21133,7 +21230,7 @@
             "name": "action",
             "in": "path",
             "required": true,
-            "description": "countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password). data — return the signed-in account hint. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound.",
+            "description": "countries — list available countries from the signed PIA server list. servers — list regions and WireGuard servers in a country (sends countryCode). reg — sign in with a PIA username and password (sends username, password, optional autoRenew default false); only when autoRenew=true and NODE_TOKEN_ENCRYPTION is enabled is the password stored encrypted so expiring 24h tokens renew automatically. data — return the signed-in account hint, autoRenew, and encryptionEnabled, renewing an expiring token first when enabled. disableRenewal — erase the stored PIA password while keeping the current token. del — delete stored PIA credentials. addKey — register a WireGuard key with the selected server (sends hostname) and return fields to build the outbound; a token rejected by PIA is renewed and retried once when autoRenew is enabled.",
             "schema": {
               "type": "string"
             }
@@ -21154,6 +21251,10 @@
                     "type": "string",
                     "description": "Required when action=reg."
                   },
+                  "autoRenew": {
+                    "type": "boolean",
+                    "description": "Optional when action=reg (default false): store the PIA password encrypted with NODE_TOKEN_ENCRYPTION so expiring 24h tokens renew automatically."
+                  },
                   "countryCode": {
                     "type": "string",
                     "description": "Required when action=servers."
@@ -21167,6 +21268,85 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/xray/reconnectOpenVPN": {
+      "post": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Reconnect an applied, panel-managed OpenVPN outbound by tag.",
+        "operationId": "post_panel_api_xray_reconnectOpenVPN",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tag": {
+                    "type": "string",
+                    "description": "Existing managed outbound tag."
+                  }
+                },
+                "required": [
+                  "tag"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/xray/openvpnStatus": {
+      "get": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Read sanitized runtime status by tag for applied local OpenVPN outbounds.",
+        "operationId": "get_panel_api_xray_openvpnStatus",
         "responses": {
           "200": {
             "description": "Successful response",

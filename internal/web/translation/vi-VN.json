@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Xin chào",
       "title": "Chào mừng",
       "loginAgain": "Thời hạn đăng nhập đã hết. Vui lòng đăng nhập lại.",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "Xuất liên kết",
       "clone": "Sao chép",
       "resetAllTraffic": "Đặt lại lưu lượng cho tất cả điểm vào",
+      "resetSortOrder": "Đặt lại thứ tự về mặc định của bảng",
       "resetAllTrafficTitle": "Đặt lại lưu lượng cho tất cả điểm vào",
       "resetAllTrafficContent": "Bạn có chắc chắn muốn đặt lại lưu lượng cho tất cả điểm vào không?",
       "email": "Email",
@@ -762,6 +762,8 @@
         "scanRescan": "Quét lại",
         "spiderX": "SpiderX",
         "spiderXHint": "Hạt giống theo từng client — bảng điều khiển suy ra đường dẫn spx riêng cho mỗi client từ đó; tạo lại để xoay đường dẫn của tất cả",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY yêu cầu mạng Shadowsocks chỉ dùng TCP. UDP gốc không được REALITY bảo vệ.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY chỉ được phân phối qua đăng ký JSON của Xray. Các xuất ss://, QR, Clash/Mihomo và URI khác sẽ bỏ qua inbound này thay vì hạ cấp bảo vệ.",
         "getNewCert": "Lấy chứng chỉ mới",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "Cấu hình Peer {n}"
       },
       "sniffingDestOverride": "Ghi đè đích",
+      "changeIdLabel": "ID Inbound (tag)",
+      "changeIdDesc": "Chỉ mang tính tham khảo: chỉ kiểm tra các tham chiếu mẫu cục bộ của bảng điều khiển đối với ID hiện tại (không kiểm tra tag trên node từ xa). Việc lưu dùng trình chỉnh sửa thông thường và không bị chặn bởi bản xem trước này.",
+      "changeIdRenameWarning": "Đổi ID inbound không phải thao tác nguyên tử: lưu lượng đang hoạt động có thể bị gián đoạn, thống kê lưu lượng inbound có thể bị ảnh hưởng, ID đã tồn tại có thể bị thay bằng ID tự động khi lưu và việc cập nhật tham chiếu định tuyến/loopback có thể thất bại. Tag của node từ xa không được kiểm tra; tránh đổi tên khi đang có lưu lượng hoạt động.",
+      "changeIdValid": "ID mới có vẻ khả dụng trên bảng điều khiển này.",
+      "changeIdUnchanged": "ID không thay đổi.",
+      "changeIdAuto": "Để trống để tự động tạo ID khi lưu.",
+      "changeIdInvalid": "ID mới có thể không dùng được: {reason}.",
+      "changeIdRoutingRefs": "{count} quy tắc định tuyến cục bộ hiện đang tham chiếu đến ID này.",
+      "changeIdLoopbackRefs": "{count} outbound loopback cục bộ hiện đang tham chiếu đến ID này.",
+      "changeIdReasonTooLong": "vượt quá {max} byte UTF-8",
+      "changeIdReasonInUse": "đã được inbound khác hoặc mẫu Xray sử dụng",
+      "changeIdCheckFailed": "Không thể kiểm tra ID mới: {reason}",
       "advancedTitle": "Cài đặt nâng cao",
       "realityWatch": {
         "title": "Giữ REALITY hoạt động",
@@ -1911,6 +1925,7 @@
       "subHappPerAppListDesc": "Tên gói ứng dụng Android cách nhau bằng dấu phẩy để bao gồm hoặc loại trừ (ví dụ org.telegram.messenger).",
       "subHappPresetIran": "Bỏ qua Iran",
       "subHappPresetChina": "Trực tiếp Trung Quốc (Bypass-CN)",
+      "subHappPresetRussia": "Bỏ qua Nga",
       "subHappIncludeAdblock": "Thêm AdBlock",
       "subHappApplyPreset": "Áp dụng mẫu",
       "subHappPresetGlobal": "Proxy toàn bộ",
@@ -2100,6 +2115,20 @@
       "wechatEventsDesc": "Chọn sự kiện gửi thông báo và đặt ngưỡng cảnh báo."
     },
     "xray": {
+      "openvpnInput": "Nhập hồ sơ",
+      "openvpnPaste": "Dán hồ sơ",
+      "openvpnUpload": "Nhập tệp .ovpn",
+      "openvpnChooseFile": "Chọn hoặc thả tệp .ovpn",
+      "openvpnProfile": "Hồ sơ OpenVPN",
+      "openvpnInvalidProfile": "Hồ sơ không hợp lệ. Dùng tệp .ovpn UTF-8 không rỗng, tối đa 128 KiB.",
+      "openvpnInvalidCredentials": "Nhập cả hai thông tin xác thực hợp lệ hoặc xóa cả hai trường.",
+      "openvpnDisabled": "Đã tắt",
+      "openvpnNotApplied": "Chưa áp dụng",
+      "openvpnConnecting": "Đang kết nối",
+      "openvpnConnected": "Đã kết nối",
+      "openvpnReconnecting": "Đang kết nối lại",
+      "openvpnError": "Lỗi đường hầm",
+      "openvpnReconnect": "Kết nối lại OpenVPN",
       "importRules": "Nhập quy tắc",
       "exportRules": "Xuất quy tắc",
       "importOutbounds": "Nhập outbound",
@@ -2285,6 +2314,7 @@
         "serverNamePlaceholder": "tên máy chủ",
         "verifyPeerName": "Xác minh tên peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Mỗi mã ghim phải là SHA-256 dạng hex 64 ký tự (cho phép dấu hai chấm), phân tách bằng dấu phẩy.",
         "useSystemCA": "Dùng CA của hệ thống",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2307,6 +2337,9 @@
         "targetStrategy": "Chiến lược đích",
         "modeRealDelay": "Độ trễ thực",
         "testModeTooltip": "TCP: probe dial nhanh. HTTP: yêu cầu đầy đủ qua xray. Độ trễ thực: tổng thời gian gồm cả thiết lập kết nối.",
+        "bulkDelete": "Xóa mục đã chọn",
+        "bulkDeleteTitle": "Xóa {count} outbound?",
+        "bulkDeleteStale": "Danh sách outbound đã thay đổi. Hãy xem lại lựa chọn và xác nhận lại.",
         "testAll": "Kiểm tra tất cả",
         "httpStatus": "Trạng thái HTTP",
         "breakdownConnect": "Kết nối proxy",
@@ -2376,7 +2409,15 @@
         "outboundUpdated": "Đã cập nhật outbound PIA",
         "addedServers": "Máy chủ đã thêm",
         "alreadyAdded": "Máy chủ này đã có trong danh sách outbound. Dùng {reset} để gia hạn khóa.",
-        "provisionFailed": "Không tạo được outbound PIA. Hãy thử lại."
+        "provisionFailed": "Không tạo được outbound PIA. Hãy thử lại.",
+        "renewalNotice": "Token quản lý PIA hết hạn sau 24 giờ. Mặc định đăng nhập chỉ lưu token; bật tự động gia hạn bên dưới (cần NODE_TOKEN_ENCRYPTION) để lưu mật khẩu đã mã hóa và có thể xóa bất cứ lúc nào mà không cần đăng xuất.",
+        "enableAutoRenew": "Ghi nhớ mật khẩu (đã mã hóa) để tự động gia hạn token",
+        "automaticRenewal": "Tự động gia hạn",
+        "renewalEnabled": "Đã bật (thông tin đăng nhập đã mã hóa)",
+        "renewalDisabled": "Đã tắt (đăng nhập lại và chọn tự động gia hạn để bật)",
+        "renewalUnavailable": "Không khả dụng (hãy bật NODE_TOKEN_ENCRYPTION trên máy chủ)",
+        "disableRenewal": "Tắt tự động gia hạn",
+        "clearSavedCredentials": "Xóa thông tin đăng nhập PIA đã lưu"
       },
       "tabBalancerSettings": "Cài đặt Balancer",
       "tabObservatory": "Observatory",
@@ -2705,7 +2746,8 @@
         "allowInsecure": "Bỏ qua xác minh chứng chỉ TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Một giá trị định tuyến VLESS (0-65535) được nhúng vào UUID, ví dụ 443. Để trống nếu không dùng.",
         "mihomoX25519": "Chỉ Mihomo: dùng bắt tay REALITY với X25519 thường, không có ML-KEM (support-x25519mlkem768: false). Dành cho máy chủ chạy Xray-core cũ hơn 26.9.8, không yêu cầu ML-KEM.",
-        "remark": "Nhãn đơn giản cho host này. Chèn {{HOST}} vào Mẫu ghi chú để đưa nó vào tên cấu hình."
+        "remark": "Nhãn đơn giản cho host này. Chèn {{HOST}} vào Mẫu ghi chú để đưa nó vào tên cấu hình.",
+        "pinFetchUnavailable": "Tự động lấy yêu cầu một mục tiêu TCP/TLS duy nhất rõ ràng và chỉ quan sát chứng chỉ lá được cung cấp mà không xác minh danh tính trên mọi đường dẫn client/CDN. Nhập thủ công vẫn được bật."
       },
       "remarkVars": {
         "title": "Biến mẫu",
@@ -2757,7 +2799,9 @@
         "badTag": "Tag không hợp lệ",
         "badVlessRoute": "Nhập một số duy nhất từ 0 đến 65535"
       },
-      "dragToReorder": "Kéo để sắp xếp lại {name}"
+      "dragToReorder": "Kéo để sắp xếp lại {name}",
+      "dialerProxyPlaceholder": "Nhập thẻ outbound phía máy khách",
+      "dialerProxyHint": "Nhập chính xác thẻ outbound trong cấu hình cuối cùng của máy khách. Bảng điều khiển không tạo hoặc xác thực outbound này. Để trống để bỏ thiết lập. Định dạng đăng ký hoặc giao thức không được hỗ trợ có thể không mang theo tùy chọn này."
     },
     "sponsors": {
       "title": "Nhà tài trợ",
@@ -3148,5 +3192,10 @@
       "trafficRemaining": "Lưu lượng 3x-ui còn lại",
       "trafficQuotaUnset": "Chưa đặt hạn mức"
     }
+  },
+  "unsavedChanges": {
+    "title": "Thay đổi chưa lưu",
+    "discardMessage": "Bạn có thay đổi chưa được lưu. Rời khỏi trang này và hủy bỏ chúng?",
+    "leave": "Rời khỏi"
   }
 }
