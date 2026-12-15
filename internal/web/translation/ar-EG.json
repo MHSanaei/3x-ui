@@ -849,7 +849,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "تصدير كل الأقران",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "تكوين Peer {n}"
+        "peerNumberConfig": "تكوين Peer {n}",
+        "noLinks": "لا توجد روابط للمشاركة لهذا العميل على هذا الاتصال الوارد."
       },
       "sniffingDestOverride": "تجاوز الوجهة",
       "changeIdLabel": "معرّف الإدخال (tag)",

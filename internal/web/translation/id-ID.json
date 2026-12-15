@@ -849,7 +849,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Ekspor semua peer",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Konfig Peer {n}"
+        "peerNumberConfig": "Konfig Peer {n}",
+        "noLinks": "Klien ini tidak punya tautan yang bisa dibagikan di inbound ini."
       },
       "sniffingDestOverride": "Penggantian tujuan",
       "changeIdLabel": "ID Inbound (tag)",

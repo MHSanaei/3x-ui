@@ -850,7 +850,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Экспортировать все пиры",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Конфиг Peer {n}"
+        "peerNumberConfig": "Конфиг Peer {n}",
+        "noLinks": "У этого клиента нет ссылок для общего доступа на этом входящем."
       },
       "sniffingDestOverride": "Переопределение назначения",
       "changeIdLabel": "ID входящего (tag)",

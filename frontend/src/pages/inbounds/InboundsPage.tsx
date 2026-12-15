@@ -23,7 +23,7 @@ import {
   BarsOutlined,
 } from '@ant-design/icons';
 
-import { HttpUtil, SizeFormatter, RandomUtil } from '@/utils';
+import { HttpUtil, Msg, SizeFormatter, RandomUtil } from '@/utils';
 import { buildClonePayload } from '@/lib/xray/inbound-clone';
 import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
 import {
@@ -335,8 +335,15 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
       const fileName = dbInbound.remark || 'inbound';
       const isAmneziaWG = dbInbound.protocol === Protocols.AMNEZIAWG;
       if (!dbInbound.isWireguard && !isAmneziaWG) {
-        const links = await fetchInboundLinks(dbInbound.id).catch(() => null);
-        if (links) openText({ title, content: links.join('\r\n'), fileName });
+        let links: string[];
+        try {
+          links = await fetchInboundLinks(dbInbound.id);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : '';
+          HttpUtil._handleMsg(new Msg(false, reason || t('somethingWentWrong')));
+          return;
+        }
+        openText({ title, content: links.join('\r\n'), fileName });
         return;
       }
       const hostOverride = hostOverrideFor(dbInbound);

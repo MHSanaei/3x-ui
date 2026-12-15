@@ -850,7 +850,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Export all peers",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Peer {n} config"
+        "peerNumberConfig": "Peer {n} config",
+        "noLinks": "This client has no share links on this inbound."
       },
       "sniffingDestOverride": "Destination override",
       "changeIdLabel": "Inbound ID (tag)",

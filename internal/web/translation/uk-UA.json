@@ -849,7 +849,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Експортувати всіх пірів",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Конфіг Peer {n}"
+        "peerNumberConfig": "Конфіг Peer {n}",
+        "noLinks": "У цього клієнта немає посилань для спільного доступу на цьому вхідному."
       },
       "sniffingDestOverride": "Перевизначення призначення",
       "changeIdLabel": "ID вхідного (tag)",

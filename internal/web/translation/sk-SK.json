@@ -850,7 +850,8 @@
         "keepAlive": "Udržiavanie spojenia",
         "exportAllPeers": "Exportovať všetky uzly",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Konfigurácia peeru {n}"
+        "peerNumberConfig": "Konfigurácia peeru {n}",
+        "noLinks": "Tento klient nemá na tomto vstupe žiadne odkazy na pripojenie."
       },
       "sniffingDestOverride": "Prepísať cieľ",
       "changeIdLabel": "ID inboundu (tag)",

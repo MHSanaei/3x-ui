@@ -849,7 +849,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Xuất tất cả các peer",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Cấu hình Peer {n}"
+        "peerNumberConfig": "Cấu hình Peer {n}",
+        "noLinks": "Người dùng này không có liên kết chia sẻ trên inbound này."
       },
       "sniffingDestOverride": "Ghi đè đích",
       "changeIdLabel": "ID Inbound (tag)",

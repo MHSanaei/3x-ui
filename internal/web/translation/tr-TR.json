@@ -849,7 +849,8 @@
         "keepAlive": "Canlı tut",
         "exportAllPeers": "Tüm eşleri dışa aktar",
         "peerNumber": "Eş {n}",
-        "peerNumberConfig": "Peer {n} Yapılandırması"
+        "peerNumberConfig": "Peer {n} Yapılandırması",
+        "noLinks": "Bu kullanıcının bu gelen bağlantıda paylaşılabilir bağlantısı yok."
       },
       "sniffingDestOverride": "Hedef geçersiz kılma",
       "changeIdLabel": "Gelen Kimliği (tag)",

@@ -849,7 +849,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Exportar todos os pares",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Config Peer {n}"
+        "peerNumberConfig": "Config Peer {n}",
+        "noLinks": "Este cliente não tem links compartilháveis neste inbound."
       },
       "sniffingDestOverride": "Substituição de destino",
       "changeIdLabel": "ID do Inbound (tag)",

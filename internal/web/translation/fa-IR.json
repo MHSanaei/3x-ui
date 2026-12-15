@@ -849,7 +849,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "خروجی همهٔ همتاها",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "پیکربندی Peer {n}"
+        "peerNumberConfig": "پیکربندی Peer {n}",
+        "noLinks": "این کاربر در این اینباند لینکی برای اشتراک‌گذاری ندارد."
       },
       "sniffingDestOverride": "بازنویسی مقصد",
       "changeIdLabel": "شناسه ورودی (tag)",

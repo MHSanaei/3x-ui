@@ -849,7 +849,8 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "导出所有对等端",
         "peerNumber": "Peer {n}",
-        "peerNumberConfig": "Peer {n} 配置"
+        "peerNumberConfig": "Peer {n} 配置",
+        "noLinks": "此客户端在该入站上没有可共享的链接。"
       },
       "sniffingDestOverride": "目标覆盖",
       "changeIdLabel": "入站 ID（tag）",
