@@ -421,6 +421,49 @@ func (s *InboundService) GetClientInboundByTrafficID(trafficId int) (traffic *xr
 	return traffic, inbound, err
 }
 
+// getClientInboundIDByTrafficID is the lightweight variant of
+// GetClientInboundByTrafficID for callers that only need to know whether the
+// inbound exists: it selects the id alone instead of loading the whole row
+// (settings included). Results match GetClientInboundByTrafficID: a nil error
+// with a zero id means the traffic row does not exist, and a missing inbound
+// without a fallback link returns gorm.ErrRecordNotFound, as GetInbound does.
+func (s *InboundService) getClientInboundIDByTrafficID(trafficId int) (traffic *xray.ClientTraffic, inboundID int, err error) {
+	db := database.GetDB()
+	var traffics []*xray.ClientTraffic
+	err = db.Model(xray.ClientTraffic{}).Where("id = ?", trafficId).Find(&traffics).Error
+	if err != nil {
+		logger.Warningf("Error retrieving ClientTraffic with trafficId %d: %v", trafficId, err)
+		return nil, 0, err
+	}
+	if len(traffics) == 0 {
+		return nil, 0, nil
+	}
+	traffic = traffics[0]
+
+	var ref model.Inbound
+	err = db.Model(model.Inbound{}).Select("id").First(&ref, traffic.InboundId).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// client_traffics.inbound_id goes stale when an inbound is deleted and
+		// recreated; fall back to the authoritative client_inbounds link by email.
+		ids, idErr := s.clientService.GetInboundIdsForEmail(db, traffic.Email)
+		if idErr != nil {
+			return traffic, 0, idErr
+		}
+		if len(ids) > 0 {
+			var fallback model.Inbound
+			if fbErr := db.Model(model.Inbound{}).Select("id").First(&fallback, ids[0]).Error; fbErr != nil {
+				return traffic, 0, fbErr
+			}
+			return traffic, fallback.Id, nil
+		}
+		return traffic, 0, err
+	}
+	if err != nil {
+		return traffic, 0, err
+	}
+	return traffic, ref.Id, nil
+}
+
 func (s *InboundService) GetClientInboundByEmail(email string) (traffic *xray.ClientTraffic, inbound *model.Inbound, err error) {
 	db := database.GetDB()
 	var traffics []*xray.ClientTraffic
