@@ -296,7 +296,7 @@ func (m *Manager) RecordNodeCaps(node *model.Node, h http.Header) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	rt := m.remotes[node.Id]
-	if rt == nil || !sameRemoteIdentity(rt.node, node) {
+	if rt == nil || rt.node.Guid != node.Guid || !SameNodeEnrollment(node, rt.node) {
 		return
 	}
 	rt.recordCaps(h)
@@ -310,7 +310,7 @@ func (m *Manager) ClearNodeProtobufSupport(node *model.Node) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	rt := m.remotes[node.Id]
-	if rt == nil || !sameRemoteIdentity(rt.node, node) {
+	if rt == nil || rt.node.Guid != node.Guid || !SameNodeEnrollment(node, rt.node) {
 		return
 	}
 	rt.clearProtobufSupport()

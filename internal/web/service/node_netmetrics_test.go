@@ -19,6 +19,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"gorm.io/gorm"
 )
 
 func TestProbeParsesNetIO(t *testing.T) {
@@ -260,7 +261,9 @@ func TestProbeDistinguishesMissingNetworkMetricsFromZero(t *testing.T) {
 func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 	_ = setupSettingMtlsDB(t)
 	var mode atomic.Int32
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var usedProtobuf atomic.Bool
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usedProtobuf.Store(wirecodec.AcceptsProtobuf(r.Header.Get("Accept")))
 		switch mode.Load() {
 		case 1:
 			w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
@@ -321,6 +324,12 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 	wrongBinding := *node
 	wrongBinding.Port++
 	commit(&wrongBinding, positive, false)
+	wrongBinding = *node
+	wrongBinding.ApiToken = "old-token"
+	commit(&wrongBinding, positive, false)
+	wrongBinding = *node
+	wrongBinding.CreatedAt++
+	commit(&wrongBinding, positive, false)
 	check(false)
 	commit(node, positive, true)
 	check(true)
@@ -336,6 +345,10 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 	check(true)
 	commit(node, lost, true)
 	check(false)
+	_ = probe(now+1, false)
+	if usedProtobuf.Load() {
+		t.Fatal("probe used Protobuf after the accepted capability loss")
+	}
 	commit(node, positive, false)
 	check(false)
 
@@ -350,4 +363,85 @@ func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
 	recovered.UptimeSecs = 2
 	commit(node, recovered, true)
 	check(true)
+
+	// Interleave a control-plane change after the telemetry CAS but before
+	// capability publication. Both mutations invalidate the old cached Remote.
+	db := database.GetDB()
+	const callback = "test:change_enrollment_after_heartbeat"
+	var change func() error
+	if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+		updates, _ := tx.Statement.Dest.(map[string]any)
+		if change != nil && tx.RowsAffected == 1 && updates["last_heartbeat"] != nil {
+			mutate := change
+			change = nil
+			_ = tx.AddError(mutate())
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+
+	rotated := *node
+	rotated.ApiToken = "rotated-token"
+	change = func() error { return svc.Update(node.Id, &rotated) }
+	commit(node, probe(now+5, false), true)
+	check(false)
+	commit(node, probe(now+6, false), false)
+	node, err := svc.GetById(node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.RuntimeFor(&node.Id); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+
+	change = func() error { return svc.SetEnable(node.Id, false) }
+	commit(node, probe(now+7, false), true)
+	if rt, err := manager.RuntimeFor(&node.Id); rt != nil || err == nil {
+		t.Fatalf("runtime acquisition after disable during heartbeat: %T, %v", rt, err)
+	}
+}
+
+func TestManualProbeDoesNotEnrollDisabledNode(t *testing.T) {
+	_ = setupSettingMtlsDB(t)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"success\":true,\"obj\":{\"panelGuid\":\"disabled-peer\",\"netIO\":{\"up\":19,\"down\":23}}}"))
+	}))
+	defer peer.Close()
+	svc := &NodeService{}
+	node := reconcileTestNode(t, peer, "disabled", "all", nil)
+	original := runtime.GetManager()
+	manager := runtime.NewManager(runtime.LocalDeps{})
+	runtime.SetManager(manager)
+	t.Cleanup(func() { runtime.SetManager(original) })
+	if err := svc.SetEnable(node.Id, false); err != nil {
+		t.Fatal(err)
+	}
+	node, err := svc.GetById(node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := svc.Probe(t.Context(), node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch.Status = "online"
+	if ok, err := svc.UpdateHeartbeatForManualProbe(t.Context(), node, patch); err != nil || !ok {
+		t.Fatalf("manual heartbeat accepted=%t err=%v", ok, err)
+	}
+	stored, err := svc.GetById(node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Enable || stored.Status != "online" || stored.Guid != "disabled-peer" ||
+		stored.NetUp != 19 || stored.NetDown != 23 || stored.LastHeartbeat != patch.LastHeartbeat {
+		t.Fatalf("manual heartbeat was not stored on the disabled node: enabled=%t status=%q guid=%q up=%d down=%d heartbeat=%d",
+			stored.Enable, stored.Status, stored.Guid, stored.NetUp, stored.NetDown, stored.LastHeartbeat)
+	}
+	if rt, err := manager.RuntimeFor(&node.Id); rt != nil || err == nil {
+		t.Fatalf("runtime acquisition after disabled node probe: %T, %v", rt, err)
+	}
 }

@@ -1058,22 +1058,23 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		if peerChanged {
 			mgr.InvalidateNodeSnapshot(id)
 		}
-		if !peerRestarted && sampled != nil && p.Status == "online" && p.capsObserved {
-			accepted := *sampled
-			accepted.Guid = old.Guid
-			if p.Guid != "" {
-				accepted.Guid = p.Guid
-			}
-			if _, rerr := mgr.RemoteFor(&accepted); rerr == nil {
+		// Manual probes also persist telemetry for disabled nodes. Only an
+		// accepted enabled enrollment can publish capability observations.
+		if sampled != nil && old.Enable {
+			if !peerRestarted && p.Status == "online" && p.capsObserved {
+				accepted := old
+				if p.Guid != "" {
+					accepted.Guid = p.Guid
+				}
 				h := make(http.Header, 2)
 				h.Set(wirecodec.CapsHeader, p.capsHeader)
 				if p.configLimitHeader != "" {
 					h.Set(wirecodec.ConfigLimitHeader, p.configLimitHeader)
 				}
 				mgr.RecordNodeCaps(&accepted, h)
+			} else if p.protoRejected {
+				mgr.ClearNodeProtobufSupport(sampled)
 			}
-		} else if sampled != nil && p.protoRejected {
-			mgr.ClearNodeProtobufSupport(sampled)
 		}
 	}
 	if p.Status == "online" && (old.Status != "online" || peerChanged || (p.PanelVersion != "" && p.PanelVersion != old.PanelVersion)) {

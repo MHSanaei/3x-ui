@@ -617,13 +617,17 @@ func TestNodeProtobufHeartbeatProbeAndPresence(t *testing.T) {
 	n := &model.Node{
 		Name: "hb-proto", Scheme: "http", Address: u.Hostname(), Port: port,
 		BasePath: "/", ApiToken: token, Enable: true, AllowPrivateAddress: true,
+		Guid: sampleStatus.PanelGuid,
 	}
 	if err := database.GetDB().Create(n).Error; err != nil {
 		t.Fatal(err)
 	}
+	if _, err := runtime.GetManager().RuntimeFor(&n.Id); err != nil {
+		t.Fatal(err)
+	}
 	nodeSvc := &service.NodeService{}
 
-	// First probe uses JSON; UpdateHeartbeatForEnrollment learns Protobuf capability on Manager.
+	// First probe uses JSON. The accepted heartbeat publishes to the existing runtime.
 	patch1, err := nodeSvc.Probe(ctx, n)
 	if err != nil {
 		t.Fatalf("first probe: %v", err)
