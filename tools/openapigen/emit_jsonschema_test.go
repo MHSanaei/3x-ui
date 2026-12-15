@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestIntegerSchemaFormats(t *testing.T) {
 	tests := []struct {
@@ -26,5 +29,19 @@ func TestIntegerSchemaFormats(t *testing.T) {
 				t.Fatalf("format = %q, want %q", got, tt.wantFormat)
 			}
 		})
+	}
+}
+
+func TestNullableRefSchemaAllowsNull(t *testing.T) {
+	gen := &schemaGen{byName: map[string]Schema{"Target": {Name: "Target"}}}
+	nullable := TypeRef{Kind: KindRef, Name: "nullable", Inner: &TypeRef{Kind: KindRef, Name: "Target"}}
+
+	got := gen.typeSchema(nullable)
+	want := map[string]any{"anyOf": []any{
+		map[string]any{"$ref": "#/components/schemas/Target"},
+		map[string]any{"type": "object", "nullable": true, "enum": []any{nil}},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("schema = %#v, want %#v", got, want)
 	}
 }

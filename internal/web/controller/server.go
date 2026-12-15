@@ -10,21 +10,26 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/panel"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"github.com/gin-gonic/gin"
 )
+
+var oversizedNodePresenceReports atomic.Uint64
 
 var filenameRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-.]+$`)
 
@@ -131,6 +136,11 @@ func (a *ServerController) status(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	report, err := json.Marshal((&service.InboundService{}).HeartbeatOnlineReport(status.PanelGuid, time.Now()))
+	if len(report) > xray.NodeOnlineMaxReportBytes {
+		if n := oversizedNodePresenceReports.Add(1); snapshotdiag.Milestone(n) {
+			logger.Warningf("node presence source outcome=report_too_large report_bytes=%d limit_bytes=%d total=%d", len(report), xray.NodeOnlineMaxReportBytes, n)
+		}
+	}
 	if err != nil || len(report) > xray.NodeOnlineMaxReportBytes {
 		report = []byte("null")
 	}
@@ -371,7 +381,26 @@ func (a *ServerController) dropDepletedSessions(c *gin.Context) {
 		jsonMsg(c, "", errors.New("depletion cutoff receiver identity mismatch"))
 		return
 	}
-	jsonMsg(c, "", a.serverService.ConfirmDepletionCutoff(payload.Emails))
+	err = a.serverService.ConfirmDepletionCutoffContext(c.Request.Context(), payload.Emails)
+	switch {
+	case errors.Is(err, service.ErrDepletionDesiredStatePending):
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"msg":     err.Error(),
+			"obj":     nil,
+			"code":    wirecodec.DepletionDesiredStatePendingCode,
+		})
+		return
+	case errors.Is(err, service.ErrDepletionReceiverBusy):
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"msg":     err.Error(),
+			"obj":     nil,
+			"code":    wirecodec.DepletionReceiverBusyCode,
+		})
+		return
+	}
+	jsonMsg(c, "", err)
 }
 
 // restartXrayService restarts the Xray service, or coalesces a remote depletion drop.
@@ -385,7 +414,16 @@ func (a *ServerController) restartXrayService(c *gin.Context) {
 		if fallback {
 			logger.Warningf("drop depleted xray sessions: %s; checking the full served roster", reason)
 		}
-		err := a.serverService.DropDepletedSessions(emails)
+		err := a.serverService.DropDepletedSessionsContext(c.Request.Context(), emails)
+		if errors.Is(err, service.ErrDepletionReceiverBusy) {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"msg":     err.Error(),
+				"obj":     nil,
+				"code":    wirecodec.DepletionReceiverBusyCode,
+			})
+			return
+		}
 		if err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.xray.restartError"), err)
 			websocket.BroadcastXrayState("error", err.Error())
@@ -581,7 +619,7 @@ func (a *ServerController) getCertHash(c *gin.Context) {
 // its live certificate SHA-256 hash(es) for pinning.
 func (a *ServerController) getRemoteCertHash(c *gin.Context) {
 	allowPrivate := c.PostForm("allowPrivate") == "true"
-	hashes, err := a.serverService.GetRemoteCertHash(c.PostForm("server"), allowPrivate)
+	hashes, err := a.serverService.GetRemoteCertHash(c.PostForm("server"), c.PostForm("sni"), allowPrivate)
 	if errors.Is(err, netsafe.ErrPrivateAddressBlocked) {
 		jsonMsgObj(c, "get remote cert hash", gin.H{"privateTarget": true}, err)
 		return

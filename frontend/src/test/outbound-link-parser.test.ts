@@ -600,6 +600,14 @@ describe('parseHysteria2Link', () => {
     expect((stream.tlsSettings as Record<string, unknown>).serverName).toBe('example.com');
   });
 
+  it.each([
+    ['userpass auth', 'hysteria2://user:p%40ss@example.test:443/?sni=example.test#x', 'user:p@ss'],
+    ['plain auth', 'hysteria2://p%40ss@example.test:443/?sni=example.test#x', 'p@ss'],
+  ])('imports the decoded %s', (_name, link, want) => {
+    const stream = parseHysteria2Link(link)?.streamSettings as Record<string, unknown>;
+    expect((stream.hysteriaSettings as Record<string, unknown>).auth).toBe(want);
+  });
+
   it('also accepts hy2:// alias', () => {
     const out = parseHysteria2Link('hy2://auth@srv:443?sni=example.com');
     expect(out?.protocol).toBe('hysteria');
@@ -958,7 +966,7 @@ describe('parseVlessLink — extra / fm / x_padding_bytes (B20)', () => {
     // XMUX sub-form populates rather than silently dropping it (#5353).
     const extra = encodeURIComponent(
       JSON.stringify({
-        xmux: { maxConcurrency: '8-16', hMaxRequestTimes: '700-1000' },
+        xmux: { maxConcurrency: '8-16', hMaxRequestTimes: '700-1000', hKeepAlivePeriod: -2 },
       }),
     );
     const link =
@@ -972,6 +980,7 @@ describe('parseVlessLink — extra / fm / x_padding_bytes (B20)', () => {
     expect(xmux).toBeDefined();
     expect(xmux.maxConcurrency).toBe('8-16');
     expect(xmux.hMaxRequestTimes).toBe('700-1000');
+    expect(xmux.hKeepAlivePeriod).toBe(-2);
   });
 
   it('ignores malformed extra JSON without breaking the rest of the link', () => {
@@ -1326,6 +1335,27 @@ describe('parseOutboundLink — AmneziaWG vpn://', () => {
     const ranged = conf.replace('PersistentKeepalive = 25', 'PersistentKeepalive = 20-30');
     const out = await parseOutboundLink(`vpn://${b64url(new TextEncoder().encode(ranged))}`);
     expect(out).toMatchObject({ settings: { peers: [{ keepAlive: 20 }] } });
+  });
+
+  // awg-tools' parse_bool also reads a number, non-zero as on; both sides must agree on
+  // RandomTrailers, so "1" imported as off left the outbound unable to talk to its server.
+  it.each([
+    ['on', true],
+    ['ON', true],
+    ['1', true],
+    ['7', true],
+    ['off', false],
+    ['Off', false],
+    ['0', false],
+    ['000', false],
+    ['true', false],
+  ])('reads RandomTrailers/DisableCookies = %s like awg-tools', async (value, want) => {
+    const c = conf.replace(
+      'DisableCookies = on',
+      `RandomTrailers = ${value}\nDisableCookies = ${value}`,
+    );
+    const out = await parseOutboundLink(`vpn://${b64url(new TextEncoder().encode(c))}`);
+    expect(out).toMatchObject({ settings: { randomTrailers: want, disableCookies: want } });
   });
 
   it('rejects a key that inflates past 1 MiB', async () => {

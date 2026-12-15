@@ -11,6 +11,7 @@ import {
   xhttpUplinkMethods,
   XHTTP_SESSION_ID_TABLES,
   XMUX_FRESH_DEFAULTS,
+  XMUX_KEEP_ALIVE_SECONDS,
 } from '@/schemas/protocols/stream/xhttp';
 import { validateSessionIDLength, validateSessionIDTable } from '@/lib/xray/xhttp-session-id';
 import { int32RangeUpper } from '@/lib/xray/stream-wire-normalize';
@@ -384,7 +385,12 @@ export default function XhttpForm() {
             label={t('pages.xray.outboundForm.keepAlivePeriod')}
             name={['streamSettings', 'xhttpSettings', 'xmux', 'hKeepAlivePeriod']}
           >
-            <InputNumber min={0} style={{ width: '100%' }} />
+            <InputNumber
+              min={-XMUX_KEEP_ALIVE_SECONDS}
+              max={XMUX_KEEP_ALIVE_SECONDS}
+              precision={0}
+              style={{ width: '100%' }}
+            />
           </FormField>
         </>
       )}

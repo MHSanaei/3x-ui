@@ -67,18 +67,18 @@ func splitEmailIndex(arg string) (string, int, bool) {
 
 // individualLinks returns the client's share links, built in-process for the
 // host the subscription URL names, never by fetching that URL.
-func (t *Tgbot) individualLinks(email string) ([]string, error) {
+func (t *Tgbot) individualLinks(chatID int64, email string) ([]string, error) {
 	subURL, _, err := t.buildSubscriptionURLs(email)
 	if err != nil {
 		return nil, err
 	}
-	return t.clientSubLinks(email, subURL)
+	return t.clientSubLinks(chatID, email, subURL)
 }
 
 // screenOneLinkPicker asks which link before showing one, so "Get one" on a
 // client attached to six inbounds is not the same wall of links as "All".
 func (t *Tgbot) screenOneLinkPicker(chatID int64, email string) {
-	links, err := t.individualLinks(email)
+	links, err := t.individualLinks(chatID, email)
 	if err != nil {
 		t.sendNotice(chatID, t.I18nBot("tgbot.answers.errorOperation"))
 		return
@@ -104,7 +104,7 @@ func (t *Tgbot) screenOneLinkPicker(chatID int64, email string) {
 // screenOneLink shows one link with its own QR as the picture. The list is read
 // again rather than trusted from the button, so a stale tap cannot show a gone link.
 func (t *Tgbot) screenOneLink(chatID int64, email string, index int) {
-	links, err := t.individualLinks(email)
+	links, err := t.individualLinks(chatID, email)
 	if err != nil {
 		t.sendNotice(chatID, t.I18nBot("tgbot.answers.errorOperation"))
 		return

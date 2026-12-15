@@ -82,7 +82,7 @@ func measureSharedHTTPPresence(t *testing.T, db *gorm.DB, svc *InboundService, f
 				report := &xray.NodeOnlineReport{Hosts: map[string]xray.NodeOnlineHost{
 					node.Guid: {Emails: emails, Active: []string{}},
 				}}
-				if err := svc.PublishNodePresence(ctx, node, poll, node.Guid, report, time.Now()); err != nil {
+				if _, err := svc.PublishNodePresence(ctx, node, poll, node.Guid, report, time.Now()); err != nil {
 					t.Errorf("presence publication: %v", err)
 					return
 				}

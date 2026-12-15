@@ -34,7 +34,7 @@ import {
   type BulkSetEnableResult,
   type BulkDetachResult,
 } from '@/schemas/client';
-import { DefaultsPayloadSchema } from '@/schemas/defaults';
+import { defaultSettingsQuery, publicHostOf } from '@/api/queries/defaultSettings';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
 import { ExternalLinksAppendSchema, type ExternalLinkInput } from '@/schemas/external-link';
 
@@ -152,15 +152,6 @@ async function fetchInboundOptions(): Promise<InboundOption[]> {
   return Array.isArray(validated.obj) ? validated.obj : [];
 }
 
-async function fetchDefaults(): Promise<Record<string, unknown>> {
-  const msg = await HttpUtil.post('/panel/api/setting/defaultSettings', undefined, {
-    silent: true,
-  });
-  if (!msg?.success) throw new Error(msg?.msg || 'Failed to fetch defaults');
-  const validated = parseMsg(msg, DefaultsPayloadSchema, 'setting/defaultSettings');
-  return validated.obj || {};
-}
-
 export interface UseClientsOptions {
   // Callers that only need the mutations — the bulk modals, the groups page —
   // pass false. Mounting them used to start a second 5-second poll of the paged
@@ -226,11 +217,7 @@ export function useClients(options: UseClientsOptions = {}) {
     staleTime: Infinity,
   });
 
-  const defaultsQuery = useQuery({
-    queryKey: keys.settings.defaults(),
-    queryFn: fetchDefaults,
-    staleTime: Infinity,
-  });
+  const defaultsQuery = useQuery(defaultSettingsQuery);
 
   const onlinesQuery = useQuery({
     queryKey: keys.clients.onlines(),
@@ -263,6 +250,7 @@ export function useClients(options: UseClientsOptions = {}) {
   const onlines = useMemo(() => onlinesQuery.data ?? [], [onlinesQuery.data]);
 
   const defaults = defaultsQuery.data ?? {};
+  const publicHost = publicHostOf(defaults);
   const subSettings: SubSettings = useMemo(
     () => ({
       enable: !!defaults.subEnable,
@@ -272,7 +260,7 @@ export function useClients(options: UseClientsOptions = {}) {
       subJsonEnable: !!defaults.subJsonEnable,
       subClashURI: (defaults.subClashURI as string) || '',
       subClashEnable: !!defaults.subClashEnable,
-      publicHost: (defaults.subDomain as string) || (defaults.webDomain as string) || '',
+      publicHost,
     }),
     [
       defaults.subEnable,
@@ -282,8 +270,7 @@ export function useClients(options: UseClientsOptions = {}) {
       defaults.subJsonEnable,
       defaults.subClashURI,
       defaults.subClashEnable,
-      defaults.subDomain,
-      defaults.webDomain,
+      publicHost,
     ],
   );
 
@@ -342,21 +329,16 @@ export function useClients(options: UseClientsOptions = {}) {
     await invalidateAll();
   }, [invalidateAll]);
 
-  // A double click, or info then QR on one client, shares the request in flight
-  // instead of fetching the same record twice; nothing is kept once it settles.
-  const pendingHydrates = useRef(new Map<string, Promise<ClientHydrate | null>>());
-  const hydrate = useCallback((email: string): Promise<ClientHydrate | null> => {
-    if (!email) return Promise.resolve(null);
-    const pending = pendingHydrates.current.get(email);
-    if (pending) return pending;
-    const request = (async () => {
+  const hydrate = useCallback(
+    async (email: string, strict = false): Promise<ClientHydrate | null> => {
+      if (!email) return null;
       const msg = await HttpUtil.get(clientManagementPath('get', email));
       if (!msg?.success || !msg.obj) return null;
-      return parseMsg(msg, ClientHydrateSchema, 'clients/get').obj;
-    })().finally(() => pendingHydrates.current.delete(email));
-    pendingHydrates.current.set(email, request);
-    return request;
-  }, []);
+      const validated = parseMsg(msg, ClientHydrateSchema, 'clients/get', { strict });
+      return validated.obj;
+    },
+    [],
+  );
 
   const createMut = useMutation({
     mutationFn: (payload: unknown) =>
