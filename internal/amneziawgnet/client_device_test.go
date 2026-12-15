@@ -182,3 +182,43 @@ func TestOutboundFingerprintTracksTheS4DerivedMTU(t *testing.T) {
 		})
 	}
 }
+
+// OutboundManager also reconfigures in place, so a cleared field must reach the device too.
+func TestBuildClientUAPIConfigClearedFieldsMatchAFreshDevice(t *testing.T) {
+	cleared := clientDeviceTestInstance(t)
+	_, serverPub, err := wgutil.GenerateWireguardKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared.Peers[0].PublicKey = serverPub
+	// No keepalive: the device comes up on its own, and a handshake would move tx_bytes.
+	cleared.Peers[0].KeepAlive = 0
+	cleared.Obfuscation = amneziawg.Obfuscation31{Jc: 4, Jmin: 40, Jmax: 70, S1: 20, S2: 30, S3: 20, S4: 20}
+	set := cleared
+	set.Obfuscation.H1, set.Obfuscation.H2, set.Obfuscation.H3, set.Obfuscation.H4 = "100-800", "900", "1000", "1100"
+	set.Obfuscation.I1, set.Obfuscation.I3 = "<r 32>", "<t>"
+	setOpts := DeviceOptions{
+		ContentPaddingAddition: "8-16", RekeyAfterTime: "110-140", RekeyTimeout: "5-7",
+		RejectAfterTime: "190-250", KeepaliveTimeout: "10-15", MaxHandshakeAttempts: "20-30",
+	}
+
+	render := func(inst amneziawg.OutboundInstance, opts DeviceOptions) string {
+		conf, err := buildClientUAPIConfig(inst, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conf
+	}
+	newDev := func() *Device {
+		dev, err := newUnconfiguredClientDevice(cleared, DeviceOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dev
+	}
+	edited := stateAfter(t, newDev(), render(set, setOpts), render(cleared, DeviceOptions{}))
+	fresh := stateAfter(t, newDev(), render(cleared, DeviceOptions{}))
+	if edited != fresh {
+		t.Fatalf("clearing the fields in place left the device at\n%s\nwhile a fresh device holds\n%s", edited, fresh)
+	}
+}
