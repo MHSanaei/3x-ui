@@ -1399,7 +1399,7 @@ func defaultPort(p string, def int) int {
 		return def
 	}
 	n, err := strconv.Atoi(p)
-	if err != nil || n <= 0 || n > 65535 {
+	if err != nil || n <= 0 {
 		return def
 	}
 	return n
@@ -1422,8 +1422,8 @@ func ssHostPort(hp string) (string, int, error) {
 	if u.Hostname() == "" || u.Port() == "" {
 		return "", 0, fmt.Errorf("bad ss host:port")
 	}
-	port := defaultPort(u.Port(), 0)
-	if port == 0 {
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 {
 		return "", 0, fmt.Errorf("bad ss port %q", u.Port())
 	}
 	return u.Hostname(), port, nil
