@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -334,10 +333,6 @@ func (a *XraySettingController) resetOutboundsTraffic(c *gin.Context) {
 func (a *XraySettingController) parseOutboundLink(c *gin.Context) {
 	res, err := link.ParseLink(c.PostForm("link"))
 	if err != nil {
-		// url.Error quotes the whole link, credentials included, into the reply and the warning log.
-		if urlErr, ok := errors.AsType[*url.Error](err); ok {
-			err = urlErr.Err
-		}
 		jsonMsg(c, I18nWeb(c, "pages.xray.outboundForm.linkInvalid"), err)
 		return
 	}

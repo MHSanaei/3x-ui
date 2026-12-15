@@ -1451,9 +1451,14 @@ func canonicalQuery(p url.Values) string {
 }
 
 // parseShareURL cuts the remark off first: url.Parse refuses a whole link over a bare "%" in it.
+// Its error drops the url.Error wrapper, which quotes the whole link, credentials included,
+// into whatever reply or log line reports it.
 func parseShareURL(link string) (*url.URL, string, error) {
 	rest, fragment, _ := strings.Cut(link, "#")
 	u, err := url.Parse(rest)
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
+	}
 	return u, decodeHash(fragment), err
 }
 
