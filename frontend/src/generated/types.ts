@@ -124,6 +124,7 @@ export interface AllSetting {
   subHappTunType: string;
   subHideSettings: boolean;
   subHostSortMode: string;
+  subHwidManualImportOnPage: boolean;
   subHwidRejectWithConfig: boolean;
   subIncyAnnounceUrl: string;
   subIncyAppAutoDetect: boolean;
@@ -341,6 +342,7 @@ export interface AllSettingView {
   subHappTunType: string;
   subHideSettings: boolean;
   subHostSortMode: string;
+  subHwidManualImportOnPage: boolean;
   subHwidRejectWithConfig: boolean;
   subIncyAnnounceUrl: string;
   subIncyAppAutoDetect: boolean;

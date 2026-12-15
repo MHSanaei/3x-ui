@@ -375,6 +375,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "inbound-first",
         "type": "string"
       },
+      "subHwidManualImportOnPage": {
+        "type": "boolean"
+      },
       "subHwidRejectWithConfig": {
         "type": "boolean"
       },
@@ -787,6 +790,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappTunType",
       "subHideSettings",
       "subHostSortMode",
+      "subHwidManualImportOnPage",
       "subHwidRejectWithConfig",
       "subIncyAnnounceUrl",
       "subIncyAppAutoDetect",
@@ -1288,6 +1292,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "inbound-first",
         "type": "string"
       },
+      "subHwidManualImportOnPage": {
+        "type": "boolean"
+      },
       "subHwidRejectWithConfig": {
         "type": "boolean"
       },
@@ -1710,6 +1717,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappTunType",
       "subHideSettings",
       "subHostSortMode",
+      "subHwidManualImportOnPage",
       "subHwidRejectWithConfig",
       "subIncyAnnounceUrl",
       "subIncyAppAutoDetect",

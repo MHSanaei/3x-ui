@@ -114,7 +114,7 @@ type SubService struct {
 	// sets it, so the Configs tab can name the row.
 	linkRemarks      map[string]string
 	fetchObservation *subscriptionFetchObservation
-	// handImportOnly is set for the sub page of a device-limited subscription;
+	// handImportOnly is set for an opted-in sub page of a device-limited subscription;
 	// omittedOwners keeps the emails of the configs that page leaves out.
 	handImportOnly bool
 	omittedOwners  []string
@@ -472,6 +472,13 @@ func importedByHand(protocol model.Protocol) bool {
 	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG
 }
 
+// omitOwner records, once, the owner of a config the page leaves out.
+func (s *SubService) omitOwner(email string) {
+	if !slices.Contains(s.omittedOwners, email) {
+		s.omittedOwners = append(s.omittedOwners, email)
+	}
+}
+
 // overlayInboundTunnelIdentity copies per-inbound tunnel fields from settings.
 // An unmatched peer is dropped, malformed settings yield nothing, and empty optional secrets replace shared values (#6641).
 func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, clients []model.Client) ([]model.Client, error) {
@@ -618,7 +625,7 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 				hasEnabledClient = true
 			}
 			for _, client := range clients {
-				s.omittedOwners = append(s.omittedOwners, client.Email)
+				s.omitOwner(client.Email)
 			}
 			if result == nil {
 				result = []string{}
@@ -695,7 +702,7 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		if !ext.Active || s.handImportOnly {
 			seenEmails[ext.Email] = struct{}{}
 			if ext.Active {
-				s.omittedOwners = append(s.omittedOwners, ext.Email)
+				s.omitOwner(ext.Email)
 			}
 			if result == nil {
 				result = []string{}
@@ -3632,8 +3639,12 @@ func (s *SubService) BuildPageData(subId string, hostHeader string, traffic xray
 			pageRemarks = append(pageRemarks, s.linkRemarks[link])
 		}
 	}
-	// Owners of left-out configs follow the listed links, so emails[i] still owns links[i].
-	pageEmails = append(pageEmails, s.omittedOwners...)
+	// Owners of left-out configs the listed links lack follow them, so emails[i] still owns links[i].
+	for _, owner := range s.omittedOwners {
+		if !slices.Contains(pageEmails, owner) {
+			pageEmails = append(pageEmails, owner)
+		}
+	}
 
 	return PageData{
 		Host:          hostHeader,

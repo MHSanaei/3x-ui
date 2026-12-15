@@ -465,14 +465,18 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
 	subReq.linkRemarks = map[string]string{}
-	deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
+	manualImport, err := a.settingService.GetSubHwidManualImportOnPage()
 	if err != nil {
 		writeSubError(c, err)
 		return PageData{}, false
 	}
-	// A browser sends no X-HWID and cannot pass the device gate, so the page leaves the
-	// configs to the body routes, except those no device-checked app ever fetches.
-	subReq.handImportOnly = deviceLimited
+	// Opted in: a limited page still lists the configs no device-checked app fetches.
+	if manualImport {
+		if subReq.handImportOnly, err = a.clientService.HwidLimitActiveForSubID(subId); err != nil {
+			writeSubError(c, err)
+			return PageData{}, false
+		}
+	}
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
 	if err != nil || subs == nil {
 		writeSubError(c, err)
@@ -493,6 +497,16 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
+	deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
+	if err != nil {
+		writeSubError(c, err)
+		return PageData{}, false
+	}
+	// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
+	// no config unless it was built with the hand-import exception for that limit.
+	if deviceLimited && !subReq.handImportOnly {
+		page.Result, page.LinkRemarks = []string{}, []string{}
+	}
 	return page, true
 }
 
