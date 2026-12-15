@@ -27,8 +27,8 @@
   margin-bottom: 12px;
 }
 
-.ml-8 {
-  margin-left: 8px;
+.ms-8 {
+  margin-inline-start: 8px;
 }
 
 .my-8 {
@@ -43,7 +43,7 @@
 }
 
 .danger-icon {
-  margin-left: 8px;
+  margin-inline-start: 8px;
   cursor: pointer;
   color: var(--ant-color-error);
 }
@@ -127,4 +127,13 @@
 .dot-tag {
   display: inline-flex;
   align-items: center;
+}
+
+/* A long value Tag (UUID, subId, balancer selector) cut to its cell with an ellipsis. */
+.info-large-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
 }

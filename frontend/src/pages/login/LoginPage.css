@@ -187,14 +187,14 @@
 .login-toolbar {
   position: fixed;
   top: 16px;
-  right: 16px;
+  inset-inline-end: 16px;
   z-index: 10;
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.toolbar-btn {
+.login-toolbar-btn {
   width: 40px;
   height: 40px;
   min-width: 40px;
@@ -202,7 +202,7 @@
   padding: 0;
 }
 
-.toolbar-btn .anticon {
+.login-toolbar-btn .anticon {
   font-size: 18px;
 }
 

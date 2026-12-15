@@ -131,7 +131,7 @@ export default function LoginPage() {
               id="login-theme-cycle"
               shape="circle"
               size="large"
-              className="toolbar-btn"
+              className="login-toolbar-btn"
               aria-label={themeLabel}
               title={themeLabel}
               icon={themeIcon}
@@ -156,7 +156,7 @@ export default function LoginPage() {
               <Button
                 shape="circle"
                 size="large"
-                className="toolbar-btn"
+                className="login-toolbar-btn"
                 aria-label={t('pages.settings.language')}
                 icon={<TranslationOutlined aria-hidden />}
               />

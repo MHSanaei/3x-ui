@@ -291,6 +291,9 @@ func TestCanonicalizeUintRange(t *testing.T) {
 		{"   ", ""},
 		{"", ""},
 		{"110-140", "110-140"},
+		// parseUintRange's TrimSpace accepts any Unicode space, so the device must not see one.
+		{"110\u00a0-\u00a0140", "110-140"},
+		{"\t120 ", "120"},
 	}
 	for _, c := range cases {
 		if got := CanonicalizeUintRange(c.in); got != c.want {

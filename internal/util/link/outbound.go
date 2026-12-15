@@ -636,7 +636,11 @@ func parseHysteria2(link string) (*ParseResult, error) {
 	if u.Scheme != "hysteria2" && u.Scheme != "hy2" {
 		return nil, fmt.Errorf("not hysteria2")
 	}
+	// Userpass auth arrives as user:pass; apernet/hysteria parseURI joins the halves back.
 	auth := u.User.Username()
+	if password, ok := u.User.Password(); ok {
+		auth += ":" + password
+	}
 	host := u.Hostname()
 	port := defaultPort(u.Port(), 443)
 	params := u.Query()
@@ -746,6 +750,12 @@ func parseWireguard(link string) (*ParseResult, error) {
 		"protocol": "wireguard",
 		"tag":      decodeHash(u.EscapedFragment()),
 		"settings": settings,
+	}
+	// The core dials the peer through streamSettings.finalmask (proxy/wireguard/client.go).
+	stream := map[string]any{}
+	applyFinalMask(stream, params)
+	if len(stream) > 0 {
+		ob["streamSettings"] = stream
 	}
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
 }
@@ -875,9 +885,9 @@ func amneziaWGOutboundFromConf(conf, fallbackTag string) (*ParseResult, error) {
 				settings["dns"] = dns[0]
 			}
 		case "randomtrailers":
-			settings["randomTrailers"] = strings.EqualFold(v, "on")
+			settings["randomTrailers"] = awgConfBool(v)
 		case "disablecookies":
-			settings["disableCookies"] = strings.EqualFold(v, "on")
+			settings["disableCookies"] = awgConfBool(v)
 		case "publickey":
 			peer["publicKey"] = v
 		case "presharedkey":
@@ -905,6 +915,15 @@ func amneziaWGOutboundFromConf(conf, fallbackTag string) (*ParseResult, error) {
 	// The private key tells apart clients of one server, as in the WireGuard identity.
 	identity := fmt.Sprintf("amneziawg:%s:%s@%s", settings["secretKey"], peer["publicKey"], peer["endpoint"])
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
+}
+
+// awgConfBool reads a .conf boolean as awg-tools' parse_bool does: "on"/"off" in any case, or
+// a decimal number that is on when non-zero. Values parse_bool refuses stay off.
+func awgConfBool(v string) bool {
+	if strings.EqualFold(v, "on") {
+		return true
+	}
+	return v != "" && strings.Trim(v, "0123456789") == "" && strings.Trim(v, "0") != ""
 }
 
 // --- helpers ---

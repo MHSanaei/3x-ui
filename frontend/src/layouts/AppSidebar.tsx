@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentType, CSSProperties } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import { Drawer, Layout, Menu, Tooltip } from 'antd';
+import { ConfigProvider, Drawer, Layout, Menu, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ApartmentOutlined,
@@ -163,6 +163,10 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
   const { t } = useTranslation();
   const { mode, isDark, isUltra, cycleTheme: advanceTheme } = useTheme();
   const { open: openCommandPalette } = useCommandPalette();
+  const { direction } = useContext(ConfigProvider.ConfigContext);
+  // Drawer and Tooltip placements are physical sides; antd does not mirror them in RTL.
+  const startSide = direction === 'rtl' ? 'right' : 'left';
+  const endSide = direction === 'rtl' ? 'left' : 'right';
   const navigate = useNavigate();
   const { pathname, hash } = useLocation();
   const { allSetting } = useAllSettings();
@@ -418,7 +422,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
           title={
             railCollapsed ? t('commandPalette.title') || 'Command Palette (Ctrl + K)' : undefined
           }
-          placement="right"
+          placement={endSide}
         >
           <button
             type="button"
@@ -432,7 +436,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
                 {t('commandPalette.search') || 'Search...'}
               </span>
             </span>
-            <span className="sidebar-command-kbd">
+            <span className="sidebar-command-kbd" dir="ltr">
               <span className="kbd-cmd">{SHORTCUT_MODIFIER}</span>
               <span className="kbd-key">K</span>
             </span>
@@ -462,7 +466,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
       </Layout.Sider>
 
       <Drawer
-        placement="left"
+        placement={startSide}
         closable={false}
         open={drawerOpen}
         rootClassName={currentTheme}
@@ -513,7 +517,7 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
             <SearchOutlined aria-hidden className="sidebar-command-icon" />
             <span>{t('commandPalette.search') || 'Search...'}</span>
           </span>
-          <span className="sidebar-command-kbd">
+          <span className="sidebar-command-kbd" dir="ltr">
             <span className="kbd-cmd">{SHORTCUT_MODIFIER}</span>
             <span className="kbd-key">K</span>
           </span>

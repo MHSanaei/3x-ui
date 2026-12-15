@@ -139,7 +139,7 @@
   flex-shrink: 0;
 }
 
-.toolbar-btn {
+.sub-toolbar-btn {
   width: 40px;
   height: 40px;
   min-width: 40px;
@@ -147,7 +147,7 @@
   padding: 0;
 }
 
-.toolbar-btn .anticon {
+.sub-toolbar-btn .anticon {
   font-size: 18px;
 }
 

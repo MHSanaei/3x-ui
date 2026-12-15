@@ -451,6 +451,8 @@ type InboundOption struct {
 	Listen            string `json:"listen,omitempty"`
 	ShareAddr         string `json:"shareAddr,omitempty"`
 	ShareAddrStrategy string `json:"shareAddrStrategy,omitempty"`
+	// TlsServerName is a TLS inbound's serverName: the SNI its share links carry unless a host replaces it.
+	TlsServerName string `json:"tlsServerName,omitempty"`
 }
 
 // GetInboundCatalog selects the fields needed for remote inbound lookup and reconciliation.
@@ -553,6 +555,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			Enable:             r.Enable,
 			Network:            h.network,
 			Security:           h.security,
+			TlsServerName:      h.tlsServerName,
 			TlsFlowCapable:     !r.DisableFlow && h.tlsFlowCapable,
 			SsMethod:           h.ssMethod,
 			WgPublicKey:        h.wireguard.PublicKey,
@@ -700,6 +703,24 @@ func inboundMtprotoDomain(protocol string, settings string) string {
 		return ""
 	}
 	return strings.TrimSpace(parsed.FakeTLSDomain)
+}
+
+// inboundTlsServerName returns a TLS inbound's serverName, the SNI the subscription's share links
+// start from (applyShareTLSParams); "" for any other security.
+func inboundTlsServerName(streamSettings string) string {
+	if strings.TrimSpace(streamSettings) == "" {
+		return ""
+	}
+	var parsed struct {
+		Security    string `json:"security"`
+		TlsSettings struct {
+			ServerName string `json:"serverName"`
+		} `json:"tlsSettings"`
+	}
+	if err := json.Unmarshal([]byte(streamSettings), &parsed); err != nil || parsed.Security != "tls" {
+		return ""
+	}
+	return strings.TrimSpace(parsed.TlsSettings.ServerName)
 }
 
 // GetAllInbounds retrieves all inbounds with client stats.

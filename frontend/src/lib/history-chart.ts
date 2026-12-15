@@ -1,3 +1,5 @@
+import i18next from 'i18next';
+
 import type { SpeedUnit } from '@/hooks/useSpeedUnit';
 import { HttpUtil, SizeFormatter } from '@/utils';
 
@@ -25,7 +27,7 @@ export function historyValueFormatter(
     return (v) => SizeFormatter.speedFormat(Math.max(0, Number(v) || 0)).replace(/\.\d+/, '');
   }
   if (unit === 'pkt/s') {
-    return (v) => `${Math.round(Math.max(0, Number(v) || 0)).toLocaleString()}/s`;
+    return (v) => `${Math.round(Math.max(0, Number(v) || 0)).toLocaleString(i18next.language)}/s`;
   }
   if (unit === '%') {
     return (v) => `${Number(v).toFixed(1)}%`;
@@ -33,7 +35,7 @@ export function historyValueFormatter(
   return (v) => {
     const n = Number(v) || 0;
     if (activeKey === 'online' || activeKey === 'tcpCount' || activeKey === 'udpCount') {
-      return Math.round(n).toLocaleString();
+      return Math.round(n).toLocaleString(i18next.language);
     }
     return n.toFixed(2);
   };
