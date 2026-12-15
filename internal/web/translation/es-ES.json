@@ -2300,6 +2300,7 @@
         "serverNamePlaceholder": "nombre del servidor",
         "verifyPeerName": "Verificar nombre del peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Cada pin debe ser un SHA-256 hexadecimal de 64 caracteres (se admiten dos puntos), separado por comas.",
         "useSystemCA": "Usar CA del sistema",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2731,7 +2732,8 @@
         "allowInsecure": "Omitir la verificación del certificado TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Un único valor de ruta VLESS (0-65535) incrustado en el UUID, p. ej. 443. Déjalo en blanco para ninguno.",
         "mihomoX25519": "Solo Mihomo: usa un saludo REALITY con X25519 simple, sin ML-KEM (support-x25519mlkem768: false). Para servidores con Xray-core anterior a 26.9.8, que no exigen ML-KEM.",
-        "remark": "Una etiqueta simple para este host. Inserte {{HOST}} en la plantilla de remark para incluirlo en los nombres de configuración."
+        "remark": "Una etiqueta simple para este host. Inserte {{HOST}} en la plantilla de remark para incluirlo en los nombres de configuración.",
+        "pinFetchUnavailable": "La obtención automática requiere un único destino TCP/TLS sin ambigüedades y observa el certificado hoja presentado sin verificar la identidad en todas las rutas de cliente/CDN. La entrada manual sigue habilitada."
       },
       "remarkVars": {
         "title": "Variables de plantilla",

@@ -114,8 +114,13 @@ A profile is one JSON object. Happ writes flag values as strings (`"true"`,
 | `RemoteDNSDomain`, `RemoteDNSIP`, `RemoteDNSType` | string | DNS for proxied traffic (`DoH` and an `https://.../dns-query` address). |
 | `DomesticDNSDomain`, `DomesticDNSIP`, `DomesticDNSType` | string | DNS for the "direct" domains. |
 | `DnsHosts` | object name → IP | Static records, so DoH hosts do not need DNS to resolve themselves. |
+| `Geoipurl`, `Geositeurl` | string (URL) | Where Happ downloads the `geoip.dat` / `geosite.dat` used for `geoip:` / `geosite:` entries. If absent, Happ falls back to its default profile, which points at the Loyalsoldier `v2ray-rules-dat` files. |
+| `LastUpdated` | string (Unix time) | When the profile last changed, as a Unix timestamp. Happ compares it with the stored profile's value; its docs do not say more about its effect. |
 | `DomainStrategy` | string | Xray strategy: `AsIs`, `IPIfNonMatch`, `IPOnDemand`. |
 | `FakeDNS`, `UseChunkFiles` | `"true"`/`"false"` | Happ extensions; the panel passes them to the client unchanged. |
+
+A profile with the same `Name` replaces the stored one. Happ re-downloads geo
+files at most once a week, however often the profile is updated.
 
 Unknown fields are **not lost**: the panel and the editor keep them and pass
 them to Happ.
@@ -136,8 +141,10 @@ Entries use Xray routing syntax:
 | `10.0.0.0/8`, `1.2.3.4` | A CIDR subnet or a single IP. |
 
 An entry without a prefix is a domain substring; write `domain:` for precision.
-`geosite:`/`geoip:` categories must exist in the client's `.dat` files; the
-panel sends them in the `Routing` header so Happ fetches the right geo files.
+`geosite:`/`geoip:` categories must exist in the `.dat` files the client
+uses: the ones at `Geositeurl`/`Geoipurl`, or Happ's defaults when those
+fields are absent. The panel passes the profile as is and does not check the
+categories.
 
 ### Building a `happ://` link by hand
 

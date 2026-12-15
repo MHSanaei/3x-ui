@@ -2300,6 +2300,7 @@
         "serverNamePlaceholder": "nama server",
         "verifyPeerName": "Verifikasi nama peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Setiap pin harus berupa SHA-256 heksadesimal 64 karakter (titik dua diperbolehkan), dipisahkan koma.",
         "useSystemCA": "Gunakan CA sistem",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2731,7 +2732,8 @@
         "allowInsecure": "Lewati verifikasi sertifikat TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Satu nilai rute VLESS (0-65535) yang disisipkan ke UUID, mis. 443. Biarkan kosong jika tidak ada.",
         "mihomoX25519": "Hanya Mihomo: gunakan handshake REALITY dengan X25519 biasa tanpa ML-KEM (support-x25519mlkem768: false). Untuk server dengan Xray-core lebih lama dari 26.9.8 yang tidak mewajibkan ML-KEM.",
-        "remark": "Label sederhana untuk host ini. Masukkan {{HOST}} di Templat Remark untuk menyertakannya dalam nama konfigurasi."
+        "remark": "Label sederhana untuk host ini. Masukkan {{HOST}} di Templat Remark untuk menyertakannya dalam nama konfigurasi.",
+        "pinFetchUnavailable": "Pengambilan otomatis memerlukan satu target TCP/TLS yang tidak ambigu dan hanya mengamati sertifikat leaf yang disajikan tanpa memverifikasi identitas di semua jalur klien/CDN. Input manual tetap aktif."
       },
       "remarkVars": {
         "title": "Variabel Templat",
