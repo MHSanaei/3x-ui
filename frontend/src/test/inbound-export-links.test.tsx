@@ -21,7 +21,7 @@ const BACKEND_LINKS = [
   'vless://11111111-2222-4333-8444-555555555555@backup.example.com:8443?type=tcp&security=tls#Edge-backup-alice',
 ];
 
-it('exports the inbound links the subscription renders', async () => {
+it('exports the inbound links the subscription renders without loading hosts or the full inbound', async () => {
   const inbound = {
     id: 7,
     protocol: 'vless',
@@ -42,8 +42,6 @@ it('exports the inbound links the subscription renders', async () => {
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } });
   queryClient.setQueryData(keys.inbounds.slim(), [inbound]);
   queryClient.setQueryData(keys.settings.defaults(), {});
-  queryClient.setQueryData(keys.hosts.list(), []);
-  queryClient.setQueryData(keys.nodes.list(), []);
   queryClient.setQueryData(keys.clients.onlines(), []);
   queryClient.setQueryData(keys.clients.onlinesByGuid(), {});
   queryClient.setQueryData(keys.clients.activeInbounds(), {});
@@ -51,7 +49,6 @@ it('exports the inbound links the subscription renders', async () => {
   vi.mocked(HttpUtil.get)
     .mockClear()
     .mockImplementation(async (url, params) => {
-      if (url === '/panel/api/inbounds/get/7') return new Msg(true, '', inbound);
       if (
         url === '/panel/api/inbounds/allLinks' &&
         (params as { inboundId?: number })?.inboundId === 7
@@ -74,4 +71,5 @@ it('exports the inbound links the subscription renders', async () => {
   const dialog = within(await screen.findByRole('dialog', { name: 'Export inbound links' }));
   const text = dialog.getByRole<HTMLTextAreaElement>('textbox', { name: 'Export inbound links' });
   expect(text.value.split(/\r?\n/)).toEqual(BACKEND_LINKS);
+  expect(vi.mocked(HttpUtil.get)).not.toHaveBeenCalledWith('/panel/api/inbounds/get/7');
 });

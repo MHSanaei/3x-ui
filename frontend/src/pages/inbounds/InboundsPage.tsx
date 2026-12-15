@@ -654,7 +654,10 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
 
   const onRowAction = useCallback(
     async ({ key, dbInbound }: { key: RowAction; dbInbound: DBInbound }) => {
-      const needsHosts = key === 'export' || key === 'showInfo';
+      // The backend renders a non-tunnel export from the inbound id alone.
+      const backendExport =
+        key === 'export' && !dbInbound.isWireguard && dbInbound.protocol !== Protocols.AMNEZIAWG;
+      const needsHosts = (key === 'export' && !backendExport) || key === 'showInfo';
       const needsNodes =
         (needsHosts && dbInbound.nodeId != null) ||
         (key === 'clone' && NODE_ELIGIBLE_PROTOCOLS[dbInbound.protocol]) ||
@@ -679,7 +682,7 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
         'detachClients',
       ];
       let target = dbInbound;
-      if (hydratingKeys.includes(key)) {
+      if (hydratingKeys.includes(key) && !backendExport) {
         const hydrated = await hydrateInbound(dbInbound.id);
         if (!hydrated) return;
         target = hydrated;
