@@ -1,7 +1,7 @@
 .reload-icon {
   cursor: pointer;
   vertical-align: middle;
-  margin-inline-start: 10px;
+  margin-left: 10px;
 }
 
 .log-toolbar {
@@ -14,7 +14,7 @@
 }
 
 .log-toolbar .download-item {
-  margin-inline-start: auto;
+  margin-left: auto;
 }
 
 .log-container {

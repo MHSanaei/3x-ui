@@ -1298,7 +1298,7 @@ export default function ClientFormModal({
                           checked={enable}
                           onChange={(v) => methods.setValue('enable', v)}
                         />
-                        <span style={{ marginInlineStart: 8 }}>{t('enable')}</span>
+                        <span style={{ marginLeft: 8 }}>{t('enable')}</span>
                       </Form.Item>
                     </>
                   ),

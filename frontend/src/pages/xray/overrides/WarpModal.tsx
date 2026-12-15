@@ -504,7 +504,7 @@ export default function WarpModal({
                 <Button
                   loading={loading}
                   type="primary"
-                  className="ms-8"
+                  className="ml-8"
                   icon={<SyncOutlined aria-hidden />}
                   onClick={changeIp}
                 >
@@ -565,7 +565,7 @@ export default function WarpModal({
                         type="primary"
                         danger
                         loading={loading}
-                        className="ms-8"
+                        className="ml-8"
                         onClick={resetOutbound}
                       >
                         {t('reset')}
@@ -577,7 +577,7 @@ export default function WarpModal({
                       <Button
                         type="primary"
                         loading={loading}
-                        className="ms-8"
+                        className="ml-8"
                         icon={<PlusOutlined aria-hidden />}
                         onClick={addOutbound}
                       >
