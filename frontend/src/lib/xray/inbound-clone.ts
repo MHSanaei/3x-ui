@@ -54,8 +54,11 @@ function freshAmneziawgServer(server: JsonRecord): JsonRecord {
 // Each comes from the generator the add form uses, so its format matches a new inbound.
 function withFreshCredentials(protocol: string, settings: JsonRecord): JsonRecord {
   switch (protocol) {
-    case Protocols.WIREGUARD:
-      return { ...settings, secretKey: Wireguard.generateKeypair().privateKey };
+    case Protocols.WIREGUARD: {
+      // The backend prefers a stored public key, so the clone leaves it to be derived anew.
+      const { publicKey: _publicKey, pubKey: _pubKey, ...rest } = settings;
+      return { ...rest, secretKey: Wireguard.generateKeypair().privateKey };
+    }
     case Protocols.AMNEZIAWG:
       // No server block: the backend builds a fresh one on add, so leave it to that.
       if (!isRecord(settings.server)) return settings;

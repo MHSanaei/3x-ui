@@ -170,6 +170,22 @@ describe('buildClonePayload protocol credentials', () => {
     });
   });
 
+  // The backend prefers a stored public key to the one it derives from secretKey.
+  it("drops a stored WireGuard public key so the clone's own one is derived", () => {
+    const sourcePair = Wireguard.generateKeypair();
+    const source = inboundOf('wireguard', {
+      secretKey: sourcePair.privateKey,
+      publicKey: sourcePair.publicKey,
+      pubKey: sourcePair.publicKey,
+    });
+
+    const settings = clonedSettings(source);
+
+    expect(settings.secretKey).not.toBe(sourcePair.privateKey);
+    expect(settings).not.toHaveProperty('publicKey');
+    expect(settings).not.toHaveProperty('pubKey');
+  });
+
   it('gives an AmneziaWG clone a fresh key pair and fingerprint and keeps its profile', () => {
     const sourcePair = Wireguard.generateKeypair();
     // A stored profile the backend accepts: header protection needs S1-S4 >= 12.
