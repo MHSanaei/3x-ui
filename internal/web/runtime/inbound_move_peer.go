@@ -86,11 +86,24 @@ func (r *Remote) ReadInboundMoveRecovery(ctx context.Context, req InboundMovePee
 	if req.Peer.Version != InboundMovePeerVersion || req.Peer.GUID == "" || req.Peer.GUID != r.node.Guid {
 		return status, ErrInboundMovePeerConflict
 	}
-	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+"/recoveryStatus", req, true)
+	var body any = req
+	if r.nodeSupportsProtobuf() {
+		body = MovePeerRecoveryRequestToProto(req)
+	}
+	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+"/recoveryStatus", body, true)
 	if err != nil {
 		return status, err
 	}
-	if err := json.Unmarshal(env.Obj, &status); err != nil || status.Peer != req.Peer ||
+	if env.pb != nil {
+		pbStatus := env.pb.GetMovePeerRecovery()
+		if pbStatus == nil {
+			return InboundMovePeerRecoveryStatus{}, ErrInboundMovePeerConflict
+		}
+		status = MovePeerRecoveryStatusFromProto(pbStatus)
+	} else if err := json.Unmarshal(env.Obj, &status); err != nil {
+		return InboundMovePeerRecoveryStatus{}, ErrInboundMovePeerConflict
+	}
+	if status.Peer != req.Peer ||
 		status.Evidence.CoordinatorGUID != req.CoordinatorGUID || status.Evidence.InboundID != req.InboundID {
 		return InboundMovePeerRecoveryStatus{}, ErrInboundMovePeerConflict
 	}
@@ -110,8 +123,16 @@ func (r *Remote) IdentifyInboundMovePeer(ctx context.Context) (InboundMovePeerId
 		}
 		return peer, err
 	}
-	if err := json.Unmarshal(env.Obj, &peer); err != nil ||
-		peer.Version != InboundMovePeerVersion || peer.GUID == "" || peer.GUID != r.node.Guid || len(peer.Incarnation) != 64 {
+	if env.pb != nil {
+		pbPeer := env.pb.GetMovePeerIdentity()
+		if pbPeer == nil {
+			return InboundMovePeerIdentity{}, ErrInboundMovePeerConflict
+		}
+		peer = MovePeerIdentityFromProto(pbPeer)
+	} else if err := json.Unmarshal(env.Obj, &peer); err != nil {
+		return InboundMovePeerIdentity{}, ErrInboundMovePeerConflict
+	}
+	if peer.Version != InboundMovePeerVersion || peer.GUID == "" || peer.GUID != r.node.Guid || len(peer.Incarnation) != 64 {
 		return InboundMovePeerIdentity{}, ErrInboundMovePeerConflict
 	}
 	return peer, nil
@@ -178,7 +199,11 @@ func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req I
 	if req.Peer.Version != InboundMovePeerVersion || req.Peer.GUID == "" || req.Peer.GUID != r.node.Guid {
 		return status, ErrInboundMovePeerConflict
 	}
-	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+suffix, req, true)
+	var body any = req
+	if r.nodeSupportsProtobuf() {
+		body = MovePeerRequestToProto(req)
+	}
+	env, err := r.doRequest(ctx, http.MethodPost, InboundMovePeerPath+suffix, body, true)
 	if err != nil {
 		var statusErr *remoteHTTPError
 		if errors.As(err, &statusErr) && statusErr.code == http.StatusPreconditionFailed {
@@ -186,8 +211,16 @@ func (r *Remote) inboundMovePeerStatus(ctx context.Context, suffix string, req I
 		}
 		return status, err
 	}
-	if err := json.Unmarshal(env.Obj, &status); err != nil ||
-		status.Peer != req.Peer || status.OperationID != req.OperationID || status.Epoch != req.Epoch || status.InboundID != req.InboundID ||
+	if env.pb != nil {
+		pbStatus := env.pb.GetMovePeerStatus()
+		if pbStatus == nil {
+			return InboundMovePeerStatus{}, ErrInboundMovePeerConflict
+		}
+		status = MovePeerStatusFromProto(pbStatus)
+	} else if err := json.Unmarshal(env.Obj, &status); err != nil {
+		return InboundMovePeerStatus{}, ErrInboundMovePeerConflict
+	}
+	if status.Peer != req.Peer || status.OperationID != req.OperationID || status.Epoch != req.Epoch || status.InboundID != req.InboundID ||
 		status.Role != req.Role || status.Resource != req.Resource || status.SnapshotDigest != req.SnapshotDigest ||
 		status.KeepDisabled != req.KeepDisabled ||
 		status.Step != req.Step || status.RequestDigest != req.RequestDigest {

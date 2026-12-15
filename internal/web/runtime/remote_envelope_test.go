@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 )
 
@@ -446,20 +448,38 @@ func TestInboundEnvelopeLargeAddAndUpdate(t *testing.T) {
 	router.Use(middleware.ConfigEnvelopeMiddleware())
 	router.GET("/ping", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"success": true}) })
 	check := func(c *gin.Context) {
-		if err := c.Request.ParseForm(); err != nil {
-			t.Error(err)
-			return
+		var settingsText string
+		var raw []byte
+		if wirecodec.IsProtobufMediaType(c.GetHeader("Content-Type")) {
+			body, rerr := io.ReadAll(c.Request.Body)
+			if rerr != nil {
+				t.Error(rerr)
+				return
+			}
+			var pbReq nodepb.InboundConfigPushRequest
+			if uerr := proto.Unmarshal(body, &pbReq); uerr != nil {
+				t.Error(uerr)
+				return
+			}
+			raw = body
+			settingsText = pbReq.Settings
+		} else {
+			if err := c.Request.ParseForm(); err != nil {
+				t.Error(err)
+				return
+			}
+			form := c.Request.PostForm
+			raw = []byte(form.Encode())
+			settingsText = form.Get("settings")
 		}
-		form := c.Request.PostForm
 		var roster struct{ Clients []map[string]string }
-		if err := json.Unmarshal([]byte(form.Get("settings")), &roster); err != nil ||
+		if err := json.Unmarshal([]byte(settingsText), &roster); err != nil ||
 			len(roster.Clients) != members || roster.Clients[members-1]["email"] != clients[members-1]["email"] {
 			t.Errorf("receiver lost roster data: clients=%d err=%v", len(roster.Clients), err)
 		}
-		encoded := form.Encode()
-		if got := c.Request.ContentLength; got != int64(len(encoded)) || got < 1<<20 ||
-			c.GetHeader(wirecodec.HashHeader) != wirecodec.Sha256Hex([]byte(encoded)) {
-			t.Errorf("invalid full form body, decoded bytes=%d expected bytes=%d", got, len(encoded))
+		if got := c.Request.ContentLength; got != int64(len(raw)) || got < 1<<20 ||
+			c.GetHeader(wirecodec.HashHeader) != wirecodec.Sha256Hex(raw) {
+			t.Errorf("invalid decoded body, decoded bytes=%d expected bytes=%d", got, len(raw))
 		}
 		received.Add(1)
 		c.JSON(http.StatusOK, gin.H{"success": true, "obj": gin.H{"id": 7, "tag": ib.Tag}})

@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -22,6 +24,18 @@ import (
 // Cover the negotiated serving, decoding and durable merge path together. The
 // same client is attached twice on the source and also has a sibling home.
 func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
+	for _, useProtobuf := range []bool{false, true} {
+		name := "json"
+		if useProtobuf {
+			name = "protobuf"
+		}
+		t.Run(name, func(t *testing.T) {
+			runServingSnapshotNegotiatedLifecycleAccounting(t, useProtobuf)
+		})
+	}
+}
+
+func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf bool) {
 	const nodeID, siblingID, email, guid = 1, 2, "alias-client", "node-guid"
 	const initialQuota, updatedQuota = int64(1000), int64(1050)
 	expiry := time.Now().Add(24 * time.Hour).UnixMilli()
@@ -74,12 +88,25 @@ func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var protoSnapshots int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot)
+		caps := wirecodec.CapTrafficSnapshot
+		if useProtobuf {
+			caps += "," + wirecodec.CapProtobuf
+		}
+		w.Header().Set(wirecodec.CapsHeader, caps)
 		var payload any
+		var pbEnv *nodepb.Envelope
 		switch req.URL.Path {
 		case "/panel/api/inbounds/catalog":
-			payload = []runtime.RemoteInboundOption{}
+			opts := []runtime.RemoteInboundOption{}
+			payload = opts
+			if useProtobuf && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
+				pbEnv = &nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_InboundCatalog{InboundCatalog: runtime.RemoteInboundOptionsToProto(opts)},
+				}
+			}
 		case "/panel/api/inbounds/trafficSnapshot":
 			params := req.URL.Query()
 			snap, err := nodeTrafficSnapshot(source.WithContext(req.Context()), 1, params.Get("revision"), guid, nodeSnapshotOptions{
@@ -91,15 +118,37 @@ func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
 				return
 			}
 			payload = snap
+			if useProtobuf && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
+				protoSnapshots++
+				pbEnv = &nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: runtime.TrafficSnapshotToProto(snap)},
+				}
+			}
 		default:
 			http.NotFound(w, req)
+			return
+		}
+		if pbEnv != nil {
+			wire, err := proto.Marshal(pbEnv)
+			if err != nil {
+				t.Errorf("marshal protobuf snapshot: %v", err)
+				return
+			}
+			w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+			_, _ = w.Write(wire)
 			return
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": payload}); err != nil {
 			t.Errorf("encode snapshot: %v", err)
 		}
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		server.Close()
+		if useProtobuf && protoSnapshots == 0 {
+			t.Error("expected negotiated Protobuf traffic snapshots to be served")
+		}
+	})
 	addr := server.Listener.Addr().(*net.TCPAddr)
 	remote := runtime.NewRemote(&model.Node{
 		Id: nodeID, Scheme: "http", Address: addr.IP.String(), Port: addr.Port,

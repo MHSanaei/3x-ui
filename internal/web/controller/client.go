@@ -11,6 +11,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -192,12 +193,26 @@ func (a *ClientController) get(c *gin.Context) {
 	if c.Request.URL.Query().Has("deleteBinding") && c.GetHeader(wirecodec.MasterPushHeader) == "1" {
 		id, version, err := a.clientService.BindNodeClientDelete(c.Request.Context(), email, c.Query("deleteBinding"))
 		result := gin.H{"deleteRecordId": id, "deleteVersion": version}
+		bindingState := ""
 		if errors.Is(err, service.ErrNodeDeleteOriginalUnknown) {
-			result["deleteBindingState"] = "original_identity_unavailable"
+			bindingState = "original_identity_unavailable"
+			result["deleteBindingState"] = bindingState
 		} else if errors.Is(err, service.ErrNodeDeleteBindingMismatch) {
-			result["deleteBindingState"] = "receiver_identity_mismatch"
+			bindingState = "receiver_identity_mismatch"
+			result["deleteBindingState"] = bindingState
 		}
-		jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), result, err)
+		writeNodeMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), result, err, func() *nodepb.Envelope {
+			id64 := int64(id)
+			return &nodepb.Envelope{
+				Obj: &nodepb.Envelope_DeleteBinding{
+					DeleteBinding: &nodepb.DeleteBindingResult{
+						DeleteRecordId:     &id64,
+						DeleteVersion:      version,
+						DeleteBindingState: bindingState,
+					},
+				},
+			}
+		})
 		return
 	}
 	rec, err := a.clientService.GetRecordByEmail(nil, email)
@@ -276,7 +291,16 @@ func (a *ClientController) getByTgId(c *gin.Context) {
 
 func (a *ClientController) create(c *gin.Context) {
 	var payload service.ClientCreatePayload
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	if isProtobufRequest(c) {
+		var pbReq nodepb.ClientCreateRequest
+		if err := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, func(raw []byte) error {
+			return nodepb.ValidatePackedInt64Count(raw, 2, 65536)
+		}); err != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+			return
+		}
+		payload = clientCreateFromProto(&pbReq)
+	} else if err := c.ShouldBindJSON(&payload); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -297,21 +321,21 @@ func (a *ClientController) create(c *gin.Context) {
 	if needRestart || err == nil {
 		notifyClientsChanged()
 	}
+	resp := clientSvc.NodeApplyResponse()
 	if err != nil {
-		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), clientSvc.NodeApplyResponse(), err)
+		writeNodeMsgObj(c, I18nWeb(c, "somethingWentWrong"), resp, err, func() *nodepb.Envelope {
+			return clientNodeApplyEnvelope(resp)
+		})
 		return
 	}
-	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientAddSuccess"), clientSvc.NodeApplyResponse(), nil)
+	writeNodeMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientAddSuccess"), resp, nil, func() *nodepb.Envelope {
+		return clientNodeApplyEnvelope(resp)
+	})
 }
 
 func (a *ClientController) update(c *gin.Context) {
 	email, ok := clientEmailParam(c)
 	if !ok {
-		return
-	}
-	body, err := c.GetRawData()
-	if err != nil {
-		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	inboundFilter := parseInboundIdsQuery(c.Query("inboundIds"))
@@ -321,7 +345,24 @@ func (a *ClientController) update(c *gin.Context) {
 	if !clientSvc.FromNodeSync {
 		clientSvc.WriteOrigin = service.ClientWriteOriginLocalOperator
 	}
-	needRestart, err := clientSvc.UpdateByEmailJSON(&a.inboundService, email, body, inboundFilter...)
+	var needRestart bool
+	var err error
+	if isProtobufRequest(c) {
+		var pbReq nodepb.ClientUpdateRequest
+		if rerr := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, nil); rerr != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), rerr)
+			return
+		}
+		updated, limitHwid, keys := runtime.ClientFromProto(pbReq.Client)
+		needRestart, err = clientSvc.UpdateByEmailClient(&a.inboundService, email, updated, limitHwid, keys, inboundFilter...)
+	} else {
+		body, rerr := c.GetRawData()
+		if rerr != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), rerr)
+			return
+		}
+		needRestart, err = clientSvc.UpdateByEmailJSON(&a.inboundService, email, body, inboundFilter...)
+	}
 	// Flagged before the error check: a partly-applied edit leaves the change
 	// committed on the inbounds that succeeded, and those still need the restart.
 	if needRestart {
@@ -332,11 +373,16 @@ func (a *ClientController) update(c *gin.Context) {
 	if needRestart || err == nil {
 		notifyClientsChanged()
 	}
+	resp := clientSvc.NodeApplyResponse()
 	if err != nil {
-		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), clientSvc.NodeApplyResponse(), err)
+		writeNodeMsgObj(c, I18nWeb(c, "somethingWentWrong"), resp, err, func() *nodepb.Envelope {
+			return clientNodeApplyEnvelope(resp)
+		})
 		return
 	}
-	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientUpdateSuccess"), clientSvc.NodeApplyResponse(), nil)
+	writeNodeMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientUpdateSuccess"), resp, nil, func() *nodepb.Envelope {
+		return clientNodeApplyEnvelope(resp)
+	})
 }
 
 func (a *ClientController) delete(c *gin.Context) {
@@ -411,10 +457,14 @@ func (a *ClientController) delete(c *gin.Context) {
 		err = nil
 	}
 	if err != nil {
-		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), response, err)
+		writeNodeMsgObj(c, I18nWeb(c, "somethingWentWrong"), response, err, func() *nodepb.Envelope {
+			return clientNodeApplyEnvelope(response)
+		})
 		return
 	}
-	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), response, nil)
+	writeNodeMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), response, nil, func() *nodepb.Envelope {
+		return clientNodeApplyEnvelope(response)
+	})
 }
 
 func (a *ClientController) retireReplica(c *gin.Context) {
@@ -423,15 +473,35 @@ func (a *ClientController) retireReplica(c *gin.Context) {
 		return
 	}
 	var req runtime.RetireReplicaRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if isProtobufRequest(c) {
+		var pbReq nodepb.RetireReplicaRequest
+		if err := readProtoBody(c, maxSmallProtoBodyBytes, &pbReq, nil); err != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+			return
+		}
+		req = runtime.RetireReplicaRequest{
+			Email:      pbReq.Email,
+			Identity:   pbReq.Identity,
+			MasterGuid: pbReq.MasterGuid,
+		}
+	} else if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	if headerGuid := masterPushGuid(c); headerGuid != "" && req.MasterGuid != "" && headerGuid != req.MasterGuid {
-		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), gin.H{
+		writeNodeMsgObj(c, I18nWeb(c, "somethingWentWrong"), gin.H{
 			"retireOutcome":  "conflict",
 			"retireConflict": string(runtime.ReplicaConflictMasterRequired),
-		}, nil)
+		}, nil, func() *nodepb.Envelope {
+			return &nodepb.Envelope{
+				Obj: &nodepb.Envelope_RetireReplica{
+					RetireReplica: &nodepb.RetireReplicaResult{
+						RetireOutcome:  "conflict",
+						RetireConflict: string(runtime.ReplicaConflictMasterRequired),
+					},
+				},
+			}
+		})
 		return
 	}
 	if req.MasterGuid == "" {
@@ -440,10 +510,19 @@ func (a *ClientController) retireReplica(c *gin.Context) {
 	downstreamPending, err := a.clientService.RetireManagedReplica(c.Request.Context(), req)
 	var conflict runtime.ReplicaRetireConflict
 	if errors.As(err, &conflict) {
-		jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), gin.H{
+		writeNodeMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), gin.H{
 			"retireOutcome":  "conflict",
 			"retireConflict": string(conflict),
-		}, nil)
+		}, nil, func() *nodepb.Envelope {
+			return &nodepb.Envelope{
+				Obj: &nodepb.Envelope_RetireReplica{
+					RetireReplica: &nodepb.RetireReplicaResult{
+						RetireOutcome:  "conflict",
+						RetireConflict: string(conflict),
+					},
+				},
+			}
+		})
 		return
 	}
 	var pendingReason runtime.DeletePendingReason
@@ -484,7 +563,18 @@ func (a *ClientController) retireReplica(c *gin.Context) {
 		if conflictCode != "" {
 			resp["retireConflict"] = conflictCode
 		}
-		jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), resp, nil)
+		writeNodeMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), resp, nil, func() *nodepb.Envelope {
+			return &nodepb.Envelope{
+				Obj: &nodepb.Envelope_RetireReplica{
+					RetireReplica: &nodepb.RetireReplicaResult{
+						NodePending:         outcome == "pending",
+						RetireOutcome:       outcome,
+						RetirePendingReason: reason,
+						RetireConflict:      conflictCode,
+					},
+				},
+			}
+		})
 		return
 	}
 	jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -935,7 +1025,13 @@ func (a *ClientController) getIps(c *gin.Context) {
 
 func (a *ClientController) clientIpsByGuid(c *gin.Context) {
 	data, err := a.inboundService.GetClientIpsByGuid()
-	jsonObj(c, data, err)
+	writeNodeObj(c, data, err, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_ClientIpsByGuid{
+				ClientIpsByGuid: runtime.ClientIPsByGuidToProto(data),
+			},
+		}
+	})
 }
 
 func (a *ClientController) clearIps(c *gin.Context) {
@@ -991,20 +1087,47 @@ func (a *ClientController) setHwidBlocked(c *gin.Context) {
 }
 
 func (a *ClientController) onlines(c *gin.Context) {
-	jsonObj(c, a.inboundService.GetOnlineClients(), nil)
+	data := a.inboundService.GetOnlineClients()
+	writeNodeObj(c, data, nil, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_StringList{
+				StringList: runtime.StringListToProto(data),
+			},
+		}
+	})
 }
 
 func (a *ClientController) onlinesByGuid(c *gin.Context) {
-	jsonObj(c, a.inboundService.GetOnlineClientsByGuid(), nil)
+	data := a.inboundService.GetOnlineClientsByGuid()
+	writeNodeObj(c, data, nil, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_StringListMap{
+				StringListMap: runtime.StringListMapToProto(data),
+			},
+		}
+	})
 }
 
 func (a *ClientController) activeInbounds(c *gin.Context) {
-	jsonObj(c, a.inboundService.GetActiveInboundsByGuid(), nil)
+	data := a.inboundService.GetActiveInboundsByGuid()
+	writeNodeObj(c, data, nil, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_StringListMap{
+				StringListMap: runtime.StringListMapToProto(data),
+			},
+		}
+	})
 }
 
 func (a *ClientController) lastOnline(c *gin.Context) {
 	data, err := a.inboundService.GetClientsLastOnline()
-	jsonObj(c, data, err)
+	writeNodeObj(c, data, err, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_LastOnlineMap{
+				LastOnlineMap: runtime.LastOnlineMapToProto(data),
+			},
+		}
+	})
 }
 
 func (a *ClientController) getTrafficByEmail(c *gin.Context) {
@@ -1068,7 +1191,16 @@ func (a *ClientController) generateHappLink(c *gin.Context) {
 func (a *ClientController) detach(c *gin.Context) {
 	email := c.Param("email")
 	var body attachDetachBody
-	if err := c.ShouldBindJSON(&body); err != nil {
+	if isProtobufRequest(c) {
+		var pbReq nodepb.ClientDetachRequest
+		if err := readProtoBody(c, maxSmallProtoBodyBytes, &pbReq, func(raw []byte) error {
+			return nodepb.ValidatePackedInt64Count(raw, 1, 65536)
+		}); err != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+			return
+		}
+		body.InboundIds = runtime.Int64sToInts(pbReq.InboundIds)
+	} else if err := c.ShouldBindJSON(&body); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -1084,11 +1216,16 @@ func (a *ClientController) detach(c *gin.Context) {
 	if needRestart || err == nil {
 		notifyClientsChanged()
 	}
+	resp := clientSvc.NodeApplyResponse()
 	if err != nil {
-		jsonMsgObj(c, I18nWeb(c, "somethingWentWrong"), clientSvc.NodeApplyResponse(), err)
+		writeNodeMsgObj(c, I18nWeb(c, "somethingWentWrong"), resp, err, func() *nodepb.Envelope {
+			return clientNodeApplyEnvelope(resp)
+		})
 		return
 	}
-	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), clientSvc.NodeApplyResponse(), nil)
+	writeNodeMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundClientDeleteSuccess"), resp, nil, func() *nodepb.Envelope {
+		return clientNodeApplyEnvelope(resp)
+	})
 }
 
 type bulkResetRequest struct {
@@ -1097,7 +1234,16 @@ type bulkResetRequest struct {
 
 func (a *ClientController) bulkResetTraffic(c *gin.Context) {
 	var req bulkResetRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if isProtobufRequest(c) {
+		var pbReq nodepb.BulkResetTrafficRequest
+		if err := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, func(raw []byte) error {
+			return nodepb.ValidateRepeatedCount(raw, 1, 1<<20)
+		}); err != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+			return
+		}
+		req.Emails = pbReq.Emails
+	} else if err := c.ShouldBindJSON(&req); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
@@ -1106,7 +1252,13 @@ func (a *ClientController) bulkResetTraffic(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	jsonObj(c, gin.H{"affected": affected}, nil)
+	writeNodeObj(c, gin.H{"affected": affected}, nil, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_BulkResetTraffic{
+				BulkResetTraffic: &nodepb.BulkResetTrafficResult{Affected: int64(affected)},
+			},
+		}
+	})
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
 	}

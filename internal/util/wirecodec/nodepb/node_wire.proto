@@ -1,0 +1,656 @@
+syntax = "proto3";
+
+package wirecodec.nodepb.v1;
+
+option go_package = "github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb";
+
+// Common containers preserving nil vs empty semantics where significant.
+message StringList {
+  repeated string values = 1;
+}
+
+message Int64List {
+  repeated int64 values = 1;
+}
+
+message StringListMap {
+  map<string, StringList> entries = 1;
+}
+
+message LastOnlineMap {
+  map<string, int64> entries = 1;
+}
+
+// Envelope is the typed Protobuf equivalent of the node API JSON envelope.
+message Envelope {
+  bool success = 1;
+  string msg = 2;
+  string code = 3;
+
+  oneof obj {
+    NodeTrafficSnapshotV1 traffic_snapshot = 10;
+    InboundList inbounds = 11;
+    RemoteInboundOptionList inbound_catalog = 12;
+    Inbound inbound = 13;
+    int64 deleted_id = 14;
+    GuardedRemarkResult guarded_remark = 15;
+    ClientNodeApplyResponse client_apply = 16;
+    DeleteBindingResult delete_binding = 17;
+    RetireReplicaResult retire_replica = 18;
+    BulkResetTrafficResult bulk_reset_traffic = 19;
+    StringList string_list = 20;
+    StringListMap string_list_map = 21;
+    LastOnlineMap last_online_map = 22;
+    ClientIpsByGuidMap client_ips_by_guid = 23;
+    InboundClientIpsList inbound_client_ips = 24;
+    WebCertFiles web_cert_files = 25;
+    NodeSummaryList descendants = 26;
+    HostGroupList host_groups = 27;
+    ServerStatusResponse server_status = 28;
+    PanelRestart panel_restart = 29;
+    UpdatePanelResult update_panel = 30;
+    InboundMovePeerIdentity move_peer_identity = 31;
+    InboundMovePeerStatus move_peer_status = 32;
+    InboundMovePeerRecoveryStatus move_peer_recovery = 33;
+    ConfigTooLargeRejection config_too_large = 34;
+  }
+}
+
+message ConfigTooLargeRejection {
+  int64 limit_bytes = 1;
+}
+
+// Inbound, traffic, and snapshot messages.
+message FallbackParentInfo {
+  int64 master_id = 1;
+  string path = 2;
+}
+
+message ClientTraffic {
+  int64 id = 1;
+  int64 inbound_id = 2;
+  bool enable = 3;
+  string email = 4;
+  string uuid = 5;
+  string sub_id = 6;
+  int64 up = 7;
+  int64 down = 8;
+  int64 expiry_time = 9;
+  int64 total = 10;
+  int32 reset = 11;
+  int32 reset_day = 12;
+  int32 reset_weekday = 13;
+  int32 reset_max = 14;
+  int32 reset_count = 15;
+  int64 last_online = 16;
+  int64 last_sub_fetch = 17;
+}
+
+message Inbound {
+  int64 id = 1;
+  int64 up = 2;
+  int64 down = 3;
+  int64 total = 4;
+  string remark = 5;
+  int32 sub_sort_index = 6;
+  bool exclude_from_sub = 7;
+  bool enable = 8;
+  int64 expiry_time = 9;
+  string traffic_reset = 10;
+  int32 traffic_reset_day = 11;
+  int64 last_traffic_reset_time = 12;
+  repeated ClientTraffic client_stats = 13;
+  bool client_stats_present = 14;
+  optional bool preserve_client_traffic = 15;
+  string listen = 16;
+  int32 port = 17;
+  string protocol = 18;
+  // Opaque protocol-specific Xray JSON fields retained verbatim for fidelity.
+  string settings = 19;
+  string stream_settings = 20;
+  string tag = 21;
+  string sniffing = 22;
+  optional int64 node_id = 23;
+  string share_addr_strategy = 24;
+  string share_addr = 25;
+  bool disable_flow = 26;
+  string origin_node_guid = 27;
+  optional FallbackParentInfo fallback_parent = 28;
+}
+
+message InboundList {
+  repeated Inbound items = 1;
+}
+
+message RemoteInboundOption {
+  int64 id = 1;
+  string tag = 2;
+  string remark = 3;
+  string listen = 4;
+  string protocol = 5;
+  int32 port = 6;
+}
+
+message RemoteInboundOptionList {
+  repeated RemoteInboundOption items = 1;
+}
+
+message NodeSnapshotAttachment {
+  int64 inbound_id = 1;
+  string email = 2;
+}
+
+message NodeSnapshotStructure {
+  repeated Inbound inbounds = 1;
+  bool inbounds_present = 2;
+  repeated NodeSnapshotAttachment attachments = 3;
+  bool attachments_present = 4;
+}
+
+message NodeInboundTraffic {
+  int64 id = 1;
+  int64 up = 2;
+  int64 down = 3;
+}
+
+message NodeClientTraffic {
+  int64 id = 1;
+  int64 inbound_id = 2;
+  string email = 3;
+  bool enable = 4;
+  int64 up = 5;
+  int64 down = 6;
+  int64 total = 7;
+  int64 expiry_time = 8;
+  int32 reset = 9;
+  int32 reset_day = 10;
+  int32 reset_weekday = 11;
+  int32 reset_max = 12;
+  int32 reset_count = 13;
+  int64 last_online = 14;
+}
+
+message NodeTrafficSnapshotV1 {
+  int32 version = 1;
+  string revision = 2;
+  string structure_revision = 3;
+  optional NodeSnapshotStructure structure = 4;
+  repeated NodeInboundTraffic inbound_traffic = 5;
+  bool inbound_traffic_present = 6;
+  repeated NodeClientTraffic clients = 7;
+  bool clients_present = 8;
+  optional StringList online_emails = 9;
+  optional StringListMap online_tree = 10;
+  optional StringListMap active_inbound_tree = 11;
+  optional LastOnlineMap last_online_map = 12;
+}
+
+// Master -> Node inbound requests.
+message InboundConfigPushRequest {
+  int64 total = 1;
+  string remark = 2;
+  int32 sub_sort_index = 3;
+  bool exclude_from_sub = 4;
+  bool enable = 5;
+  int64 expiry_time = 6;
+  string listen = 7;
+  int32 port = 8;
+  string protocol = 9;
+  // Opaque protocol-specific Xray JSON fields retained verbatim for fidelity.
+  string settings = 10;
+  string stream_settings = 11;
+  string tag = 12;
+  string sniffing = 13;
+  string share_addr_strategy = 14;
+  string share_addr = 15;
+  bool disable_flow = 16;
+  optional string traffic_reset = 17;
+  optional int32 traffic_reset_day = 18;
+  optional bool preserve_client_traffic = 19;
+}
+
+message SubSortIndexRequest {
+  int32 sub_sort_index = 1;
+}
+
+message GuardedRemarkRequest {
+  string tag = 1;
+  string remark = 2;
+  repeated string delete_fence_emails = 3;
+}
+
+message GuardedRemarkResult {
+  bool delete_fence_blocked = 1;
+}
+
+message PushClientTrafficsRequest {
+  string master_guid = 1;
+  repeated ClientTraffic traffics = 2;
+}
+
+// Client management requests and responses.
+message ClientReverse {
+  string tag = 1;
+}
+
+message WireguardDevice {
+  string id = 1;
+  string name = 2;
+  bool enable = 3;
+  string private_key = 4;
+  string public_key = 5;
+  string pre_shared_key = 6;
+  repeated string allowed_ips = 7;
+  bool allowed_ips_present = 8;
+}
+
+message WireguardDeviceList {
+  repeated WireguardDevice items = 1;
+}
+
+message AllowedIPsByInboundMap {
+  map<int64, StringList> entries = 1;
+}
+
+// Client uses explicit optional fields so partial/omitempty update semantics match JSON.
+message Client {
+  optional string id = 1;
+  optional string security = 2;
+  optional string password = 3;
+  optional string flow = 4;
+  optional ClientReverse reverse = 5;
+  bool reverse_explicit_null = 6;
+  optional string auth = 7;
+  optional WireguardDeviceList wireguard_devices = 8;
+  optional int32 wg_device_limit = 9;
+  optional string private_key = 10;
+  optional string public_key = 11;
+  optional StringList allowed_ips = 12;
+  optional Int64List client_host_rule_ids = 13;
+  optional AllowedIPsByInboundMap allowed_ips_by_inbound = 14;
+  optional string pre_shared_key = 15;
+  optional string keep_alive = 16;
+  optional string forwarded_ports = 17;
+  optional string secret = 18;
+  optional string ad_tag = 19;
+  optional string email = 20;
+  optional int32 limit_ip = 21;
+  optional int64 total_gb = 22;
+  optional int64 expiry_time = 23;
+  optional bool enable = 24;
+  optional int64 tg_id = 25;
+  optional string sub_id = 26;
+  optional string group = 27;
+  optional string comment = 28;
+  optional int32 reset = 29;
+  optional int32 reset_day = 30;
+  optional int32 reset_weekday = 31;
+  optional int32 reset_max = 32;
+  optional string traffic_reset = 33;
+  optional int32 traffic_reset_day = 34;
+  optional int64 created_at = 35;
+  optional int64 updated_at = 36;
+  optional int32 limit_hwid = 37;
+}
+
+message ClientPortableTraffic {
+  int64 up = 1;
+  int64 down = 2;
+  int32 reset_count = 3;
+  int64 last_online = 4;
+  int64 last_sub_fetch = 5;
+}
+
+message ClientCreateRequest {
+  optional Client client = 1;
+  repeated int64 inbound_ids = 2;
+  optional ClientPortableTraffic traffic = 3;
+  string sub_id_prefix = 4;
+}
+
+message ClientUpdateRequest {
+  optional Client client = 1;
+}
+
+message ClientDetachRequest {
+  repeated int64 inbound_ids = 1;
+}
+
+message ClientNodeApplyOutcome {
+  int64 node_id = 1;
+  string status = 2;
+  string reason = 3;
+}
+
+message ClientNodeApplyResponse {
+  optional string delete_outcome = 1;
+  string delete_pending_reason = 2;
+  bool node_pending = 3;
+  repeated ClientNodeApplyOutcome node_results = 4;
+}
+
+message DeleteBindingResult {
+  optional int64 delete_record_id = 1;
+  string delete_version = 2;
+  string delete_binding_state = 3;
+}
+
+message RetireReplicaRequest {
+  string email = 1;
+  string identity = 2;
+  string master_guid = 3;
+}
+
+message RetireReplicaResult {
+  bool node_pending = 1;
+  string retire_outcome = 2;
+  string retire_pending_reason = 3;
+  string retire_conflict = 4;
+}
+
+message BulkResetTrafficRequest {
+  repeated string emails = 1;
+}
+
+message BulkResetTrafficResult {
+  int64 affected = 1;
+}
+
+// Client IP synchronization messages.
+message InboundClientIps {
+  int64 id = 1;
+  string client_email = 2;
+  // Opaque JSON text matching inbound_client_ips.ips storage format.
+  string ips = 3;
+}
+
+message InboundClientIpsList {
+  repeated InboundClientIps items = 1;
+}
+
+message ClientIpEntry {
+  string ip = 1;
+  int64 timestamp = 2;
+}
+
+message ClientIpEntryList {
+  repeated ClientIpEntry entries = 1;
+}
+
+message EmailClientIpsMap {
+  map<string, ClientIpEntryList> by_email = 1;
+}
+
+message ClientIpsByGuidMap {
+  map<string, EmailClientIpsMap> by_guid = 1;
+}
+
+// Server, status, telemetry, presence, descendants, hosts, and lifecycle messages.
+message DropDepletedSessionsRequest {
+  string guid = 1;
+  repeated string emails = 2;
+}
+
+message DepletionEmailsRequest {
+  repeated string emails = 1;
+}
+
+message UpdatePanelRequest {
+  optional bool dev = 1;
+}
+
+message UpdatePanelResult {
+  string run_id = 1;
+}
+
+message PanelRestart {
+  int32 port = 1;
+  bool tls = 2;
+  int32 next_port = 3;
+  bool next_tls = 4;
+}
+
+message WebCertFiles {
+  string web_cert_file = 1;
+  string web_key_file = 2;
+}
+
+message NodeTelemetry {
+  int64 sampled_at = 1;
+  optional int64 sample_age_millis = 2;
+  string resource_scope = 3;
+  optional double cpu_pct = 4;
+  optional int32 physical_cores = 5;
+  optional int32 logical_cores = 6;
+  optional uint64 mem_used_bytes = 7;
+  optional uint64 mem_total_bytes = 8;
+  optional uint64 mem_available_bytes = 9;
+  optional int32 tcp_count = 10;
+  optional int32 udp_count = 11;
+  optional double load1 = 12;
+  optional double load5 = 13;
+  optional double load15 = 14;
+  optional uint64 uptime_secs = 15;
+  optional uint64 net_up = 16;
+  optional uint64 net_down = 17;
+}
+
+message NodeSummary {
+  string guid = 1;
+  string parent_guid = 2;
+  string name = 3;
+  string address = 4;
+  string scheme = 5;
+  int32 port = 6;
+  string status = 7;
+  int64 last_heartbeat = 8;
+  int32 latency_ms = 9;
+  string panel_version = 10;
+  string xray_version = 11;
+  string xray_state = 12;
+  string xray_error = 13;
+  optional bool enabled = 14;
+  string base_path = 15;
+  optional NodeTelemetry telemetry = 16;
+}
+
+message NodeSummaryList {
+  repeated NodeSummary items = 1;
+}
+
+message NetworkTrafficSelection {
+  string mode = 1;
+  string name = 2;
+  bool available = 3;
+  string error = 4;
+}
+
+message NodeOnlineHost {
+  int64 age_ms = 1;
+  repeated string emails = 2;
+  bool emails_present = 3;
+  repeated string active = 4;
+  bool active_present = 5;
+  bool coverage = 6;
+}
+
+message NodeOnlineReport {
+  map<string, NodeOnlineHost> hosts = 1;
+  bool hosts_present = 2;
+}
+
+message ServerStatus {
+  optional NetworkTrafficSelection network_interface = 1;
+  string resource_scope = 2;
+  repeated string unavailable_metrics = 3;
+  optional int64 sample_age_millis = 4;
+  double cpu = 5;
+  int32 cpu_cores = 6;
+  int32 logical_pro = 7;
+  double cpu_speed_mhz = 8;
+  uint64 mem_current = 9;
+  uint64 mem_total = 10;
+  optional uint64 mem_available = 11;
+  uint64 swap_current = 12;
+  uint64 swap_total = 13;
+  uint64 disk_current = 14;
+  uint64 disk_total = 15;
+  uint64 disk_io_read = 16;
+  uint64 disk_io_write = 17;
+  uint64 disk_traffic_read = 18;
+  uint64 disk_traffic_write = 19;
+  string xray_state = 20;
+  string xray_error_msg = 21;
+  string xray_version = 22;
+  bool amneziawg_configured = 23;
+  bool amneziawg_running = 24;
+  string panel_version = 25;
+  string panel_guid = 26;
+  uint64 uptime = 27;
+  repeated double loads = 28;
+  int32 tcp_count = 29;
+  int32 udp_count = 30;
+  uint64 net_io_up = 31;
+  uint64 net_io_down = 32;
+  uint64 net_io_pkt_up = 33;
+  uint64 net_io_pkt_down = 34;
+  uint64 net_traffic_sent = 35;
+  uint64 net_traffic_recv = 36;
+  uint64 net_traffic_pkt_sent = 37;
+  uint64 net_traffic_pkt_recv = 38;
+  string public_ip_v4 = 39;
+  string public_ip_v6 = 40;
+  uint32 app_stats_threads = 41;
+  uint64 app_stats_mem = 42;
+  uint64 app_stats_uptime = 43;
+}
+
+message ServerStatusResponse {
+  optional ServerStatus status = 1;
+  optional NodeOnlineReport node_online = 2;
+}
+
+message HostGroup {
+  string group_id = 1;
+  repeated int64 inbound_ids = 2;
+  repeated string hosts = 3;
+  int32 sort_order = 4;
+  string remark = 5;
+  string server_description = 6;
+  bool is_disabled = 7;
+  bool is_hidden = 8;
+  repeated string tags = 9;
+  int32 port = 10;
+  string security = 11;
+  string sni = 12;
+  repeated string snis = 13;
+  bool sni_shared_random = 14;
+  string host_header = 15;
+  string path = 16;
+  repeated string alpn = 17;
+  string fingerprint = 18;
+  string cipher_suites = 19;
+  bool override_sni_from_address = 20;
+  bool keep_sni_blank = 21;
+  repeated string pinned_peer_cert_sha256 = 22;
+  string verify_peer_cert_by_name = 23;
+  bool allow_insecure = 24;
+  string ech_config_list = 25;
+  // Opaque JSON config snippets matching entity.HostGroup storage fields.
+  string mux_params = 26;
+  string sockopt_params = 27;
+  string final_mask = 28;
+  string vless_route = 29;
+  repeated string exclude_from_sub_types = 30;
+  repeated string node_guids = 31;
+  string mihomo_ip_version = 32;
+  bool mihomo_x25519 = 33;
+  bool shuffle_host = 34;
+  int32 random_count = 35;
+}
+
+message HostGroupList {
+  repeated HostGroup items = 1;
+}
+
+// Inbound move peer protocol messages.
+message InboundMovePeerIdentity {
+  int32 version = 1;
+  string guid = 2;
+  string incarnation = 3;
+}
+
+message InboundMoveRebindProof {
+  string previous_coordinator = 1;
+  string previous_participant = 2;
+  bool reserved = 3;
+  repeated string required = 4;
+  string pending = 5;
+  bool aborting = 6;
+  string source_digest = 7;
+  string destination_digest = 8;
+  bool unstarted = 9;
+}
+
+message InboundMovePeerRequest {
+  InboundMovePeerIdentity peer = 1;
+  string coordinator_guid = 2;
+  string coordinator_incarnation = 3;
+  string operation_id = 4;
+  int64 epoch = 5;
+  int64 inbound_id = 6;
+  string role = 7;
+  string resource = 8;
+  string snapshot_digest = 9;
+  bool keep_disabled = 10;
+  string step = 11;
+  string request_digest = 12;
+  // Opaque raw JSON stage bytes preserved verbatim for SHA-256 request_digest verification.
+  bytes stage = 13;
+  int64 expected_local_id = 14;
+  bool recover_runtime = 15;
+  bool allow_unreserved_abort = 16;
+  optional InboundMoveRebindProof rebind = 17;
+}
+
+message InboundMovePeerStatus {
+  InboundMovePeerIdentity peer = 1;
+  string operation_id = 2;
+  int64 epoch = 3;
+  int64 inbound_id = 4;
+  string role = 5;
+  string resource = 6;
+  string snapshot_digest = 7;
+  bool keep_disabled = 8;
+  string step = 9;
+  string request_digest = 10;
+  string evidence_digest = 11;
+  bool active = 12;
+  int64 local_inbound_id = 13;
+}
+
+message InboundMovePeerRecoveryRequest {
+  InboundMovePeerIdentity peer = 1;
+  string coordinator_guid = 2;
+  int64 inbound_id = 3;
+}
+
+message InboundMovePeerRecoveryEvidence {
+  string coordinator_guid = 1;
+  string coordinator_incarnation = 2;
+  string participant_incarnation = 3;
+  int64 inbound_id = 4;
+  int64 high_water_epoch = 5;
+  string operation_id = 6;
+  string role = 7;
+  string resource = 8;
+  string snapshot_digest = 9;
+  bool keep_disabled = 10;
+  bool active = 11;
+  bool recovery_required = 12;
+}
+
+message InboundMovePeerRecoveryStatus {
+  InboundMovePeerIdentity peer = 1;
+  InboundMovePeerRecoveryEvidence evidence = 2;
+}
