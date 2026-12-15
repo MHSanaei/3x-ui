@@ -187,7 +187,7 @@
 .login-toolbar {
   position: fixed;
   top: 16px;
-  inset-inline-end: 16px;
+  right: 16px;
   z-index: 10;
   display: inline-flex;
   align-items: center;

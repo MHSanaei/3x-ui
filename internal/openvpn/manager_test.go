@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,73 @@ import (
 	"github.com/hamedsanaei/openvpn-go/transport"
 	"github.com/hamedsanaei/openvpn-go/tunnel"
 )
+
+func TestManagedOpenVPNAvailabilityAndNativeOnlyConfig(t *testing.T) {
+	const key = "XUI_EXPERIMENTAL_OPENVPN"
+	native := json.RawMessage(`{"tag":"direct","protocol":"freedom","settings":{}}`)
+	profile := configuredOutbound{Tag: "vpn", Protocol: Protocol, Settings: Settings{
+		Profile: testProfile(t, false),
+	}}
+	raw, err := json.Marshal([]any{native, profile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, value string
+		unset       bool
+		want        string
+	}{
+		{name: "unset", unset: true, want: "trojan"},
+		{name: "empty", want: "trojan"},
+		{name: "old opt-in", value: "1", want: "trojan"},
+		{name: "explicit opt-out", value: "0", want: "blackhole"},
+		{name: "whitespace only", value: " \t ", want: "trojan"},
+		{name: "padded opt-in", value: " 1 ", want: "trojan"},
+		{name: "false", value: "false", want: "blackhole"},
+		{name: "off", value: "off", want: "blackhole"},
+		{name: "no", value: "no", want: "blackhole"},
+		{name: "unsupported value", value: "true", want: "blackhole"},
+		{name: "malformed value", value: "1 0", want: "blackhole"},
+		{name: "padded opt-out", value: " 0 ", want: "blackhole"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(key, tc.value)
+			if tc.unset {
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var manager Manager
+			t.Cleanup(manager.Close)
+			nativeConfig := append(append([]byte{'['}, native...), ']')
+			unchanged, nativePlan, err := manager.Transform(nativeConfig)
+			if err != nil || !bytes.Equal(unchanged, nativeConfig) {
+				t.Fatalf("native-only config changed: %s (%v)", unchanged, err)
+			}
+			manager.Apply(nativePlan)
+			if manager.listener != nil || len(manager.Statuses()) != 0 {
+				t.Fatal("native-only apply created OpenVPN resources")
+			}
+			output, plan, err := manager.Transform(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { manager.Release(plan) })
+			var entries []json.RawMessage
+			if err := json.Unmarshal(output, &entries); err != nil || len(entries) != 2 ||
+				!bytes.Equal(entries[0], native) {
+				t.Fatalf("native outbound changed within mixed config: %s (%v)", output, err)
+			}
+			var result struct{ Protocol string }
+			if err := json.Unmarshal(entries[1], &result); err != nil || result.Protocol != tc.want {
+				t.Fatalf("managed runtime protocol = %q (%v), want %q", result.Protocol, err, tc.want)
+			}
+			if tc.want == "blackhole" && manager.listener != nil {
+				t.Fatal("the opt-out allocated a bridge listener")
+			}
+		})
+	}
+}
 
 func TestManagedOpenVPNTransformAndProbeStayFailClosed(t *testing.T) {
 	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "1")
