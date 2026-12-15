@@ -1,0 +1,142 @@
+package openvpn
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/hamedsanaei/openvpn-go/client"
+)
+
+func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "")
+	source := "fast-io\ncomp-lzo no\nfragment 1300\nmssfix 1200\nns-cert-type server\n" +
+		"verify-x509-name hidden-peer- name-prefix\nauth-user-pass\nauth SHA512\nkey-direction 1\n" +
+		testProfile(t, false) + "<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\n" +
+		strings.Repeat(strings.Repeat("12", 16)+"\n", 16) + "-----END OpenVPN Static key V1-----\n</tls-auth>\n"
+	source = strings.Repeat("# synthetic profile\n", 140-strings.Count(source, "\n")) + source
+	settings := Settings{
+		Profile:  strings.ReplaceAll(source, "\n", "\r\n"),
+		Username: "fixture-user", Password: "fixture-secret", ProfileMode: expressVPNManual,
+	}
+	generic := settings
+	generic.ProfileMode = ""
+	if report := Preflight(generic); report.Validated || !report.Inspected {
+		t.Fatal("generic policy accepted the ExpressVPN profile")
+	}
+	report := Preflight(settings)
+	if !report.Validated || !report.Inspected || report.Terminal != nil || report.Truncated {
+		t.Fatalf("ExpressVPN profile validation failed: %+v", report.Terminal)
+	}
+	for _, expected := range [...]struct{ directive, capability string }{
+		{"fast-io", "ignored"}, {"mssfix", "ignored"}, {"comp-lzo", "supported"},
+		{"fragment", "supported"}, {"ns-cert-type", "supported"}, {"verify-x509-name", "supported"},
+	} {
+		if !slices.ContainsFunc(report.Entries, func(entry OpenVPNFinding) bool {
+			return entry.Directive == expected.directive && entry.Capability == expected.capability
+		}) {
+			t.Fatalf("missing %s finding for %s", expected.capability, expected.directive)
+		}
+	}
+	config, err := settings.clientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoint := config.Endpoints[0]; endpoint.ExpressVPNFragmentSize != 1300 ||
+		endpoint.VerifyX509Name.Mode != client.X509CommonNamePrefix ||
+		config.Control.Mode != client.ControlTLSAuth || !config.TLS.RequireServerUsage || config.TLS.AllowPasswordOnly {
+		t.Fatal("transport or authentication policy was lost")
+	}
+	entry := func(s Settings) json.RawMessage {
+		raw, err := json.Marshal(configuredOutbound{Tag: "vpn", Protocol: Protocol, Settings: s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	decoded, _, err := parseOutbound(entry(settings))
+	if err != nil || decoded.Settings != settings {
+		t.Fatalf("profile settings did not round-trip: %v", err)
+	}
+	managed := []json.RawMessage{entry(settings)}
+	if err := ValidateOutbounds(managed); err != nil {
+		t.Fatal(err)
+	}
+	var manager Manager
+	t.Cleanup(manager.Close)
+	raw, err := json.Marshal(managed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, candidate, err := manager.Transform(raw)
+	if err != nil || candidate == nil {
+		t.Fatalf("candidate preparation failed: %v", err)
+	}
+	manager.Release(candidate)
+	if len(manager.Statuses()) != 0 {
+		t.Fatal("releasing an unapplied candidate left a runtime")
+	}
+	for _, tc := range []struct{ from, to string }{
+		{"comp-lzo no", "comp-lzo yes"},
+		{"comp-lzo no", "comp-lzo adaptive"},
+		{"auth-user-pass", "auth-user-pass /private/fixture-secret"},
+		{"auth-user-pass", "auth-nocache"},
+		{"fast-io", "up /private/fixture-secret"},
+		{"fast-io", "plugin /private/fixture-secret"},
+		{"fast-io", "tls-version-min 1.0"},
+		{"fast-io", "fixture-secret unknown"},
+		{"fragment 1300", "fast-io"},
+		{"verify-x509-name hidden-peer- name-prefix", "verify-x509-name hidden-peer- name"},
+		{"<ca>", "<ca>\r\ninvalid"},
+		{"</ca>", ""},
+		{"<key>", "<key>\r\ninvalid"},
+		{"</key>", ""},
+		{"<tls-auth>", "<tls-auth>\r\ninvalid"},
+	} {
+		invalid := settings
+		invalid.Profile = strings.Replace(invalid.Profile, tc.from, tc.to, 1)
+		if report := Preflight(invalid); report.Validated || report.Terminal == nil {
+			t.Errorf("preflight accepted invalid edit to %q", tc.from)
+		}
+		if err := ValidateOutbounds([]json.RawMessage{entry(invalid)}); err == nil {
+			t.Errorf("save accepted invalid edit to %q", tc.from)
+		}
+	}
+	settings.Password = ""
+	if report := Preflight(settings); report.Validated || report.Terminal == nil || report.Terminal.Code != "credentials_required" {
+		t.Fatal("ExpressVPN accepted missing separate credentials")
+	}
+}
+
+func TestPreflightRedactionAndLimits(t *testing.T) {
+	report := Preflight(Settings{Profile: "verb 3\nfast-io\nSECRET_UNKNOWN secret-argument\nremote \"bad-argument\n" +
+		"<ca>\nSECRET_CA\n</ca>\n"})
+	if report.Validated || !report.Inspected || len(report.Entries) != 5 || report.Terminal == nil {
+		t.Fatalf("incomplete directive report: %+v", report)
+	}
+	for i, expected := range []string{"ignored", "policy-disabled", "rejected", "rejected", "supported"} {
+		if report.Entries[i].Capability != expected {
+			t.Errorf("entry %d got %q, want %q", i, report.Entries[i].Capability, expected)
+		}
+	}
+	raw, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(raw), "SECRET") || strings.Contains(string(raw), "argument") {
+		t.Fatal("preflight report exposed profile data")
+	}
+	material := Settings{Profile: "client\ndev tun\nremote hidden-peer.test\n<ca>\nSECRET_CA\n</ca>\n"}
+	if report := Preflight(material); report.Validated || !report.Inspected || report.Terminal == nil ||
+		report.Terminal.Code != "invalid_material" || report.Terminal.Directive != "ca" {
+		t.Fatalf("missing separate material failure: %+v", report.Terminal)
+	}
+	report = Preflight(Settings{Profile: strings.Repeat("verb 3\n", maxPreflightEntries+1)})
+	if len(report.Entries) != maxPreflightEntries || !report.Truncated || report.Validated {
+		t.Fatal("preflight report did not respect the entry limit")
+	}
+	for _, invalid := range []string{strings.Repeat("x", MaxProfileBytes+1), "\xff"} {
+		if report := Preflight(Settings{Profile: invalid}); report.Inspected || report.Validated || report.Terminal == nil ||
+			report.Terminal.Code != "invalid_profile" {
+			t.Fatal("invalid input passed profile bounds")
+		}
+	}
+}

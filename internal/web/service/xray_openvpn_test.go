@@ -87,6 +87,37 @@ func TestManagedOpenVPNConfigurationRoundTripAndInvalidUpdate(t *testing.T) {
 	if actual, err := setting.GetXrayConfigTemplate(); err != nil || actual != persisted {
 		t.Fatalf("rejected update replaced persisted template: %v", err)
 	}
+
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	express := payload
+	express.ProfileMode = "expressvpn-manual"
+	express.Profile += strings.ReplaceAll("fast-io\ncomp-lzo no\nfragment 1300\nns-cert-type server\n"+
+		"verify-x509-name test-peer- name-prefix\nauth SHA512\nkey-direction 1\n"+
+		"<cert>\n"+string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))+"</cert>\n"+
+		"<key>\n"+string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))+"</key>\n"+
+		"<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\n"+
+		strings.Repeat(strings.Repeat("12", 16)+"\n", 16)+"-----END OpenVPN Static key V1-----\n</tls-auth>\n",
+		"\n", "\r\n")
+	express.Profile = strings.Repeat("# synthetic fixture\r\n", 140-strings.Count(express.Profile, "\n")) + express.Profile
+	config.Outbounds[1] = entry(express)
+	raw, _ = json.Marshal(config)
+	if err := setting.SaveXraySetting(string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err = setting.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(persisted), &config); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(config.Outbounds[1], &saved); err != nil || saved.Settings != express {
+		t.Fatalf("ExpressVPN profile did not survive save and reopen: %v", err)
+	}
+
 	cfg, err := (&XrayService{}).GetXrayConfig()
 	if err != nil {
 		t.Fatal(err)

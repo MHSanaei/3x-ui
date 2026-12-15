@@ -211,17 +211,32 @@ Build the routing block — rules, balancers, and the matching observatory — h
 
 ## Managed OpenVPN evaluation
 
-Managed OpenVPN is experimental and available by default. In **Xray Settings
-→ Outbounds**, add or edit an `openvpn` outbound. Upload a UTF-8
-`.ovpn` file or paste its contents into the same field. The full profile is
-retained, including inline CA, certificate and private-key material. The
-limit is 128 KiB and the panel supports up to 16 managed OpenVPN outbounds.
+Managed OpenVPN is experimental and available by default. To add an outbound,
+use **Xray Settings → Outbounds → More → OpenVPN**. Edit existing outbounds in
+the main table. Upload a UTF-8 `.ovpn` file or paste its contents into the same
+field. Uploads retain the full profile and its line endings, including inline
+CA, certificate and private-key material. The textarea displays LF and may
+normalize line endings when edited. The limit is 128 KiB and the panel supports
+up to 16 managed OpenVPN outbounds.
 Use a self-contained profile with a verified server certificate. For
 username/password authentication use the bare `auth-user-pass` directive and
 enter both fields. For certificate-only authentication leave both fields
 empty. Use the existing page-level **Save** to apply edits, enablement or
 deletion. **Reconnect OpenVPN** replaces just the selected active session.
 The panel starts a tunnel only for a configured and enabled OpenVPN outbound.
+
+**Generic** is the default for new and existing profiles. Choose **ExpressVPN
+Manual Configuration** only for a trusted ExpressVPN manual UDP export.
+This mode requires inline CA, client certificate and matching key, inline
+TLS-auth, server identity verification, the provider’s fragmentation and
+uncompressed framing settings, and separate OpenVPN credentials. Advisory
+directives such as `fast-io` and `mssfix` are shown as ignored. Both modes reject
+scripts, plugins, external private files, weakened verification and compression.
+
+Use **Check profile** to see redacted line-by-line findings and the result of
+strict validation. Structural and syntax errors can prevent checks that depend
+on them. The check does not launch a tunnel or test connectivity. Page-level
+**Save** validates the profile again.
 
 Set `XUI_EXPERIMENTAL_OPENVPN=0` in the service environment and restart the panel to
 opt out. An unset, empty, or whitespace-only variable enables OpenVPN, as does

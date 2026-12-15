@@ -1583,6 +1583,23 @@ export const NodeViewSchema = z.object({
 });
 export type NodeView = z.infer<typeof NodeViewSchema>;
 
+export const OpenVPNFindingSchema = z.object({
+  capability: z.string(),
+  code: z.string().optional(),
+  directive: z.string().optional(),
+  line: z.number().int(),
+});
+export type OpenVPNFinding = z.infer<typeof OpenVPNFindingSchema>;
+
+export const OpenVPNPreflightReportSchema = z.object({
+  entries: z.array(z.lazy(() => OpenVPNFindingSchema)),
+  inspected: z.boolean(),
+  terminal: z.lazy(() => OpenVPNFindingSchema).nullable().optional(),
+  truncated: z.boolean(),
+  validated: z.boolean(),
+});
+export type OpenVPNPreflightReport = z.infer<typeof OpenVPNPreflightReportSchema>;
+
 export const OutboundTrafficsSchema = z.object({
   down: z.number().int(),
   id: z.number().int(),
