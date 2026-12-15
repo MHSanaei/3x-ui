@@ -228,7 +228,8 @@ _openapi:
           wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns
           the outbound object the Xray template stores. Outbound subscriptions
           and client external links are read by the same parser. Used by the
-          outbound form’s link import.
+          outbound form’s link import, and by the client form to check external
+          links before it saves anything.
         heading: parse-a-share-link-into-an-outbound-without-saving-it
 ---
 

@@ -3402,7 +3402,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/xray/parseOutboundLink',
         summary: 'Parse a share link into an outbound without saving it.',
         description:
-          'Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://), wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns the outbound object the Xray template stores. Outbound subscriptions and client external links are read by the same parser. Used by the outbound form’s link import.',
+          'Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://), wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns the outbound object the Xray template stores. Outbound subscriptions and client external links are read by the same parser. Used by the outbound form’s link import, and by the client form to check external links before it saves anything.',
         params: [
           {
             name: 'link',
