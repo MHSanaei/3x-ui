@@ -68,12 +68,23 @@ value defeats the point, since DPI can fingerprint it over time.
   HeaderProtectionKey, ContentPaddingAddition, the timing fields,
   RandomTrailers and DisableCookies, and turns `H1`-`H4` into ranges;
   **1.0** also drops `S3`, `S4` and `I1`-`I5` and keeps single `H1`-`H4`
-  values. Picking a version generates a fresh set, and the editor reopens a
-  saved inbound on the oldest version its values allow, so **Regenerate**
-  stays on it. Keenetic OS 5.0 reads 1.0 configs and 5.1 reads 2.0, as
-  reported in issue #6557. There is no host-side version requirement — the
-  panel ships its own pinned `amneziawg-go`, not whatever happens to be
-  installed on the system.
+  values. Picking a version generates a fresh set. The editor shows the
+  oldest version whose config lines cover the values that will be saved (a
+  cleared `S3` or `S4` is saved as its default, so it counts), and
+  **Regenerate** stays on it. The version describes which parameters are
+  set, not whether a particular app or router firmware accepts them: issue
+  #6557 reports Keenetic OS 5.0 reading 1.0 configs and 5.1 reading 2.0, but
+  the presets have not been tested on a Keenetic router, and they do not
+  address the Keenetic traffic problem reported in that issue. There is no
+  host-side version requirement — the panel ships its own pinned
+  `amneziawg-go`, not whatever happens to be installed on the system.
+</Callout>
+
+<Callout type="warn">
+  On a saved inbound, picking another version or pressing **Regenerate** asks
+  for confirmation first. The new parameters take effect when you save the
+  inbound, and every existing client then has to import its configuration
+  again: configs exported before the change stop connecting.
 </Callout>
 
 ## Set it up in the panel
