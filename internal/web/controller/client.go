@@ -1037,9 +1037,8 @@ func (a *ClientController) getSubLinks(c *gin.Context) {
 }
 
 func (a *ClientController) getClientLinks(c *gin.Context) {
-	inboundId, err := inboundIdQuery(c)
-	if err != nil {
-		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+	inboundId, ok := inboundIdQuery(c)
+	if !ok {
 		return
 	}
 	links, err := a.inboundService.GetClientLinks(resolveHost(c), c.Param("email"), inboundId)

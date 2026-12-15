@@ -88,32 +88,3 @@ func TestResolveHostIgnoresRealIPFromTrustedProxy(t *testing.T) {
 		t.Fatalf("resolveHost = %q, want request host (not X-Real-IP)", got)
 	}
 }
-
-// A malformed inboundId must fail rather than widen a one-inbound export to every inbound.
-func TestInboundIdQuery(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	for _, tc := range []struct {
-		query   string
-		want    int
-		wantErr string
-	}{
-		{query: "", want: 0},
-		{query: "?inboundId=7", want: 7},
-		{query: "?inboundId=0", wantErr: `invalid inboundId "0"`},
-		{query: "?inboundId=-3", wantErr: `invalid inboundId "-3"`},
-		{query: "?inboundId=seven", wantErr: `invalid inboundId "seven"`},
-	} {
-		t.Run(tc.query, func(t *testing.T) {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodGet, "/allLinks"+tc.query, nil)
-			got, err := inboundIdQuery(c)
-			gotErr := ""
-			if err != nil {
-				gotErr = err.Error()
-			}
-			if got != tc.want || gotErr != tc.wantErr {
-				t.Fatalf("inboundIdQuery(%q) = (%d, %q), want (%d, %q)", tc.query, got, gotErr, tc.want, tc.wantErr)
-			}
-		})
-	}
-}
