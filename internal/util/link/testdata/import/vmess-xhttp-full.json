@@ -1,0 +1,55 @@
+{
+  "link": "vmess://eyJ2IjoiMiIsImFpZCI6IjAiLCJpZCI6IjIyMjIyMjIyLTMzMzMtNDQ0NC05NTU1LTY2NjY2NjY2NjY2NiIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsInBzIjoidm0teGgiLCJuZXQiOiJ4aHR0cCIsImhvc3QiOiJ4aC5leGFtcGxlLmNvbSIsInBhdGgiOiIveGgiLCJtb2RlIjoic3RyZWFtLXVwIiwidGxzIjoidGxzIiwic25pIjoieGguZXhhbXBsZS5jb20iLCJoZWFkZXJzIjp7IlgtVG9rZW4iOiJhYmMifSwieFBhZGRpbmdCeXRlcyI6IjIwMC00MDAiLCJ4UGFkZGluZ09iZnNNb2RlIjp0cnVlLCJzY01heEJ1ZmZlcmVkUG9zdHMiOjMwLCJ1cGxpbmtDaHVua1NpemUiOiIxMDAtMjAwIiwibm9HUlBDSGVhZGVyIjp0cnVlLCJzZXNzaW9uS2V5IjoibGVnYWN5LWtleSIsInhtdXgiOnsibWF4Q29uY3VycmVuY3kiOiIxNi0zMiJ9LCJkb3dubG9hZFNldHRpbmdzIjp7ImFkZHJlc3MiOiJkbC5leGFtcGxlLmNvbSIsInBvcnQiOjQ0MywibmV0d29yayI6InhodHRwIn19",
+  "outbound": {
+    "protocol": "vmess",
+    "tag": "vm-xh",
+    "settings": {
+      "vnext": [
+        {
+          "address": "example.com",
+          "port": 443,
+          "users": [
+            {
+              "id": "22222222-3333-4444-9555-666666666666",
+              "security": "auto"
+            }
+          ]
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "xhttp",
+      "security": "tls",
+      "xhttpSettings": {
+        "path": "/xh",
+        "host": "xh.example.com",
+        "mode": "stream-up",
+        "headers": {
+          "X-Token": "abc"
+        },
+        "xPaddingBytes": "200-400",
+        "sessionIDKey": "legacy-key",
+        "scMaxBufferedPosts": 30,
+        "uplinkChunkSize": "100-200",
+        "xPaddingObfsMode": true,
+        "noGRPCHeader": true,
+        "xmux": {
+          "maxConcurrency": "16-32"
+        },
+        "downloadSettings": {
+          "address": "dl.example.com",
+          "port": 443,
+          "network": "xhttp"
+        }
+      },
+      "tlsSettings": {
+        "serverName": "xh.example.com",
+        "alpn": [],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      }
+    }
+  }
+}

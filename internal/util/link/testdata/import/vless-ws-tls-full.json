@@ -1,0 +1,36 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@example.com:443?type=ws&security=tls&host=ws.example.com&path=%2Fws%3Fed%3D2048&sni=sni.example.com&alpn=h2%2Chttp%2F1.1&fp=chrome&ech=AEX%2Bech&vcn=cert.example.com&pcs=ab12&cs=TLS_AES_128_GCM_SHA256#ws",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "ws",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "ws",
+      "security": "tls",
+      "wsSettings": {
+        "path": "/ws?ed=2048",
+        "host": "ws.example.com",
+        "headers": {},
+        "heartbeatPeriod": 0
+      },
+      "tlsSettings": {
+        "serverName": "sni.example.com",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "fingerprint": "chrome",
+        "echConfigList": "AEX+ech",
+        "verifyPeerCertByName": "cert.example.com",
+        "pinnedPeerCertSha256": "ab12",
+        "cipherSuites": "TLS_AES_128_GCM_SHA256"
+      }
+    }
+  }
+}

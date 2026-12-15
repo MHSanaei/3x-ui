@@ -1,0 +1,50 @@
+{
+  "link": "vless://22222222-3333-4444-9555-666666666666@example.com:443?type=tcp&fm=%7B%22quicParams%22%3A%7B%22keepAlivePeriod%22%3A%2210s%22%2C%22maxIdleTimeout%22%3A200%2C%22maxIncomingStreams%22%3A2%2C%22initStreamReceiveWindow%22%3A%221048576%22%2C%22maxStreamReceiveWindow%22%3A-5%2C%22udpHop%22%3A%7B%22ports%22%3A%221000-2000%22%2C%22interval%22%3A%2210-20%22%7D%7D%2C%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%2C%22settings%22%3A%7B%22packets%22%3A%22tlshello%22%2C%22length%22%3A%22100-200%22%7D%7D%5D%7D#fm",
+  "outbound": {
+    "protocol": "vless",
+    "tag": "fm",
+    "settings": {
+      "address": "example.com",
+      "port": 443,
+      "id": "22222222-3333-4444-9555-666666666666",
+      "flow": "",
+      "encryption": "none"
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      },
+      "finalmask": {
+        "quicParams": {
+          "keepAlivePeriod": 10,
+          "maxIdleTimeout": 120,
+          "maxIncomingStreams": 8,
+          "initStreamReceiveWindow": 1048576
+        },
+        "tcp": [
+          {
+            "type": "fragment",
+            "settings": {
+              "packets": "tlshello",
+              "length": "100-200"
+            }
+          }
+        ],
+        "udp": [
+          {
+            "type": "udphop",
+            "settings": {
+              "mode": "intervalRemote",
+              "remotePorts": "1000-2000",
+              "interval": "10-20"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

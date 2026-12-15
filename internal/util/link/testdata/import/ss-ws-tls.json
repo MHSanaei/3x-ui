@@ -1,0 +1,37 @@
+{
+  "link": "ss://YWVzLTEyOC1nY206cHc=@example.com:443?type=ws&security=tls&host=ws.example.com&path=%2Fss&sni=example.com&alpn=h2#ss-ws",
+  "outbound": {
+    "protocol": "shadowsocks",
+    "tag": "ss-ws",
+    "settings": {
+      "servers": [
+        {
+          "address": "example.com",
+          "port": 443,
+          "password": "pw",
+          "method": "aes-128-gcm"
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "ws",
+      "security": "tls",
+      "wsSettings": {
+        "path": "/ss",
+        "host": "ws.example.com",
+        "headers": {},
+        "heartbeatPeriod": 0
+      },
+      "tlsSettings": {
+        "serverName": "example.com",
+        "alpn": [
+          "h2"
+        ],
+        "fingerprint": "",
+        "echConfigList": "",
+        "verifyPeerCertByName": "",
+        "pinnedPeerCertSha256": ""
+      }
+    }
+  }
+}
