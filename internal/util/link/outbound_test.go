@@ -540,15 +540,20 @@ func TestParseShadowsocksTLSQueryRoundTrip(t *testing.T) {
 
 func TestParseShadowsocksBadPort(t *testing.T) {
 	user := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:secretpass"))
-	for _, port := range []string{"notaport", "-1", "0", "65536"} {
+	for port, want := range map[string]string{
+		"notaport": `bad ss host:port: invalid port ":notaport" after host`,
+		"-1":       `bad ss host:port: invalid port ":-1" after host`,
+		"0":        `bad ss port "0"`,
+		"65536":    `bad ss port "65536"`,
+	} {
 		cases := map[string]string{
 			"modern": "ss://" + user + "@1.2.3.4:" + port + "#node",
 			"legacy": "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:secretpass@1.2.3.4:"+port)) + "#node",
 		}
 		for name, link := range cases {
 			t.Run(name+" "+port, func(t *testing.T) {
-				if _, err := ParseLink(link); err == nil {
-					t.Errorf("expected parse error for port %q, got nil", port)
+				if _, err := ParseLink(link); err == nil || err.Error() != want {
+					t.Errorf("port %q: error = %v, want %q", port, err, want)
 				}
 			})
 		}
@@ -558,17 +563,28 @@ func TestParseShadowsocksBadPort(t *testing.T) {
 // Neither shadowsocks form parses as a URL as a whole, but its host:port follows the
 // rules the other schemes get from url.Parse.
 func TestParseShadowsocksHostLikeOtherSchemes(t *testing.T) {
-	modern := func(userInfo, hostPort string) string {
-		return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(userInfo)) + "@" + hostPort + "#node"
+	builds := map[string]func(userInfo, hostPort string) string{
+		"modern": func(userInfo, hostPort string) string {
+			return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(userInfo)) + "@" + hostPort + "#node"
+		},
+		// Plain-text userinfo, the only modern form that can carry a raw "@".
+		"modern plain": func(userInfo, hostPort string) string {
+			return "ss://" + userInfo + "@" + hostPort + "#node"
+		},
+		"legacy": func(userInfo, hostPort string) string {
+			return "ss://" + base64.StdEncoding.EncodeToString([]byte(userInfo+"@"+hostPort)) + "#node"
+		},
 	}
-	legacy := func(userInfo, hostPort string) string {
-		return "ss://" + base64.StdEncoding.EncodeToString([]byte(userInfo+"@"+hostPort)) + "#node"
-	}
-	for name, build := range map[string]func(string, string) string{"modern": modern, "legacy": legacy} {
+	for name, build := range builds {
 		t.Run(name, func(t *testing.T) {
-			for _, hostPort := range []string{"exa%zzmple.com:8388", "exa mple.com:8388", ":8388", "example.com"} {
-				if _, err := ParseLink(build("aes-256-gcm:pw", hostPort)); err == nil {
-					t.Errorf("%q parsed", hostPort)
+			for hostPort, want := range map[string]string{
+				"exa%zzmple.com:8388": `bad ss host:port: invalid URL escape "%zz"`,
+				"exa mple.com:8388":   `bad ss host:port: invalid character " " in host name`,
+				":8388":               "bad ss host:port",
+				"example.com":         "bad ss host:port",
+			} {
+				if _, err := ParseLink(build("aes-256-gcm:pw", hostPort)); err == nil || err.Error() != want {
+					t.Errorf("%q: error = %v, want %q", hostPort, err, want)
 				}
 			}
 			res, err := ParseLink(build("aes-256-gcm:p@ss", "[2001:db8::1]:8388"))
