@@ -229,9 +229,15 @@ describe('buildClonePayload protocol credentials', () => {
     expect(server).toMatchObject({ ...network, ...sourceProfile });
   });
 
-  it('keeps a vanilla AmneziaWG profile vanilla so plain WireGuard clients still connect', () => {
-    // A blank Hn is rendered as n, WireGuard's own message type, so both spellings are vanilla.
-    const vanilla = {
+  // The backend reads each of these as Hn = n, WireGuard's own message type, so all are vanilla.
+  it.each([
+    ['blank or plain', { h1: '', h2: '2', h3: '', h4: '4' }],
+    ['leading zeros', { h1: '01', h2: '002', h3: '0003', h4: '04' }],
+    ['singleton ranges', { h1: '1-1', h2: '02-002', h3: '3-03', h4: '004-4' }],
+    // Rows saved before the backend canonicalised ranges may still hold spaces.
+    ['spaced', { h1: ' 1 ', h2: '2 - 2', h3: ' 03-3', h4: '4 -04' }],
+  ])('keeps a vanilla AmneziaWG profile vanilla with headers spelled %s', (_, headers) => {
+    const offFields = {
       jc: 0,
       jmin: 10,
       jmax: 50,
@@ -239,19 +245,34 @@ describe('buildClonePayload protocol credentials', () => {
       s2: 0,
       s3: 0,
       s4: 0,
-      h1: '',
-      h2: '2',
-      h3: '',
-      h4: '4',
       headerProtectionKey: '',
     };
+    const options = { mtu: 1360, i1: '<b 0xdeadbeef>', rekeyAfterTime: '90-95', kernelMode: true };
     const sourcePair = Wireguard.generateKeypair();
-    const source = inboundOf('amneziawg', { server: { ...sourcePair, ...vanilla }, clients: [] });
+    const source = inboundOf('amneziawg', {
+      server: { ...sourcePair, ...offFields, ...headers, ...options },
+      clients: [{ email: 'peer@test' }],
+    });
+
+    const payload = buildClonePayload(source, 23456, null);
+    const settings = JSON.parse(payload.settings);
+
+    expect(payload.enable).toBe(false);
+    expect(settings.clients).toEqual([]);
+    expect(settings.server.privateKey).not.toBe(sourcePair.privateKey);
+    expect(settings.server).toMatchObject({ ...offFields, ...headers, ...options });
+  });
+
+  it.each(['0-1', '011'])('renews an AmneziaWG H1 of %s, which is not WireGuard type 1', (h1) => {
+    const source = inboundOf('amneziawg', {
+      server: { ...Wireguard.generateKeypair(), s1: 0, s2: 0, h1, h2: '', h3: '', h4: '' },
+      clients: [],
+    });
+    generateOnce();
 
     const { server } = AmneziawgInboundSettingsSchema.parse(clonedSettings(source));
 
-    expect(server.privateKey).not.toBe(sourcePair.privateKey);
-    expect(server).toMatchObject(vanilla);
+    expect(server).toMatchObject({ h1: GENERATED.h1, h2: '', h3: '', h4: '' });
   });
 
   it('renews only the AmneziaWG obfuscation a partial profile turns on', () => {

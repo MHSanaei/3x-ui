@@ -12,10 +12,13 @@ function isRecord(value: unknown): value is JsonRecord {
 
 const isOn = (value: unknown) => Number(value) > 0;
 
-// The backend renders a blank Hn as n, WireGuard's own message type (headerOrDefault).
+// A blank Hn is rendered as n, WireGuard's own message type, and the backend's range parser
+// reads "01" or "1 - 1" as n too, so those spellings are vanilla as well (headerOrDefault).
 function isCustomHeader(value: unknown, n: number): boolean {
-  const header = String(value ?? '').trim();
-  return header !== '' && header !== String(n);
+  const header = String(value ?? '').replace(/\s/g, '');
+  if (header === '') return false;
+  const bounds = header.split('-');
+  return bounds.length > 2 || !bounds.every((b) => /^\d+$/.test(b) && Number(b) === n);
 }
 
 const AWG_HEADERS = ['h1', 'h2', 'h3', 'h4'] as const;
