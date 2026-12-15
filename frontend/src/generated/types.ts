@@ -1134,6 +1134,7 @@ export interface InboundOption {
   ssMethod: string;
   tag: string;
   tlsFlowCapable: boolean;
+  tlsServerName?: string;
   tuicServer?: TuicServerSettings | null;
   wgClientAllowedIPs?: string;
   wgDns?: string;

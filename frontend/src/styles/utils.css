@@ -128,3 +128,12 @@
   display: inline-flex;
   align-items: center;
 }
+
+/* A long value Tag (UUID, subId, balancer selector) cut to its cell with an ellipsis. */
+.info-large-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+}

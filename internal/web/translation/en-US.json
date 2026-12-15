@@ -1334,7 +1334,8 @@
         "allowInsecure": "Skip TLS certificate verification (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Single VLESS route value (0-65535) baked into the UUID, e.g. 443. Leave blank for none.",
         "mihomoX25519": "Mihomo only: use a plain X25519 REALITY hello without ML-KEM (support-x25519mlkem768: false). For servers on Xray-core older than 26.9.8, which do not require ML-KEM.",
-        "remark": "A plain label for this host. Insert {{HOST}} in the Remark Template to include it in configuration names."
+        "remark": "A plain label for this host. Insert {{HOST}} in the Remark Template to include it in configuration names.",
+        "pinFetchUnavailable": "Automatic fetch requires a single unambiguous TCP/TLS target and observes the presented leaf certificate without verifying identity across all client/CDN paths. Manual entry remains enabled."
       },
       "remarkVars": {
         "title": "Template Variables",
@@ -2054,6 +2055,7 @@
       "subHappPerAppListDesc": "Comma-separated package names of Android applications to include or exclude (e.g. org.telegram.messenger).",
       "subHappPresetIran": "Iran Bypass",
       "subHappPresetChina": "China Direct (Bypass-CN)",
+      "subHappPresetRussia": "Russia Bypass",
       "subHappIncludeAdblock": "Include AdBlock",
       "subHappApplyPreset": "Apply preset",
       "subHappPresetGlobal": "Full Proxy",
@@ -2428,6 +2430,7 @@
         "serverNamePlaceholder": "server name",
         "verifyPeerName": "Verify peer name",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "Each pin must be a 64-character hex SHA-256 (colons allowed), separated by commas.",
         "useSystemCA": "Use system CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",

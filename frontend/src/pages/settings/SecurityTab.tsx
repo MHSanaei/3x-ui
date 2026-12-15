@@ -19,6 +19,7 @@ import { endPanelSession } from '@/api/inboundInvalidation';
 import { ClipboardManager, HttpUtil, IntlUtil, RandomUtil } from '@/utils';
 import type { AllSetting } from '@/models/setting';
 import { SettingListItem } from '@/components/ui';
+import { useDatepicker } from '@/hooks/useDatepicker';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { catTabLabel } from './catTabLabel';
 import TwoFactorModal from './TwoFactorModal';
@@ -94,6 +95,7 @@ export default function SecurityTab({
   const { t } = useTranslation();
   const uid = useId();
   const { isMobile } = useMediaQuery();
+  const { datepicker } = useDatepicker();
   const [modal, modalContextHolder] = Modal.useModal();
   const [messageApi, messageContextHolder] = message.useMessage();
 
@@ -267,7 +269,7 @@ export default function SecurityTab({
 
   function formatTokenDate(ts: number): string {
     if (!ts) return '';
-    return IntlUtil.formatDate(apiTokenCreatedAtMilliseconds(ts));
+    return IntlUtil.formatDate(apiTokenCreatedAtMilliseconds(ts), datepicker);
   }
 
   const scopeMeta: Record<ApiTokenScope, { label: string; description: string; color: string }> = {

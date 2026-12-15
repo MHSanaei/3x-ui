@@ -148,7 +148,7 @@ export default function VersionModal({ open, status, onClose, onBusy }: VersionM
                         <Tag color={index % 2 === 0 ? 'purple' : 'green'}>{file}</Tag>
                         <Tooltip title={t('update')}>
                           <ReloadOutlined
-                            className="reload-icon"
+                            className="geofile-reload-icon"
                             role="button"
                             tabIndex={0}
                             aria-label={t('update')}
