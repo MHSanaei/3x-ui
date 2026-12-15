@@ -1,21 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
 import OutboundFormModal from './OutboundFormModal';
 
-const queryClient = new QueryClient();
-
 const meta = {
   title: 'Xray/OpenVPN outbound',
   component: OutboundFormModal,
-  decorators: [
-    (Story) => (
-      <QueryClientProvider client={queryClient}>
-        <Story />
-      </QueryClientProvider>
-    ),
-  ],
   args: {
     open: true,
     openvpnEnabled: true,

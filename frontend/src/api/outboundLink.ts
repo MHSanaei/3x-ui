@@ -1,13 +1,26 @@
 import { z } from 'zod';
 
 import { HttpUtil } from '@/utils';
-import { parseMsg } from '@/utils/zodValidate';
 
 const ParsedOutboundSchema = z.record(z.string(), z.unknown());
 
-// The server parses the link; a refused one surfaces its reason as an error toast.
-export async function parseOutboundLink(link: string): Promise<Record<string, unknown> | null> {
-  const msg = await HttpUtil.post('/panel/api/xray/parseOutboundLink', { link });
-  const result = parseMsg(msg, ParsedOutboundSchema, 'xray/parseOutboundLink', { strict: true });
-  return result.success ? (result.obj ?? null) : null;
+export type OutboundLinkParse =
+  | { ok: true; outbound: Record<string, unknown> }
+  | { ok: false; error: string };
+
+// Silent and abortable: the caller shows a refusal only while its form still wants the answer.
+export async function parseOutboundLink(
+  link: string,
+  signal: AbortSignal,
+): Promise<OutboundLinkParse> {
+  const msg = await HttpUtil.post(
+    '/panel/api/xray/parseOutboundLink',
+    { link },
+    { signal, silent: true },
+  );
+  if (!msg.success) return { ok: false, error: msg.msg };
+  const parsed = ParsedOutboundSchema.safeParse(msg.obj);
+  return parsed.success
+    ? { ok: true, outbound: parsed.data }
+    : { ok: false, error: 'xray/parseOutboundLink response failed validation' };
 }

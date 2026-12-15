@@ -1,7 +1,6 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, Input, InputNumber, Modal, Radio, Select, Space, Tabs, message } from 'antd';
-import { useMutation } from '@tanstack/react-query';
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
 import { parseOutboundLink } from '@/api/outboundLink';
 import { FinalMaskField, SniffingField } from '@/lib/xray/forms/fields';
@@ -132,19 +131,32 @@ export default function OutboundFormModal({
   });
   const flow = tlsFlowAllowed ? storedFlow : '';
 
-  const linkImport = useMutation({
-    mutationFn: parseOutboundLink,
-    onError: (err) => messageApi.error(err.message),
-  });
+  // One import at a time, owned by the editing session that started it; the form is locked meanwhile.
+  const linkImport = useRef<AbortController | null>(null);
+  const [importing, setImporting] = useState(false);
 
-  function importLink() {
+  async function importLink() {
     const link = linkInput.trim();
-    if (link) linkImport.mutate(link, { onSuccess: applyImportedOutbound });
+    if (!link || linkImport.current) return;
+    const request = new AbortController();
+    linkImport.current = request;
+    setImporting(true);
+    const result = await parseOutboundLink(link, request.signal);
+    if (request.signal.aborted) return;
+    linkImport.current = null;
+    setImporting(false);
+    if (result.ok) applyImportedOutbound(result.outbound);
+    else messageApi.error(result.error);
+  }
+
+  function cancelImport() {
+    linkImport.current?.abort();
+    linkImport.current = null;
+    setImporting(false);
   }
 
   // The current tag is preserved when the parsed link doesn't carry one.
-  function applyImportedOutbound(parsed: Record<string, unknown> | null) {
-    if (!parsed) return;
+  function applyImportedOutbound(parsed: Record<string, unknown>) {
     const currentTag = methods.getValues('tag');
     if (!parsed.tag && currentTag) parsed.tag = currentTag;
     const next = rawOutboundToFormValues(parsed);
@@ -165,6 +177,9 @@ export default function OutboundFormModal({
     setActiveKey('1');
     setJsonText(JSON.stringify(formValuesToWirePayload(initial), null, 2));
     setJsonDirty(false);
+    setLinkInput('');
+    // Closing or switching the edited outbound drops an import still in flight.
+    return cancelImport;
   }, [open, outboundProp, methods]);
 
   useEffect(() => {
@@ -339,6 +354,7 @@ export default function OutboundFormModal({
   }
 
   async function onOk() {
+    if (linkImport.current) return;
     let values: OutboundFormValues;
     if (activeKey === '2') {
       if (!jsonText.trim()) return;
@@ -415,11 +431,13 @@ export default function OutboundFormModal({
         mask={{ closable: false }}
         width={780}
         onOk={onOk}
+        okButtonProps={{ disabled: importing }}
         onCancel={onClose}
         destroyOnHidden
       >
         <FormProvider {...methods}>
           <Form
+            disabled={importing}
             colon={false}
             labelCol={{ md: { span: 8 } }}
             wrapperCol={{ md: { span: 14 } }}
@@ -676,7 +694,7 @@ export default function OutboundFormModal({
                         value={linkInput}
                         placeholder="vmess:// vless:// trojan:// ss:// hysteria2:// wireguard:// masque://"
                         enterButton="Import"
-                        loading={linkImport.isPending}
+                        loading={importing}
                         onChange={(e) => setLinkInput(e.target.value)}
                         onSearch={importLink}
                       />
@@ -688,6 +706,7 @@ export default function OutboundFormModal({
                         }}
                         minHeight="360px"
                         maxHeight="600px"
+                        readOnly={importing}
                       />
                     </Space>
                   ),
