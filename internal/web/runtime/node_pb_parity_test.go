@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -38,6 +40,11 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 	opaqueStream := `{"tlsSettings":{"certificates":[{"certificate":["inline"],"key":["inline"],"certificateFile":"/master.crt","keyFile":"/master.key"},{"certificateFile":"/node.crt","keyFile":"/node.key"}]},"counter":9007199254740993}`
 	opaqueSniff := `{ "enabled": true, "destOverride": ["http", "tls"] }`
 
+	sortIndex := -3
+	if strconv.IntSize == 64 {
+		wide := int64(-4294967297)
+		sortIndex = int(wide)
+	}
 	inbounds := []*model.Inbound{
 		{
 			Id:                    11,
@@ -45,7 +52,7 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 			Down:                  9876543210987,
 			Total:                 5000000000000,
 			Remark:                "VLESS Edge",
-			SubSortIndex:          -3,
+			SubSortIndex:          sortIndex,
 			ExcludeFromSub:        true,
 			Enable:                true,
 			ExpiryTime:            1893456000000,
@@ -98,8 +105,16 @@ func TestNodePBInboundAndConfigPushParity(t *testing.T) {
 		Obj:     &nodepb.Envelope_Inbounds{Inbounds: InboundListToProto(inbounds)},
 	})
 	got := InboundListFromProto(gotEnv.GetInbounds())
-	if !reflect.DeepEqual(got, inbounds) {
-		t.Fatalf("InboundList parity mismatch:\ngot:  %+v\nwant: %+v", got, inbounds)
+	rawJSON, err := json.Marshal(inbounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json_util.DecodeCappedList[*model.Inbound](rawJSON, maxNodeInbounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("legacy JSON and Protobuf inbound configuration differ: got settings=%q, want %q", got[0].Settings, want[0].Settings)
 	}
 
 	// Verify InboundConfigPush matches wireInbound + inboundForm normalization.
@@ -188,6 +203,42 @@ func TestNodePBTrafficSnapshotParity(t *testing.T) {
 	}
 }
 
+func TestNodePBSnapshotConfigMatchesLegacyDecode(t *testing.T) {
+	for _, config := range []string{
+		"", " \t\n", " null ", "unparsed <input>",
+		"   { \"a\": 9007199254740993, \"a\": -0, \"nested\": [1.20e+4, \"<&>\"] } ",
+		`"wrapped JSON text"`, `["\u003c", 9223372036854775807, 1.25]`,
+	} {
+		raw := NodeTrafficSnapshotV1{
+			Version: 1, Revision: "revision",
+			Structure: &NodeSnapshotStructure{Inbounds: []*model.Inbound{
+				{Id: 1, Settings: config, StreamSettings: config, Sniffing: config, ClientStats: []xray.ClientTraffic{{Email: "legacy@example.test"}}},
+			}, Attachments: []NodeSnapshotAttachment{}},
+			Clients: []NodeClientTraffic{}, InboundTraffic: []NodeInboundTraffic{},
+		}
+		body, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := decodeNodeTrafficSnapshot(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := TrafficSnapshotToProto(&raw)
+		got := TrafficSnapshotFromProto(roundTripEnvelope(t, &nodepb.Envelope{
+			Success: true, Obj: &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: p},
+		}).GetTrafficSnapshot())
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("config %q: got settings %q and stats %v, want settings %q and stats %v", config,
+				got.Structure.Inbounds[0].Settings, got.Structure.Inbounds[0].ClientStats,
+				want.Structure.Inbounds[0].Settings, want.Structure.Inbounds[0].ClientStats)
+		}
+		if raw.Structure.Inbounds[0].Settings != config {
+			t.Fatal("encoding mutated the source configuration")
+		}
+	}
+}
+
 func TestNodePBClientFullAndPartialUpdateParity(t *testing.T) {
 	full := model.Client{
 		ID:           "11111111-1111-4111-8111-111111111111",
@@ -272,6 +323,52 @@ func TestNodePBClientFullAndPartialUpdateParity(t *testing.T) {
 	for _, omitKey := range []string{"flow", "totalGB", "expiryTime", "group", "security"} {
 		if slices.Contains(partialKeys, omitKey) {
 			t.Errorf("unexpected omitted key %q in present keys %v", omitKey, partialKeys)
+		}
+	}
+}
+
+func TestNodePBClientPartialMatchesJSONDecode(t *testing.T) {
+	for _, raw := range []string{
+		`{"enable":false,"totalGB":9223372036854775807,"reverse":null,"allowedIPs":[],"allowedIPsByInbound":{},"wireguardDevices":[],"clientHostRuleIds":[],"limitHwid":0}`,
+		`{"comment":"","expiryTime":9007199254740993,"limitIp":0}`,
+		`{"totalGB":9223372036854775808}`,
+	} {
+		var legacy struct {
+			model.Client
+			LimitHwid int `json:"limitHwid"`
+		}
+		jsonErr := json.Unmarshal([]byte(raw), &legacy)
+		typed, protoErr := ClientJSONToProto(json.RawMessage(raw))
+		if jsonErr != nil || protoErr != nil {
+			if jsonErr == nil || protoErr == nil {
+				t.Errorf("%s: JSON error=%v, Protobuf conversion error=%v", raw, jsonErr, protoErr)
+			}
+			continue
+		}
+		wire, err := proto.Marshal(&nodepb.ClientUpdateRequest{Client: typed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded nodepb.ClientUpdateRequest
+		if err := proto.Unmarshal(wire, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		got, limit, keys := ClientFromProto(decoded.Client)
+		if !reflect.DeepEqual(got, legacy.Client) || limit != legacy.LimitHwid {
+			t.Fatalf("%s: decoded Protobuf differs from legacy JSON", raw)
+		}
+		var legacyKeys map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &legacyKeys); err != nil {
+			t.Fatal(err)
+		}
+		expected := make([]string, 0, len(legacyKeys))
+		for key := range legacyKeys {
+			expected = append(expected, key)
+		}
+		slices.Sort(keys)
+		slices.Sort(expected)
+		if !slices.Equal(keys, expected) {
+			t.Fatalf("partial keys %v, JSON keys %v", keys, expected)
 		}
 	}
 }

@@ -294,8 +294,8 @@ func (m *Manager) RecordNodeCaps(node *model.Node, h http.Header) {
 		return
 	}
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	rt := m.remotes[node.Id]
-	m.mu.RUnlock()
 	if rt == nil || !sameRemoteIdentity(rt.node, node) {
 		return
 	}
@@ -308,8 +308,8 @@ func (m *Manager) ClearNodeProtobufSupport(node *model.Node) {
 		return
 	}
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	rt := m.remotes[node.Id]
-	m.mu.RUnlock()
 	if rt == nil || !sameRemoteIdentity(rt.node, node) {
 		return
 	}

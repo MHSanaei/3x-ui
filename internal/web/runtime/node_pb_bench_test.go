@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -388,6 +389,17 @@ func BenchmarkNodeWireInboundConfigPush(b *testing.B) {
 	})
 }
 
+type benchmarkPayloadWriter struct {
+	io.Writer
+	bytes *atomic.Int64
+}
+
+func (w benchmarkPayloadWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	w.bytes.Add(int64(n))
+	return n, err
+}
+
 func BenchmarkNodeWireHTTPGzipSnapshotEndToEnd(b *testing.B) {
 	for _, fx := range []struct {
 		name                 string
@@ -407,6 +419,7 @@ func BenchmarkNodeWireHTTPGzipSnapshotEndToEnd(b *testing.B) {
 				mode = "protobuf"
 			}
 			b.Run(fx.name+"/"+mode, func(b *testing.B) {
+				var rawBytes, httpBodyBytes atomic.Int64
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					caps := wirecodec.CapTrafficSnapshot
 					if useProto {
@@ -432,14 +445,16 @@ func BenchmarkNodeWireHTTPGzipSnapshotEndToEnd(b *testing.B) {
 						http.Error(w, err.Error(), http.StatusInternalServerError)
 						return
 					}
+					rawBytes.Add(int64(len(raw)))
+					payload := benchmarkPayloadWriter{Writer: w, bytes: &httpBodyBytes}
 					if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 						w.Header().Set("Content-Encoding", "gzip")
-						zw, _ := gzip.NewWriterLevel(w, gzip.DefaultCompression)
+						zw, _ := gzip.NewWriterLevel(payload, gzip.DefaultCompression)
 						_, _ = zw.Write(raw)
 						_ = zw.Close()
 						return
 					}
-					_, _ = w.Write(raw)
+					_, _ = payload.Write(raw)
 				}))
 				defer srv.Close()
 
@@ -454,8 +469,9 @@ func BenchmarkNodeWireHTTPGzipSnapshotEndToEnd(b *testing.B) {
 					b.Fatal(err)
 				}
 				runtime.GC()
-				var beforeMem, afterMem runtime.MemStats
-				runtime.ReadMemStats(&beforeMem)
+				var afterMem runtime.MemStats
+				rawBytes.Store(0)
+				httpBodyBytes.Store(0)
 				b.ResetTimer()
 				b.ReportAllocs()
 				for range b.N {
@@ -478,7 +494,11 @@ func BenchmarkNodeWireHTTPGzipSnapshotEndToEnd(b *testing.B) {
 				b.StopTimer()
 				runtime.ReadMemStats(&afterMem)
 				b.ReportMetric(float64(afterMem.HeapInuse), "heap_inuse_bytes")
-				_ = io.Discard
+				runtime.GC()
+				runtime.ReadMemStats(&afterMem)
+				b.ReportMetric(float64(afterMem.HeapAlloc), "post_gc_process_heap_bytes")
+				b.ReportMetric(float64(rawBytes.Load())/float64(b.N), "raw_bytes/op")
+				b.ReportMetric(float64(httpBodyBytes.Load())/float64(b.N), "gzip_http_body_bytes/op")
 			})
 		}
 	}

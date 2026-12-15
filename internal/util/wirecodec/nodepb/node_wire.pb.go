@@ -949,7 +949,7 @@ type Inbound struct {
 	Down                  int64                  `protobuf:"varint,3,opt,name=down,proto3" json:"down,omitempty"`
 	Total                 int64                  `protobuf:"varint,4,opt,name=total,proto3" json:"total,omitempty"`
 	Remark                string                 `protobuf:"bytes,5,opt,name=remark,proto3" json:"remark,omitempty"`
-	SubSortIndex          int32                  `protobuf:"varint,6,opt,name=sub_sort_index,json=subSortIndex,proto3" json:"sub_sort_index,omitempty"`
+	SubSortIndex          int64                  `protobuf:"varint,6,opt,name=sub_sort_index,json=subSortIndex,proto3" json:"sub_sort_index,omitempty"`
 	ExcludeFromSub        bool                   `protobuf:"varint,7,opt,name=exclude_from_sub,json=excludeFromSub,proto3" json:"exclude_from_sub,omitempty"`
 	Enable                bool                   `protobuf:"varint,8,opt,name=enable,proto3" json:"enable,omitempty"`
 	ExpiryTime            int64                  `protobuf:"varint,9,opt,name=expiry_time,json=expiryTime,proto3" json:"expiry_time,omitempty"`
@@ -1042,7 +1042,7 @@ func (x *Inbound) GetRemark() string {
 	return ""
 }
 
-func (x *Inbound) GetSubSortIndex() int32 {
+func (x *Inbound) GetSubSortIndex() int64 {
 	if x != nil {
 		return x.SubSortIndex
 	}
@@ -1840,7 +1840,7 @@ type InboundConfigPushRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Total          int64                  `protobuf:"varint,1,opt,name=total,proto3" json:"total,omitempty"`
 	Remark         string                 `protobuf:"bytes,2,opt,name=remark,proto3" json:"remark,omitempty"`
-	SubSortIndex   int32                  `protobuf:"varint,3,opt,name=sub_sort_index,json=subSortIndex,proto3" json:"sub_sort_index,omitempty"`
+	SubSortIndex   int64                  `protobuf:"varint,3,opt,name=sub_sort_index,json=subSortIndex,proto3" json:"sub_sort_index,omitempty"`
 	ExcludeFromSub bool                   `protobuf:"varint,4,opt,name=exclude_from_sub,json=excludeFromSub,proto3" json:"exclude_from_sub,omitempty"`
 	Enable         bool                   `protobuf:"varint,5,opt,name=enable,proto3" json:"enable,omitempty"`
 	ExpiryTime     int64                  `protobuf:"varint,6,opt,name=expiry_time,json=expiryTime,proto3" json:"expiry_time,omitempty"`
@@ -1906,7 +1906,7 @@ func (x *InboundConfigPushRequest) GetRemark() string {
 	return ""
 }
 
-func (x *InboundConfigPushRequest) GetSubSortIndex() int32 {
+func (x *InboundConfigPushRequest) GetSubSortIndex() int64 {
 	if x != nil {
 		return x.SubSortIndex
 	}
@@ -2027,7 +2027,7 @@ func (x *InboundConfigPushRequest) GetPreserveClientTraffic() bool {
 
 type SubSortIndexRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	SubSortIndex  int32                  `protobuf:"varint,1,opt,name=sub_sort_index,json=subSortIndex,proto3" json:"sub_sort_index,omitempty"`
+	SubSortIndex  int64                  `protobuf:"varint,1,opt,name=sub_sort_index,json=subSortIndex,proto3" json:"sub_sort_index,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2062,7 +2062,7 @@ func (*SubSortIndexRequest) Descriptor() ([]byte, []int) {
 	return file_node_wire_proto_rawDescGZIP(), []int{18}
 }
 
-func (x *SubSortIndexRequest) GetSubSortIndex() int32 {
+func (x *SubSortIndexRequest) GetSubSortIndex() int64 {
 	if x != nil {
 		return x.SubSortIndex
 	}
@@ -6214,7 +6214,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x04down\x18\x03 \x01(\x03R\x04down\x12\x14\n" +
 	"\x05total\x18\x04 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x05 \x01(\tR\x06remark\x12$\n" +
-	"\x0esub_sort_index\x18\x06 \x01(\x05R\fsubSortIndex\x12(\n" +
+	"\x0esub_sort_index\x18\x06 \x01(\x03R\fsubSortIndex\x12(\n" +
 	"\x10exclude_from_sub\x18\a \x01(\bR\x0eexcludeFromSub\x12\x16\n" +
 	"\x06enable\x18\b \x01(\bR\x06enable\x12\x1f\n" +
 	"\vexpiry_time\x18\t \x01(\x03R\n" +
@@ -6312,7 +6312,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x18InboundConfigPushRequest\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12$\n" +
-	"\x0esub_sort_index\x18\x03 \x01(\x05R\fsubSortIndex\x12(\n" +
+	"\x0esub_sort_index\x18\x03 \x01(\x03R\fsubSortIndex\x12(\n" +
 	"\x10exclude_from_sub\x18\x04 \x01(\bR\x0eexcludeFromSub\x12\x16\n" +
 	"\x06enable\x18\x05 \x01(\bR\x06enable\x12\x1f\n" +
 	"\vexpiry_time\x18\x06 \x01(\x03R\n" +
@@ -6336,7 +6336,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x12_traffic_reset_dayB\x1a\n" +
 	"\x18_preserve_client_traffic\";\n" +
 	"\x13SubSortIndexRequest\x12$\n" +
-	"\x0esub_sort_index\x18\x01 \x01(\x05R\fsubSortIndex\"p\n" +
+	"\x0esub_sort_index\x18\x01 \x01(\x03R\fsubSortIndex\"p\n" +
 	"\x14GuardedRemarkRequest\x12\x10\n" +
 	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x16\n" +
 	"\x06remark\x18\x02 \x01(\tR\x06remark\x12.\n" +

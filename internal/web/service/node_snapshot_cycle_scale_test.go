@@ -169,9 +169,10 @@ func TestNodeSnapshotCycleScale(t *testing.T) {
 						for node := 1; node <= nodes; node++ {
 							guid := fmt.Sprint("bench-guid-", node)
 							server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-								if mode == "compact" {
+								switch mode {
+								case "compact":
 									w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot)
-								} else if mode == "compact_protobuf" {
+								case "compact_protobuf":
 									w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot+","+wirecodec.CapProtobuf)
 								}
 								measured := source.Session(&gorm.Session{Logger: nodeSQL})

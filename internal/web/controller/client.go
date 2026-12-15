@@ -294,7 +294,10 @@ func (a *ClientController) create(c *gin.Context) {
 	if isProtobufRequest(c) {
 		var pbReq nodepb.ClientCreateRequest
 		if err := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, func(raw []byte) error {
-			return nodepb.ValidatePackedInt64Count(raw, 2, 65536)
+			if err := nodepb.ValidatePackedInt64Count(raw, 2, 65536); err != nil {
+				return err
+			}
+			return nodepb.ValidateClientRequestBounds(raw, nodepb.DefaultEnvelopeLimits.MaxMapValues)
 		}); err != nil {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 			return
@@ -349,7 +352,9 @@ func (a *ClientController) update(c *gin.Context) {
 	var err error
 	if isProtobufRequest(c) {
 		var pbReq nodepb.ClientUpdateRequest
-		if rerr := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, nil); rerr != nil {
+		if rerr := readProtoBody(c, wirecodec.MaxDecodedConfigBytes, &pbReq, func(raw []byte) error {
+			return nodepb.ValidateClientRequestBounds(raw, nodepb.DefaultEnvelopeLimits.MaxMapValues)
+		}); rerr != nil {
 			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), rerr)
 			return
 		}

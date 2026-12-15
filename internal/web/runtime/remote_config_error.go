@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strings"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 )
@@ -41,8 +39,8 @@ func parseInboundConfigRejection(body []byte, contentType, header string, encode
 		limit int
 	)
 	if wirecodec.IsProtobufMediaType(contentType) {
-		var pbEnv nodepb.Envelope
-		if proto.Unmarshal(body, &pbEnv) != nil || pbEnv.Success {
+		pbEnv, err := nodepb.UnmarshalEnvelopeBounded(body, nodepb.DefaultEnvelopeLimits)
+		if err != nil || pbEnv.Success {
 			return nil
 		}
 		code = pbEnv.Code
@@ -106,8 +104,7 @@ func inboundConfigAPIError(method, path, code, msg string) error {
 func inboundConfigHTTPError(method, path string, status int, contentType string, body []byte) error {
 	var code string
 	if wirecodec.IsProtobufMediaType(contentType) {
-		var pbEnv nodepb.Envelope
-		if proto.Unmarshal(body, &pbEnv) == nil {
+		if pbEnv, err := nodepb.UnmarshalEnvelopeBounded(body, nodepb.DefaultEnvelopeLimits); err == nil {
 			code = pbEnv.Code
 		}
 	} else {

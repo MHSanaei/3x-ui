@@ -63,6 +63,8 @@ type HeartbeatPatch struct {
 	XrayError string
 
 	capsHeader        string
+	capsObserved      bool
+	protoRejected     bool
 	configLimitHeader string
 }
 
@@ -1056,15 +1058,22 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 		if peerChanged {
 			mgr.InvalidateNodeSnapshot(id)
 		}
-		if !peerRestarted && sampled != nil && p.Status == "online" && p.capsHeader != "" {
-			if _, rerr := mgr.RemoteFor(sampled); rerr == nil {
+		if !peerRestarted && sampled != nil && p.Status == "online" && p.capsObserved {
+			accepted := *sampled
+			accepted.Guid = old.Guid
+			if p.Guid != "" {
+				accepted.Guid = p.Guid
+			}
+			if _, rerr := mgr.RemoteFor(&accepted); rerr == nil {
 				h := make(http.Header, 2)
 				h.Set(wirecodec.CapsHeader, p.capsHeader)
 				if p.configLimitHeader != "" {
 					h.Set(wirecodec.ConfigLimitHeader, p.configLimitHeader)
 				}
-				mgr.RecordNodeCaps(sampled, h)
+				mgr.RecordNodeCaps(&accepted, h)
 			}
+		} else if sampled != nil && p.protoRejected {
+			mgr.ClearNodeProtobufSupport(sampled)
 		}
 	}
 	if p.Status == "online" && (old.Status != "online" || peerChanged || (p.PanelVersion != "" && p.PanelVersion != old.PanelVersion)) {
@@ -1456,11 +1465,10 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 
 	if resp.StatusCode != http.StatusOK {
 		if wantProto {
-			if resp.StatusCode == http.StatusNotAcceptable || resp.StatusCode == http.StatusUnsupportedMediaType {
-				mgr.ClearNodeProtobufSupport(n)
-			} else if hdrCaps := resp.Header.Get(wirecodec.CapsHeader); hdrCaps != "" && !slices.Contains(strings.Split(hdrCaps, ","), wirecodec.CapProtobuf) {
-				mgr.ClearNodeProtobufSupport(n)
-			}
+			caps := resp.Header.Get(wirecodec.CapsHeader)
+			patch.protoRejected = resp.StatusCode == http.StatusNotAcceptable ||
+				resp.StatusCode == http.StatusUnsupportedMediaType ||
+				(caps != "" && !slices.Contains(strings.Split(caps, ","), wirecodec.CapProtobuf))
 		}
 		patch.LastError = fmt.Sprintf("HTTP %d from remote panel", resp.StatusCode)
 		return patch, errors.New(patch.LastError)
@@ -1608,9 +1616,7 @@ func (s *NodeService) probe(ctx context.Context, n *model.Node, proxyURL string,
 	}
 	patch.capsHeader = resp.Header.Get(wirecodec.CapsHeader)
 	patch.configLimitHeader = resp.Header.Get(wirecodec.ConfigLimitHeader)
-	if mgr != nil {
-		mgr.RecordNodeCaps(n, resp.Header)
-	}
+	patch.capsObserved = true
 	return patch, nil
 }
 

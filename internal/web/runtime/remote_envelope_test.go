@@ -546,3 +546,43 @@ func TestInboundEnvelopePeerChangeClearsNegotiation(t *testing.T) {
 		t.Fatal("replacement peer inherited old capabilities")
 	}
 }
+
+func TestRemotePinsRequestFormatAndIgnoresOldIdentityCaps(t *testing.T) {
+	var peer *Remote
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		wantProto := wirecodec.IsProtobufMediaType(req.Header.Get("Content-Type"))
+		if got := wirecodec.AcceptsProtobuf(req.Header.Get("Accept")); got != wantProto {
+			t.Errorf("request %s picked inconsistent formats", req.URL.Path)
+		}
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+		if req.URL.Path == "/old-identity" {
+			peer.invalidateSnapshotIdentity()
+			w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+			wire, err := proto.Marshal(&nodepb.Envelope{Success: true})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = w.Write(wire)
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer srv.Close()
+	peer = NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	caps := http.Header{}
+	caps.Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+	peer.recordCaps(caps)
+	// A body already encoded as form stays JSON even if a heartbeat now allows Protobuf.
+	if _, err := peer.do(t.Context(), http.MethodPost, "legacy-body", url.Values{"tag": {"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	// A request built while Protobuf was supported stays typed during a capability drop.
+	peer.clearProtobufSupport()
+	if _, err := peer.do(t.Context(), http.MethodPost, "old-identity", &nodepb.GuardedRemarkRequest{Tag: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if peer.nodeSupportsProtobuf() {
+		t.Fatal("response from an invalidated peer republished its capability")
+	}
+}

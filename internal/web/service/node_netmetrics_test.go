@@ -17,6 +17,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
 func TestProbeParsesNetIO(t *testing.T) {
@@ -253,4 +255,99 @@ func TestProbeDistinguishesMissingNetworkMetricsFromZero(t *testing.T) {
 	if err != nil || patch.NetDown != 250 || !slices.Equal(patch.UnavailableMetrics, []string{"netUp"}) {
 		t.Fatalf("one invalid rate should not hide the valid direction: %+v, %v", patch, err)
 	}
+}
+
+func TestProbeCapabilitiesFollowAcceptedHeartbeat(t *testing.T) {
+	_ = setupSettingMtlsDB(t)
+	var mode atomic.Int32
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch mode.Load() {
+		case 1:
+			w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+		case 2:
+			w.WriteHeader(http.StatusNotAcceptable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"obj":{"panelGuid":"stable-peer","uptime":42}}`))
+	}))
+	defer peer.Close()
+	node := reconcileTestNode(t, peer, "caps-peer", "all", nil)
+	node.Guid = "stable-peer"
+	if err := database.GetDB().Save(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	original := runtime.GetManager()
+	manager := runtime.NewManager(runtime.LocalDeps{})
+	runtime.SetManager(manager)
+	t.Cleanup(func() { runtime.SetManager(original) })
+	if _, err := manager.RemoteFor(node); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &NodeService{}
+	now := time.Now().Unix()
+	probe := func(at int64, wantErr bool) HeartbeatPatch {
+		t.Helper()
+		patch, err := svc.probe(t.Context(), node, "", false)
+		if (err != nil) != wantErr {
+			t.Fatalf("probe = %v, want error=%t", err, wantErr)
+		}
+		patch.LastHeartbeat = at
+		if err == nil {
+			patch.Status = "online"
+		} else {
+			patch.Status = "offline"
+		}
+		return patch
+	}
+	commit := func(sample *model.Node, patch HeartbeatPatch, want bool) {
+		t.Helper()
+		ok, err := svc.UpdateHeartbeatForEnrollment(t.Context(), sample, patch)
+		if err != nil || ok != want {
+			t.Fatalf("heartbeat accepted=%t err=%v, want %t", ok, err, want)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		if got := manager.NodeSupportsProtobuf(node); got != want {
+			t.Fatalf("negotiated protobuf=%t, want %t", got, want)
+		}
+	}
+
+	mode.Store(1)
+	positive := probe(now, false)
+	check(false)
+	wrongBinding := *node
+	wrongBinding.Port++
+	commit(&wrongBinding, positive, false)
+	check(false)
+	commit(node, positive, true)
+	check(true)
+
+	mode.Store(2)
+	rejected := probe(now-1, true)
+	check(true)
+	commit(node, rejected, false)
+	check(true)
+
+	mode.Store(0)
+	lost := probe(now+1, false) // old binary with no capability header
+	check(true)
+	commit(node, lost, true)
+	check(false)
+	commit(node, positive, false)
+	check(false)
+
+	mode.Store(1)
+	commit(node, probe(now+2, false), true)
+	check(true)
+	restart := probe(now+3, false)
+	restart.UptimeSecs = 1
+	commit(node, restart, true)
+	check(false)
+	recovered := probe(now+4, false)
+	recovered.UptimeSecs = 2
+	commit(node, recovered, true)
+	check(true)
 }

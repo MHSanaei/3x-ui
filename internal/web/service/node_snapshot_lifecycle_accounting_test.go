@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,8 +50,8 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 		t.Fatal(err)
 	}
 	inbounds := []model.Inbound{
-		{UserId: 1, Tag: "already-deployed", Enable: true, Port: 8443, Protocol: model.VLESS, Settings: settings},
-		{UserId: 1, Tag: "second-deployed", Enable: true, Port: 8444, Protocol: model.VLESS, Settings: settings},
+		{UserId: 1, Tag: "already-deployed", Enable: true, Port: 8443, Protocol: model.VLESS, Settings: settings, TrafficResetDay: 1, StreamSettings: `{ "network": "tcp", "opaque": 9007199254740993 }`, Sniffing: `{ "enabled": false }`},
+		{UserId: 1, Tag: "second-deployed", Enable: true, Port: 8444, Protocol: model.VLESS, Settings: settings, TrafficResetDay: 1},
 	}
 	if err := source.Create(&inbounds).Error; err != nil {
 		t.Fatal(err)
@@ -88,10 +89,12 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 		t.Fatal(err)
 	}
 
-	var protoSnapshots int
+	var protoSnapshots atomic.Int32
+	var offerProtobuf atomic.Bool
+	offerProtobuf.Store(useProtobuf)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		caps := wirecodec.CapTrafficSnapshot
-		if useProtobuf {
+		if offerProtobuf.Load() {
 			caps += "," + wirecodec.CapProtobuf
 		}
 		w.Header().Set(wirecodec.CapsHeader, caps)
@@ -101,7 +104,7 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 		case "/panel/api/inbounds/catalog":
 			opts := []runtime.RemoteInboundOption{}
 			payload = opts
-			if useProtobuf && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
+			if offerProtobuf.Load() && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
 				pbEnv = &nodepb.Envelope{
 					Success: true,
 					Obj:     &nodepb.Envelope_InboundCatalog{InboundCatalog: runtime.RemoteInboundOptionsToProto(opts)},
@@ -118,8 +121,8 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 				return
 			}
 			payload = snap
-			if useProtobuf && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
-				protoSnapshots++
+			if offerProtobuf.Load() && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
+				protoSnapshots.Add(1)
 				pbEnv = &nodepb.Envelope{
 					Success: true,
 					Obj:     &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: runtime.TrafficSnapshotToProto(snap)},
@@ -145,15 +148,16 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	}))
 	t.Cleanup(func() {
 		server.Close()
-		if useProtobuf && protoSnapshots == 0 {
+		if useProtobuf && protoSnapshots.Load() == 0 {
 			t.Error("expected negotiated Protobuf traffic snapshots to be served")
 		}
 	})
 	addr := server.Listener.Addr().(*net.TCPAddr)
-	remote := runtime.NewRemote(&model.Node{
+	remoteNode := &model.Node{
 		Id: nodeID, Scheme: "http", Address: addr.IP.String(), Port: addr.Port,
 		BasePath: "/", ApiToken: "token", AllowPrivateAddress: true,
-	}, nil)
+	}
+	remote := runtime.NewRemote(remoteNode, nil)
 	if _, err := remote.ListInboundOptions(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -201,8 +205,30 @@ func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf b
 	// The real producer sends one row for the shared email and the master
 	// applies that node's cumulative usage once across both inbounds.
 	first := fetch("full")
-	merge(first)
+
+	// Force another full fetch after switching codecs. The unchanged peer config
+	// must compare equal at the same boundary used to decide configuration writes.
+	originalRemote := remote
+	offerProtobuf.Store(!useProtobuf)
+	remote = runtime.NewRemote(remoteNode, nil)
+	if _, err := remote.ListInboundOptions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	switched := fetch("full")
+	for i, inbound := range first.Inbounds {
+		if inbound.Tag != switched.Inbounds[i].Tag || inbound.Settings != switched.Inbounds[i].Settings ||
+			adoptedWireConfigChanged(inbound, switched.Inbounds[i]) {
+			t.Fatalf("codec switch appeared to change inbound %q configuration", inbound.Tag)
+		}
+	}
+	remote = originalRemote
+	offerProtobuf.Store(useProtobuf)
+	// The merge can lift lifecycle data into the in-memory settings, so compare
+	// the two wire models before giving either one to the merge path.
 	before := xray.ClientTraffic{Up: 131, Down: 87, Enable: true, Total: initialQuota, ExpiryTime: expiry}
+	merge(first)
+	assertAccounting(before, 100, 40)
+	merge(switched)
 	assertAccounting(before, 100, 40)
 
 	if err := source.Model(&stats).Updates(map[string]any{"up": 1100, "down": 80, "total": updatedQuota, "enable": false}).Error; err != nil {

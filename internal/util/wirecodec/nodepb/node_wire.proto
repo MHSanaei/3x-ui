@@ -92,7 +92,7 @@ message Inbound {
   int64 down = 3;
   int64 total = 4;
   string remark = 5;
-  int32 sub_sort_index = 6;
+  int64 sub_sort_index = 6;
   bool exclude_from_sub = 7;
   bool enable = 8;
   int64 expiry_time = 9;
@@ -189,7 +189,7 @@ message NodeTrafficSnapshotV1 {
 message InboundConfigPushRequest {
   int64 total = 1;
   string remark = 2;
-  int32 sub_sort_index = 3;
+  int64 sub_sort_index = 3;
   bool exclude_from_sub = 4;
   bool enable = 5;
   int64 expiry_time = 6;
@@ -210,7 +210,7 @@ message InboundConfigPushRequest {
 }
 
 message SubSortIndexRequest {
-  int32 sub_sort_index = 1;
+  int64 sub_sort_index = 1;
 }
 
 message GuardedRemarkRequest {

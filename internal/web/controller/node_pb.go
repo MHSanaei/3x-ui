@@ -57,7 +57,7 @@ func readProtoBody(c *gin.Context, limit int64, dst proto.Message, precheck func
 			return err
 		}
 	}
-	return proto.Unmarshal(raw, dst)
+	return (proto.UnmarshalOptions{RecursionLimit: 32}).Unmarshal(raw, dst)
 }
 
 // writeNodeMsgObj emits JSON by default with zero Protobuf overhead, and builds

@@ -521,7 +521,12 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	wantProto := r.nodeSupportsProtobuf()
+	// Calls with a body have already selected their format. A concurrent
+	// heartbeat must not change Accept after that choice.
+	r.mu.RLock()
+	identityEpoch := r.snapshotEpochs.identity
+	wantProto := contentType == wirecodec.MediaTypeProtobuf || (body == nil && r.supportsProtobuf)
+	r.mu.RUnlock()
 	if wantProto {
 		req.Header.Set("Accept", wirecodec.MediaTypeProtobuf)
 	} else {
@@ -605,11 +610,15 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 			diagnostic.Stage = "status"
 		}
 		// Never auto-replay a rejected request; only drop Protobuf preference for later calls.
-		if wantProto || wirecodec.IsProtobufMediaType(contentType) {
-			if resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusNotAcceptable {
-				r.clearProtobufSupport()
-			} else if hdrCaps := resp.Header.Get(wirecodec.CapsHeader); hdrCaps != "" && !slices.Contains(strings.Split(hdrCaps, ","), wirecodec.CapProtobuf) {
-				r.clearProtobufSupport()
+		if wantProto {
+			caps := resp.Header.Get(wirecodec.CapsHeader)
+			if resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusNotAcceptable ||
+				(caps != "" && !slices.Contains(strings.Split(caps, ","), wirecodec.CapProtobuf)) {
+				r.mu.Lock()
+				if identityEpoch == r.snapshotEpochs.identity {
+					r.supportsProtobuf = false
+				}
+				r.mu.Unlock()
 			}
 		}
 		respContentType := resp.Header.Get("Content-Type")
@@ -631,8 +640,7 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		}
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errBodyDiagBytes))
 		if wirecodec.IsProtobufMediaType(respContentType) {
-			var pbErr nodepb.Envelope
-			if proto.Unmarshal(snippet, &pbErr) == nil && pbErr.Msg != "" {
+			if pbErr, err := nodepb.UnmarshalEnvelopeBounded(snippet, nodepb.DefaultEnvelopeLimits); err == nil && pbErr.Msg != "" {
 				return nil, &remoteHTTPError{code: resp.StatusCode, err: fmt.Errorf("%s %s: HTTP %d: %q", method, path, resp.StatusCode, truncateNodeMessage(pbErr.Msg))}
 			}
 			return nil, &remoteHTTPError{code: resp.StatusCode, err: fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)}
@@ -706,6 +714,7 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 		return nil, fmt.Errorf("decode envelope: %w", err)
 	}
 	env.caps = strings.Split(resp.Header.Get(wirecodec.CapsHeader), ",")
+	env.configLimit = advertisedConfigLimit(resp.Header.Get(wirecodec.ConfigLimitHeader))
 	if !env.Success {
 		if inboundPush {
 			return nil, inboundConfigAPIError(method, path, env.Code, env.Msg)
@@ -715,10 +724,12 @@ func (r *Remote) doScopedRequest(ctx context.Context, method, path string, body 
 	}
 	// The compact snapshot caller publishes capabilities after validating
 	// the structure and counters for the current peer.
-	if compactSnapshot {
-		env.configLimit = advertisedConfigLimit(resp.Header.Get(wirecodec.ConfigLimitHeader))
-	} else {
-		r.recordCaps(resp.Header)
+	if !compactSnapshot {
+		r.mu.Lock()
+		if identityEpoch == r.snapshotEpochs.identity {
+			r.recordCapsLocked(env.caps, env.configLimit)
+		}
+		r.mu.Unlock()
 	}
 	return &env, nil
 }
@@ -909,7 +920,7 @@ func (r *Remote) SetInboundSubSortIndex(ctx context.Context, ib *model.Inbound, 
 	}
 	var payload any = url.Values{"subSortIndex": []string{strconv.Itoa(index)}}
 	if r.nodeSupportsProtobuf() {
-		payload = &nodepb.SubSortIndexRequest{SubSortIndex: int32(index)}
+		payload = &nodepb.SubSortIndexRequest{SubSortIndex: int64(index)}
 	}
 	_, err = r.do(ctx, http.MethodPost, "panel/api/inbounds/"+strconv.Itoa(id)+"/subSortIndex", payload)
 	return err

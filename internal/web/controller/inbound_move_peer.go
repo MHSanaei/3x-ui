@@ -164,7 +164,11 @@ func bindMovePeerBody(c *gin.Context, req any) error {
 		switch dst := req.(type) {
 		case *runtime.InboundMovePeerRequest:
 			var pb nodepb.InboundMovePeerRequest
-			if err := readProtoBody(c, limit, &pb, nil); err != nil || len(pb.ProtoReflect().GetUnknown()) > 0 {
+			if err := readProtoBody(c, limit, &pb, func(raw []byte) error {
+				// The recovery proof names steps from the fixed move workflow.
+				const maxRebindSteps = 64
+				return nodepb.ValidateMoveRebindBounds(raw, maxRebindSteps)
+			}); err != nil || len(pb.ProtoReflect().GetUnknown()) > 0 {
 				return inboundmove.ErrInvalidPlan
 			}
 			*dst = runtime.MovePeerRequestFromProto(&pb)

@@ -632,6 +632,10 @@ func TestNodeProtobufHeartbeatProbeAndPresence(t *testing.T) {
 	if updated, err := nodeSvc.UpdateHeartbeatForEnrollment(ctx, n, patch1); err != nil || !updated {
 		t.Fatalf("UpdateHeartbeatForEnrollment: updated=%t err=%v", updated, err)
 	}
+	// Subsequent scheduled probes use the stored enrollment and its accepted GUID.
+	if err := database.GetDB().First(n, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
 	if jsonReqs.Load() != 1 || pbReqs.Load() != 0 {
 		t.Fatalf("expected 1 JSON discovery probe, got json=%d pb=%d", jsonReqs.Load(), pbReqs.Load())
 	}

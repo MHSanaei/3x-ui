@@ -59,6 +59,10 @@ func ClientTrafficFromProto(pb *nodepb.ClientTraffic) xray.ClientTraffic {
 }
 
 func InboundToProto(ib *model.Inbound) *nodepb.Inbound {
+	return inboundToProto(ib, true)
+}
+
+func inboundToProto(ib *model.Inbound, includeStats bool) *nodepb.Inbound {
 	if ib == nil {
 		return nil
 	}
@@ -68,7 +72,7 @@ func InboundToProto(ib *model.Inbound) *nodepb.Inbound {
 		Down:                 ib.Down,
 		Total:                ib.Total,
 		Remark:               ib.Remark,
-		SubSortIndex:         int32(ib.SubSortIndex),
+		SubSortIndex:         int64(ib.SubSortIndex),
 		ExcludeFromSub:       ib.ExcludeFromSub,
 		Enable:               ib.Enable,
 		ExpiryTime:           ib.ExpiryTime,
@@ -87,7 +91,7 @@ func InboundToProto(ib *model.Inbound) *nodepb.Inbound {
 		DisableFlow:          ib.DisableFlow,
 		OriginNodeGuid:       ib.OriginNodeGuid,
 	}
-	if ib.ClientStats != nil {
+	if includeStats && ib.ClientStats != nil {
 		out.ClientStatsPresent = true
 		out.ClientStats = make([]*nodepb.ClientTraffic, len(ib.ClientStats))
 		for i, cs := range ib.ClientStats {
@@ -111,7 +115,7 @@ func InboundToProto(ib *model.Inbound) *nodepb.Inbound {
 	return out
 }
 
-func InboundFromProto(pb *nodepb.Inbound) *model.Inbound {
+func inboundFromProto(pb *nodepb.Inbound, includeStats bool) *model.Inbound {
 	if pb == nil {
 		return nil
 	}
@@ -131,16 +135,16 @@ func InboundFromProto(pb *nodepb.Inbound) *model.Inbound {
 		Listen:               pb.Listen,
 		Port:                 int(pb.Port),
 		Protocol:             model.Protocol(pb.Protocol),
-		Settings:             pb.Settings,
-		StreamSettings:       pb.StreamSettings,
+		Settings:             model.NormalizeInboundWireJSON(pb.Settings),
+		StreamSettings:       model.NormalizeInboundWireJSON(pb.StreamSettings),
 		Tag:                  pb.Tag,
-		Sniffing:             pb.Sniffing,
+		Sniffing:             model.NormalizeInboundWireJSON(pb.Sniffing),
 		ShareAddrStrategy:    pb.ShareAddrStrategy,
 		ShareAddr:            pb.ShareAddr,
 		DisableFlow:          pb.DisableFlow,
 		OriginNodeGuid:       pb.OriginNodeGuid,
 	}
-	if pb.ClientStatsPresent || len(pb.ClientStats) > 0 {
+	if includeStats && (pb.ClientStatsPresent || len(pb.ClientStats) > 0) {
 		out.ClientStats = make([]xray.ClientTraffic, len(pb.ClientStats))
 		for i, cs := range pb.ClientStats {
 			out.ClientStats[i] = ClientTrafficFromProto(cs)
@@ -177,7 +181,7 @@ func InboundListFromProto(pb *nodepb.InboundList) []*model.Inbound {
 	}
 	out := make([]*model.Inbound, len(pb.Items))
 	for i, ib := range pb.Items {
-		out[i] = InboundFromProto(ib)
+		out[i] = inboundFromProto(ib, true)
 	}
 	return out
 }
@@ -198,7 +202,7 @@ func InboundConfigPushToProto(ib *model.Inbound, remoteNodeID int) *nodepb.Inbou
 	req := &nodepb.InboundConfigPushRequest{
 		Total:                 ib.Total,
 		Remark:                ib.Remark,
-		SubSortIndex:          int32(ib.SubSortIndex),
+		SubSortIndex:          int64(ib.SubSortIndex),
 		ExcludeFromSub:        ib.ExcludeFromSub,
 		Enable:                ib.Enable,
 		ExpiryTime:            ib.ExpiryTime,
@@ -377,7 +381,7 @@ func TrafficSnapshotToProto(s *NodeTrafficSnapshotV1) *nodepb.NodeTrafficSnapsho
 			st.InboundsPresent = true
 			st.Inbounds = make([]*nodepb.Inbound, len(s.Structure.Inbounds))
 			for i, ib := range s.Structure.Inbounds {
-				st.Inbounds[i] = InboundToProto(ib)
+				st.Inbounds[i] = inboundToProto(ib, false)
 			}
 		}
 		if s.Structure.Attachments != nil {
@@ -451,7 +455,7 @@ func TrafficSnapshotFromProto(pb *nodepb.NodeTrafficSnapshotV1) NodeTrafficSnaps
 		if pb.Structure.InboundsPresent || len(pb.Structure.Inbounds) > 0 {
 			st.Inbounds = make([]*model.Inbound, len(pb.Structure.Inbounds))
 			for i, ib := range pb.Structure.Inbounds {
-				st.Inbounds[i] = InboundFromProto(ib)
+				st.Inbounds[i] = inboundFromProto(ib, false)
 			}
 		}
 		if pb.Structure.AttachmentsPresent || len(pb.Structure.Attachments) > 0 {
@@ -571,7 +575,7 @@ func ClientToProto(c model.Client) *nodepb.Client {
 	if len(c.AllowedIPs) > 0 {
 		out.AllowedIps = &nodepb.StringList{Values: append([]string(nil), c.AllowedIPs...)}
 	}
-	if c.ClientHostRuleIds != nil && len(c.ClientHostRuleIds) > 0 {
+	if len(c.ClientHostRuleIds) > 0 {
 		vals := make([]int64, len(c.ClientHostRuleIds))
 		for i, id := range c.ClientHostRuleIds {
 			vals[i] = int64(id)

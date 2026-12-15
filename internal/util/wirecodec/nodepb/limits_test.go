@@ -1,6 +1,7 @@
 package nodepb
 
 import (
+	"errors"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -157,5 +158,148 @@ func TestValidateRepeatedAndPackedInt64Count(t *testing.T) {
 	}
 	if err := ValidatePackedInt64Count(unpacked, 1, 2); err == nil {
 		t.Fatal("ValidatePackedInt64Count unpacked over limit should fail")
+	}
+}
+
+func TestEnvelopeRejectsAggregateInboundStats(t *testing.T) {
+	limits := DefaultEnvelopeLimits
+	limits.MaxSnapshotClients = 3
+	first := &Inbound{Id: 1, ClientStats: []*ClientTraffic{{}, {}}}
+	second := &Inbound{Id: 2, ClientStats: []*ClientTraffic{{}, {}}}
+	testCases := map[string]*Envelope{
+		"list": {Obj: &Envelope_Inbounds{Inbounds: &InboundList{Items: []*Inbound{first, second}}}},
+		"snapshot": {Obj: &Envelope_TrafficSnapshot{TrafficSnapshot: &NodeTrafficSnapshotV1{
+			Structure: &NodeSnapshotStructure{Inbounds: []*Inbound{first, second}},
+		}}},
+		"singular": {Obj: &Envelope_Inbound{Inbound: &Inbound{ClientStats: []*ClientTraffic{{}, {}, {}, {}}}}},
+	}
+	for name, env := range testCases {
+		t.Run(name, func(t *testing.T) {
+			raw, err := proto.Marshal(env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = UnmarshalEnvelopeBounded(raw, limits); !errors.Is(err, ErrListTooLong) {
+				t.Fatalf("over-limit aggregate: %v", err)
+			}
+		})
+	}
+}
+
+func TestEnvelopeSnapshotDiscardsNestedTrafficBeforeAllocation(t *testing.T) {
+	limits := DefaultEnvelopeLimits
+	limits.MaxSnapshotClients = 128
+	rawWithStats := func(n int) []byte {
+		t.Helper()
+		stats := make([]*ClientTraffic, n)
+		for i := range stats {
+			stats[i] = &ClientTraffic{Email: "legacy@example.test"}
+		}
+		env := &Envelope{Success: true, Obj: &Envelope_TrafficSnapshot{TrafficSnapshot: &NodeTrafficSnapshotV1{
+			Structure: &NodeSnapshotStructure{Inbounds: []*Inbound{
+				{Id: 1, ClientStats: stats, ClientStatsPresent: true},
+			}},
+			Clients: []*NodeClientTraffic{{Id: 2, Up: 9007199254740993}},
+		}}}
+		raw, err := proto.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	measure := func(raw []byte) float64 {
+		return testing.AllocsPerRun(5, func() {
+			env, err := UnmarshalEnvelopeBounded(raw, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := env.GetTrafficSnapshot()
+			if snapshot.Structure.Inbounds[0].Id != 1 || snapshot.Clients[0].Up != 9007199254740993 ||
+				snapshot.Structure.Inbounds[0].ClientStats != nil || snapshot.Structure.Inbounds[0].ClientStatsPresent {
+				t.Fatal("wire decoder materialized redundant statistics or lost canonical data")
+			}
+		})
+	}
+	small, large := measure(rawWithStats(1)), measure(rawWithStats(128))
+	if large > small+2 {
+		t.Fatalf("allocations grew with ignored statistics: small=%g large=%g", small, large)
+	}
+}
+
+func TestEnvelopeNestedCollectionBudgets(t *testing.T) {
+	limits := DefaultEnvelopeLimits
+	limits.MaxMapValues = 3
+	marshal := func(msg proto.Message) []byte {
+		t.Helper()
+		body, err := proto.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for name, obj := range map[string]*Envelope{
+		"host groups": {Obj: &Envelope_HostGroups{HostGroups: &HostGroupList{Items: []*HostGroup{
+			{Hosts: []string{"a", "b"}}, {InboundIds: []int64{1, 2}},
+		}}}},
+		"client apply": {Obj: &Envelope_ClientApply{ClientApply: &ClientNodeApplyResponse{
+			NodeResults: []*ClientNodeApplyOutcome{{}, {}, {}, {}},
+		}}},
+		"status metrics": {Obj: &Envelope_ServerStatus{ServerStatus: &ServerStatusResponse{Status: &ServerStatus{
+			UnavailableMetrics: []string{"a", "b"}, Loads: []float64{1, 2},
+		}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := UnmarshalEnvelopeBounded(marshal(obj), limits); !errors.Is(err, ErrListTooLong) {
+				t.Fatalf("aggregate collection error = %v", err)
+			}
+		})
+	}
+	client := &ClientUpdateRequest{Client: &Client{
+		AllowedIps:        &StringList{Values: []string{"a"}},
+		WireguardDevices:  &WireguardDeviceList{Items: []*WireguardDevice{{AllowedIps: []string{"b"}}}},
+		ClientHostRuleIds: &Int64List{Values: []int64{1}},
+	}}
+	raw := marshal(client)
+	if err := ValidateClientRequestBounds(raw, 4); err != nil {
+		t.Fatalf("request at limit: %v", err)
+	}
+	if err := ValidateClientRequestBounds(raw, 3); !errors.Is(err, ErrListTooLong) {
+		t.Fatalf("request over limit: %v", err)
+	}
+	proof := &InboundMovePeerRequest{
+		Stage:  []byte("opaque stage bytes"),
+		Rebind: &InboundMoveRebindProof{Required: []string{"first", "second"}},
+	}
+	if err := ValidateMoveRebindBounds(marshal(proof), 2); err != nil {
+		t.Fatalf("move proof at limit: %v", err)
+	}
+	if err := ValidateMoveRebindBounds(marshal(proof), 1); !errors.Is(err, ErrListTooLong) {
+		t.Fatalf("move proof over limit: %v", err)
+	}
+}
+
+func TestEnvelopeRejectsDuplicateCollectionContainers(t *testing.T) {
+	limits := DefaultEnvelopeLimits
+	limits.MaxSnapshotClients = 1
+	list, err := proto.Marshal(&Envelope{Obj: &Envelope_Inbounds{Inbounds: &InboundList{Items: []*Inbound{{Id: 1}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UnmarshalEnvelopeBounded(append(list, list...), limits); !errors.Is(err, errDuplicateContainer) {
+		t.Fatalf("duplicate envelope object: %v", err)
+	}
+	structure, err := proto.Marshal(&NodeSnapshotStructure{Attachments: []*NodeSnapshotAttachment{{InboundId: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot []byte
+	for range 2 {
+		snapshot = protowire.AppendTag(snapshot, 4, protowire.BytesType)
+		snapshot = protowire.AppendBytes(snapshot, structure)
+	}
+	envelope := protowire.AppendTag(nil, 10, protowire.BytesType)
+	envelope = protowire.AppendBytes(envelope, snapshot)
+	if _, err := UnmarshalEnvelopeBounded(envelope, limits); !errors.Is(err, errDuplicateContainer) {
+		t.Fatalf("duplicate snapshot structure: %v", err)
 	}
 }
