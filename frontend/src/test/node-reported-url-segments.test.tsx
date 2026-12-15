@@ -33,7 +33,11 @@ describe('node-reported values stay one URL path segment', () => {
       clientStats: [{ email: hostile, enable: true, up: 1, down: 1, total: 0, expiryTime: 0 }],
     });
 
-    render(<InboundInfoModal open onClose={() => {}} dbInbound={dbInbound} ipLimitEnable />);
+    render(
+      <QueryClientProvider client={makeTestQueryClient()}>
+        <InboundInfoModal open onClose={() => {}} dbInbound={dbInbound} ipLimitEnable />
+      </QueryClientProvider>,
+    );
 
     await waitFor(() => {
       expect(post).toHaveBeenCalledWith(`/panel/api/clients/ips/${encoded}`, undefined, {

@@ -2,13 +2,17 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Divider, Modal, Space, Spin, Tabs, Tag, Tooltip } from 'antd';
 import { CopyOutlined, SyncOutlined, DeleteOutlined, DownloadOutlined } from '@ant-design/icons';
+import { useQuery } from '@tanstack/react-query';
 
 import { HttpUtil, IntlUtil, SizeFormatter, ColorUtils } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { Protocols } from '@/schemas/primitives';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
-import { genAllLinks, wireguardServerPublicKey } from '@/lib/xray/inbound-link';
+import { keys } from '@/api/queryKeys';
+import { fetchClientInboundLinks } from '@/api/shareLinks';
+import { wireguardServerPublicKey } from '@/lib/xray/inbound-link';
+import { parseLinkParts } from '@/lib/xray/link-label';
 import { infoLinkInput, tunnelInfoOutputs } from './peerLinks';
 
 import {
@@ -49,7 +53,6 @@ export default function InboundInfoModal({
   const [inbound, setInbound] = useState<InboundInfo | null>(null);
   const [clientSettings, setClientSettings] = useState<ClientSetting | null>(null);
   const [clientStats, setClientStats] = useState<ClientStats | null>(null);
-  const [links, setLinks] = useState<{ remark?: string; link: string }[]>([]);
   const [peerConfigs, setPeerConfigs] = useState<string[][]>([]);
   const [peerLinks, setPeerLinks] = useState<string[][]>([]);
   const [subLink, setSubLink] = useState('');
@@ -161,14 +164,6 @@ export default function InboundInfoModal({
     const outputs = tunnelInfoOutputs(input);
     setPeerConfigs(outputs.configs);
     setPeerLinks(outputs.links);
-    setLinks(
-      input && !tunnel
-        ? genAllLinks({
-            ...input,
-            client: (clientSet ?? {}) as Parameters<typeof genAllLinks>[0]['client'],
-          })
-        : [],
-    );
 
     if (clientSet?.subId) {
       setSubLink((subSettings?.subURI || '') + clientSet.subId);
@@ -193,6 +188,18 @@ export default function InboundInfoModal({
     });
     return () => controller.abort();
   }, [open, ipLimitEnable, clientSettings?.limitIp, loadClientIps]);
+
+  const linkEmail = clientSettings?.email ?? '';
+  const linkInboundId = dbInbound?.id ?? 0;
+  const linksQuery = useQuery({
+    queryKey: [...keys.inbounds.root(), 'links', linkInboundId, linkEmail],
+    queryFn: ({ signal }) => fetchClientInboundLinks(linkEmail, linkInboundId, signal),
+    enabled: open && !!linkEmail && linkInboundId > 0 && hasShareLink(dbInbound?.protocol ?? ''),
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const links = linksQuery.data ?? [];
 
   // The expiry tag colours against the current time; a state-backed clock keeps
   // render pure and still refreshes the tag while the modal stays open.
@@ -495,17 +502,17 @@ export default function InboundInfoModal({
           {links.map((link, idx) => (
             <div key={idx} className="link-panel">
               <div className="link-panel-header">
-                <Tag color="green">{link.remark || `Link ${idx + 1}`}</Tag>
+                <Tag color="green">{parseLinkParts(link)?.remark || `Link ${idx + 1}`}</Tag>
                 <Tooltip title={t('copy')}>
                   <Button
                     size="small"
                     icon={<CopyOutlined aria-hidden />}
                     aria-label={t('copy')}
-                    onClick={() => copyText(link.link, t)}
+                    onClick={() => copyText(link, t)}
                   />
                 </Tooltip>
               </div>
-              <code className="link-panel-text">{link.link}</code>
+              <code className="link-panel-text">{link}</code>
             </div>
           ))}
         </>

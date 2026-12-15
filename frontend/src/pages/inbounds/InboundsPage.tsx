@@ -27,8 +27,9 @@ import { HttpUtil, SizeFormatter, RandomUtil } from '@/utils';
 import { buildClonePayload } from '@/lib/xray/inbound-clone';
 import { NODE_ELIGIBLE_PROTOCOLS } from '@/lib/xray/node-protocols';
 import {
+  genAmneziaWGConfigs,
   genAmneziaWGLinks,
-  genInboundLinks,
+  genWireguardConfigs,
   genWireguardLinks,
   preferPublicHost,
 } from '@/lib/xray/inbound-link';
@@ -39,6 +40,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import { fetchInboundDetail } from '@/api/inboundInfo';
+import { fetchInboundLinks } from '@/api/shareLinks';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import { useHostsQuery } from '@/api/queries/useHostsQuery';
 import { hostLinksClosed, withHostEndpoints } from '@/lib/hosts/host-link';
@@ -328,17 +330,20 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
   );
 
   const exportInboundLinks = useCallback(
-    (dbInbound: DBInbound, master: DBInbound | null) => {
-      const projected = master ? projectChildThroughMaster(dbInbound, master) : dbInbound;
+    async (dbInbound: DBInbound) => {
+      const title = t('pages.inbounds.exportLinksTitle');
+      const fileName = dbInbound.remark || 'inbound';
+      const isAmneziaWG = dbInbound.protocol === Protocols.AMNEZIAWG;
+      if (!dbInbound.isWireguard && !isAmneziaWG) {
+        const links = await fetchInboundLinks(dbInbound.id).catch(() => null);
+        if (links) openText({ title, content: links.join('\r\n'), fileName });
+        return;
+      }
       const hostOverride = hostOverrideFor(dbInbound);
       const fallbackHostname = preferPublicHost(window.location.hostname, subSettings.publicHost);
-      const baseInbound = inboundFromDb(projected);
+      const baseInbound = inboundFromDb(dbInbound);
       if (hostLinksClosed(baseInbound, dbInbound.id, hosts)) {
-        openText({
-          title: t('pages.inbounds.exportLinksTitle'),
-          content: '',
-          fileName: projected.remark || 'inbound',
-        });
+        openText({ title, content: '', fileName });
         return;
       }
       const genInput = {
@@ -349,38 +354,22 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
           hostOverride,
           fallbackHostname,
         ),
-        remark: projected.remark,
+        remark: dbInbound.remark,
         hostOverride,
         fallbackHostname,
       };
-      const content = genInboundLinks(genInput);
-      const tabs: TextModalTab[] | undefined = projected.isWireguard
-        ? [
-            { key: 'config', label: t('pages.clients.config'), content },
-            {
-              key: 'links',
-              label: t('pages.clients.tabLinks'),
-              content: genWireguardLinks(genInput),
-            },
-          ]
-        : projected.protocol === Protocols.AMNEZIAWG
-          ? [
-              { key: 'config', label: t('pages.clients.config'), content },
-              {
-                key: 'links',
-                label: t('pages.clients.tabLinks'),
-                content: genAmneziaWGLinks(genInput),
-              },
-            ]
-          : undefined;
-      openText({
-        title: t('pages.inbounds.exportLinksTitle'),
-        content,
-        fileName: projected.remark || 'inbound',
-        tabs,
-      });
+      const content = isAmneziaWG ? genAmneziaWGConfigs(genInput) : genWireguardConfigs(genInput);
+      const tabs: TextModalTab[] = [
+        { key: 'config', label: t('pages.clients.config'), content },
+        {
+          key: 'links',
+          label: t('pages.clients.tabLinks'),
+          content: isAmneziaWG ? genAmneziaWGLinks(genInput) : genWireguardLinks(genInput),
+        },
+      ];
+      openText({ title, content, fileName, tabs });
     },
-    [projectChildThroughMaster, hostOverrideFor, hosts, subSettings.publicHost, openText, t],
+    [hostOverrideFor, hosts, subSettings.publicHost, openText, t],
   );
 
   const exportInboundClipboard = useCallback(
@@ -696,7 +685,7 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
         target = hydrated;
       }
       let master: DBInbound | null = null;
-      if (needsHosts) {
+      if (key === 'showInfo') {
         try {
           master = await resolveFallbackMaster(target);
         } catch {
@@ -719,7 +708,7 @@ export default function InboundsPage({ summaryMode = false }: { summaryMode?: bo
           });
           break;
         case 'export':
-          exportInboundLinks(target, master);
+          await exportInboundLinks(target);
           break;
         case 'subs':
           exportInboundSubs(target);
