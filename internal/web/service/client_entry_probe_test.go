@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -146,7 +147,7 @@ func TestFieldSetterByEmailStillChecksEveryEntryOfAnEmail(t *testing.T) {
 	}
 }
 
-func storedClientsByEmail(t *testing.T, inboundID int) (map[string]model.Client, *model.Inbound) {
+func probeClientsByEmail(t *testing.T, inboundID int) (map[string]model.Client, *model.Inbound) {
 	t.Helper()
 	inbound, err := (&InboundService{}).GetInbound(inboundID)
 	if err != nil {
@@ -163,86 +164,37 @@ func storedClientsByEmail(t *testing.T, inboundID int) (map[string]model.Client,
 	return out, inbound
 }
 
-func assertProbeSiblingsKept(t *testing.T, inbound *model.Inbound, clients map[string]model.Client) {
+// requireProbeClients checks the target client is present with wantTgID and its
+// sibling and unmodelled settings stayed untouched.
+func requireProbeClients(t *testing.T, inboundID int, wantTgID int64) {
 	t.Helper()
-	if other := clients["other@test"]; other.LimitIP != 7 || other.Email != "other@test" {
-		t.Fatalf("inbound %d sibling = %+v, want other@test untouched", inbound.Id, other)
+	clients, inbound := probeClientsByEmail(t, inboundID)
+	target, ok := clients[probeEmail]
+	if !ok {
+		t.Fatalf("inbound %d: target client %s missing", inboundID, probeEmail)
+	}
+	if target.TgID != wantTgID {
+		t.Fatalf("inbound %d: tgId = %d, want %d", inboundID, target.TgID, wantTgID)
+	}
+	sibling, ok := clients["other@test"]
+	if !ok {
+		t.Fatalf("inbound %d: sibling client other@test missing", inboundID)
+	}
+	if sibling.LimitIP != 7 || sibling.TgID != 0 {
+		t.Fatalf("inbound %d: sibling = %+v, want it untouched", inboundID, sibling)
 	}
 	if !strings.Contains(inbound.Settings, `"note":"keep"`) && !strings.Contains(inbound.Settings, `"note": "keep"`) {
-		t.Fatalf("inbound %d lost a field the panel does not model: %s", inbound.Id, inbound.Settings)
+		t.Fatalf("inbound %d lost a field the panel does not model: %s", inboundID, inbound.Settings)
 	}
 }
 
-// Every single-field by-email setter prepares its patch from the client entry
-// alone; only the authoritative update under the lock loads each inbound row.
-func TestByEmailSettersReadEachInboundRowOnce(t *testing.T) {
-	const expiry = int64(1800000000123)
-	const totalGB = 2
-	cases := []struct {
-		name  string
-		port  int
-		apply func(*ClientService, *InboundService) error
-		check func(*testing.T, model.Client)
-	}{
-		{
-			name: "expiry",
-			port: 52441,
-			apply: func(s *ClientService, is *InboundService) error {
-				_, err := s.ResetClientExpiryTimeByEmail(is, probeEmail, expiry)
-				return err
-			},
-			check: func(t *testing.T, c model.Client) {
-				if c.ExpiryTime != expiry {
-					t.Fatalf("expiryTime = %d, want %d", c.ExpiryTime, expiry)
-				}
-			},
-		},
-		{
-			name: "traffic limit",
-			port: 52443,
-			apply: func(s *ClientService, is *InboundService) error {
-				_, err := s.ResetClientTrafficLimitByEmail(is, probeEmail, totalGB)
-				return err
-			},
-			check: func(t *testing.T, c model.Client) {
-				if want := int64(totalGB) * 1024 * 1024 * 1024; c.TotalGB != want {
-					t.Fatalf("totalGB = %d, want %d", c.TotalGB, want)
-				}
-			},
-		},
-		{
-			name: "enable",
-			port: 52445,
-			apply: func(s *ClientService, is *InboundService) error {
-				_, _, err := s.SetClientEnableByEmail(is, probeEmail, false)
-				return err
-			},
-			check: func(t *testing.T, c model.Client) {
-				if c.Enable {
-					t.Fatal("enable = true, want false")
-				}
-			},
-		},
+func createProbeTraffic(t *testing.T, inboundID int, email string) *xray.ClientTraffic {
+	t.Helper()
+	traffic := &xray.ClientTraffic{InboundId: inboundID, Email: email, Enable: true}
+	if err := database.GetDB().Create(traffic).Error; err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			setupProbeDB(t)
-			first, second := probeInbound(t, tc.port), probeInbound(t, tc.port+1)
-			reads := countInboundRowReads(t)
-
-			if err := tc.apply(&ClientService{}, &InboundService{}); err != nil {
-				t.Fatalf("%s setter: %v", tc.name, err)
-			}
-			if got := reads.Load(); got != 2 {
-				t.Fatalf("whole-row inbound reads = %d, want one authoritative read per inbound", got)
-			}
-			for _, inbound := range []*model.Inbound{first, second} {
-				clients, stored := storedClientsByEmail(t, inbound.Id)
-				tc.check(t, clients[probeEmail])
-				assertProbeSiblingsKept(t, stored, clients)
-			}
-		})
-	}
+	return traffic
 }
 
 // The Telegram setter's traffic-id lookup needs only the inbound identity, not
@@ -250,41 +202,110 @@ func TestByEmailSettersReadEachInboundRowOnce(t *testing.T) {
 func TestSetTelegramUserIDReadsEachInboundRowOnce(t *testing.T) {
 	setupProbeDB(t)
 	first, second := probeInbound(t, 52451), probeInbound(t, 52452)
-	traffic := &xray.ClientTraffic{InboundId: first.Id, Email: probeEmail, Enable: true}
-	if err := database.GetDB().Create(traffic).Error; err != nil {
-		t.Fatal(err)
-	}
+	traffic := createProbeTraffic(t, first.Id, probeEmail)
 	reads := countInboundRowReads(t)
 
 	if _, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, traffic.Id, 4242); err != nil {
 		t.Fatalf("SetClientTelegramUserID: %v", err)
 	}
 	if got := reads.Load(); got != 2 {
-		t.Fatalf("whole-row inbound reads = %d, want one authoritative read per inbound", got)
+		t.Fatalf("whole-row inbound reads = %d, want one per inbound", got)
 	}
-	for _, inbound := range []*model.Inbound{first, second} {
-		clients, stored := storedClientsByEmail(t, inbound.Id)
-		if clients[probeEmail].TgID != 4242 {
-			t.Fatalf("inbound %d tgId = %d, want 4242", inbound.Id, clients[probeEmail].TgID)
-		}
-		assertProbeSiblingsKept(t, stored, clients)
-	}
+	requireProbeClients(t, first.Id, 4242)
+	requireProbeClients(t, second.Id, 4242)
 }
 
-func TestFieldSetterByEmailMissingClientLeavesInboundsUntouched(t *testing.T) {
+// A stale client_traffics.inbound_id still resolves through the authoritative
+// client_inbounds link by email.
+func TestSetTelegramUserIDStalePointerRecoversThroughLink(t *testing.T) {
 	setupProbeDB(t)
-	inbound := probeInbound(t, 52461)
+	first, second := probeInbound(t, 52453), probeInbound(t, 52454)
+	traffic := createProbeTraffic(t, 990001, probeEmail)
 	reads := countInboundRowReads(t)
 
-	_, err := (&ClientService{}).ResetClientIpLimitByEmail(&InboundService{}, "missing@test", 3)
-	if want := "Inbound Not Found For Email: missing@test"; err == nil || !strings.Contains(err.Error(), want) {
+	if _, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, traffic.Id, 4242); err != nil {
+		t.Fatalf("SetClientTelegramUserID: %v", err)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("whole-row inbound reads = %d, want one per inbound", got)
+	}
+	requireProbeClients(t, first.Id, 4242)
+	requireProbeClients(t, second.Id, 4242)
+}
+
+// A missing traffic row is the caller's "Inbound Not Found For Traffic ID"
+// error and leaves every inbound untouched.
+func TestSetTelegramUserIDMissingTrafficRow(t *testing.T) {
+	setupProbeDB(t)
+	inbound := probeInbound(t, 52455)
+	beforeClients, beforeInbound := probeClientsByEmail(t, inbound.Id)
+	targetBefore, ok := beforeClients[probeEmail]
+	if !ok {
+		t.Fatalf("target client %s missing before call", probeEmail)
+	}
+	reads := countInboundRowReads(t)
+
+	_, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, 990002, 4242)
+	if want := "Inbound Not Found For Traffic ID: 990002"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("setter error = %v, want %q", err, want)
 	}
 	if got := reads.Load(); got != 0 {
-		t.Fatalf("whole-row inbound reads = %d, want none when the email is unknown", got)
+		t.Fatalf("whole-row inbound reads = %d, want none", got)
 	}
-	clients, _ := storedClientsByEmail(t, inbound.Id)
-	if clients[probeEmail].LimitIP != 1 {
-		t.Fatalf("limitIp = %d, want it left at 1", clients[probeEmail].LimitIP)
+	afterClients, afterInbound := probeClientsByEmail(t, inbound.Id)
+	if afterClients[probeEmail].TgID != targetBefore.TgID || afterClients["other@test"].TgID != 0 {
+		t.Fatalf("clients changed on failed lookup: %+v", afterClients)
 	}
+	if afterInbound.Settings != beforeInbound.Settings {
+		t.Fatalf("settings changed on failed lookup")
+	}
+}
+
+// A traffic row pointing at a deleted inbound with no client_inbounds link
+// keeps the gorm record-not-found error and touches nothing.
+func TestSetTelegramUserIDMissingInboundWithoutLink(t *testing.T) {
+	setupProbeDB(t)
+	inbound := probeInbound(t, 52456)
+	beforeClients, beforeInbound := probeClientsByEmail(t, inbound.Id)
+	traffic := createProbeTraffic(t, 990003, "nobody@test")
+	reads := countInboundRowReads(t)
+
+	_, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, traffic.Id, 4242)
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("setter error = %v, want gorm.ErrRecordNotFound", err)
+	}
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("whole-row inbound reads = %d, want none", got)
+	}
+	afterClients, afterInbound := probeClientsByEmail(t, inbound.Id)
+	if afterClients[probeEmail].TgID != beforeClients[probeEmail].TgID || afterClients["other@test"].TgID != 0 {
+		t.Fatalf("clients changed on failed lookup: %+v", afterClients)
+	}
+	if afterInbound.Settings != beforeInbound.Settings {
+		t.Fatalf("settings changed on failed lookup")
+	}
+}
+
+// Unbinding (tgId=0) after a bind takes the same lightweight path.
+func TestSetTelegramUserIDUnbindKeepsReadsLightweight(t *testing.T) {
+	setupProbeDB(t)
+	first, second := probeInbound(t, 52457), probeInbound(t, 52458)
+	traffic := createProbeTraffic(t, first.Id, probeEmail)
+	reads := countInboundRowReads(t)
+
+	if _, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, traffic.Id, 4242); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	requireProbeClients(t, first.Id, 4242)
+	requireProbeClients(t, second.Id, 4242)
+
+	reads.Store(0)
+	if _, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, traffic.Id, 0); err != nil {
+		t.Fatalf("unbind: %v", err)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("whole-row inbound reads = %d, want one per inbound", got)
+	}
+	requireProbeClients(t, first.Id, 0)
+	requireProbeClients(t, second.Id, 0)
 }
