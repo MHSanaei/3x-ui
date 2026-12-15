@@ -122,7 +122,7 @@ still exists more than once:
 
 A change that touches one side of a pair and not the other is how they drift
 apart. `frontend/src/test/golden/fixtures/share-link/` pins the Go output and
-the remaining TS WireGuard output to the same expected links.
+the remaining TS WireGuard and AmneziaWG output to the same expected links.
 
 AmneziaWG's 3.1 obfuscation parameters are a second such pair: generated in Go by
 `GenerateObfuscation31` (`internal/amneziawg/params.go`) and in TS by

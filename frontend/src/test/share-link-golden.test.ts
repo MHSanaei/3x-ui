@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 
-import { genWireguardPeerLinks } from '@/lib/xray/inbound-link';
+import { genAmneziaWGPeerLinks, genWireguardPeerLinks } from '@/lib/xray/inbound-link';
 import { type DbInboundLike, inboundFromDb } from '@/lib/xray/inbound-from-db';
 
 interface ShareLinkGolden {
@@ -12,7 +12,8 @@ interface ShareLinkGolden {
 }
 
 // internal/sub/share_link_golden_test.go runs every fixture through the subscription
-// generator; the panel still builds WireGuard peer links itself, so those must agree.
+// generator; the panel still builds WireGuard and AmneziaWG peer links itself, so those
+// must agree.
 const fixtures = import.meta.glob<ShareLinkGolden>('./golden/fixtures/share-link/*.json', {
   eager: true,
   import: 'default',
@@ -33,6 +34,7 @@ function parseParam(key: string, value: string): unknown {
 // The remark is left out: the subscription renders it from a template, the panel from
 // the inbound remark. Mirrors canonicalShareLink in the Go test.
 function canonicalShareLink(link: string): Record<string, unknown> {
+  if (link.startsWith('vpn://')) return canonicalAmneziaWGLink(link.slice('vpn://'.length));
   const url = new URL(link);
   const params: Record<string, unknown> = {};
   for (const key of new Set(url.searchParams.keys())) {
@@ -51,22 +53,44 @@ function canonicalShareLink(link: string): Record<string, unknown> {
   };
 }
 
-function panelLinks(fixture: ShareLinkGolden): string[] {
-  const inbound = inboundFromDb(fixture.inbound);
-  if (inbound.protocol !== 'wireguard') return [];
-  const peer = (inbound.settings.clients ?? []).findIndex((c) => c.email === fixture.email);
-  const host = { hostOverride: fixture.address, fallbackHostname: fixture.address };
-  return genWireguardPeerLinks({ inbound, ...host })[peer] ?? [];
+// AmneziaWG carries the client .conf; blank lines and the "# remark" comment are dropped.
+function canonicalAmneziaWGLink(body: string): Record<string, unknown> {
+  const binary = atob(body.replace(/-/g, '+').replace(/_/g, '/'));
+  const conf = new TextDecoder()
+    .decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)))
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#'));
+  return { scheme: 'vpn', conf };
 }
 
-describe('WireGuard peer links agree with the subscription generator', () => {
+const TUNNEL_PROTOCOLS = ['wireguard', 'amneziawg'];
+
+function panelLinks(fixture: ShareLinkGolden): string[] {
+  const inbound = inboundFromDb(fixture.inbound);
+  const host = { hostOverride: fixture.address, fallbackHostname: fixture.address };
+  const peerOf = (clients: { email: string }[] = []) =>
+    clients.findIndex((c) => c.email === fixture.email);
+  switch (inbound.protocol) {
+    case 'wireguard':
+      return genWireguardPeerLinks({ inbound, ...host })[peerOf(inbound.settings.clients)] ?? [];
+    case 'amneziawg':
+      return genAmneziaWGPeerLinks({ inbound, ...host })[peerOf(inbound.settings.clients)] ?? [];
+    default:
+      return [];
+  }
+}
+
+describe('WireGuard and AmneziaWG peer links agree with the subscription generator', () => {
   const entries = Object.entries(fixtures)
-    .filter(([, fixture]) => fixture.inbound.protocol === 'wireguard')
+    .filter(([, fixture]) => TUNNEL_PROTOCOLS.includes(fixture.inbound.protocol))
     .sort(([a], [b]) => a.localeCompare(b));
-  expect(
-    entries.length,
-    'expected a WireGuard fixture under golden/fixtures/share-link',
-  ).toBeGreaterThan(0);
+  for (const protocol of TUNNEL_PROTOCOLS) {
+    expect(
+      entries.some(([, fixture]) => fixture.inbound.protocol === protocol),
+      `expected a ${protocol} fixture under golden/fixtures/share-link`,
+    ).toBe(true);
+  }
 
   for (const [path, fixture] of entries) {
     it(fixtureName(path), () => {

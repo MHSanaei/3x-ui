@@ -30,8 +30,9 @@ type shareLinkGolden struct {
 	Links   []any  `json:"links"`
 }
 
-// share-link-golden.test.ts runs the WireGuard fixtures through the panel's own peer-link
-// builder in frontend/src/lib/xray/inbound-link.ts; the panel shows every other link from here.
+// share-link-golden.test.ts runs the WireGuard and AmneziaWG fixtures through the panel's own
+// peer-link builders in frontend/src/lib/xray/inbound-link.ts; the panel shows every other
+// link from here.
 func TestShareLinkGoldenFixtures(t *testing.T) {
 	dir := filepath.Join("..", "..", "frontend", "src", "test", "golden", "fixtures", "share-link")
 	entries, err := os.ReadDir(dir)
@@ -108,6 +109,21 @@ func canonicalShareLink(t *testing.T, link string) map[string]any {
 			}
 		}
 		return map[string]any{"scheme": "vmess", "json": obj}
+	}
+	if body, ok := strings.CutPrefix(link, "vpn://"); ok {
+		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(body, "="))
+		if err != nil {
+			t.Fatalf("vpn body: %v", err)
+		}
+		// AmneziaWG carries the client .conf; blank lines and the "# remark" comment are dropped.
+		conf := []any{}
+		for line := range strings.SplitSeq(string(decoded), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" && !strings.HasPrefix(line, "#") {
+				conf = append(conf, line)
+			}
+		}
+		return map[string]any{"scheme": "vpn", "conf": conf}
 	}
 	u, err := url.Parse(link)
 	if err != nil {
