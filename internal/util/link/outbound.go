@@ -885,9 +885,9 @@ func amneziaWGOutboundFromConf(conf, fallbackTag string) (*ParseResult, error) {
 				settings["dns"] = dns[0]
 			}
 		case "randomtrailers":
-			settings["randomTrailers"] = strings.EqualFold(v, "on")
+			settings["randomTrailers"] = awgConfBool(v)
 		case "disablecookies":
-			settings["disableCookies"] = strings.EqualFold(v, "on")
+			settings["disableCookies"] = awgConfBool(v)
 		case "publickey":
 			peer["publicKey"] = v
 		case "presharedkey":
@@ -915,6 +915,15 @@ func amneziaWGOutboundFromConf(conf, fallbackTag string) (*ParseResult, error) {
 	// The private key tells apart clients of one server, as in the WireGuard identity.
 	identity := fmt.Sprintf("amneziawg:%s:%s@%s", settings["secretKey"], peer["publicKey"], peer["endpoint"])
 	return &ParseResult{Outbound: ob, Identity: identity}, nil
+}
+
+// awgConfBool reads a .conf boolean as awg-tools' parse_bool does: "on"/"off" in any case, or
+// a decimal number that is on when non-zero. Values parse_bool refuses stay off.
+func awgConfBool(v string) bool {
+	if strings.EqualFold(v, "on") {
+		return true
+	}
+	return v != "" && strings.Trim(v, "0123456789") == "" && strings.Trim(v, "0") != ""
 }
 
 // --- helpers ---

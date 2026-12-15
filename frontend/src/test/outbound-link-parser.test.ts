@@ -1337,6 +1337,27 @@ describe('parseOutboundLink — AmneziaWG vpn://', () => {
     expect(out).toMatchObject({ settings: { peers: [{ keepAlive: 20 }] } });
   });
 
+  // awg-tools' parse_bool also reads a number, non-zero as on; both sides must agree on
+  // RandomTrailers, so "1" imported as off left the outbound unable to talk to its server.
+  it.each([
+    ['on', true],
+    ['ON', true],
+    ['1', true],
+    ['7', true],
+    ['off', false],
+    ['Off', false],
+    ['0', false],
+    ['000', false],
+    ['true', false],
+  ])('reads RandomTrailers/DisableCookies = %s like awg-tools', async (value, want) => {
+    const c = conf.replace(
+      'DisableCookies = on',
+      `RandomTrailers = ${value}\nDisableCookies = ${value}`,
+    );
+    const out = await parseOutboundLink(`vpn://${b64url(new TextEncoder().encode(c))}`);
+    expect(out).toMatchObject({ settings: { randomTrailers: want, disableCookies: want } });
+  });
+
   it('rejects a key that inflates past 1 MiB', async () => {
     const link = await amneziaVPNKey({
       description: 'a'.repeat(1_100_000),
