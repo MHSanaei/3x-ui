@@ -53,8 +53,10 @@ the comment.
   links, subscription/Clash YAML, mtg-multi TOML, AmneziaWG obfuscation
   parameters — that a downstream client would reject or read differently, or
   that makes two independent implementations of the same output diverge: the
-  three link implementations (Go `internal/util/link/` + `internal/sub/`, TS
-  `frontend/src/lib/xray/`, TS `docs/lib/xray/`), and the AmneziaWG 3.1
+  link code that still exists twice (WireGuard/AmneziaWG peer links and configs
+  in `internal/sub/` versus `frontend/src/lib/xray/inbound-link.ts`; link
+  import in `internal/util/link/` versus `frontend/src/lib/xray/outbound-link-parser.ts`;
+  the docs site's `docs/lib/xray/`), and the AmneziaWG 3.1
   generator in Go (`internal/amneziawg/params.go`) versus TS
   (`frontend/src/lib/xray/amneziawg-obfuscation.ts`).
 - Any edit to `.github/workflows/`: this repository runs workflows with
@@ -85,8 +87,9 @@ the comment.
 - No second copy of logic the repository already has. A parse, guard,
   formatter or type the change writes afresh usually exists in
   `internal/util/`, in the service it sits in, or in `frontend/src/lib/` —
-  grep for the behaviour, not the name. Two copies drift apart; the three link
-  implementations are what that costs. Rate it by what the drift would break.
+  grep for the behaviour, not the name. Two copies drift apart; the panel's
+  own share-link generator, retired after drifting from the subscription one,
+  is what that costs. Rate it by what the drift would break.
 
 ## Try to break it
 

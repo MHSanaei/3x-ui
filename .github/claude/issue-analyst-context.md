@@ -105,18 +105,24 @@ question it already answers.
   A test must FAIL without its fix; one that passes either way certifies
   nothing and then gets cited as proof the fix works.
 
-## The three link implementations
+## The link implementations
 
-Link and subscription generation is implemented three times, independently:
+Share links are rendered by the subscription engine in `internal/sub/`; the
+panel UI shows that output through `/panel/api/clients/subLinks/:subId`,
+`/panel/api/clients/links/:email` and `/panel/api/inbounds/allLinks`. What
+still exists more than once:
 
-| language | path | what it feeds |
+| language | path | what it does |
 | --- | --- | --- |
-| Go | `internal/util/link/`, `internal/sub/` | what the panel serves |
-| TS | `frontend/src/lib/xray/` | what the panel UI shows |
+| Go | `internal/sub/` | every share link and subscription the panel serves or shows |
+| TS | `frontend/src/lib/xray/inbound-link.ts` | WireGuard/AmneziaWG peer links and `.conf` files only |
+| Go | `internal/util/link/` | link import on the server |
+| TS | `frontend/src/lib/xray/outbound-link-parser.ts` | link import in the panel UI |
 | TS | `docs/lib/xray/` | what the docs site shows |
 
-A change to share-link or subscription output that touches one and not the
-others is how they drift apart.
+A change that touches one side of a pair and not the other is how they drift
+apart. `frontend/src/test/golden/fixtures/share-link/` pins the Go output and
+the remaining TS WireGuard output to the same expected links.
 
 AmneziaWG's 3.1 obfuscation parameters are a second such pair: generated in Go by
 `GenerateObfuscation31` (`internal/amneziawg/params.go`) and in TS by
