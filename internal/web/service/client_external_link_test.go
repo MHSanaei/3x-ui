@@ -120,7 +120,7 @@ func TestSetExternalLinksRejectsNegativeExpiry(t *testing.T) {
 	}
 }
 
-// The form checks only the scheme, so a broken body is caught here; nothing is replaced then.
+// A link with a known scheme but a broken body is refused before any saved row is replaced.
 func TestSetExternalLinksRefusesABrokenLinkBeforeReplacingAny(t *testing.T) {
 	setupBulkDB(t)
 	db := database.GetDB()
