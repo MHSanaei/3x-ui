@@ -1351,6 +1351,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "ssMethod": "",
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
+    "tlsServerName": "",
     "tuicServer": null,
     "wgClientAllowedIPs": "",
     "wgDns": "",

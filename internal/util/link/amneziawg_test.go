@@ -111,6 +111,38 @@ func TestParseAmneziaVPNLinkRangedKeepaliveKeepsLowerBound(t *testing.T) {
 	}
 }
 
+// awg-tools' parse_bool also reads a number, non-zero as on; both sides must agree on
+// RandomTrailers, so "1" imported as off left the outbound unable to talk to its server.
+func TestParseAmneziaVPNLinkReadsBooleansLikeAwgTools(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"on", true},
+		{"ON", true},
+		{"1", true},
+		{"7", true},
+		{"off", false},
+		{"Off", false},
+		{"0", false},
+		{"000", false},
+		{"true", false}, // parse_bool refuses it
+	}
+	for _, c := range cases {
+		t.Run(c.value, func(t *testing.T) {
+			conf := strings.Replace(awgConf, "DisableCookies = on", "RandomTrailers = "+c.value+"\nDisableCookies = "+c.value, 1)
+			res, err := ParseLink("vpn://" + base64.RawURLEncoding.EncodeToString([]byte(conf)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := res.Outbound["settings"].(map[string]any)
+			if settings["randomTrailers"] != c.want || settings["disableCookies"] != c.want {
+				t.Fatalf("randomTrailers/disableCookies = %v/%v, want %v", settings["randomTrailers"], settings["disableCookies"], c.want)
+			}
+		})
+	}
+}
+
 // Two clients of one server must keep distinct identities, or reordering them swaps tags.
 func TestParseAmneziaVPNLinkIdentityTellsClientsApart(t *testing.T) {
 	a, _ := ParseLink("vpn://" + base64.RawURLEncoding.EncodeToString([]byte(awgConf)))
