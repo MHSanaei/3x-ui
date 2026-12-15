@@ -1,4 +1,4 @@
-import type { AmneziawgServer } from '@/schemas/protocols/inbound/amneziawg';
+import { type AmneziawgServer, AmneziawgServerSchema } from '@/schemas/protocols/inbound/amneziawg';
 
 /*
  * Client-side AmneziaWG obfuscation generator; its 3.1 set mirrors the ranges and
@@ -150,10 +150,42 @@ const generateAwgObfuscation20 = (): AwgObfuscation => {
   };
 };
 
-/** The oldest client generation that reads every field set, so a saved inbound reopens on the
- * preset its clients need and Regenerate stays there. */
-export function awgClientVersion(o: Partial<AwgObfuscation>): AwgClientVersion {
-  const isSet = (v: string | undefined) => !!v && v.trim() !== '';
+const ObfuscationSchema = AmneziawgServerSchema.pick({
+  jc: true,
+  jmin: true,
+  jmax: true,
+  s1: true,
+  s2: true,
+  s3: true,
+  s4: true,
+  h1: true,
+  h2: true,
+  h3: true,
+  h4: true,
+  i1: true,
+  i2: true,
+  i3: true,
+  i4: true,
+  i5: true,
+  headerProtectionKey: true,
+  contentPaddingAddition: true,
+  rekeyAfterTime: true,
+  rekeyTimeout: true,
+  rejectAfterTime: true,
+  keepaliveTimeout: true,
+  maxHandshakeAttempts: true,
+  randomTrailers: true,
+  disableCookies: true,
+});
+
+/** The oldest client generation that reads every field the save would write: the draft goes through
+ * the same schema as the save, so a cleared S3/S4 counts as its default. */
+export function awgClientVersion(server: unknown): AwgClientVersion {
+  const parsed = ObfuscationSchema.safeParse(server ?? {});
+  // An invalid draft cannot be saved, so claim no compatibility with older clients.
+  if (!parsed.success) return '3.1';
+  const o = parsed.data;
+  const isSet = (v: string) => v.trim() !== '';
   const v3Lines = [
     o.headerProtectionKey,
     o.contentPaddingAddition,
@@ -164,9 +196,9 @@ export function awgClientVersion(o: Partial<AwgObfuscation>): AwgClientVersion {
     o.maxHandshakeAttempts,
   ];
   if (o.randomTrailers || o.disableCookies || v3Lines.some(isSet)) return '3.1';
-  const hRange = [o.h1, o.h2, o.h3, o.h4].some((h) => !!h?.includes('-'));
+  const hRange = [o.h1, o.h2, o.h3, o.h4].some((h) => h.includes('-'));
   const signature = [o.i1, o.i2, o.i3, o.i4, o.i5].some(isSet);
-  if (Number(o.s3) > 0 || Number(o.s4) > 0 || signature || hRange) return '2.0';
+  if (o.s3 > 0 || o.s4 > 0 || signature || hRange) return '2.0';
   return '1.0';
 }
 

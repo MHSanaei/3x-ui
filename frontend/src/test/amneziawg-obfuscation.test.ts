@@ -5,6 +5,8 @@ import {
   awgClientVersion,
   generateAwgObfuscation,
 } from '@/lib/xray/amneziawg-obfuscation';
+import { formValuesToWirePayload } from '@/lib/xray/inbound-form-adapter';
+import { InboundFormSchema } from '@/schemas/forms/inbound-form';
 import { AmneziawgServerSchema } from '@/schemas/protocols/inbound/amneziawg';
 import { ServerSettingsSchema } from '@/generated/zod';
 
@@ -173,6 +175,40 @@ describe('generateAwgObfuscation client version presets', () => {
     const v31WithoutKey = { ...generateAwgObfuscation('3.1'), headerProtectionKey: '' };
     expect(awgClientVersion(v31WithoutKey)).toBe('3.1');
     expect(awgClientVersion({ ...v10, keepaliveTimeout: '8-12' })).toBe('3.1');
+  });
+
+  // What the inbound form sends: the form schema, then the wire adapter.
+  const savedServer = (server: Record<string, unknown>): unknown => {
+    const values = { port: 51820, protocol: 'amneziawg', settings: { server, clients: [] } };
+    const parsed = InboundFormSchema.parse(values);
+    const wire = formValuesToWirePayload(parsed, { omitClients: true });
+    return (JSON.parse(wire.settings) as { server: unknown }).server;
+  };
+
+  it.each([
+    ['explicit zero S3/S4', { s3: 0, s4: 0 }, '1.0'],
+    ['cleared S3', { s3: null }, '2.0'],
+    ['cleared S4', { s4: null }, '2.0'],
+    ['missing S3/S4', { s3: undefined, s4: undefined }, '2.0'],
+    ['a hand-added I1', { i1: '<r 64>' }, '2.0'],
+    ['a hand-added range', { h3: '1200000000-1300000000' }, '2.0'],
+    ['a hand-added timing', { rekeyAfterTime: '110-130' }, '3.1'],
+  ])('shows on a 1.0 set with %s the version the save writes', (_name, edit, version) => {
+    const draft = { ...generateAwgObfuscation('1.0'), ...edit };
+    expect(awgClientVersion(draft)).toBe(version);
+    expect(awgClientVersion(savedServer(draft))).toBe(version);
+  });
+
+  it('shows a 2.0 set with cleared S3 and S4 as 2.0, as the save fills both back', () => {
+    const draft = { ...generateAwgObfuscation('2.0'), s3: null, s4: null };
+    expect(savedServer(draft)).toMatchObject({ s3: 10, s4: 5 });
+    expect(awgClientVersion(draft)).toBe('2.0');
+  });
+
+  it('claims no older client for a draft the save would reject', () => {
+    const draft = { ...generateAwgObfuscation('1.0'), s1: 5000 };
+    expect(() => savedServer(draft)).toThrow();
+    expect(awgClientVersion(draft)).toBe('3.1');
   });
 
   it.each(AWG_CLIENT_VERSIONS)(
