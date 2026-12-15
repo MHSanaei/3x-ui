@@ -639,7 +639,7 @@ func (p *Process) editInbounds(edit func([]InboundConfig) []InboundConfig) {
 // keeping it in step after a hot apply (Start only writes it on a cold start).
 func (p *Process) PersistConfig() error {
 	p.mu.RLock()
-	data, err := json.MarshalIndent(p.config, "", "  ")
+	data, err := json.MarshalIndent(p.config.Redacted(), "", "  ")
 	path := p.configPath
 	p.mu.RUnlock()
 	if err != nil {
@@ -1174,6 +1174,20 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
+	defer cancel()
+	if cfg.OpenVPN != nil {
+		cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", "stdin:")
+		cmd.Stdin = bytes.NewReader(data)
+		if !diagnostics {
+			return cmd.Run()
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(cfg.OpenVPN.SanitizeOutput(out)))
+		}
+		return nil
+	}
 	// CreateTemp creates the file as 0600; the config holds client credentials.
 	file, err := os.CreateTemp(filepath.Dir(binaryPath), ".config-check-*.json")
 	if err != nil {
@@ -1187,8 +1201,6 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
 	if !diagnostics {
 		return cmd.Run()
@@ -1256,10 +1268,25 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		configPath = p.configPath
 	}
 	launch := func() error {
-		if err := writeFileAtomic(configPath, data, 0o600); err != nil {
-			return common.NewErrorf("Failed to write configuration file: %v", err)
+		argument := configPath
+		snapshot := data
+		if p.config.OpenVPN != nil {
+			var err error
+			snapshot, err = json.MarshalIndent(p.config.Redacted(), "", "  ")
+			if err != nil {
+				return err
+			}
+			argument = "stdin:"
 		}
-		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
+		if p.config.OpenVPN == nil || p.managed {
+			if err := writeFileAtomic(configPath, snapshot, 0o600); err != nil {
+				return common.NewErrorf("Failed to write configuration file: %v", err)
+			}
+		}
+		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", argument)
+		if argument == "stdin:" {
+			cmd.Stdin = bytes.NewReader(data)
+		}
 		cmd.Stdout = p.logWriter
 		cmd.Stderr = p.logWriter
 		return p.startCommand(cmd)

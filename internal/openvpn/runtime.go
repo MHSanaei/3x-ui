@@ -28,6 +28,10 @@ func New(config client.Config) (*Runtime, error) {
 	if config.AdvertiseDNS {
 		return nil, errDNSPolicy
 	}
+	return newManagedRuntime(config)
+}
+
+func newManagedRuntime(config client.Config) (*Runtime, error) {
 	core, err := client.New(config)
 	if err != nil {
 		return nil, err
@@ -46,7 +50,15 @@ func (r *Runtime) Run(ctx context.Context) (err error) {
 	if err := r.client.Connect(ctx); err != nil {
 		return err
 	}
-	return r.client.RunConfigured(ctx, &r.adapter, r.adapter.configure)
+	var dnsErr error
+	err = r.client.RunConfigured(ctx, &r.adapter, func(ctx context.Context, generation client.TunnelGeneration) (func(), error) {
+		rollback, err := r.adapter.configure(ctx, generation)
+		if errors.Is(err, errDNSPolicy) {
+			dnsErr = err
+		}
+		return rollback, err
+	})
+	return errors.Join(err, dnsErr)
 }
 
 // DialContext opens a numeric TCP or UDP destination in the current tunnel.

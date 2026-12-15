@@ -46,6 +46,7 @@ import PromptModal from '@/components/feedback/PromptModal';
 import TextModal from '@/components/feedback/TextModal';
 
 import OutboundFormModal from './OutboundFormModal';
+import type { OpenVPNStatus } from '@/schemas/xray';
 import { propagateOutboundTagRename } from '../basics/helpers';
 import {
   planOutboundDeletion,
@@ -161,6 +162,8 @@ interface OutboundsTabProps {
   inboundTags: string[];
   subscriptionOutbounds?: unknown[];
   subscriptionOutboundTags?: string[];
+  openvpnEnabled?: boolean;
+  openvpnStatuses?: Record<string, OpenVPNStatus>;
   isMobile: boolean;
   onResetTraffic: (tag: string) => void;
   onTest: (index: number, mode: string) => void;
@@ -182,6 +185,8 @@ export default function OutboundsTab({
   inboundTags: _inboundTags,
   subscriptionOutbounds,
   subscriptionOutboundTags,
+  openvpnEnabled,
+  openvpnStatuses,
   isMobile,
   onResetTraffic,
   onTest,
@@ -247,12 +252,21 @@ export default function OutboundsTab({
   const rows = useMemo(
     () =>
       outbounds
-        .map((outbound, key) => ({ ...(outbound as Partial<OutboundRow>), key }))
+        .map((outbound, key) => {
+          const row = { ...outbound, key };
+          if (row.protocol?.toLowerCase() === 'openvpn') {
+            row.openvpnStatus =
+              !openvpnEnabled || row.settings?.disabled === true
+                ? { state: 'disabled' }
+                : ((row.tag ? openvpnStatuses?.[row.tag] : undefined) ?? { state: 'notApplied' });
+          }
+          return row;
+        })
         .filter((row) => {
           const tag = outboundTagValue(row);
           return tag === null || !isBalancerLoopbackTag(tag);
         }),
-    [outbounds],
+    [outbounds, openvpnEnabled, openvpnStatuses],
   );
   const rowsRef = useRef<OutboundRow[]>([]);
   rowsRef.current = rows;
@@ -690,6 +704,20 @@ export default function OutboundsTab({
     }
   }
 
+  const reconnectOpenVPN = useCallback(
+    (tag: string) => {
+      modal.confirm({
+        title: t('pages.xray.openvpnReconnect'),
+        content: tag,
+        onOk: async () => {
+          const result = await HttpUtil.post('/panel/api/xray/reconnectOpenVPN', { tag });
+          if (result?.success) onRefreshXrayData?.();
+        },
+      });
+    },
+    [modal, onRefreshXrayData, t],
+  );
+
   const columns = useOutboundColumns({
     testMode,
     rows,
@@ -702,6 +730,7 @@ export default function OutboundsTab({
     confirmDelete,
     onResetTraffic,
     onTest,
+    reconnectOpenVPN,
   });
 
   return (
@@ -820,6 +849,7 @@ export default function OutboundsTab({
             onResetTraffic={onResetTraffic}
             confirmDelete={confirmDelete}
             onTest={onTest}
+            reconnectOpenVPN={reconnectOpenVPN}
           />
         ) : (
           <Table
@@ -887,6 +917,7 @@ export default function OutboundsTab({
           dialerProxyTags={dialerProxyTags}
           onClose={() => setModalOpen(false)}
           onConfirm={onConfirm}
+          openvpnEnabled={openvpnEnabled}
         />
         <PromptModal
           open={importOpen}

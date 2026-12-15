@@ -1301,8 +1301,10 @@ func (s *ServerService) UpdateXray(version string) error {
 	if err != nil {
 		return err
 	}
-	if err := xray.CheckConfig(staged, xrayConfig); err != nil {
-		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, err)
+	checkErr := xray.CheckConfig(staged, xrayConfig)
+	panelOpenVPN.Release(xrayConfig.OpenVPN)
+	if checkErr != nil {
+		return fmt.Errorf("xray %s failed the config check and was not installed: %w", version, checkErr)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -1708,11 +1710,11 @@ func logEntryContains(line string, suffixes []string) bool {
 }
 
 func (s *ServerService) GetConfigJson() (any, error) {
-	config, err := s.xrayService.GetXrayConfig()
+	config, err := s.xrayService.GetRedactedXrayConfig()
 	if err != nil {
 		return nil, err
 	}
-	contents, err := json.MarshalIndent(config, "", "  ")
+	contents, err := json.MarshalIndent(config.Redacted(), "", "  ")
 	if err != nil {
 		return nil, err
 	}

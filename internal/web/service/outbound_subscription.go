@@ -24,6 +24,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
@@ -48,6 +49,10 @@ func filterOutboundsRejectedByCore(label string, outbounds []any) ([]any, []stri
 		raw, err := json.Marshal(ob)
 		if err == nil {
 			var buildErr error
+			if openvpn.IsOutbound(raw) {
+				dropped = append(dropped, "managed OpenVPN is only supported in the local panel template")
+				continue
+			}
 			if amneziawg.IsAmneziaWGOutbound(raw) {
 				buildErr = amneziawg.ValidateAmneziaWGOutbound("subscription", raw) // tags may be unassigned yet
 			} else if buildErr = xray.ValidateOutboundConfig(raw); buildErr != nil && shouldSkipLegacyUnencryptedOutboundRejection(coreVersion, raw, buildErr) {

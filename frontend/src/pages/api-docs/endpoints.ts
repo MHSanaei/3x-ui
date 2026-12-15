@@ -3366,6 +3366,25 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/xray/reconnectOpenVPN',
+        summary: 'Reconnect an applied, panel-managed OpenVPN outbound by tag.',
+        params: [
+          {
+            name: 'tag',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'Existing managed outbound tag.',
+          },
+        ],
+        body: 'tag=openvpn-de-01',
+      },
+      {
+        method: 'GET',
+        path: '/panel/api/xray/openvpnStatus',
+        summary: 'Read sanitized runtime status by tag for applied local OpenVPN outbounds.',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/xray/resetOutboundsTraffic',
         summary: 'Reset traffic counters for a specific outbound by tag.',
         params: [

@@ -148,6 +148,46 @@ func TestPanelUpdateRequiresNodeAdminScope(t *testing.T) {
 	}
 }
 
+func TestManagedOpenVPNConfigurationAndReconnectRequireAdmin(t *testing.T) {
+	engine, auth := newAPIAuthTestEngine(t)
+	api := engine.Group("/panel/api", auth.checkAPIAuth, auth.enforceTokenScope)
+	NewXraySettingController(api)
+	for _, scope := range []string{model.ApiScopeAdmin, model.ApiScopeMonitor, model.ApiScopeNodeSync, model.ApiScopeNodeAdmin, ""} {
+		if scope != "" {
+			if err := database.GetDB().Create(&model.ApiToken{
+				Name: scope, Token: crypto.HashTokenSHA256(scope), Enabled: true, Scope: scope,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, endpoint := range []struct{ method, path string }{
+			{http.MethodPost, "/"}, {http.MethodPost, "/reconnectOpenVPN"}, {http.MethodGet, "/openvpnStatus"},
+		} {
+			path := endpoint.path
+			req := httptest.NewRequest(endpoint.method, "/panel/api/xray"+path, nil)
+			if scope != "" {
+				req.Header.Set("Authorization", "Bearer "+scope)
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			switch scope {
+			case model.ApiScopeAdmin:
+				if rec.Code != http.StatusOK {
+					t.Fatalf("admin request to %s: %d", path, rec.Code)
+				}
+			case "":
+				if rec.Code != http.StatusNotFound {
+					t.Fatalf("unauthenticated request to %s: %d", path, rec.Code)
+				}
+			default:
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s scope reached %s: %d", scope, path, rec.Code)
+				}
+			}
+		}
+	}
+}
+
 func TestDepletionCutoffTokenScopes(t *testing.T) {
 	engine, _ := newAPIAuthTestEngine(t)
 	for _, tc := range []struct {

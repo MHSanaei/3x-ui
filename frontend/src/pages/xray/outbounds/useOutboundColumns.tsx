@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dropdown, Tag, Tooltip } from 'antd';
+import OpenVPNStatusTag from './OpenVPNStatusTag';
 import {
   RetweetOutlined,
   MoreOutlined,
@@ -53,6 +54,7 @@ interface OutboundColumnsParams {
   confirmDelete: (idx: number) => void;
   onResetTraffic: (tag: string) => void;
   onTest: (index: number, mode: string) => void;
+  reconnectOpenVPN: (tag: string) => void;
 }
 
 export function useOutboundColumns({
@@ -67,6 +69,7 @@ export function useOutboundColumns({
   confirmDelete,
   onResetTraffic,
   onTest,
+  reconnectOpenVPN,
 }: OutboundColumnsParams): ColumnsType<OutboundRow> {
   const { t, i18n } = useTranslation();
   const [showEgressIp, setShowEgressIp] = useState(false);
@@ -92,6 +95,18 @@ export function useOutboundColumns({
                 trigger={['click']}
                 menu={{
                   items: [
+                    ...(_record.openvpnStatus && _record.tag
+                      ? [
+                          {
+                            key: 'openvpn-reconnect',
+                            label: t('pages.xray.openvpnReconnect'),
+                            disabled: ['disabled', 'notApplied'].includes(
+                              _record.openvpnStatus.state,
+                            ),
+                            onClick: () => reconnectOpenVPN(_record.tag ?? ''),
+                          },
+                        ]
+                      : []),
                     ...(index > 0
                       ? [
                           {
@@ -170,6 +185,7 @@ export function useOutboundColumns({
             </Tooltip>
             <div className="protocol-line">
               <Tag color="green">{record.protocol}</Tag>
+              {record.openvpnStatus && <OpenVPNStatusTag status={record.openvpnStatus} />}
               {[Protocols.VMess, Protocols.VLESS, Protocols.Trojan, Protocols.Shadowsocks].some(
                 (id) => isOutboundProtocol(record, id),
               ) && (
@@ -352,6 +368,15 @@ export function useOutboundColumns({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, i18n.language, testMode, rows, outboundTestStates, outboundsTraffic, showEgressIp],
+    [
+      t,
+      i18n.language,
+      testMode,
+      rows,
+      outboundTestStates,
+      outboundsTraffic,
+      showEgressIp,
+      reconnectOpenVPN,
+    ],
   );
 }
