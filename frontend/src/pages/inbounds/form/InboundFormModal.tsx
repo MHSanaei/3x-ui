@@ -266,6 +266,7 @@ export default function InboundFormModal({
   const savedInboundId = useRef<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<RealityScanResult | null>(null);
+  const [formSession, setFormSession] = useState(0);
   const [activeTab, setActiveTab] = useState('basic');
   const {
     fallbacks,
@@ -370,6 +371,8 @@ export default function InboundFormModal({
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     setScanResult,
     setScanning,
+    open,
+    sessionKey: formSession,
   });
 
   const toggleSockopt = (on: boolean) => {
@@ -482,6 +485,7 @@ export default function InboundFormModal({
         ? withoutClients(rawInboundToFormValues(dbInbound))
         : buildAddModeValues();
     methods.reset(initial);
+    setFormSession((n) => n + 1);
     realityWatchDraft.current = null;
     savedInboundId.current = null;
     setScanResult(null);
