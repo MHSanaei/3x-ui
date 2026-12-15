@@ -1408,6 +1408,10 @@ func defaultPort(p string, def int) int {
 // ssHostPort reads a shadowsocks host:port with the url.Parse rules every other scheme's
 // authority gets: neither shadowsocks link form can be parsed as a URL as a whole.
 func ssHostPort(hp string) (string, int, error) {
+	// url.Parse would take anything past the port as a path, query or fragment and drop it.
+	if strings.ContainsAny(hp, "/?#@") {
+		return "", 0, fmt.Errorf("bad ss host:port %q", hp)
+	}
 	u, err := url.Parse("//" + hp)
 	if err != nil {
 		if urlErr, ok := errors.AsType[*url.Error](err); ok {

@@ -623,6 +623,44 @@ func TestParseShadowsocksEndpoints(t *testing.T) {
 	}
 }
 
+// Anything after the port used to fail the port parse; url.Parse would read it as a
+// path, query or fragment and drop it.
+func TestParseShadowsocksRefusesEndpointSuffix(t *testing.T) {
+	modern := func(rest string) string {
+		return "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pw")) + "@" + rest
+	}
+	legacy := func(hostPort string) string {
+		return "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pw@"+hostPort)) + "#node"
+	}
+	cases := []struct{ name, link, want string }{
+		{"modern path", modern("1.2.3.4:8388/path#node"), `bad ss host:port "1.2.3.4:8388/path"`},
+		{"modern IPv6 path", modern("[2001:db8::1]:8388/a/?type=tcp#node"), `bad ss host:port "[2001:db8::1]:8388/a"`},
+		{"legacy slash", legacy("1.2.3.4:8388/"), `bad ss host:port "1.2.3.4:8388/"`},
+		{"legacy path", legacy("example.com:8388/path"), `bad ss host:port "example.com:8388/path"`},
+		{"legacy query", legacy("1.2.3.4:8388?type=ws"), `bad ss host:port "1.2.3.4:8388?type=ws"`},
+		{"legacy empty query", legacy("1.2.3.4:8388?"), `bad ss host:port "1.2.3.4:8388?"`},
+		{"legacy fragment", legacy("[2001:db8::1]:8388#x"), `bad ss host:port "[2001:db8::1]:8388#x"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := ParseLink(c.link); err == nil || err.Error() != c.want {
+				t.Errorf("error = %v, want %q", err, c.want)
+			}
+		})
+	}
+
+	// SIP002 puts a "/" between the port and the query.
+	res, err := ParseLink(modern("1.2.3.4:8388/?type=ws&path=%2Fws#node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	network := res.Outbound["streamSettings"].(map[string]any)["network"]
+	if server["address"] != "1.2.3.4" || server["port"] != 8388 || network != "ws" {
+		t.Errorf("server = %v over %v, want 1.2.3.4:8388 over ws", server, network)
+	}
+}
+
 func TestParseSubscriptionBody_Base64(t *testing.T) {
 	// base64 of the two joined links:
 	// vless://u@h:443?type=tcp#A\nvless://u2@h2:443?type=tcp#B
