@@ -139,8 +139,11 @@ describe('generateAwgObfuscation client version presets', () => {
       expect(o.s4).toBeLessThanOrEqual(27);
       expect(o.s1 + 56).not.toBe(o.s2);
       const ranges = [o.h1, o.h2, o.h3, o.h4].map((h) => expectRangeWithin(h, 5, 2147483647));
+      // The narrowest width the generator draws is a 32nd of a band: 2^24 - 1.
       for (const [lo, hi] of ranges) {
-        expect(hi - lo, 'a range this narrow barely varies the header').toBeGreaterThan(1 << 24);
+        expect(hi - lo, 'a range this narrow barely varies the header').toBeGreaterThanOrEqual(
+          (1 << 24) - 1,
+        );
       }
       for (let j = 1; j < 4; j++) expect(ranges[j][0]).toBeGreaterThan(ranges[j - 1][1]);
     }
