@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "要納入或排除的 Android 應用程式套件名稱，以逗號分隔（例如 org.telegram.messenger）。",
       "subHappPresetIran": "伊朗直連",
       "subHappPresetChina": "中國直連（Bypass-CN）",
+      "subHappPresetRussia": "俄羅斯直連",
       "subHappIncludeAdblock": "附加 AdBlock",
       "subHappApplyPreset": "套用預設",
       "subHappPresetGlobal": "全域代理",
@@ -2114,6 +2115,20 @@
       "wechatEventsDesc": "選擇需要傳送微信通知的面板事件，並設定警報門檻。"
     },
     "xray": {
+      "openvpnInput": "設定檔輸入",
+      "openvpnPaste": "貼上設定檔",
+      "openvpnUpload": "匯入 .ovpn 檔案",
+      "openvpnChooseFile": "選擇或拖曳 .ovpn 檔案",
+      "openvpnProfile": "OpenVPN 設定檔",
+      "openvpnInvalidProfile": "設定檔無效。請使用不超過 128 KiB 的非空白 UTF-8 .ovpn 檔案。",
+      "openvpnInvalidCredentials": "請輸入兩項有效憑證，或清除兩個欄位。",
+      "openvpnDisabled": "已停用",
+      "openvpnNotApplied": "未套用",
+      "openvpnConnecting": "正在連線",
+      "openvpnConnected": "已連線",
+      "openvpnReconnecting": "正在重新連線",
+      "openvpnError": "通道錯誤",
+      "openvpnReconnect": "重新連線 OpenVPN",
       "save": "儲存",
       "restartSuccess": "Xray 已成功重新啟動",
       "stopSuccess": "Xray 已成功停止",
@@ -2299,6 +2314,7 @@
         "serverNamePlaceholder": "伺服器名稱",
         "verifyPeerName": "驗證 peer 名稱",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "每個固定值必須是 64 字元的十六進位 SHA-256（允許冒號），以逗號分隔。",
         "useSystemCA": "使用系統 CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2730,7 +2746,8 @@
         "allowInsecure": "略過 TLS 憑證驗證（allowInsecure / skip-cert-verify）。",
         "vlessRoute": "嵌入 UUID 的單一 VLESS 路由值（0-65535），例如 443。留空表示無。",
         "mihomoX25519": "僅 Mihomo：REALITY 握手只使用一般 X25519，不帶 ML-KEM（support-x25519mlkem768: false）。適用於執行 Xray-core 26.9.8 以下、不要求 ML-KEM 的伺服器。",
-        "remark": "此 Host 的純文字標籤。在備註範本中使用 {{HOST}} 可將其包含在設定名稱中。"
+        "remark": "此 Host 的純文字標籤。在備註範本中使用 {{HOST}} 可將其包含在設定名稱中。",
+        "pinFetchUnavailable": "自動取得需要單一明確的 TCP/TLS 目標，僅讀取呈現的葉憑證，不驗證所有用戶端/CDN 路徑上的身分。仍可手動輸入。"
       },
       "remarkVars": {
         "title": "範本變數",

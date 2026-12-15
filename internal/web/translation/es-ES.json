@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "Nombres de paquete de aplicaciones Android separados por comas que se incluirán o excluirán (p. ej. org.telegram.messenger).",
       "subHappPresetIran": "Irán: omitir proxy",
       "subHappPresetChina": "China: conexión directa (Bypass-CN)",
+      "subHappPresetRussia": "Rusia: omitir proxy",
       "subHappIncludeAdblock": "Incluir AdBlock",
       "subHappApplyPreset": "Aplicar preajuste",
       "subHappPresetGlobal": "Todo por proxy",
@@ -2114,6 +2115,20 @@
       "wechatEventsDesc": "Elige los eventos que envían notificaciones y sus umbrales."
     },
     "xray": {
+      "openvpnInput": "Entrada del perfil",
+      "openvpnPaste": "Pegar perfil",
+      "openvpnUpload": "Importar archivo .ovpn",
+      "openvpnChooseFile": "Selecciona o arrastra un archivo .ovpn",
+      "openvpnProfile": "Perfil de OpenVPN",
+      "openvpnInvalidProfile": "Perfil no válido. Usa un archivo .ovpn UTF-8 no vacío de hasta 128 KiB.",
+      "openvpnInvalidCredentials": "Introduce ambas credenciales válidas o borra ambos campos.",
+      "openvpnDisabled": "Desactivado",
+      "openvpnNotApplied": "Sin aplicar",
+      "openvpnConnecting": "Conectando",
+      "openvpnConnected": "Conectado",
+      "openvpnReconnecting": "Reconectando",
+      "openvpnError": "Error del túnel",
+      "openvpnReconnect": "Reconectar OpenVPN",
       "save": "Guardar configuración",
       "restartSuccess": "Xray se ha reiniciado correctamente",
       "stopSuccess": "Xray se ha detenido correctamente",
@@ -2299,6 +2314,7 @@
         "serverNamePlaceholder": "nombre del servidor",
         "verifyPeerName": "Verificar nombre del peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Cada pin debe ser un SHA-256 hexadecimal de 64 caracteres (se admiten dos puntos), separado por comas.",
         "useSystemCA": "Usar CA del sistema",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2730,7 +2746,8 @@
         "allowInsecure": "Omitir la verificación del certificado TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Un único valor de ruta VLESS (0-65535) incrustado en el UUID, p. ej. 443. Déjalo en blanco para ninguno.",
         "mihomoX25519": "Solo Mihomo: usa un saludo REALITY con X25519 simple, sin ML-KEM (support-x25519mlkem768: false). Para servidores con Xray-core anterior a 26.9.8, que no exigen ML-KEM.",
-        "remark": "Una etiqueta simple para este host. Inserte {{HOST}} en la plantilla de remark para incluirlo en los nombres de configuración."
+        "remark": "Una etiqueta simple para este host. Inserte {{HOST}} en la plantilla de remark para incluirlo en los nombres de configuración.",
+        "pinFetchUnavailable": "La obtención automática requiere un único destino TCP/TLS sin ambigüedades y observa el certificado hoja presentado sin verificar la identidad en todas las rutas de cliente/CDN. La entrada manual sigue habilitada."
       },
       "remarkVars": {
         "title": "Variables de plantilla",

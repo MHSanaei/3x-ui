@@ -59,7 +59,13 @@ func main() {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 	}
 
-	raw, err := os.ReadFile(*cfgPath)
+	var raw []byte
+	var err error
+	if *cfgPath == "stdin:" {
+		raw, err = io.ReadAll(os.Stdin)
+	} else {
+		raw, err = os.ReadFile(*cfgPath)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(23)

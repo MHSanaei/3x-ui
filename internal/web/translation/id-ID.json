@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "Nama paket aplikasi Android yang disertakan atau dikecualikan, dipisahkan koma (mis. org.telegram.messenger).",
       "subHappPresetIran": "Bypass Iran",
       "subHappPresetChina": "Tiongkok Langsung (Bypass-CN)",
+      "subHappPresetRussia": "Bypass Rusia",
       "subHappIncludeAdblock": "Sertakan AdBlock",
       "subHappApplyPreset": "Terapkan preset",
       "subHappPresetGlobal": "Proxy Penuh",
@@ -2114,6 +2115,20 @@
       "wechatEventsDesc": "Pilih peristiwa yang mengirim notifikasi dan atur ambang peringatan."
     },
     "xray": {
+      "openvpnInput": "Input profil",
+      "openvpnPaste": "Tempel profil",
+      "openvpnUpload": "Impor file .ovpn",
+      "openvpnChooseFile": "Pilih atau seret file .ovpn",
+      "openvpnProfile": "Profil OpenVPN",
+      "openvpnInvalidProfile": "Profil tidak valid. Gunakan file .ovpn UTF-8 yang tidak kosong hingga 128 KiB.",
+      "openvpnInvalidCredentials": "Masukkan kedua kredensial yang valid atau kosongkan kedua kolom.",
+      "openvpnDisabled": "Nonaktif",
+      "openvpnNotApplied": "Belum diterapkan",
+      "openvpnConnecting": "Menghubungkan",
+      "openvpnConnected": "Terhubung",
+      "openvpnReconnecting": "Menghubungkan kembali",
+      "openvpnError": "Kesalahan terowongan",
+      "openvpnReconnect": "Hubungkan ulang OpenVPN",
       "save": "Simpan",
       "restartSuccess": "Xray berhasil diluncurkan ulang",
       "stopSuccess": "Xray telah berhasil dihentikan",
@@ -2299,6 +2314,7 @@
         "serverNamePlaceholder": "nama server",
         "verifyPeerName": "Verifikasi nama peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Setiap pin harus berupa SHA-256 heksadesimal 64 karakter (titik dua diperbolehkan), dipisahkan koma.",
         "useSystemCA": "Gunakan CA sistem",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2730,7 +2746,8 @@
         "allowInsecure": "Lewati verifikasi sertifikat TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Satu nilai rute VLESS (0-65535) yang disisipkan ke UUID, mis. 443. Biarkan kosong jika tidak ada.",
         "mihomoX25519": "Hanya Mihomo: gunakan handshake REALITY dengan X25519 biasa tanpa ML-KEM (support-x25519mlkem768: false). Untuk server dengan Xray-core lebih lama dari 26.9.8 yang tidak mewajibkan ML-KEM.",
-        "remark": "Label sederhana untuk host ini. Masukkan {{HOST}} di Templat Remark untuk menyertakannya dalam nama konfigurasi."
+        "remark": "Label sederhana untuk host ini. Masukkan {{HOST}} di Templat Remark untuk menyertakannya dalam nama konfigurasi.",
+        "pinFetchUnavailable": "Pengambilan otomatis memerlukan satu target TCP/TLS yang tidak ambigu dan hanya mengamati sertifikat leaf yang disajikan tanpa memverifikasi identitas di semua jalur klien/CDN. Input manual tetap aktif."
       },
       "remarkVars": {
         "title": "Variabel Templat",

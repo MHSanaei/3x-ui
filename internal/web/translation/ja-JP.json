@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "対象または除外する Android アプリのパッケージ名をカンマ区切りで指定します (例: org.telegram.messenger)。",
       "subHappPresetIran": "イラン向けバイパス",
       "subHappPresetChina": "中国向け直接接続 (Bypass-CN)",
+      "subHappPresetRussia": "ロシア向けバイパス",
       "subHappIncludeAdblock": "AdBlock を追加",
       "subHappApplyPreset": "プリセットを適用",
       "subHappPresetGlobal": "フルプロキシ",
@@ -2114,6 +2115,20 @@
       "wechatEventsDesc": "WeChat 通知を送信するイベントとアラートのしきい値を選択します。"
     },
     "xray": {
+      "openvpnInput": "プロファイル入力",
+      "openvpnPaste": "プロファイルを貼り付け",
+      "openvpnUpload": ".ovpn ファイルを読み込む",
+      "openvpnChooseFile": ".ovpn ファイルを選択またはドロップ",
+      "openvpnProfile": "OpenVPN プロファイル",
+      "openvpnInvalidProfile": "無効なプロファイルです。空でない 128 KiB 以下の UTF-8 .ovpn ファイルを使用してください。",
+      "openvpnInvalidCredentials": "有効なユーザー名とパスワードを両方入力するか、両方を消去してください。",
+      "openvpnDisabled": "無効",
+      "openvpnNotApplied": "未適用",
+      "openvpnConnecting": "接続中",
+      "openvpnConnected": "接続済み",
+      "openvpnReconnecting": "再接続中",
+      "openvpnError": "トンネルエラー",
+      "openvpnReconnect": "OpenVPN を再接続",
       "importRules": "ルールをインポート",
       "exportRules": "ルールをエクスポート",
       "importOutbounds": "アウトバウンドをインポート",
@@ -2299,6 +2314,7 @@
         "serverNamePlaceholder": "サーバー名",
         "verifyPeerName": "peer 名を検証",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "各ピンは 64 文字の 16 進数 SHA-256（コロン可）で、カンマで区切ってください。",
         "useSystemCA": "システムの CA を使用",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2730,7 +2746,8 @@
         "allowInsecure": "TLS 証明書の検証をスキップします（allowInsecure / skip-cert-verify）。",
         "vlessRoute": "UUID に埋め込まれる単一の VLESS ルート値（0〜65535）。例: 443。なしの場合は空欄にします。",
         "mihomoX25519": "Mihomo のみ: ML-KEM を使わず通常の X25519 で REALITY ハンドシェイクを行います (support-x25519mlkem768: false)。ML-KEM を必要としない Xray-core 26.9.8 未満のサーバー向けです。",
-        "remark": "このホストのプレーンなラベル。設定名に含めるには、備考テンプレートに {{HOST}} を挿入します。"
+        "remark": "このホストのプレーンなラベル。設定名に含めるには、備考テンプレートに {{HOST}} を挿入します。",
+        "pinFetchUnavailable": "自動取得には単一の明確なTCP/TLSターゲットが必要であり、すべてのクライアント/CDN経路での身元検証を行わずに提示されたリーフ証明書を参照します。手動入力は引き続き利用できます。"
       },
       "remarkVars": {
         "title": "テンプレート変数",

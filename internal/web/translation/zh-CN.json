@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "以逗号分隔的 Android 应用包名，用于包含或排除（例如 org.telegram.messenger）。",
       "subHappPresetIran": "伊朗直连规则 (Iran Bypass)",
       "subHappPresetChina": "大陆直连规则 (Bypass-CN)",
+      "subHappPresetRussia": "俄罗斯直连规则 (Russia Bypass)",
       "subHappIncludeAdblock": "附加 AdBlock",
       "subHappApplyPreset": "应用预设",
       "subHappPresetGlobal": "全局代理规则 (Global)",
@@ -2114,6 +2115,20 @@
       "wechatEventsDesc": "选择需要发送微信通知的面板事件，并设置告警阈值。"
     },
     "xray": {
+      "openvpnInput": "配置文件输入",
+      "openvpnPaste": "粘贴配置文件",
+      "openvpnUpload": "导入 .ovpn 文件",
+      "openvpnChooseFile": "选择或拖放 .ovpn 文件",
+      "openvpnProfile": "OpenVPN 配置文件",
+      "openvpnInvalidProfile": "配置无效。请使用不超过 128 KiB 的非空 UTF-8 .ovpn 文件。",
+      "openvpnInvalidCredentials": "请填写两项有效凭据，或清空两个字段。",
+      "openvpnDisabled": "已禁用",
+      "openvpnNotApplied": "未应用",
+      "openvpnConnecting": "正在连接",
+      "openvpnConnected": "已连接",
+      "openvpnReconnecting": "正在重新连接",
+      "openvpnError": "隧道错误",
+      "openvpnReconnect": "重新连接 OpenVPN",
       "importRules": "导入规则",
       "exportRules": "导出规则",
       "importOutbounds": "导入出站",
@@ -2299,6 +2314,7 @@
         "serverNamePlaceholder": "服务器名",
         "verifyPeerName": "验证 peer 名称",
         "pinnedSha256": "Pinned SHA256",
+        "pinnedSha256Invalid": "每个固定值必须是 64 个字符的十六进制 SHA-256（允许冒号），用逗号分隔。",
         "useSystemCA": "使用系统 CA",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2730,7 +2746,8 @@
         "allowInsecure": "跳过 TLS 证书验证（allowInsecure / skip-cert-verify）。",
         "vlessRoute": "嵌入 UUID 的单个 VLESS 路由值（0-65535），例如 443。留空表示不路由。",
         "mihomoX25519": "仅 Mihomo：REALITY 握手只使用普通 X25519，不带 ML-KEM（support-x25519mlkem768: false）。适用于运行 Xray-core 26.9.8 以下、不要求 ML-KEM 的服务器。",
-        "remark": "此主机的纯文本标签。在备注模板中使用 {{HOST}} 可将其包含在配置名称中。"
+        "remark": "此主机的纯文本标签。在备注模板中使用 {{HOST}} 可将其包含在配置名称中。",
+        "pinFetchUnavailable": "自动获取需要单一明确的 TCP/TLS 目标，仅读取呈现的叶证书，不验证所有客户端/CDN 路径上的身份。仍可手动输入。"
       },
       "remarkVars": {
         "title": "模板变量",
