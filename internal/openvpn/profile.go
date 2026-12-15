@@ -20,8 +20,11 @@ const (
 	maxOutbounds    = 16
 )
 
-// ExperimentalEnabled gates evaluation until the peer and release gates pass.
-func ExperimentalEnabled() bool { return os.Getenv("XUI_EXPERIMENTAL_OPENVPN") == "1" }
+// ExperimentalEnabled reports whether managed OpenVPN is available on this panel.
+func ExperimentalEnabled() bool {
+	value := strings.TrimSpace(os.Getenv("XUI_EXPERIMENTAL_OPENVPN"))
+	return value == "" || value == "1"
+}
 
 // Settings is kept in the administrative Xray template. Profile material and
 // credentials are deliberately preserved as literal strings.

@@ -211,9 +211,8 @@ Build the routing block — rules, balancers, and the matching observatory — h
 
 ## Managed OpenVPN evaluation
 
-Managed OpenVPN is disabled by default. For controlled evaluation, set
-`XUI_EXPERIMENTAL_OPENVPN=1` on the local panel and restart it. In **Xray
-Settings → Outbounds**, add or edit an `openvpn` outbound. Upload a UTF-8
+Managed OpenVPN is experimental and available by default. In **Xray Settings
+→ Outbounds**, add or edit an `openvpn` outbound. Upload a UTF-8
 `.ovpn` file or paste its contents into the same field. The full profile is
 retained, including inline CA, certificate and private-key material. The
 limit is 128 KiB and the panel supports up to 16 managed OpenVPN outbounds.
@@ -222,6 +221,13 @@ username/password authentication use the bare `auth-user-pass` directive and
 enter both fields. For certificate-only authentication leave both fields
 empty. Use the existing page-level **Save** to apply edits, enablement or
 deletion. **Reconnect OpenVPN** replaces just the selected active session.
+The panel starts a tunnel only for a configured and enabled OpenVPN outbound.
+
+Set `XUI_EXPERIMENTAL_OPENVPN=0` in the service environment and restart the panel to
+opt out. An unset, empty, or whitespace-only variable enables OpenVPN, as does
+`1`. Surrounding whitespace is ignored. Any other nonempty value, including
+`false`, `off`, and `no`, disables OpenVPN and makes configured OpenVPN tags
+fail closed.
 
 Profiles and OpenVPN credentials are stored as plaintext strings in the
 administrative Xray template. Authorized template exports and full database
@@ -245,9 +251,9 @@ resolver may still be used to locate the VPN peer itself before authentication.
 
 The 64-socket and 64-packet queue limits are initial engineering bounds.
 The isolated real-peer smoke test demonstrates TCP, UDP, tunnel DNS and
-administrative reconnect. It does not qualify sustained production load. The
-pinned OpenVPN-Go beta's independent security and provenance review remains
-an open release gate.
+administrative reconnect. Independent security and provenance review, broader
+interoperability testing, and sustained-load qualification remain open under
+[issue #7587](https://github.com/MHSanaei/3x-ui/issues/7587).
 
 Transient network, timeout, peer-restart and admission-capacity failures honor
 the profile's retry budget (`connect-retry-max`, unlimited with exponential
@@ -261,10 +267,9 @@ explicitly triggers **Reconnect OpenVPN**.
 
 Earlier 3x-ui binaries and stock Xray do not recognize persisted
 `"protocol": "openvpn"` entries in `xrayTemplateConfig`, even when
-`disabled: true` is set. Simply unsetting `XUI_EXPERIMENTAL_OPENVPN` or
-disabling the outbound in place is **not** a complete downgrade procedure: an
-earlier binary passes the raw entry to Xray, which rejects the unknown protocol
-and refuses to start across all inbounds.
+`disabled: true` is set. The current panel's opt-out affects runtime
+only. An earlier binary still passes persisted OpenVPN entries to Xray, which
+rejects the unknown protocol and refuses to start across all inbounds.
 
 Before installing an earlier panel binary, prepare a compatible configuration
 using the panel's existing authorized settings and backup tools:
@@ -286,5 +291,6 @@ using the panel's existing authorized settings and backup tools:
    and delete the outbound entirely.
 3. Click **Save** and confirm Xray restarts cleanly with no `"protocol": "openvpn"`
    entries remaining in the saved template.
-4. Remove `XUI_EXPERIMENTAL_OPENVPN` from the service environment and install
-   the earlier panel binary.
+4. Install the earlier panel binary once the saved template is compatible.
+   Keep `XUI_EXPERIMENTAL_OPENVPN=0` if you plan to return to an OpenVPN-capable
+   build and want the feature to stay disabled.
