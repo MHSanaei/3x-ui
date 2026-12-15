@@ -30,8 +30,8 @@ type shareLinkGolden struct {
 	Links   []any  `json:"links"`
 }
 
-// share-link-golden.test.ts runs the same fixtures through the panel's generator in
-// frontend/src/lib/xray/inbound-link.ts, so the two cannot drift apart unnoticed.
+// share-link-golden.test.ts runs the WireGuard fixtures through the panel's own peer-link
+// builder in frontend/src/lib/xray/inbound-link.ts; the panel shows every other link from here.
 func TestShareLinkGoldenFixtures(t *testing.T) {
 	dir := filepath.Join("..", "..", "frontend", "src", "test", "golden", "fixtures", "share-link")
 	entries, err := os.ReadDir(dir)

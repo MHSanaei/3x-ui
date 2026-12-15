@@ -11,10 +11,6 @@ import { InboundDbFieldsSchema, InboundFormSchema } from '@/schemas/forms/inboun
 import { normalizeXhttpForWire } from '@/lib/xray/stream-wire-normalize';
 import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt';
 
-import { InboundSchema } from '@/schemas/api/inbound';
-import { genVlessLink } from '@/lib/xray/inbound-link';
-import { parseVlessLink } from '@/lib/xray/outbound-link-parser';
-
 // Round-trip: raw DB row → InboundFormValues → wire payload, asserting
 // that the JSON-stringified settings/streamSettings/sniffing in the
 // payload deserialize back to the same data the raw row carried.
@@ -573,15 +569,6 @@ describe('XHTTP separate download', () => {
     const form = rawInboundToFormValues({ ...vlessRow, streamSettings: JSON.stringify(stream) });
     const saved = JSON.parse(formValuesToWirePayload(InboundFormSchema.parse(form)).streamSettings);
     expect(saved.xhttpSettings).toMatchObject({ path: '/up', ...advanced });
-    const inbound = InboundSchema.parse({ ...vlessRow, streamSettings: saved });
-    const url = genVlessLink({
-      inbound,
-      address: 'up.example.org',
-      clientId: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02',
-    });
-    expect(parseVlessLink(url)).toMatchObject({ streamSettings: { xhttpSettings: tuning } });
-    const extra = JSON.parse(new URL(url).searchParams.get('extra')!);
-    expect(extra.xmux).not.toHaveProperty('maxConcurrency');
   });
 });
 
