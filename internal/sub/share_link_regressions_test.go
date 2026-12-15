@@ -213,8 +213,10 @@ func TestTuicLinkCongestionControl(t *testing.T) {
 	}
 
 	t.Run("legacy flat settings", func(t *testing.T) {
-		inbound := &model.Inbound{Listen: "198.51.100.1", Port: 8443, Protocol: model.TUIC, Remark: "tu",
-			Settings: `{"congestion_control":"cubic","sni":"old.example","udp_relay_mode":"quic","server":{"congestion_control":""},` + clients + `}`}
+		inbound := &model.Inbound{
+			Listen: "198.51.100.1", Port: 8443, Protocol: model.TUIC, Remark: "tu",
+			Settings: `{"congestion_control":"cubic","sni":"old.example","udp_relay_mode":"quic","server":{"congestion_control":""},` + clients + `}`,
+		}
 		q := linkQuery(t, (&SubService{}).genTuicLink(inbound, "user"))
 		if q.Get("congestion_control") != "cubic" || q.Get("sni") != "old.example" || q.Get("udp_relay_mode") != "quic" {
 			t.Fatalf("legacy query = %v, want cubic, old.example, quic", q)
@@ -222,9 +224,11 @@ func TestTuicLinkCongestionControl(t *testing.T) {
 	})
 
 	t.Run("endpoint overrides SNI and ALPN", func(t *testing.T) {
-		inbound := &model.Inbound{Listen: "198.51.100.1", Port: 8443, Protocol: model.TUIC, Remark: "TUIC-Node",
+		inbound := &model.Inbound{
+			Listen: "198.51.100.1", Port: 8443, Protocol: model.TUIC, Remark: "TUIC-Node",
 			Settings:       `{"server":{"alpn":["h3"],"sni":"default.example.com"},` + clients + `}`,
-			StreamSettings: `{"externalProxy":[{"dest":"host-us.example.com","port":9443,"remark":"US","sni":"override.example.com","alpn":["h3","h2"],"allowInsecure":true}]}`}
+			StreamSettings: `{"externalProxy":[{"dest":"host-us.example.com","port":9443,"remark":"US","sni":"override.example.com","alpn":["h3","h2"],"allowInsecure":true}]}`,
+		}
 		link := (&SubService{}).genTuicLink(inbound, "user")
 		u, err := url.Parse(link)
 		if err != nil {
@@ -238,10 +242,12 @@ func TestTuicLinkCongestionControl(t *testing.T) {
 }
 
 func TestMtprotoLinkCarriesEachClientsSecret(t *testing.T) {
-	inbound := &model.Inbound{Listen: "203.0.113.7", Port: 8443, Protocol: model.MTProto, Remark: "mt",
+	inbound := &model.Inbound{
+		Listen: "203.0.113.7", Port: 8443, Protocol: model.MTProto, Remark: "mt",
 		Settings: `{"fakeTlsDomain":"www.cloudflare.com","clients":[` +
 			`{"email":"alice","enable":true,"secret":"ee0123456789abcdef0123456789abcdef7777772e636c6f7564666c6172652e636f6d"},` +
-			`{"email":"bob","enable":true,"secret":"eeabcdefabcdefabcdefabcdefabcdef01676f6f676c652e636f6d"}]}`}
+			`{"email":"bob","enable":true,"secret":"eeabcdefabcdefabcdefabcdefabcdef01676f6f676c652e636f6d"}]}`,
+	}
 	for email, secret := range map[string]string{
 		"alice": "ee0123456789abcdef0123456789abcdef7777772e636c6f7564666c6172652e636f6d",
 		"bob":   "eeabcdefabcdefabcdefabcdefabcdef01676f6f676c652e636f6d",
