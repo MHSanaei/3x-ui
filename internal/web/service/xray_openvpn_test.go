@@ -225,7 +225,10 @@ func saveTemplateWithOpenVPN(t *testing.T, settings openvpn.Settings, extraInbou
 
 func TestManagedOpenVPNCandidateReleaseWithoutCore(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
-	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "1")
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "")
+	if err := os.Unsetenv("XUI_EXPERIMENTAL_OPENVPN"); err != nil {
+		t.Fatal(err)
+	}
 	svc := &XrayService{}
 	t.Cleanup(svc.OpenVPNManager().Close)
 	saveTemplateWithOpenVPN(t, testOpenVPNSettings(t, 1194, "connect-retry-max 1\n"))
@@ -236,7 +239,10 @@ func TestManagedOpenVPNCandidateOwnershipAndPanelLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
-	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "1")
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "")
+	if err := os.Unsetenv("XUI_EXPERIMENTAL_OPENVPN"); err != nil {
+		t.Fatal(err)
+	}
 	prevTimeout := xrayStartupReadinessTimeout
 	xrayStartupReadinessTimeout = 2 * time.Second
 	t.Cleanup(func() { xrayStartupReadinessTimeout = prevTimeout })
@@ -444,7 +450,7 @@ func TestManagedOpenVPNDowngradeProcedureCompatibility(t *testing.T) {
 		t.Fatalf("SaveXraySetting before downgrade: %v", err)
 	}
 
-	// Prove that unsetting XUI_EXPERIMENTAL_OPENVPN and setting disabled:true does not make raw persisted
+	// Prove that opting out of OpenVPN and setting disabled:true does not make raw persisted
 	// templates loadable by an earlier panel/stock Xray binary that does not know protocol "openvpn".
 	if err := xray.ValidateOutboundConfig(openVPNEntry); err == nil || !strings.Contains(err.Error(), "unknown config id") {
 		t.Fatalf("stock Xray outbound validation for raw disabled openvpn = %v, want unknown config id", err)

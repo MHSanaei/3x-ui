@@ -8,7 +8,6 @@ import 'antd/dist/reset.css';
 import '@/styles/utils.css';
 import '@/styles/page-shell.css';
 import '@/styles/page-cards.css';
-import '@/styles/rtl.css';
 
 import { buildAntdThemeConfig } from '@/hooks/useTheme';
 import { INTERPOLATION } from '@/i18n/react';
