@@ -11,7 +11,7 @@ export type OutboundLinkParse =
 // Silent and abortable: the caller shows a refusal only while its form still wants the answer.
 export async function parseOutboundLink(
   link: string,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<OutboundLinkParse> {
   const msg = await HttpUtil.post(
     '/panel/api/xray/parseOutboundLink',

@@ -1,13 +1,26 @@
 import { z } from 'zod';
 
-// Only the scheme is checked here: the server parses each link when the client is saved.
-const SHARE_LINK_SCHEMES = /^(vmess|vless|trojan|ss|hysteria2|hy2|wireguard|wg|masque|vpn):\/\//;
+// The schemes link.ParseLink dispatches on. Only the scheme is checked while typing: the
+// server's parser vets the whole link when the client is saved.
+export const SHARE_LINK_SCHEMES = [
+  'vmess',
+  'vless',
+  'trojan',
+  'ss',
+  'hysteria2',
+  'hy2',
+  'wireguard',
+  'wg',
+  'masque',
+  'vpn',
+] as const;
 
 export const ExternalShareLinkValueSchema = z
   .string()
   .trim()
   .refine(
-    (value) => value === '' || SHARE_LINK_SCHEMES.test(value),
+    (value) =>
+      value === '' || SHARE_LINK_SCHEMES.some((scheme) => value.startsWith(`${scheme}://`)),
     'pages.clients.externalLinkInvalid',
   );
 export const ExternalSubscriptionValueSchema = z

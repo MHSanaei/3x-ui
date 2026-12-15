@@ -33,6 +33,7 @@ import ClientExternalLinksFields from './ClientExternalLinksFields';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
 import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
+import { parseOutboundLink } from '@/api/outboundLink';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
@@ -709,6 +710,26 @@ export default function ClientFormModal({
     }
   }
 
+  // The client and its links go in separate requests, so the server's parser vets every
+  // share link first: a refused one must not leave a client saved without its links.
+  async function refuseBrokenShareLinks(rows: Values['externalLinks']): Promise<boolean> {
+    const links = rows.flatMap((row, index) =>
+      row.kind === 'link' && row.value.trim() !== '' ? [{ index, value: row.value.trim() }] : [],
+    );
+    const verdicts = await Promise.all(links.map(({ value }) => parseOutboundLink(value)));
+    let refused = false;
+    verdicts.forEach((verdict, i) => {
+      if (verdict.ok) return;
+      refused = true;
+      methods.setError(`externalLinks.${links[i].index}.value`, {
+        type: 'validate',
+        message: verdict.error,
+      });
+    });
+    if (refused) setActiveTab('links');
+    return refused;
+  }
+
   async function onSubmit() {
     await methods.trigger('externalLinks');
     const values = methods.getValues();
@@ -878,6 +899,7 @@ export default function ClientFormModal({
 
     setSubmitting(true);
     try {
+      if (await refuseBrokenShareLinks(values.externalLinks)) return;
       let msg;
       if (isEdit && client) {
         const original = new Set(attachedIds || []);

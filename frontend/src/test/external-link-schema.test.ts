@@ -1,8 +1,24 @@
+/// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 
-import { ExternalLinksFormSchema, ExternalShareLinkValueSchema } from '@/schemas/external-link';
+import outboundGo from '../../../internal/util/link/outbound.go?raw';
+import {
+  ExternalLinksFormSchema,
+  ExternalShareLinkValueSchema,
+  SHARE_LINK_SCHEMES,
+} from '@/schemas/external-link';
 
 describe('ExternalShareLinkValueSchema', () => {
+  it('knows exactly the schemes the server parser dispatches on', () => {
+    const start = outboundGo.indexOf('func parseLinkByScheme(');
+    const dispatch = outboundGo.slice(start, outboundGo.indexOf('\n}\n', start));
+    const goSchemes = [...dispatch.matchAll(/strings\.HasPrefix\(link, "([a-z0-9]+):\/\/"\)/g)].map(
+      (match) => match[1],
+    );
+    expect(goSchemes.length).toBeGreaterThan(0);
+    expect([...SHARE_LINK_SCHEMES].sort()).toEqual(goSchemes.sort());
+  });
+
   it.each([
     'vmess://eyJ2IjoiMiJ9',
     'vless://id@example.com:443',

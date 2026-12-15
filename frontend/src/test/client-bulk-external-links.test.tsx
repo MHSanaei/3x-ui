@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import ClientBulkAdjustModal from '@/pages/clients/ClientBulkAdjustModal';
 import ClientFormModal from '@/pages/clients/ClientFormModal';
 import type { ClientRecord } from '@/schemas/client';
+import { HttpUtil, Msg } from '@/utils';
 import { renderWithProviders } from './test-utils';
 
 async function submit() {
@@ -177,4 +178,101 @@ it('opens the existing client Links tab and blocks all writes for an invalid ent
       ],
     }),
   );
+});
+
+const BROKEN_LINK = 'vless://id@exa%zzmple.com:443';
+const REFUSAL = 'Invalid share link (invalid URL escape "%zz")';
+
+function linkRow(id: number, value: string) {
+  return {
+    id,
+    kind: 'link' as const,
+    value,
+    remark: '',
+    enable: true,
+    expiryTime: 0,
+    namePrefix: '',
+    lastFetchAt: 0,
+    lastFetchError: '',
+  };
+}
+
+it('lets the server refuse a share link with a known scheme before the client is written', async () => {
+  const post = vi.mocked(HttpUtil.post);
+  const previous = post.getMockImplementation();
+  post.mockImplementation(async (url, data) => {
+    if (url !== '/panel/api/xray/parseOutboundLink') return new Msg(true);
+    return (data as { link: string }).link.includes('%zz')
+      ? new Msg(false, REFUSAL)
+      : new Msg(true, '', { protocol: 'vless' });
+  });
+  try {
+    const save = vi.fn().mockResolvedValue(null);
+    renderWithProviders(
+      <ClientFormModal
+        open
+        mode="edit"
+        client={{ email: 'editor', uuid: 'uuid', subId: 'editor', enable: true } as ClientRecord}
+        inbounds={[]}
+        attachedExternalLinks={[linkRow(1, BROKEN_LINK), linkRow(2, 'trojan://pw@example.com:443')]}
+        save={save}
+        onOpenChange={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const inputs = () =>
+      screen.getAllByPlaceholderText(
+        'vless:// · vmess:// · trojan:// · ss:// · hysteria2:// · wireguard://',
+      ) as HTMLInputElement[];
+    await waitFor(() =>
+      expect(inputs()[0].closest('.ant-form-item')?.textContent).toContain(REFUSAL),
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(inputs().map((input) => input.value)).toEqual([
+      BROKEN_LINK,
+      'trojan://pw@example.com:443',
+    ]);
+    expect(screen.getByRole('tab', { name: /Links/ }).getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.change(inputs()[0], { target: { value: 'vless://id@example.com:443' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(
+      post.mock.calls
+        .filter(([url]) => url === '/panel/api/xray/parseOutboundLink')
+        .map(([, data]) => (data as { link: string }).link),
+    ).toEqual([
+      BROKEN_LINK,
+      'trojan://pw@example.com:443',
+      'vless://id@example.com:443',
+      'trojan://pw@example.com:443',
+    ]);
+  } finally {
+    post.mockImplementation(previous!);
+  }
+});
+
+it('keeps the typed links when the server refuses a bulk append', async () => {
+  const onSubmit = vi.fn().mockResolvedValue(null);
+  const onOpenChange = vi.fn();
+  renderWithProviders(
+    <ClientBulkAdjustModal open count={2} onSubmit={onSubmit} onOpenChange={onOpenChange} />,
+  );
+  fireEvent.click(screen.getByRole('tab', { name: 'Append external links' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add External Link' }));
+  const input = screen.getByPlaceholderText(
+    'vless:// · vmess:// · trojan:// · ss:// · hysteria2:// · wireguard://',
+  ) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: BROKEN_LINK } });
+  await submit();
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  expect(onSubmit.mock.calls[0][5]).toEqual([expect.objectContaining({ value: BROKEN_LINK })]);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(
+    (
+      screen.getByPlaceholderText(
+        'vless:// · vmess:// · trojan:// · ss:// · hysteria2:// · wireguard://',
+      ) as HTMLInputElement
+    ).value,
+  ).toBe(BROKEN_LINK);
 });
