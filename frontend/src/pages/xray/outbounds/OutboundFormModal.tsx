@@ -153,7 +153,7 @@ export default function OutboundFormModal({
     setJsonText(JSON.stringify(formValuesToWirePayload(next), null, 2));
     setJsonDirty(false);
     setLinkInput('');
-    messageApi.success('Link imported successfully');
+    messageApi.success(t('pages.xray.outboundForm.linkImported'));
     switchTab('1');
   }
 

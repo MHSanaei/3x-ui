@@ -2273,6 +2273,8 @@
         "tagRequired": "الوسم مطلوب",
         "tagPlaceholder": "وسم-فريد",
         "localIpPlaceholder": "IP محلي",
+        "linkImported": "تم استيراد الرابط بنجاح",
+        "linkInvalid": "رابط مشاركة غير صالح",
         "dialerProxyPlaceholder": "اختر مخرجًا لتمرير الاتصال عبره",
         "dialerProxyHint": "وجّه هذا المخرج عبر مخرج آخر (حسب الوسم) لبناء سلسلة بروكسي. اتركه فارغًا للاتصال المباشر.",
         "dialerProxyMissing": "لا يوجد مخرج بهذا الوسم متاح لربطه في السلسلة.",

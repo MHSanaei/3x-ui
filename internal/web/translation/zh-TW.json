@@ -2273,6 +2273,8 @@
         "tagRequired": "標籤為必填",
         "tagPlaceholder": "唯一標籤",
         "localIpPlaceholder": "本地 IP",
+        "linkImported": "連結匯入成功",
+        "linkInvalid": "無效的分享連結",
         "dialerProxyPlaceholder": "選擇要串接的出站",
         "dialerProxyHint": "讓此出站透過另一個出站（以標籤指定）連線，以建立代理鏈。留空則直接連線。",
         "dialerProxyMissing": "沒有帶此標籤的出站可供串接。",

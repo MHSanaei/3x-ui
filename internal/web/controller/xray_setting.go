@@ -338,7 +338,7 @@ func (a *XraySettingController) parseOutboundLink(c *gin.Context) {
 		if urlErr, ok := errors.AsType[*url.Error](err); ok {
 			err = urlErr.Err
 		}
-		jsonMsg(c, "invalid share link", err)
+		jsonMsg(c, I18nWeb(c, "pages.xray.outboundForm.linkInvalid"), err)
 		return
 	}
 	jsonObj(c, res.Outbound, nil)

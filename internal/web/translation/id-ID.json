@@ -2273,6 +2273,8 @@
         "tagRequired": "Tag wajib diisi",
         "tagPlaceholder": "tag-unik",
         "localIpPlaceholder": "IP lokal",
+        "linkImported": "Tautan berhasil diimpor",
+        "linkInvalid": "Tautan berbagi tidak valid",
         "dialerProxyPlaceholder": "Pilih outbound untuk dirantai",
         "dialerProxyHint": "Hubungkan outbound ini melalui outbound lain (berdasarkan tag) untuk membuat rantai proxy. Kosongkan untuk terhubung langsung.",
         "dialerProxyMissing": "Tidak ada outbound dengan tag ini yang tersedia untuk dirantai.",

@@ -62,7 +62,7 @@ describe('OutboundFormModal link import', () => {
   it('leaves the form and the link alone when the server refuses the link', async () => {
     const post = vi
       .spyOn(HttpUtil, 'post')
-      .mockResolvedValue(new Msg(false, 'invalid share link (unsupported link scheme)'));
+      .mockResolvedValue(new Msg(false, 'Invalid share link (unsupported link scheme)'));
     renderModal();
     fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'kept' } });
 
