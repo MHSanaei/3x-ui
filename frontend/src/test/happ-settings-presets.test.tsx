@@ -119,6 +119,7 @@ describe('Happ routing preset controls', () => {
   it.each([
     ['Iran Bypass', 'Iran Bypass'],
     ['China Direct (Bypass-CN)', 'Bypass-CN'],
+    ['Russia Bypass', 'Russia Bypass'],
     ['Full Proxy', 'Global Proxy'],
     ['Global Bypass Local Network', 'Global Bypass Local Network'],
   ])('applies %s without AdBlock by default', (label, profileName) => {
@@ -187,6 +188,7 @@ describe('Happ routing preset controls', () => {
     expect(openPresets().map((option) => option.textContent)).toEqual([
       'Iran Bypass',
       'China Direct (Bypass-CN)',
+      'Russia Bypass',
       'Full Proxy',
       'Global Bypass Local Network',
       'Disable Routing (happ://routing/off)',

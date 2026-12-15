@@ -1185,7 +1185,14 @@ export const sections: readonly Section[] = [
             name: 'server',
             in: 'body (form)',
             type: 'string',
-            desc: 'Remote server as domain or domain:port (default port 443), e.g. cloudflare-dns.com.',
+            desc: 'Remote server to dial as host or host:port (default port 443), e.g. cloudflare-dns.com.',
+          },
+          {
+            name: 'sni',
+            in: 'body (form)',
+            type: 'string',
+            optional: true,
+            desc: 'SNI the handshake sends (an outbound serverName), so a server that picks its certificate by SNI returns the one clients will pin. Defaults to the server host.',
           },
           {
             name: 'allowPrivate',

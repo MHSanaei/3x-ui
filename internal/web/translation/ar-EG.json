@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "أسماء حزم تطبيقات Android المراد تضمينها أو استثناؤها، مفصولة بفواصل (مثل org.telegram.messenger).",
       "subHappPresetIran": "تجاوز إيران",
       "subHappPresetChina": "مباشر للصين (Bypass-CN)",
+      "subHappPresetRussia": "تجاوز روسيا",
       "subHappIncludeAdblock": "تضمين AdBlock",
       "subHappApplyPreset": "تطبيق الإعداد المسبق",
       "subHappPresetGlobal": "بروكسي كامل",
@@ -2299,6 +2300,7 @@
         "serverNamePlaceholder": "اسم الخادم",
         "verifyPeerName": "التحقق من اسم peer",
         "pinnedSha256": "SHA256 مثبت",
+        "pinnedSha256Invalid": "يجب أن تكون كل قيمة تثبيت SHA-256 ست عشرية من 64 حرفًا (يُسمح بالنقطتين)، مفصولة بفواصل.",
         "useSystemCA": "استخدام CA النظام",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2730,7 +2732,8 @@
         "allowInsecure": "تخطّي التحقق من شهادة TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "قيمة مسار VLESS واحدة (0-65535) تُدمَج في UUID، مثل 443. اتركه فارغاً لعدم وجود أي منها.",
         "mihomoX25519": "Mihomo فقط: مصافحة REALITY باستخدام X25519 العادي بدون ML-KEM (support-x25519mlkem768: false). للخوادم التي تعمل بإصدار Xray-core أقدم من 26.9.8 ولا تتطلب ML-KEM.",
-        "remark": "تسمية بسيطة لهذا المضيف. أدخل {{HOST}} في قالب الملاحظة لتضمينها في أسماء التكوينات."
+        "remark": "تسمية بسيطة لهذا المضيف. أدخل {{HOST}} في قالب الملاحظة لتضمينها في أسماء التكوينات.",
+        "pinFetchUnavailable": "يتطلب الجلب التلقائي هدف TCP/TLS واحداً غير غامض ويعرض شهادة الورقة المقدمة دون التحقق من الهوية عبر جميع مسارات العميل/CDN. يظل الإدخال اليدوي مفعّلاً."
       },
       "remarkVars": {
         "title": "متغيرات القالب",

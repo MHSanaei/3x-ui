@@ -2086,9 +2086,13 @@ func applyVmessNetworkParams(stream map[string]any, network string, obj map[stri
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
 		applyPathAndHostObj(xhttp, obj)
-		if mode, ok := xhttp["mode"].(string); ok {
-			obj["mode"] = mode
+		// VMess clients such as v2rayN read the XHTTP mode from "type" only, as the panel link writes it.
+		mode, _ := xhttp["mode"].(string)
+		if mode == "" {
+			mode = "auto"
 		}
+		obj["type"] = mode
+		obj["mode"] = mode
 		applyXhttpExtraObj(xhttp, obj)
 	}
 }
