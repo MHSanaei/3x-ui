@@ -150,8 +150,10 @@ func TestGenAmneziaWGLinkOlderClientVersionSets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client keypair: %v", err)
 	}
-	newerThan31 := []string{"HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
-		"RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers", "DisableCookies"}
+	newerThan31 := []string{
+		"HeaderProtectionKey", "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
+		"RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers", "DisableCookies",
+	}
 	cases := map[string]struct {
 		obfuscation   string
 		want, without []string
