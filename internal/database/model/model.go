@@ -245,6 +245,18 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// NormalizeInboundWireJSON applies the same raw JSON field semantics as a
+// marshaled and decoded Inbound, keeping number tokens and object order intact.
+func NormalizeInboundWireJSON(value string) string {
+	if value == "" {
+		return ""
+	}
+	// jsonStringFieldToRaw always returns valid JSON. Marshal applies the
+	// same compaction and HTML escaping as Inbound.MarshalJSON.
+	raw, _ := json.Marshal(jsonStringFieldToRaw(value))
+	return jsonStringFieldFromRaw(raw)
+}
+
 func jsonStringFieldToRaw(s string) json.RawMessage {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {

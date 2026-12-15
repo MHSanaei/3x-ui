@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 
@@ -265,9 +266,54 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.snapshotEpochs.identity++
+	r.supportsProtobuf = false
 	clear(r.inboundRetries)
 	r.nextInboundReconcileID = 0
 	r.forgetSnapshotBudget()
+}
+
+// NodeSupportsProtobuf reports whether the cached Remote for node has
+// negotiated Protobuf support for the current node identity.
+func (m *Manager) NodeSupportsProtobuf(node *model.Node) bool {
+	if m == nil || node == nil {
+		return false
+	}
+	m.mu.RLock()
+	rt := m.remotes[node.Id]
+	m.mu.RUnlock()
+	if rt == nil || !sameRemoteIdentity(rt.node, node) {
+		return false
+	}
+	return rt.nodeSupportsProtobuf()
+}
+
+// RecordNodeCaps updates capability state on an existing matching Remote so
+// heartbeats and Remote RPCs share negotiated format without caching drafts.
+func (m *Manager) RecordNodeCaps(node *model.Node, h http.Header) {
+	if m == nil || node == nil || node.Id <= 0 {
+		return
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rt := m.remotes[node.Id]
+	if rt == nil || rt.node.Guid != node.Guid || !SameNodeEnrollment(node, rt.node) {
+		return
+	}
+	rt.recordCaps(h)
+}
+
+// ClearNodeProtobufSupport drops Protobuf preference on an existing matching Remote.
+func (m *Manager) ClearNodeProtobufSupport(node *model.Node) {
+	if m == nil || node == nil || node.Id <= 0 {
+		return
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rt := m.remotes[node.Id]
+	if rt == nil || rt.node.Guid != node.Guid || !SameNodeEnrollment(node, rt.node) {
+		return
+	}
+	rt.clearProtobufSupport()
 }
 
 // NodeOnlineTagAliases returns the deployed tag bindings learned for this peer.

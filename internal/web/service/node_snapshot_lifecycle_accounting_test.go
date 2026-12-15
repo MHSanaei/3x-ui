@@ -7,13 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -22,6 +25,18 @@ import (
 // Cover the negotiated serving, decoding and durable merge path together. The
 // same client is attached twice on the source and also has a sibling home.
 func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
+	for _, useProtobuf := range []bool{false, true} {
+		name := "json"
+		if useProtobuf {
+			name = "protobuf"
+		}
+		t.Run(name, func(t *testing.T) {
+			runServingSnapshotNegotiatedLifecycleAccounting(t, useProtobuf)
+		})
+	}
+}
+
+func runServingSnapshotNegotiatedLifecycleAccounting(t *testing.T, useProtobuf bool) {
 	const nodeID, siblingID, email, guid = 1, 2, "alias-client", "node-guid"
 	const initialQuota, updatedQuota = int64(1000), int64(1050)
 	expiry := time.Now().Add(24 * time.Hour).UnixMilli()
@@ -35,8 +50,8 @@ func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbounds := []model.Inbound{
-		{UserId: 1, Tag: "already-deployed", Enable: true, Port: 8443, Protocol: model.VLESS, Settings: settings},
-		{UserId: 1, Tag: "second-deployed", Enable: true, Port: 8444, Protocol: model.VLESS, Settings: settings},
+		{UserId: 1, Tag: "already-deployed", Enable: true, Port: 8443, Protocol: model.VLESS, Settings: settings, TrafficResetDay: 1, StreamSettings: `{ "network": "tcp", "opaque": 9007199254740993 }`, Sniffing: `{ "enabled": false }`},
+		{UserId: 1, Tag: "second-deployed", Enable: true, Port: 8444, Protocol: model.VLESS, Settings: settings, TrafficResetDay: 1},
 	}
 	if err := source.Create(&inbounds).Error; err != nil {
 		t.Fatal(err)
@@ -74,12 +89,27 @@ func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var protoSnapshots atomic.Int32
+	var offerProtobuf atomic.Bool
+	offerProtobuf.Store(useProtobuf)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapTrafficSnapshot)
+		caps := wirecodec.CapTrafficSnapshot
+		if offerProtobuf.Load() {
+			caps += "," + wirecodec.CapProtobuf
+		}
+		w.Header().Set(wirecodec.CapsHeader, caps)
 		var payload any
+		var pbEnv *nodepb.Envelope
 		switch req.URL.Path {
 		case "/panel/api/inbounds/catalog":
-			payload = []runtime.RemoteInboundOption{}
+			opts := []runtime.RemoteInboundOption{}
+			payload = opts
+			if offerProtobuf.Load() && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
+				pbEnv = &nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_InboundCatalog{InboundCatalog: runtime.RemoteInboundOptionsToProto(opts)},
+				}
+			}
 		case "/panel/api/inbounds/trafficSnapshot":
 			params := req.URL.Query()
 			snap, err := nodeTrafficSnapshot(source.WithContext(req.Context()), 1, params.Get("revision"), guid, nodeSnapshotOptions{
@@ -91,20 +121,43 @@ func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
 				return
 			}
 			payload = snap
+			if offerProtobuf.Load() && wirecodec.AcceptsProtobuf(req.Header.Get("Accept")) {
+				protoSnapshots.Add(1)
+				pbEnv = &nodepb.Envelope{
+					Success: true,
+					Obj:     &nodepb.Envelope_TrafficSnapshot{TrafficSnapshot: runtime.TrafficSnapshotToProto(snap)},
+				}
+			}
 		default:
 			http.NotFound(w, req)
+			return
+		}
+		if pbEnv != nil {
+			wire, err := proto.Marshal(pbEnv)
+			if err != nil {
+				t.Errorf("marshal protobuf snapshot: %v", err)
+				return
+			}
+			w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+			_, _ = w.Write(wire)
 			return
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": payload}); err != nil {
 			t.Errorf("encode snapshot: %v", err)
 		}
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		server.Close()
+		if useProtobuf && protoSnapshots.Load() == 0 {
+			t.Error("expected negotiated Protobuf traffic snapshots to be served")
+		}
+	})
 	addr := server.Listener.Addr().(*net.TCPAddr)
-	remote := runtime.NewRemote(&model.Node{
+	remoteNode := &model.Node{
 		Id: nodeID, Scheme: "http", Address: addr.IP.String(), Port: addr.Port,
 		BasePath: "/", ApiToken: "token", AllowPrivateAddress: true,
-	}, nil)
+	}
+	remote := runtime.NewRemote(remoteNode, nil)
 	if _, err := remote.ListInboundOptions(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -152,8 +205,30 @@ func TestServingSnapshotNegotiatedLifecycleAccounting(t *testing.T) {
 	// The real producer sends one row for the shared email and the master
 	// applies that node's cumulative usage once across both inbounds.
 	first := fetch("full")
-	merge(first)
+
+	// Force another full fetch after switching codecs. The unchanged peer config
+	// must compare equal at the same boundary used to decide configuration writes.
+	originalRemote := remote
+	offerProtobuf.Store(!useProtobuf)
+	remote = runtime.NewRemote(remoteNode, nil)
+	if _, err := remote.ListInboundOptions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	switched := fetch("full")
+	for i, inbound := range first.Inbounds {
+		if inbound.Tag != switched.Inbounds[i].Tag || inbound.Settings != switched.Inbounds[i].Settings ||
+			adoptedWireConfigChanged(inbound, switched.Inbounds[i]) {
+			t.Fatalf("codec switch appeared to change inbound %q configuration", inbound.Tag)
+		}
+	}
+	remote = originalRemote
+	offerProtobuf.Store(useProtobuf)
+	// The merge can lift lifecycle data into the in-memory settings, so compare
+	// the two wire models before giving either one to the merge path.
 	before := xray.ClientTraffic{Up: 131, Down: 87, Enable: true, Total: initialQuota, ExpiryTime: expiry}
+	merge(first)
+	assertAccounting(before, 100, 40)
+	merge(switched)
 	assertAccounting(before, 100, 40)
 
 	if err := source.Model(&stats).Updates(map[string]any{"up": 1100, "down": 80, "total": updatedQuota, "enable": false}).Error; err != nil {
