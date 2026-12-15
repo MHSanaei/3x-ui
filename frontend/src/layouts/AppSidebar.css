@@ -35,6 +35,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
   height: 58px;
   padding-block: 0;
   padding-inline: 24px 16px;
@@ -186,6 +187,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   padding: 14px 16px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
 }
@@ -220,7 +222,15 @@
   font-size: 16px;
 }
 
+.drawer-nav {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+
 .drawer-utility {
+  flex: 0 0 auto;
   margin-top: auto;
   border-top: 1px solid var(--ant-color-border-secondary);
 }

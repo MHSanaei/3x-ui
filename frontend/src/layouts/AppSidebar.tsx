@@ -309,8 +309,12 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
 
   const openSubmenu = settingsActive ? '/settings' : xrayActive ? '/xray' : null;
   const [openKeys, setOpenKeys] = useState<string[]>(() => (openSubmenu ? [openSubmenu] : []));
-  if (openSubmenu && !openKeys.includes(openSubmenu)) {
-    setOpenKeys([...openKeys, openSubmenu]);
+  const [prevOpenSubmenu, setPrevOpenSubmenu] = useState(openSubmenu);
+  if (openSubmenu !== prevOpenSubmenu) {
+    setPrevOpenSubmenu(openSubmenu);
+    if (openSubmenu && !openKeys.includes(openSubmenu)) {
+      setOpenKeys([...openKeys, openSubmenu]);
+    }
   }
 
   const toMenuItems = useCallback(
@@ -447,7 +451,9 @@ export default function AppSidebar({ confirmLeave }: AppSidebarProps = {}) {
           mode="inline"
           selectedKeys={[selectedKey]}
           openKeys={railCollapsed ? undefined : openKeys}
-          onOpenChange={(keys) => setOpenKeys(keys as string[])}
+          onOpenChange={(keys) => {
+            if (!railCollapsed) setOpenKeys(keys as string[]);
+          }}
           className="sider-nav"
           items={toMenuItems(navItems)}
           onClick={onMenuClick}
