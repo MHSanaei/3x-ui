@@ -1939,7 +1939,10 @@
           "json_incapable_protocol": "Protokol nemá JSON outbound, preto nemôže byť členom",
           "no_members": "Žiadny použiteľný člen: balancer je vynechaný z JSON odberu",
           "inbound_without_clients": "Inbound nemá žiadnych klientov, preto sa nedostane do žiadneho odberu",
-          "hosts_excluded_from_json": "Všetky povolené hosty tohto inboundu sú vylúčené z formátu JSON"
+          "hosts_excluded_from_json": "Všetky povolené hosty tohto inboundu sú vylúčené z formátu JSON",
+          "invalid_observatory_destination": "Uložená URL sondy je neplatná, preto sa ignoruje a použije sa hodnota panela",
+          "invalid_observatory_interval": "Uložený interval kontroly je neplatný, preto sa ignoruje a použije sa hodnota panela",
+          "invalid_observatory_sampling": "Uložené vzorkovanie je neplatné, preto sa ignoruje a použije sa hodnota panela"
         },
         "weights": "Váhy členov",
         "weightsHelp": "Iba pre LeastLoad: nižšia váha znamená častejší výber. Bez zadanej hodnoty má člen váhu 1.",

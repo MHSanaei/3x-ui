@@ -316,7 +316,9 @@ describe('SubBalancerFormModal', () => {
     );
   });
 
-  it('rejects a sub-minute override interval without confirming', async () => {
+  // Only structural whitespace rules live here; the backend validates URLs and
+  // Go durations, so a malformed interval is submitted and rejected with a toast.
+  it('rejects override members with whitespace without confirming', async () => {
     const { onConfirm } = renderModal(null);
     fireEvent.change(remarkInput(), { target: { value: 'probed' } });
     selectInbound('First');
@@ -324,11 +326,46 @@ describe('SubBalancerFormModal', () => {
     await waitFor(() => expect(overrideSwitch()).toBeTruthy());
     fireEvent.click(overrideSwitch());
     await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
-    fireEvent.change(observatoryInputs()[0], { target: { value: 'ftp://probe.example/204' } });
-    fireEvent.change(observatoryInputs()[1], { target: { value: '30s' } });
+    fireEvent.change(observatoryInputs()[0], { target: { value: 'http://bad url' } });
+    fireEvent.change(observatoryInputs()[1], { target: { value: '1m 30s' } });
     fireEvent.click(primaryButton());
     await waitFor(() => expect(erroredItemCount()).toBe(2));
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('trims destination and interval before confirming', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least ping');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.change(observatoryInputs()[0], { target: { value: '  http://own.example/204  ' } });
+    fireEvent.change(observatoryInputs()[1], { target: { value: ' 2m ' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observatory: { destination: 'http://own.example/204', interval: '2m' },
+      }),
+    );
+  });
+
+  it('passes a backend-validatable duration through instead of parsing it locally', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least ping');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.change(observatoryInputs()[1], { target: { value: '30s' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ observatory: { interval: '30s' } }),
+    );
   });
 
   it('seeds the stored override when editing', async () => {
@@ -370,6 +407,74 @@ describe('SubBalancerFormModal', () => {
     await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
     expect(onConfirm).toHaveBeenLastCalledWith(
       expect.not.objectContaining({ observatory: expect.anything() }),
+    );
+  });
+
+  // Stored invalid members stay visible and editable; fixing them saves a clean override.
+  it('shows an invalid stored override and saves the fixed values', async () => {
+    const { onConfirm } = renderModal({
+      id: 12,
+      remark: 'existing',
+      strategy: 'leastPing',
+      inboundIds: [2],
+      observatory: { destination: 'not-a-url', interval: '5s', sampling: -5 },
+      sortOrder: 1,
+      enabled: true,
+    });
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    expect(observatoryInputs().map((i) => i.value)).toEqual(['not-a-url', '5s', '-5']);
+
+    fireEvent.change(observatoryInputs()[0], { target: { value: 'http://fixed.example/204' } });
+    fireEvent.change(observatoryInputs()[1], { target: { value: '2m' } });
+    fireEvent.change(observatoryInputs()[2], { target: { value: '3' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observatory: { destination: 'http://fixed.example/204', interval: '2m', sampling: 3 },
+      }),
+    );
+  });
+
+  it('omits a cleared sampling member from the override', async () => {
+    const { onConfirm } = renderModal(null);
+    fireEvent.change(remarkInput(), { target: { value: 'probed' } });
+    selectInbound('First');
+    selectStrategy('Least ping');
+    await waitFor(() => expect(overrideSwitch()).toBeTruthy());
+    fireEvent.click(overrideSwitch());
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.change(observatoryInputs()[0], { target: { value: 'http://own.example/204' } });
+    fireEvent.change(observatoryInputs()[2], { target: { value: '3' } });
+    fireEvent.change(observatoryInputs()[2], { target: { value: '' } });
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ observatory: { destination: 'http://own.example/204' } }),
+    );
+  });
+
+  // A leastLoad row carries weights and override on the same form; saving keeps both.
+  it('keeps weights and observatory together when saving a leastLoad balancer', async () => {
+    const { onConfirm } = renderModal({
+      id: 13,
+      remark: 'existing',
+      strategy: 'leastLoad',
+      inboundIds: [2],
+      memberWeights: { '2': 1.5 },
+      observatory: { destination: 'http://own.example/204', sampling: 4 },
+      sortOrder: 1,
+      enabled: true,
+    });
+    await waitFor(() => expect(weightInputs()).toHaveLength(1));
+    await waitFor(() => expect(observatoryInputs()).toHaveLength(3));
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memberWeights: { '2': 1.5 },
+        observatory: { destination: 'http://own.example/204', sampling: 4 },
+      }),
     );
   });
 });

@@ -444,74 +444,29 @@ func (s *SubJsonService) SetObservatoryConfig(cfg string) {
 }
 
 // applyObservatoryOverride writes every valid non-empty field of probe over
-// base; a stored invalid field keeps the panel value and warns once.
-func applyObservatoryOverride(base *subBalancerObservatoryConfig, probe observatoryProbe, source string, warn func(string, ...any)) {
-	if probe.Destination != "" {
-		if service.ValidProbeURL(probe.Destination, true) {
-			base.Destination = probe.Destination
-		} else {
-			warn("%s: invalid destination %q, keeping %q", source, probe.Destination, base.Destination)
-		}
+// base; an empty or invalid field keeps the panel value.
+func applyObservatoryOverride(base *subBalancerObservatoryConfig, probe observatoryProbe) {
+	if probe.Destination != "" && service.ValidProbeURL(probe.Destination, true) {
+		base.Destination = probe.Destination
 	}
-	if probe.Interval != "" {
-		if service.ValidSubBalancerObservatoryInterval(probe.Interval) {
-			base.Interval = probe.Interval
-		} else {
-			warn("%s: invalid interval %q, keeping %q", source, probe.Interval, base.Interval)
-		}
+	if probe.Interval != "" && service.ValidSubBalancerObservatoryInterval(probe.Interval) {
+		base.Interval = probe.Interval
 	}
-	if probe.Sampling != 0 && !service.ValidSubBalancerObservatorySampling(probe.Sampling) {
-		warn("%s: invalid sampling %d, keeping %d", source, probe.Sampling, base.Sampling)
-	} else if probe.Sampling > 0 {
+	if probe.Sampling != 0 && service.ValidSubBalancerObservatorySampling(probe.Sampling) {
 		base.Sampling = probe.Sampling
 	}
 }
 
-// Warning lines already logged per balancer, so a subscription fetch does not
-// repeat them; a balancer whose override renders clean drops out.
-var invalidOverrideWarned = struct {
-	sync.Mutex
-	seen map[int]map[string]struct{}
-}{seen: map[int]map[string]struct{}{}}
-
-func warnInvalidOverride(balancer *model.SubBalancer) func(string, ...any) {
-	return func(format string, args ...any) {
-		line := fmt.Sprintf(format, args...)
-		invalidOverrideWarned.Lock()
-		if invalidOverrideWarned.seen[balancer.Id] == nil {
-			invalidOverrideWarned.seen[balancer.Id] = map[string]struct{}{}
-		}
-		_, already := invalidOverrideWarned.seen[balancer.Id][line]
-		invalidOverrideWarned.seen[balancer.Id][line] = struct{}{}
-		invalidOverrideWarned.Unlock()
-		if !already {
-			logger.Warning(line)
-		}
-	}
-}
-
-// forgetInvalidOverrideWarnings lets a balancer whose override renders clean
-// warn again if it is later stored broken once more.
-func forgetInvalidOverrideWarnings(balancer *model.SubBalancer) {
-	invalidOverrideWarned.Lock()
-	delete(invalidOverrideWarned.seen, balancer.Id)
-	invalidOverrideWarned.Unlock()
-}
-
 // balancerObservatory is the burst observatory of one balancer: the panel
-// config under its override; a stored invalid field keeps the panel value.
+// config under its override; an empty or invalid field keeps the panel value.
 func (s *SubJsonService) balancerObservatory(prefix string, balancer *model.SubBalancer) map[string]any {
 	o := s.observatory
-	override := balancer.Observatory
-	if override == nil {
-		forgetInvalidOverrideWarnings(balancer)
-	} else {
+	if override := balancer.Observatory; override != nil {
 		applyObservatoryOverride(&o, observatoryProbe{
 			Destination: override.Destination,
 			Interval:    override.Interval,
 			Sampling:    override.Sampling,
-		}, fmt.Sprintf("balancer %q (#%d) observatory", balancer.Remark, balancer.Id),
-			warnInvalidOverride(balancer))
+		})
 	}
 	return map[string]any{
 		"subjectSelector": []string{prefix},

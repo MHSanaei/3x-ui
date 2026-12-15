@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -95,10 +96,14 @@ func TestSubJson_BalancerObservatoryOverrideLayers(t *testing.T) {
 				Remark: "partial", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 3, Enabled: true,
 				Observatory: &model.SubBalancerObservatory{Interval: "4m"},
 			})
-			// The bounds are inclusive on the render path: 60s and a count of 1.
+			// The bounds are inclusive on the render path: 60s, 1 and 1000.
 			seedSubBalancer(t, &model.SubBalancer{
 				Remark: "edges", Strategy: "leastLoad", InboundIds: []int{inb.Id}, SortOrder: 4, Enabled: true,
 				Observatory: &model.SubBalancerObservatory{Interval: "60s", Sampling: 1},
+			})
+			seedSubBalancer(t, &model.SubBalancer{
+				Remark: "max", Strategy: "leastLoad", InboundIds: []int{inb.Id}, SortOrder: 5, Enabled: true,
+				Observatory: &model.SubBalancerObservatory{Sampling: 1000},
 			})
 
 			js := NewSubJsonService("", "", "", "", NewSubService(""))
@@ -117,6 +122,7 @@ func TestSubJson_BalancerObservatoryOverrideLayers(t *testing.T) {
 				"full":    {"destination": "http://own.example/204", "interval": "3m", "sampling": float64(7)},
 				"partial": {"interval": "4m"},
 				"edges":   {"interval": "60s", "sampling": float64(1)},
+				"max":     {"sampling": float64(1000)},
 			} {
 				expect := map[string]any{}
 				for k, v := range want {
@@ -135,20 +141,23 @@ func TestSubJson_BalancerObservatoryOverrideLayers(t *testing.T) {
 }
 
 // An override can reach the DB without validate (node sync, hand-edited row):
-// each bad field keeps the panel value with one warning, and nothing panics.
+// each bad field keeps the panel value, silently and without global state.
 func TestSubJson_BalancerObservatoryInvalidStoredOverride(t *testing.T) {
 	seedSubDB(t)
 	inb := seedSubInbound(t, "s1", "lp", 4841, 1, wsTLSStream)
 	cases := []struct {
-		name   string
-		bad    model.SubBalancerObservatory
-		field  string
-		warnOn string
+		name  string
+		bad   model.SubBalancerObservatory
+		field string
 	}{
-		{"destination", model.SubBalancerObservatory{Destination: "not-a-url"}, "destination", `invalid destination "not-a-url", keeping "http://panel.example/204"`},
-		{"sub-minute interval", model.SubBalancerObservatory{Interval: "5s"}, "interval", `invalid interval "5s", keeping "90s"`},
-		{"unparseable interval", model.SubBalancerObservatory{Interval: "soon"}, "interval", `invalid interval "soon"`},
-		{"negative sampling", model.SubBalancerObservatory{Sampling: -3}, "sampling", "invalid sampling -3, keeping 5"},
+		{"destination", model.SubBalancerObservatory{Destination: "not-a-url"}, "destination"},
+		{"sub-minute interval", model.SubBalancerObservatory{Interval: "5s"}, "interval"},
+		{"unparseable interval", model.SubBalancerObservatory{Interval: "soon"}, "interval"},
+		{"negative sampling", model.SubBalancerObservatory{Sampling: -3}, "sampling"},
+		{"huge sampling", model.SubBalancerObservatory{Sampling: 1 << 31}, "sampling"},
+		{"sampling above cap", model.SubBalancerObservatory{Sampling: 1001}, "sampling"},
+		{"hostless destination", model.SubBalancerObservatory{Destination: "http://"}, "destination"},
+		{"opaque destination", model.SubBalancerObservatory{Destination: "http:opaque"}, "destination"},
 	}
 	for i, tc := range cases {
 		seedSubBalancer(t, &model.SubBalancer{
@@ -172,11 +181,8 @@ func TestSubJson_BalancerObservatoryInvalidStoredOverride(t *testing.T) {
 			}
 		}
 	}
-	for _, tc := range cases {
-		needle := fmt.Sprintf(`balancer "bad-%s" (#`, tc.name)
-		if n := countWarningLines(needle, tc.warnOn); n != 1 {
-			t.Errorf("bad %s: warning lines = %d, want exactly 1 across two fetches", tc.name, n)
-		}
+	if n := countWarningLines("bad-"); n != 0 {
+		t.Errorf("invalid stored overrides logged %d warning line(s), want none", n)
 	}
 }
 
@@ -184,6 +190,113 @@ var wantPanelPing = map[string]any{
 	"destination": "http://panel.example/204",
 	"interval":    "90s",
 	"sampling":    float64(5),
+}
+
+// Each override member is independent: valid ones apply while invalid ones
+// are ignored and keep the panel value.
+func TestSubJson_BalancerObservatoryMixedFields(t *testing.T) {
+	seedSubDB(t)
+	inb := seedSubInbound(t, "s1", "mix", 4846, 1, wsTLSStream)
+	cases := []struct {
+		name  string
+		ov    model.SubBalancerObservatory
+		field map[string]any
+	}{
+		{
+			name: "valid destination and sampling, invalid interval",
+			ov:   model.SubBalancerObservatory{Destination: "http://own.example/204", Interval: "5s", Sampling: 7},
+			field: map[string]any{
+				"destination": "http://own.example/204", "interval": "90s", "sampling": float64(7),
+			},
+		},
+		{
+			name: "valid interval, invalid destination and sampling",
+			ov:   model.SubBalancerObservatory{Destination: "not-a-url", Interval: "3m", Sampling: -2},
+			field: map[string]any{
+				"destination": "http://panel.example/204", "interval": "3m", "sampling": float64(5),
+			},
+		},
+		{
+			name: "valid sampling, invalid destination and interval",
+			ov:   model.SubBalancerObservatory{Destination: "http:opaque", Interval: "soon", Sampling: 1},
+			field: map[string]any{
+				"destination": "http://panel.example/204", "interval": "90s", "sampling": float64(1),
+			},
+		},
+	}
+	for i, tc := range cases {
+		ov := tc.ov
+		seedSubBalancer(t, &model.SubBalancer{
+			Remark: tc.name, Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: i + 1, Enabled: true,
+			Observatory: &ov,
+		})
+	}
+	js := NewSubJsonService("", "", "", "", NewSubService(""))
+	js.SetObservatoryConfig(`{"destination":"http://panel.example/204","interval":"90s","sampling":5}`)
+	out, _, err := js.GetJson("s1", "req.example.com", true)
+	if err != nil {
+		t.Fatalf("GetJson: %v", err)
+	}
+	docs := parseSubJsonDocs(t, out)
+	for _, tc := range cases {
+		ping := observatoryPingConfig(t, docs, tc.name)
+		for field, want := range tc.field {
+			if got := ping[field]; got != want {
+				t.Errorf("%s: pingConfig.%s = %v, want %v", tc.name, field, got, want)
+			}
+		}
+	}
+}
+
+// A stored override updated invalid -> valid -> invalid is re-resolved from
+// the row every render; the resolver holds no per-balancer cache or log state.
+func TestSubJson_BalancerObservatoryInvalidValidInvalidCycle(t *testing.T) {
+	seedSubDB(t)
+	inb := seedSubInbound(t, "s1", "cycle", 4848, 1, wsTLSStream)
+	stored := seedSubBalancer(t, &model.SubBalancer{
+		Remark: "cycle", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 1, Enabled: true,
+		Observatory: &model.SubBalancerObservatory{Destination: "not-a-url", Interval: "5s", Sampling: -1},
+	})
+	js := NewSubJsonService("", "", "", "", NewSubService(""))
+	js.SetObservatoryConfig(`{"destination":"http://panel.example/204","interval":"90s","sampling":5}`)
+
+	render := func() map[string]any {
+		t.Helper()
+		out, _, err := js.GetJson("s1", "req.example.com", true)
+		if err != nil {
+			t.Fatalf("GetJson: %v", err)
+		}
+		return observatoryPingConfig(t, parseSubJsonDocs(t, out), "cycle")
+	}
+	expect := func(label string, want map[string]any) {
+		t.Helper()
+		ping := render()
+		for field, value := range want {
+			if ping[field] != value {
+				t.Fatalf("%s: pingConfig.%s = %v, want %v", label, field, ping[field], value)
+			}
+		}
+	}
+
+	expect("invalid stored", wantPanelPing)
+
+	db := database.GetDB()
+	stored.Observatory = &model.SubBalancerObservatory{Destination: "http://own.example/204", Interval: "3m", Sampling: 7}
+	if err := db.Save(stored).Error; err != nil {
+		t.Fatalf("save valid override: %v", err)
+	}
+	expect("valid override", map[string]any{
+		"destination": "http://own.example/204", "interval": "3m", "sampling": float64(7),
+	})
+
+	stored.Observatory = &model.SubBalancerObservatory{Destination: "http://", Interval: "soon", Sampling: 1001}
+	if err := db.Save(stored).Error; err != nil {
+		t.Fatalf("save invalid override again: %v", err)
+	}
+	expect("invalid again", wantPanelPing)
+	if n := countWarningLines("cycle"); n != 0 {
+		t.Errorf("cycle logged %d warning line(s), want none", n)
+	}
 }
 
 // random/roundRobin carry no observatory at all, so a stray stored override
@@ -258,177 +371,77 @@ func TestSubJson_PanelObservatoryStaysLax(t *testing.T) {
 	}
 }
 
-// A stored override can bypass validate (node sync, hand-edited row): an
-// out-of-range sampling or a hostless URL keeps the panel value and warns once.
-func TestSubJson_BalancerObservatoryOutOfRangeStoredOverride(t *testing.T) {
+// Without an override the emitted burstObservatory is byte-identical to the
+// panel baseline, and a sibling's override never changes it.
+func TestSubJson_BalancerObservatoryNoOverrideByteIdentical(t *testing.T) {
 	seedSubDB(t)
-	inb := seedSubInbound(t, "s1", "cap", 4871, 1, wsTLSStream)
-	cases := []struct {
-		name   string
-		bad    model.SubBalancerObservatory
-		field  string
-		warnOn string
-	}{
-		{"huge sampling", model.SubBalancerObservatory{Sampling: 1 << 31}, "sampling", "invalid sampling 2147483648, keeping 5"},
-		{"sampling above cap", model.SubBalancerObservatory{Sampling: 1001}, "sampling", "invalid sampling 1001, keeping 5"},
-		{"hostless destination", model.SubBalancerObservatory{Destination: "http://"}, "destination", `invalid destination "http://", keeping "http://panel.example/204"`},
-		{"opaque destination", model.SubBalancerObservatory{Destination: "http:opaque"}, "destination", `invalid destination "http:opaque", keeping "http://panel.example/204"`},
-	}
-	for i, tc := range cases {
-		seedSubBalancer(t, &model.SubBalancer{
-			Remark: fmt.Sprintf("cap-%s", tc.name), Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: i + 1, Enabled: true,
-			Observatory: &tc.bad,
-		})
-	}
-	// The sampling bounds are inclusive on the render path too.
+	inb := seedSubInbound(t, "s1", "plain", 4878, 1, wsTLSStream)
 	seedSubBalancer(t, &model.SubBalancer{
-		Remark: "cap-max", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 9, Enabled: true,
-		Observatory: &model.SubBalancerObservatory{Sampling: 1000},
+		Remark: "plain", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 1, Enabled: true,
 	})
-
 	js := NewSubJsonService("", "", "", "", NewSubService(""))
-	js.SetObservatoryConfig(`{"destination":"http://panel.example/204","interval":"90s","sampling":5}`)
-	for fetch := 0; fetch < 2; fetch++ {
+
+	renderPlain := func() []byte {
+		t.Helper()
 		out, _, err := js.GetJson("s1", "req.example.com", true)
 		if err != nil {
 			t.Fatalf("GetJson: %v", err)
 		}
-		docs := parseSubJsonDocs(t, out)
-		for _, tc := range cases {
-			ping := observatoryPingConfig(t, docs, "cap-"+tc.name)
-			if got := ping[tc.field]; got != wantPanelPing[tc.field] {
-				t.Errorf("bad %s: pingConfig.%s = %v, want panel value %v", tc.name, tc.field, got, wantPanelPing[tc.field])
-			}
+		doc := findDocByRemarks(parseSubJsonDocs(t, out), "plain")
+		if doc == nil {
+			t.Fatalf("plain balancer missing:\n%s", out)
 		}
-		if got := observatoryPingConfig(t, docs, "cap-max")["sampling"]; got != float64(1000) {
-			t.Errorf("sampling 1000 = %v, want it kept", got)
-		}
-	}
-	for _, tc := range cases {
-		needle := fmt.Sprintf(`balancer "cap-%s" (#`, tc.name)
-		if n := countWarningLines(needle, tc.warnOn); n != 1 {
-			t.Errorf("bad %s: warning lines = %d, want exactly 1 across two fetches", tc.name, n)
-		}
-	}
-	if n := countWarningLines(`balancer "cap-max" (#`); n != 0 {
-		t.Errorf("in-range override logged %d warning(s), want none", n)
-	}
-}
-
-// One override with two broken fields warns once per field, not once per
-// render and not on every render: interleaved lines must not evict each other.
-func TestSubJson_BalancerObservatoryTwoInvalidFieldsWarnOnceEach(t *testing.T) {
-	seedSubDB(t)
-	inb := seedSubInbound(t, "s1", "two", 4881, 1, wsTLSStream)
-	seedSubBalancer(t, &model.SubBalancer{
-		Remark: "two-bad", Strategy: "leastLoad", InboundIds: []int{inb.Id}, SortOrder: 1, Enabled: true,
-		Observatory: &model.SubBalancerObservatory{Destination: "http://", Sampling: -3},
-	})
-	seedSubBalancer(t, &model.SubBalancer{
-		Remark: "three-bad", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 2, Enabled: true,
-		Observatory: &model.SubBalancerObservatory{Destination: "http:opaque", Interval: "soon", Sampling: 1 << 31},
-	})
-
-	js := NewSubJsonService("", "", "", "", NewSubService(""))
-	js.SetObservatoryConfig(`{"destination":"http://panel.example/204","interval":"90s","sampling":5}`)
-	for fetch := 0; fetch < 3; fetch++ {
-		out, _, err := js.GetJson("s1", "req.example.com", true)
+		data, err := json.Marshal(doc)
 		if err != nil {
-			t.Fatalf("GetJson: %v", err)
+			t.Fatalf("marshal plain doc: %v", err)
 		}
-		docs := parseSubJsonDocs(t, out)
-		for remarks, fields := range map[string][]string{
-			"two-bad":   {"destination", "sampling"},
-			"three-bad": {"destination", "interval", "sampling"},
-		} {
-			ping := observatoryPingConfig(t, docs, remarks)
-			for _, field := range fields {
-				if ping[field] != wantPanelPing[field] {
-					t.Errorf("%s pingConfig.%s = %v, want panel value %v", remarks, field, ping[field], wantPanelPing[field])
-				}
-			}
-		}
+		return data
 	}
-	want := []struct{ needle, what string }{
-		{`balancer "two-bad" (#`, `invalid destination "http://"`},
-		{`balancer "two-bad" (#`, `invalid sampling -3`},
-		{`balancer "three-bad" (#`, `invalid destination "http:opaque"`},
-		{`balancer "three-bad" (#`, `invalid interval "soon"`},
-		{`balancer "three-bad" (#`, `invalid sampling 2147483648`},
+	baseline := renderPlain()
+	wantObs := `{"pingConfig":{"connectivity":"","destination":"https://www.google.com/generate_204","httpMethod":"HEAD","interval":"1m","sampling":2,"timeout":"5s"},"subjectSelector":["bal-1-"]}`
+	var baselineDoc map[string]any
+	if err := json.Unmarshal(baseline, &baselineDoc); err != nil {
+		t.Fatalf("unmarshal baseline: %v", err)
 	}
-	for _, w := range want {
-		if n := countWarningLines(w.needle, w.what); n != 1 {
-			t.Errorf("%s %q: warning lines = %d across three fetches, want exactly 1", w.needle, w.what, n)
-		}
+	gotObs, err := json.Marshal(baselineDoc["burstObservatory"])
+	if err != nil {
+		t.Fatalf("marshal baseline burstObservatory: %v", err)
+	}
+	if string(gotObs) != wantObs {
+		t.Fatalf("no-override burstObservatory = %s, want %s", gotObs, wantObs)
+	}
+
+	seedSubBalancer(t, &model.SubBalancer{
+		Remark: "override", Strategy: "leastLoad", InboundIds: []int{inb.Id}, SortOrder: 2, Enabled: true,
+		Observatory: &model.SubBalancerObservatory{Destination: "http://own.example/204", Interval: "3m", Sampling: 7},
+	})
+	if after := renderPlain(); string(after) != string(baseline) {
+		t.Fatalf("sibling override changed no-override doc bytes:\nbefore=%s\nafter=%s", baseline, after)
 	}
 }
 
-// The dedup is hit from every subscription render: concurrent fetches of the
-// same broken balancer must still log each line once.
-func TestSubJson_BalancerObservatoryWarningsAreConcurrencySafe(t *testing.T) {
+// Concurrent subscription fetches resolve overrides without shared state or races.
+func TestSubJson_BalancerObservatoryConcurrentRender(t *testing.T) {
 	seedSubDB(t)
 	inb := seedSubInbound(t, "s1", "race", 4891, 1, wsTLSStream)
 	seedSubBalancer(t, &model.SubBalancer{
-		Remark: "race-bad", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 1, Enabled: true,
-		Observatory: &model.SubBalancerObservatory{Destination: "http://", Sampling: -7},
+		Remark: "race", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 1, Enabled: true,
+		Observatory: &model.SubBalancerObservatory{Destination: "http://own.example/204", Interval: "5s", Sampling: -7},
 	})
-
 	js := NewSubJsonService("", "", "", "", NewSubService(""))
 	var wg sync.WaitGroup
 	for range 24 {
 		wg.Go(func() {
-			if _, _, err := js.GetJson("s1", "req.example.com", true); err != nil {
+			out, _, err := js.GetJson("s1", "req.example.com", true)
+			if err != nil {
 				t.Errorf("GetJson: %v", err)
+				return
+			}
+			ping := observatoryPingConfig(t, parseSubJsonDocs(t, out), "race")
+			if ping["destination"] != "http://own.example/204" || ping["interval"] != "1m" || ping["sampling"] != float64(2) {
+				t.Errorf("pingConfig = %v, want valid destination applied and panel interval/sampling", ping)
 			}
 		})
 	}
 	wg.Wait()
-	for _, what := range []string{`invalid destination "http://"`, "invalid sampling -7"} {
-		if n := countWarningLines(`balancer "race-bad" (#`, what); n != 1 {
-			t.Errorf("%q: warning lines = %d across concurrent fetches, want exactly 1", what, n)
-		}
-	}
-}
-
-// Once an override renders clean it is forgotten, so the same balancer warns
-// again if it is stored broken later.
-func TestSubJson_BalancerObservatoryWarnsAgainAfterRecovery(t *testing.T) {
-	seedSubDB(t)
-	inb := seedSubInbound(t, "s1", "again", 4901, 1, wsTLSStream)
-	stored := seedSubBalancer(t, &model.SubBalancer{
-		Remark: "again", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 1, Enabled: true,
-		Observatory: &model.SubBalancerObservatory{Sampling: -1},
-	})
-	id := stored.Id
-
-	js := NewSubJsonService("", "", "", "", NewSubService(""))
-	const needle = "invalid sampling -1, keeping 2"
-	render := func() int {
-		if _, _, err := js.GetJson("s1", "req.example.com", true); err != nil {
-			t.Fatalf("GetJson: %v", err)
-		}
-		return countWarningLines(`balancer "again" (#`, needle)
-	}
-	render()
-	render()
-	if n := render(); n != 1 {
-		t.Fatalf("broken override: warning lines = %d, want 1", n)
-	}
-	db := database.GetDB()
-	if err := db.Model(&model.SubBalancer{}).Where("remark = ?", "again").Update("observatory", nil).Error; err != nil {
-		t.Fatalf("clear override: %v", err)
-	}
-	if n := render(); n != 1 {
-		t.Fatalf("after clearing the override: warning lines = %d, want still 1 (nothing new logged)", n)
-	}
-	if err := db.Where("remark = ?", "again").Delete(&model.SubBalancer{}).Error; err != nil {
-		t.Fatalf("delete balancer: %v", err)
-	}
-	seedSubBalancer(t, &model.SubBalancer{
-		Id: id, Remark: "again", Strategy: "leastPing", InboundIds: []int{inb.Id}, SortOrder: 1, Enabled: true,
-		Observatory: &model.SubBalancerObservatory{Sampling: -1},
-	})
-	if n := render(); n != 2 {
-		t.Fatalf("override broken again: warning lines = %d, want 2 (a fresh warning)", n)
-	}
 }

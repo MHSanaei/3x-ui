@@ -3,11 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { togglePayload, toWirePayload } from '@/api/queries/useSubBalancerMutations';
 import {
   MAX_OBSERVATORY_SAMPLING,
-  SubBalancerSchema,
   SubBalancerFormSchema,
+  SubBalancerListSchema,
+  SubBalancerSchema,
+  normalizeObservatoryOverride,
   type SubBalancer,
   type SubBalancerFormValues,
 } from '@/schemas/subBalancer';
+import { Msg } from '@/utils';
+import { parseMsg } from '@/utils/zodValidate';
 
 const OBSERVATORY = { destination: 'http://own.example/204', interval: '2m', sampling: 3 };
 const WEIGHTS = { 2: 0.25 };
@@ -105,6 +109,49 @@ describe('toWirePayload', () => {
     const wire = toWirePayload(form({ strategy: 'leastLoad', memberWeights: {} }));
     expect(wire).not.toHaveProperty('memberWeights');
   });
+
+  // Trim and drop empty/zero members at the wire boundary: absent = inherit.
+  it('trims text fields and drops empty or zero members', () => {
+    const wire = toWirePayload(
+      form({
+        strategy: 'leastPing',
+        observatory: {
+          destination: '  http://own.example/204  ',
+          interval: ' 2m ',
+          sampling: 0,
+        },
+      }),
+    );
+    expect(wire.observatory).toBe(
+      JSON.stringify({ destination: 'http://own.example/204', interval: '2m' }),
+    );
+  });
+
+  it('sends no observatory key when every member is blank or zero', () => {
+    const wire = toWirePayload(
+      form({
+        strategy: 'leastLoad',
+        observatory: { destination: '   ', interval: '', sampling: 0 },
+      }),
+    );
+    expect(wire).not.toHaveProperty('observatory');
+  });
+});
+
+describe('normalizeObservatoryOverride', () => {
+  it('returns undefined for all-empty members', () => {
+    expect(normalizeObservatoryOverride({ destination: ' ', interval: '', sampling: 0 })).toBe(
+      undefined,
+    );
+    expect(normalizeObservatoryOverride(null)).toBe(undefined);
+  });
+
+  it('keeps a non-zero sampling and trims text', () => {
+    expect(normalizeObservatoryOverride({ destination: ' http://x ', sampling: 4 })).toEqual({
+      destination: 'http://x',
+      sampling: 4,
+    });
+  });
 });
 
 describe('togglePayload', () => {
@@ -130,33 +177,91 @@ describe('togglePayload', () => {
     expect(wire).not.toHaveProperty('memberWeights');
     expect(wire).not.toHaveProperty('observatory');
   });
-});
 
-describe('SubBalancerFormSchema observatory destination', () => {
-  const withDestination = (destination: string) =>
-    form({ strategy: 'leastPing', observatory: { destination } });
-
-  it.each([
-    'https://probe.example/204',
-    'http://probe.example',
-    'HTTPS://Probe.Example/204',
-    'http://127.0.0.1:8080/generate_204',
-    ' https://probe.example/204 ',
-  ])('accepts %s', (destination) => {
-    expect(SubBalancerFormSchema.safeParse(withDestination(destination)).success).toBe(true);
+  // 0 is the backend inherit sentinel; it must not be sent back as a member.
+  it('drops stored inherit sampling and empty members on toggle', () => {
+    const balancer = stored({
+      strategy: 'leastPing',
+      observatory: { destination: 'http://own.example/204', sampling: 0 },
+    });
+    expect(toWirePayload(togglePayload(balancer)).observatory).toBe(
+      JSON.stringify({ destination: 'http://own.example/204' }),
+    );
   });
 
-  // The same forms the Go side's strict ValidProbeURL rejects on write.
+  // An invalid stored override is preserved verbatim so a toggle never silently
+  // wipes data the operator still has to fix in the edit form.
+  it('preserves invalid stored override members on toggle', () => {
+    const balancer = stored({
+      strategy: 'leastPing',
+      observatory: { destination: 'not-a-url', interval: '5s', sampling: -5 },
+    });
+    expect(toWirePayload(togglePayload(balancer)).observatory).toBe(
+      JSON.stringify({ destination: 'not-a-url', interval: '5s', sampling: -5 }),
+    );
+  });
+});
+
+describe('SubBalancerSchema read side', () => {
+  // Read schema is structural only: an invalid stored override must parse and
+  // stay intact, so the list renders and the edit form can show and fix it.
   it.each([
-    'probe.example/204',
-    '/generate_204',
-    'ftp://probe.example/204',
-    'http:opaque',
-    'https:///generate_204',
-    'http://',
-    'https://ho st',
-  ])('rejects %s', (destination) => {
-    const parsed = SubBalancerFormSchema.safeParse(withDestination(destination));
+    { destination: 'not-a-url' },
+    { interval: '5s' },
+    { interval: 'soon' },
+    { sampling: -5 },
+    { sampling: 2 ** 31 },
+    { destination: 'not-a-url', interval: 'soon', sampling: -5 },
+  ])('accepts a stored invalid override %j', (observatory) => {
+    const balancer = stored({ strategy: 'leastPing', observatory });
+    const parsed = SubBalancerSchema.safeParse(balancer);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.observatory).toEqual(observatory);
+  });
+
+  it('keeps invalid stored values through parseMsg instead of falling back raw', () => {
+    const observatory = { destination: 'not-a-url', interval: '5s', sampling: -5 };
+    const msg = new Msg(true, '', [stored({ strategy: 'leastLoad', observatory })]);
+    const parsed = parseMsg(msg, SubBalancerListSchema, 'sub-balancers');
+    expect(parsed.obj?.[0]?.observatory).toEqual(observatory);
+  });
+
+  it('accepts null or absent observatory members as inherit', () => {
+    expect(SubBalancerSchema.safeParse(stored({ observatory: null })).success).toBe(true);
+    expect(
+      SubBalancerSchema.safeParse(stored({ observatory: { sampling: null, interval: null } }))
+        .success,
+    ).toBe(true);
+  });
+});
+
+describe('SubBalancerFormSchema write side', () => {
+  const withObservatory = (observatory: SubBalancerFormValues['observatory']) =>
+    form({ strategy: 'leastPing', observatory });
+
+  it('trims destination and interval', () => {
+    const parsed = SubBalancerFormSchema.safeParse(
+      withObservatory({ destination: ' https://probe.example/204 ', interval: ' 2m ' }),
+    );
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.observatory).toEqual({
+        destination: 'https://probe.example/204',
+        interval: '2m',
+      });
+    }
+  });
+
+  it('keeps an empty member valid: it means the panel value', () => {
+    expect(SubBalancerFormSchema.safeParse(withObservatory({ destination: '' })).success).toBe(
+      true,
+    );
+  });
+
+  // Only structural whitespace checks live on the frontend; the backend owns
+  // URL and Go-duration validation.
+  it.each(['https://ho st', ' http://bad url'])('rejects destination %j', (destination) => {
+    const parsed = SubBalancerFormSchema.safeParse(withObservatory({ destination }));
     expect(parsed.success).toBe(false);
     if (!parsed.success) {
       expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain(
@@ -165,21 +270,8 @@ describe('SubBalancerFormSchema observatory destination', () => {
     }
   });
 
-  it('keeps an empty member valid: it means the panel value', () => {
-    expect(SubBalancerFormSchema.safeParse(withDestination('')).success).toBe(true);
-  });
-});
-
-describe('SubBalancerFormSchema observatory interval', () => {
-  const withInterval = (interval: string) =>
-    form({ strategy: 'leastPing', observatory: { interval } });
-
-  it.each(['60s', '1m', '1m0s', '90s', '0.5h'])('accepts %s', (interval) => {
-    expect(SubBalancerFormSchema.safeParse(withInterval(interval)).success).toBe(true);
-  });
-
-  it.each(['59s', '30s', '1min', '10'])('rejects %s', (interval) => {
-    const parsed = SubBalancerFormSchema.safeParse(withInterval(interval));
+  it.each(['1m 30s', ' 2 m ', 'not a duration'])('rejects interval %j', (interval) => {
+    const parsed = SubBalancerFormSchema.safeParse(withObservatory({ interval }));
     expect(parsed.success).toBe(false);
     if (!parsed.success) {
       expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain(
@@ -187,39 +279,34 @@ describe('SubBalancerFormSchema observatory interval', () => {
       );
     }
   });
-});
 
-describe('SubBalancerFormSchema sampling', () => {
-  const withSampling = (sampling: number) =>
-    form({ strategy: 'leastPing', observatory: { sampling } });
-
-  it.each([1, MAX_OBSERVATORY_SAMPLING])('accepts %s', (sampling) => {
-    expect(SubBalancerFormSchema.safeParse(withSampling(sampling)).success).toBe(true);
-  });
-  it.each([1, MAX_OBSERVATORY_SAMPLING, MAX_OBSERVATORY_SAMPLING + 1, 2 ** 31])(
-    'parses a stored row carrying %s',
-    (sampling) => {
-      expect(
-        SubBalancerSchema.safeParse(stored({ strategy: 'leastPing', observatory: { sampling } }))
-          .success,
-      ).toBe(true);
+  // The canonical validator is Go's time.ParseDuration on the backend.
+  it.each(['60s', '1m0s', '1h', '30s'])(
+    'passes %s through for the backend to validate',
+    (interval) => {
+      expect(SubBalancerFormSchema.safeParse(withObservatory({ interval })).success).toBe(true);
     },
   );
 
-  it.each([0, -1, 1.5, MAX_OBSERVATORY_SAMPLING + 1, 2 ** 31])('rejects %s', (sampling) => {
-    // An oversized count stored before the cap existed must still list.
-    if (sampling > MAX_OBSERVATORY_SAMPLING) {
-      expect(
-        SubBalancerSchema.safeParse(stored({ strategy: 'leastPing', observatory: { sampling } }))
-          .success,
-      ).toBe(true);
+  it('accepts one to MAX sampling and rejects out-of-range values', () => {
+    for (const sampling of [1, MAX_OBSERVATORY_SAMPLING]) {
+      expect(SubBalancerFormSchema.safeParse(withObservatory({ sampling })).success).toBe(true);
     }
-    const parsed = SubBalancerFormSchema.safeParse(withSampling(sampling));
-    expect(parsed.success).toBe(false);
-    if (!parsed.success) {
-      expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain(
-        'observatory.sampling',
-      );
+    for (const sampling of [0, -1, 1.5, MAX_OBSERVATORY_SAMPLING + 1, 2 ** 31]) {
+      const parsed = SubBalancerFormSchema.safeParse(withObservatory({ sampling }));
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues.map((issue) => issue.path.join('.'))).toContain(
+          'observatory.sampling',
+        );
+      }
     }
+  });
+
+  it('accepts a cleared sampling field (InputNumber null)', () => {
+    expect(
+      SubBalancerFormSchema.safeParse(withObservatory({ destination: 'http://x', sampling: null }))
+        .success,
+    ).toBe(true);
   });
 });

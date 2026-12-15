@@ -13,6 +13,7 @@ import {
   SubBalancerFormSchema,
   SubBalancerObservatoryFormSchema,
   SubBalancerStrategySchema,
+  normalizeObservatoryOverride,
   type SubBalancer,
   type SubBalancerFormValues,
   type SubBalancerStrategy,
@@ -45,7 +46,7 @@ function initialState(balancer: SubBalancer | null): SubBalancerFormValues {
     strategy: balancer?.strategy ?? 'random',
     inboundIds: [...(balancer?.inboundIds ?? [])],
     memberWeights: balancer?.memberWeights ? { ...balancer.memberWeights } : undefined,
-    observatory: balancer?.observatory ? { ...balancer.observatory } : undefined,
+    observatory: normalizeObservatoryOverride(balancer?.observatory),
     sortOrder: balancer?.sortOrder ?? 1,
     enabled: balancer?.enabled ?? true,
   };
@@ -114,15 +115,9 @@ export default function SubBalancerFormModal({
     if (candidate.strategy !== 'leastLoad') {
       delete candidate.memberWeights;
     }
-    if (candidate.observatory) {
-      const { destination, interval, sampling } = candidate.observatory;
-      const cleaned = {
-        ...(destination ? { destination } : {}),
-        ...(interval ? { interval } : {}),
-        ...(typeof sampling === 'number' ? { sampling } : {}),
-      };
-      // Every field empty is "no override".
-      if (Object.keys(cleaned).length > 0) {
+    if (candidate.observatory !== undefined) {
+      const cleaned = normalizeObservatoryOverride(candidate.observatory);
+      if (cleaned) {
         candidate.observatory = cleaned;
       } else {
         delete candidate.observatory;

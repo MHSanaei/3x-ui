@@ -1812,7 +1812,10 @@
           "json_incapable_protocol": "Protokolün JSON outbound’u yok, bu yüzden üye olamaz",
           "no_members": "Kullanılabilir üye yok: dengeleyici JSON aboneliğinden çıkarıldı",
           "inbound_without_clients": "Inbound’un istemcisi yok, bu yüzden hiçbir aboneliğe ulaşmıyor",
-          "hosts_excluded_from_json": "Bu inbound’un tüm etkin host’ları JSON biçiminden hariç tutuldu"
+          "hosts_excluded_from_json": "Bu inbound’un tüm etkin host’ları JSON biçiminden hariç tutuldu",
+          "invalid_observatory_destination": "Kayıtlı prob URL'si geçersiz; yok sayılır ve panel değeri kullanılır",
+          "invalid_observatory_interval": "Kayıtlı prob aralığı geçersiz; yok sayılır ve panel değeri kullanılır",
+          "invalid_observatory_sampling": "Kayıtlı örnekleme değeri geçersiz; yok sayılır ve panel değeri kullanılır"
         },
         "weights": "Üye ağırlıkları",
         "weightsHelp": "Yalnızca LeastLoad için: daha düşük ağırlık daha sık seçilir; değeri olmayan üyelerin ağırlığı 1’dir.",

@@ -258,6 +258,8 @@ func TestSubBalancerServiceObservatoryValidation(t *testing.T) {
 		{"relative destination", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "/generate_204"}}, "absolute http(s) URL"},
 		{"non-http scheme", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Destination: "ftp://probe.example/204"}}, "absolute http(s) URL"},
 		{"unparseable interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "soon"}}, "at least 60s"},
+		{"unitless interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "60"}}, "at least 60s"},
+		{"spaced compound interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "1m 30s"}}, "at least 60s"},
 		{"sub-minute interval", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "59s"}}, "at least 60s"},
 		{"zero interval", model.SubBalancer{Remark: "x", Strategy: "leastLoad", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Interval: "0s"}}, "at least 60s"},
 		{"negative sampling", model.SubBalancer{Remark: "x", Strategy: "leastPing", InboundIds: []int{1}, Observatory: &model.SubBalancerObservatory{Sampling: -1}}, "between 1 and 1000"},
@@ -284,7 +286,7 @@ func TestSubBalancerServiceObservatoryAccepted(t *testing.T) {
 
 	created, err := svc.Create(&model.SubBalancer{
 		Remark: "probe", Strategy: "leastPing", InboundIds: []int{1},
-		Observatory: &model.SubBalancerObservatory{Destination: " https://probe.example/204 ", Interval: "60s", Sampling: 3},
+		Observatory: &model.SubBalancerObservatory{Destination: " https://probe.example/204 ", Interval: " 60s ", Sampling: 3},
 	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -296,6 +298,15 @@ func TestSubBalancerServiceObservatoryAccepted(t *testing.T) {
 	want := &model.SubBalancerObservatory{Destination: "https://probe.example/204", Interval: "60s", Sampling: 3}
 	if *stored.Observatory != *want {
 		t.Fatalf("stored observatory = %+v, want %+v", stored.Observatory, want)
+	}
+
+	for i, interval := range []string{"60s", "1m0s", "1h", " 90s "} {
+		if _, err := svc.Create(&model.SubBalancer{
+			Remark: fmt.Sprintf("dur-%d", i), Strategy: "leastPing", InboundIds: []int{1},
+			Observatory: &model.SubBalancerObservatory{Interval: interval},
+		}); err != nil {
+			t.Fatalf("create with interval %q: %v", interval, err)
+		}
 	}
 
 	partial, err := svc.Create(&model.SubBalancer{
@@ -350,5 +361,32 @@ func TestSubBalancerServiceObservatoryAccepted(t *testing.T) {
 	}
 	if cleared.Observatory != nil {
 		t.Fatalf("absent observatory must clear the stored override, got %+v", cleared.Observatory)
+	}
+
+	// Switching to a non-probing strategy clears the override; sending one is rejected.
+	seeded, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "leastPing", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Sampling: 4},
+	}, nil)
+	if err != nil {
+		t.Fatalf("seed override before switch: %v", err)
+	}
+	if seeded.Observatory == nil {
+		t.Fatal("seed override before switch: observatory nil")
+	}
+	switched, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "random", InboundIds: []int{1},
+	}, nil)
+	if err != nil {
+		t.Fatalf("switch to random: %v", err)
+	}
+	if switched.Observatory != nil {
+		t.Fatalf("switch to random kept observatory %+v, want nil", switched.Observatory)
+	}
+	if _, err := svc.Update(created.Id, &model.SubBalancer{
+		Remark: "probe", Strategy: "roundRobin", InboundIds: []int{1},
+		Observatory: &model.SubBalancerObservatory{Sampling: 4},
+	}, nil); err == nil || !strings.Contains(err.Error(), "leastPing/leastLoad strategy") {
+		t.Fatalf("override on roundRobin = %v, want strategy error", err)
 	}
 }

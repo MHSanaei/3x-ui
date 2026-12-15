@@ -2,16 +2,21 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { HttpUtil } from '@/utils';
 import { keys } from '@/api/queryKeys';
-import type { SubBalancer, SubBalancerFormValues } from '@/schemas/subBalancer';
+import {
+  normalizeObservatoryOverride,
+  type SubBalancer,
+  type SubBalancerFormValues,
+} from '@/schemas/subBalancer';
 
 // Weights and the observatory override go as one JSON string each, and every
 // key is decided on its own: the server replaces the whole row.
 export function toWirePayload(values: SubBalancerFormValues): Record<string, unknown> {
   const { memberWeights, observatory, ...rest } = values;
   const probing = values.strategy === 'leastPing' || values.strategy === 'leastLoad';
+  const override = probing ? normalizeObservatoryOverride(observatory) : undefined;
   return {
     ...rest,
-    ...(probing && observatory ? { observatory: JSON.stringify(observatory) } : {}),
+    ...(override ? { observatory: JSON.stringify(override) } : {}),
     ...(values.strategy === 'leastLoad' && memberWeights && Object.keys(memberWeights).length > 0
       ? { memberWeights: JSON.stringify(memberWeights) }
       : {}),
@@ -26,7 +31,7 @@ export function togglePayload(balancer: SubBalancer): SubBalancerFormValues {
     strategy: balancer.strategy,
     inboundIds: balancer.inboundIds,
     memberWeights: balancer.memberWeights ?? undefined,
-    observatory: balancer.observatory ?? undefined,
+    observatory: normalizeObservatoryOverride(balancer.observatory),
     sortOrder: balancer.sortOrder,
     enabled: !balancer.enabled,
   };

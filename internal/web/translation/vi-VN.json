@@ -1812,7 +1812,10 @@
           "json_incapable_protocol": "Giao thức không có outbound JSON nên không thể là thành viên",
           "no_members": "Không có thành viên khả dụng: bộ cân bằng bị bỏ khỏi đăng ký JSON",
           "inbound_without_clients": "Inbound không có ứng dụng khách nên không xuất hiện trong đăng ký nào",
-          "hosts_excluded_from_json": "Tất cả máy chủ được bật của inbound này đều bị loại khỏi định dạng JSON"
+          "hosts_excluded_from_json": "Tất cả máy chủ được bật của inbound này đều bị loại khỏi định dạng JSON",
+          "invalid_observatory_destination": "URL thăm dò đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
+          "invalid_observatory_interval": "Khoảng thời gian thăm dò đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng",
+          "invalid_observatory_sampling": "Giá trị lấy mẫu đã lưu không hợp lệ nên bị bỏ qua và giá trị bảng điều khiển được dùng"
         },
         "weights": "Trọng số thành viên",
         "weightsHelp": "Chỉ dành cho LeastLoad: trọng số nhỏ hơn được chọn thường xuyên hơn; thành viên không có giá trị mang trọng số 1.",

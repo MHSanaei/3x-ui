@@ -10,6 +10,9 @@ export const SubBalancerProblemCodeSchema = z.enum([
   'inbound_without_clients',
   'hosts_excluded_from_json',
   'no_members',
+  'invalid_observatory_destination',
+  'invalid_observatory_interval',
+  'invalid_observatory_sampling',
 ]);
 export type SubBalancerProblemCode = z.infer<typeof SubBalancerProblemCodeSchema>;
 
@@ -20,52 +23,14 @@ export const SubBalancerProblemSchema = z.object({
 });
 export type SubBalancerProblem = z.infer<typeof SubBalancerProblemSchema>;
 
-// Absolute http(s) URL with a host, like the Go side's strict ValidProbeURL.
-// URL() is no use: it repairs hostless forms such as "http:opaque".
-function isHttpUrl(value: string): boolean {
-  return /^https?:\/\/[^\s/?#]+(?=[/:?#]|$)/i.test(value);
-}
-
-// Go duration strings ("90s", "1m30s") under the per-balancer floor the Go
-// side enforces against flapping.
-const DURATION_RE = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
-const DURATION_PART_RE = /(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g;
-
-function isAtLeastOneMinute(value: string): boolean {
-  if (!DURATION_RE.test(value)) return false;
-  const units: Record<string, number> = {
-    ns: 1e-9,
-    us: 1e-6,
-    µs: 1e-6,
-    ms: 1e-3,
-    s: 1,
-    m: 60,
-    h: 3600,
-  };
-  let seconds = 0;
-  for (const [, amount, unit] of value.matchAll(DURATION_PART_RE)) {
-    seconds += Number(amount) * units[unit];
-  }
-  return seconds >= 60;
-}
-
 export const MAX_OBSERVATORY_SAMPLING = 1000;
 
+// Read side is structural only: an invalid stored value must stay visible and
+// editable instead of failing the whole list parse. 0/absent sampling = inherit.
 export const SubBalancerObservatorySchema = z.object({
-  destination: z.string().refine(
-    // Go trims before validating, so a padded value is valid there too.
-    (v) => v.trim() === '' || isHttpUrl(v.trim()),
-    'pages.settings.subBalancers.errObservatoryDestination',
-  ),
-  interval: z
-    .string()
-    .refine(
-      (v) => v === '' || isAtLeastOneMinute(v),
-      'pages.settings.subBalancers.errObservatoryInterval',
-    ),
-  // Read side stays at the historical check so a row stored before the cap
-  // still lists; the renderer falls back to the panel value for it.
-  sampling: z.number().int().positive(),
+  destination: z.string().nullable().optional(),
+  interval: z.string().nullable().optional(),
+  sampling: z.number().int().nullable().optional(),
 });
 export type SubBalancerObservatory = z.infer<typeof SubBalancerObservatorySchema>;
 
@@ -75,7 +40,7 @@ export const SubBalancerSchema = z.object({
   strategy: SubBalancerStrategySchema,
   inboundIds: z.array(z.number()),
   memberWeights: z.record(z.string(), z.number()).nullish(),
-  observatory: SubBalancerObservatorySchema.partial().nullish(),
+  observatory: SubBalancerObservatorySchema.nullish(),
   sortOrder: z.number(),
   enabled: z.boolean(),
   // Advisories from the list API; create/update responses omit them.
@@ -87,11 +52,22 @@ export type SubBalancer = z.infer<typeof SubBalancerSchema>;
 
 export const SubBalancerListSchema = z.array(SubBalancerSchema);
 
-// An empty member keeps the panel value; undefined means "no override".
+// Minimal structural checks only; the backend owns URL and Go-duration rules.
 export const SubBalancerObservatoryFormSchema = z.object({
-  destination: SubBalancerObservatorySchema.shape.destination.optional(),
-  interval: SubBalancerObservatorySchema.shape.interval.optional(),
-  // null is InputNumber's cleared value; submit drops it.
+  destination: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v === '' || !/\s/.test(v),
+      'pages.settings.subBalancers.errObservatoryDestination',
+    )
+    .optional(),
+  interval: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || !/\s/.test(v), 'pages.settings.subBalancers.errObservatoryInterval')
+    .optional(),
+  // null is InputNumber's cleared value; submit drops it (absent = inherit).
   sampling: z
     .number({ error: 'pages.settings.subBalancers.errObservatorySampling' })
     .int('pages.settings.subBalancers.errObservatorySampling')
@@ -100,6 +76,22 @@ export const SubBalancerObservatoryFormSchema = z.object({
     .nullish(),
 });
 export type SubBalancerObservatoryFormValues = z.infer<typeof SubBalancerObservatoryFormSchema>;
+
+// Trims the text members and drops empty/zero members: absent means inherit.
+export function normalizeObservatoryOverride(
+  observatory: SubBalancerObservatory | SubBalancerObservatoryFormValues | null | undefined,
+): SubBalancerObservatoryFormValues | undefined {
+  if (!observatory) return undefined;
+  const normalized: SubBalancerObservatoryFormValues = {};
+  const destination = observatory.destination?.trim();
+  if (destination) normalized.destination = destination;
+  const interval = observatory.interval?.trim();
+  if (interval) normalized.interval = interval;
+  if (typeof observatory.sampling === 'number' && observatory.sampling !== 0) {
+    normalized.sampling = observatory.sampling;
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
 
 export const SubBalancerFormSchema = z.object({
   remark: z

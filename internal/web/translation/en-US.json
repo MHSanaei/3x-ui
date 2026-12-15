@@ -1939,7 +1939,10 @@
           "json_incapable_protocol": "Protocol has no JSON outbound, so it cannot be a member",
           "no_members": "No usable member: the balancer is omitted from the JSON subscription",
           "inbound_without_clients": "Inbound has no clients, so it reaches no subscription",
-          "hosts_excluded_from_json": "All enabled hosts of this inbound are excluded from the JSON format"
+          "hosts_excluded_from_json": "All enabled hosts of this inbound are excluded from the JSON format",
+          "invalid_observatory_destination": "Stored probe URL override is invalid, so it is ignored and the panel value is used",
+          "invalid_observatory_interval": "Stored probe interval override is invalid, so it is ignored and the panel value is used",
+          "invalid_observatory_sampling": "Stored sampling override is invalid, so it is ignored and the panel value is used"
         },
         "weights": "Member weights",
         "weightsHelp": "Only for LeastLoad: a lower weight is picked more often; members without a value weigh 1.",

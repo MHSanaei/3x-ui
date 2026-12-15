@@ -1812,7 +1812,10 @@
           "json_incapable_protocol": "プロトコルに JSON アウトバウンドがないため、メンバーにできません",
           "no_members": "使用可能なメンバーがありません: バランサーは JSON サブスクリプションから除外されます",
           "inbound_without_clients": "インバウンドにクライアントがないため、どのサブスクリプションにも届きません",
-          "hosts_excluded_from_json": "このインバウンドの有効なホストはすべて JSON 形式から除外されています"
+          "hosts_excluded_from_json": "このインバウンドの有効なホストはすべて JSON 形式から除外されています",
+          "invalid_observatory_destination": "保存されたプローブ URL の上書きは無効なため無視され、パネルの値が使用されます",
+          "invalid_observatory_interval": "保存されたプローブ間隔の上書きは無効なため無視され、パネルの値が使用されます",
+          "invalid_observatory_sampling": "保存されたサンプリング数の上書きは無効なため無視され、パネルの値が使用されます"
         },
         "weights": "メンバーの重み",
         "weightsHelp": "LeastLoad のみ：値が小さいほど選ばれやすくなります。未指定のメンバーは重み 1 です。",
