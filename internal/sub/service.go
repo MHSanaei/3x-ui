@@ -1557,8 +1557,8 @@ func encodeUserinfo(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
-// encodeLinkUserinfo escapes with the WHATWG userinfo set, as the panel's own links do through
-// the browser's URL parser, so a non-UUID id reads the same in a subscription and a QR.
+// encodeLinkUserinfo escapes with the WHATWG userinfo set the panel's browser-built links used,
+// so a non-UUID id imported from either kind of link reads the same.
 func encodeLinkUserinfo(s string) string {
 	const escaped = " \"#<>?`{}/:;=@[\\]^|"
 	var sb strings.Builder
@@ -2300,7 +2300,7 @@ func subKey(c model.Client) string {
 }
 
 // deriveSpiderX maps the seed and a stable client key to a per-client "/path" plus the seed's
-// query, where xray reads its spider settings (#6693); frontend/src/lib/xray/spider-x.ts mirrors it.
+// query, where xray reads its spider settings (#6693).
 func deriveSpiderX(seed, clientKey string) string {
 	if seed == "" && clientKey == "" {
 		return "/" + random.Seq(15)
