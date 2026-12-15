@@ -196,12 +196,14 @@ export default function ClientUsageHistoryModal({
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <tbody>
                 <tr>
-                  <td style={{ padding: '2px 12px 2px 0' }}>{t('pages.clients.upload')}</td>
-                  <td style={{ textAlign: 'right' }}>
+                  <td style={{ paddingBlock: 2, paddingInline: '0 12px' }}>
+                    {t('pages.clients.upload')}
+                  </td>
+                  <td style={{ textAlign: 'end' }}>
                     {SizeFormatter.sizeFormat(history!.lifetimeUp)}
                   </td>
                   <td style={{ padding: '2px 12px' }}>{t('pages.clients.download')}</td>
-                  <td style={{ textAlign: 'right' }}>
+                  <td style={{ textAlign: 'end' }}>
                     {SizeFormatter.sizeFormat(history!.lifetimeDown)}
                   </td>
                 </tr>

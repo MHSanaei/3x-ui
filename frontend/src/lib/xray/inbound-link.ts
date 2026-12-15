@@ -12,6 +12,7 @@ import type {
 } from '@/schemas/protocols/inbound/wireguard';
 import type { ExternalProxyEntry } from '@/schemas/protocols/stream/external-proxy';
 import type { FinalMaskStreamSettings } from '@/schemas/protocols/stream/finalmask';
+import type { KcpStreamSettings } from '@/schemas/protocols/stream/kcp';
 import type { XHttpStreamSettings } from '@/schemas/protocols/stream/xhttp';
 
 import { resolveXmuxExclusivity } from './stream-wire-normalize';
@@ -19,6 +20,7 @@ import { parseGeckoPacketSize } from '@/lib/xray/forms/transport/FinalMaskForm';
 import { UTLS_FINGERPRINT } from '@/schemas/primitives';
 import { hasWgQuickHook, joinConfLines, peerAllowedIPsLine } from './conf-lines';
 import { getHeaderValue } from './headers';
+import { kcpLegacyShareFields } from './mkcp-legacy-mask';
 import { canEnableTlsFlow } from './protocol-capabilities';
 import { deriveSpiderX } from './spider-x';
 import { vlessEncryptionAuthKind } from './vless-encryption';
@@ -230,6 +232,12 @@ function externalProxyPins(value: ExternalProxyEntry['pinnedPeerCertSha256']): s
   return '';
 }
 
+// Xray accepts any one of its request paths, while mihomo reads the link path as one
+// literal path, so a comma-joined list would be refused. The subscription sends the first too.
+function tcpHttpSharePath(paths: readonly string[]): string {
+  return paths[0] ?? '';
+}
+
 // Xray drops cipherSuites under every uTLS fingerprint and reads an empty one as
 // chrome, so a link carrying cs must ask for unsafe; the sub server does the same.
 function pinUnsafeFingerprintForCipherSuites(
@@ -317,7 +325,7 @@ export function genVmessLink(input: GenVmessLinkInput): string {
       if (header.type === 'http') {
         const request = header.request;
         if (request) {
-          obj.path = request.path.join(',');
+          obj.path = tcpHttpSharePath(request.path);
           const host =
             getHeaderValue(header.response?.headers, 'host') ||
             getHeaderValue(request.headers, 'host');
@@ -331,6 +339,9 @@ export function genVmessLink(input: GenVmessLinkInput): string {
     const kcp = stream.kcpSettings;
     obj.mtu = kcp.mtu;
     obj.tti = kcp.tti;
+    const { headerType, seed } = kcpLegacyShareFields(stream.finalmask);
+    if (headerType) obj.type = headerType;
+    if (seed) obj.path = seed;
   } else if (stream.network === 'ws') {
     const ws = stream.wsSettings;
     obj.path = ws.path;
@@ -401,6 +412,18 @@ function applyXhttpExtraToParams(
   }
   const extra = buildXhttpExtra(xhttp);
   if (extra) params.set('extra', JSON.stringify(extra));
+}
+
+function applyKcpToParams(
+  kcp: KcpStreamSettings,
+  finalmask: FinalMaskStreamSettings | undefined,
+  params: URLSearchParams,
+): void {
+  params.set('mtu', String(kcp.mtu));
+  params.set('tti', String(kcp.tti));
+  const { headerType, seed } = kcpLegacyShareFields(finalmask);
+  if (headerType) params.set('headerType', headerType);
+  if (seed) params.set('seed', seed);
 }
 
 function applyFinalMaskToParams(
@@ -489,7 +512,7 @@ export function genVlessLink(input: GenVlessLinkInput): string {
     if (tcp.header?.type === 'http') {
       const request = tcp.header.request;
       if (request) {
-        params.set('path', request.path.join(','));
+        params.set('path', tcpHttpSharePath(request.path));
         const host =
           getHeaderValue(tcp.header.response?.headers, 'host') ||
           getHeaderValue(request.headers, 'host');
@@ -498,9 +521,7 @@ export function genVlessLink(input: GenVlessLinkInput): string {
       }
     }
   } else if (stream.network === 'kcp') {
-    const kcp = stream.kcpSettings;
-    params.set('mtu', String(kcp.mtu));
-    params.set('tti', String(kcp.tti));
+    applyKcpToParams(stream.kcpSettings, stream.finalmask, params);
   } else if (stream.network === 'ws') {
     const ws = stream.wsSettings;
     params.set('path', ws.path);
@@ -576,9 +597,9 @@ export function genVlessLink(input: GenVlessLinkInput): string {
   }
 
   pinUnsafeFingerprintForCipherSuites(params);
-  const url = new URL(
-    `vless://${applyVlessRoute(clientId, externalProxy?.vlessRoute)}@${formatUrlHost(address)}:${port}`,
-  );
+  const url = new URL(`vless://${formatUrlHost(address)}:${port}`);
+  // The setter escapes the WHATWG userinfo set, the one internal/sub's encodeLinkUserinfo mirrors.
+  url.username = applyVlessRoute(clientId, externalProxy?.vlessRoute);
   for (const [key, value] of params) url.searchParams.set(key, value);
   url.hash = encodeURIComponent(remark);
   return url.toString();
@@ -597,7 +618,7 @@ function writeNetworkParams(
     if (tcp.header?.type === 'http') {
       const request = tcp.header.request;
       if (request) {
-        params.set('path', request.path.join(','));
+        params.set('path', tcpHttpSharePath(request.path));
         const host =
           getHeaderValue(tcp.header.response?.headers, 'host') ||
           getHeaderValue(request.headers, 'host');
@@ -606,9 +627,7 @@ function writeNetworkParams(
       }
     }
   } else if (stream.network === 'kcp') {
-    const kcp = stream.kcpSettings;
-    params.set('mtu', String(kcp.mtu));
-    params.set('tti', String(kcp.tti));
+    applyKcpToParams(stream.kcpSettings, stream.finalmask, params);
   } else if (stream.network === 'ws') {
     const ws = stream.wsSettings;
     params.set('path', ws.path);
@@ -867,8 +886,8 @@ function udpHopPorts(stream: NonNullable<Inbound['streamSettings']>): string {
 // The scheme is always hysteria2 — xray-core builds version 2 only, so the
 // settings schema pins it there and the subscription server emits the same
 // scheme. Salamander obfuscation pulls its password from
-// finalmask.udp[type=salamander] when present; the broader finalmask payload
-// still rides under `fm` like the other links.
+// finalmask.udp[type=salamander] when present; unlike the other links, no
+// `fm` payload is emitted (dropped in #6325, as in the subscription link).
 //
 // Note: legacy genHysteriaLink reads stream.tls.settings.allowInsecure,
 // which isn't a field on TlsStreamSettings.Settings — the guard is always
@@ -934,7 +953,9 @@ export function genHysteriaLink(input: GenHysteriaLinkInput): string {
     params.set('mport', hopPorts);
   }
 
-  const url = new URL(`${scheme}://${clientAuth}@${formatUrlHost(address)}:${port}`);
+  const url = new URL(
+    `${scheme}://${encodeURIComponent(clientAuth)}@${formatUrlHost(address)}:${port}`,
+  );
   for (const [key, value] of params) url.searchParams.set(key, value);
   url.hash = encodeURIComponent(remark);
   return url.toString();

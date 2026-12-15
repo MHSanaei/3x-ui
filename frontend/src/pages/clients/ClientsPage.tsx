@@ -1744,8 +1744,8 @@ export default function ClientsPage() {
                               {t('pages.clients.expiryTime')}:{' '}
                               {filters.expiryFrom
                                 ? IntlUtil.formatDate(filters.expiryFrom, datepicker)
-                                : '…'}
-                              {' → '}
+                                : '…'}{' '}
+                              <span className="mirror-rtl">→</span>{' '}
                               {filters.expiryTo
                                 ? IntlUtil.formatDate(filters.expiryTo, datepicker)
                                 : '…'}

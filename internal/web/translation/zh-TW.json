@@ -1925,6 +1925,7 @@
       "subHappPerAppListDesc": "要納入或排除的 Android 應用程式套件名稱，以逗號分隔（例如 org.telegram.messenger）。",
       "subHappPresetIran": "伊朗直連",
       "subHappPresetChina": "中國直連（Bypass-CN）",
+      "subHappPresetRussia": "俄羅斯直連",
       "subHappIncludeAdblock": "附加 AdBlock",
       "subHappApplyPreset": "套用預設",
       "subHappPresetGlobal": "全域代理",

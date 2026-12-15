@@ -67,7 +67,9 @@ const ClientTrafficCell = memo(function ClientTrafficCell({
   return (
     <Popover content={popover} trigger={['hover', 'click']} placement="top">
       <div className={rootClass}>
-        <span className="client-traffic-cell-used">{SizeFormatter.sizeFormat(display.used)}</span>
+        <span className="client-traffic-cell-used" dir="ltr">
+          {SizeFormatter.sizeFormat(display.used)}
+        </span>
         <Progress
           className="client-traffic-cell-bar"
           aria-label={`${SizeFormatter.sizeFormat(display.used)} / ${display.isUnlimited ? t('subscription.unlimited') : SizeFormatter.sizeFormat(total)}`}
@@ -77,7 +79,7 @@ const ClientTrafficCell = memo(function ClientTrafficCell({
           status={display.status}
           size={compact ? 'small' : 'medium'}
         />
-        <span className="client-traffic-cell-limit">
+        <span className="client-traffic-cell-limit" dir="ltr">
           {display.isUnlimited ? (
             <span
               className="client-traffic-cell-infinity"

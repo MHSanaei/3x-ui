@@ -59,7 +59,7 @@
 }
 
 .sparkline-tooltip .spk-tt-val {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .sparkline-extrema {

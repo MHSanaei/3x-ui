@@ -453,6 +453,22 @@ func TestParseWireguard_Endpoint(t *testing.T) {
 	}
 }
 
+func TestParseWireguard_FinalMask(t *testing.T) {
+	// The link genWireguardLink (internal/sub) emits for an inbound with a salamander mask.
+	res, err := ParseLink("wireguard://QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0%3D@203.0.113.7:51820" +
+		"?address=10.0.0.2%2F32&fm=%7B%22udp%22%3A%5B%7B%22settings%22%3A%7B%22password%22%3A%22pw%22%7D%2C%22type%22%3A%22salamander%22%7D%5D%7D" +
+		"&publickey=Piehk2n8UewhMHMyJiBS%2BSxn%2FOK0FalyFW1GAGzokHM%3D#user")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := map[string]any{"finalmask": map[string]any{"udp": []any{
+		map[string]any{"type": "salamander", "settings": map[string]any{"password": "pw"}},
+	}}}
+	if got := res.Outbound["streamSettings"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("streamSettings = %#v, want %#v", got, want)
+	}
+}
+
 func TestParse_RemarkDecodedOnce(t *testing.T) {
 	// Remarks as the subscription server writes them (encodeURIComponent).
 	cases := []struct {

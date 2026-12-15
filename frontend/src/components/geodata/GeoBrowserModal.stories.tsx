@@ -5,8 +5,11 @@ import { expect, within } from 'storybook/test';
 import { Button, Space, Typography } from 'antd';
 
 import type { GeoCategory, GeoEntry, GeoFile } from '@/generated/types';
+import { setDatepicker } from '@/hooks/useDatepicker';
 
 import GeoBrowserModal, { type GeoBrowserModalProps } from './GeoBrowserModal';
+
+setDatepicker('gregorian');
 
 type GeoResponder = (query: URLSearchParams) => unknown;
 type GeoRoutes = Record<string, GeoResponder>;

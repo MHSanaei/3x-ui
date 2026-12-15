@@ -193,7 +193,7 @@ export default function SubBalancerFormModal({
                   gap: 8,
                   maxHeight: 220,
                   overflowY: 'auto',
-                  paddingRight: 4,
+                  paddingInlineEnd: 4,
                 }}
               >
                 {(inboundIds ?? []).map((id) => {

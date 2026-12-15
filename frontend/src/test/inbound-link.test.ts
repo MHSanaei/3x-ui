@@ -21,7 +21,12 @@ import {
   resolveAddr,
 } from '@/lib/xray/inbound-link';
 import { type DbInboundLike, inboundFromDb } from '@/lib/xray/inbound-from-db';
-import { parseVmessLink } from '@/lib/xray/outbound-link-parser';
+import {
+  parseHysteria2Link,
+  parseTrojanLink,
+  parseVlessLink,
+  parseVmessLink,
+} from '@/lib/xray/outbound-link-parser';
 import { InboundSchema } from '@/schemas/api/inbound';
 import { Base64 } from '@/utils';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
@@ -454,6 +459,85 @@ describe('genTrojanLink', () => {
   }
 });
 
+// Clients without fm support read the mKCP obfuscation from headerType/seed (vmess: type/path),
+// so the panel link carries them like the subscription's applyKcpShareParams.
+describe('mKCP legacy share params', () => {
+  const seedThenHeader: FinalMaskStreamSettings = {
+    tcp: [],
+    udp: [
+      { type: 'mkcp-legacy', settings: { header: '', value: 'secret-seed' } },
+      { type: 'mkcp-legacy', settings: { header: 'wechat', value: '' } },
+    ],
+  };
+
+  function kcpInbound(protocol: string, finalmask: FinalMaskStreamSettings) {
+    const [, raw] = fixturesForProtocol(protocol)[0];
+    return InboundSchema.parse({
+      ...raw,
+      streamSettings: {
+        network: 'kcp',
+        kcpSettings: { mtu: 1400, tti: 50 },
+        security: 'none',
+        finalmask,
+      },
+    });
+  }
+
+  it('flattens the mkcp-legacy masks into a VLESS link', () => {
+    const link = genVlessLink({
+      inbound: kcpInbound('vless', seedThenHeader),
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    });
+    const params = new URL(link).searchParams;
+    expect(params.get('headerType')).toBe('wechat-video');
+    expect(params.get('seed')).toBe('secret-seed');
+    expect(params.get('mtu')).toBe('1400');
+  });
+
+  it('flattens them into Trojan and Shadowsocks links', () => {
+    const trojan = genTrojanLink({
+      inbound: kcpInbound('trojan', seedThenHeader),
+      address: 'example.test',
+      clientPassword: 'pw',
+    });
+    const ss = genShadowsocksLink({
+      inbound: kcpInbound('shadowsocks', seedThenHeader),
+      address: 'example.test',
+      clientPassword: 'pw',
+    });
+    for (const link of [trojan, ss]) {
+      const params = new URL(link).searchParams;
+      expect(params.get('headerType')).toBe('wechat-video');
+      expect(params.get('seed')).toBe('secret-seed');
+    }
+  });
+
+  it('carries them as type and path in a VMess link', () => {
+    const link = genVmessLink({
+      inbound: kcpInbound('vmess', seedThenHeader),
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    });
+    const obj = JSON.parse(Base64.decode(link.slice('vmess://'.length)));
+    expect(obj).toMatchObject({ net: 'kcp', type: 'wechat-video', path: 'secret-seed' });
+  });
+
+  it('adds neither for the default plain mask', () => {
+    const link = genVlessLink({
+      inbound: kcpInbound('vless', {
+        tcp: [],
+        udp: [{ type: 'mkcp-legacy', settings: { header: '', value: '' } }],
+      }),
+      address: 'example.test',
+      clientId: '11111111-2222-4333-8444-555555555555',
+    });
+    const params = new URL(link).searchParams;
+    expect(params.has('headerType')).toBe(false);
+    expect(params.has('seed')).toBe(false);
+  });
+});
+
 describe('genHysteriaLink', () => {
   const fixtures = fixturesForProtocol('hysteria');
   expect(fixtures.length, 'need at least one hysteria full-inbound fixture').toBeGreaterThan(0);
@@ -597,6 +681,95 @@ describe('genHysteriaLink', () => {
       'c847dd2395d0978c0780b8201c4b289a8b281597d47c275f2d77d3f96d8de9c4',
     );
     expect(url.searchParams.has('pcs')).toBe(false);
+  });
+});
+
+// Auth, passwords and VLESS ids are free-form: unescaped, a "/", "#" or "@" ends the
+// userinfo early, and an import has to undo the escaping both link generators apply.
+describe('share-link userinfo round-trip', () => {
+  type Imported = { credential: unknown; address: unknown; port: unknown };
+  const inbound = (protocol: string) => InboundSchema.parse(fixturesForProtocol(protocol)[0][1]);
+  const readServer = (out: Record<string, unknown> | null, credential: unknown): Imported => {
+    const settings = out?.settings as { address?: unknown; port?: unknown } | undefined;
+    return { credential, address: settings?.address, port: settings?.port };
+  };
+  const readHysteria2 = (link: string): Imported => {
+    const out = parseHysteria2Link(link);
+    const stream = out?.streamSettings as { hysteriaSettings: { auth: unknown } } | undefined;
+    return readServer(out, stream?.hysteriaSettings.auth);
+  };
+  const readTrojan = (link: string): Imported => {
+    const out = parseTrojanLink(link);
+    const settings = out?.settings as { servers?: Array<Record<string, unknown>> } | undefined;
+    const server = settings?.servers?.[0];
+    return { credential: server?.password, address: server?.address, port: server?.port };
+  };
+  const readVless = (link: string): Imported => {
+    const out = parseVlessLink(link);
+    return readServer(out, (out?.settings as { id?: unknown } | undefined)?.id);
+  };
+
+  const generators: Array<[string, (credential: string) => string, (link: string) => Imported]> = [
+    [
+      'hysteria2',
+      (clientAuth) =>
+        genHysteriaLink({
+          inbound: inbound('hysteria'),
+          address: 'example.test',
+          port: 8443,
+          clientAuth,
+        }),
+      readHysteria2,
+    ],
+    [
+      'trojan',
+      (clientPassword) =>
+        genTrojanLink({
+          inbound: inbound('trojan'),
+          address: 'example.test',
+          port: 8443,
+          clientPassword,
+        }),
+      readTrojan,
+    ],
+    [
+      'vless',
+      (clientId) =>
+        genVlessLink({ inbound: inbound('vless'), address: 'example.test', port: 8443, clientId }),
+      readVless,
+    ],
+  ];
+  for (const [protocol, generate, read] of generators) {
+    for (const credential of ['a@b', 'p/w', 'h#1', 'u:p', 'a b', 'p@ss/w+rd=']) {
+      it(`${protocol}: ${JSON.stringify(credential)} survives the panel link`, () => {
+        expect(read(generate(credential))).toEqual({
+          credential,
+          address: 'example.test',
+          port: 8443,
+        });
+      });
+    }
+  }
+
+  // Byte-for-byte what internal/sub emits for these clients (encodeUserinfo, encodeLinkUserinfo).
+  it.each([
+    [
+      'hysteria2://p%40ss%2Fw%2Brd%3D%21@203.0.113.9:8443?alpn=h3&security=tls&sni=example.test#n-user',
+      readHysteria2,
+      'p@ss/w+rd=!',
+    ],
+    [
+      'trojan://p%40ss%2Fw%2Brd%3D%21@203.0.113.9:443?security=none&type=tcp#n-user',
+      readTrojan,
+      'p@ss/w+rd=!',
+    ],
+    [
+      'vless://team+1%3Aa%2Fb@203.0.113.9:443?encryption=none&security=none&type=tcp#n-user',
+      readVless,
+      'team+1:a/b',
+    ],
+  ])('imports the subscription link %s', (link, read, credential) => {
+    expect(read(link).credential).toBe(credential);
   });
 });
 
