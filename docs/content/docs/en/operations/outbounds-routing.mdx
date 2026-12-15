@@ -224,8 +224,10 @@ deletion. **Reconnect OpenVPN** replaces just the selected active session.
 The panel starts a tunnel only for a configured and enabled OpenVPN outbound.
 
 Set `XUI_EXPERIMENTAL_OPENVPN=0` in the service environment and restart the panel to
-opt out. Configured OpenVPN tags then fail closed. An unset or empty variable
-enables the feature, as does the existing `1` setting.
+opt out. An unset, empty, or whitespace-only variable enables OpenVPN, as does
+`1`. Surrounding whitespace is ignored. Any other nonempty value, including
+`false`, `off`, and `no`, disables OpenVPN and makes configured OpenVPN tags
+fail closed.
 
 Profiles and OpenVPN credentials are stored as plaintext strings in the
 administrative Xray template. Authorized template exports and full database

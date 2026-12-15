@@ -21,7 +21,10 @@ const (
 )
 
 // ExperimentalEnabled reports whether managed OpenVPN is available on this panel.
-func ExperimentalEnabled() bool { return os.Getenv("XUI_EXPERIMENTAL_OPENVPN") != "0" }
+func ExperimentalEnabled() bool {
+	value := strings.TrimSpace(os.Getenv("XUI_EXPERIMENTAL_OPENVPN"))
+	return value == "" || value == "1"
+}
 
 // Settings is kept in the administrative Xray template. Profile material and
 // credentials are deliberately preserved as literal strings.
