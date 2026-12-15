@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "¿Eliminar {count} inbounds?",
       "bulkDeleteConfirmContent": "Esto elimina los inbounds seleccionados y todos sus clientes. No se puede deshacer.",
       "cloneConfirmTitle": "¿Clonar el inbound \"{remark}\"?",
-      "cloneConfirmContent": "Crea una copia desactivada con un puerto nuevo y una lista de clientes vacía.",
+      "cloneConfirmContent": "Crea una copia desactivada con un puerto nuevo y una lista de clientes vacía. Se regeneran las credenciales del protocolo que correspondan y los Short IDs de Reality; la configuración de transporte compartida puede mantenerse.",
       "delAllClients": "Eliminar todos los clientes",
       "delAllClientsConfirmTitle": "¿Eliminar los {count} clientes de \"{remark}\"?",
       "delAllClientsConfirmContent": "Elimina todos los clientes de este inbound y sus registros de tráfico. El inbound se mantiene. Esto no se puede deshacer.",

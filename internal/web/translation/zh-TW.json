@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "刪除 {count} 個入站？",
       "bulkDeleteConfirmContent": "將刪除所選入站及其所有客戶端。此操作無法復原。",
       "cloneConfirmTitle": "複製入站「{remark}」？",
-      "cloneConfirmContent": "使用新連接埠和空客戶端清單建立一個已停用的副本。",
+      "cloneConfirmContent": "使用新連接埠和空客戶端清單建立一個已停用的副本。適用的協定憑證和 Reality 的 Short IDs 會重新產生，共用的傳輸設定可能保持不變。",
       "delAllClients": "刪除所有客戶端",
       "delAllClientsConfirmTitle": "從「{remark}」中刪除全部 {count} 個客戶端？",
       "delAllClientsConfirmContent": "從此入站中移除每個客戶端並捨棄其流量記錄。入站本身將保留。此操作無法復原。",

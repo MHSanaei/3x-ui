@@ -375,7 +375,7 @@
       "bulkDeleteConfirmTitle": "Hapus {count} inbound?",
       "bulkDeleteConfirmContent": "Tindakan ini menghapus inbound yang dipilih beserta semua kliennya. Tidak dapat dibatalkan.",
       "cloneConfirmTitle": "Klon inbound \"{remark}\"?",
-      "cloneConfirmContent": "Membuat salinan nonaktif dengan port baru dan daftar klien kosong.",
+      "cloneConfirmContent": "Membuat salinan nonaktif dengan port baru dan daftar klien kosong. Kredensial protokol yang berlaku dan Short IDs Reality dibuat ulang; pengaturan transport bersama dapat tetap sama.",
       "delAllClients": "Hapus Semua Klien",
       "delAllClientsConfirmTitle": "Hapus semua {count} klien dari \"{remark}\"?",
       "delAllClientsConfirmContent": "Menghapus setiap klien dari inbound ini dan menghapus catatan trafiknya. Inbound itu sendiri dipertahankan. Tindakan ini tidak dapat dibatalkan.",
