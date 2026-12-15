@@ -12,7 +12,7 @@ import (
 func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "")
 	source := "fast-io\ncomp-lzo no\nfragment 1300\nmssfix 1200\nns-cert-type server\n" +
-		"verify-x509-name hidden-peer- name-prefix\nauth-user-pass\nauth SHA512\nkey-direction 1\n" +
+		"verify-x509-name hidden-peer- name-prefix\nauth-user-pass\nauth SHA512\ncipher AES-256-GCM\nkey-direction 1\n" +
 		testProfile(t, false) + "<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\n" +
 		strings.Repeat(strings.Repeat("12", 16)+"\n", 16) + "-----END OpenVPN Static key V1-----\n</tls-auth>\n"
 	source = strings.Repeat("# synthetic profile\n", 140-strings.Count(source, "\n")) + source
@@ -30,8 +30,13 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 		t.Fatalf("ExpressVPN profile validation failed: %+v", report.Terminal)
 	}
 	for _, expected := range [...]struct{ directive, capability string }{
-		{"fast-io", "ignored"}, {"mssfix", "ignored"}, {"comp-lzo", "supported"},
-		{"fragment", "supported"}, {"ns-cert-type", "supported"}, {"verify-x509-name", "supported"},
+		{"fast-io", "ignored"},
+		{"mssfix", "ignored"},
+		{"cipher", "ignored"},
+		{"comp-lzo", "supported"},
+		{"fragment", "supported"},
+		{"ns-cert-type", "supported"},
+		{"verify-x509-name", "supported"},
 	} {
 		if !slices.ContainsFunc(report.Entries, func(entry OpenVPNFinding) bool {
 			return entry.Directive == expected.directive && entry.Capability == expected.capability
@@ -93,6 +98,8 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	for _, tc := range []struct{ from, to string }{
 		{"comp-lzo no", "comp-lzo yes"},
 		{"comp-lzo no", "comp-lzo adaptive"},
+		{"cipher AES-256-GCM", "cipher AES-256-CBC"},
+		{"cipher AES-256-GCM", "cipher AES-256-GCM:AES-128-GCM"},
 		{"auth-user-pass", "auth-user-pass /private/fixture-secret"},
 		{"auth-user-pass", "auth-nocache"},
 		{"fast-io", "up /private/fixture-secret"},
@@ -119,6 +126,15 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	settings.Password = ""
 	if report := Preflight(settings); report.Validated || report.Terminal == nil || report.Terminal.Code != "credentials_required" {
 		t.Fatal("ExpressVPN accepted missing separate credentials")
+	}
+}
+
+func TestGenericPreflightRejectsCipherHint(t *testing.T) {
+	settings := Settings{Profile: testProfile(t, false) + "cipher AES-256-GCM\n"}
+	report := Preflight(settings)
+	if report.Validated || report.Terminal == nil || report.Terminal.Directive != "cipher" ||
+		report.Terminal.Code != "unsupported_directive" {
+		t.Fatalf("generic preflight did not reject the legacy cipher hint: %+v", report.Terminal)
 	}
 }
 

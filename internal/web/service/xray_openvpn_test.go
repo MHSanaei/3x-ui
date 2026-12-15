@@ -95,7 +95,7 @@ func TestManagedOpenVPNConfigurationRoundTripAndInvalidUpdate(t *testing.T) {
 	express := payload
 	express.ProfileMode = "expressvpn-manual"
 	express.Profile += strings.ReplaceAll("fast-io\ncomp-lzo no\nfragment 1300\nns-cert-type server\n"+
-		"verify-x509-name test-peer- name-prefix\nauth SHA512\nkey-direction 1\n"+
+		"verify-x509-name test-peer- name-prefix\nauth SHA512\ncipher AES-256-GCM\nkey-direction 1\n"+
 		"<cert>\n"+string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))+"</cert>\n"+
 		"<key>\n"+string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))+"</key>\n"+
 		"<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\n"+

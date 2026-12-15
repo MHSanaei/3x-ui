@@ -162,7 +162,9 @@ func TestManagedOpenVPNConfigurationAndReconnectRequireAdmin(t *testing.T) {
 			}
 		}
 		for _, endpoint := range []struct{ method, path string }{
-			{http.MethodPost, "/"}, {http.MethodPost, "/reconnectOpenVPN"}, {http.MethodGet, "/openvpnStatus"},
+			{http.MethodPost, "/"},
+			{http.MethodPost, "/reconnectOpenVPN"},
+			{http.MethodGet, "/openvpnStatus"},
 			{http.MethodPost, "/openvpnPreflight"},
 		} {
 			path := endpoint.path

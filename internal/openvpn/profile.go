@@ -131,7 +131,7 @@ func allowsHint(directive string, express bool) bool {
 	switch directive {
 	case "verb", "persist-key", "persist-tun", "push-peer-info":
 		return true
-	case "fast-io", "route-method", "route-delay", "mssfix", "sndbuf", "rcvbuf":
+	case "cipher", "fast-io", "route-method", "route-delay", "mssfix", "sndbuf", "rcvbuf":
 		return express
 	default:
 		return false
