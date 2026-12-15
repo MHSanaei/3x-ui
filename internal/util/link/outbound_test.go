@@ -540,14 +540,44 @@ func TestParseShadowsocksTLSQueryRoundTrip(t *testing.T) {
 
 func TestParseShadowsocksBadPort(t *testing.T) {
 	user := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:secretpass"))
-	cases := map[string]string{
-		"modern": "ss://" + user + "@1.2.3.4:notaport#node",
-		"legacy": "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:secretpass@1.2.3.4:notaport")) + "#node",
+	for _, port := range []string{"notaport", "-1", "0", "65536"} {
+		cases := map[string]string{
+			"modern": "ss://" + user + "@1.2.3.4:" + port + "#node",
+			"legacy": "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:secretpass@1.2.3.4:"+port)) + "#node",
+		}
+		for name, link := range cases {
+			t.Run(name+" "+port, func(t *testing.T) {
+				if _, err := ParseLink(link); err == nil {
+					t.Errorf("expected parse error for port %q, got nil", port)
+				}
+			})
+		}
 	}
-	for name, link := range cases {
+}
+
+// Neither shadowsocks form parses as a URL as a whole, but its host:port follows the
+// rules the other schemes get from url.Parse.
+func TestParseShadowsocksHostLikeOtherSchemes(t *testing.T) {
+	modern := func(userInfo, hostPort string) string {
+		return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(userInfo)) + "@" + hostPort + "#node"
+	}
+	legacy := func(userInfo, hostPort string) string {
+		return "ss://" + base64.StdEncoding.EncodeToString([]byte(userInfo+"@"+hostPort)) + "#node"
+	}
+	for name, build := range map[string]func(string, string) string{"modern": modern, "legacy": legacy} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParseLink(link); err == nil {
-				t.Errorf("expected parse error for non-numeric port, got nil")
+			for _, hostPort := range []string{"exa%zzmple.com:8388", "exa mple.com:8388", ":8388", "example.com"} {
+				if _, err := ParseLink(build("aes-256-gcm:pw", hostPort)); err == nil {
+					t.Errorf("%q parsed", hostPort)
+				}
+			}
+			res, err := ParseLink(build("aes-256-gcm:p@ss", "[2001:db8::1]:8388"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := res.Outbound["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+			if server["address"] != "2001:db8::1" || server["port"] != 8388 || server["password"] != "p@ss" {
+				t.Errorf("server = %v, want 2001:db8::1:8388 with password p@ss", server)
 			}
 		})
 	}

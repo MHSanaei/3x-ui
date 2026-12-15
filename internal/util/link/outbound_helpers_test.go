@@ -24,6 +24,8 @@ func TestDefaultPort(t *testing.T) {
 		{"-1", 443, 443},  // negative falls back
 		{"abc", 443, 443}, // unparseable falls back
 		{"65535", 443, 65535},
+		{"65536", 443, 443}, // past the last port falls back
+		{"99999", 443, 443},
 	}
 	for _, c := range cases {
 		if got := defaultPort(c.in, c.def); got != c.want {

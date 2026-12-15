@@ -492,7 +492,7 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 	}
 	params, _ := url.ParseQuery(rawQuery)
 	core := strings.TrimPrefix(link, "ss://")
-	at := strings.Index(core, "@")
+	at := strings.LastIndex(core, "@")
 	var host, method, pass string
 	var port int
 	if at >= 0 {
@@ -508,14 +508,8 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 				userInfo = userB64 // not b64, rare
 			}
 		}
-		colon := strings.LastIndex(hp, ":")
-		if colon < 0 {
-			return nil, fmt.Errorf("bad ss host:port")
-		}
-		host = hp[:colon]
-		port, err = strconv.Atoi(hp[colon+1:])
-		if err != nil {
-			return nil, fmt.Errorf("bad ss port %q: %w", hp[colon+1:], err)
+		if host, port, err = ssHostPort(hp); err != nil {
+			return nil, err
 		}
 		method, pass = splitMethodPass(userInfo)
 	} else {
@@ -524,20 +518,14 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		at = strings.Index(dec, "@")
+		// The password is plain text here and may hold an "@"; the host cannot.
+		at = strings.LastIndex(dec, "@")
 		if at < 0 {
 			return nil, fmt.Errorf("bad legacy ss")
 		}
 		userInfo := dec[:at]
-		hp := dec[at+1:]
-		colon := strings.LastIndex(hp, ":")
-		if colon < 0 {
-			return nil, fmt.Errorf("bad legacy ss hp")
-		}
-		host = hp[:colon]
-		port, err = strconv.Atoi(hp[colon+1:])
-		if err != nil {
-			return nil, fmt.Errorf("bad legacy ss port %q: %w", hp[colon+1:], err)
+		if host, port, err = ssHostPort(dec[at+1:]); err != nil {
+			return nil, err
 		}
 		method, pass = splitMethodPass(userInfo)
 	}
@@ -1412,10 +1400,30 @@ func defaultPort(p string, def int) int {
 		return def
 	}
 	n, err := strconv.Atoi(p)
-	if err != nil || n <= 0 {
+	if err != nil || n <= 0 || n > 65535 {
 		return def
 	}
 	return n
+}
+
+// ssHostPort reads a shadowsocks host:port with the url.Parse rules every other scheme's
+// authority gets: neither shadowsocks link form can be parsed as a URL as a whole.
+func ssHostPort(hp string) (string, int, error) {
+	u, err := url.Parse("//" + hp)
+	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
+		return "", 0, fmt.Errorf("bad ss host:port: %w", err)
+	}
+	if u.Hostname() == "" || u.Port() == "" {
+		return "", 0, fmt.Errorf("bad ss host:port")
+	}
+	port := defaultPort(u.Port(), 0)
+	if port == 0 {
+		return "", 0, fmt.Errorf("bad ss port %q", u.Port())
+	}
+	return u.Hostname(), port, nil
 }
 
 func num(v any) int {
