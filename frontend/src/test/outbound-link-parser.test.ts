@@ -1427,3 +1427,103 @@ describe('parseOutboundLink — host-local keys', () => {
     expect(json).toContain('"serverName":"cdn.example.com"');
   });
 });
+
+// Links exactly as internal/sub renders them (taken from its output), since the
+// panel no longer builds its own to round-trip through the importer.
+describe('imports the links the subscription renders', () => {
+  const vmessLink = (obj: Record<string, unknown>) =>
+    `vmess://${Base64.encode(JSON.stringify(obj))}`;
+  const vmessReality = {
+    add: '203.0.113.9',
+    authority: '',
+    fp: 'chrome',
+    id: '11111111-2222-4333-8444-555555555555',
+    net: 'grpc',
+    path: 'vm-svc',
+    pbk: 'client-public',
+    port: 443,
+    pqv: 'client-verify',
+    ps: 'n-user',
+    scy: 'auto',
+    sid: 'ab12cd',
+    sni: 'reality.example.test',
+    spx: '/f7a1881274ca624?p=1',
+    tls: 'reality',
+    type: 'multi',
+    v: '2',
+  };
+
+  it('imports VMess gRPC multi with REALITY', () => {
+    expect(parseVmessLink(vmessLink(vmessReality))?.streamSettings).toMatchObject({
+      security: 'reality',
+      grpcSettings: { serviceName: 'vm-svc', multiMode: true },
+      realitySettings: {
+        publicKey: 'client-public',
+        shortId: 'ab12cd',
+        serverName: 'reality.example.test',
+        fingerprint: 'chrome',
+        spiderX: '/f7a1881274ca624?p=1',
+        mldsa65Verify: 'client-verify',
+      },
+    });
+  });
+
+  it('refuses a VMess REALITY link without the public key', () => {
+    const { pbk: _pbk, ...incomplete } = vmessReality;
+    expect(parseVmessLink(vmessLink(incomplete))).toBeNull();
+  });
+
+  it('imports VMess XHTTP headers', () => {
+    const link = vmessLink({
+      add: '203.0.113.9',
+      headers: { 'X-Token': 'abc' },
+      host: 'edge.example.test',
+      id: '11111111-2222-4333-8444-555555555555',
+      mode: 'auto',
+      net: 'xhttp',
+      path: '/xh',
+      port: 443,
+      ps: 'n-user',
+      scy: 'auto',
+      tls: 'none',
+      type: 'auto',
+      v: '2',
+    });
+    expect(parseVmessLink(link)?.streamSettings).toMatchObject({
+      xhttpSettings: { path: '/xh', host: 'edge.example.test', headers: { 'X-Token': 'abc' } },
+    });
+  });
+
+  // Auth, passwords and VLESS ids are free-form: unescaped, a "/", "#" or "@" ends
+  // the userinfo early, so the import has to undo the subscription's escaping.
+  const credential = {
+    hysteria2: (link: string) =>
+      (parseHysteria2Link(link)?.streamSettings as { hysteriaSettings?: { auth?: unknown } })
+        ?.hysteriaSettings?.auth,
+    trojan: (link: string) =>
+      (parseTrojanLink(link)?.settings as { servers?: Array<{ password?: unknown }> })?.servers?.[0]
+        ?.password,
+    vless: (link: string) => (parseVlessLink(link)?.settings as { id?: unknown })?.id,
+  };
+  it.each([
+    ['a@b', 'a%40b', 'a%40b'],
+    ['p/w', 'p%2Fw', 'p%2Fw'],
+    ['h#1', 'h%231', 'h%231'],
+    ['u:p', 'u%3Ap', 'u%3Ap'],
+    ['a b', 'a%20b', 'a%20b'],
+    ['p@ss/w+rd=', 'p%40ss%2Fw%2Brd%3D', 'p%40ss%2Fw+rd%3D'],
+  ])('reads %j back from each link', (want, queryEscaped, vlessEscaped) => {
+    const at = '@203.0.113.9:8443?';
+    expect(
+      credential.hysteria2(
+        `hysteria2://${queryEscaped}${at}alpn=h3&fp=chrome&security=tls&sni=example.test#n-user`,
+      ),
+    ).toBe(want);
+    expect(credential.trojan(`trojan://${queryEscaped}${at}security=none&type=tcp#n-user`)).toBe(
+      want,
+    );
+    expect(
+      credential.vless(`vless://${vlessEscaped}${at}encryption=none&security=none&type=tcp#n-user`),
+    ).toBe(want);
+  });
+});
