@@ -1,5 +1,5 @@
 {
-  "link": "ss://YWVzLTEyOC1nY206cHc=@example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#ss-obfs",
+  "link": "ss://YWVzLTI1Ni1nY206cHc=@example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#ss-obfs",
   "outbound": {
     "protocol": "shadowsocks",
     "tag": "ss-obfs",
@@ -9,7 +9,7 @@
           "address": "example.com",
           "port": 8388,
           "password": "pw",
-          "method": "aes-128-gcm"
+          "method": "aes-256-gcm"
         }
       ]
     },

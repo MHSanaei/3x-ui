@@ -1,14 +1,15 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, Input, InputNumber, Modal, Radio, Select, Space, Tabs, message } from 'antd';
+import { useMutation } from '@tanstack/react-query';
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
+import { parseOutboundLink } from '@/api/outboundLink';
 import { FinalMaskField, SniffingField } from '@/lib/xray/forms/fields';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import { JsonEditor } from '@/components/form';
 import { Wireguard } from '@/utils';
 import { formValuesToWirePayload, rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
 import { parseJsonObject } from '@/lib/xray/json-error';
-import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
 import { OutboundFormBaseSchema, type OutboundFormValues } from '@/schemas/forms/outbound-form';
@@ -131,19 +132,19 @@ export default function OutboundFormModal({
   });
   const flow = tlsFlowAllowed ? storedFlow : '';
 
-  /*
-   * Parse a share link (vmess:// / vless:// / trojan:// / ss:// /
-   * hysteria2:// / wireguard:// / masque:// / vpn://) and replace form state with the result.
-   * The current tag is preserved when the parsed link doesn't carry one.
-   */
-  async function importLink() {
+  const linkImport = useMutation({
+    mutationFn: parseOutboundLink,
+    onError: (err) => messageApi.error(err.message),
+  });
+
+  function importLink() {
     const link = linkInput.trim();
-    if (!link) return;
-    const parsed = await parseOutboundLink(link);
-    if (!parsed) {
-      messageApi.error('Wrong Link!');
-      return;
-    }
+    if (link) linkImport.mutate(link, { onSuccess: applyImportedOutbound });
+  }
+
+  // The current tag is preserved when the parsed link doesn't carry one.
+  function applyImportedOutbound(parsed: Record<string, unknown> | null) {
+    if (!parsed) return;
     const currentTag = methods.getValues('tag');
     if (!parsed.tag && currentTag) parsed.tag = currentTag;
     const next = rawOutboundToFormValues(parsed);
@@ -675,6 +676,7 @@ export default function OutboundFormModal({
                         value={linkInput}
                         placeholder="vmess:// vless:// trojan:// ss:// hysteria2:// wireguard:// masque://"
                         enterButton="Import"
+                        loading={linkImport.isPending}
                         onChange={(e) => setLinkInput(e.target.value)}
                         onSearch={importLink}
                       />

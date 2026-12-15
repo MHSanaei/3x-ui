@@ -1,14 +1,13 @@
 import { z } from 'zod';
 
-import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
+// Only the scheme is checked here: the server parses each link when the client is saved.
+const SHARE_LINK_SCHEMES = /^(vmess|vless|trojan|ss|hysteria2|hy2|wireguard|wg|masque|vpn):\/\//;
 
-// Async since vpn:// keys are inflated through a stream: parse these schemas with the
-// *Async methods; a synchronous parse throws rather than passing every link.
 export const ExternalShareLinkValueSchema = z
   .string()
   .trim()
   .refine(
-    async (value) => value === '' || (await parseOutboundLink(value)) !== null,
+    (value) => value === '' || SHARE_LINK_SCHEMES.test(value),
     'pages.clients.externalLinkInvalid',
   );
 export const ExternalSubscriptionValueSchema = z
@@ -33,10 +32,10 @@ export const ExternalLinkInputSchema = z
     expiryTime: z.number().int().min(0),
     namePrefix: z.string(),
   })
-  .superRefine(async (row, ctx) => {
+  .superRefine((row, ctx) => {
     const schema =
       row.kind === 'subscription' ? ExternalSubscriptionValueSchema : ExternalShareLinkValueSchema;
-    const result = await schema.safeParseAsync(row.value);
+    const result = schema.safeParse(row.value);
     if (!result.success)
       ctx.addIssue({ code: 'custom', path: ['value'], message: result.error.issues[0].message });
   });

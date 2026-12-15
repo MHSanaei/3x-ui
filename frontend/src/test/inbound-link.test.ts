@@ -21,12 +21,6 @@ import {
   resolveAddr,
 } from '@/lib/xray/inbound-link';
 import { type DbInboundLike, inboundFromDb } from '@/lib/xray/inbound-from-db';
-import {
-  parseHysteria2Link,
-  parseTrojanLink,
-  parseVlessLink,
-  parseVmessLink,
-} from '@/lib/xray/outbound-link-parser';
 import { InboundSchema } from '@/schemas/api/inbound';
 import { Base64 } from '@/utils';
 import type { AmneziawgInboundSettings } from '@/schemas/protocols/inbound/amneziawg';
@@ -109,21 +103,6 @@ describe('genVmessLink', () => {
     });
     expect(Base64.decode(link.slice('vmess://'.length))).not.toContain('server-only');
     expect(obj.spx).toMatch(/^\/.*\?p=1$/);
-    expect(parseVmessLink(link)?.streamSettings).toMatchObject({
-      security: 'reality',
-      grpcSettings: { serviceName: 'vm-svc', multiMode: true },
-      realitySettings: {
-        publicKey: 'client-public',
-        shortId: 'ab12cd',
-        serverName: 'reality.example.test',
-        fingerprint: 'chrome',
-        spiderX: obj.spx,
-        mldsa65Verify: 'client-verify',
-      },
-    });
-    const { pbk, ...incomplete } = obj;
-    expect(pbk).toBe('client-public');
-    expect(parseVmessLink('vmess://' + Base64.encode(JSON.stringify(incomplete)))).toBeNull();
     for (const forceTls of ['tls', 'none'] as const) {
       const override = decode(genVmessLink({ ...input, forceTls }));
       expect(override.tls).toBe(forceTls);
@@ -133,7 +112,7 @@ describe('genVmessLink', () => {
     }
   });
 
-  it('round-trips VMess XHTTP headers through the outbound import', () => {
+  it('carries VMess XHTTP headers where the outbound import reads them', () => {
     const inbound = InboundSchema.parse({
       ...fixturesForProtocol('vmess')[0][1],
       streamSettings: {
@@ -147,8 +126,8 @@ describe('genVmessLink', () => {
       address: 'example.test',
       clientId: '11111111-2222-4333-8444-555555555555',
     });
-    expect(parseVmessLink(link)?.streamSettings).toMatchObject({
-      xhttpSettings: { headers: { 'X-Token': 'abc' } },
+    expect(JSON.parse(Base64.decode(link.slice('vmess://'.length)))).toMatchObject({
+      headers: { 'X-Token': 'abc' },
     });
   });
 
@@ -685,29 +664,19 @@ describe('genHysteriaLink', () => {
 });
 
 // Auth, passwords and VLESS ids are free-form: unescaped, a "/", "#" or "@" ends the
-// userinfo early, and an import has to undo the escaping both link generators apply.
+// userinfo early. The readers take the userinfo the way internal/util/link does.
 describe('share-link userinfo round-trip', () => {
   type Imported = { credential: unknown; address: unknown; port: unknown };
   const inbound = (protocol: string) => InboundSchema.parse(fixturesForProtocol(protocol)[0][1]);
-  const readServer = (out: Record<string, unknown> | null, credential: unknown): Imported => {
-    const settings = out?.settings as { address?: unknown; port?: unknown } | undefined;
-    return { credential, address: settings?.address, port: settings?.port };
+  const readLink = (link: string, credential: (url: URL) => string): Imported => {
+    const url = new URL(link);
+    return { credential: credential(url), address: url.hostname, port: Number(url.port) };
   };
-  const readHysteria2 = (link: string): Imported => {
-    const out = parseHysteria2Link(link);
-    const stream = out?.streamSettings as { hysteriaSettings: { auth: unknown } } | undefined;
-    return readServer(out, stream?.hysteriaSettings.auth);
-  };
-  const readTrojan = (link: string): Imported => {
-    const out = parseTrojanLink(link);
-    const settings = out?.settings as { servers?: Array<Record<string, unknown>> } | undefined;
-    const server = settings?.servers?.[0];
-    return { credential: server?.password, address: server?.address, port: server?.port };
-  };
-  const readVless = (link: string): Imported => {
-    const out = parseVlessLink(link);
-    return readServer(out, (out?.settings as { id?: unknown } | undefined)?.id);
-  };
+  const readUsername = (link: string) => readLink(link, (url) => decodeURIComponent(url.username));
+  const readHysteria2 = (link: string) =>
+    readLink(link, (url) =>
+      [url.username, url.password].filter(Boolean).map(decodeURIComponent).join(':'),
+    );
 
   const generators: Array<[string, (credential: string) => string, (link: string) => Imported]> = [
     [
@@ -730,13 +699,13 @@ describe('share-link userinfo round-trip', () => {
           port: 8443,
           clientPassword,
         }),
-      readTrojan,
+      readUsername,
     ],
     [
       'vless',
       (clientId) =>
         genVlessLink({ inbound: inbound('vless'), address: 'example.test', port: 8443, clientId }),
-      readVless,
+      readUsername,
     ],
   ];
   for (const [protocol, generate, read] of generators) {
@@ -750,27 +719,6 @@ describe('share-link userinfo round-trip', () => {
       });
     }
   }
-
-  // Byte-for-byte what internal/sub emits for these clients (encodeUserinfo, encodeLinkUserinfo).
-  it.each([
-    [
-      'hysteria2://p%40ss%2Fw%2Brd%3D%21@203.0.113.9:8443?alpn=h3&security=tls&sni=example.test#n-user',
-      readHysteria2,
-      'p@ss/w+rd=!',
-    ],
-    [
-      'trojan://p%40ss%2Fw%2Brd%3D%21@203.0.113.9:443?security=none&type=tcp#n-user',
-      readTrojan,
-      'p@ss/w+rd=!',
-    ],
-    [
-      'vless://team+1%3Aa%2Fb@203.0.113.9:443?encryption=none&security=none&type=tcp#n-user',
-      readVless,
-      'team+1:a/b',
-    ],
-  ])('imports the subscription link %s', (link, read, credential) => {
-    expect(read(link).credential).toBe(credential);
-  });
 });
 
 describe('genWireguardLink + genWireguardConfig', () => {

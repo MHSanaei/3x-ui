@@ -713,7 +713,7 @@ export default function ClientFormModal({
     await methods.trigger('externalLinks');
     const values = methods.getValues();
     if (showWireguard && !(await methods.trigger('wgDeviceLimit'))) return;
-    const externalValidation = await ExternalLinksFormSchema.safeParseAsync(values);
+    const externalValidation = ExternalLinksFormSchema.safeParse(values);
     if (!externalValidation.success) {
       for (const issue of externalValidation.error.issues) {
         methods.setError(issue.path.join('.') as FieldPath<Values>, {

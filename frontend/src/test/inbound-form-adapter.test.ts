@@ -13,7 +13,6 @@ import { SockoptStreamSettingsSchema } from '@/schemas/protocols/stream/sockopt'
 
 import { InboundSchema } from '@/schemas/api/inbound';
 import { genVlessLink } from '@/lib/xray/inbound-link';
-import { parseVlessLink } from '@/lib/xray/outbound-link-parser';
 
 // Round-trip: raw DB row → InboundFormValues → wire payload, asserting
 // that the JSON-stringified settings/streamSettings/sniffing in the
@@ -579,8 +578,8 @@ describe('XHTTP separate download', () => {
       address: 'up.example.org',
       clientId: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02',
     });
-    expect(parseVlessLink(url)).toMatchObject({ streamSettings: { xhttpSettings: tuning } });
     const extra = JSON.parse(new URL(url).searchParams.get('extra')!);
+    expect(extra).toMatchObject(tuning);
     expect(extra.xmux).not.toHaveProperty('maxConcurrency');
   });
 });
