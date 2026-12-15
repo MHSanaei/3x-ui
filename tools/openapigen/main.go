@@ -85,6 +85,7 @@ func run(root, outDir string) error {
 				"Traffic",
 				"NodeOnlineObservation",
 			),
+			AliasAllow: setOf("OnlineAPISupport", "ProcessState"),
 		},
 		{
 			Path: resolveRel(root, "internal/xray/geodata"),
@@ -113,6 +114,7 @@ func run(root, outDir string) error {
 			Path: resolveRel(root, "internal/web/service"),
 			StructAllow: setOf(
 				"InboundOption",
+				"InboundTagChangeCheck",
 				"InboundMovePreview",
 				"InboundMoveStatus",
 				"InboundInfoPage",

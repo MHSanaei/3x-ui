@@ -1599,6 +1599,11 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 	if inbound.Protocol != model.Shadowsocks {
 		return ""
 	}
+	// ONE classification per link; protected and ambiguous rows never emit a URI.
+	if state, err := service.ClassifyShadowsocksReality(inbound); err != nil ||
+		state != service.ShadowsocksRealityOrdinary {
+		return ""
+	}
 	address := s.resolveInboundAddress(inbound)
 	stream := unmarshalStreamSettings(inbound.StreamSettings)
 	client, ok := s.clientForLink(inbound, email)
@@ -2081,9 +2086,13 @@ func applyVmessNetworkParams(stream map[string]any, network string, obj map[stri
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
 		applyPathAndHostObj(xhttp, obj)
-		if mode, ok := xhttp["mode"].(string); ok {
-			obj["mode"] = mode
+		// VMess clients such as v2rayN read the XHTTP mode from "type" only, as the panel link writes it.
+		mode, _ := xhttp["mode"].(string)
+		if mode == "" {
+			mode = "auto"
 		}
+		obj["type"] = mode
+		obj["mode"] = mode
 		applyXhttpExtraObj(xhttp, obj)
 	}
 }

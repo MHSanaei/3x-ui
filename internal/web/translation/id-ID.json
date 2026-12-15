@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Halo",
       "title": "Selamat Datang",
       "loginAgain": "Sesi Anda telah berakhir, harap masuk kembali",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "Ekspor Semua URL",
       "clone": "Duplikat",
       "resetAllTraffic": "Reset Semua Traffic Masuk",
+      "resetSortOrder": "Reset urutan ke bawaan panel",
       "resetAllTrafficTitle": "Reset Semua Traffic Masuk",
       "resetAllTrafficContent": "Apakah Anda yakin ingin mereset traffic semua masuk?",
       "email": "Email",
@@ -711,6 +711,8 @@
         "scanRescan": "Pindai ulang",
         "spiderX": "SpiderX",
         "spiderXHint": "Seed per-klien — panel menurunkan jalur spx unik untuk tiap klien darinya; regenerasi untuk merotasi jalur semua klien",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY mengharuskan jaringan Shadowsocks hanya TCP. UDP native tidak dilindungi REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY hanya didistribusikan melalui langganan JSON Xray. Ekspor ss://, QR, Clash/Mihomo, dan URI lain menghilangkan inbound ini alih-alih menurunkannya.",
         "getNewCert": "Dapatkan sertifikat baru",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "Konfig Peer {n}"
       },
       "sniffingDestOverride": "Penggantian tujuan",
+      "changeIdLabel": "ID Inbound (tag)",
+      "changeIdDesc": "Hanya saran: hanya memeriksa referensi templat panel lokal untuk ID saat ini (tag node jarak jauh tidak diperiksa). Penyimpanan menggunakan editor inbound biasa dan tidak bergantung pada pratinjau ini.",
+      "changeIdRenameWarning": "Mengubah ID inbound tidak bersifat atomik: trafik aktif dapat terputus, pencatatan trafik inbound dapat terpengaruh, ID yang sudah dipakai dapat diganti dengan ID otomatis saat disimpan, dan penulisan ulang referensi routing/loopback dapat gagal. Tag node jarak jauh tidak diperiksa; hindari mengganti nama saat ada trafik aktif.",
+      "changeIdValid": "ID baru tampak tersedia di panel ini.",
+      "changeIdUnchanged": "ID tidak berubah.",
+      "changeIdAuto": "Kosongkan untuk membuat ID secara otomatis saat disimpan.",
+      "changeIdInvalid": "ID baru mungkin tidak dapat digunakan: {reason}.",
+      "changeIdRoutingRefs": "{count} aturan routing lokal saat ini merujuk ke ID ini.",
+      "changeIdLoopbackRefs": "{count} outbound loopback lokal saat ini merujuk ke ID ini.",
+      "changeIdReasonTooLong": "melebihi {max} byte UTF-8",
+      "changeIdReasonInUse": "sudah digunakan oleh inbound lain atau templat Xray",
+      "changeIdCheckFailed": "Tidak dapat memeriksa ID baru: {reason}",
       "advancedTitle": "Pengaturan Lanjutan",
       "realityWatch": {
         "title": "Jaga REALITY tetap jalan",
@@ -1248,6 +1262,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "Sinkronisasi konfigurasi tertunda",
+      "configSyncPaused": "Sinkronisasi konfigurasi dijeda",
       "restartXray": "Mulai ulang Xray",
       "restartPanel": "Mulai ulang panel",
       "restartConfirmTitle": "Mulai ulang {name}?",
@@ -1909,6 +1925,7 @@
       "subHappPerAppListDesc": "Nama paket aplikasi Android yang disertakan atau dikecualikan, dipisahkan koma (mis. org.telegram.messenger).",
       "subHappPresetIran": "Bypass Iran",
       "subHappPresetChina": "Tiongkok Langsung (Bypass-CN)",
+      "subHappPresetRussia": "Bypass Rusia",
       "subHappIncludeAdblock": "Sertakan AdBlock",
       "subHappApplyPreset": "Terapkan preset",
       "subHappPresetGlobal": "Proxy Penuh",
@@ -2098,6 +2115,20 @@
       "wechatEventsDesc": "Pilih peristiwa yang mengirim notifikasi dan atur ambang peringatan."
     },
     "xray": {
+      "openvpnInput": "Input profil",
+      "openvpnPaste": "Tempel profil",
+      "openvpnUpload": "Impor file .ovpn",
+      "openvpnChooseFile": "Pilih atau seret file .ovpn",
+      "openvpnProfile": "Profil OpenVPN",
+      "openvpnInvalidProfile": "Profil tidak valid. Gunakan file .ovpn UTF-8 yang tidak kosong hingga 128 KiB.",
+      "openvpnInvalidCredentials": "Masukkan kedua kredensial yang valid atau kosongkan kedua kolom.",
+      "openvpnDisabled": "Nonaktif",
+      "openvpnNotApplied": "Belum diterapkan",
+      "openvpnConnecting": "Menghubungkan",
+      "openvpnConnected": "Terhubung",
+      "openvpnReconnecting": "Menghubungkan kembali",
+      "openvpnError": "Kesalahan terowongan",
+      "openvpnReconnect": "Hubungkan ulang OpenVPN",
       "save": "Simpan",
       "restartSuccess": "Xray berhasil diluncurkan ulang",
       "stopSuccess": "Xray telah berhasil dihentikan",
@@ -2283,6 +2314,7 @@
         "serverNamePlaceholder": "nama server",
         "verifyPeerName": "Verifikasi nama peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Setiap pin harus berupa SHA-256 heksadesimal 64 karakter (titik dua diperbolehkan), dipisahkan koma.",
         "useSystemCA": "Gunakan CA sistem",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2305,6 +2337,9 @@
         "targetStrategy": "Strategi Target",
         "modeRealDelay": "Delay nyata",
         "testModeTooltip": "TCP: probe dial-only cepat. HTTP: permintaan penuh via xray. Delay nyata: total waktu termasuk pembentukan koneksi.",
+        "bulkDelete": "Hapus yang dipilih",
+        "bulkDeleteTitle": "Hapus {count} outbound?",
+        "bulkDeleteStale": "Daftar outbound berubah. Tinjau pilihan dan konfirmasi lagi.",
         "testAll": "Tes semua",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Koneksi proxy",
@@ -2374,7 +2409,15 @@
         "outboundUpdated": "Outbound PIA diperbarui",
         "addedServers": "Server yang ditambahkan",
         "alreadyAdded": "Server ini sudah ada di daftar outbound. Gunakan {reset} untuk memperbarui kuncinya.",
-        "provisionFailed": "Gagal membuat outbound PIA. Coba lagi."
+        "provisionFailed": "Gagal membuat outbound PIA. Coba lagi.",
+        "renewalNotice": "Token manajemen PIA kedaluwarsa setelah 24 jam. Secara bawaan login hanya menyimpan token; aktifkan pembaruan otomatis di bawah (memerlukan NODE_TOKEN_ENCRYPTION) untuk menyimpan kata sandi terenkripsi, yang dapat dihapus kapan saja tanpa keluar.",
+        "enableAutoRenew": "Simpan kata sandi (terenkripsi) untuk pembaruan token otomatis",
+        "automaticRenewal": "Pembaruan otomatis",
+        "renewalEnabled": "Aktif (kredensial terenkripsi)",
+        "renewalDisabled": "Nonaktif (masuk kembali dengan mencentang pembaruan otomatis untuk mengaktifkan)",
+        "renewalUnavailable": "Tidak tersedia (aktifkan NODE_TOKEN_ENCRYPTION di server)",
+        "disableRenewal": "Nonaktifkan pembaruan otomatis",
+        "clearSavedCredentials": "Hapus kredensial PIA tersimpan"
       },
       "tabBalancerSettings": "Pengaturan Balancer",
       "tabObservatory": "Observatory",
@@ -2703,7 +2746,8 @@
         "allowInsecure": "Lewati verifikasi sertifikat TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Satu nilai rute VLESS (0-65535) yang disisipkan ke UUID, mis. 443. Biarkan kosong jika tidak ada.",
         "mihomoX25519": "Hanya Mihomo: gunakan handshake REALITY dengan X25519 biasa tanpa ML-KEM (support-x25519mlkem768: false). Untuk server dengan Xray-core lebih lama dari 26.9.8 yang tidak mewajibkan ML-KEM.",
-        "remark": "Label sederhana untuk host ini. Masukkan {{HOST}} di Templat Remark untuk menyertakannya dalam nama konfigurasi."
+        "remark": "Label sederhana untuk host ini. Masukkan {{HOST}} di Templat Remark untuk menyertakannya dalam nama konfigurasi.",
+        "pinFetchUnavailable": "Pengambilan otomatis memerlukan satu target TCP/TLS yang tidak ambigu dan hanya mengamati sertifikat leaf yang disajikan tanpa memverifikasi identitas di semua jalur klien/CDN. Input manual tetap aktif."
       },
       "remarkVars": {
         "title": "Variabel Templat",
@@ -2755,7 +2799,9 @@
         "badTag": "Tag tidak valid",
         "badVlessRoute": "Masukkan satu angka antara 0 dan 65535"
       },
-      "dragToReorder": "Seret untuk mengurutkan ulang {name}"
+      "dragToReorder": "Seret untuk mengurutkan ulang {name}",
+      "dialerProxyPlaceholder": "Masukkan tag outbound di sisi klien",
+      "dialerProxyHint": "Masukkan tag outbound yang persis sama dengan konfigurasi akhir klien. Panel tidak membuat atau memvalidasi outbound tersebut. Kosongkan untuk menghapus nilai. Format langganan atau protokol yang tidak didukung mungkin tidak menyertakan opsi ini."
     },
     "sponsors": {
       "title": "Sponsor",
@@ -3146,5 +3192,10 @@
       "trafficRemaining": "Sisa trafik 3x-ui",
       "trafficQuotaUnset": "Kuota belum dikonfigurasi"
     }
+  },
+  "unsavedChanges": {
+    "title": "Perubahan belum disimpan",
+    "discardMessage": "Anda memiliki perubahan yang belum disimpan. Tinggalkan halaman ini dan buang perubahan?",
+    "leave": "Tinggalkan"
   }
 }

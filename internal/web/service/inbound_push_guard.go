@@ -12,6 +12,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 // jsonLeaf is one scalar of a JSON document with the lowercased key path leading to it.
@@ -101,7 +102,7 @@ type pushReach struct {
 // files, sockets and services; a value the stored row already carries was set here and stays.
 func validatePushedInbound(inbound, stored *model.Inbound) error {
 	if (stored == nil || stored.Protocol != inbound.Protocol) && !nodeEligibleProtocols[inbound.Protocol] {
-		return common.NewErrorf("%s inbounds cannot be pushed to a node", inbound.Protocol)
+		return wirecodec.WithInboundConfigRejection(common.NewErrorf("%s inbounds cannot be pushed to a node", inbound.Protocol), wirecodec.InboundCapabilityUnsupported)
 	}
 	reaches, err := hostReaches(inbound)
 	if err != nil {
@@ -115,7 +116,7 @@ func validatePushedInbound(inbound, stored *model.Inbound) error {
 	}
 	for _, r := range reaches {
 		if !slices.Contains(allowed, r) {
-			return common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value)
+			return wirecodec.WithInboundConfigRejection(common.NewErrorf("a pushed inbound may not set %s to %q on this node", r.field, r.value), wirecodec.InboundValidationFailed)
 		}
 	}
 	return nil

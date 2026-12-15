@@ -339,6 +339,59 @@ func TestSubscriptionHwidGateSkipsHtmlInfoPage(t *testing.T) {
 	}
 }
 
+type injectedSubPageData struct {
+	SubURL string   `json:"subUrl"`
+	Links  []string `json:"links"`
+	Emails []string `json:"emails"`
+}
+
+func readInjectedSubPageData(t *testing.T, rec *httptest.ResponseRecorder) injectedSubPageData {
+	t.Helper()
+	_, rest, found := strings.Cut(rec.Body.String(), "window.__SUB_PAGE_DATA__=")
+	payload, _, closed := strings.Cut(rest, ";</script>")
+	if rec.Code != http.StatusOK || !found || !closed {
+		t.Fatalf("sub page = %d without injected page data: %s", rec.Code, rec.Body)
+	}
+	var data injectedSubPageData
+	if err := json.Unmarshal([]byte(payload), &data); err != nil {
+		t.Fatalf("decode page data %q: %v", payload, err)
+	}
+	return data
+}
+
+// A browser sends no X-HWID, so the page stays an info page under a device limit:
+// usage and the subscription URL, never a config an app could import.
+func TestSubPageConfigsFollowDeviceLimit(t *testing.T) {
+	const uuid = "11111111-2222-4333-8444-555555555555"
+	for _, tc := range []struct {
+		name        string
+		limit       int
+		suspended   bool
+		wantConfigs int
+	}{
+		{name: "no device limit", limit: 0, wantConfigs: 1},
+		{name: "device limit", limit: 1, wantConfigs: 0},
+		{name: "device limit on a suspended client", limit: 1, suspended: true, wantConfigs: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router, subID := initHwidSubRouter(t, tc.limit)
+			if tc.suspended {
+				if err := database.GetDB().Model(&model.ClientRecord{}).Where("sub_id = ?", subID).UpdateColumn("enable", false).Error; err != nil {
+					t.Fatalf("suspend client: %v", err)
+				}
+			}
+			rec := requestSub(t, router, http.MethodGet, "/sub/"+subID, "", "text/html")
+			data := readInjectedSubPageData(t, rec)
+			if len(data.Links) != tc.wantConfigs || strings.Contains(rec.Body.String(), uuid) != (tc.wantConfigs > 0) {
+				t.Fatalf("page configs = %q, want %d; body=%s", data.Links, tc.wantConfigs, rec.Body)
+			}
+			if !strings.HasSuffix(data.SubURL, "/sub/"+subID) || !reflect.DeepEqual(data.Emails, []string{"route@example.com"}) {
+				t.Fatalf("page lost its subscription summary: subUrl=%q emails=%q", data.SubURL, data.Emails)
+			}
+		})
+	}
+}
+
 // Decoding into a map rather than the service struct keeps the exact field set
 // asserted, so an extra field leaking into the response fails the test.
 func assertHwidStatus(t *testing.T, rec *httptest.ResponseRecorder, active bool, limit, registered, remaining int, full bool) {

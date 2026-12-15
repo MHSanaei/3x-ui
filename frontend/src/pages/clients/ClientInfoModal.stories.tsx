@@ -166,7 +166,23 @@ export const LongValuesStayInsideTheModal: Story = {
         -1,
       );
       await expect(tag.getAttribute('title')).toBe(tag.textContent);
+      const cell = value.closest('td')!.getBoundingClientRect();
+      await expect(copy.getBoundingClientRect().right).toBeLessThanOrEqual(cell.right + 1);
     }
+
+    // The ellipsis is display only: each copy button still copies the full value.
+    const copied: string[] = [];
+    const writeText = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = async (text) => void copied.push(text);
+    try {
+      for (const value of values) await userEvent.click(value.querySelector('button')!);
+    } finally {
+      navigator.clipboard.writeText = writeText;
+    }
+    await expect(copied).toEqual(
+      values.map((value) => value.querySelector('.ant-tag')!.textContent),
+    );
+    await expect(copied[0]).toBe(LONG_SUB_ID);
 
     const dates = Array.from(body.querySelectorAll<HTMLElement>('.last-seen-date'));
     await expect(dates).toHaveLength(2);
@@ -205,6 +221,7 @@ export const DesktopLabelsFitInEveryLocale: Story = {
   },
   play: async () => {
     const { body } = await openModal();
+    await expect(Object.keys(LOCALES).length).toBeGreaterThan(0);
     const tooWide: string[] = [];
     for (const [path, bundle] of Object.entries(LOCALES)) {
       const lng = path.slice(path.lastIndexOf('/') + 1, -'.json'.length);
@@ -219,17 +236,20 @@ export const DesktopLabelsFitInEveryLocale: Story = {
         if (label.scrollWidth > label.clientWidth + 1) tooWide.push(`${lng}: ${label.textContent}`);
       }
     }
-    await expect(Object.keys(LOCALES)).toHaveLength(14);
     await expect(tooWide).toEqual([]);
   },
 };
 
-function phoneLayoutPlay(modalWidth: number) {
+function phoneLayoutPlay() {
   return async () => {
-    const { dialog, body } = await openModal(modalWidth);
+    const { dialog, body } = await openModal();
+    await expect(body.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
     await expectNothingOverflows(dialog, body);
 
     const labels = Array.from(body.querySelectorAll<HTMLElement>('tr > td:first-child'));
+    // The compact rules must actually match the table, not just exist in the file.
+    await expect(getComputedStyle(labels[0]!).fontSize).toBe('12px');
+    await expect(getComputedStyle(labels[0]!.nextElementSibling!).paddingInlineStart).toBe('0px');
     await expect(labels[0]!.getBoundingClientRect().width).toBeLessThanOrEqual(120);
     for (const label of labels) {
       const text = document.createRange();
@@ -252,11 +272,32 @@ function phoneLayoutPlay(modalWidth: number) {
   };
 }
 
-// Modal widths antd gives a 360px and a 390px wide phone (viewport minus its 16px gutter).
-export const PhoneWidth360UsesACompactLayout: Story = { play: phoneLayoutPlay(344) };
-export const PhoneWidth390UsesACompactLayout: Story = { play: phoneLayoutPlay(374) };
+const phoneViewport = (width: number) => ({
+  parameters: {
+    layout: 'fullscreen',
+    viewport: {
+      options: {
+        [`phone${width}`]: {
+          name: `Phone ${width}`,
+          styles: { width: `${width}px`, height: '800px' },
+        },
+      },
+    },
+  },
+  globals: { viewport: { value: `phone${width}`, isRotated: false } },
+});
+
+export const PhoneWidth360UsesACompactLayout: Story = {
+  ...phoneViewport(360),
+  play: phoneLayoutPlay(),
+};
+export const PhoneWidth390UsesACompactLayout: Story = {
+  ...phoneViewport(390),
+  play: phoneLayoutPlay(),
+};
 
 export const PhoneWidthRightToLeftStaysInside: Story = {
+  ...phoneViewport(360),
   render: () => <Fixture rtl />,
   beforeEach: async () => {
     const originalLng = i18next.language;
@@ -269,7 +310,7 @@ export const PhoneWidthRightToLeftStaysInside: Story = {
     };
   },
   play: async () => {
-    const { dialog, body } = await openModal(344);
+    const { dialog, body } = await openModal();
     await expect(getComputedStyle(body).direction).toBe('rtl');
     await expectNothingOverflows(dialog, body);
     await expectFullShareLinkNames(body);

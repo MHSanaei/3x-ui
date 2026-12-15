@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -18,12 +19,14 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 const (
-	nodeHeartbeatConcurrency     = 32
-	nodeHeartbeatRequestTimeout  = 4 * time.Second
-	nodeHeartbeatPresenceTimeout = 1500 * time.Millisecond
+	nodeHeartbeatConcurrency            = 32
+	nodeHeartbeatRequestTimeout         = 4 * time.Second
+	nodeHeartbeatPresenceTimeout        = 1500 * time.Millisecond
+	nodeHeartbeatPresencePublishTimeout = 4 * time.Second
 	// Past this many same-direction transitions in one tick, one summary event goes out:
 	// per-node events overflow the notifier queues and every chat's rate limit.
 	nodeTransitionBurst      = 5
@@ -104,6 +107,7 @@ type nodeHealth struct {
 	failStreak int
 	notified   bool
 	pending    int
+	presence   presenceLogState
 }
 
 type nodeHealthTransition struct {
@@ -321,7 +325,9 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 		return service.HeartbeatPatch{}
 	}
 	ctx, cancel := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
+	sourceStarted := time.Now()
 	source, presenceErr := j.inboundService.CaptureNodePresenceSource(ctx, n.Id)
+	sourceTime := time.Since(sourceStarted)
 	cancel()
 	if parent.Err() != nil || generation != database.ConnectionGeneration() {
 		return service.HeartbeatPatch{}
@@ -342,10 +348,15 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 		end()
 		return patch
 	}
-	updErr := j.nodeService.UpdateHeartbeat(n.Id, patch)
+	updated, updErr := j.nodeService.UpdateHeartbeatForEnrollment(parent, n, patch)
 	end()
 	if updErr != nil {
-		logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
+		if parent.Err() == nil {
+			logger.Warning("node heartbeat: update node", n.Id, "failed:", updErr)
+		}
+		return patch
+	}
+	if !updated {
 		return patch
 	}
 	if status != nil {
@@ -353,35 +364,93 @@ func (j *NodeHeartbeatJob) probe(parent context.Context, n *model.Node, generati
 	}
 	if err == nil {
 		if patch.SupportsOnline {
-			presenceErr = j.pollPresence(parent, n, generation)
-		} else if presenceErr == nil {
-			ctx, cancel = context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
-			presenceErr = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
-			cancel()
-		}
-		if presenceErr != nil {
-			logger.Debugf("node heartbeat: online observation omitted for node %d", n.Id)
+			j.recordPresenceAttempt(n, generation, j.pollPresence(parent, n, generation))
+		} else {
+			attempt := service.NodePresenceAttempt{Phase: "legacy_scope", Outcome: "db_read"}
+			if presenceErr != nil {
+				attempt.ClassifyContextError(presenceErr)
+			} else {
+				ctx, cancel = context.WithTimeout(parent, nodeHeartbeatPresencePublishTimeout)
+				attempt = j.inboundService.AllowLegacyNodePresence(ctx, n, source, patch.Guid)
+				cancel()
+			}
+			attempt.Scope = sourceTime
+			j.recordPresenceAttempt(n, generation, attempt)
 		}
 	}
 	return patch
 }
 
-func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node, generation uint64) error {
-	ctx, cancel := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
-	defer cancel()
-	poll, err := j.inboundService.BeginNodePresencePoll(ctx, node.Id)
+func (j *NodeHeartbeatJob) pollPresence(parent context.Context, node *model.Node, generation uint64) service.NodePresenceAttempt {
+	scopeCtx, cancelScope := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
+	start := time.Now()
+	poll, err := j.inboundService.BeginNodePresencePoll(scopeCtx, node.Id)
+	cancelScope()
+	attempt := service.NodePresenceAttempt{Phase: "scope", Outcome: "db_read", Scope: time.Since(start)}
 	if err != nil {
-		return err
+		attempt.ClassifyContextError(err)
+		return attempt
 	}
 	if generation != database.ConnectionGeneration() {
-		return service.ErrDatabaseRestoring
+		attempt.Outcome = "restoring"
+		return attempt
 	}
+	httpCtx, cancelHTTP := context.WithTimeout(parent, nodeHeartbeatPresenceTimeout)
 	sent := time.Now()
-	patch, err := j.nodeService.ProbePresence(ctx, node)
+	patch, err := j.nodeService.ProbePresence(httpCtx, node)
+	cancelHTTP()
+	httpTime := time.Since(sent)
 	if err != nil {
-		return err
+		attempt.Phase, attempt.Outcome = "http", "request_failed"
+		attempt.HTTP, attempt.ReportBytes = httpTime, patch.OnlineReportBytes
+		switch {
+		case errors.Is(err, service.ErrNodePresenceReportTooLarge):
+			attempt.Outcome = "report_too_large"
+		case errors.Is(err, service.ErrNodePresenceReportMalformed):
+			attempt.Outcome = "report_malformed"
+		case errors.Is(err, service.ErrNodePresenceReportUnavailable):
+			attempt.Outcome = xray.PresenceUnavailable
+		}
+		attempt.ClassifyContextError(err)
+		return attempt
 	}
-	return j.inboundService.PublishNodePresence(ctx, node, poll, patch.Guid, patch.Online, sent)
+	if generation != database.ConnectionGeneration() {
+		attempt.Phase, attempt.Outcome = "prepare", "restoring"
+		attempt.HTTP, attempt.ReportBytes = httpTime, patch.OnlineReportBytes
+		return attempt
+	}
+	publishCtx, cancelPublish := presencePublishContext(parent, sent, patch.Online, nodeHeartbeatPresencePublishTimeout)
+	defer cancelPublish()
+	scopeTime := attempt.Scope
+	attempt, _ = j.inboundService.PublishNodePresence(publishCtx, node, poll, patch.Guid, patch.Online, sent)
+	attempt.Scope, attempt.HTTP, attempt.ReportBytes = scopeTime, httpTime, patch.OnlineReportBytes
+	return attempt
+}
+
+// presencePublishContext gives validation and publication its own budget while
+// capped by reported ages; validated hosts still expire independently at publication.
+func presencePublishContext(parent context.Context, sent time.Time, report *xray.NodeOnlineReport, maxBudget time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(maxBudget)
+	if report != nil {
+		sourceCeiling := sent.Add(xray.NodeOnlineMaxAge)
+		if sourceCeiling.Before(deadline) {
+			deadline = sourceCeiling
+		}
+		var freshestExpiry time.Time
+		for _, host := range report.Hosts {
+			if host.AgeMs < 0 || host.AgeMs >= xray.NodeOnlineMaxAge.Milliseconds() {
+				continue
+			}
+			expiry := sent.Add(xray.NodeOnlineMaxAge - time.Duration(host.AgeMs)*time.Millisecond)
+			if expiry.After(freshestExpiry) {
+				freshestExpiry = expiry
+			}
+		}
+		if !freshestExpiry.IsZero() && freshestExpiry.Before(deadline) {
+			deadline = freshestExpiry
+		}
+	}
+	return context.WithDeadline(parent, deadline)
 }
 
 // recordHealth runs at probe completion under dispatch, even if delivery is blocked.

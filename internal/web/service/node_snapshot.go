@@ -33,11 +33,21 @@ type snapshotMembershipVersion struct {
 	SnapshotRevision string
 }
 
-func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int, knownRevision string, omitLastOnline bool) (*runtime.NodeTrafficSnapshotV1, error) {
-	return nodeTrafficSnapshot(database.GetDB().WithContext(ctx), userID, knownRevision, s.panelGuid(), omitLastOnline)
+type nodeSnapshotOptions struct {
+	// A nonempty value opts in; "0" requests the token with no cached base.
+	knownStructureRevision string
+	omitLastOnline         bool
 }
 
-func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, omitLastOnline ...bool) (*runtime.NodeTrafficSnapshotV1, error) {
+func (s *InboundService) GetNodeTrafficSnapshot(ctx context.Context, userID int, knownRevision, knownStructureRevision string, omitLastOnline bool) (*runtime.NodeTrafficSnapshotV1, error) {
+	return nodeTrafficSnapshot(database.GetDB().WithContext(ctx), userID, knownRevision, s.panelGuid(), nodeSnapshotOptions{knownStructureRevision: knownStructureRevision, omitLastOnline: omitLastOnline})
+}
+
+func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, options ...nodeSnapshotOptions) (*runtime.NodeTrafficSnapshotV1, error) {
+	var opts nodeSnapshotOptions
+	if len(options) != 0 {
+		opts = options[0]
+	}
 	result := &runtime.NodeTrafficSnapshotV1{Version: 1, Clients: make([]runtime.NodeClientTraffic, 0), InboundTraffic: make([]runtime.NodeInboundTraffic, 0)}
 	diagnostic := snapshotdiag.ServerFrom(db.Statement.Context)
 	var entered, left time.Time
@@ -96,10 +106,24 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, om
 				return err
 			}
 		}
-		// Lifecycle changes invalidate structural reconciliation; usage and online timestamps do not.
+		// The transport cache only needs the inbound/membership revisions and the
+		// counter roster. Keep the V1 combined digest for merge reconciliation,
+		// where changes to lifecycle fields still invalidate cached decisions.
+		structureHash := sha256.New()
+		if opts.knownStructureRevision != "" {
+			_, _ = structureHash.Write(hash.Sum(nil))
+		}
 		var scratch [128]byte
 		for _, cs := range result.Clients {
 			encoded := scratch[:0]
+			if opts.knownStructureRevision != "" {
+				encoded = binary.AppendVarint(encoded, int64(cs.ID))
+				encoded = binary.AppendVarint(encoded, int64(cs.InboundID))
+				encoded = binary.AppendUvarint(encoded, uint64(len(cs.Email)))
+				_, _ = structureHash.Write(encoded)
+				_, _ = structureHash.Write([]byte(cs.Email))
+				encoded = scratch[:0]
+			}
 			for _, value := range [...]int64{
 				int64(cs.ID), int64(cs.InboundID), cs.Total, cs.ExpiryTime, int64(cs.Reset),
 				int64(cs.ResetDay), int64(cs.ResetWeekday), int64(cs.ResetMax), int64(cs.ResetCount),
@@ -116,10 +140,15 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, om
 			_, _ = hash.Write([]byte(cs.Email))
 		}
 		result.Revision = hex.EncodeToString(hash.Sum(nil))
+		sendStructure := result.Revision != knownRevision
+		if opts.knownStructureRevision != "" {
+			result.StructureRevision = hex.EncodeToString(structureHash.Sum(nil))
+			sendStructure = result.StructureRevision != opts.knownStructureRevision
+		}
 		if diagnostic != nil {
 			diagnostic.Hash = snapshotdiag.Measure(time.Since(hashStarted))
 		}
-		if result.Revision != knownRevision {
+		if sendStructure {
 			structure := &runtime.NodeSnapshotStructure{Inbounds: make([]*model.Inbound, 0), Attachments: make([]runtime.NodeSnapshotAttachment, 0)}
 			if err := tx.Model(&model.Inbound{}).Where("user_id = ?", userID).Order("id").Find(&structure.Inbounds).Error; err != nil {
 				return err
@@ -136,7 +165,7 @@ func nodeTrafficSnapshot(db *gorm.DB, userID int, knownRevision, guid string, om
 			}
 			result.Structure = structure
 		}
-		if len(omitLastOnline) != 0 && omitLastOnline[0] {
+		if opts.omitLastOnline {
 			return nil
 		}
 		result.LastOnlineMap, err = clientsLastOnline(tx)

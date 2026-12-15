@@ -300,7 +300,8 @@ func (s *InboundService) markClientsDisabledInSettings(tx *gorm.DB, inboundID in
 // markClientsDisabledInSettings: flip one email's stored entry back on.
 func (s *InboundService) markClientEnabledInSettings(tx *gorm.DB, inboundID int, email string) error {
 	var ib model.Inbound
-	if err := tx.Model(&model.Inbound{}).Where("id = ?", inboundID).First(&ib).Error; err != nil {
+	if err := tx.Model(&model.Inbound{}).Select("settings").Where("id = ?", inboundID).
+		First(&ib).Error; err != nil {
 		return err
 	}
 	settings := map[string]any{}

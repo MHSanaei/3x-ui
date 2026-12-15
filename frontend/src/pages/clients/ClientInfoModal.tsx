@@ -311,7 +311,7 @@ export default function ClientInfoModal({
       >
         {client && (
           <>
-            <table className="info-table block client-info-table">
+            <table className="client-info-table">
               <tbody>
                 <tr>
                   <td>{t('pages.clients.online')}</td>

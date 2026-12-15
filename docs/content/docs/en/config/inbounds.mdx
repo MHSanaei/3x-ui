@@ -53,6 +53,13 @@ enabling this option on a managed inbound.
 
 </Steps>
 
+Enabled TLS inbounds require a usable certificate and matching private key on the panel that hosts the inbound.
+For a node-assigned inbound, install the files on that node before enabling the inbound. A local file takes precedence over inline content when both reach Xray.
+You can save a disabled inbound while preparing its certificates. If activation is refused, correct the certificate field identified in the error and then enable the inbound.
+Older receiving nodes may still accept invalid certificate paths.
+Update files as a matching pair during renewal. Live listener changes prepare the certificate and key before replacing the handler and keep the source paths for Xray renewal.
+A full restart checks the candidate before stopping a running core. The new process reads the files again at startup, so a renewal during startup can still fail. Recovery after a failed start is tracked in [#7443](https://github.com/MHSanaei/3x-ui/issues/7443).
+
 ## Supported protocols
 
 The inbound editor accepts these protocols:

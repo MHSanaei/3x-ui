@@ -157,7 +157,7 @@ func panelUser(email string, fields map[string]any) map[string]any {
 
 // TestXrayAPI_E2E_Users runs the panel's add/remove user surface against a live
 // core for every protocol it builds accounts for, pinning the error texts
-// IsUserExistsErr, IsMissingHandlerErr and IsMissingUserErr match on.
+// IsUserExistsErr, UserRemovalConfirmed and IsMissingUserErr match on.
 func TestXrayAPI_E2E_Users(t *testing.T) {
 	c := startE2ECore(t, []any{
 		map[string]any{
@@ -263,11 +263,14 @@ func TestXrayAPI_E2E_Users(t *testing.T) {
 			if err == nil {
 				t.Fatal("the user is still registered after RemoveUser")
 			}
-			if !IsMissingHandlerErr(err) {
-				t.Fatalf("missing-user error not matched by IsMissingHandlerErr: %q", err)
-			}
 			if !IsMissingUserErr(err) {
 				t.Fatalf("missing-user error not matched by IsMissingUserErr: %q", err)
+			}
+			if !UserRemovalConfirmed(err) {
+				t.Fatalf("missing-user error not confirmed by UserRemovalConfirmed: %q", err)
+			}
+			if HandlerRemovalConfirmed(err) {
+				t.Fatalf("missing-user error must not read as handler absence: %q", err)
 			}
 		})
 	}
@@ -277,15 +280,15 @@ func TestXrayAPI_E2E_Users(t *testing.T) {
 		if err == nil {
 			t.Fatal("AddUser on an unknown tag must fail")
 		}
-		if !IsMissingHandlerErr(err) {
-			t.Fatalf("unknown-tag error not matched by IsMissingHandlerErr: %q", err)
+		if !UserRemovalConfirmed(err) || IsMissingUserErr(err) {
+			t.Fatalf("AddUser on unknown tag did not identify the missing handler: %q", err)
 		}
 		err = c.api.RemoveUser("no-such-tag", "e2e-ghost")
 		if err == nil {
 			t.Fatal("RemoveUser on an unknown tag must fail")
 		}
-		if IsMissingUserErr(err) {
-			t.Fatalf("a missing handler must not read as a missing user: %q", err)
+		if !UserRemovalConfirmed(err) || IsMissingUserErr(err) {
+			t.Fatalf("missing handler must confirm user absence with a distinct diagnostic: %q", err)
 		}
 	})
 }
@@ -384,8 +387,8 @@ func TestXrayAPI_E2E_ShadowsocksAddIsIdempotent(t *testing.T) {
 	if err == nil {
 		t.Fatal("a second registration survived removal: a disabled client would keep connecting")
 	}
-	if !IsMissingHandlerErr(err) {
-		t.Fatalf("missing-user error not matched by IsMissingHandlerErr: %q", err)
+	if !UserRemovalConfirmed(err) {
+		t.Fatalf("missing-user error not confirmed by UserRemovalConfirmed: %q", err)
 	}
 }
 
@@ -715,7 +718,7 @@ func TestXrayAPI_E2E_BatchUsers(t *testing.T) {
 			t.Fatalf("RemoveUsers[%s]: %v", removals[i], err)
 		}
 	}
-	if ghost := errs[len(even)]; ghost == nil || !IsMissingHandlerErr(ghost) {
+	if ghost := errs[len(even)]; ghost == nil || !UserRemovalConfirmed(ghost) {
 		t.Fatalf("removing an absent user in a batch = %v, want its own missing-user error", ghost)
 	}
 	if got := e2eInboundEmails(t, c, "batch-vless"); !slices.Equal(got, odd) {

@@ -113,12 +113,25 @@ func (m *Manager) RuntimeFor(nodeID *int) (Runtime, error) {
 func (m *Manager) Local() Runtime { return m.local }
 
 func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
+	return m.remoteFor(node, nil)
+}
+
+// RemoteForVerified checks local binding state before installing a remote.
+// The verifier must not call Manager.
+func (m *Manager) RemoteForVerified(node *model.Node, verify func() error) (*Remote, error) {
+	return m.remoteFor(node, verify)
+}
+
+func (m *Manager) remoteFor(node *model.Node, verify func() error) (*Remote, error) {
 	if node == nil {
 		return nil, errors.New("node is nil")
 	}
+	matches := func(rt *Remote) bool {
+		return sameRemoteIdentity(rt.node, node) && (verify == nil || rt.node.CreatedAt == node.CreatedAt)
+	}
 	m.mu.RLock()
 	if rt, ok := m.remotes[node.Id]; ok {
-		if sameRemoteIdentity(rt.node, node) {
+		if matches(rt) {
 			m.mu.RUnlock()
 			return rt, nil
 		}
@@ -130,14 +143,17 @@ func (m *Manager) RemoteFor(node *model.Node) (*Remote, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if rt, ok := m.remotes[node.Id]; ok {
-		if sameRemoteIdentity(rt.node, node) {
+		if matches(rt) {
 			return rt, nil
 		}
-		rt.invalidateSnapshotIdentity()
-	} else {
-		rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
-		m.remotes[node.Id] = rt
-		return rt, nil
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			return nil, err
+		}
+	}
+	if previous := m.remotes[node.Id]; previous != nil {
+		previous.invalidateSnapshotIdentity()
 	}
 	rt := NewRemote(cloneRemoteNode(node), m.egressResolver)
 	m.remotes[node.Id] = rt
@@ -173,13 +189,19 @@ func sameRemoteIdentity(a, b *model.Node) bool {
 }
 
 // SameNodeEnrollment compares the configured peer binding across heartbeat observations.
-func SameNodeEnrollment(a, b *model.Node) bool {
-	if a == nil || b == nil || !b.Enable || a.CreatedAt != b.CreatedAt {
+// SameNodeBinding reports whether b still represents the same node row and remote target.
+func SameNodeBinding(a, b *model.Node) bool {
+	if a == nil || b == nil || a.Enable != b.Enable || a.CreatedAt != b.CreatedAt {
 		return false
 	}
 	sampled := *a
-	sampled.Guid = b.Guid // A heartbeat can learn the GUID without changing the enrollment.
+	sampled.Guid = b.Guid // A heartbeat can learn the GUID without changing the binding.
 	return sameRemoteIdentity(&sampled, b)
+}
+
+// SameNodeEnrollment reports whether b is still the same enabled node enrollment.
+func SameNodeEnrollment(a, b *model.Node) bool {
+	return b != nil && b.Enable && SameNodeBinding(a, b)
 }
 
 // SameNodeSnapshotScope checks the peer identity and inbound selection sampled by a poll.
@@ -243,7 +265,9 @@ func (r *Remote) invalidateSnapshotIdentity() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.snapshotEpochs.identity++
-	r.snapshotBudgetSteps.Store(0)
+	clear(r.inboundRetries)
+	r.nextInboundReconcileID = 0
+	r.forgetSnapshotBudget()
 }
 
 // NodeOnlineTagAliases returns the deployed tag bindings learned for this peer.

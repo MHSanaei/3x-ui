@@ -1,0 +1,29 @@
+/* Inputs mostly hold LTR values (IPs, CIDRs, URLs, UUIDs, paths). Let each field take
+   the direction of its own text so "127.0.0.1/32,::1/128" is not reordered in RTL. */
+[dir='rtl'] .ant-input {
+  unicode-bidi: plaintext;
+}
+
+/* Tags and statistic values carry short values: sizes ("50.00 GB"), protocols, remarks.
+   Same reasoning; both shrink to their text, so their own direction never moves them. */
+[dir='rtl'] .ant-tag,
+[dir='rtl'] .ant-statistic-content-value {
+  unicode-bidi: plaintext;
+}
+
+/* <code> holds share links, configs, tokens and identifiers, which read left to right
+   whatever the page language; isolated, it also stays put inside a Persian sentence. */
+code {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* The bidi algorithm reorders text but never mirrors "→"; flip it where it points from
+   one value to the next so it still points forward in reading order. */
+.mirror-rtl {
+  display: inline-block;
+}
+
+[dir='rtl'] .mirror-rtl {
+  transform: scaleX(-1);
+}

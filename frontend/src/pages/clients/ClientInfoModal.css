@@ -1,41 +1,22 @@
-.info-table {
+/* Auto layout widens the table to fit an unbreakable ID, so the shared ellipsis
+   never applied and long values pushed the modal off narrow screens. */
+.client-info-table {
   width: 100%;
   border-collapse: collapse;
-}
-
-.info-table.block {
   margin-bottom: 10px;
+  table-layout: fixed;
 }
 
-.info-table td {
+.client-info-table td {
   padding: 4px 8px;
   vertical-align: top;
 }
 
-.info-table td:first-child {
+.client-info-table td:first-child {
   width: 140px;
   font-size: 13px;
   opacity: 0.75;
-  white-space: nowrap;
-}
-
-.info-large-tag {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  display: inline-block;
-}
-
-/* Auto layout widens the table to fit an unbreakable ID, so the ellipsis
-   above never applied and long values pushed the modal off narrow screens. */
-.client-info-table {
-  table-layout: fixed;
-}
-
-/* Fixed layout no longer widens the label column, so a long translation wraps in it. */
-.client-info-table td:first-child {
-  white-space: normal;
+  /* Fixed layout no longer widens this column, so a long translation wraps in it. */
   overflow-wrap: anywhere;
 }
 
@@ -61,6 +42,12 @@
 
 .info-copy-value .ant-btn {
   flex-shrink: 0;
+}
+
+.info-comment-tag {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .last-seen-date {
@@ -89,15 +76,13 @@
     display: contents;
   }
 
-  .info-table.client-info-table td {
+  .client-info-table td {
     padding-inline: 0;
   }
 
-  .info-table.client-info-table td:first-child {
+  .client-info-table td:first-child {
     width: auto;
     font-size: 12px;
-    white-space: normal;
-    overflow-wrap: anywhere;
   }
 
   .client-info-table .last-seen {
@@ -132,16 +117,10 @@
   }
 }
 
-.info-comment-tag {
-  max-width: 100%;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .hint {
   font-size: 12px;
   opacity: 0.55;
-  margin-left: 6px;
+  margin-inline-start: 6px;
 }
 
 .chips {
@@ -166,54 +145,6 @@
 
 .chip-more:hover {
   opacity: 0.85;
-}
-
-.link-panel {
-  border: 1px solid var(--ant-color-border);
-  border-radius: 8px;
-  padding: 10px;
-  margin-bottom: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.link-panel-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.link-panel-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  word-break: break-all;
-  white-space: pre-wrap;
-  padding: 6px 8px;
-  background: var(--ant-color-fill-tertiary);
-  border-radius: 4px;
-  user-select: all;
-}
-
-.link-panel-anchor {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  word-break: break-all;
-  padding: 6px 8px;
-  background: var(--ant-color-fill-tertiary);
-  border-radius: 4px;
-  color: var(--ant-color-primary);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--ant-color-primary) 40%, transparent);
-  transition:
-    background 120ms ease,
-    text-decoration-color 120ms ease;
-}
-
-.link-panel-anchor:hover {
-  background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
-  text-decoration-color: var(--ant-color-primary);
 }
 
 .link-row {

@@ -101,14 +101,28 @@ from the signed PIA server list, and build a WireGuard outbound. Open
 You can add several servers (one outbound per hostname). The tag is
 `pia-<region>-<server>` (for example `pia-us-east-useast1`). Adding or using
 **Reset** on a row registers a WireGuard key with PIA `/addKey` for that server.
-The same hostname cannot be added twice. Logout clears the stored token only;
+The same hostname cannot be added twice. Logout clears the stored credentials;
 delete unused PIA outbounds from the Outbounds list. Reset and delete do not
 revoke the WireGuard peer on the PIA account.
 
-The password is not stored. The PIA API token is stored with the same
-`NODE_TOKEN_ENCRYPTION` setting as node API tokens. If you retire an old
-`XUI_NODE_TOKEN_KEY` without signing into PIA again, Add/Reset fail until you
-re-login. Peer `allowedIPs` is IPv4-only (`0.0.0.0/0`).
+By default, signing in stores only the PIA management API token (24h default TTL),
+encrypted with `NODE_TOKEN_ENCRYPTION` when enabled. To renew expiring tokens
+automatically, opt in during sign-in with `NODE_TOKEN_ENCRYPTION=migration` or
+`required` and a configured key: the password is stored encrypted with a separate
+AAD under the same key. Opening PIA or adding/resetting a server renews a token
+that is about to expire; a token PIA rejects is renewed and retried once. You
+can disable automatic renewal at any time from the PIA dialog (or `disableRenewal`),
+which erases the stored password while keeping the current token. A failed renewal
+clears stale dialog state, shows the sign-in form with the error, and leaves saved
+credentials, outbounds, and routes untouched; you can explicitly clear saved PIA
+credentials from the sign-in form (**Clear saved PIA credentials**) without
+affecting saved outbounds or routes. With encryption off, automatic
+renewal is unavailable and an expired token needs a manual sign-in. Renewal does
+not re-register or restart existing WireGuard outbounds.
+
+Back up `XUI_NODE_TOKEN_KEY` separately from the database. If you retire a key
+that still encrypts the PIA credentials, Add/Reset fail until you sign in again.
+Peer `allowedIPs` is IPv4-only (`0.0.0.0/0`).
 
 ## Outbound subscriptions (server pools)
 
@@ -194,3 +208,83 @@ Build the routing block — rules, balancers, and the matching observatory — h
   default private/internal addresses are blocked unless you explicitly allow them
   per source.
 </Callout>
+
+## Managed OpenVPN evaluation
+
+Managed OpenVPN is disabled by default. For controlled evaluation, set
+`XUI_EXPERIMENTAL_OPENVPN=1` on the local panel and restart it. In **Xray
+Settings → Outbounds**, add or edit an `openvpn` outbound. Upload a UTF-8
+`.ovpn` file or paste its contents into the same field. The full profile is
+retained, including inline CA, certificate and private-key material. The
+limit is 128 KiB and the panel supports up to 16 managed OpenVPN outbounds.
+Use a self-contained profile with a verified server certificate. For
+username/password authentication use the bare `auth-user-pass` directive and
+enter both fields. For certificate-only authentication leave both fields
+empty. Use the existing page-level **Save** to apply edits, enablement or
+deletion. **Reconnect OpenVPN** replaces just the selected active session.
+
+Profiles and OpenVPN credentials are stored as plaintext strings in the
+administrative Xray template. Authorized template exports and full database
+backups contain those secrets and require the same protection as private keys.
+Stock Xray receives a loopback bridge credential through memory. Runtime config
+exports redact that bridge. Public subscriptions and share links do not carry an
+OpenVPN profile. Subscription-sourced and remote-owned outbounds cannot start an
+OpenVPN runtime on the local panel.
+
+The bridge forwards both TCP and UDP over a pinned loopback TLS connection
+authenticated per tag. UDP framing avoids an unauthenticated local datagram
+socket. Xray routes and accounts for traffic under the original outbound tag. If
+the tunnel is disabled or unavailable, that tag cannot send traffic directly.
+Existing explicitly configured balancer behavior still applies.
+
+Application domain lookups use only global plain DNS servers supplied by the
+current authenticated peer. Numeric destinations work without advertised DNS.
+DNS-over-HTTPS, DNS-over-TLS, DNSSEC policy, split DNS and search domains are
+unsupported. The panel does not change host DNS or routes. The operating system
+resolver may still be used to locate the VPN peer itself before authentication.
+
+The 64-socket and 64-packet queue limits are initial engineering bounds.
+The isolated real-peer smoke test demonstrates TCP, UDP, tunnel DNS and
+administrative reconnect. It does not qualify sustained production load. The
+pinned OpenVPN-Go beta's independent security and provenance review remains
+an open release gate.
+
+Transient network, timeout, peer-restart and admission-capacity failures honor
+the profile's retry budget (`connect-retry-max`, unlimited with exponential
+backoff by default); once exhausted, a completed transient runtime recovers on
+the next panel reconciliation or **Reconnect OpenVPN**. Terminal
+authentication, certificate, configuration, peer-stop and DNS-policy failures
+remain stopped until the configuration is updated and saved or an administrator
+explicitly triggers **Reconnect OpenVPN**.
+
+### Downgrading to an earlier panel release
+
+Earlier 3x-ui binaries and stock Xray do not recognize persisted
+`"protocol": "openvpn"` entries in `xrayTemplateConfig`, even when
+`disabled: true` is set. Simply unsetting `XUI_EXPERIMENTAL_OPENVPN` or
+disabling the outbound in place is **not** a complete downgrade procedure: an
+earlier binary passes the raw entry to Xray, which rejects the unknown protocol
+and refuses to start across all inbounds.
+
+Before installing an earlier panel binary, prepare a compatible configuration
+using the panel's existing authorized settings and backup tools:
+
+1. Back up the current configuration first via **Xray Settings → Advanced**
+   (template export) or **Panel Settings → Backup** (full database backup).
+   Protect that backup at the same sensitivity as private keys because it
+   contains plaintext OpenVPN profiles and credentials.
+2. In **Xray Settings → Outbounds** (or **Xray Settings → Advanced**), replace
+   each `"protocol": "openvpn"` outbound with a `blackhole` outbound that keeps
+   the exact same `tag`, preserving routing rules, balancer selectors and
+   fail-closed behavior:
+
+```json title="downgrade-compatible fail-closed replacement"
+{ "tag": "<same-tag>", "protocol": "blackhole", "settings": {} }
+```
+
+   Alternatively, update any routing rules or balancers referencing that tag
+   and delete the outbound entirely.
+3. Click **Save** and confirm Xray restarts cleanly with no `"protocol": "openvpn"`
+   entries remaining in the saved template.
+4. Remove `XUI_EXPERIMENTAL_OPENVPN` from the service environment and install
+   the earlier panel binary.

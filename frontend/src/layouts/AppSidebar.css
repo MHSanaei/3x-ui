@@ -35,8 +35,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
   height: 58px;
-  padding: 0 16px 0 24px;
+  padding-block: 0;
+  padding-inline: 24px 16px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
   user-select: none;
   white-space: nowrap;
@@ -165,7 +167,7 @@
 .drawer-handle {
   position: fixed;
   top: 12px;
-  left: 12px;
+  inset-inline-start: 12px;
   z-index: 1100;
   background: rgba(0, 0, 0, 0.55);
   color: #fff;
@@ -185,6 +187,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   padding: 14px 16px;
   border-bottom: 1px solid var(--ant-color-border-secondary);
 }
@@ -219,7 +222,15 @@
   font-size: 16px;
 }
 
+.drawer-nav {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+
 .drawer-utility {
+  flex: 0 0 auto;
   margin-top: auto;
   border-top: 1px solid var(--ant-color-border-secondary);
 }

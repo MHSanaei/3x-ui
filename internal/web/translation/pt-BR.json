@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "Olá",
       "title": "Bem-vindo",
       "loginAgain": "Sua sessão expirou, faça login novamente",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "Exportar Todos os URLs",
       "clone": "Clonar",
       "resetAllTraffic": "Redefinir Tráfego de Todos os Inbounds",
+      "resetSortOrder": "Redefinir ordenação para o padrão do painel",
       "resetAllTrafficTitle": "Redefinir Tráfego de Todos os Inbounds",
       "resetAllTrafficContent": "Tem certeza de que deseja redefinir o tráfego de todos os inbounds?",
       "email": "Email",
@@ -762,6 +762,8 @@
         "scanRescan": "Reescanear",
         "spiderX": "SpiderX",
         "spiderXHint": "Semente por cliente — o painel deriva dela um caminho spx único para cada cliente; regenere para rotacionar os caminhos de todos",
+        "shadowsocksRealityTcpOnly": "Shadowsocks REALITY exige que a rede do Shadowsocks seja somente TCP. UDP nativo não é protegido pelo REALITY.",
+        "shadowsocksRealityJsonOnly": "Shadowsocks REALITY é distribuído apenas pela assinatura JSON do Xray. Exportações ss://, QR, Clash/Mihomo e outras URIs omitem este inbound em vez de rebaixá-lo.",
         "getNewCert": "Obter novo certificado",
         "mldsa65Seed": "mldsa65 Seed",
         "mldsa65Verify": "mldsa65 Verify",
@@ -850,6 +852,18 @@
         "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Substituição de destino",
+      "changeIdLabel": "ID do Inbound (tag)",
+      "changeIdDesc": "Apenas informativo: verifica somente referências do modelo local do painel para o ID atual (tags de nós remotos não são verificadas). O salvamento usa o editor normal e não bloqueia nesta prévia.",
+      "changeIdRenameWarning": "Alterar um ID de inbound não é atômico: o tráfego ativo pode ser interrompido, a contabilização de tráfego do inbound pode ser afetada, um ID ocupado pode ser substituído por um ID gerado automaticamente ao salvar e a reescrita de referências de roteamento/loopback pode falhar. Tags de nós remotos não são verificadas; evite renomear durante tráfego ativo.",
+      "changeIdValid": "O novo ID parece disponível neste painel.",
+      "changeIdUnchanged": "O ID não foi alterado.",
+      "changeIdAuto": "Deixe em branco para gerar um ID automaticamente ao salvar.",
+      "changeIdInvalid": "O novo ID pode não ser utilizável: {reason}.",
+      "changeIdRoutingRefs": "{count} regra(s) de roteamento local(is) referenciam este ID atualmente.",
+      "changeIdLoopbackRefs": "{count} saída(s) loopback local(is) referenciam este ID atualmente.",
+      "changeIdReasonTooLong": "excede {max} bytes UTF-8",
+      "changeIdReasonInUse": "já está em uso por outro inbound ou pelo modelo do Xray",
+      "changeIdCheckFailed": "Não foi possível verificar o novo ID: {reason}",
       "advancedTitle": "Configurações avançadas",
       "realityWatch": {
         "title": "Manter o REALITY funcionando",
@@ -1248,6 +1262,8 @@
       "hostRulesSaved": "Host rules updated for {name}."
     },
     "nodes": {
+      "configSyncPending": "Sincronização da configuração pendente",
+      "configSyncPaused": "Sincronização da configuração em pausa",
       "restartXray": "Reiniciar Xray",
       "restartPanel": "Reiniciar painel",
       "restartConfirmTitle": "Reiniciar {name}?",
@@ -1909,6 +1925,7 @@
       "subHappPerAppListDesc": "Nomes de pacotes de aplicativos Android separados por vírgula a incluir ou excluir (ex.: org.telegram.messenger).",
       "subHappPresetIran": "Irã (desvio)",
       "subHappPresetChina": "China direto (Bypass-CN)",
+      "subHappPresetRussia": "Rússia (desvio)",
       "subHappIncludeAdblock": "Incluir AdBlock",
       "subHappApplyPreset": "Aplicar predefinição",
       "subHappPresetGlobal": "Proxy total",
@@ -2098,6 +2115,20 @@
       "wechatEventsDesc": "Escolha os eventos que enviam notificações e os limites de alerta."
     },
     "xray": {
+      "openvpnInput": "Entrada de perfil",
+      "openvpnPaste": "Colar perfil",
+      "openvpnUpload": "Importar arquivo .ovpn",
+      "openvpnChooseFile": "Escolha ou arraste um arquivo .ovpn",
+      "openvpnProfile": "Perfil OpenVPN",
+      "openvpnInvalidProfile": "Perfil inválido. Use um arquivo .ovpn UTF-8 não vazio de até 128 KiB.",
+      "openvpnInvalidCredentials": "Informe as duas credenciais válidas ou limpe ambos os campos.",
+      "openvpnDisabled": "Desativado",
+      "openvpnNotApplied": "Não aplicado",
+      "openvpnConnecting": "Conectando",
+      "openvpnConnected": "Conectado",
+      "openvpnReconnecting": "Reconectando",
+      "openvpnError": "Erro no túnel",
+      "openvpnReconnect": "Reconectar OpenVPN",
       "importRules": "Importar regras",
       "exportRules": "Exportar regras",
       "importOutbounds": "Importar saídas",
@@ -2283,6 +2314,7 @@
         "serverNamePlaceholder": "nome do servidor",
         "verifyPeerName": "Verificar nome do peer",
         "pinnedSha256": "SHA256 pinned",
+        "pinnedSha256Invalid": "Cada pin deve ser um SHA-256 hexadecimal de 64 caracteres (dois-pontos permitidos), separado por vírgulas.",
         "useSystemCA": "Usar CA do sistema",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2305,6 +2337,9 @@
         "targetStrategy": "Estratégia de destino",
         "modeRealDelay": "Latência real",
         "testModeTooltip": "TCP: sondagem rápida apenas de dial. HTTP: requisição completa pelo xray. Latência real: tempo total incluindo o estabelecimento da conexão.",
+        "bulkDelete": "Excluir selecionados",
+        "bulkDeleteTitle": "Excluir {count} saídas?",
+        "bulkDeleteStale": "A lista de saídas mudou. Revise a seleção e confirme novamente.",
         "testAll": "Testar todos",
         "httpStatus": "Status HTTP",
         "breakdownConnect": "Conexão do proxy",
@@ -2374,7 +2409,15 @@
         "outboundUpdated": "Saída PIA atualizada",
         "addedServers": "Servidores adicionados",
         "alreadyAdded": "Este servidor já está na lista de saídas. Use {reset} para renovar a chave.",
-        "provisionFailed": "Não foi possível criar a saída PIA. Tente novamente."
+        "provisionFailed": "Não foi possível criar a saída PIA. Tente novamente.",
+        "renewalNotice": "Os tokens de gerenciamento da PIA expiram em 24 horas. Por padrão, o login salva apenas o token; marque a renovação automática abaixo (requer NODE_TOKEN_ENCRYPTION) para salvar a senha criptografada, que pode ser apagada a qualquer momento sem sair.",
+        "enableAutoRenew": "Lembrar senha (criptografada) para renovação automática do token",
+        "automaticRenewal": "Renovação automática",
+        "renewalEnabled": "Ativada (credenciais criptografadas)",
+        "renewalDisabled": "Desativada (entre novamente com a renovação automática marcada para ativar)",
+        "renewalUnavailable": "Indisponível (ative NODE_TOKEN_ENCRYPTION no servidor)",
+        "disableRenewal": "Desativar renovação automática",
+        "clearSavedCredentials": "Limpar credenciais salvas da PIA"
       },
       "tabBalancerSettings": "Configurações do balanceador",
       "tabObservatory": "Observatório",
@@ -2703,7 +2746,8 @@
         "allowInsecure": "Ignorar a verificação do certificado TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "Um único valor de rota VLESS (0-65535) embutido no UUID, ex.: 443. Deixe em branco para nenhum.",
         "mihomoX25519": "Somente Mihomo: usa um handshake REALITY com X25519 simples, sem ML-KEM (support-x25519mlkem768: false). Para servidores com Xray-core anterior à 26.9.8, que não exigem ML-KEM.",
-        "remark": "Um rótulo simples para este host. Insira {{HOST}} no modelo de observação para incluí-lo nos nomes de configuração."
+        "remark": "Um rótulo simples para este host. Insira {{HOST}} no modelo de observação para incluí-lo nos nomes de configuração.",
+        "pinFetchUnavailable": "A busca automática requer um único destino TCP/TLS sem ambiguidade e observa o certificado folha apresentado sem verificar a identidade em todos os caminhos de cliente/CDN. A entrada manual continua habilitada."
       },
       "remarkVars": {
         "title": "Variáveis de Modelo",
@@ -2755,7 +2799,9 @@
         "badTag": "Tag inválida",
         "badVlessRoute": "Insira um único número entre 0 e 65535"
       },
-      "dragToReorder": "Arraste para reordenar {name}"
+      "dragToReorder": "Arraste para reordenar {name}",
+      "dialerProxyPlaceholder": "Insira a tag do outbound no cliente",
+      "dialerProxyHint": "Insira a tag exata do outbound na configuração final do cliente. O painel não cria nem valida esse outbound. Deixe em branco para remover o valor. Formatos de assinatura ou protocolos incompatíveis podem omitir essa opção."
     },
     "sponsors": {
       "title": "Patrocinadores",
@@ -3146,5 +3192,10 @@
       "trafficRemaining": "Tráfego restante do 3x-ui",
       "trafficQuotaUnset": "Cota não configurada"
     }
+  },
+  "unsavedChanges": {
+    "title": "Alterações não salvas",
+    "discardMessage": "Você tem alterações não salvas. Sair desta página e descartá-las?",
+    "leave": "Sair"
   }
 }
