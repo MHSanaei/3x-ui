@@ -109,7 +109,9 @@ describe('inbound info modal share links', () => {
     renderWithProviders(<InboundInfoModal open onClose={() => {}} dbInbound={masqueInbound()} />);
 
     await settle(IVY_PATH, masqueFixture.id, new Msg(true, '', { links: [IVY_LINK] }));
-    expect((await screen.findByRole('alert')).textContent).toContain('failed validation');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Something went wrong');
+    expect(alert.textContent).not.toContain('/panel/api');
     expect(screen.queryByText(NO_LINKS)).toBeNull();
   });
 

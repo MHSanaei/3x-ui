@@ -117,7 +117,7 @@ it.each([
     'a response it cannot read',
     200,
     { success: true, msg: '', obj: { links: BACKEND_LINKS } },
-    '/panel/api/inbounds/allLinks response failed validation',
+    'Something went wrong',
   ],
 ])('reports %s once and opens no export', async (_case, status, body, message) => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
