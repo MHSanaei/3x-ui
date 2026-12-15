@@ -453,6 +453,18 @@ func TestParseWireguard_Endpoint(t *testing.T) {
 	}
 }
 
+// The subscription escapes the key with url.QueryEscape; unescaping it twice turned every "+" into a space.
+func TestParseWireguard_PrivateKeyKeepsPlus(t *testing.T) {
+	const key = "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="
+	res, err := ParseLink("wireguard://" + url.QueryEscape(key) + "@203.0.113.7:51820?publickey=pub&address=10.0.0.2%2F32#user")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got := res.Outbound["settings"].(map[string]any)["secretKey"]; got != key {
+		t.Fatalf("secretKey = %q, want %q", got, key)
+	}
+}
+
 func TestParseWireguard_FinalMask(t *testing.T) {
 	// The link genWireguardLink (internal/sub) emits for an inbound with a salamander mask.
 	res, err := ParseLink("wireguard://QGVlb2dXc1ZTWGw0ZXBzZndsWmtMaUM5MUlNYjBHWFdYbz0%3D@203.0.113.7:51820" +
