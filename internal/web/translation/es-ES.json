@@ -2503,6 +2503,8 @@
         "ipv6ExternalInterfaceHint": "Interfaz de red del host para las entradas de proxy NDP. Déjalo vacío para reutilizar la interfaz externa.",
         "obfuscation": "Parámetros de ofuscación",
         "regenerateObfuscation": "Regenerar",
+        "clientVersion": "Versión de AmneziaWG de los clientes",
+        "clientVersionHint": "Elige la versión más reciente que admitan todos los clientes. Al elegir una versión se generan parámetros nuevos.",
         "jc": "Jc (cantidad de paquetes basura)",
         "jmin": "Jmin (tamaño mínimo de paquete basura)",
         "jmax": "Jmax (tamaño máximo de paquete basura)",

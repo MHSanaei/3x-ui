@@ -1,7 +1,7 @@
 import type { AmneziawgServer } from '@/schemas/protocols/inbound/amneziawg';
 
 /*
- * Client-side AmneziaWG 3.1 obfuscation generator, mirroring the ranges and
+ * Client-side AmneziaWG obfuscation generator; its 3.1 set mirrors the ranges and
  * constraints of the Go backend's amneziawg.GenerateObfuscation31
  * (internal/amneziawg/params.go). Exact parity isn't required — the user can
  * edit any field afterward and the backend validates on save — but the two
@@ -65,29 +65,118 @@ const generateHeaderProtectionKey = (): string => {
   return btoa(String.fromCharCode(...bytes));
 };
 
-/*
- * Four distinct values for H1-H4, one per band; low bound >= 5 (1-4 are vanilla WG message types).
- * Single values, not ranges: with randomTrailers on, a wide range misclassifies transport packets as handshakes (amnezia-vpn/amneziawg-go#183).
- */
-const generateHValues = (): [string, string, string, string] => {
-  const hMax = 2147483647;
-  const lo = 5;
-  const bandSize = Math.floor((hMax - lo + 1) / 4);
-  return Array.from({ length: 4 }, (_, i) => {
-    const bandLo = lo + i * bandSize;
-    const bandHi = bandLo + bandSize - 1;
-    return `${randInt(bandLo, bandHi)}`;
-  }) as [string, string, string, string];
+/** AmneziaWG client generations a preset targets; a client refuses config lines newer than its own. */
+export const AWG_CLIENT_VERSIONS = ['1.0', '2.0', '3.1'] as const;
+export type AwgClientVersion = (typeof AWG_CLIENT_VERSIONS)[number];
+
+// One band per H1-H4 keeps them apart; low bound >= 5 (1-4 are vanilla WG message types).
+const H_LO = 5;
+const H_BAND_SIZE = Math.floor((2147483647 - H_LO + 1) / 4);
+
+const generateHeaders = (pick: (bandLo: number, bandHi: number) => string) => {
+  const [h1, h2, h3, h4] = [0, 1, 2, 3].map((i) => {
+    const bandLo = H_LO + i * H_BAND_SIZE;
+    return pick(bandLo, bandLo + H_BAND_SIZE - 1);
+  });
+  return { h1, h2, h3, h4 };
 };
 
-export function generateAwgObfuscation(): AwgObfuscation {
+// Single values, not ranges: with randomTrailers on, a wide range misclassifies transport packets as handshakes (amnezia-vpn/amneziawg-go#183).
+const generateHValues = () => generateHeaders((lo, hi) => `${randInt(lo, hi)}`);
+
+// Without a headerProtectionKey a single value puts the same 4 bytes on every packet; a range varies them.
+const generateHRanges = () =>
+  generateHeaders((lo, hi) => {
+    const width = randInt(Math.floor(H_BAND_SIZE / 32), Math.floor(H_BAND_SIZE / 4));
+    const start = randInt(lo, hi - width);
+    return `${start}-${start + width}`;
+  });
+
+const generateJunkAndHandshakePadding = () => {
   const jmin = randInt(40, 89);
   const s1 = randInt(15, 150);
   let s2 = randInt(15, 150);
   while (s1 + 56 === s2) {
     s2 = randInt(15, 150);
   }
-  const [h1, h2, h3, h4] = generateHValues();
+  return { jc: randInt(3, 6), jmin, jmax: jmin + randInt(50, 250), s1, s2 };
+};
+
+// Everything newer than 1.0: 2.0 brought S3, S4, I1-I5 and H ranges, 3.x the rest.
+const UNSET_AFTER_1_0 = {
+  s3: 0,
+  s4: 0,
+  i1: '',
+  i2: '',
+  i3: '',
+  i4: '',
+  i5: '',
+  headerProtectionKey: '',
+  contentPaddingAddition: '',
+  rekeyAfterTime: '',
+  rekeyTimeout: '',
+  rejectAfterTime: '',
+  keepaliveTimeout: '',
+  maxHandshakeAttempts: '',
+  randomTrailers: false,
+  disableCookies: false,
+};
+
+// With trailers and content padding off a transport packet is S4 + 32 bytes plus a multiple of 16,
+// so a handshake length off that grid never sends a transport packet through the H1-H3 checks.
+const offTransportLengths = (padding: number, messageSize: number, s4: number) =>
+  (padding + messageSize - s4 - 32) % 16 !== 0;
+
+const generateAwgObfuscation20 = (): AwgObfuscation => {
+  const s4 = randInt(12, 27);
+  let handshake = generateJunkAndHandshakePadding();
+  while (
+    !offTransportLengths(handshake.s1, 148, s4) ||
+    !offTransportLengths(handshake.s2, 92, s4)
+  ) {
+    handshake = generateJunkAndHandshakePadding();
+  }
+  let s3 = randInt(12, 55);
+  while (!offTransportLengths(s3, 64, s4)) {
+    s3 = randInt(12, 55);
+  }
+  return {
+    ...UNSET_AFTER_1_0,
+    ...handshake,
+    s3,
+    s4,
+    ...generateHRanges(),
+    i1: `<r ${randInt(32, 256)}>`,
+  };
+};
+
+/** The oldest client generation that reads every field set, so a saved inbound reopens on the
+ * preset its clients need and Regenerate stays there. */
+export function awgClientVersion(o: Partial<AwgObfuscation>): AwgClientVersion {
+  const isSet = (v: string | undefined) => !!v && v.trim() !== '';
+  const v3Lines = [
+    o.headerProtectionKey,
+    o.contentPaddingAddition,
+    o.rekeyAfterTime,
+    o.rekeyTimeout,
+    o.rejectAfterTime,
+    o.keepaliveTimeout,
+    o.maxHandshakeAttempts,
+  ];
+  if (o.randomTrailers || o.disableCookies || v3Lines.some(isSet)) return '3.1';
+  const hRange = [o.h1, o.h2, o.h3, o.h4].some((h) => !!h?.includes('-'));
+  const signature = [o.i1, o.i2, o.i3, o.i4, o.i5].some(isSet);
+  if (Number(o.s3) > 0 || Number(o.s4) > 0 || signature || hRange) return '2.0';
+  return '1.0';
+}
+
+export function generateAwgObfuscation(version: AwgClientVersion = '3.1'): AwgObfuscation {
+  if (version === '1.0') {
+    return { ...UNSET_AFTER_1_0, ...generateJunkAndHandshakePadding(), ...generateHValues() };
+  }
+  if (version === '2.0') return generateAwgObfuscation20();
+  const { jc, jmin, jmax, s1, s2 } = generateJunkAndHandshakePadding();
+  const { h1, h2, h3, h4 } = generateHValues();
 
   /*
    * Timing windows bracket WireGuard's stock constants (rekey 120s, reject
@@ -105,9 +194,9 @@ export function generateAwgObfuscation(): AwgObfuscation {
   const attemptsLo = randInt(15, 25);
 
   return {
-    jc: randInt(3, 6),
+    jc,
     jmin,
-    jmax: jmin + randInt(50, 250),
+    jmax,
     s1,
     s2,
     // Floored at 12, not the protocol's 0/8/4 minima: headerProtectionKey is

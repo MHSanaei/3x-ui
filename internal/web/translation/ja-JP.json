@@ -2503,6 +2503,8 @@
         "ipv6ExternalInterfaceHint": "NDPプロキシエントリに使用するホストのNIC。空欄で外部NICを使用。",
         "obfuscation": "難読化パラメータ",
         "regenerateObfuscation": "再生成",
+        "clientVersion": "クライアントのAmneziaWGバージョン",
+        "clientVersionHint": "すべてのクライアントが対応する最新のバージョンを選択してください。バージョンを選ぶとパラメーターが新しく生成されます。",
         "jc": "Jc（ジャンクパケット数）",
         "jmin": "Jmin（ジャンクパケット最小サイズ）",
         "jmax": "Jmax（ジャンクパケット最大サイズ）",

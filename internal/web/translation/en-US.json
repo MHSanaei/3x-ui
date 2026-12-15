@@ -2633,6 +2633,8 @@
         "ipv6ExternalInterfaceHint": "Host NIC each peer's IPv6 address is aliased onto. Leave empty to reuse External Interface.",
         "obfuscation": "Obfuscation parameters",
         "regenerateObfuscation": "Regenerate",
+        "clientVersion": "AmneziaWG version of the clients",
+        "clientVersionHint": "Choose the newest version every client supports. Choosing a version generates new parameters.",
         "jc": "Jc (junk packet count)",
         "jmin": "Jmin (junk packet min size)",
         "jmax": "Jmax (junk packet max size)",

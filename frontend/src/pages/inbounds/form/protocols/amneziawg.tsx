@@ -1,29 +1,48 @@
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Alert, Button, Form, Input, InputNumber, Space, Switch, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Form,
+  Input,
+  InputNumber,
+  Segmented,
+  Space,
+  Switch,
+  Typography,
+} from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 
 import { FormField } from '@/components/form/rhf';
 import { useAmneziawgKernelReadiness } from '@/api/queries/useAmneziawgKernelReadiness';
+import {
+  AWG_CLIENT_VERSIONS,
+  type AwgClientVersion,
+  type AwgObfuscation,
+  awgClientVersion,
+  generateAwgObfuscation,
+} from '@/lib/xray/amneziawg-obfuscation';
 
 interface AmneziawgFieldsProps {
   awgPubKey: string;
   regenInboundAwg: () => void;
-  regenInboundAwgObfuscation: () => void;
 }
 
-export default function AmneziawgFields({
-  awgPubKey,
-  regenInboundAwg,
-  regenInboundAwgObfuscation,
-}: AmneziawgFieldsProps) {
+export default function AmneziawgFields({ awgPubKey, regenInboundAwg }: AmneziawgFieldsProps) {
   const { t } = useTranslation();
   const uid = useId();
   const kernelModeOn = useWatch({ name: 'settings.server.kernelMode' });
   const nodeId = useWatch({ name: 'nodeId' }) as number | null | undefined;
   const remoteTarget = typeof nodeId === 'number';
-  const { formState } = useFormContext();
+  const { formState, setValue } = useFormContext();
+  const server = useWatch({ name: 'settings.server' }) as Partial<AwgObfuscation> | undefined;
+  const clientVersion = awgClientVersion(server ?? {});
+  const applyObfuscation = (version: AwgClientVersion) => {
+    for (const [field, value] of Object.entries(generateAwgObfuscation(version))) {
+      setValue(`settings.server.${field}`, value);
+    }
+  };
   const { data: readiness } = useAmneziawgKernelReadiness(!remoteTarget);
   const hostReady = remoteTarget || readiness?.ready !== false;
   // The master can probe only its local host; a remote node checks on apply.
@@ -111,10 +130,27 @@ export default function AmneziawgFields({
       >
         <Input placeholder="eth0" />
       </FormField>
-      <Form.Item label={t('pages.xray.amneziawg.obfuscation')}>
-        <Button icon={<ReloadOutlined aria-hidden />} onClick={regenInboundAwgObfuscation}>
-          {t('pages.xray.amneziawg.regenerateObfuscation')}
-        </Button>
+      <Form.Item
+        label={t('pages.xray.amneziawg.obfuscation')}
+        extra={
+          <span id={`${uid}-clientVersionHint`}>{t('pages.xray.amneziawg.clientVersionHint')}</span>
+        }
+      >
+        <Space wrap>
+          <Segmented<AwgClientVersion>
+            aria-label={t('pages.xray.amneziawg.clientVersion')}
+            aria-describedby={`${uid}-clientVersionHint`}
+            value={clientVersion}
+            onChange={applyObfuscation}
+            options={[...AWG_CLIENT_VERSIONS]}
+          />
+          <Button
+            icon={<ReloadOutlined aria-hidden />}
+            onClick={() => applyObfuscation(clientVersion)}
+          >
+            {t('pages.xray.amneziawg.regenerateObfuscation')}
+          </Button>
+        </Space>
       </Form.Item>
       <FormField name={['settings', 'server', 'jc']} label={t('pages.xray.amneziawg.jc')}>
         <InputNumber min={0} style={{ width: '100%' }} />

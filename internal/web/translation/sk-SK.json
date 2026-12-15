@@ -2633,6 +2633,8 @@
         "ipv6ExternalInterfaceHint": "Sieťové rozhranie hostiteľa, na ktoré sa pridávajú aliasy IPv6 adries peerov. Prázdne pole použije vonkajšie rozhranie.",
         "obfuscation": "Parametre maskovania",
         "regenerateObfuscation": "Vygenerovať znova",
+        "clientVersion": "Verzia AmneziaWG u klientov",
+        "clientVersionHint": "Vyberte najnovšiu verziu, ktorú podporujú všetci klienti. Výberom verzie sa vygenerujú nové parametre.",
         "jc": "Jc (počet šumových paketov)",
         "jmin": "Jmin (najmenšia veľkosť šumového paketu)",
         "jmax": "Jmax (najväčšia veľkosť šumového paketu)",

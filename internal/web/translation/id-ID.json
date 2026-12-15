@@ -2503,6 +2503,8 @@
         "ipv6ExternalInterfaceHint": "NIC host untuk entri proxy NDP. Biarkan kosong untuk menggunakan NIC Eksternal.",
         "obfuscation": "Parameter obfuskasi",
         "regenerateObfuscation": "Buat ulang",
+        "clientVersion": "Versi AmneziaWG klien",
+        "clientVersionHint": "Pilih versi terbaru yang didukung semua klien. Memilih versi akan membuat parameter baru.",
         "jc": "Jc (jumlah paket sampah)",
         "jmin": "Jmin (ukuran min paket sampah)",
         "jmax": "Jmax (ukuran maks paket sampah)",

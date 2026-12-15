@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { generateAwgObfuscation } from '@/lib/xray/amneziawg-obfuscation';
+import {
+  AWG_CLIENT_VERSIONS,
+  awgClientVersion,
+  generateAwgObfuscation,
+} from '@/lib/xray/amneziawg-obfuscation';
 import { AmneziawgServerSchema } from '@/schemas/protocols/inbound/amneziawg';
 import { ServerSettingsSchema } from '@/generated/zod';
 
@@ -85,6 +89,98 @@ describe('generateAwgObfuscation', () => {
     });
     expect(parsed.headerProtectionKey).not.toBe('');
   });
+});
+
+// Every line an AmneziaWG 3.x client reads beyond 2.0; an older client refuses a config carrying one.
+const NO_3X_LINES = {
+  headerProtectionKey: '',
+  contentPaddingAddition: '',
+  rekeyAfterTime: '',
+  rekeyTimeout: '',
+  rejectAfterTime: '',
+  keepaliveTimeout: '',
+  maxHandshakeAttempts: '',
+  randomTrailers: false,
+  disableCookies: false,
+};
+
+describe('generateAwgObfuscation client version presets', () => {
+  it('1.0 sets only the fields a 1.0 client parses', () => {
+    for (let i = 0; i < 200; i++) {
+      const o = generateAwgObfuscation('1.0');
+
+      expect(o).toMatchObject({
+        ...NO_3X_LINES,
+        s3: 0,
+        s4: 0,
+        i1: '',
+        i2: '',
+        i3: '',
+        i4: '',
+        i5: '',
+      });
+      expect(o.jc).toBeGreaterThanOrEqual(3);
+      expect(o.jmax).toBeGreaterThanOrEqual(o.jmin);
+      expect(o.s1 + 56).not.toBe(o.s2);
+      const hValues = [o.h1, o.h2, o.h3, o.h4].map((h) => expectIntWithin(h, 5, 2147483647));
+      for (let j = 1; j < 4; j++) expect(hValues[j]).toBeGreaterThan(hValues[j - 1]);
+    }
+  });
+
+  it('2.0 varies H1-H4 within ranges that never overlap and drops the 3.x lines', () => {
+    for (let i = 0; i < 200; i++) {
+      const o = generateAwgObfuscation('2.0');
+
+      expect(o).toMatchObject({ ...NO_3X_LINES, i2: '', i3: '', i4: '', i5: '' });
+      expect(o.i1).toMatch(/^<r \d+>$/);
+      expect(o.s3).toBeGreaterThanOrEqual(12);
+      expect(o.s3).toBeLessThanOrEqual(55);
+      expect(o.s4).toBeGreaterThanOrEqual(12);
+      expect(o.s4).toBeLessThanOrEqual(27);
+      expect(o.s1 + 56).not.toBe(o.s2);
+      const ranges = [o.h1, o.h2, o.h3, o.h4].map((h) => expectRangeWithin(h, 5, 2147483647));
+      for (const [lo, hi] of ranges) {
+        expect(hi - lo, 'a range this narrow barely varies the header').toBeGreaterThan(1 << 24);
+      }
+      for (let j = 1; j < 4; j++) expect(ranges[j][0]).toBeGreaterThan(ranges[j - 1][1]);
+    }
+  });
+
+  // amneziawg-go tests H1-H3 only on packets of the exact handshake length while randomTrailers is
+  // off, so a 2.0 range cannot drop transport packets as #183 did unless a length matches.
+  it('2.0 keeps every handshake length off the lengths transport packets take', () => {
+    for (let i = 0; i < 500; i++) {
+      const o = generateAwgObfuscation('2.0');
+      const handshakes = [o.s1 + 148, o.s2 + 92, o.s3 + 64];
+      // WireGuard pads the payload to a multiple of 16 behind a 32-byte header and tag.
+      for (let payload = 0; payload <= 1440; payload += 16) {
+        expect(handshakes).not.toContain(o.s4 + 32 + payload);
+      }
+    }
+  });
+
+  it.each(AWG_CLIENT_VERSIONS)('reads %s back from the values its preset generates', (version) => {
+    expect(awgClientVersion(generateAwgObfuscation(version))).toBe(version);
+  });
+
+  it('places a hand-edited set on the oldest version that parses every field set', () => {
+    const v10 = generateAwgObfuscation('1.0');
+    expect(awgClientVersion({ ...v10, h2: '600000000-700000000' })).toBe('2.0');
+    expect(awgClientVersion({ ...v10, i1: '<r 64>' })).toBe('2.0');
+    const v31WithoutKey = { ...generateAwgObfuscation('3.1'), headerProtectionKey: '' };
+    expect(awgClientVersion(v31WithoutKey)).toBe('3.1');
+    expect(awgClientVersion({ ...v10, keepaliveTimeout: '8-12' })).toBe('3.1');
+  });
+
+  it.each(AWG_CLIENT_VERSIONS)(
+    'produces %s values the hand-written schema keeps as they are',
+    (version) => {
+      const o = generateAwgObfuscation(version);
+      expect(AmneziawgServerSchema.parse({ ...o, privateKey: 'p', publicKey: 'P' })).toMatchObject(
+        o,
+      );
+    },
+  );
 });
 
 /*

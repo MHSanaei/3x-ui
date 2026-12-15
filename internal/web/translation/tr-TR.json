@@ -2503,6 +2503,8 @@
         "ipv6ExternalInterfaceHint": "NDP proxy girişleri için sunucu ağ arayüzü. Harici Arayüzü kullanmak için boş bırakın.",
         "obfuscation": "Gizleme parametreleri",
         "regenerateObfuscation": "Yeniden oluştur",
+        "clientVersion": "İstemcilerin AmneziaWG sürümü",
+        "clientVersionHint": "Tüm istemcilerin desteklediği en yeni sürümü seçin. Sürüm seçildiğinde yeni parametreler oluşturulur.",
         "jc": "Jc (gereksiz paket sayısı)",
         "jmin": "Jmin (min gereksiz paket boyutu)",
         "jmax": "Jmax (maks gereksiz paket boyutu)",

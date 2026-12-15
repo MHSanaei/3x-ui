@@ -63,10 +63,16 @@ value defeats the point, since DPI can fingerprint it over time.
 </Callout>
 
 <Callout type="warn">
-  The 3.1 parameters need a **3.1-capable client**. Clients must run a
-  3.1-capable Amnezia app; blanking the 3.1 fields renders a config older
-  clients still understand. There is no host-side version requirement —
-  the panel ships its own pinned `amneziawg-go`, not whatever happens to be
+  The 3.1 parameters need a **3.1-capable client**. For older clients, pick
+  the AmneziaWG version next to **Regenerate**: **2.0** drops
+  HeaderProtectionKey, ContentPaddingAddition, the timing fields,
+  RandomTrailers and DisableCookies, and turns `H1`-`H4` into ranges;
+  **1.0** also drops `S3`, `S4` and `I1`-`I5` and keeps single `H1`-`H4`
+  values. Picking a version generates a fresh set, and the editor reopens a
+  saved inbound on the oldest version its values allow, so **Regenerate**
+  stays on it. Keenetic OS 5.0 reads 1.0 configs and 5.1 reads 2.0, as
+  reported in issue #6557. There is no host-side version requirement — the
+  panel ships its own pinned `amneziawg-go`, not whatever happens to be
   installed on the system.
 </Callout>
 
@@ -84,9 +90,10 @@ subnet.
 <Step>
 ### Leave obfuscation on defaults (or regenerate)
 
-The panel fills in a randomized, kernel-valid obfuscation set automatically.
-Use **Regenerate** if you want a fresh one; there's no need to hand-edit these
-unless you have a specific reason to.
+The panel fills in a randomized, kernel-valid AmneziaWG 3.1 obfuscation set
+automatically. If your clients run an older AmneziaWG, pick **1.0** or **2.0**
+instead. Use **Regenerate** if you want a fresh set; there's no need to
+hand-edit these unless you have a specific reason to.
 </Step>
 
 <Step>
