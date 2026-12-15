@@ -162,6 +162,11 @@ func TestPreflightRedactionAndLimits(t *testing.T) {
 	if len(report.Entries) != maxPreflightEntries || !report.Truncated || report.Validated {
 		t.Fatal("preflight report did not respect the entry limit")
 	}
+	unterminated := Preflight(Settings{Profile: "client\n<ca>\nSECRET_CA\n"})
+	if unterminated.Inspected || unterminated.Validated || unterminated.Terminal == nil ||
+		unterminated.Terminal.Code != "invalid_syntax" || unterminated.Terminal.Directive != "ca" {
+		t.Fatalf("unterminated inline block was marked inspected: %+v", unterminated)
+	}
 	for _, invalid := range []string{strings.Repeat("x", MaxProfileBytes+1), "\xff"} {
 		if report := Preflight(Settings{Profile: invalid}); report.Inspected || report.Validated || report.Terminal == nil ||
 			report.Terminal.Code != "invalid_profile" {
