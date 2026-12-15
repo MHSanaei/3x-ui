@@ -14,15 +14,12 @@ describe('shadowsocks inbound method', () => {
     expect(parsed.error?.issues[0].path).toEqual(['method']);
   });
 
-  it('still accepts the AES 2022 and the legacy AEAD methods', () => {
+  // xray-core's cipherFromString still takes aes-128-gcm, and many providers hand it out.
+  it('accepts the AES 2022 and the legacy AEAD methods on inbounds and outbounds', () => {
     for (const method of ['2022-blake3-aes-256-gcm', 'chacha20-ietf-poly1305', 'aes-128-gcm']) {
       expect(ShadowsocksInboundSettingsSchema.parse({ method }).method).toBe(method);
+      expect(SSMethodSchema.parse(method)).toBe(method);
     }
-  });
-
-  // xray-core's cipherFromString still takes aes-128-gcm, and many providers hand it out.
-  it('accepts aes-128-gcm for outbounds', () => {
-    expect(SSMethodSchema.parse('aes-128-gcm')).toBe('aes-128-gcm');
   });
 
   // A single-key outbound to a 2022-chacha20 server works, so only inbounds lose it.
