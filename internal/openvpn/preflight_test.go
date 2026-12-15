@@ -63,6 +63,19 @@ func TestExpressVPNPreflightAndManagedCandidate(t *testing.T) {
 	if err := ValidateOutbounds(managed); err != nil {
 		t.Fatal(err)
 	}
+	withoutTLSAuth := settings
+	profileWithoutTLSAuth, _, found := strings.Cut(settings.Profile, "<tls-auth>\r\n")
+	if !found {
+		t.Fatal("fixture is missing the TLS-auth block")
+	}
+	withoutTLSAuth.Profile = strings.Replace(profileWithoutTLSAuth, "key-direction 1\r\n", "", 1)
+	if report := Preflight(withoutTLSAuth); report.Validated || report.Terminal == nil ||
+		report.Terminal.Code != "missing_required" || report.Terminal.Directive != "tls-auth" {
+		t.Fatal("preflight did not report missing TLS-auth for ExpressVPN fragmentation")
+	}
+	if err := ValidateOutbounds([]json.RawMessage{entry(withoutTLSAuth)}); err == nil {
+		t.Fatal("save accepted ExpressVPN fragmentation without TLS-auth")
+	}
 	var manager Manager
 	t.Cleanup(manager.Close)
 	raw, err := json.Marshal(managed)

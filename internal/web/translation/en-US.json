@@ -2258,7 +2258,7 @@
         "incomplete": "Directive inspection could not finish.",
         "truncated": "The report shows at most 256 directives.",
         "requestFailed": "The profile check could not be completed.",
-        "line": "Line {{count}}",
+        "line": "Line {count}",
         "review": "Review this directive or the required inline material in your provider’s export.",
         "ignored": "Ignored hint. The tunnel does not apply this option.",
         "credentials": "Enter the profile’s separate OpenVPN username and password.",

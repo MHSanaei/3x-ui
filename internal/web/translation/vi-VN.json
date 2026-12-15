@@ -2128,7 +2128,7 @@
         "incomplete": "Không thể hoàn tất việc kiểm tra chỉ thị.",
         "truncated": "Báo cáo hiển thị tối đa 256 chỉ thị.",
         "requestFailed": "Không thể hoàn tất kiểm tra hồ sơ.",
-        "line": "Dòng {{count}}",
+        "line": "Dòng {count}",
         "review": "Kiểm tra chỉ thị này hoặc dữ liệu nhúng bắt buộc trong bản xuất của nhà cung cấp.",
         "ignored": "Đã bỏ qua gợi ý. Đường hầm không áp dụng tùy chọn này.",
         "credentials": "Nhập tên người dùng và mật khẩu OpenVPN riêng.",

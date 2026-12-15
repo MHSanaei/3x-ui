@@ -2128,7 +2128,7 @@
         "incomplete": "Yönerge incelemesi tamamlanamadı.",
         "truncated": "Raporda en fazla 256 yönerge gösterilir.",
         "requestFailed": "Profil denetimi tamamlanamadı.",
-        "line": "Satır {{count}}",
+        "line": "Satır {count}",
         "review": "Sağlayıcınızın dışa aktarımındaki bu yönergeyi veya gereken satır içi verileri inceleyin.",
         "ignored": "İpucu atlandı. Tünel bu seçeneği uygulamaz.",
         "credentials": "Ayrı OpenVPN kullanıcı adını ve parolasını girin.",

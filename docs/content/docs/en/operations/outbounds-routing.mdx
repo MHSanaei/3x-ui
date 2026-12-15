@@ -227,9 +227,10 @@ The panel starts a tunnel only for a configured and enabled OpenVPN outbound.
 
 **Generic** is the default for new and existing profiles. Choose **ExpressVPN
 Manual Configuration** only for a trusted ExpressVPN manual UDP export.
-This mode requires inline CA, client certificate and matching key, inline
-TLS-auth, server identity verification, the provider’s fragmentation and
-uncompressed framing settings, and separate OpenVPN credentials. Advisory
+This mode requires inline CA, a client certificate and matching key, server
+identity verification, the provider’s fragmentation and uncompressed framing
+settings, and separate OpenVPN credentials. The profile parser requires inline
+TLS-auth for ExpressVPN fragmentation. Advisory
 directives such as `fast-io` and `mssfix` are shown as ignored. Both modes reject
 scripts, plugins, external private files, weakened verification and compression.
 

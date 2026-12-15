@@ -2258,7 +2258,7 @@
         "incomplete": "Kontrolu direktív sa nepodarilo dokončiť.",
         "truncated": "Správa zobrazí najviac 256 direktív.",
         "requestFailed": "Profil sa nepodarilo skontrolovať.",
-        "line": "Riadok {{count}}",
+        "line": "Riadok {count}",
         "review": "Skontrolujte túto direktívu alebo požadované vložené údaje v exporte poskytovateľa.",
         "ignored": "Ignorovaná pomôcka. Tunel túto možnosť nepoužije.",
         "credentials": "Zadajte samostatné meno používateľa a heslo OpenVPN.",

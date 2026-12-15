@@ -2128,7 +2128,7 @@
         "incomplete": "未能完成指令检查。",
         "truncated": "报告最多显示 256 条指令。",
         "requestFailed": "未能完成配置检查。",
-        "line": "第 {{count}} 行",
+        "line": "第 {count} 行",
         "review": "请在服务商导出的文件中检查此指令或必需的内嵌材料。",
         "ignored": "已忽略提示。隧道不会应用此选项。",
         "credentials": "请输入单独提供的 OpenVPN 用户名和密码。",

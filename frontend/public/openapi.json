@@ -21392,6 +21392,10 @@
                       "expressvpn-manual"
                     ],
                     "default": ""
+                  },
+                  "disabled": {
+                    "type": "boolean",
+                    "description": "Stored outbound state, ignored by preflight."
                   }
                 }
               }

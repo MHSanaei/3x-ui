@@ -15,10 +15,11 @@ import {
   makeTestQueryClient,
 } from './test-utils';
 
-function renderModal(outbound: Record<string, unknown> | null = null) {
+function renderModal(outbound: Record<string, unknown> | null = null, openvpnEnabled = false) {
   return renderWithProviders(
     <OutboundFormModal
       open
+      openvpnEnabled={openvpnEnabled}
       outbound={outbound}
       existingTags={[]}
       onClose={() => {}}
@@ -62,8 +63,10 @@ function toggleSwitch(label: string) {
 
 describe('OutboundFormModal', () => {
   it('leaves OpenVPN out of generic creation', () => {
-    renderModal();
-    expect(listSelectOptions('protocol')).not.toContain('openvpn');
+    renderModal(null, true);
+    const protocols = listSelectOptions('protocol');
+    expect(protocols).toContain('vless');
+    expect(protocols).not.toContain('openvpn');
   }, 15_000);
 
   it('imports OpenVPN files into the paste field and saves the exact profile', async () => {
@@ -170,6 +173,7 @@ describe('OutboundFormModal', () => {
       fireEvent.click(check);
       expect(await screen.findByText('Profile validation failed')).toBeTruthy();
       expect(screen.getByText(/Ignored hint/)).toBeTruthy();
+      expect(screen.getByText('Line 2 · verb · ignored_directive')).toBeTruthy();
       expect(screen.getByText(/invalid_material/)).toBeTruthy();
       expect(post.mock.calls[1][1]).toMatchObject({ profile: 'client\nverb 3\nunknown\n' });
     } finally {

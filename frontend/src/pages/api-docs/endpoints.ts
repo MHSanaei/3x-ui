@@ -3388,6 +3388,10 @@ export const sections: readonly Section[] = [
               description: 'Separate OpenVPN password, up to 255 bytes.',
             },
             profileMode: { type: 'string', enum: ['', 'expressvpn-manual'], default: '' },
+            disabled: {
+              type: 'boolean',
+              description: 'Stored outbound state, ignored by preflight.',
+            },
           },
         },
         responseSchema: 'OpenVPNPreflightReport',

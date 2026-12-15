@@ -2128,7 +2128,7 @@
         "incomplete": "A inspeção das diretivas não pôde ser concluída.",
         "truncated": "O relatório exibe até 256 diretivas.",
         "requestFailed": "Não foi possível verificar o perfil.",
-        "line": "Linha {{count}}",
+        "line": "Linha {count}",
         "review": "Revise esta diretiva ou os dados embutidos exigidos na exportação do provedor.",
         "ignored": "Opção informativa ignorada. O túnel não a aplica.",
         "credentials": "Informe o usuário e a senha separados do OpenVPN.",
