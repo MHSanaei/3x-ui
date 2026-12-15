@@ -123,7 +123,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Unpack the xray-core source the base pins
+      - name: Unpack the upstream sources the base pins
         id: upstream
         continue-on-error: true
         env:
@@ -132,6 +132,12 @@ jobs:
           set -euo pipefail
           dir=$(go mod download -json github.com/xtls/xray-core | jq -r .Dir)
           echo "xray=${dir}" >> "$GITHUB_OUTPUT"
+          mkdir -p .upstream/go
+          tar -C "$(go env GOROOT)/src" --exclude=./cmd --exclude=testdata -cf - . | tar -x -C .upstream/go
+          echo "gosrc=${GITHUB_WORKSPACE}/.upstream/go" >> "$GITHUB_OUTPUT"
+          awg=$(go mod edit -json | jq -r '.Require[].Path | select(startswith("github.com/amnezia-vpn/amneziawg-go"))')
+          dir=$(go mod download -json "$awg" | jq -r .Dir)
+          echo "awg=${dir}" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@v1
         id: review
         # A refused run fails this step exactly like a real defect would, so the
@@ -216,13 +222,23 @@ jobs:
             running pull-request code beside it is the workflow vulnerability
             `REVIEW.md` calls blocking.
 
+            COMMANDS
+            A command is refused, and the turn lost, when it holds a loop, a shell
+            variable or a command substitution, `git -C`, a `cd` before `git`, or
+            reads a path outside the workspace. Diff one file per call with
+            `diff -u <path> pr-head/<path>`, and send several calls in one turn
+            instead of a loop. `gh pr diff` shows the live head, which may be
+            newer than the one under review; `pr-head/` is the one you review.
+
             CI IS THE BUILD
             You cannot build or test here; CI builds the head, and may still be
             running or waiting for a maintainer to approve a fork's run. Read its
             check runs once, near the end, with
             `gh api repos/${{ env.REPO }}/commits/${{ needs.prepare.outputs.sha }}/check-runs`
-            and report each as it stands: concluded, still running, or never
-            started. Never wait or poll for CI - nothing resumes this run. A
+            and sort them: failed, passed, still running, never started. The
+            comment names a check only when it failed, or when it is unfinished
+            and runs what this change touches; the others are not listed, passed
+            or pending. Never wait or poll for CI - nothing resumes this run. A
             check that concluded in failure is a finding; one still running is
             unverified, and the coverage list says so. A fork's run that is
             waiting for approval (`action_required`) is not a finding against
@@ -233,12 +249,15 @@ jobs:
             withdrawn on that ground.
 
             UPSTREAM SOURCE
-            The xray-core module the base `go.mod` pins is unpacked read-only at
-            `${{ steps.upstream.outputs.xray }}`; read and grep it to name the
-            upstream symbol behind an Xray wire-format claim. If that path is
-            empty the unpack failed: mark such claims unverified. When this pull
-            request moves the xray-core version in `go.mod`, that tree is the
-            BASE version, so say so beside any claim that rests on it.
+            What the base `go.mod` pins is unpacked read-only in the workspace:
+            xray-core at `${{ steps.upstream.outputs.xray }}`, amneziawg-go at
+            `${{ steps.upstream.outputs.awg }}`, and Go's standard library at
+            `${{ steps.upstream.outputs.gosrc }}`. Read and grep them to name the
+            symbol behind a wire-format claim, or behind any claim about what a
+            standard library call accepts or returns. If a path is empty its
+            unpack failed: mark such claims unverified. When this pull request
+            moves one of those versions in `go.mod`, the tree is the BASE
+            version, so say so beside any claim that rests on it.
 
             WHAT IT CLAIMS
             When the pull request body says it fixes, closes or resolves an issue,
@@ -290,6 +309,18 @@ jobs:
             MEDIUM and above only. The summary then gives each finding from your
             earlier rounds one line: still open, fixed by which commit, settled by
             a maintainer, or withdrawn as wrong with the `file:line` that shows it.
+
+            BEFORE YOU WRITE
+            Go back over your own notes, not only the diff. For each thing you
+            noticed that the change breaks, loosens, makes stale or makes easy to
+            get wrong, either it is a finding with a severity, or you can cite the
+            line that rules it out; a remark in Design, the evidence or the
+            coverage list is neither. Do the same for every check, lock, re-read
+            and error branch on a line the diff removes. Then check the draft
+            against `REVIEW.md`: the verdict paragraph is at most six sentences,
+            the tally equals the findings listed, and the status line agrees with
+            the verdict - a head you call not mergeable is not `No blocking
+            issues`.
 
             THE COMMENT
             This run ends the moment you end your turn: nothing waits, polls or
