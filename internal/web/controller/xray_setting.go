@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/integration"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
@@ -56,6 +58,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/pia/:action", a.pia)
 	g.POST("/update", a.updateSetting)
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
+	g.POST("/parseOutboundLink", a.parseOutboundLink)
 	g.POST("/testOutbound", a.testOutbound)
 	g.POST("/testOutbounds", a.testOutbounds)
 	g.POST("/reconnectOpenVPN", a.reconnectOpenVPN)
@@ -325,6 +328,20 @@ func (a *XraySettingController) resetOutboundsTraffic(c *gin.Context) {
 		return
 	}
 	jsonObj(c, "", nil)
+}
+
+// parseOutboundLink turns one share link into the template outbound it stands for, saving nothing.
+func (a *XraySettingController) parseOutboundLink(c *gin.Context) {
+	res, err := link.ParseLink(c.PostForm("link"))
+	if err != nil {
+		// url.Error quotes the whole link, credentials included, into the reply and the warning log.
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
+		jsonMsg(c, "invalid share link", err)
+		return
+	}
+	jsonObj(c, res.Outbound, nil)
 }
 
 // testOutbound tests an outbound configuration and returns the delay/response time.

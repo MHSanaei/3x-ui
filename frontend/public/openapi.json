@@ -21419,6 +21419,93 @@
         }
       }
     },
+    "/panel/api/xray/parseOutboundLink": {
+      "post": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Parse a share link into an outbound without saving it.",
+        "operationId": "post_panel_api_xray_parseOutboundLink",
+        "description": "Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://), wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns the outbound object the Xray template stores. Outbound subscriptions and client external links are read by the same parser. Used by the outbound form’s link import.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "link": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The share link to parse (required)."
+                  }
+                },
+                "required": [
+                  "link"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "protocol": "trojan",
+                    "tag": "edge",
+                    "settings": {
+                      "servers": [
+                        {
+                          "address": "example.com",
+                          "port": 443,
+                          "password": "secret"
+                        }
+                      ]
+                    },
+                    "streamSettings": {
+                      "network": "tcp",
+                      "security": "tls",
+                      "tcpSettings": {
+                        "header": {
+                          "type": "none"
+                        }
+                      },
+                      "tlsSettings": {
+                        "serverName": "example.com",
+                        "alpn": [],
+                        "fingerprint": "",
+                        "echConfigList": "",
+                        "verifyPeerCertByName": "",
+                        "pinnedPeerCertSha256": ""
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/panel/api/xray/testOutbound": {
       "post": {
         "tags": [
