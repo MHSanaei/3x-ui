@@ -9125,6 +9125,17 @@
         ],
         "summary": "Return every protocol URL (vless://, vmess://, trojan://, ss://, hysteria://, mtproto) across all inbounds and all of their clients. Links are rendered through the subscription engine, so the configured remark template (name-only display part) is applied per client — the same output the client info/QR pages use. Protocols without a URL form (socks, http, mixed, wireguard, dokodemo, tunnel) contribute nothing. Used by the panel’s \"Export all inbound links\" action.",
         "operationId": "get_panel_api_inbounds_allLinks",
+        "parameters": [
+          {
+            "name": "inboundId",
+            "in": "query",
+            "required": false,
+            "description": "Only this inbound of the authenticated user. Used by the per-inbound \"Export links\" action.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response",
@@ -17498,6 +17509,15 @@
             "description": "Client email (unique identifier).",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "inboundId",
+            "in": "query",
+            "required": false,
+            "description": "Only this attached inbound. Used by the inbound info modal.",
+            "schema": {
+              "type": "integer"
             }
           }
         ],

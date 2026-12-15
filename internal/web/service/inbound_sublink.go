@@ -58,7 +58,31 @@ func (s *InboundService) GetAllInboundLinks(host string, userId int) ([]string, 
 	return provider.LinksForInbounds(host, inbounds), nil
 }
 
+// GetInboundLinks renders one of the user's inbounds the way GetAllInboundLinks renders them all.
+func (s *InboundService) GetInboundLinks(host string, userId, inboundId int) ([]string, error) {
+	provider := subLinkProvider()
+	if provider == nil {
+		return nil, common.NewError("sub link provider not registered")
+	}
+	db := database.GetDB()
+	inbound := &model.Inbound{}
+	if err := db.Where("user_id = ?", userId).First(inbound, inboundId).Error; err != nil {
+		return nil, err
+	}
+	inbounds := []*model.Inbound{inbound}
+	if err := attachClientStats(db, inbounds); err != nil {
+		return nil, err
+	}
+	return provider.LinksForInbounds(host, inbounds), nil
+}
+
 func (s *InboundService) GetAllClientLinks(host string, email string) ([]string, error) {
+	return s.GetClientLinks(host, email, 0)
+}
+
+// GetClientLinks renders the client's links on inboundId alone, or on every
+// attached inbound when inboundId is 0.
+func (s *InboundService) GetClientLinks(host string, email string, inboundId int) ([]string, error) {
 	if email == "" {
 		return nil, common.NewError("client email is required")
 	}
@@ -74,11 +98,13 @@ func (s *InboundService) GetAllClientLinks(host string, email string) ([]string,
 		InboundId    int
 		FlowOverride string
 	}
-	if err := database.GetDB().Table("client_inbounds").
+	attached := database.GetDB().Table("client_inbounds").
 		Select("inbound_id, flow_override").
-		Where("client_id = ?", rec.Id).
-		Order("inbound_id ASC").
-		Scan(&linkRows).Error; err != nil {
+		Where("client_id = ?", rec.Id)
+	if inboundId > 0 {
+		attached = attached.Where("inbound_id = ?", inboundId)
+	}
+	if err := attached.Order("inbound_id ASC").Scan(&linkRows).Error; err != nil {
 		return nil, err
 	}
 	if len(linkRows) == 0 {
