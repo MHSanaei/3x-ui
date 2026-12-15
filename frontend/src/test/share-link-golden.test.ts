@@ -11,9 +11,8 @@ interface ShareLinkGolden {
   links: unknown[];
 }
 
-// internal/sub/share_link_golden_test.go runs every fixture through the subscription
-// generator; the panel still builds WireGuard and AmneziaWG peer links itself, so those
-// must agree.
+// The Go share_link_golden_test.go runs every fixture through the subscription generator;
+// the panel still builds WireGuard and AmneziaWG peer links itself, so those must agree.
 const fixtures = import.meta.glob<ShareLinkGolden>('./golden/fixtures/share-link/*.json', {
   eager: true,
   import: 'default',

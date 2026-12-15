@@ -31,8 +31,7 @@ type shareLinkGolden struct {
 }
 
 // share-link-golden.test.ts runs the WireGuard and AmneziaWG fixtures through the panel's own
-// peer-link builders in frontend/src/lib/xray/inbound-link.ts; the panel shows every other
-// link from here.
+// peer-link builders (inbound-link.ts); every other link the panel shows comes from here.
 func TestShareLinkGoldenFixtures(t *testing.T) {
 	dir := filepath.Join("..", "..", "frontend", "src", "test", "golden", "fixtures", "share-link")
 	entries, err := os.ReadDir(dir)
