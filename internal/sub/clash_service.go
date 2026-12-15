@@ -1250,9 +1250,8 @@ func (s *SubClashService) applyTransport(proxy map[string]any, network string, s
 	}
 }
 
-// tcpHeaderAcceptsRootPath reports whether the inbound's HTTP header accepts "/"; xray-core
-// defaults an absent request path to "/". An inbound's paths arrive as []any from JSON, an
-// external link's as []string from the link parser.
+// tcpHeaderAcceptsRootPath reports whether the HTTP header accepts "/", xray-core's default for an
+// absent path; an inbound carries the paths as []any, an external link as []string.
 func tcpHeaderAcceptsRootPath(header map[string]any) bool {
 	request, _ := header["request"].(map[string]any)
 	paths := clashStringList(request["path"])
