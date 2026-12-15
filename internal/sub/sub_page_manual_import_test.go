@@ -78,6 +78,24 @@ func setPageSetting(t *testing.T, key, value string) {
 	}
 }
 
+// seedPageHostsFirst puts a Host record in front of the VLESS inbound's own link.
+func seedPageHostsFirst(t *testing.T, _ string) {
+	t.Helper()
+	var vless model.Inbound
+	if err := database.GetDB().Where("tag = ?", "hwid-sub").First(&vless).Error; err != nil {
+		t.Fatalf("load vless inbound: %v", err)
+	}
+	seedHost(t, &model.Host{InboundId: vless.Id, Remark: "Host", Address: "host.example.com", Port: 8443})
+	setHostSortMode(t, "hosts-first")
+}
+
+func suspendPageClient(t *testing.T, subID string) {
+	t.Helper()
+	if err := database.GetDB().Model(&model.ClientRecord{}).Where("sub_id = ?", subID).UpdateColumn("enable", false).Error; err != nil {
+		t.Fatalf("suspend client: %v", err)
+	}
+}
+
 func linkSchemes(links []string) []string {
 	var schemes []string
 	for _, link := range links {
@@ -99,7 +117,7 @@ func pageConfigsIn(body string) []string {
 }
 
 // By default a device-limited page lists no config at all, as 0d8364ff made it; the
-// opt-in setting keeps only the configs no device-checked app fetches (#6725).
+// opt-in setting keeps only the configs people usually import by hand (#6725).
 func TestSubPageHandImportedConfigsUnderDeviceLimit(t *testing.T) {
 	everything := pageConfigMarkers
 	handImported := []string{"tg://proxy", "wireguard://", "vpn://"}
@@ -108,14 +126,18 @@ func TestSubPageHandImportedConfigsUnderDeviceLimit(t *testing.T) {
 		limit        int
 		manualImport bool
 		excludeTag   string
+		setup        func(t *testing.T, subID string)
 		wantSchemes  []string
 		wantConfigs  []string
+		wantApp      []string
 	}{
 		{name: "no limit", wantSchemes: []string{"vless", "tg", "wireguard", "vpn", "trojan"}, wantConfigs: everything},
 		{name: "no limit, setting on", manualImport: true, wantSchemes: []string{"vless", "tg", "wireguard", "vpn", "trojan"}, wantConfigs: everything},
 		{name: "limit, setting off", limit: 1},
 		{name: "limit, setting on", limit: 1, manualImport: true, wantSchemes: []string{"tg", "wireguard", "vpn"}, wantConfigs: handImported},
 		{name: "limit, setting on, MTProto excluded", limit: 1, manualImport: true, excludeTag: "page-mtproto", wantSchemes: []string{"wireguard", "vpn"}, wantConfigs: handImported[1:]},
+		{name: "limit, setting on, hosts first", limit: 1, manualImport: true, setup: seedPageHostsFirst, wantSchemes: []string{"tg", "wireguard", "vpn"}, wantConfigs: handImported},
+		{name: "limit, setting on, suspended", limit: 1, manualImport: true, setup: suspendPageClient, wantSchemes: []string{"tg", "wireguard", "vpn"}, wantConfigs: handImported, wantApp: []string{pageVlessUUID, "tg://proxy", "wireguard://", "vpn://"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			router, subID := initHwidSubRouter(t, tc.limit, WithSUBEncryption(false))
@@ -129,6 +151,12 @@ func TestSubPageHandImportedConfigsUnderDeviceLimit(t *testing.T) {
 					t.Fatalf("exclude %s: %v", tc.excludeTag, err)
 				}
 				wantApp = []string{pageVlessUUID, "external-secret", "wireguard://", "vpn://"}
+			}
+			if tc.setup != nil {
+				tc.setup(t, subID)
+			}
+			if tc.wantApp != nil {
+				wantApp = tc.wantApp
 			}
 
 			rec := requestSub(t, router, http.MethodGet, "/sub/"+subID, "", "text/html")
