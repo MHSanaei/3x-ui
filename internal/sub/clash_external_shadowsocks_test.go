@@ -33,6 +33,13 @@ func TestClashExternalShadowsocksMatchesInboundPath(t *testing.T) {
 			wantDropped: false,
 		},
 		{
+			// simple-obfs always sends GET /, which a header without "/" refuses.
+			name:        "tcp http header on another path",
+			stream:      `{"network":"tcp","security":"none","tcpSettings":{"header":{"type":"http","request":{"path":["/foo"],"headers":{"Host":["test"]}}}}}`,
+			link:        "ss://" + userinfo + "@203.0.113.1:8443?type=tcp&headerType=http&host=test&path=%2Ffoo#ss",
+			wantDropped: true,
+		},
+		{
 			name:   "tls",
 			stream: `{"network":"tcp","security":"tls","tlsSettings":{"serverName":"ss.sni"}}`,
 			link:   "ss://" + userinfo + "@203.0.113.1:8443?type=tcp&security=tls&sni=ss.sni#ss",
