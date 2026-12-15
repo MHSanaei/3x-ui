@@ -136,6 +136,52 @@ describe('shared card classes', () => {
   });
 });
 
+// useTheme puts dark/light on body and html carries data-theme: document theme state,
+// not a class a stylesheet owns.
+const documentState = /^(?:(?:(?:html|body)(?![\w-])[^\s>+~]*|\.(?:dark|light))[\s>+~]+)+/;
+
+// Checks the leading-class ownership convention. Browser tests cover actual cascade effects.
+function leadingClass(selector: string): string | undefined {
+  const scoped = selector.replace(documentState, '');
+  const name = /^[^\s>+~]*?\.([\w-]+)/.exec(scoped)?.[1];
+  return name === undefined || pageOwner.test(`.${name}`) ? undefined : name;
+}
+
+// Two lazily loaded stylesheets styling one class make its look depend on which page or
+// modal was opened first; shared rules belong to one owner that every user imports.
+describe('page stylesheet classes', () => {
+  it('are each led by one stylesheet unless scoped under a page owner', () => {
+    const owners = new Map<string, Set<string>>();
+    for (const file of listFiles(srcRoot, {
+      extensions: ['.css'],
+      skipDir: (dir) => dir === globalStyles,
+    })) {
+      for (const { selector } of styleRules(readFileSync(file, 'utf8'))) {
+        const name = leadingClass(selector);
+        if (name) owners.set(name, (owners.get(name) ?? new Set()).add(relative(srcRoot, file)));
+      }
+    }
+    const shared = [...owners].filter(([, files]) => files.size > 1);
+    expect(shared.map(([name, files]) => `${name}: ${[...files].join(', ')}`)).toEqual([]);
+  });
+});
+
+describe('leadingClass', () => {
+  it.each([
+    ['.log-card:last-child', 'log-card'],
+    ['body.dark .log-container', 'log-container'],
+    ["html[data-theme='ultra-dark'] body.dark .log-container", 'log-container'],
+    ['.dark .node-summary-online', 'node-summary-online'],
+    ['.dark-mode .x', 'dark-mode'],
+    ['.info-table td:first-child', 'info-table'],
+    ['.xray-page .tag-name', undefined],
+    ['.inbound-card .row-action-trigger', undefined],
+    ['td', undefined],
+  ])('reads %s as %s', (selector, name) => {
+    expect(leadingClass(selector)).toBe(name);
+  });
+});
+
 describe('unownedSelectors', () => {
   it.each([
     [
