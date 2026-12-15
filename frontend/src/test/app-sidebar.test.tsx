@@ -1,6 +1,6 @@
 import { act, fireEvent, screen } from '@testing-library/react';
 import { ConfigProvider } from 'antd';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import AppSidebar from '@/layouts/AppSidebar';
@@ -15,14 +15,20 @@ afterEach(() => {
 });
 
 // rc-menu registers its items in a microtask after render; settle it inside act().
-async function renderSidebar() {
+async function renderSidebar(initialEntries: string[] = ['/']) {
+  let navFn: ReturnType<typeof useNavigate> | undefined;
+  function NavProbe() {
+    navFn = useNavigate();
+    return null;
+  }
   const view = renderWithProviders(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
+      <NavProbe />
       <AppSidebar />
     </MemoryRouter>,
   );
   await act(async () => {});
-  return view;
+  return { ...view, navigateTo: (to: string) => navFn!(to) };
 }
 
 test('keeps the sidebar expanded after pinning it from the header and restores the choice', async () => {
@@ -95,4 +101,60 @@ test.each([
   await act(async () => {});
 
   expect(document.querySelector(`.ant-drawer-${side}`)).not.toBeNull();
+});
+
+test('allows collapsing the active settings submenu and keeps it collapsed across hash changes', async () => {
+  localStorage.setItem('sidebar-pinned', 'true');
+  const view = await renderSidebar(['/settings#general']);
+  const nav = view.container.querySelector('.sider-nav')!;
+
+  const settingsTitle = nav.querySelector('.ant-menu-submenu-title')!;
+  expect(settingsTitle.getAttribute('aria-expanded')).toBe('true');
+
+  fireEvent.click(settingsTitle);
+  await act(async () => {});
+  expect(settingsTitle.getAttribute('aria-expanded')).toBe('false');
+
+  // Same-page hash changes (e.g. from Command Palette) must not force the submenu open again.
+  await act(async () => {
+    view.navigateTo('/settings#security');
+  });
+  await act(async () => {});
+  expect(settingsTitle.getAttribute('aria-expanded')).toBe('false');
+
+  // Entering another submenu route auto-opens its submenu.
+  await act(async () => {
+    view.navigateTo('/xray#basic');
+  });
+  await act(async () => {});
+  const submenuTitles = Array.from(nav.querySelectorAll('.ant-menu-submenu-title'));
+  expect(submenuTitles[1].getAttribute('aria-expanded')).toBe('true');
+});
+
+test('preserves the active submenu open state across unpinned rail hover collapse and re-expand', async () => {
+  const view = await renderSidebar(['/settings#general']);
+  const sidebarRoot = view.container.querySelector('.ant-sidebar')!;
+
+  fireEvent.mouseEnter(sidebarRoot);
+  await act(async () => {});
+  expect(
+    view.container
+      .querySelector('.sider-nav .ant-menu-submenu-title')
+      ?.getAttribute('aria-expanded'),
+  ).toBe('true');
+
+  // Collapsing to the icon rail makes rc-menu emit onOpenChange([]); ignore it while collapsed.
+  fireEvent.mouseLeave(sidebarRoot);
+  await act(async () => {});
+  fireEvent.mouseEnter(sidebarRoot);
+  await act(async () => {});
+  expect(
+    view.container
+      .querySelector('.sider-nav .ant-menu-submenu-title')
+      ?.getAttribute('aria-expanded'),
+  ).toBe('true');
+
+  // Reset module-level hoveredAcrossRemounts so later tests start unhovered.
+  fireEvent.mouseLeave(sidebarRoot);
+  await act(async () => {});
 });
