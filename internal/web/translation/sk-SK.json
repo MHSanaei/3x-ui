@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Prístupové kľúče",
+    "hint": "Prihláste sa odtlačkom prsta, tvárou alebo kódom PIN zariadenia.",
+    "add": "Pridať kľúč",
+    "name": "Názov kľúča",
+    "revoke": "Odvolať kľúč",
+    "login": "Prihlásiť sa kľúčom",
+    "failed": "Kľúč sa nepodarilo overiť. Skúste to znova.",
+    "unsupported": "Použite HTTPS a prehliadač s podporou prístupových kľúčov."
+  },
   "username": "Používateľské meno",
   "password": "Heslo",
   "login": "Prihlásiť sa",

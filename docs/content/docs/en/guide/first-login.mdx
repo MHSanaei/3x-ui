@@ -122,3 +122,16 @@ Open only the ports you actually need, and consider limiting panel access by IP.
   [Reverse proxy](/docs/operations/reverse-proxy). For deeper hardening, see
   [Security](/docs/operations/security).
 </Callout>
+
+## Passkeys
+
+In **Settings → Security → Administrator credentials**, select **Add passkey**.
+Name the key, enter your current local password and, if enabled, your authenticator code.
+Confirm with your device. Next time choose **Sign in with a passkey**. User verification
+is required on the device. The password and TOTP sign-in path remains available.
+
+Use a current browser with WebAuthn JSON support on an HTTPS domain (localhost for development).
+Preserve the external Host including any non-default port through your reverse proxy.
+Use the same origin for registration and login. Finish within three minutes on the
+same panel process. Remove lost keys from the same settings page. Updating the
+administrator credentials, including a CLI password reset, removes registered keys.

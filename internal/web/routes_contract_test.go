@@ -31,6 +31,12 @@ server, which this engine does not serve.
 */
 
 var contractExtraRoutes = map[string]bool{
+	"POST /passkeys/revoke":    true,
+	"POST /passkeys/save":      true,
+	"POST /passkeys/register":  true,
+	"POST /passkeys/list":      true,
+	"POST /passkeys/verify":    true,
+	"POST /passkeys/login":     true,
 	"POST /login":              true,
 	"POST /logout":             true,
 	"GET /csrf-token":          true,

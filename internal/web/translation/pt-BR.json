@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Chaves de acesso",
+    "hint": "Entre com a digital, o rosto ou o PIN do dispositivo.",
+    "add": "Adicionar chave",
+    "name": "Nome da chave",
+    "revoke": "Revogar chave",
+    "login": "Entrar com chave de acesso",
+    "failed": "Não foi possível verificar a chave. Tente novamente.",
+    "unsupported": "Use HTTPS e um navegador compatível com chaves de acesso."
+  },
   "username": "Nome de Usuário",
   "password": "Senha",
   "login": "Entrar",

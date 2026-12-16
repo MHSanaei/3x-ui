@@ -7885,6 +7885,266 @@
     }
   ],
   "paths": {
+    "/passkeys/login": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Begin a discoverable WebAuthn assertion. Requires the session CSRF header.",
+        "operationId": "post_passkeys_login",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/passkeys/verify": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Finish a user-verified assertion and start a panel session. Requires the session CSRF header.",
+        "operationId": "post_passkeys_verify",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "PublicKeyCredential JSON from the browser."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/passkeys/list": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "List the signed-in administrator’s registered passkeys. Requires the session CSRF header.",
+        "operationId": "post_passkeys_list",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/passkeys/register": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Confirm current credentials and get WebAuthn creation options. Requires the session CSRF header.",
+        "operationId": "post_passkeys_register",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "twoFactorCode": {
+                    "type": "string",
+                    "description": ""
+                  }
+                },
+                "required": [
+                  "name",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/passkeys/save": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Save the attested public key in the current account. Requires the session CSRF header.",
+        "operationId": "post_passkeys_save",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "PublicKeyCredential JSON from the browser."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/passkeys/revoke": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Remove one passkey from the current account. Requires the session CSRF header.",
+        "operationId": "post_passkeys_revoke",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "description": ""
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "twoFactorCode": {
+                    "type": "string",
+                    "description": ""
+                  }
+                },
+                "required": [
+                  "id",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/login": {
       "post": {
         "tags": [

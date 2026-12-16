@@ -30,6 +30,7 @@ import { setMessageInstance } from '@/utils/messageBus';
 import SponsorSlot from '@/components/sponsor/SponsorSlot';
 import { pauseAnimationsUntilLeave, themeModeKey, useTheme } from '@/hooks/useTheme';
 import { LoginFormSchema, TwoFactorCodeSchema, type LoginFormValues } from '@/schemas/login';
+import { signInWithPasskey, supportsPasskeys } from '@/api/passkeys';
 import './LoginPage.css';
 
 type LoginForm = LoginFormValues;
@@ -75,6 +76,18 @@ export default function LoginPage() {
       setSubmitting(false);
     }
   }, []);
+
+  async function passkeyLogin() {
+    setSubmitting(true);
+    try {
+      if (await signInWithPasskey()) window.location.href = basePath + 'panel/';
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'NotAllowedError'))
+        messageApi.error(t('passkeys.failed'));
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   const onLangChange = useCallback((next: string) => {
     setLang(next);
@@ -239,6 +252,18 @@ export default function LoginPage() {
                     </Form.Item>
                   </Form>
                 </FormProvider>
+                {supportsPasskeys && (
+                  <Button
+                    size="large"
+                    block
+                    style={{ marginTop: 12 }}
+                    icon={<KeyOutlined aria-hidden />}
+                    disabled={submitting}
+                    onClick={passkeyLogin}
+                  >
+                    {t('passkeys.login')}
+                  </Button>
+                )}
                 <SponsorSlot slot="login" variant="compact" className="login-sponsor" />
               </div>
             )}

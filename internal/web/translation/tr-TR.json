@@ -1,4 +1,14 @@
 {
+  "passkeys": {
+    "title": "Geçiş anahtarları",
+    "hint": "Parmak izi, yüz veya cihaz PIN’i ile oturum açın.",
+    "add": "Anahtar ekle",
+    "name": "Anahtar adı",
+    "revoke": "Anahtarı iptal et",
+    "login": "Geçiş anahtarıyla giriş yap",
+    "failed": "Anahtar doğrulanamadı. Tekrar deneyin.",
+    "unsupported": "HTTPS ve geçiş anahtarlarını destekleyen bir tarayıcı kullanın."
+  },
   "username": "Kullanıcı Adı",
   "password": "Şifre",
   "login": "Giriş Yap",
