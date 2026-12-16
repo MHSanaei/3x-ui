@@ -385,6 +385,37 @@ class AttributionRegressions(unittest.TestCase):
         self.assertEqual(rc, 0)
 
 
+    def test_empty_files_without_schema_is_malformed(self):
+        # {"files": []} alone is not a gremlins report: the zero-mutant
+        # verdict requires zeroed top-level counters and test_efficacy.
+        ok, verdict, _, _ = rg.guard(_tmp({"files": []}))
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MALFORMED")
+
+    def test_zero_mutants_with_schema_is_ok(self):
+        ok, verdict, _, _ = rg.guard(_tmp(doc([])))
+        self.assertTrue(ok)
+        self.assertEqual(verdict, "NO_MUTANTS_OK")
+
+    def test_top_level_json_array_fails_cleanly(self):
+        # valid JSON, but not an object: clean FAIL, no traceback
+        fd, p = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("[1, 2, 3]")
+        ok, verdict, det, lines = rg.guard(p)
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MALFORMED")
+        self.assertTrue(any("not an object" in ln for ln in lines))
+
+    def test_top_level_json_string_fails_cleanly(self):
+        fd, p = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write('"hello"')
+        ok, verdict, _, _ = rg.guard(p)
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MALFORMED")
+
+
 def _tmp(obj):
     fd, p = tempfile.mkstemp(suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:

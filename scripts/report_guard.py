@@ -98,7 +98,8 @@ EXPECTED_TOP = ("mutants_total", "mutants_killed", "elapsed_time",
 def classify(doc, log_lines=None):
     """Classify a parsed report dict. Returns (verdict, details)."""
     if not isinstance(doc, dict):
-        return "MALFORMED", ["top-level JSON is not an object"]
+        return "MALFORMED", {"structure_problems": [
+            "top-level JSON is not an object"]}
 
     problems = []
     files = doc.get("files")
@@ -185,6 +186,14 @@ def classify(doc, log_lines=None):
         return "MALFORMED", details
 
     if sum(counts.values()) == 0:
+        # Strict schema check: a legitimate no-mutants report is a full
+        # gremlins report with zeroed top-level counters, not just any JSON
+        # with an empty files array ({"files": []} alone is rejected).
+        if doc.get("mutants_total") != 0 or "test_efficacy" not in doc:
+            problems.append("empty files array but missing/invalid "
+                            "top-level gremlins fields (mutants_total, "
+                            "test_efficacy)")
+            return "MALFORMED", details
         # Gremlins v0.8.0 legitimately writes a report when the scope has
         # no runnable mutants: valid JSON, zero mutation entries.
         return "NO_MUTANTS_OK", details
@@ -279,7 +288,8 @@ def guard(report_path, fail_on_errored=False, log_path=None,
         return False, verdict, details, ["FAIL: " + details[0]]
     if verdict == "MALFORMED":
         lines.append("FAIL: report structure problems:")
-        lines += ["  - " + p for p in details["structure_problems"]]
+        lines += ["  - " + p
+                  for p in details.get("structure_problems", [])]
         return False, verdict, details, lines
     if verdict == "NO_MUTANTS_OK":
         lines.append("OK: valid report, 0 mutants (legitimate no-mutants)")

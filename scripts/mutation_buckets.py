@@ -228,7 +228,8 @@ def check(manifest, tree_files, strict=False, expect_buckets=None):
         report.insert(0, "ERROR: strict mode: stale entries present")
         return False, report
     report.insert(0, "OK: %d owned + %d excluded = %d tree files"
-                  % (len(seen) - len(deleted), len(ge), len(tree)))
+                  % (len(seen) - len(deleted), len(ge) - len(stale_ge),
+                     len(tree)))
     return True, report
 
 

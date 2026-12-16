@@ -117,10 +117,6 @@ jobs:
         run: |
           python3 scripts/mutation_buckets.py plan .github/mutation/service-buckets.json ./internal/web/service/ --expect-buckets 12
           python3 scripts/scan_manifest_regexes.py --planned
-      - name: Resolve bucket row
-        run: |
-          echo "NAME=service-${{ matrix.bucket-index }}" >> "$GITHUB_ENV"
-          echo "TARGET=./internal/web/service/" >> "$GITHUB_ENV"
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Restore gremlins test-map cache
@@ -132,21 +128,22 @@ jobs:
             grem-testmap-${{ runner.os }}-service-${{ matrix.bucket-index }}-
       - name: Install gremlins
         run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0
-      - name: Run gremlins on ${{ env.NAME }}
+      - name: Run gremlins on service-${{ matrix.bucket-index }}
         id: gremlins
         env:
-          OUT: mutation-${{ env.NAME }}.json
+          OUT: mutation-service-${{ matrix.bucket-index }}.json
+          BUCKET: service-${{ matrix.bucket-index }}
         run: |
           set -o pipefail
-          EXCLUDE="$(python3 scripts/mutation_buckets.py exclude .github/mutation/service-buckets.json ./internal/web/service/ "$NAME" --planned)"
+          EXCLUDE="$(python3 scripts/mutation_buckets.py exclude .github/mutation/service-buckets.json ./internal/web/service/ "$BUCKET" --planned)"
           ARGS=(--test-selection --map-workers 4 --test-memory-limit 2G -o "$OUT" -E "$EXCLUDE")
-          gremlins unleash "${ARGS[@]}" "$TARGET" 2>&1 | tee "gremlins-$NAME.log"
+          gremlins unleash "${ARGS[@]}" ./internal/web/service/ 2>&1 | tee "gremlins-$BUCKET.log"
           echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
       - name: Guard mutation report
         if: always()
         env:
-          OUT: mutation-${{ env.NAME }}.json
-          LOG: gremlins-${{ env.NAME }}.log
+          OUT: mutation-service-${{ matrix.bucket-index }}.json
+          LOG: gremlins-service-${{ matrix.bucket-index }}.log
           CODE: ${{ steps.gremlins.outputs.exit_code }}
         run: |
           python3 scripts/report_guard.py "$OUT" --log "$LOG" --exit-code "$CODE"
@@ -154,9 +151,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mutation-${{ env.NAME }}
+          name: mutation-service-${{ matrix.bucket-index }}
           path: |
-            mutation-${{ env.NAME }}.json
-            gremlins-${{ env.NAME }}.log
+            mutation-service-${{ matrix.bucket-index }}.json
+            gremlins-service-${{ matrix.bucket-index }}.log
           if-no-files-found: warn
           retention-days: 30
