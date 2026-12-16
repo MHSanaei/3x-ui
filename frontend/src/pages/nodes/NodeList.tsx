@@ -355,68 +355,121 @@ type ConfigStatusFields = Pick<
   'status' | 'enable' | 'transitive' | 'xrayState' | 'xrayError' | 'configDirty'
 >;
 
-function ConfigStatus({ node }: { node: ConfigStatusFields }) {
-  const { t } = useTranslation();
-  const descriptionId = useId();
-  const [tooltipOpen, setTooltipOpen] = useState(false);
+type ConfigStatusDetail =
+  | { kind: 'key'; key: string; suffix?: string }
+  | { kind: 'reason'; value: string };
+
+interface ConfigStatusDerivation {
+  labelKey: string;
+  color: string | undefined;
+  details: ConfigStatusDetail[];
+  showSimultaneousPendingTag: boolean;
+}
+
+// One derivation feeds every render fact; paused/report outrank pending.
+// Transitive nodes never own a queue fact, so pending/clear stay direct-only.
+function deriveConfigStatus(node: ConfigStatusFields): ConfigStatusDerivation {
   const status = effectiveStatus(node);
   const xs = (node.xrayState || '').toLowerCase().trim();
   const reason = (node.xrayError || '').trim();
   const hasReport = status === 'online' && xs === 'running' && !!reason;
-
-  // The Unknown reason names the state the row shows: one rule feeds both ladders
-  // so the disabled and offline explanations cannot diverge again.
-  const notOnlineTip =
+  const notOnlineTipKey =
     status === 'disabled'
-      ? t('pages.nodes.configState.disabledTip')
+      ? 'pages.nodes.configState.disabledTip'
       : status === 'offline'
-        ? t('pages.nodes.configState.offlineTip')
-        : t('pages.nodes.configState.noStateTip');
-  // A stopped core did report its state ("stop"), so the reason names it, in both ladders.
-  const stoppedTip = xs === 'stop' ? `${t('pages.nodes.statusValues.xrayStopped')}.` : null;
-  let label: string;
-  let color: string | undefined;
-  let details: string[];
-  if (node.transitive) {
-    const subNodeTip = t('pages.nodes.configState.subNodeTip');
-    if (hasReport) {
-      label = t('pages.nodes.configState.xrayReport');
-      color = 'error';
-      details = [reason, subNodeTip];
-    } else if (status !== 'online') {
-      label = t('pages.nodes.statusValues.unknown');
-      details = [notOnlineTip];
-    } else {
-      label = t('pages.nodes.statusValues.unknown');
-      details = [stoppedTip ?? subNodeTip];
-    }
-  } else if (node.enable === false && node.configDirty) {
-    label = t('pages.nodes.configSyncPaused');
-    details = [t('pages.nodes.configState.pendingTip')];
-  } else if (hasReport) {
-    label = t('pages.nodes.configState.xrayReport');
-    color = 'error';
-    details = [reason];
-    if (node.configDirty) details.push(t('pages.nodes.configState.pendingTip'));
-  } else if (node.configDirty) {
-    label = t('pages.nodes.configSyncPending');
-    color = 'warning';
-    details = [t('pages.nodes.configState.pendingTip')];
-  } else if (status !== 'online') {
-    label = t('pages.nodes.statusValues.unknown');
-    details = [notOnlineTip];
-  } else if (xs === 'stop') {
-    label = t('pages.nodes.statusValues.unknown');
-    details = [`${t('pages.nodes.statusValues.xrayStopped')}.`];
-  } else if (node.configDirty === false) {
-    label = t('pages.nodes.configState.masterSyncClear');
-    details = [t('pages.nodes.configState.masterSyncClearTip')];
-  } else {
-    label = t('pages.nodes.statusValues.unknown');
-    details = [
-      xs ? t('pages.nodes.configState.noSyncStateTip') : t('pages.nodes.configState.noStateTip'),
-    ];
+        ? 'pages.nodes.configState.offlineTip'
+        : 'pages.nodes.configState.noStateTip';
+  const stoppedDetail: ConfigStatusDetail = {
+    kind: 'key',
+    key: 'pages.nodes.statusValues.xrayStopped',
+    suffix: '.',
+  };
+  const unknown = 'pages.nodes.statusValues.unknown';
+
+  if (!node.transitive && node.enable === false && node.configDirty) {
+    return {
+      labelKey: 'pages.nodes.configSyncPaused',
+      color: undefined,
+      details: [{ kind: 'key', key: 'pages.nodes.configState.pendingTip' }],
+      showSimultaneousPendingTag: false,
+    };
   }
+  if (hasReport) {
+    const details: ConfigStatusDetail[] = [{ kind: 'reason', value: reason }];
+    if (node.transitive) {
+      details.push({ kind: 'key', key: 'pages.nodes.configState.subNodeTip' });
+    } else if (node.configDirty) {
+      details.push({ kind: 'key', key: 'pages.nodes.configState.pendingTip' });
+    }
+    return {
+      labelKey: 'pages.nodes.configState.xrayReport',
+      color: 'error',
+      details,
+      showSimultaneousPendingTag: !node.transitive && node.enable !== false && !!node.configDirty,
+    };
+  }
+  if (!node.transitive && node.configDirty) {
+    return {
+      labelKey: 'pages.nodes.configSyncPending',
+      color: 'warning',
+      details: [{ kind: 'key', key: 'pages.nodes.configState.pendingTip' }],
+      showSimultaneousPendingTag: false,
+    };
+  }
+  if (status !== 'online') {
+    return {
+      labelKey: unknown,
+      color: undefined,
+      details: [{ kind: 'key', key: notOnlineTipKey }],
+      showSimultaneousPendingTag: false,
+    };
+  }
+  if (xs === 'stop') {
+    return {
+      labelKey: unknown,
+      color: undefined,
+      details: [stoppedDetail],
+      showSimultaneousPendingTag: false,
+    };
+  }
+  if (node.transitive) {
+    return {
+      labelKey: unknown,
+      color: undefined,
+      details: [{ kind: 'key', key: 'pages.nodes.configState.subNodeTip' }],
+      showSimultaneousPendingTag: false,
+    };
+  }
+  if (node.configDirty === false) {
+    return {
+      labelKey: 'pages.nodes.configState.masterSyncClear',
+      color: undefined,
+      details: [{ kind: 'key', key: 'pages.nodes.configState.masterSyncClearTip' }],
+      showSimultaneousPendingTag: false,
+    };
+  }
+  return {
+    labelKey: unknown,
+    color: undefined,
+    details: [
+      {
+        kind: 'key',
+        key: xs ? 'pages.nodes.configState.noSyncStateTip' : 'pages.nodes.configState.noStateTip',
+      },
+    ],
+    showSimultaneousPendingTag: false,
+  };
+}
+
+function ConfigStatus({ node }: { node: ConfigStatusFields }) {
+  const { t } = useTranslation();
+  const descriptionId = useId();
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const derivation = deriveConfigStatus(node);
+  const label = t(derivation.labelKey);
+  const details = derivation.details.map((detail) =>
+    detail.kind === 'reason' ? detail.value : `${t(detail.key)}${detail.suffix ?? ''}`,
+  );
 
   return (
     <>
@@ -437,7 +490,7 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
         }
       >
         <Tag
-          color={color}
+          color={derivation.color}
           tabIndex={0}
           role="img"
           aria-label={label}
@@ -446,7 +499,7 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
           {label}
         </Tag>
       </Tooltip>
-      {!node.transitive && node.enable !== false && hasReport && node.configDirty && (
+      {derivation.showSimultaneousPendingTag && (
         <Tag color="warning">{t('pages.nodes.configSyncPending')}</Tag>
       )}
     </>

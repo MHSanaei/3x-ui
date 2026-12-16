@@ -146,7 +146,8 @@ export const Desktop: Story = {
     await expect(link).toHaveAttribute('href', 'https://[2001:db8::3]:2053/edge/');
     await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     const status = within(edge).getByRole('button', { name: 'Online' });
-    await userEvent.click(status);
+    // Focus only: a click races the hover/focus open against click-to-hide timing.
+    status.focus();
     const tooltip = await within(canvasElement.ownerDocument.body).findByRole('tooltip');
     await expect(within(tooltip).getByText('42 ms')).toBeVisible();
     const input = canvas.getByRole('searchbox', { name: 'Search' });

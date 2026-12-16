@@ -136,6 +136,286 @@ function configSummary(label: string): string {
   return `${label}. ${document.getElementById(descriptionId ?? '')?.textContent}`;
 }
 
+interface ConfigStatusCase {
+  name: string;
+  node: NodeRecord;
+  label: string;
+  summary: string;
+  absent?: string[];
+  statusText?: string;
+  statusButtonName?: string;
+  statusImgName?: string;
+  pendingTagAlongside?: boolean;
+}
+
+const pendingSummary = 'Config sync pending. Configuration is waiting to sync.';
+const pausedSummary = 'Config sync paused. Configuration is waiting to sync.';
+const clearSummary = 'Master sync clear. No configuration is waiting for master sync.';
+const offlineUnknownSummary = 'Unknown. Node offline.';
+const disabledUnknownSummary = 'Unknown. Node disabled.';
+const noStateSummary = 'Unknown. No Xray state reported.';
+const noSyncStateSummary = 'Unknown. No sync state reported.';
+const stoppedSummary = 'Unknown. Stopped.';
+const reportReason = 'config apply failed: stop timed out';
+const refusedReason = 'config refused: address already in use';
+
+const configCases: ConfigStatusCase[] = [
+  {
+    name: 'disabled dirty node is paused regardless of connectivity',
+    node: { ...failing, enable: false, status: 'offline', lastError: '', configDirty: true },
+    label: 'Config sync paused',
+    summary: pausedSummary,
+    absent: ['Config sync pending'],
+  },
+  {
+    name: 'disabled dirty node is paused without a status',
+    node: { ...failing, enable: false, status: undefined, lastError: '', configDirty: true },
+    label: 'Config sync paused',
+    summary: pausedSummary,
+    absent: ['Config sync pending'],
+  },
+  {
+    name: 'disabled clean node has no sync tag',
+    node: { ...failing, enable: false, status: 'offline', lastError: '', configDirty: false },
+    label: 'Unknown',
+    summary: offlineUnknownSummary,
+    absent: ['Config sync paused', 'Config sync pending'],
+  },
+  {
+    name: 'blames the missing probe, not the disable, when a disabled row shows Offline',
+    node: { ...failing, enable: false, lastError: '' },
+    label: 'Unknown',
+    summary: offlineUnknownSummary,
+    statusButtonName: 'Offline',
+    absent: ['Config sync paused', 'Config sync pending'],
+  },
+  {
+    name: 'keeps the master pending fact for an offline node',
+    node: { ...failing, lastError: '', configDirty: true },
+    label: 'Config sync pending',
+    summary: pendingSummary,
+    statusButtonName: 'Offline',
+    absent: ['Config sync paused'],
+  },
+  {
+    name: 'reports a pending configuration independently of an online heartbeat',
+    node: { ...onlineNode, configDirty: true },
+    label: 'Config sync pending',
+    summary: pendingSummary,
+    statusButtonName: 'Online',
+    absent: ['Config sync paused'],
+  },
+  {
+    name: 'legacy node with absent enable stays pending',
+    node: { ...failing, enable: undefined, status: 'online', lastError: '', configDirty: true },
+    label: 'Config sync pending',
+    summary: pendingSummary,
+    absent: ['Config sync paused'],
+  },
+  {
+    name: 'shows the explicit clear queue without inferring a running Xray state',
+    node: { ...onlineNode, configDirty: false },
+    label: 'Master sync clear',
+    summary: clearSummary,
+    absent: ['Config sync paused', 'Config sync pending'],
+  },
+  {
+    name: 'scopes a clear queue to master sync without claiming runtime application',
+    node: { ...onlineNode, xrayState: 'running', configDirty: false },
+    label: 'Master sync clear',
+    summary: clearSummary,
+    absent: ['Up to date', 'Config sync pending'],
+  },
+  {
+    name: 'does not attribute a process crash to configuration application',
+    node: { ...onlineNode, xrayState: 'error', xrayError: 'core crashed', configDirty: false },
+    label: 'Master sync clear',
+    summary: clearSummary,
+    statusText: 'Online (Xray Error)',
+    absent: ['Apply failed'],
+  },
+  {
+    name: 'keeps an unexplained process error in Status without claiming an apply failure',
+    node: { ...onlineNode, xrayState: 'error', xrayError: '', configDirty: false },
+    label: 'Master sync clear',
+    summary: clearSummary,
+    statusText: 'Online (Xray Error)',
+    absent: ['Apply failed'],
+  },
+  {
+    name: 'keeps a process error reason in Status without claiming an apply failure',
+    node: {
+      ...onlineNode,
+      xrayState: 'error',
+      xrayError: 'core exited during startup',
+      configDirty: false,
+    },
+    label: 'Master sync clear',
+    summary: clearSummary,
+    statusText: 'Online (Xray Error)',
+    statusImgName: 'core exited during startup',
+  },
+  {
+    name: 'keeps pending sync and a process crash in their respective columns',
+    node: { ...onlineNode, xrayState: 'error', xrayError: 'core crashed', configDirty: true },
+    label: 'Config sync pending',
+    summary: pendingSummary,
+    statusText: 'Online (Xray Error)',
+    statusImgName: 'core crashed',
+    absent: ['Xray report'],
+  },
+  {
+    name: 'reports a pending configuration without a running Xray state',
+    node: { ...onlineNode, xrayState: 'stop', configDirty: true },
+    label: 'Config sync pending',
+    summary: pendingSummary,
+    statusText: 'Online (Stopped)',
+  },
+  {
+    name: 'shows the unmodified running-core report alongside pending master sync',
+    node: { ...onlineNode, xrayState: 'running', xrayError: reportReason, configDirty: true },
+    label: 'Xray report',
+    summary: `Xray report. ${reportReason} Configuration is waiting to sync.`,
+    pendingTagAlongside: true,
+  },
+  {
+    name: 'does not infer a clear queue from an absent field',
+    node: { ...onlineNode, xrayState: 'running' },
+    label: 'Unknown',
+    summary: noSyncStateSummary,
+    absent: ['Master sync clear'],
+  },
+  {
+    name: 'does not interpret an error state report as a configuration failure',
+    node: { ...onlineNode, xrayState: 'error', xrayError: reportReason },
+    label: 'Unknown',
+    summary: noSyncStateSummary,
+    statusImgName: reportReason,
+  },
+  {
+    name: 'keeps the held-back reason when a probe error is also present',
+    node: {
+      ...onlineNode,
+      lastError: 'probe timed out',
+      xrayState: 'running',
+      xrayError: refusedReason,
+    },
+    label: 'Xray report',
+    summary: `Xray report. ${refusedReason}`,
+    statusImgName: `probe timed out · ${refusedReason}`,
+  },
+  {
+    name: 'keeps the stopped status label and treats the configuration as unknown',
+    node: { ...onlineNode, xrayState: 'stop', configDirty: false },
+    label: 'Unknown',
+    summary: stoppedSummary,
+    statusText: 'Online (Stopped)',
+  },
+  {
+    name: 'marks an offline node as unknown and explains why',
+    node: { ...failing, lastError: '' },
+    label: 'Unknown',
+    summary: offlineUnknownSummary,
+  },
+  {
+    name: 'does not explain a row showing Unknown with the offline reason',
+    node: { ...onlineNode, status: 'unknown' },
+    label: 'Unknown',
+    summary: noStateSummary,
+  },
+  {
+    name: 'does not claim that older responses acknowledge the applied configuration',
+    node: onlineNode,
+    label: 'Unknown',
+    summary: noStateSummary,
+    statusButtonName: 'Online',
+    absent: ['Config sync paused', 'Config sync pending'],
+  },
+  {
+    name: 'marks a disabled node as unknown even when its panel is reachable',
+    node: { ...onlineNode, enable: false, xrayState: 'running', configDirty: false },
+    label: 'Unknown',
+    summary: disabledUnknownSummary,
+    statusText: 'Disabled',
+  },
+  {
+    name: 'shows a transitive sub-node running-core report without inferring its queue',
+    node: {
+      ...onlineNode,
+      transitive: true,
+      xrayState: 'running',
+      xrayError: refusedReason,
+      configDirty: true,
+    },
+    label: 'Xray report',
+    summary: `Xray report. ${refusedReason} Read-only sub-node.`,
+    absent: ['Config sync pending'],
+  },
+  {
+    name: 'names the stopped core for a transitive sub-node exactly like for a direct node',
+    node: { ...onlineNode, transitive: true, xrayState: 'stop' },
+    label: 'Unknown',
+    summary: stoppedSummary,
+    statusText: 'Online (Stopped)',
+  },
+  {
+    name: 'marks a transitive sub-node without a reported Xray error as unknown',
+    node: { ...onlineNode, transitive: true, xrayState: 'running', configDirty: false },
+    label: 'Unknown',
+    summary: 'Unknown. Read-only sub-node.',
+  },
+  {
+    name: 'does not present a direct-master queue for a disabled dirty transitive node',
+    node: { ...pausedNode, transitive: true },
+    label: 'Unknown',
+    summary: disabledUnknownSummary,
+    absent: ['Config sync paused', 'Config sync pending', 'Master sync clear'],
+  },
+  {
+    name: 'marks a disabled transitive sub-node as unknown despite a stale forwarded error',
+    node: {
+      ...onlineNode,
+      enable: false,
+      transitive: true,
+      xrayState: 'running',
+      xrayError: refusedReason,
+      configDirty: false,
+    },
+    label: 'Unknown',
+    summary: disabledUnknownSummary,
+    statusText: 'Disabled',
+    absent: ['Xray report'],
+  },
+  {
+    name: 'explains a stale forwarded error on an offline sub-node with the offline reason',
+    node: {
+      ...onlineNode,
+      status: 'offline',
+      transitive: true,
+      xrayState: 'running',
+      xrayError: refusedReason,
+      configDirty: false,
+    },
+    label: 'Unknown',
+    summary: offlineUnknownSummary,
+    statusButtonName: 'Offline',
+  },
+  {
+    name: 'gives the offline reason in the sub-node ladder for a disabled node showing Offline',
+    node: {
+      ...onlineNode,
+      status: 'offline',
+      enable: false,
+      transitive: true,
+      xrayState: 'running',
+      xrayError: refusedReason,
+      configDirty: false,
+    },
+    label: 'Unknown',
+    summary: offlineUnknownSummary,
+  },
+];
+
 describe('NodeList configuration status', () => {
   it('exposes report and pending details as a named, described focusable status', async () => {
     const reason = 'config apply failed: stop timed out';
@@ -169,158 +449,25 @@ describe('NodeList configuration status', () => {
     );
   });
 
-  it('exposes paused sync and its queued work as a named, described status', () => {
-    renderList(pausedNode);
+  it.each(configCases)('$name', (row) => {
+    renderList(row.node);
 
-    expect(
-      screen.getByRole('img', {
-        name: 'Config sync paused',
-        description: 'Configuration is waiting to sync.',
-      }),
-    ).toBeTruthy();
-  });
-
-  it('scopes a clear queue to master sync without claiming runtime application', () => {
-    renderList({ ...onlineNode, xrayState: 'running', configDirty: false });
-
-    expect(configSummary('Master sync clear')).toBe(
-      'Master sync clear. No configuration is waiting for master sync.',
-    );
-    expect(screen.queryByText('Up to date')).toBeNull();
-  });
-
-  it('does not infer a clear queue from an absent field', () => {
-    renderList({ ...onlineNode, xrayState: 'running' });
-
-    expect(screen.queryByText('Master sync clear')).toBeNull();
-    expect(configSummary('Unknown')).toBe('Unknown. No sync state reported.');
-  });
-
-  it('shows the unmodified running-core report alongside pending master sync', () => {
-    const reason = 'config apply failed: stop timed out';
-    renderList({ ...onlineNode, xrayState: 'running', xrayError: reason, configDirty: true });
-
-    const report = screen.getByRole('img', {
-      name: 'Xray report',
-      description: `${reason} Configuration is waiting to sync.`,
-    });
-    const pending = screen.getByText('Config sync pending');
-    expect(pending.closest('tr')).toBe(report.closest('tr'));
-    expect(report).toBeVisible();
-    expect(pending).toBeVisible();
-    expect(configSummary('Xray report')).toBe(
-      `Xray report. ${reason} Configuration is waiting to sync.`,
-    );
-  });
-
-  it('does not attribute a process crash to configuration application', () => {
-    renderList({
-      ...onlineNode,
-      xrayState: 'error',
-      xrayError: 'core crashed',
-      configDirty: false,
-    });
-
-    expect(screen.getByText('Online (Xray Error)')).toBeTruthy();
-    expect(configTag('Master sync clear')).toBeTruthy();
-    expect(screen.queryByText('Apply failed')).toBeNull();
-  });
-
-  it('keeps pending sync and a process crash in their respective columns', () => {
-    renderList({ ...onlineNode, xrayState: 'error', xrayError: 'core crashed', configDirty: true });
-
-    expect(screen.getByText('Online (Xray Error)')).toBeTruthy();
-    expect(screen.getByRole('img', { name: 'core crashed' })).toBeTruthy();
-    expect(configTag('Config sync pending')).toBeTruthy();
-    expect(screen.queryByText('Xray report')).toBeNull();
-  });
-
-  it('reports a pending configuration independently of an online heartbeat', () => {
-    renderList({ ...onlineNode, configDirty: true });
-
-    expect(screen.getByRole('button', { name: 'Online' })).toBeTruthy();
-    expect(configSummary('Config sync pending')).toBe(
-      'Config sync pending. Configuration is waiting to sync.',
-    );
-  });
-
-  it('reports a pending configuration without a running Xray state', () => {
-    renderList({ ...onlineNode, xrayState: 'stop', configDirty: true });
-
-    expect(screen.getByText('Online (Stopped)')).toBeTruthy();
-    expect(configSummary('Config sync pending')).toBe(
-      'Config sync pending. Configuration is waiting to sync.',
-    );
-  });
-
-  it.each([
-    {
-      name: 'disabled dirty node is paused regardless of connectivity',
-      node: { ...failing, enable: false, status: 'offline', lastError: '', configDirty: true },
-      paused: true,
-      pending: false,
-    },
-    {
-      name: 'disabled dirty node is paused while online',
-      node: { ...failing, enable: false, status: 'online', lastError: '', configDirty: true },
-      paused: true,
-      pending: false,
-    },
-    {
-      name: 'disabled dirty node is paused without a status',
-      node: { ...failing, enable: false, status: undefined, lastError: '', configDirty: true },
-      paused: true,
-      pending: false,
-    },
-    {
-      name: 'disabled clean node has no sync tag',
-      node: { ...failing, enable: false, status: 'offline', lastError: '', configDirty: false },
-      paused: false,
-      pending: false,
-    },
-    {
-      name: 'disabled node with absent dirty has no sync tag',
-      node: { ...failing, enable: false, status: 'offline', lastError: '' },
-      paused: false,
-      pending: false,
-    },
-    {
-      name: 'enabled dirty offline node stays pending',
-      node: { ...failing, enable: true, status: 'offline', lastError: '', configDirty: true },
-      paused: false,
-      pending: true,
-    },
-    {
-      name: 'enabled dirty online node stays pending',
-      node: { ...failing, enable: true, status: 'online', lastError: '', configDirty: true },
-      paused: false,
-      pending: true,
-    },
-    {
-      name: 'legacy node with absent enable stays pending',
-      node: { ...failing, enable: undefined, status: 'online', lastError: '', configDirty: true },
-      paused: false,
-      pending: true,
-    },
-    {
-      name: 'enabled clean node has no sync tag',
-      node: { ...failing, enable: true, status: 'online', lastError: '', configDirty: false },
-      paused: false,
-      pending: false,
-    },
-    {
-      name: 'enabled node with absent dirty has no sync tag',
-      node: { ...failing, enable: true, status: 'online', lastError: '' },
-      paused: false,
-      pending: false,
-    },
-  ])('$name', ({ node, paused, pending }) => {
-    renderList(node);
-
-    if (paused) expect(screen.getByText('Config sync paused')).toBeTruthy();
-    else expect(screen.queryByText('Config sync paused')).toBeNull();
-    if (pending) expect(screen.getByText('Config sync pending')).toBeTruthy();
-    else expect(screen.queryByText('Config sync pending')).toBeNull();
+    expect(configSummary(row.label)).toBe(row.summary);
+    for (const text of row.absent ?? []) expect(screen.queryByText(text)).toBeNull();
+    if (row.statusText) expect(screen.getByText(row.statusText)).toBeTruthy();
+    if (row.statusButtonName) {
+      expect(screen.getByRole('button', { name: row.statusButtonName })).toBeTruthy();
+    }
+    if (row.statusImgName) {
+      expect(screen.getByRole('img', { name: row.statusImgName })).toBeTruthy();
+    }
+    if (row.pendingTagAlongside) {
+      const report = screen.getByRole('img', { name: row.label });
+      const pending = screen.getByText('Config sync pending');
+      expect(pending.closest('tr')).toBe(report.closest('tr'));
+      expect(report).toBeVisible();
+      expect(pending).toBeVisible();
+    }
   });
 
   it('keeps offline diagnostics and the disabled switch beside the paused tag', () => {
@@ -357,22 +504,6 @@ describe('NodeList configuration status', () => {
     );
   });
 
-  it('does not present a direct-master queue for a disabled dirty transitive node', () => {
-    renderList({ ...pausedNode, transitive: true });
-
-    expect(configSummary('Unknown')).toBe('Unknown. Node disabled.');
-    expect(screen.queryByText('Config sync paused')).toBeNull();
-    expect(screen.queryByText('Config sync pending')).toBeNull();
-    expect(screen.queryByText('Master sync clear')).toBeNull();
-  });
-
-  it('does not claim that older responses acknowledge the applied configuration', () => {
-    renderList(onlineNode);
-
-    expect(screen.getByRole('button', { name: 'Online' })).toBeTruthy();
-    expect(screen.queryByText('Config sync pending')).toBeNull();
-  });
-
   it('keeps the online status affordance when the master sync queue is clear', () => {
     renderList({ ...onlineNode, xrayState: 'running', xrayError: '', configDirty: false });
 
@@ -405,55 +536,6 @@ describe('NodeList configuration status', () => {
     );
   });
 
-  it('keeps an unexplained process error in Status without claiming an apply failure', () => {
-    renderList({ ...onlineNode, xrayState: 'error', xrayError: '', configDirty: false });
-
-    expect(screen.getByText('Online (Xray Error)')).toBeTruthy();
-    expect(configTag('Master sync clear')).toBeTruthy();
-    expect(screen.queryByText('Apply failed')).toBeNull();
-  });
-
-  it('keeps a process error reason in Status without claiming an apply failure', () => {
-    const reason = 'core exited during startup';
-    renderList({ ...onlineNode, xrayState: 'error', xrayError: reason, configDirty: false });
-
-    expect(screen.getByText('Online (Xray Error)')).toBeTruthy();
-    expect(screen.getByRole('img', { name: reason })).toBeTruthy();
-    expect(configTag('Master sync clear')).toBeTruthy();
-  });
-
-  it('does not interpret an error state report as a configuration failure', () => {
-    renderList({
-      ...onlineNode,
-      xrayState: 'error',
-      xrayError: 'config apply failed: stop timed out',
-    });
-
-    expect(configSummary('Unknown')).toBe('Unknown. No sync state reported.');
-    expect(screen.getByRole('img', { name: 'config apply failed: stop timed out' })).toBeTruthy();
-  });
-
-  it('keeps the held-back reason when a probe error is also present', () => {
-    const reason = 'config refused: address already in use';
-    renderList({
-      ...onlineNode,
-      lastError: 'probe timed out',
-      xrayState: 'running',
-      xrayError: reason,
-    });
-
-    expect(screen.getByRole('img', { name: `probe timed out · ${reason}` })).toBeTruthy();
-  });
-
-  // The core reported "stop", so the reason names it ("Stopped.")
-  // instead of claiming that no Xray state was reported.
-  it('keeps the stopped status label and treats the configuration as unknown', () => {
-    renderList({ ...onlineNode, xrayState: 'stop', configDirty: false });
-
-    expect(screen.getByText('Online (Stopped)')).toBeTruthy();
-    expect(configSummary('Unknown')).toBe('Unknown. Stopped.');
-  });
-
   it('opens the running-core report on keyboard focus', async () => {
     const reason = 'config refused: address already in use';
     renderList({ ...onlineNode, xrayState: 'running', xrayError: reason });
@@ -463,43 +545,6 @@ describe('NodeList configuration status', () => {
     fireEvent.focus(tag);
 
     expect((await screen.findByRole('tooltip')).textContent).toBe(reason);
-  });
-
-  it('marks an offline node as unknown and explains why', () => {
-    renderList({ ...failing, lastError: '' });
-
-    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
-  });
-
-  // "unknown" is the GORM default and the unavailableDescendant fallback: the row shows
-  // Unknown, so the reason must not claim "Node offline." next to it.
-  it('does not explain a row showing Unknown with the offline reason', () => {
-    renderList({ ...onlineNode, status: 'unknown' });
-
-    expect(configSummary('Unknown')).toBe('Unknown. No Xray state reported.');
-  });
-
-  it('keeps the master pending fact for an offline node', () => {
-    renderList({ ...failing, lastError: '', configDirty: true });
-
-    expect(screen.getByRole('button', { name: 'Offline' })).toBeTruthy();
-    expect(configSummary('Config sync pending')).toBe(
-      'Config sync pending. Configuration is waiting to sync.',
-    );
-  });
-
-  it('marks a disabled node as unknown even when its panel is reachable', () => {
-    renderList({ ...onlineNode, enable: false, xrayState: 'running', configDirty: false });
-
-    expect(screen.getByText('Disabled')).toBeTruthy();
-    expect(configSummary('Unknown')).toBe('Unknown. Node disabled.');
-  });
-
-  it('blames the missing probe, not the disable, when a disabled row shows Offline', () => {
-    renderList({ ...failing, enable: false, lastError: '' });
-
-    expect(screen.getByRole('button', { name: 'Offline' })).toBeTruthy();
-    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
   });
 
   it('keeps queued work accessible when sync is paused for a disabled node', async () => {
@@ -515,51 +560,6 @@ describe('NodeList configuration status', () => {
     expect((await screen.findByRole('tooltip')).textContent).toBe(
       'Configuration is waiting to sync.',
     );
-  });
-
-  it('shows a transitive sub-node running-core report without inferring its queue', () => {
-    const reason = 'config refused: address already in use';
-    renderList({
-      ...onlineNode,
-      transitive: true,
-      xrayState: 'running',
-      xrayError: reason,
-      configDirty: true,
-    });
-
-    expect(configSummary('Xray report')).toBe(`Xray report. ${reason} Read-only sub-node.`);
-    expect(screen.queryByText('Config sync pending')).toBeNull();
-  });
-
-  // The stopped reason must resolve identically in the transitive ladder.
-  it('names the stopped core for a transitive sub-node exactly like for a direct node', () => {
-    renderList({ ...onlineNode, transitive: true, xrayState: 'stop' });
-
-    expect(screen.getByText('Online (Stopped)')).toBeTruthy();
-    expect(configSummary('Unknown')).toBe('Unknown. Stopped.');
-  });
-
-  it('marks a transitive sub-node without a reported Xray error as unknown', () => {
-    renderList({ ...onlineNode, transitive: true, xrayState: 'running', configDirty: false });
-
-    expect(configSummary('Unknown')).toBe('Unknown. Read-only sub-node.');
-  });
-
-  // Heartbeat only probes enabled nodes, so a disabled sub-node keeps its last
-  // forwarded xrayError frozen even though that state no longer describes it.
-  it('marks a disabled transitive sub-node as unknown despite a stale forwarded error', () => {
-    renderList({
-      ...onlineNode,
-      enable: false,
-      transitive: true,
-      xrayState: 'running',
-      xrayError: 'config refused: address already in use',
-      configDirty: false,
-    });
-
-    expect(screen.getByText('Disabled')).toBeTruthy();
-    expect(screen.queryByText('Xray report')).toBeNull();
-    expect(configSummary('Unknown')).toBe('Unknown. Node disabled.');
   });
 
   it('does not advertise the reported Xray state while a sub-node is disabled', async () => {
@@ -579,20 +579,6 @@ describe('NodeList configuration status', () => {
     expect((await screen.findByRole('tooltip')).textContent).toBe('Node disabled.');
   });
 
-  it('explains a stale forwarded error on an offline sub-node with the offline reason', () => {
-    renderList({
-      ...onlineNode,
-      status: 'offline',
-      transitive: true,
-      xrayState: 'running',
-      xrayError: 'config refused: address already in use',
-      configDirty: false,
-    });
-
-    expect(screen.getByRole('button', { name: 'Offline' })).toBeTruthy();
-    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
-  });
-
   it('does not present a stale forwarded Xray error state in the offline status tooltip', async () => {
     renderList({
       ...onlineNode,
@@ -606,27 +592,5 @@ describe('NodeList configuration status', () => {
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip.textContent).not.toContain('stale failure');
     expect(tooltip.textContent).not.toContain('error');
-  });
-
-  it('gives the offline reason in the sub-node ladder for a disabled node showing Offline', () => {
-    renderList({
-      ...onlineNode,
-      status: 'offline',
-      enable: false,
-      transitive: true,
-      xrayState: 'running',
-      xrayError: 'config refused: address already in use',
-      configDirty: false,
-    });
-
-    expect(configSummary('Unknown')).toBe('Unknown. Node offline.');
-  });
-
-  it('shows the explicit clear queue without inferring a running Xray state', () => {
-    renderList({ ...onlineNode, configDirty: false });
-
-    expect(configSummary('Master sync clear')).toBe(
-      'Master sync clear. No configuration is waiting for master sync.',
-    );
   });
 });
