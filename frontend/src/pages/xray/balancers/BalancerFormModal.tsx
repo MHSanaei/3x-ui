@@ -155,7 +155,7 @@ export default function BalancerFormModal({
           : undefined,
         label: (
           <span>
-            <Tag color="blue" style={{ marginInlineEnd: 4 }}>
+            <Tag color="blue" style={{ marginRight: 4 }}>
               {t('pages.xray.rules.balancer')}
             </Tag>
             {tg}

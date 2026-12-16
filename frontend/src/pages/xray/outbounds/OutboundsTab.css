@@ -29,7 +29,7 @@
   font-weight: 500;
   opacity: 0.7;
   min-width: 18px;
-  text-align: end;
+  text-align: right;
 }
 
 .xray-page .tag-name {
@@ -164,7 +164,7 @@
 }
 
 .card-test {
-  margin-inline-start: auto;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -239,7 +239,7 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--ant-color-primary) 12%, transparent);
   color: var(--ant-color-primary);
-  margin-inline-start: auto;
+  margin-left: auto;
 }
 
 .outbound-test-popover .endpoint-row {

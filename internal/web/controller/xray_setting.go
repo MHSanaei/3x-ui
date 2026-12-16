@@ -1,12 +1,16 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/openvpn"
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
@@ -60,6 +64,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/parseOutboundLink", a.parseOutboundLink)
 	g.POST("/testOutbound", a.testOutbound)
 	g.POST("/testOutbounds", a.testOutbounds)
+	g.POST("/openvpnPreflight", a.openVPNPreflight)
 	g.POST("/reconnectOpenVPN", a.reconnectOpenVPN)
 	g.POST("/balancerStatus", a.balancerStatus)
 	g.POST("/balancerOverride", a.balancerOverride)
@@ -153,6 +158,27 @@ func (a *XraySettingController) reconnectOpenVPN(c *gin.Context) {
 
 func (a *XraySettingController) getOpenVPNStatus(c *gin.Context) {
 	jsonObj(c, a.XrayService.OpenVPNManager().Statuses(), nil)
+}
+
+func (a *XraySettingController) openVPNPreflight(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !openvpn.ExperimentalEnabled() {
+		jsonObj(c, nil, errors.New("managed OpenVPN is disabled"))
+		return
+	}
+	// A JSON escape can consume six bytes per input byte. Leave room for the
+	// two bounded credential fields and the rest of the JSON object.
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, 6*openvpn.MaxProfileBytes+4096)
+	raw, err := io.ReadAll(body)
+	defer clear(raw)
+	var settings openvpn.Settings
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || decoder.Decode(&settings) != nil {
+		jsonObj(c, nil, errors.New("invalid OpenVPN preflight request"))
+		return
+	}
+	jsonObj(c, openvpn.Preflight(settings), nil)
 }
 
 // updateSetting updates the Xray configuration settings and applies them to

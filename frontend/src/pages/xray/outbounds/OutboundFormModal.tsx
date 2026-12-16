@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Form, Input, InputNumber, Modal, Radio, Select, Space, Tabs, message } from 'antd';
 import { Controller, FormProvider, useForm, useWatch } from 'react-hook-form';
@@ -12,7 +12,11 @@ import { parseJsonObject } from '@/lib/xray/json-error';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
 import { OutboundFormBaseSchema, type OutboundFormValues } from '@/schemas/forms/outbound-form';
-import { MAX_OPENVPN_PROFILE_BYTES } from '@/schemas/protocols/outbound/openvpn';
+import {
+  EXPRESSVPN_MANUAL,
+  MAX_OPENVPN_PROFILE_BYTES,
+  OpenVPNOutboundSettingsSchema,
+} from '@/schemas/protocols/outbound/openvpn';
 import {
   canEnableReality,
   canEnableStream,
@@ -72,6 +76,7 @@ type StreamValue = OutboundFormValues['streamSettings'];
 
 interface OutboundFormModalProps {
   openvpnEnabled?: boolean;
+  initialProtocol?: 'openvpn';
   open: boolean;
   outbound: Record<string, unknown> | null;
   existingTags: string[];
@@ -88,10 +93,22 @@ export default function OutboundFormModal({
   onClose,
   onConfirm,
   openvpnEnabled,
+  initialProtocol,
 }: OutboundFormModalProps) {
   const { t } = useTranslation();
   const uid = useId();
   const [messageApi, messageContextHolder] = message.useMessage();
+  const [modal, modalContextHolder] = Modal.useModal();
+  const action = useRef(0);
+  // One import at a time, owned by the editing session that started it; the form is locked meanwhile.
+  const linkImport = useRef<AbortController | null>(null);
+  const [importing, setImporting] = useState(false);
+  const invalidatePending = useCallback(() => {
+    action.current++;
+    linkImport.current?.abort();
+    linkImport.current = null;
+    setImporting(false);
+  }, []);
   const methods = useForm<OutboundFormValues>({ defaultValues: buildAddModeValues() });
   const [activeKey, setActiveKey] = useState('1');
   const [formSession, setFormSession] = useState(0);
@@ -100,6 +117,7 @@ export default function OutboundFormModal({
   const [linkInput, setLinkInput] = useState('');
 
   const isEdit = outboundProp != null;
+  const editingOpenVPN = String(outboundProp?.protocol ?? '').toLowerCase() === 'openvpn';
   const title = isEdit
     ? `${t('edit')} ${t('pages.xray.Outbounds')}`
     : `+ ${t('pages.xray.Outbounds')}`;
@@ -131,13 +149,11 @@ export default function OutboundFormModal({
   });
   const flow = tlsFlowAllowed ? storedFlow : '';
 
-  // One import at a time, owned by the editing session that started it; the form is locked meanwhile.
-  const linkImport = useRef<AbortController | null>(null);
-  const [importing, setImporting] = useState(false);
-
   async function importLink() {
     const link = linkInput.trim();
     if (!link || linkImport.current) return;
+    // The import replaces the form, so a submit still validating the old values is dropped.
+    action.current++;
     const request = new AbortController();
     linkImport.current = request;
     setImporting(true);
@@ -147,12 +163,6 @@ export default function OutboundFormModal({
     setImporting(false);
     if (result.ok) applyImportedOutbound(result.outbound);
     else messageApi.error(result.error);
-  }
-
-  function cancelImport() {
-    linkImport.current?.abort();
-    linkImport.current = null;
-    setImporting(false);
   }
 
   // The current tag is preserved when the parsed link doesn't carry one.
@@ -171,7 +181,11 @@ export default function OutboundFormModal({
 
   useEffect(() => {
     if (!open) return;
-    const initial = outboundProp ? rawOutboundToFormValues(outboundProp) : buildAddModeValues();
+    const initial = outboundProp
+      ? rawOutboundToFormValues(outboundProp)
+      : initialProtocol
+        ? rawOutboundToFormValues({ protocol: initialProtocol })
+        : buildAddModeValues();
     methods.reset(initial);
     setFormSession((n) => n + 1);
     setActiveKey('1');
@@ -179,8 +193,8 @@ export default function OutboundFormModal({
     setJsonDirty(false);
     setLinkInput('');
     // Closing or switching the edited outbound drops an import still in flight.
-    return cancelImport;
-  }, [open, outboundProp, methods]);
+    return invalidatePending;
+  }, [open, outboundProp, initialProtocol, methods, invalidatePending]);
 
   useEffect(() => {
     if (!streamAllowed) return;
@@ -340,6 +354,7 @@ export default function OutboundFormModal({
   }
 
   function onTabChange(key: string) {
+    invalidatePending();
     if (key === '2') {
       const values = methods.getValues();
       setJsonText(JSON.stringify(formValuesToWirePayload(values), null, 2));
@@ -355,6 +370,7 @@ export default function OutboundFormModal({
 
   async function onOk() {
     if (linkImport.current) return;
+    const pending = ++action.current;
     let values: OutboundFormValues;
     if (activeKey === '2') {
       if (!jsonText.trim()) return;
@@ -364,25 +380,30 @@ export default function OutboundFormModal({
         return;
       }
       values = rawOutboundToFormValues(result.value);
-      methods.reset(values);
-      setFormSession((n) => n + 1);
-      setJsonDirty(false);
     } else {
-      if (!(await methods.trigger())) return;
+      if (!(await methods.trigger()) || pending !== action.current) return;
       values = methods.getValues();
     }
     if (values.protocol === 'openvpn') {
       const profile = values.settings.profile;
       if (
-        (!openvpnEnabled && String(outboundProp?.protocol ?? '').toLowerCase() !== 'openvpn') ||
+        (!openvpnEnabled && !editingOpenVPN) ||
         !profile.trim() ||
         new TextEncoder().encode(profile).length > MAX_OPENVPN_PROFILE_BYTES
       ) {
         messageApi.error(t('pages.xray.openvpnInvalidProfile'));
         return;
       }
-      const { username, password } = values.settings;
       if (
+        !OpenVPNOutboundSettingsSchema.shape.profileMode.safeParse(values.settings.profileMode)
+          .success
+      ) {
+        messageApi.error(t('pages.xray.openvpnImport.chooseMode'));
+        return;
+      }
+      const { username, password, profileMode } = values.settings;
+      if (
+        (profileMode === EXPRESSVPN_MANUAL && (!username || !password)) ||
         Boolean(username) !== Boolean(password) ||
         new TextEncoder().encode(username).length > 255 ||
         new TextEncoder().encode(password).length > 255 ||
@@ -417,12 +438,25 @@ export default function OutboundFormModal({
       messageApi.error('Tag already used by another outbound');
       return;
     }
-    onConfirm(formValuesToWirePayload(values));
+    const submit = () => {
+      if (pending !== action.current) return;
+      action.current++;
+      onConfirm(formValuesToWirePayload(values));
+    };
+    if (editingOpenVPN && values.protocol !== 'openvpn') {
+      modal.confirm({
+        title: t('pages.xray.openvpnImport.replace'),
+        onOk: submit,
+      });
+      return;
+    }
+    submit();
   }
 
   return (
     <>
       {messageContextHolder}
+      {modalContextHolder}
       <Modal
         open={open}
         title={title}
@@ -432,7 +466,10 @@ export default function OutboundFormModal({
         width={780}
         onOk={onOk}
         okButtonProps={{ disabled: importing }}
-        onCancel={onClose}
+        onCancel={() => {
+          invalidatePending();
+          onClose();
+        }}
         destroyOnHidden
       >
         <FormProvider {...methods}>
@@ -460,9 +497,9 @@ export default function OutboundFormModal({
                       >
                         <Select
                           id="protocol"
+                          disabled={protocol === 'openvpn' && (editingOpenVPN || !!initialProtocol)}
                           options={PROTOCOL_OPTIONS.filter(
-                            ({ value }) =>
-                              value !== 'openvpn' || openvpnEnabled || protocol === 'openvpn',
+                            ({ value }) => value !== 'openvpn' || protocol === 'openvpn',
                           )}
                         />
                       </FormField>
@@ -554,7 +591,9 @@ export default function OutboundFormModal({
 
                       {protocol === 'wireguard' && <WireguardFields />}
                       {protocol === 'amneziawg' && <AmneziawgFields />}
-                      {protocol === 'openvpn' && <OpenVPNFields />}
+                      {open && activeKey === '1' && protocol === 'openvpn' && (
+                        <OpenVPNFields key={formSession} enabled={!!openvpnEnabled} />
+                      )}
 
                       {streamAllowed && network && (
                         <>

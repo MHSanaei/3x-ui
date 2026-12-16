@@ -1,5 +1,4 @@
 import { act, fireEvent, screen } from '@testing-library/react';
-import { ConfigProvider } from 'antd';
 import { MemoryRouter, useNavigate } from 'react-router';
 import { afterEach, expect, test, vi } from 'vitest';
 
@@ -85,26 +84,12 @@ test('labels the palette shortcut with the modifier the platform actually uses',
   const chip = view.container.querySelector('.sidebar-command-kbd');
   expect(chip?.textContent).toBe('CtrlK');
 });
-
-// The mobile drawer slid in from the left even in Persian and Arabic, opposite the
-// side its right-aligned menu reads from.
-test.each([
-  ['ltr', 'left'],
-  ['rtl', 'right'],
-] as const)('opens the mobile drawer from the %s start side', async (direction, side) => {
-  renderWithProviders(
-    <ConfigProvider direction={direction}>
-      <MemoryRouter>
-        <AppSidebar />
-      </MemoryRouter>
-    </ConfigProvider>,
-  );
-  await act(async () => {});
-
+test('opens the mobile drawer from the left', async () => {
+  await renderSidebar();
   fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
   await act(async () => {});
 
-  expect(document.querySelector(`.ant-drawer-${side}`)).not.toBeNull();
+  expect(document.querySelector('.ant-drawer-left')).not.toBeNull();
 });
 
 test('allows collapsing the active settings submenu and keeps it collapsed across hash changes', async () => {

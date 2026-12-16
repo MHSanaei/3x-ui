@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 )
 
@@ -446,20 +448,38 @@ func TestInboundEnvelopeLargeAddAndUpdate(t *testing.T) {
 	router.Use(middleware.ConfigEnvelopeMiddleware())
 	router.GET("/ping", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"success": true}) })
 	check := func(c *gin.Context) {
-		if err := c.Request.ParseForm(); err != nil {
-			t.Error(err)
-			return
+		var settingsText string
+		var raw []byte
+		if wirecodec.IsProtobufMediaType(c.GetHeader("Content-Type")) {
+			body, rerr := io.ReadAll(c.Request.Body)
+			if rerr != nil {
+				t.Error(rerr)
+				return
+			}
+			var pbReq nodepb.InboundConfigPushRequest
+			if uerr := proto.Unmarshal(body, &pbReq); uerr != nil {
+				t.Error(uerr)
+				return
+			}
+			raw = body
+			settingsText = pbReq.Settings
+		} else {
+			if err := c.Request.ParseForm(); err != nil {
+				t.Error(err)
+				return
+			}
+			form := c.Request.PostForm
+			raw = []byte(form.Encode())
+			settingsText = form.Get("settings")
 		}
-		form := c.Request.PostForm
 		var roster struct{ Clients []map[string]string }
-		if err := json.Unmarshal([]byte(form.Get("settings")), &roster); err != nil ||
+		if err := json.Unmarshal([]byte(settingsText), &roster); err != nil ||
 			len(roster.Clients) != members || roster.Clients[members-1]["email"] != clients[members-1]["email"] {
 			t.Errorf("receiver lost roster data: clients=%d err=%v", len(roster.Clients), err)
 		}
-		encoded := form.Encode()
-		if got := c.Request.ContentLength; got != int64(len(encoded)) || got < 1<<20 ||
-			c.GetHeader(wirecodec.HashHeader) != wirecodec.Sha256Hex([]byte(encoded)) {
-			t.Errorf("invalid full form body, decoded bytes=%d expected bytes=%d", got, len(encoded))
+		if got := c.Request.ContentLength; got != int64(len(raw)) || got < 1<<20 ||
+			c.GetHeader(wirecodec.HashHeader) != wirecodec.Sha256Hex(raw) {
+			t.Errorf("invalid decoded body, decoded bytes=%d expected bytes=%d", got, len(raw))
 		}
 		received.Add(1)
 		c.JSON(http.StatusOK, gin.H{"success": true, "obj": gin.H{"id": 7, "tag": ib.Tag}})
@@ -524,5 +544,45 @@ func TestInboundEnvelopePeerChangeClearsNegotiation(t *testing.T) {
 	}
 	if next == old || next.inboundConfigLimit() != wirecodec.MaxDecodedConfigBytes || next.nodeSupportsZstd() {
 		t.Fatal("replacement peer inherited old capabilities")
+	}
+}
+
+func TestRemotePinsRequestFormatAndIgnoresOldIdentityCaps(t *testing.T) {
+	var peer *Remote
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		wantProto := wirecodec.IsProtobufMediaType(req.Header.Get("Content-Type"))
+		if got := wirecodec.AcceptsProtobuf(req.Header.Get("Accept")); got != wantProto {
+			t.Errorf("request %s picked inconsistent formats", req.URL.Path)
+		}
+		w.Header().Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+		if req.URL.Path == "/old-identity" {
+			peer.invalidateSnapshotIdentity()
+			w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+			wire, err := proto.Marshal(&nodepb.Envelope{Success: true})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = w.Write(wire)
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer srv.Close()
+	peer = NewRemote(nodeForPlainServer(t, srv, "verify", "tok"), nil)
+	caps := http.Header{}
+	caps.Set(wirecodec.CapsHeader, wirecodec.CapProtobuf)
+	peer.recordCaps(caps)
+	// A body already encoded as form stays JSON even if a heartbeat now allows Protobuf.
+	if _, err := peer.do(t.Context(), http.MethodPost, "legacy-body", url.Values{"tag": {"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	// A request built while Protobuf was supported stays typed during a capability drop.
+	peer.clearProtobufSupport()
+	if _, err := peer.do(t.Context(), http.MethodPost, "old-identity", &nodepb.GuardedRemarkRequest{Tag: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if peer.nodeSupportsProtobuf() {
+		t.Fatal("response from an invalidated peer republished its capability")
 	}
 }

@@ -3366,6 +3366,38 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/xray/openvpnPreflight',
+        summary:
+          'Inspect and validate one managed OpenVPN profile without saving it or opening a tunnel. The report contains redacted findings. Save validates the profile again.',
+        requestSchema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['profile'],
+          properties: {
+            profile: {
+              type: 'string',
+              description: 'Complete UTF-8 .ovpn profile, up to 128 KiB.',
+            },
+            username: {
+              type: 'string',
+              description: 'Separate OpenVPN username, up to 255 bytes.',
+            },
+            password: {
+              type: 'string',
+              writeOnly: true,
+              description: 'Separate OpenVPN password, up to 255 bytes.',
+            },
+            profileMode: { type: 'string', enum: ['', 'expressvpn-manual'], default: '' },
+            disabled: {
+              type: 'boolean',
+              description: 'Stored outbound state, ignored by preflight.',
+            },
+          },
+        },
+        responseSchema: 'OpenVPNPreflightReport',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/xray/reconnectOpenVPN',
         summary: 'Reconnect an applied, panel-managed OpenVPN outbound by tag.',
         params: [
