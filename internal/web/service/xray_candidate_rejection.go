@@ -383,5 +383,6 @@ func (s *xrayLifecycle) clearCandidateRejection() {
 	s.buildFailure = nil
 	if !s.ownershipUnverified {
 		s.heldBack = ""
+		s.heldBackRuntime = false
 	}
 }

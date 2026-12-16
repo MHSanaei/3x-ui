@@ -123,6 +123,24 @@ export const Desktop: Story = {
     const standby = canvas.getByRole('row', { name: /Standby/ });
     await expect(within(standby).getByText('Config sync paused')).toBeVisible();
     await expect(within(standby).queryByText('Config sync pending')).toBeNull();
+    const configStatus = within(standby).getByRole('img', {
+      name: 'Config sync paused',
+      description: 'Configuration is waiting to sync.',
+    });
+    configStatus.focus();
+    await userEvent.tab({ shift: true });
+    await userEvent.tab();
+    await expect(configStatus).toHaveFocus();
+    await expect(
+      await within(canvasElement.ownerDocument.body).findByRole('tooltip'),
+    ).toHaveTextContent('Configuration is waiting to sync.');
+    await expect(
+      within(standby).getByRole('img', {
+        name: 'Config sync paused',
+        description: 'Configuration is waiting to sync.',
+      }),
+    ).toBe(configStatus);
+    configStatus.blur();
     const edge = canvas.getByRole('row', { name: /Finland edge/ });
     const link = within(edge).getByRole('link', { name: 'Open' });
     await expect(link).toHaveAttribute('href', 'https://[2001:db8::3]:2053/edge/');
@@ -167,10 +185,24 @@ export const Desktop: Story = {
 export const RTL: Story = {
   args: { rtl: true },
   globals: { theme: 'light' },
-  play: async ({ canvasElement }) => {
+  play: async ({ canvasElement, userEvent }) => {
     const canvas = within(canvasElement);
     const standby = canvas.getByRole('row', { name: /Standby/ });
     await expect(within(standby).getByText('Config sync paused')).toBeVisible();
     await expect(within(standby).queryByText('Config sync pending')).toBeNull();
+    const configStatus = within(standby).getByRole('img', {
+      name: 'Config sync paused',
+      description: 'Configuration is waiting to sync.',
+    });
+    await userEvent.click(configStatus);
+    await expect(
+      await within(canvasElement.ownerDocument.body).findByRole('tooltip'),
+    ).toHaveTextContent('Configuration is waiting to sync.');
+    await expect(
+      within(standby).getByRole('img', {
+        name: 'Config sync paused',
+        description: 'Configuration is waiting to sync.',
+      }),
+    ).toBe(configStatus);
   },
 };

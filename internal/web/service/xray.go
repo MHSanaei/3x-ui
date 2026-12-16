@@ -58,7 +58,9 @@ type xrayLifecycle struct {
 	revocationClearedGen uint64
 	unconfirmed          bool
 	// heldBack is why the running core still serves the previous config.
+	// heldBackRuntime marks a degradation of the active config, which snapshot equality alone must not clear.
 	heldBack            string
+	heldBackRuntime     bool
 	ownershipUnverified bool
 	startupCancel       context.CancelFunc
 	startupCanceled     bool
@@ -100,6 +102,7 @@ func (s *xrayLifecycle) replace(process *xray.Process) {
 	s.recovery = nil
 	s.unconfirmed = false
 	s.heldBack = ""
+	s.heldBackRuntime = false
 	s.ownershipUnverified = false
 	s.mu.Unlock()
 	if prev != nil && prev != process {
@@ -251,6 +254,7 @@ func (s *xrayLifecycle) tryPromoteLaunching(ctx context.Context, candidate *xray
 	s.unconfirmed = false
 	s.ownershipUnverified = ownershipUnverified
 	s.heldBack = heldBackReason
+	s.heldBackRuntime = heldBackReason != ""
 	s.mu.Unlock()
 	sessionDropMu.Unlock()
 	if prev != nil && prev != candidate {
@@ -373,6 +377,7 @@ func (s *xrayLifecycle) markHotStateUnconfirmed() {
 	defer s.mu.Unlock()
 	s.unconfirmed = true
 	s.heldBack = "hot apply did not confirm the running configuration"
+	s.heldBackRuntime = true
 }
 
 func (s *xrayLifecycle) pendingRecovery() *xrayRecoveryCandidate {
@@ -386,7 +391,8 @@ func (s *xrayLifecycle) setPendingRecovery(candidate *xrayRecoveryCandidate) {
 	defer s.mu.Unlock()
 	if candidate != nil {
 		s.heldBack = xrayRecoveryPendingReason
-	} else if s.heldBack == xrayRecoveryPendingReason {
+		s.heldBackRuntime = false
+	} else if !s.heldBackRuntime && s.heldBack == xrayRecoveryPendingReason {
 		s.heldBack = ""
 	}
 	s.recovery = candidate
@@ -395,6 +401,15 @@ func (s *xrayLifecycle) setPendingRecovery(candidate *xrayRecoveryCandidate) {
 func (s *xrayLifecycle) holdBack(reason string) {
 	s.mu.Lock()
 	s.heldBack = reason
+	s.heldBackRuntime = false
+	s.mu.Unlock()
+}
+
+// holdBackRuntime records a degradation of the config the core already serves.
+func (s *xrayLifecycle) holdBackRuntime(reason string) {
+	s.mu.Lock()
+	s.heldBack = reason
+	s.heldBackRuntime = reason != ""
 	s.mu.Unlock()
 }
 
@@ -402,6 +417,26 @@ func (s *xrayLifecycle) heldBackReason() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.heldBack
+}
+
+// clearStaleHeldBack drops a config-mismatch report but keeps runtime degradations.
+func (s *xrayLifecycle) clearStaleHeldBack() {
+	s.mu.Lock()
+	if !s.heldBackRuntime {
+		s.heldBack = ""
+	}
+	s.mu.Unlock()
+}
+
+// clearHeldBackOnConfirmedApply drops any report a confirmed apply refutes; an
+// ownership-unverified runtime report survives because the apply never proved ownership.
+func (s *xrayLifecycle) clearHeldBackOnConfirmedApply() {
+	s.mu.Lock()
+	if !(s.heldBackRuntime && s.ownershipUnverified) {
+		s.heldBack = ""
+		s.heldBackRuntime = false
+	}
+	s.mu.Unlock()
 }
 
 func (s *xrayLifecycle) storeResult(process *xray.Process, result string) {
@@ -2342,6 +2377,9 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		}
 		logger.Debug("It does not need to restart Xray")
 		panelOpenVPN.Apply(xrayConfig.OpenVPN)
+		// Matching snapshots refute a stale-config report either way; a runtime
+		// report survives until the repair below confirms recovery.
+		xrayState.clearStaleHeldBack()
 		return repairUnavailableTuicRelays(process, xrayConfig)
 	}
 
@@ -2426,6 +2464,11 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		invalidateTuicRelayReadiness(xrayConfig)
 		exited, stopErr := s.stopAndCheckCoreExit(process)
 		if !exited {
+			// Only a stale desired config is held back: an unchanged-config restart
+			// failure is a stop failure, not an apply failure.
+			if !configUnchanged {
+				xrayState.holdBack(fmt.Sprintf("config apply failed: %v", stopErr))
+			}
 			event.StopResult = "failed"
 			event.Event, event.Reason = "restart_failed", "stop_failed"
 			return stopErr
@@ -2493,7 +2536,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		candidateStartFailed = true
 		if errors.Is(err, xray.ErrSocketOwnershipUnavailable) {
 			event.Reason = "ownership_unverified"
-			xrayState.holdBack("Xray startup unverified: OS socket ownership verification is unavailable")
+			xrayState.holdBackRuntime("Xray startup unverified: OS socket ownership verification is unavailable")
 			return err
 		}
 		if !isManuallyStopped.Load() && xrayState.currentStopSeq() == startStopSeq &&
@@ -2524,7 +2567,7 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	if err := publishTuicRelayReadiness(xrayConfig); err != nil {
 		// Retain the verified core so reconcile repairs the degraded TUIC relay without restarting Xray.
 		event.Event, event.Reason = "apply_failed", "tuic_relay_unready"
-		xrayState.holdBack("Xray started, but a TUIC relay is not ready")
+		xrayState.holdBackRuntime("Xray started, but a TUIC relay is not ready")
 		s.SetToNeedReconcile()
 		return err
 	}
@@ -2559,7 +2602,7 @@ func (s *XrayService) reapUnreapedChildrenLocked() (reaped, reapedUnconfirmed bo
 		} else {
 			exited, stopErr := s.stopAndCheckCoreExit(stuck)
 			if !exited {
-				xrayState.holdBack("previous Xray process has not exited")
+				xrayState.holdBackRuntime("previous Xray process has not exited")
 				return false, false, stopErr
 			}
 			reapedUnconfirmed = unconfirmed
@@ -2578,7 +2621,7 @@ func (s *XrayService) reapUnreapedChildrenLocked() (reaped, reapedUnconfirmed bo
 		xrayState.clearLaunching(child)
 		return true, reapedUnconfirmed, nil
 	}
-	xrayState.holdBack("previous failed Xray process has not exited")
+	xrayState.holdBackRuntime("previous failed Xray process has not exited")
 	return false, reapedUnconfirmed, stopErr
 }
 
@@ -2643,7 +2686,7 @@ func (s *XrayService) startAndVerifyCandidate(
 	if candidate.IsRunning() {
 		exited, stopErr := s.stopAndCheckCoreExit(candidate)
 		if !exited {
-			xrayState.holdBack("new Xray process failed startup verification and could not be stopped")
+			xrayState.holdBackRuntime("new Xray process failed startup verification and could not be stopped")
 			return true, "", errors.Join(err, stopErr)
 		}
 	}
@@ -2726,13 +2769,30 @@ func (s *XrayService) restartDropsClients(drops bool) bool {
 	return restart
 }
 
+// recordHotApplyResult folds one hot-apply outcome into the held-back report.
+func (s *XrayService) recordHotApplyResult(process *xray.Process, newCfg *xray.Config, failure *hotApplyFailure, outcome hotApplyOutcome, applyErr error) {
+	if applyErr != nil {
+		s.SetToNeedReconcile()
+		switch {
+		case failure != nil && failure.step == "reconcile_tuic":
+			// The snapshot already advanced, so the failed relay step is a runtime degradation.
+			xrayState.holdBackRuntime("Xray config applied, but a TUIC relay is not ready")
+		case !process.GetConfig().Equals(newCfg):
+			// Only an inactive desired config is a held-back apply; a repair
+			// failure on the already-active config is retried without flip-flop.
+			xrayState.holdBack(fmt.Sprintf("config apply failed: %v", applyErr))
+		}
+	}
+	if outcome == hotApplied {
+		xrayState.clearHeldBackOnConfirmedApply()
+	}
+}
+
 // applyHotConfig reconciles over gRPC while holding the package lock.
 // An uncertain mutation needs a cold transition even when the RPC returned an error.
 func (s *XrayService) applyHotConfig(process *xray.Process, newCfg *xray.Config, failure *hotApplyFailure) (outcome hotApplyOutcome, applyErr error) {
 	defer func() {
-		if applyErr != nil {
-			s.SetToNeedReconcile()
-		}
+		s.recordHotApplyResult(process, newCfg, failure, outcome, applyErr)
 	}()
 	oldCfg := process.GetConfig()
 	diff, ok := xray.ComputeHotDiff(oldCfg, newCfg)

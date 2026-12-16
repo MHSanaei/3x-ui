@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode, type TdHTMLAttributes } from 'react';
+import { useId, useMemo, useState, type ReactNode, type TdHTMLAttributes } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Badge,
@@ -105,30 +105,32 @@ interface HealthProps {
 // has failed or been stopped. Distinct from a normal offline/unknown node.
 const XRAY_ERROR_COLOR = '#722ED1';
 
-// True when the panel is online but Xray itself reports error/stop.
-function hasXrayProblem(status?: string, xrayState?: string): boolean {
+// True when the panel is online but Xray reports error/stop, or keeps serving
+// the old config because the new one was rejected.
+function hasXrayProblem(status?: string, xrayState?: string, xrayError?: string): boolean {
   if (status !== 'online') return false;
   const xs = (xrayState || '').toLowerCase().trim();
-  return xs === 'error' || xs === 'stop';
+  return xs === 'error' || xs === 'stop' || (xs === 'running' && !!xrayError?.trim());
 }
 
-// Tooltip text + icon color for the status cell. A real probe error (lastError)
-// is a warning and takes precedence; otherwise an Xray-core problem shows purple.
-function statusIssue(record: Pick<NodeRecord, 'status' | 'xrayState' | 'xrayError' | 'lastError'>) {
-  const tip =
-    record.lastError ||
-    (hasXrayProblem(record.status, record.xrayState) ? record.xrayError : '') ||
-    '';
-  const iconColor =
-    !record.lastError && hasXrayProblem(record.status, record.xrayState)
-      ? XRAY_ERROR_COLOR
-      : 'var(--ant-color-warning)';
+// Frozen errors of a disabled row are excluded from problem display: heartbeat stops
+// probing it. Otherwise both errors join with " · "; icon color prefers the probe error.
+function statusIssue(
+  status: string | undefined,
+  record: Pick<NodeRecord, 'xrayState' | 'xrayError' | 'lastError'>,
+) {
+  if (status === 'disabled') return { tip: '', iconColor: 'var(--ant-color-warning)' };
+  const xrayTip = hasXrayProblem(status, record.xrayState, record.xrayError)
+    ? record.xrayError || ''
+    : '';
+  const tip = [record.lastError, xrayTip].filter(Boolean).join(' · ');
+  const iconColor = !record.lastError && xrayTip ? XRAY_ERROR_COLOR : 'var(--ant-color-warning)';
   return { tip, iconColor };
 }
 
-function StatusDot({ status, xrayState }: HealthProps) {
+function StatusDot({ status, xrayState, xrayError }: HealthProps) {
   if (status === 'online') {
-    return hasXrayProblem(status, xrayState) ? (
+    return hasXrayProblem(status, xrayState, xrayError) ? (
       <span className="xray-error-dot" />
     ) : (
       <span className="online-dot" />
@@ -137,15 +139,15 @@ function StatusDot({ status, xrayState }: HealthProps) {
   return <Badge status={badgeStatus(status)} />;
 }
 
-function StatusLabel({ status, xrayState }: HealthProps) {
+function StatusLabel({ status, xrayState, xrayError }: HealthProps) {
   const { t } = useTranslation();
   if (status === 'online') {
     const xs = (xrayState || '').toLowerCase().trim();
-    if (xs === 'error' || xs === 'stop') {
+    if (hasXrayProblem(status, xs, xrayError)) {
       const detail =
-        xs === 'error'
-          ? t('pages.nodes.statusValues.xrayError')
-          : t('pages.nodes.statusValues.xrayStopped');
+        xs === 'stop'
+          ? t('pages.nodes.statusValues.xrayStopped')
+          : t('pages.nodes.statusValues.xrayError');
       return (
         <span>
           {t('pages.nodes.statusValues.online')} ({detail})
@@ -254,7 +256,7 @@ interface NodeRow {
   telemetry?: NodeTelemetry;
 }
 
-type StatusFields = Pick<NodeRecord, 'status' | 'xrayState' | 'enable'>;
+type StatusFields = Pick<NodeRecord, 'status' | 'xrayState' | 'xrayError' | 'enable'>;
 
 function effectiveStatus(node: StatusFields) {
   return node.enable === false && node.status !== 'offline' ? 'disabled' : node.status;
@@ -265,11 +267,11 @@ function StatusText({ node }: { node: StatusFields }) {
   const status = effectiveStatus(node);
   return (
     <>
-      <StatusDot status={status} xrayState={node.xrayState} />
+      <StatusDot status={status} xrayState={node.xrayState} xrayError={node.xrayError} />
       {status === 'disabled' ? (
         t('disabled')
       ) : (
-        <StatusLabel status={status} xrayState={node.xrayState} />
+        <StatusLabel status={status} xrayState={node.xrayState} xrayError={node.xrayError} />
       )}
     </>
   );
@@ -294,7 +296,7 @@ function HealthStatus({
 }) {
   const { t } = useTranslation();
   const status = effectiveStatus(node);
-  const { tip, iconColor } = statusIssue(node);
+  const { tip, iconColor } = statusIssue(status, node);
   return (
     <Tooltip
       trigger={['hover', 'focus', 'click']}
@@ -313,7 +315,7 @@ function HealthStatus({
               </div>
             </dl>
           )}
-          {node.xrayState && (
+          {status === 'online' && node.xrayState && (
             <div>
               {t('pages.nodes.xrayVersion')} · {node.xrayState}
             </div>
@@ -326,13 +328,13 @@ function HealthStatus({
         type="button"
         className={
           'node-status-button' +
-          (status === 'online' && !hasXrayProblem(status, node.xrayState)
+          (status === 'online' && !hasXrayProblem(status, node.xrayState, node.xrayError)
             ? ' node-status-healthy'
             : '')
         }
         data-status={status}
         aria-label={
-          status === 'online' && !hasXrayProblem(status, node.xrayState)
+          status === 'online' && !hasXrayProblem(status, node.xrayState, node.xrayError)
             ? t('pages.nodes.statusValues.online')
             : undefined
         }
@@ -345,6 +347,109 @@ function HealthStatus({
         )}
       </button>
     </Tooltip>
+  );
+}
+
+type ConfigStatusFields = Pick<
+  NodeRecord,
+  'status' | 'enable' | 'transitive' | 'xrayState' | 'xrayError' | 'configDirty'
+>;
+
+function ConfigStatus({ node }: { node: ConfigStatusFields }) {
+  const { t } = useTranslation();
+  const descriptionId = useId();
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const status = effectiveStatus(node);
+  const xs = (node.xrayState || '').toLowerCase().trim();
+  const reason = (node.xrayError || '').trim();
+  const hasReport = status === 'online' && xs === 'running' && !!reason;
+
+  // The Unknown reason names the state the row shows: one rule feeds both ladders
+  // so the disabled and offline explanations cannot diverge again.
+  const notOnlineTip =
+    status === 'disabled'
+      ? t('pages.nodes.configState.disabledTip')
+      : status === 'offline'
+        ? t('pages.nodes.configState.offlineTip')
+        : t('pages.nodes.configState.noStateTip');
+  // A stopped core did report its state ("stop"), so the reason names it, in both ladders.
+  const stoppedTip = xs === 'stop' ? `${t('pages.nodes.statusValues.xrayStopped')}.` : null;
+  let label: string;
+  let color: string | undefined;
+  let details: string[];
+  if (node.transitive) {
+    const subNodeTip = t('pages.nodes.configState.subNodeTip');
+    if (hasReport) {
+      label = t('pages.nodes.configState.xrayReport');
+      color = 'error';
+      details = [reason, subNodeTip];
+    } else if (status !== 'online') {
+      label = t('pages.nodes.statusValues.unknown');
+      details = [notOnlineTip];
+    } else {
+      label = t('pages.nodes.statusValues.unknown');
+      details = [stoppedTip ?? subNodeTip];
+    }
+  } else if (node.enable === false && node.configDirty) {
+    label = t('pages.nodes.configSyncPaused');
+    details = [t('pages.nodes.configState.pendingTip')];
+  } else if (hasReport) {
+    label = t('pages.nodes.configState.xrayReport');
+    color = 'error';
+    details = [reason];
+    if (node.configDirty) details.push(t('pages.nodes.configState.pendingTip'));
+  } else if (node.configDirty) {
+    label = t('pages.nodes.configSyncPending');
+    color = 'warning';
+    details = [t('pages.nodes.configState.pendingTip')];
+  } else if (status !== 'online') {
+    label = t('pages.nodes.statusValues.unknown');
+    details = [notOnlineTip];
+  } else if (xs === 'stop') {
+    label = t('pages.nodes.statusValues.unknown');
+    details = [`${t('pages.nodes.statusValues.xrayStopped')}.`];
+  } else if (node.configDirty === false) {
+    label = t('pages.nodes.configState.masterSyncClear');
+    details = [t('pages.nodes.configState.masterSyncClearTip')];
+  } else {
+    label = t('pages.nodes.statusValues.unknown');
+    details = [
+      xs ? t('pages.nodes.configState.noSyncStateTip') : t('pages.nodes.configState.noStateTip'),
+    ];
+  }
+
+  return (
+    <>
+      <span id={descriptionId} hidden>
+        {details.join(' ')}
+      </span>
+      <Tooltip
+        id={`${descriptionId}-tooltip`}
+        trigger={['hover', 'focus', 'click']}
+        open={tooltipOpen}
+        onOpenChange={setTooltipOpen}
+        title={
+          <div>
+            {details.map((detail) => (
+              <div key={detail}>{detail}</div>
+            ))}
+          </div>
+        }
+      >
+        <Tag
+          color={color}
+          tabIndex={0}
+          role="img"
+          aria-label={label}
+          aria-describedby={tooltipOpen ? undefined : descriptionId}
+        >
+          {label}
+        </Tag>
+      </Tooltip>
+      {!node.transitive && node.enable !== false && hasReport && node.configDirty && (
+        <Tag color="warning">{t('pages.nodes.configSyncPending')}</Tag>
+      )}
+    </>
   );
 }
 
@@ -745,17 +850,13 @@ export default function NodeList({
         key: 'status',
         title: t('pages.nodes.status'),
         onCell: labelled(t('pages.nodes.status')),
-        render: (_value, row) => (
-          <>
-            <HealthStatus node={row.node} relativeTime={relativeTime} />
-            {row.node.configDirty &&
-              (row.node.enable === false ? (
-                <Tag>{t('pages.nodes.configSyncPaused')}</Tag>
-              ) : (
-                <Tag color="warning">{t('pages.nodes.configSyncPending')}</Tag>
-              ))}
-          </>
-        ),
+        render: (_value, row) => <HealthStatus node={row.node} relativeTime={relativeTime} />,
+      },
+      {
+        key: 'config',
+        title: t('pages.nodes.configState.title'),
+        onCell: labelled(t('pages.nodes.configState.title')),
+        render: (_value, row) => <ConfigStatus node={row.node} />,
       },
       {
         key: 'cpu',

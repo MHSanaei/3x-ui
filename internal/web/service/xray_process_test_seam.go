@@ -9,6 +9,7 @@ func SetXrayProcessForTest(p *xray.Process) (restore func()) {
 	previousRecovery := xrayState.pendingRecovery()
 	xrayState.mu.Lock()
 	previousRejection, previousUnconfirmed, previousHeldBack := xrayState.rejection, xrayState.unconfirmed, xrayState.heldBack
+	previousHeldBackRuntime := xrayState.heldBackRuntime
 	xrayState.rejection = nil
 	xrayState.mu.Unlock()
 	xrayState.replace(p)
@@ -20,6 +21,7 @@ func SetXrayProcessForTest(p *xray.Process) (restore func()) {
 		xrayState.rejection = previousRejection
 		xrayState.unconfirmed = previousUnconfirmed
 		xrayState.heldBack = previousHeldBack
+		xrayState.heldBackRuntime = previousHeldBackRuntime
 		xrayState.mu.Unlock()
 	}
 }

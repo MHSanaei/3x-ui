@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -14,6 +17,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/snapshotdiag"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
@@ -351,4 +355,75 @@ func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 			t.Fatalf("equal-second reboot did not invalidate online polls: %v", got)
 		}
 	})
+}
+
+// A runtime held-back report rides server status into the persisted node row
+// and clears on the next heartbeat once a confirmed apply drops it.
+func TestHeldBackReportSurvivesStatusHeartbeatAndClearsOnRecovery(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "sqlite-heldback.db"))
+	t.Setenv("XUI_BIN_FOLDER", t.TempDir())
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	if err := os.WriteFile(xray.GetBinaryPath(), []byte(fakeXrayCore("26.11.9", true)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	process := xray.NewTestProcess(&xray.Config{}, filepath.Join(t.TempDir(), "config.json"))
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Stop() })
+	t.Cleanup(SetXrayProcessForTest(process))
+
+	const want = "Xray started, but a TUIC relay is not ready"
+	// A settled IP cache keeps GetStatus from starting a background resolver.
+	svc := &ServerService{cachedIPv4: "192.0.2.1", cachedIPv6: "N/A", nextIPv4Lookup: time.Now().Add(time.Hour), nextIPv6Lookup: time.Now().Add(time.Hour)}
+	sampled, err := (&NodeService{}).GetById(node.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat := func(ts int64, state, xrayErr string) {
+		t.Helper()
+		updated, err := (&NodeService{}).UpdateHeartbeatForEnrollment(t.Context(), sampled, HeartbeatPatch{
+			Status: "online", Guid: sampled.Guid, LastHeartbeat: ts, XrayState: state, XrayError: xrayErr,
+		})
+		if err != nil || !updated {
+			t.Fatalf("heartbeat at %d: updated=%t err=%v", ts, updated, err)
+		}
+		var row model.Node
+		if err := db.Take(&row, node.Id).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.XrayError != xrayErr {
+			t.Fatalf("persisted xray_error = %q, want %q", row.XrayError, xrayErr)
+		}
+	}
+
+	xrayState.holdBackRuntime(want)
+	status := svc.GetStatus(nil)
+	if status.Xray.State != Running || status.Xray.ErrorMsg != want {
+		t.Fatalf("server status xray = %q/%q, want running with the held-back report", status.Xray.State, status.Xray.ErrorMsg)
+	}
+	base := time.Now().Unix()
+	heartbeat(base, string(status.Xray.State), status.Xray.ErrorMsg)
+
+	xrayState.clearHeldBackOnConfirmedApply()
+	status = svc.GetStatus(nil)
+	if status.Xray.ErrorMsg != "" {
+		t.Fatalf("server status after recovery = %q, want empty", status.Xray.ErrorMsg)
+	}
+	heartbeat(base+1, string(status.Xray.State), status.Xray.ErrorMsg)
+
+	// An old node whose status payload has no errorMsg decodes to an empty report.
+	xrayState.holdBackRuntime(want)
+	heartbeat(base+2, string(Running), want)
+	var legacy struct {
+		State    string `json:"state"`
+		ErrorMsg string `json:"errorMsg"`
+	}
+	if err := json.Unmarshal([]byte(`{"state":"running"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	heartbeat(base+3, legacy.State, legacy.ErrorMsg)
 }
