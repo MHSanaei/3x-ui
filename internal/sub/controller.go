@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -57,18 +58,20 @@ type cachedSubTemplate struct {
 
 // SUBController handles HTTP requests for subscription links and JSON configurations.
 type SUBController struct {
-	fetchCursors        subscriptionFetchCursors
-	subTitle            string
-	subSupportUrl       string
-	subProfileMode      string
-	subProfileUrl       string
-	subAnnounce         string
-	subEnableRouting    bool
-	subRoutingRules     string
-	subJsonRoutingRules string
-	subHideSettings     bool
-	happConfig          HappConfig
-	incyConfig          IncyConfig
+	fetchCursors                subscriptionFetchCursors
+	subTitle                    string
+	subSupportUrl               string
+	subProfileMode              string
+	subProfileUrl               string
+	subAnnounce                 string
+	subEnableRouting            bool
+	subRoutingRules             string
+	subJsonRoutingRules         string
+	subHideSettings             bool
+	happConfig                  HappConfig
+	warnedUnresolvedNewURL      atomic.Bool
+	warnedUnresolvedFallbackURL atomic.Bool
+	incyConfig                  IncyConfig
 
 	subIncyEnableRouting bool
 	subIncyRoutingRules  string
@@ -361,6 +364,7 @@ func NewSUBController(g *gin.RouterGroup, options ...SUBControllerOption) *SUBCo
 		rateLimiter:       config.rateLimiter,
 		trustedProxyCIDRs: config.trustedProxyCIDRs,
 	}
+	warnInvalidHappMigrationConfig(a.happConfig)
 	a.initRouter(g)
 	return a
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 )
 
@@ -47,6 +48,34 @@ func IsHappClient(userAgent string) bool {
 
 func sanitizeHeaderValue(v string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(v), "\r", ""), "\n", "")
+}
+
+// warnInvalidHappMigrationConfig logs once per controller load when a stored Happ
+// migration setting is invalid, naming only the setting key and error category.
+func warnInvalidHappMigrationConfig(cfg HappConfig) {
+	if !cfg.AutoDetect {
+		return
+	}
+	if strings.TrimSpace(cfg.NewDomain) != "" {
+		if _, err := common.NormalizeHappNewDomain(cfg.NewDomain); err != nil {
+			logger.Warningf("sub: ignoring invalid Happ migration setting subHappNewDomain (reason=invalid_domain); New-Domain header will be omitted until updated in Settings -> Subscription -> Happ")
+		}
+	}
+	for _, field := range []struct {
+		key    string
+		header string
+		value  string
+	}{
+		{"subHappNewUrl", "New-Url", cfg.NewUrl},
+		{"subHappFallbackUrl", "Fallback-Url", cfg.FallbackUrl},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			continue
+		}
+		if _, err := common.ValidateHappMigrationURLTemplate(field.value); err != nil {
+			logger.Warningf("sub: ignoring invalid Happ migration setting %s (reason=%s); %s header will be omitted until updated in Settings -> Subscription -> Happ", field.key, common.HappMigrationURLReason(err), field.header)
+		}
+	}
 }
 
 // ApplyHappHeaders sets standard and advanced Happ subscription headers.

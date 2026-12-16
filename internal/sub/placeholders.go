@@ -14,6 +14,15 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
+type happURLRenderStatus uint8
+
+const (
+	happURLRenderEmpty happURLRenderStatus = iota
+	happURLRenderOK
+	happURLRenderUnresolvedToken
+	happURLRenderInvalid
+)
+
 type subPlaceholderData struct {
 	SubID   string
 	Context remarkContext
@@ -53,12 +62,10 @@ func renderSubPlaceholders(value string, data subPlaceholderData) string {
 	return strings.TrimSpace(expandSubMetadataVars(value, ctx, data.Escape))
 }
 
-var subMetadataTokens = common.SubMetadataPlaceholderTokens
-
 func expandSubMetadataVars(template string, ctx remarkContext, escape bool) string {
 	return remarkVarRe.ReplaceAllStringFunc(template, func(match string) string {
 		token := match[2 : len(match)-2]
-		if !subMetadataTokens[token] {
+		if !common.IsSubMetadataPlaceholderToken(token) {
 			return match
 		}
 		value := remarkVarValue(token, ctx)
@@ -71,22 +78,30 @@ func expandSubMetadataVars(template string, ctx remarkContext, escape bool) stri
 
 // renderHappMigrationURL expands Happ New-Url / Fallback-Url templates with path- vs
 // query-aware escaping and fails closed on unknown, empty or invalid rendered URLs.
-func renderHappMigrationURL(template string, data subPlaceholderData) (string, bool) {
-	if strings.Trim(template, " ") == "" {
-		return "", false
+func renderHappMigrationURL(template string, data subPlaceholderData) (string, happURLRenderStatus) {
+	normalized, err := common.EnsureHappMigrationURLScheme(template)
+	if err != nil {
+		return "", happURLRenderInvalid
 	}
-	if strings.Contains(template, "{") {
+	if normalized == "" {
+		return "", happURLRenderEmpty
+	}
+	template = normalized
+	if strings.ContainsAny(template, "{}") {
+		if common.HasBracesInURLAuthority(template) {
+			return "", happURLRenderInvalid
+		}
 		ctx := placeholderRemarkContext(data)
 		tokens := remarkTokens(template)
 		var out strings.Builder
 		start := 0
 		for _, tok := range tokens {
-			if !subMetadataTokens[tok.name] {
-				return "", false
+			if !common.IsSubMetadataPlaceholderToken(tok.name) {
+				return "", happURLRenderInvalid
 			}
 			val := remarkVarValue(tok.name, ctx)
 			if val == "" {
-				return "", false
+				return "", happURLRenderUnresolvedToken
 			}
 			out.WriteString(template[start:tok.start])
 			out.WriteString(escapeMigrationURLToken(template[:tok.start], val))
@@ -97,9 +112,9 @@ func renderHappMigrationURL(template string, data subPlaceholderData) (string, b
 	}
 	validated, err := common.ValidateHappMigrationURL(template)
 	if err != nil || validated == "" {
-		return "", false
+		return "", happURLRenderInvalid
 	}
-	return validated, true
+	return validated, happURLRenderOK
 }
 
 func escapeMigrationURLToken(prefix, value string) string {
@@ -123,7 +138,7 @@ func subMetadataNeedsClientContext(values ...string) bool {
 			continue
 		}
 		for _, tok := range remarkTokens(value) {
-			if subMetadataTokens[tok.name] && tok.name != "SUB_ID" {
+			if common.IsSubMetadataPlaceholderToken(tok.name) && tok.name != "SUB_ID" {
 				return true
 			}
 		}
@@ -162,8 +177,14 @@ func (a *SUBController) metadataForSubRequestForClient(getSubReq func() *SubServ
 	// Disabled modes ignore the retained custom URL and never fall back to the request URL.
 	profileURL = renderSubPlaceholders(profileURL, escapedData)
 	data := subPlaceholderData{SubID: subID, Context: context, HasCtx: hasContext}
-	renderedNewURL, _ := renderHappMigrationURL(happNewURL, data)
-	renderedFallbackURL, _ := renderHappMigrationURL(happFallbackURL, data)
+	renderedNewURL, newStatus := renderHappMigrationURL(happNewURL, data)
+	if newStatus == happURLRenderUnresolvedToken && a.warnedUnresolvedNewURL.CompareAndSwap(false, true) {
+		logger.Warning("sub: omitted Happ New-Url header for a subscriber because a referenced template token resolved empty")
+	}
+	renderedFallbackURL, fallbackStatus := renderHappMigrationURL(happFallbackURL, data)
+	if fallbackStatus == happURLRenderUnresolvedToken && a.warnedUnresolvedFallbackURL.CompareAndSwap(false, true) {
+		logger.Warning("sub: omitted Happ Fallback-Url header for a subscriber because a referenced template token resolved empty")
+	}
 	return renderedSubMetadata{
 		Title:           renderSubPlaceholders(a.subTitle, data),
 		SupportURL:      renderSubPlaceholders(a.subSupportUrl, escapedData),

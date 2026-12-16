@@ -2145,18 +2145,28 @@ func validateSettingsURLs(allSetting *entity.AllSetting) error {
 	return nil
 }
 
-// validateHappMigrationURLs enforces template validation when a Happ URL changes while
-// allowing unrelated settings saves when an upgraded DB still holds a legacy value.
+// validateHappMigrationURLs enforces template validation when a Happ URL changes,
+// normalizes unchanged valid legacy values, and preserves invalid legacy rows on unrelated saves.
 func validateHappMigrationURLs(allSetting *entity.AllSetting, prevNewUrl, prevFallbackUrl string) error {
 	for _, field := range []struct {
+		key   string
 		name  string
 		value *string
 		prev  string
 	}{
-		{"Happ New-Url", &allSetting.SubHappNewUrl, prevNewUrl},
-		{"Happ Fallback-Url", &allSetting.SubHappFallbackUrl, prevFallbackUrl},
+		{"subHappNewUrl", "Happ New-Url", &allSetting.SubHappNewUrl, prevNewUrl},
+		{"subHappFallbackUrl", "Happ Fallback-Url", &allSetting.SubHappFallbackUrl, prevFallbackUrl},
 	} {
 		if *field.value == field.prev {
+			if strings.TrimSpace(*field.value) == "" {
+				continue
+			}
+			normalized, err := common.ValidateHappMigrationURLTemplate(*field.value)
+			if err == nil {
+				*field.value = normalized
+			} else {
+				logger.Warningf("settings: retained invalid legacy Happ migration setting %s (reason=%s); update it in Settings -> Subscription -> Happ", field.key, common.HappMigrationURLReason(err))
+			}
 			continue
 		}
 		normalized, err := common.ValidateHappMigrationURLTemplate(*field.value)

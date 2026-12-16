@@ -327,11 +327,35 @@ func TestRenderHappMigrationURLContextualEscapingAndValidation(t *testing.T) {
 			tmpl:   "https://next.example.com/sub/{{SUB_ID}}?a=%ZZ",
 			wantOK: false,
 		},
+		{
+			name:   "single-label internal DNS with placeholder renders validly",
+			tmpl:   "https://sub-internal:8443/sub/{{SUB_ID}}",
+			want:   "https://sub-internal:8443/sub/sub%2F1",
+			wantOK: true,
+		},
+		{
+			name:   "unicode IDN with placeholder normalizes host to Punycode",
+			tmpl:   "https://пример.рф/sub/{{SUB_ID}}?email={{EMAIL}}",
+			want:   "https://xn--e1afmkfd.xn--p1ai/sub/sub%2F1?email=john+doe%2Bvip%2F1%40example.com",
+			wantOK: true,
+		},
+		{
+			name:   "legacy schemeless URL normalizes to https",
+			tmpl:   "legacy.example.com/sub/{{SUB_ID}}",
+			want:   "https://legacy.example.com/sub/sub%2F1",
+			wantOK: true,
+		},
+		{
+			name:   "placeholder in authority fails closed",
+			tmpl:   "https://{{SUB_ID}}/sub",
+			wantOK: false,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := renderHappMigrationURL(tc.tmpl, data)
+			got, status := renderHappMigrationURL(tc.tmpl, data)
+			ok := status == happURLRenderOK
 			if ok != tc.wantOK || got != tc.want {
 				t.Fatalf("renderHappMigrationURL(%q) = (%q, %v), want (%q, %v)", tc.tmpl, got, ok, tc.want, tc.wantOK)
 			}

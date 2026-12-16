@@ -186,6 +186,7 @@ func TestCheckValidNormalizesHappNewDomain(t *testing.T) {
 		{"empty", "", "", false},
 		{"spaces only", "   ", "", false},
 		{"capitals, spaces and root dot", " New.Example.COM. ", "new.example.com", false},
+		{"unicode IDN normalized to punycode", "пример.рф", "xn--e1afmkfd.xn--p1ai", false},
 		{"IPv4", "203.0.113.10", "203.0.113.10", false},
 		{"scheme rejected", "https://new.example.com", "", true},
 		{"port rejected", "new.example.com:2096", "", true},
