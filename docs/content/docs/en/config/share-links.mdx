@@ -36,6 +36,14 @@ browser** — the link is never sent over the network.
   client's credential. Treat them like passwords.
 </Callout>
 
+## Import a SOCKS5 outbound
+
+Open the outbound editor, select **JSON**, paste a link such as
+`socks5://alice:example%40pass@proxy.example.com:1080`, and choose **Import**.
+Review the server and credentials in the form before saving. Omit
+`alice:example%40pass@` for a proxy without authentication. The default port
+is 1080. This import applies only to the outbound editor.
+
 ## Remark template variables
 
 The text after `#` in each link (the **remark**) is generated from a template

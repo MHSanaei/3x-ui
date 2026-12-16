@@ -10,6 +10,7 @@ import {
   parseWireguardLink,
 } from '@/lib/xray/outbound-link-parser';
 import { formValuesToWirePayload, rawOutboundToFormValues } from '@/lib/xray/outbound-form-adapter';
+import { ExternalShareLinkValueSchema } from '@/schemas/external-link';
 import { Base64 } from '@/utils';
 
 // Focused acceptance tests for the share-link parsers — one happy-path
@@ -1174,6 +1175,50 @@ describe('parseOutboundLink — masque:// (v2rayNG form)', () => {
   );
 });
 
+describe('SOCKS5 outbound import', () => {
+  it('decodes each credential once and round-trips through the form', async () => {
+    const link = 'socks5://a%40b:p%3A%23%2F%2520+%E2%9C%93@[2001:db8::1]:8080#My%20proxy';
+    const parsed = await parseOutboundLink(link);
+    const form = rawOutboundToFormValues(parsed!);
+    expect(form).toMatchObject({
+      protocol: 'socks',
+      tag: 'My proxy',
+      settings: { address: '2001:db8::1', port: 8080, user: 'a@b', pass: 'p:#/%20+✓' },
+    });
+    expect(formValuesToWirePayload(form).settings).toEqual(parsed!.settings);
+  });
+
+  it('imports anonymous links with the SOCKS default port', async () => {
+    expect(await parseOutboundLink(' socks5://localhost/ ')).toEqual({
+      protocol: 'socks',
+      tag: '',
+      settings: { servers: [{ address: 'localhost', port: 1080, users: [] }] },
+    });
+  });
+
+  it('keeps SOCKS5 out of client external links', async () => {
+    const link = 'socks5://user:pass@127.0.0.1:1080';
+    expect(await parseOutboundLink(link)).not.toBeNull();
+    expect((await ExternalShareLinkValueSchema.safeParseAsync(link)).success).toBe(false);
+  });
+
+  it.each([
+    'socks5://',
+    'socks5://:1080',
+    'socks5://host:0',
+    'socks5://host:65536',
+    'socks5://host:NaN',
+    'socks5://a%2Fb',
+    'socks5://host/path',
+    'socks5://user@host',
+    'socks5://:pass@host',
+    'socks5://a:%xx@host',
+    'socks5h://host:1080',
+  ])('rejects invalid or unsupported input %s', async (link) => {
+    expect(await parseOutboundLink(link)).toBeNull();
+  });
+});
+
 describe('parseOutboundLink dispatcher', () => {
   it('dispatches vmess via base64 JSON', async () => {
     const json = {
@@ -1203,7 +1248,7 @@ describe('parseOutboundLink dispatcher', () => {
   });
 
   it('returns null for an unknown scheme', async () => {
-    expect(await parseOutboundLink('socks5://user:pass@host:1080')).toBeNull();
+    expect(await parseOutboundLink('unknown://user:pass@host:1080')).toBeNull();
   });
 
   it('returns null for empty input', async () => {

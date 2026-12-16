@@ -1095,9 +1095,36 @@ export async function parseAmneziaVPNLink(link: string): Promise<Raw | null> {
   }
 }
 
-// Dispatcher — first non-null parser wins. Returns null when no parser
-// recognizes the link's protocol scheme. Async because AmneziaVPN keys are zlib-compressed.
+function parseSocks5Link(link: string): Raw | null {
+  const url = parseUrlLink(link, 'socks5');
+  if (!url || !url.hostname || url.search || (url.pathname && url.pathname !== '/')) return null;
+  const address = url.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(url.port || 1080);
+  if (!z.hostname().safeParse(address).success && !z.ipv6().safeParse(address).success) return null;
+  if (port === 0 || !!url.username !== !!url.password) return null;
+
+  try {
+    const users = url.username
+      ? [{ user: decodeURIComponent(url.username), pass: decodeURIComponent(url.password) }]
+      : [];
+    return {
+      protocol: 'socks',
+      tag: decodeRemark(url),
+      settings: { servers: [{ address, port, users }] },
+    };
+  } catch {
+    return null;
+  }
+}
+
+// SOCKS5 is a manual outbound import only. Client external links must still
+// match the schemes accepted by the server's link.ParseLink.
 export async function parseOutboundLink(link: string): Promise<Raw | null> {
+  const trimmed = link.trim();
+  return /^socks5:\/\//i.test(trimmed) ? parseSocks5Link(trimmed) : parseExternalShareLink(trimmed);
+}
+
+export async function parseExternalShareLink(link: string): Promise<Raw | null> {
   const trimmed = link.trim();
   if (!trimmed) return null;
   const outbound =
