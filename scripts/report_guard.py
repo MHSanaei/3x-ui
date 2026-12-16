@@ -68,10 +68,13 @@ def _cause_from_log_lines(log_lines, file_name, line, n_errored_total):
     if log_lines is None:
         return CAUSE_OTHER, ""
     target = "%s:%s" % (file_name, line)
+    # Real gremlins logs print file:line:col ("a.go:84:4"), so the line
+    # number must be matched without a trailing-space boundary, but with a
+    # digit guard so :84 does not false-match :841.
+    hit_re = re.compile(r" for %s(?!\d)" % re.escape(target))
     hit = None
     for ln in log_lines:
-        if ln.startswith("ERROR: test run for") and \
-                (" for %s " % target) in ln:
+        if ln.startswith("ERROR: test run for") and hit_re.search(ln):
             hit = ln
             break
     if hit is None and n_errored_total == 1:
@@ -103,6 +106,13 @@ def classify(doc, log_lines=None):
         return "FOREIGN", ["no 'files' array — not a gremlins report"]
 
     # Recompute statuses from files[].mutations[] (source of truth).
+    # The total ERRORED count is computed first: the single-ERRORED fallback
+    # in _cause_from_log_lines must only fire when the whole report really
+    # has one ERRORED, not for the first of several.
+    n_errored_total = sum(
+        1 for entry in files if isinstance(entry, dict)
+        for m in entry.get("mutations", []) if isinstance(m, dict)
+        and m.get("status") == "ERRORED")
     counts = {}
     errored, timed_out, causes = [], [], {}
     n_files = 0
@@ -128,7 +138,7 @@ def classify(doc, log_lines=None):
                 errored.append(mid)
                 causes[mid] = _cause_from_log_lines(
                     log_lines, entry["file_name"], m.get("line", "?"),
-                    n_errored_total=len(errored))
+                    n_errored_total=n_errored_total)
             elif st == "TIMED OUT":
                 mid = _mutant_id(entry["file_name"], m)
                 timed_out.append(mid)
@@ -312,19 +322,29 @@ def main(argv=None):
                     "limit,infra-kill,timeout,other (e.g. 'limit,other')")
     ap.add_argument("--log", help="gremlins run log, used to verify the "
                     "exact no-mutants marker when the report is missing")
-    ap.add_argument("--exit-code", type=int, default=None,
-                    help="gremlins process exit code (for no-mutants proof)")
+    ap.add_argument("--exit-code", default=None, metavar="N",
+                    help="gremlins process exit code (for no-mutants proof); "
+                    "empty or unparsable means unknown (treated as non-zero)")
     ap.add_argument("--json", action="store_true",
                     help="machine-readable verdict JSON to stdout")
     args = ap.parse_args(argv)
 
     fail_flag = args.fail_on_errored
-    if fail_flag not in (None, "all", True, False):
+    if fail_flag == "all":
+        fail_flag = True  # bare flag: fail on any cause
+    elif fail_flag not in (None, True, False):
         fail_flag = [c.strip() for c in fail_flag.split(",") if c.strip()]
+
+    gremlins_exit = None
+    if args.exit_code not in (None, ""):
+        try:
+            gremlins_exit = int(args.exit_code)
+        except ValueError:
+            gremlins_exit = None
 
     ok, verdict, details, lines = guard(
         args.report, fail_on_errored=fail_flag,
-        log_path=args.log, gremlins_exit=args.exit_code)
+        log_path=args.log, gremlins_exit=gremlins_exit)
     if args.json:
         out = {"verdict": verdict, "ok": ok, "details": details,
                "lines": lines}

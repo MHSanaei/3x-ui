@@ -293,6 +293,98 @@ class ErroredAttribution(unittest.TestCase):
         self.assertTrue(any("'limit': 1" in ln for ln in lines))
 
 
+class AttributionRegressions(unittest.TestCase):
+    """Regressions found by independent review of the pushed guard:
+
+    - real gremlins logs print file:line:col ("a.go:84:4"); the primary
+      matcher must not require a trailing space after the line number;
+    - with several ERRORED mutants the fallback is unavailable, so per-
+      mutant matching must work on the line:col format;
+    - the CLI path must convert the bare --fail-on-errored flag to
+      "fail on any cause" (previously it silently matched nothing);
+    - an empty --exit-code (upstream step skipped) must not crash.
+    """
+
+    def _log(self, text):
+        fd, p = tempfile.mkstemp(suffix=".log", text=True)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return p
+
+    def _multi_report(self):
+        files = [
+            {"file_name": "a.go",
+             "mutations": [mut("ERRORED", line=84)]},
+            {"file_name": "b.go",
+             "mutations": [mut("ERRORED", line=565)]},
+        ]
+        return _tmp(doc(files))
+
+    def test_line_col_format_multi_errored(self):
+        lp = self._log(
+            "ERROR: test run for a.go:84:4 ended by --test-memory-limit: "
+            "it used 2200 MiB of 2048 MiB\n"
+            "ERROR: test run for b.go:565:29 reached no verdict: "
+            "signal: killed\n")
+        rp = self._multi_report()
+        ok, _, det, _ = rg.guard(rp, log_path=lp)
+        self.assertTrue(ok)
+        self.assertEqual(det["cause_counts"], {"infra-kill": 1, "limit": 1})
+
+    def test_line_number_boundary_no_false_match(self):
+        # mutants sit at a.go:84 and b.go:100; the only log line is for
+        # a.go:841 — with the fallback unavailable (two ERRORED) the
+        # matcher must not attribute :841 to the mutant at :84.
+        lp = self._log(
+            "ERROR: test run for a.go:841 reached no verdict: "
+            "signal: killed\n")
+        files = [
+            {"file_name": "a.go", "mutations": [mut("ERRORED", 84)]},
+            {"file_name": "b.go", "mutations": [mut("ERRORED", 100)]},
+        ]
+        rp = _tmp(doc(files))
+        ok, _, det, _ = rg.guard(rp, log_path=lp)
+        self.assertTrue(ok)
+        self.assertEqual(det["cause_counts"], {"other": 2})
+
+    def test_cli_bare_fail_on_errored_fails(self):
+        lp = self._log(
+            "ERROR: test run for a.go:84 ended by --test-memory-limit: "
+            "it used 2325 MiB of 2048 MiB\n")
+        files = [{"file_name": "a.go", "mutations": [mut("ERRORED", 84)]}]
+        rp = _tmp(doc(files))
+        rc = rg.main([rp, "--log", lp, "--exit-code", "0",
+                      "--fail-on-errored"])
+        self.assertEqual(rc, 1)
+
+    def test_cli_cause_list_fails(self):
+        lp = self._log(
+            "ERROR: test run for a.go:84:4 ended by --test-memory-limit: "
+            "it used 2325 MiB of 2048 MiB\n")
+        files = [{"file_name": "a.go", "mutations": [mut("ERRORED", 84)]}]
+        rp = _tmp(doc(files))
+        rc = rg.main([rp, "--log", lp, "--exit-code", "0",
+                      "--fail-on-errored", "limit,other"])
+        self.assertEqual(rc, 1)
+        rc = rg.main([rp, "--log", lp, "--exit-code", "0",
+                      "--fail-on-errored", "infra-kill"])
+        self.assertEqual(rc, 0)
+
+    def test_cli_empty_exit_code_does_not_crash(self):
+        # upstream gremlins step skipped -> GITHUB_OUTPUT has no exit_code;
+        # the guard must fail cleanly (missing report, unknown exit).
+        lp = self._log("No mutants in scope: nothing was tested.\n")
+        rc = rg.main(["/nonexistent/report.json", "--log", lp,
+                      "--exit-code", ""])
+        self.assertEqual(rc, 1)
+
+    def test_empty_exit_code_with_valid_report_is_ok(self):
+        files = [{"file_name": "a.go", "mutations": [mut("KILLED")]}]
+        rp = _tmp(doc(files, mutants_total=1, mutants_killed=1))
+        rc = rg.main([rp, "--exit-code", ""])
+        self.assertEqual(rc, 0)
+
+
 def _tmp(obj):
     fd, p = tempfile.mkstemp(suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
