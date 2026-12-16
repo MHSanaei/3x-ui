@@ -53,6 +53,8 @@ describe('Happ migration settings', () => {
 
     openTab('Migration');
     expect(screen.getByText('https://backup.example.com/sub/subABC')).toBeTruthy();
+    expect(screen.getByText(/sample substitution only/i)).toBeTruthy();
+    expect(screen.getByText(/no valid New-Url is emitted/i)).toBeTruthy();
 
     const pickerButtons = screen.getAllByRole('button', { name: /template variables/i });
     expect(pickerButtons.length).toBeGreaterThanOrEqual(2);

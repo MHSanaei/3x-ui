@@ -24,6 +24,9 @@ const meta = {
     onChange: { description: 'Called with the updated template on typing or token insertion.' },
     maxLength: { description: 'Maximum template length; picker insertions are clamped to it.' },
     placeholder: { description: 'Placeholder shown while the template is empty.' },
+    previewHint: {
+      description: 'Optional clarifying note shown beneath the sample preview when tokens exist.',
+    },
   },
 } satisfies Meta<typeof RemarkTemplateField>;
 

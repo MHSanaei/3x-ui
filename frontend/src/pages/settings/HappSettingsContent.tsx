@@ -535,6 +535,7 @@ export default function HappSettingsContent({
                     placeholder="https://new-domain.com/sub/{{SUB_ID}}"
                     onChange={(v) => updateSetting({ subHappNewUrl: v })}
                     metadataOnly
+                    previewHint={t('pages.settings.subHappUrlPreviewHint')}
                   />
                 </SettingListItem>
 
@@ -548,6 +549,7 @@ export default function HappSettingsContent({
                     placeholder="https://backup-domain.com/sub/{{SUB_ID}}"
                     onChange={(v) => updateSetting({ subHappFallbackUrl: v })}
                     metadataOnly
+                    previewHint={t('pages.settings.subHappUrlPreviewHint')}
                   />
                 </SettingListItem>
 
