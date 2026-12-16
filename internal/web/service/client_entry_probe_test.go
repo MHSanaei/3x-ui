@@ -61,6 +61,44 @@ func countInboundRowReads(t *testing.T) *atomic.Int32 {
 	return reads
 }
 
+// inboundQuerySelectsSettings reports whether a SELECT on inbounds fetches the
+// whole row or the settings column.
+func inboundQuerySelectsSettings(sql string) bool {
+	selectList, _, found := strings.Cut(strings.ToLower(sql), " from ")
+	if !found || !strings.HasPrefix(selectList, "select ") {
+		return false
+	}
+	cols := strings.TrimPrefix(strings.TrimPrefix(selectList, "select "), "distinct ")
+	for col := range strings.SplitSeq(cols, ",") {
+		col = strings.TrimSpace(col)
+		col, _, _ = strings.Cut(col, " ")
+		if idx := strings.LastIndexByte(col, '.'); idx >= 0 {
+			col = col[idx+1:]
+		}
+		col = strings.Trim(col, `"`+"`")
+		if col == "*" || col == "settings" {
+			return true
+		}
+	}
+	return false
+}
+
+// countInboundSettingsReads counts inbound reads that load either the whole row
+// or the settings column.
+func countInboundSettingsReads(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	reads := new(atomic.Int32)
+	err := database.GetDB().Callback().Query().After("gorm:query").Register("test:inbound_settings_reads", func(tx *gorm.DB) {
+		if tx.Statement.Table == "inbounds" && inboundQuerySelectsSettings(tx.Statement.SQL.String()) {
+			reads.Add(1)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reads
+}
+
 func storedLimitIPs(t *testing.T, inboundID int) map[string]int {
 	t.Helper()
 	inbound, err := (&InboundService{}).GetInbound(inboundID)
@@ -166,7 +204,7 @@ func probeClientsByEmail(t *testing.T, inboundID int) (map[string]model.Client, 
 
 // requireProbeClients checks the target client is present with wantTgID and its
 // sibling and unmodelled settings stayed untouched.
-func requireProbeClients(t *testing.T, inboundID int, wantTgID int64) {
+func requireProbeClients(t *testing.T, inboundID int, wantTgID int64) *model.Inbound {
 	t.Helper()
 	clients, inbound := probeClientsByEmail(t, inboundID)
 	target, ok := clients[probeEmail]
@@ -186,6 +224,7 @@ func requireProbeClients(t *testing.T, inboundID int, wantTgID int64) {
 	if !strings.Contains(inbound.Settings, `"note":"keep"`) && !strings.Contains(inbound.Settings, `"note": "keep"`) {
 		t.Fatalf("inbound %d lost a field the panel does not model: %s", inboundID, inbound.Settings)
 	}
+	return inbound
 }
 
 func createProbeTraffic(t *testing.T, inboundID int, email string) *xray.ClientTraffic {
@@ -238,25 +277,17 @@ func TestSetTelegramUserIDStalePointerRecoversThroughLink(t *testing.T) {
 func TestSetTelegramUserIDMissingTrafficRow(t *testing.T) {
 	setupProbeDB(t)
 	inbound := probeInbound(t, 52455)
-	beforeClients, beforeInbound := probeClientsByEmail(t, inbound.Id)
-	targetBefore, ok := beforeClients[probeEmail]
-	if !ok {
-		t.Fatalf("target client %s missing before call", probeEmail)
-	}
-	reads := countInboundRowReads(t)
+	beforeInbound := requireProbeClients(t, inbound.Id, 0)
+	reads := countInboundSettingsReads(t)
 
 	_, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, 990002, 4242)
 	if want := "Inbound Not Found For Traffic ID: 990002"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("setter error = %v, want %q", err, want)
 	}
 	if got := reads.Load(); got != 0 {
-		t.Fatalf("whole-row inbound reads = %d, want none", got)
+		t.Fatalf("settings-bearing inbound reads = %d, want none", got)
 	}
-	afterClients, afterInbound := probeClientsByEmail(t, inbound.Id)
-	if afterClients[probeEmail].TgID != targetBefore.TgID || afterClients["other@test"].TgID != 0 {
-		t.Fatalf("clients changed on failed lookup: %+v", afterClients)
-	}
-	if afterInbound.Settings != beforeInbound.Settings {
+	if afterInbound := requireProbeClients(t, inbound.Id, 0); afterInbound.Settings != beforeInbound.Settings {
 		t.Fatalf("settings changed on failed lookup")
 	}
 }
@@ -266,22 +297,52 @@ func TestSetTelegramUserIDMissingTrafficRow(t *testing.T) {
 func TestSetTelegramUserIDMissingInboundWithoutLink(t *testing.T) {
 	setupProbeDB(t)
 	inbound := probeInbound(t, 52456)
-	beforeClients, beforeInbound := probeClientsByEmail(t, inbound.Id)
+	beforeInbound := requireProbeClients(t, inbound.Id, 0)
 	traffic := createProbeTraffic(t, 990003, "nobody@test")
-	reads := countInboundRowReads(t)
+	reads := countInboundSettingsReads(t)
 
 	_, err := (&ClientService{}).SetClientTelegramUserID(&InboundService{}, traffic.Id, 4242)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("setter error = %v, want gorm.ErrRecordNotFound", err)
 	}
 	if got := reads.Load(); got != 0 {
-		t.Fatalf("whole-row inbound reads = %d, want none", got)
+		t.Fatalf("settings-bearing inbound reads = %d, want none", got)
 	}
-	afterClients, afterInbound := probeClientsByEmail(t, inbound.Id)
-	if afterClients[probeEmail].TgID != beforeClients[probeEmail].TgID || afterClients["other@test"].TgID != 0 {
-		t.Fatalf("clients changed on failed lookup: %+v", afterClients)
+	if afterInbound := requireProbeClients(t, inbound.Id, 0); afterInbound.Settings != beforeInbound.Settings {
+		t.Fatalf("settings changed on failed lookup")
 	}
-	if afterInbound.Settings != beforeInbound.Settings {
+}
+
+// A stale traffic pointer whose client_inbounds fallback also points at a
+// missing inbound keeps gorm.ErrRecordNotFound without reading settings.
+func TestSetTelegramUserIDDanglingFallbackLink(t *testing.T) {
+	setupProbeDB(t)
+	intact := probeInbound(t, 52459)
+	beforeInbound := requireProbeClients(t, intact.Id, 0)
+
+	danglingSettings := `{"clients":[{"email":"dangling@test","id":"ce8d33df-3a64-4f10-8f9b-91c3a8e0c555","enable":true,"subId":"sub-dangling"}],"decryption":"none"}`
+	gone := mkInbound(t, 52460, model.VLESS, danglingSettings)
+	clients, err := (&InboundService{}).GetClients(gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&ClientService{}).SyncInbound(nil, gone.Id, clients); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Exec("DELETE FROM inbounds WHERE id = ?", gone.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	traffic := createProbeTraffic(t, 990004, "dangling@test")
+	reads := countInboundSettingsReads(t)
+
+	_, err = (&ClientService{}).SetClientTelegramUserID(&InboundService{}, traffic.Id, 4242)
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("setter error = %v, want gorm.ErrRecordNotFound", err)
+	}
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("settings-bearing inbound reads = %d, want none", got)
+	}
+	if afterInbound := requireProbeClients(t, intact.Id, 0); afterInbound.Settings != beforeInbound.Settings {
 		t.Fatalf("settings changed on failed lookup")
 	}
 }
