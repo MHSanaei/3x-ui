@@ -381,8 +381,7 @@ func (s *xrayLifecycle) clearCandidateRejection() {
 	defer s.mu.Unlock()
 	s.rejection = nil
 	s.buildFailure = nil
-	if !s.ownershipUnverified {
-		s.heldBack = ""
-		s.heldBackRuntime = false
-	}
+	// An accepted candidate refutes only the mismatch cause; ownership,
+	// TUIC, unreaped, unconfirmed, and recovery causes keep their own slots.
+	s.causes.mismatch = ""
 }

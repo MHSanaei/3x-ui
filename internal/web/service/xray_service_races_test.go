@@ -329,7 +329,7 @@ func TestRestartXray_SkipsUnchangedConfigEvenWhenPendingRestartArmed(t *testing.
 
 	t.Run("dropSessions false keeps unchanged core and preserves pending flag", func(t *testing.T) {
 		const stale = "stale apply failure: address already in use"
-		xrayState.holdBack(stale)
+		xrayState.setMismatchCause(stale)
 		svc.SetToNeedRestartFrom(XrayOriginConfigChange)
 		if err := svc.restartXrayFrom(false, XrayOriginPendingRestart, XrayOriginConfigChange, false); err != nil {
 			t.Fatalf("restartXrayFrom: %v", err)

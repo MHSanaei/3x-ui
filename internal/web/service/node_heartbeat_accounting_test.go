@@ -400,7 +400,7 @@ func TestHeldBackReportSurvivesStatusHeartbeatAndClearsOnRecovery(t *testing.T) 
 		}
 	}
 
-	xrayState.holdBackRuntime(want)
+	xrayState.setTuicCause(want)
 	status := svc.GetStatus(nil)
 	if status.Xray.State != Running || status.Xray.ErrorMsg != want {
 		t.Fatalf("server status xray = %q/%q, want running with the held-back report", status.Xray.State, status.Xray.ErrorMsg)
@@ -408,7 +408,7 @@ func TestHeldBackReportSurvivesStatusHeartbeatAndClearsOnRecovery(t *testing.T) 
 	base := time.Now().Unix()
 	heartbeat(base, string(status.Xray.State), status.Xray.ErrorMsg)
 
-	xrayState.clearHeldBackOnConfirmedApply()
+	xrayState.clearConfirmedApplyCauses()
 	status = svc.GetStatus(nil)
 	if status.Xray.ErrorMsg != "" {
 		t.Fatalf("server status after recovery = %q, want empty", status.Xray.ErrorMsg)
@@ -416,7 +416,7 @@ func TestHeldBackReportSurvivesStatusHeartbeatAndClearsOnRecovery(t *testing.T) 
 	heartbeat(base+1, string(status.Xray.State), status.Xray.ErrorMsg)
 
 	// An old node whose status payload has no errorMsg decodes to an empty report.
-	xrayState.holdBackRuntime(want)
+	xrayState.setTuicCause(want)
 	heartbeat(base+2, string(Running), want)
 	var legacy struct {
 		State    string `json:"state"`
