@@ -1095,9 +1095,44 @@ export async function parseAmneziaVPNLink(link: string): Promise<Raw | null> {
   }
 }
 
-// Dispatcher — first non-null parser wins. Returns null when no parser
-// recognizes the link's protocol scheme. Async because AmneziaVPN keys are zlib-compressed.
+// Accept an authority and an optional tag. Check the original spelling before
+// URL normalizes HTTP paths (e.g. /feed/..) or treats backslashes as slashes.
+function parseProxyLink(link: string): Raw | null {
+  const match = /^(socks5h?|http):\/\/([^\s/?#\\]+)\/?(?:#.*)?$/i.exec(link);
+  if (!match) return null;
+  const scheme = match[1].toLowerCase();
+  const authority = match[2];
+  const url = parseUrlLink(link, scheme);
+  if (!url || !url.hostname || authority.endsWith(':')) return null;
+  const address = url.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(url.port || (scheme === 'http' ? 80 : 1080));
+  if (!z.hostname().safeParse(address).success && !z.ipv6().safeParse(address).success) return null;
+  if (port === 0 || (authority.includes('@') && (!url.username || !url.password))) return null;
+
+  try {
+    const users = url.username
+      ? [{ user: decodeURIComponent(url.username), pass: decodeURIComponent(url.password) }]
+      : [];
+    return {
+      protocol: scheme === 'http' ? 'http' : 'socks',
+      // Forward a destination hostname if it reaches this outbound unresolved.
+      ...(scheme === 'socks5h' && { targetStrategy: 'AsIs' }),
+      tag: decodeRemark(url),
+      settings: { servers: [{ address, port, users }] },
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Proxy URLs are manual imports only. Client external links must still
+// match the schemes accepted by the server's link.ParseLink.
 export async function parseOutboundLink(link: string): Promise<Raw | null> {
+  const trimmed = link.trim();
+  return parseProxyLink(trimmed) ?? parseExternalShareLink(trimmed);
+}
+
+export async function parseExternalShareLink(link: string): Promise<Raw | null> {
   const trimmed = link.trim();
   if (!trimmed) return null;
   const outbound =
