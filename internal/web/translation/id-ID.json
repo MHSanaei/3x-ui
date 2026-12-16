@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Ekspor semua peer",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Alamat dan port proksi",
+        "showCredentials": "Tampilkan kredensial",
+        "hideCredentials": "Sembunyikan kredensial",
+        "remoteDnsHint": "Pada klien yang mendukungnya, gunakan socks5h:// agar proksi menerjemahkan nama domain untuk perutean berbasis domain.",
         "peerNumberConfig": "Konfig Peer {n}"
       },
       "sniffingDestOverride": "Penggantian tujuan",

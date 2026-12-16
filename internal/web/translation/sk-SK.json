@@ -850,6 +850,10 @@
         "keepAlive": "Udržiavanie spojenia",
         "exportAllPeers": "Exportovať všetky uzly",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Adresa a port proxy",
+        "showCredentials": "Zobraziť prihlasovacie údaje",
+        "hideCredentials": "Skryť prihlasovacie údaje",
+        "remoteDnsHint": "V kompatibilných klientoch použite socks5h://, aby proxy server prekladal názvy domén a uplatňoval pravidlá smerovania podľa domény.",
         "peerNumberConfig": "Konfigurácia peeru {n}"
       },
       "sniffingDestOverride": "Prepísať cieľ",

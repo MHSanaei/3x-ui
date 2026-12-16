@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Експортувати всіх пірів",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Адреса й порт проксі",
+        "showCredentials": "Показати облікові дані",
+        "hideCredentials": "Приховати облікові дані",
+        "remoteDnsHint": "У сумісних клієнтах використовуйте socks5h://, щоб проксі сам розпізнавав доменні імена та застосовував правила маршрутизації за доменами.",
         "peerNumberConfig": "Конфіг Peer {n}"
       },
       "sniffingDestOverride": "Перевизначення призначення",
