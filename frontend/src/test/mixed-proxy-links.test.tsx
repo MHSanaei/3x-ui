@@ -1,4 +1,5 @@
-import { fireEvent, screen } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DBInbound } from '@/models/dbinbound';
@@ -49,6 +50,39 @@ describe('Mixed proxy copy actions', () => {
     fireEvent.click(await screen.findByText('host:port:username:password'));
     expect(copy).toHaveBeenLastCalledWith('two.test:8080:alice:example@pass');
     expect(document.body.innerHTML).not.toMatch(/alice|example(@|%40)pass/);
+  });
+
+  it('preserves stored account numbers and copies empty credentials without revealing them', () => {
+    const copy = vi.spyOn(ClipboardManager, 'copyText').mockResolvedValue(false);
+    const accounts = [
+      { user: '', pass: 'p@ss' },
+      { user: 'bob', pass: '' },
+      null,
+      ...settings.accounts,
+    ];
+    renderWithProviders(
+      <dl>
+        <MixedProxyLinks
+          inbound={inbound}
+          settings={{ ...settings, accounts }}
+          hosts={[]}
+          nodeAddress=""
+        />
+      </dl>,
+    );
+    expect(screen.queryByText('Username #3')).toBeNull();
+    for (const [number, credentials] of [
+      [1, ':p%40ss'],
+      [2, 'bob:'],
+      [4, 'alice:example%40pass'],
+    ]) {
+      const row = within(screen.getByText(`Username #${number}`).parentElement!);
+      fireEvent.click(row.getByRole('button', { name: 'SOCKS5' }));
+      expect(copy).toHaveBeenLastCalledWith(`socks5://${credentials}@proxy.test:1080`);
+    }
+    expect(document.body.innerHTML).not.toMatch(/p@ss|bob|alice/);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Show credentials' })[0]);
+    expect(screen.getByText(':p@ss')).toBeVisible();
   });
 
   it('uses the custom address for anonymous links even if stale accounts are present', () => {

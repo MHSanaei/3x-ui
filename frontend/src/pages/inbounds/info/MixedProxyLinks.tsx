@@ -5,7 +5,7 @@ import { CopyOutlined, DownOutlined, EyeInvisibleOutlined, EyeOutlined } from '@
 
 import { NativeSelect } from '@/components/form/NativeSelect';
 import type { HostRecord } from '@/schemas/api/host';
-import { MixedAccountSchema, type MixedAccount } from '@/schemas/protocols/inbound/mixed';
+import type { MixedAccount } from '@/schemas/protocols/inbound/mixed';
 
 import { copyText } from './helpers';
 import { endpointLabel, mixedEndpoints, mixedLinks } from './mixedLinks';
@@ -97,11 +97,7 @@ export default function MixedProxyLinks({
   const endpoint = endpoints.find((ep) => endpointLabel(ep) === selected) ?? endpoints[0];
   const label = t('pages.inbounds.info.proxyEndpoint');
   const accounts =
-    settings.auth === 'password' && Array.isArray(settings.accounts)
-      ? settings.accounts.filter(
-          (account): account is MixedAccount => MixedAccountSchema.safeParse(account).success,
-        )
-      : [];
+    settings.auth === 'password' && Array.isArray(settings.accounts) ? settings.accounts : [];
   return (
     <>
       <div className="info-row mixed-link-row">
@@ -120,17 +116,22 @@ export default function MixedProxyLinks({
           )}
         </dd>
       </div>
-      {accounts.map((account, index) => (
-        <div key={index} className="info-row mixed-link-row">
-          <dt>
-            {t('username')} #{index + 1}
-          </dt>
-          <dd className="account-row">
-            <Credentials account={account} />
-            {endpoint && <CopyButtons links={mixedLinks(endpoint, account)} />}
-          </dd>
-        </div>
-      ))}
+      {accounts.map((account, index) => {
+        // Stored accounts can have empty credentials. Skip malformed rows in place
+        // so the remaining numbers still match the inbound editor.
+        if (typeof account?.user !== 'string' || typeof account?.pass !== 'string') return null;
+        return (
+          <div key={index} className="info-row mixed-link-row">
+            <dt>
+              {t('username')} #{index + 1}
+            </dt>
+            <dd className="account-row">
+              <Credentials account={account} />
+              {endpoint && <CopyButtons links={mixedLinks(endpoint, account)} />}
+            </dd>
+          </div>
+        );
+      })}
       {settings.auth === 'noauth' && endpoint && (
         <div className="info-row mixed-link-row">
           <dt>{t('copy')}</dt>
