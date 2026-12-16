@@ -41,15 +41,18 @@ browser** — the link is never sent over the network.
 In the outbound editor, open **JSON**, paste a proxy URL and choose **Import**.
 Review the server, credentials and tag under **Basics** before saving.
 
-| Example URL | Outbound | Default port |
-| --- | --- | --- |
-| `socks5://alice:example%40pass@proxy.example.com:1080#Office` | SOCKS | 1080 |
-| `socks5h://proxy.example.com` | SOCKS with **Target Strategy** set to `AsIs` | 1080 |
-| `http://proxy.example.com:8080` | HTTP | 80 |
+| Example URL | Outbound | Default port | Target Strategy |
+| --- | --- | --- | --- |
+| `socks5://alice:example%40pass@proxy.example.com:1080#Office` | SOCKS | 1080 | `ForceIP` |
+| `socks5h://proxy.example.com` | SOCKS | 1080 | `AsIs` |
+| `http://proxy.example.com:8080` | HTTP | 80 | Default |
 
-With `socks5h://`, Xray passes destination hostnames to the proxy for DNS
-resolution. If the client already resolved a name, the outbound receives an IP
-address. Omit the username and password for anonymous proxies. For authenticated
+With `socks5://`, Xray resolves destination hostnames before contacting the
+proxy. If resolution fails, the connection fails. With `socks5h://`, Xray
+passes destination hostnames to the proxy for resolution. If the client
+already supplied an IP address, both schemes use that address.
+
+Omit the username and password for anonymous proxies. For authenticated
 proxies, encode special characters in each field separately, such as `%40`
 for `@`. An optional `#Office` sets the tag. Use a proxy address without a
 path or query string.

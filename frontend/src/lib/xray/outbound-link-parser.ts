@@ -1115,8 +1115,9 @@ function parseProxyLink(link: string): Raw | null {
       : [];
     return {
       protocol: scheme === 'http' ? 'http' : 'socks',
-      // Forward a destination hostname if it reaches this outbound unresolved.
-      ...(scheme === 'socks5h' && { targetStrategy: 'AsIs' }),
+      // Xray's default forwards hostnames. Plain SOCKS5 must resolve locally
+      // without falling back to proxy DNS if the lookup fails.
+      ...(scheme !== 'http' && { targetStrategy: scheme === 'socks5' ? 'ForceIP' : 'AsIs' }),
       tag: decodeRemark(url),
       settings: { servers: [{ address, port, users }] },
     };

@@ -1180,12 +1180,12 @@ describe('parseOutboundLink — masque:// (v2rayNG form)', () => {
 
 describe('proxy URL outbound import', () => {
   it.each([
-    ['socks5', 'socks', 1080],
-    ['socks5h', 'socks', 1080],
-    ['http', 'http', 80],
+    ['socks5', 'socks', 1080, 'ForceIP'],
+    ['socks5h', 'socks', 1080, 'AsIs'],
+    ['http', 'http', 80, undefined],
   ] as const)(
     'round-trips %s through the form without changing credentials',
-    async (scheme, protocol, defaultPort) => {
+    async (scheme, protocol, defaultPort, targetStrategy) => {
       const link = scheme + '://a%40b:p%3A%23%2F%2520+%E2%9C%93@[2001:db8::1]:8080#My%20proxy';
       const parsed = await parseOutboundLink(link);
       const form = rawOutboundToFormValues(parsed!);
@@ -1196,8 +1196,10 @@ describe('proxy URL outbound import', () => {
       });
       const saved = formValuesToWirePayload(form);
       expect(saved.settings).toEqual(parsed!.settings);
-      expect(saved.targetStrategy).toBe(scheme === 'socks5h' ? 'AsIs' : undefined);
-      expect(await parseOutboundLink(' ' + scheme + '://localhost/ ')).toMatchObject({
+      expect(saved.targetStrategy).toBe(targetStrategy);
+      const anonymous = await parseOutboundLink(' ' + scheme + '://localhost/ ');
+      expect(anonymous?.targetStrategy).toBe(targetStrategy);
+      expect(anonymous).toMatchObject({
         protocol,
         tag: '',
         settings: { servers: [{ address: 'localhost', port: defaultPort, users: [] }] },

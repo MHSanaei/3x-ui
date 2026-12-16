@@ -36,6 +36,7 @@ function importProxy(scheme: 'socks5' | 'socks5h' | 'http'): StoryObj<typeof met
       await userEvent.click(dialog.getByRole('button', { name: 'Import' }));
       await waitFor(() => expect(dialog.getByDisplayValue('proxy.example.com')).toBeVisible());
       await expect(dialog.getByText(scheme === 'http' ? 'http' : 'socks')).toBeVisible();
+      if (scheme === 'socks5') await expect(dialog.getByText('ForceIP')).toBeVisible();
       if (scheme === 'socks5h') await expect(dialog.getByText('AsIs')).toBeVisible();
       for (const value of ['Office', '8080', 'alice', 'example@pass']) {
         await expect(dialog.getByDisplayValue(value)).toBeVisible();
