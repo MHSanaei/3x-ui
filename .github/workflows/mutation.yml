@@ -21,6 +21,12 @@ name: Mutation testing
 # a green job without a report, or without the exact no-mutants marker, fails. ERRORED
 # mutants are attributed by cause (limit / infra-kill / timeout / other) and reported
 # as a warning; no thresholds are set on survivors.
+#
+# The streaming log of a run must be created under $RUNNER_TEMP, never in the working
+# tree: gremlins detects a file written inside the Go module while the tests run
+# ("the tests wrote into the module") and falls back to one-mutant-at-a-time, which
+# roughly doubles the run time. The log is copied into the workspace only after
+# `gremlins unleash` has exited, for the guard and the artifact upload.
 on:
   schedule:
     - cron: "0 3 * * 1" # 03:00 UTC, weekly on Monday
@@ -79,8 +85,13 @@ jobs:
           if [ -n "$EXCLUDE" ]; then
             ARGS+=(-E "$EXCLUDE")
           fi
-          gremlins unleash "${ARGS[@]}" "$TARGET" 2>&1 | tee "gremlins-${{ matrix.name }}.log"
-          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          LOG_TMP="$RUNNER_TEMP/gremlins-${{ matrix.name }}.log"
+          set +e
+          gremlins unleash "${ARGS[@]}" "$TARGET" 2>&1 | tee "$LOG_TMP"
+          RC=${PIPESTATUS[0]}
+          set -e
+          cp "$LOG_TMP" "gremlins-${{ matrix.name }}.log"
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
       - name: Guard mutation report
         if: always()
         env:
@@ -137,8 +148,13 @@ jobs:
           set -o pipefail
           EXCLUDE="$(python3 scripts/mutation_buckets.py exclude .github/mutation/service-buckets.json ./internal/web/service/ "$BUCKET" --planned)"
           ARGS=(--test-selection --map-workers 4 --test-memory-limit 2G -o "$OUT" -E "$EXCLUDE")
-          gremlins unleash "${ARGS[@]}" ./internal/web/service/ 2>&1 | tee "gremlins-$BUCKET.log"
-          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          LOG_TMP="$RUNNER_TEMP/gremlins-$BUCKET.log"
+          set +e
+          gremlins unleash "${ARGS[@]}" ./internal/web/service/ 2>&1 | tee "$LOG_TMP"
+          RC=${PIPESTATUS[0]}
+          set -e
+          cp "$LOG_TMP" "gremlins-$BUCKET.log"
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
       - name: Guard mutation report
         if: always()
         env:
