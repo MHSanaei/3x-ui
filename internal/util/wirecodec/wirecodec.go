@@ -8,7 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
+	"mime"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -35,8 +39,12 @@ const (
 	MasterGuidHeader = "X-3x-Master-Guid"
 	// EncodingZstd is the Content-Encoding value for a zstd-compressed body.
 	EncodingZstd = "zstd"
+	// MediaTypeProtobuf is the Content-Type / Accept value for negotiated Protobuf bodies.
+	MediaTypeProtobuf = "application/x-protobuf"
 	// CapZstd is the capability token advertised in CapsHeader.
 	CapZstd = "zstd"
+	// CapProtobuf marks a node that accepts and emits negotiated Protobuf payloads.
+	CapProtobuf = "protobuf-v1"
 	// CapAmneziaWGKernel marks a node that honours an AmneziaWG inbound's
 	// kernelMode; an older node drops the flag and serves it embedded.
 	CapAmneziaWGKernel = "awg-kernel"
@@ -53,7 +61,7 @@ const (
 	CapConditionalReplicaRetire = "conditional-replica-retire-v1"
 	CapScopedInboundRemark      = "scoped-inbound-remark-v1"
 	// NodeCaps is the full CapsHeader value this build advertises.
-	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff
+	NodeCaps = CapZstd + "," + CapAmneziaWGKernel + "," + CapPreserveClientTraffic + "," + CapWireguardDevices + "," + CapTrafficSnapshot + "," + CapClientDeleteOutcome + "," + CapBoundClientDelete + "," + CapConditionalReplicaRetire + "," + CapScopedInboundRemark + "," + CapDepletionCutoff + "," + CapProtobuf
 
 	// MaxDeleteFenceEmails bounds a scoped reconcile proof on both peers.
 	MaxDeleteFenceEmails = 64
@@ -146,4 +154,36 @@ func Decompress(src []byte, maxOut int) ([]byte, error) {
 func Sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// IsProtobufMediaType reports whether header names application/x-protobuf.
+func IsProtobufMediaType(header string) bool {
+	if header == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(header)
+	return err == nil && strings.EqualFold(mediaType, MediaTypeProtobuf)
+}
+
+// AcceptsProtobuf reports whether an Accept header explicitly requests application/x-protobuf.
+// Wildcards like */* are rejected so browsers and legacy clients stay on JSON.
+func AcceptsProtobuf(accept string) bool {
+	for part := range strings.SplitSeq(accept, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		mediaType, params, err := mime.ParseMediaType(part)
+		if err != nil || !strings.EqualFold(mediaType, MediaTypeProtobuf) {
+			continue
+		}
+		if rawQ, hasQ := params["q"]; hasQ {
+			q, qerr := strconv.ParseFloat(strings.TrimSpace(rawQ), 64)
+			if qerr != nil || math.IsNaN(q) || q <= 0 || q > 1 {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

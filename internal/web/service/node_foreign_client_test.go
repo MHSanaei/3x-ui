@@ -424,6 +424,55 @@ func TestNodeSharedClientInAgreementIsNotRewritten(t *testing.T) {
 	}
 }
 
+// A node copy that differs from a shared client only by a blank subscription id disagrees
+// with the master: the merge keeps the issued id, but the node's entry must get it back.
+func TestNodeSharedClientWithBlankSubIDIsRewritten(t *testing.T) {
+	for name, subID := range map[string]string{
+		"blank":      `"subId":"",`,
+		"omitted":    ``,
+		"whitespace": `"subId":"  ",`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := initTrafficTestDB(t)
+			svc := &InboundService{}
+			seedNodeRow(t, db, &model.Node{Id: 1, Name: "n1", Address: "127.0.0.1", Port: 2096, ApiToken: "tok", Enable: true})
+
+			shared := `{"email":"shared@x","id":"11111111-1111-4111-8111-111111111111","subId":"shared-sub","comment":"vip","enable":true}`
+			seedMasterInbound(t, db, "master-in", 40001, shared)
+			nid := 1
+			nodeIb := &model.Inbound{
+				UserId: 1, Tag: "n1-in", Enable: true, Port: 41001, Protocol: model.VLESS, NodeID: &nid,
+				Settings: `{"clients":[` + shared + `]}`,
+			}
+			if err := db.Create(nodeIb).Error; err != nil {
+				t.Fatalf("create node inbound: %v", err)
+			}
+			clients, _ := svc.GetClients(nodeIb)
+			if err := (&ClientService{}).SyncInbound(db, nodeIb.Id, clients); err != nil {
+				t.Fatalf("attach node clients: %v", err)
+			}
+
+			reported := `{"clients":[{"email":"shared@x","id":"11111111-1111-4111-8111-111111111111",` +
+				subID + `"comment":"vip","enable":true}]}`
+			// The same snapshot twice: the second must not undo what the first restored.
+			for range 2 {
+				syncNodeWithSettings(t, svc, 1, "n1-in", reported, xray.ClientTraffic{Email: "shared@x", Enable: true})
+			}
+
+			if row := readClientRecord(t, db, "shared@x"); row.SubID != "shared-sub" {
+				t.Fatalf("the shared client lost its subId: %q", row.SubID)
+			}
+			wire, err := svc.GetClients(&model.Inbound{Settings: storedInboundSettings(t, db, "n1-in")})
+			if err != nil || len(wire) != 1 || wire[0].SubID != "shared-sub" {
+				t.Fatalf("the node entry kept a blank subId: %+v (err %v)", wire, err)
+			}
+			if !nodeHostsClient(t, db, "n1-in", "shared@x") || !nodeHostsClient(t, db, "master-in", "shared@x") {
+				t.Fatal("the shared client lost a membership")
+			}
+		})
+	}
+}
+
 // The refused emails are the node's choice, so the state that keeps their warning to one
 // line must not keep every name a node ever sent.
 func TestNodeRefusedClaimLogStateIsBounded(t *testing.T) {

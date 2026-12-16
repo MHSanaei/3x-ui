@@ -112,6 +112,7 @@ export default function HappSettingsContent({
                       options={[
                         { value: 'iran-bypass', label: t('pages.settings.subHappPresetIran') },
                         { value: 'china-direct', label: t('pages.settings.subHappPresetChina') },
+                        { value: 'russia-bypass', label: t('pages.settings.subHappPresetRussia') },
                         { value: 'global', label: t('pages.settings.subHappPresetGlobal') },
                         { value: 'lan-bypass', label: t('pages.settings.subHappPresetLocal') },
                         { value: 'off', label: t('pages.settings.subHappPresetOff') },

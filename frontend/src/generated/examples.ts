@@ -1353,6 +1353,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "ssMethod": "",
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
+    "tlsServerName": "",
     "tuicServer": null,
     "wgClientAllowedIPs": "",
     "wgDns": "",
@@ -1406,6 +1407,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "trafficResetDay": 0,
     "udpSupported": false,
     "up": 0
+  },
+  "InboundTagChangeCheck": {
+    "loopbackRefs": 1,
+    "reason": "",
+    "routingRefs": 2,
+    "unchanged": false,
+    "valid": true
   },
   "InboundTrafficSummary": {
     "down": 2097152,
@@ -1733,6 +1741,26 @@ export const EXAMPLES: Record<string, unknown> = {
     "xrayError": "",
     "xrayState": "running",
     "xrayVersion": "25.10.31"
+  },
+  "OpenVPNFinding": {
+    "capability": "",
+    "code": "",
+    "directive": "",
+    "line": 0
+  },
+  "OpenVPNPreflightReport": {
+    "entries": [
+      {
+        "capability": "",
+        "code": "",
+        "directive": "",
+        "line": 0
+      }
+    ],
+    "inspected": false,
+    "terminal": null,
+    "truncated": false,
+    "validated": false
   },
   "OutboundTraffics": {
     "down": 0,

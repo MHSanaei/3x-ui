@@ -3556,6 +3556,7 @@ func openDB(dbPath string, initialize bool, lease *MaintenanceLease, finish func
 				SlowThreshold:             time.Second,
 				LogLevel:                  logger.Info,
 				IgnoreRecordNotFoundError: true,
+				ParameterizedQueries:      true,
 				Colorful:                  true,
 			},
 		)

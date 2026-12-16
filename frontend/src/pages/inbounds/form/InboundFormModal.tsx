@@ -67,6 +67,7 @@ import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import './InboundFormModal.css';
 
 import { AdvancedAllEditor, AdvancedSliceEditor } from './advanced-editors';
+import InboundTagPreview from './InboundTagPreview';
 import { formatInboundIssue, formatInboundValidation } from './formatValidationError';
 import {
   AmneziawgFields,
@@ -265,6 +266,7 @@ export default function InboundFormModal({
   const savedInboundId = useRef<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<RealityScanResult | null>(null);
+  const [formSession, setFormSession] = useState(0);
   const [activeTab, setActiveTab] = useState('basic');
   const {
     fallbacks,
@@ -369,6 +371,8 @@ export default function InboundFormModal({
     nodeId: typeof wNodeId === 'number' ? wNodeId : null,
     setScanResult,
     setScanning,
+    open,
+    sessionKey: formSession,
   });
 
   const toggleSockopt = (on: boolean) => {
@@ -481,6 +485,7 @@ export default function InboundFormModal({
         ? withoutClients(rawInboundToFormValues(dbInbound))
         : buildAddModeValues();
     methods.reset(initial);
+    setFormSession((n) => n + 1);
     realityWatchDraft.current = null;
     savedInboundId.current = null;
     setScanResult(null);
@@ -735,6 +740,15 @@ export default function InboundFormModal({
       <FormField name="protocol" label={t('pages.inbounds.protocol')}>
         <NativeSelect id="protocol" disabled={mode === 'edit'} options={PROTOCOL_OPTIONS} />
       </FormField>
+
+      {open && mode === 'edit' && dbInbound && (
+        <>
+          <FormField name="tag" label={t('pages.inbounds.changeIdLabel')}>
+            <Input />
+          </FormField>
+          <InboundTagPreview inboundId={dbInbound.id} originalTag={dbInbound.tag} tag={wTag} />
+        </>
+      )}
 
       <FormField
         name="listen"

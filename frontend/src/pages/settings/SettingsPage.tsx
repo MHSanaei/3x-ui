@@ -20,6 +20,7 @@ import { HttpUtil, PromiseUtil } from '@/utils';
 import { setMessageInstance } from '@/utils/messageBus';
 import { useTheme } from '@/hooks/useTheme';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { useUnsavedChangesGuard } from '@/hooks/useUnsavedChangesGuard';
 import { useAllSettings } from '@/api/queries/useAllSettings';
 import { AllSettingSchema } from '@/schemas/setting';
 import { PanelRestartSchema } from '@/generated/zod';
@@ -78,6 +79,9 @@ export default function SettingsPage() {
     saveAll,
     savePayload,
   } = useAllSettings();
+  const { modalHolder: unsavedModalHolder, confirmLeave } = useUnsavedChangesGuard({
+    dirty: !saveDisabled,
+  });
 
   const [alertVisible, setAlertVisible] = useState(true);
   const location = useLocation();
@@ -175,6 +179,7 @@ export default function SettingsPage() {
             allSetting={allSetting}
             updateSetting={updateSetting}
             saveSetting={savePayload}
+            confirmLeave={confirmLeave}
           />
         );
       case 'telegram':
@@ -200,14 +205,15 @@ export default function SettingsPage() {
       default:
         return <GeneralTab allSetting={allSetting} updateSetting={updateSetting} />;
     }
-  }, [activeSlug, allSetting, updateSetting, savePayload, saveDisabled]);
+  }, [activeSlug, allSetting, updateSetting, savePayload, saveDisabled, confirmLeave]);
 
   return (
     <ConfigProvider theme={antdThemeConfig}>
       {messageContextHolder}
       {modalContextHolder}
+      {unsavedModalHolder}
       <Layout className={pageClass}>
-        <AppSidebar />
+        <AppSidebar confirmLeave={confirmLeave} />
 
         <Layout className="content-shell">
           <Layout.Content id="content-layout" className="content-area">

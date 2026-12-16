@@ -223,8 +223,11 @@ type process struct {
 	logWriter             *LogWriter
 	exitErr               error
 	startTime             time.Time
-
-	intentionalStop atomic.Bool
+	intentionalStop       atomic.Bool
+	retired               atomic.Bool
+	retireMu              sync.Mutex
+	nextRetireID          uint64
+	retireHooks           map[uint64]func()
 }
 
 // OnlineAPISupport describes whether the running Xray core implements the
@@ -306,6 +309,87 @@ func (p *process) IsRunning() bool {
 		}
 	}
 	return true
+}
+
+// Done returns the channel closed after cmd.Wait reaps the child, or nil if unstarted.
+func (p *process) Done() <-chan struct{} {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	done := p.done
+	p.mu.RUnlock()
+	return done
+}
+
+// PID returns the launched OS process ID, or 0 before start.
+func (p *process) PID() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	pid := p.pid
+	p.mu.RUnlock()
+	return pid
+}
+
+// Retired reports whether this process has been retired from serving new RPCs.
+func (p *process) Retired() bool {
+	if p == nil {
+		return true
+	}
+	return p.retired.Load()
+}
+
+// Retire marks this process retired and runs any registered transport cleanup hooks once.
+func (p *process) Retire() {
+	if p == nil {
+		return
+	}
+	p.retired.Store(true)
+	p.retireMu.Lock()
+	hooks := p.retireHooks
+	p.retireHooks = nil
+	p.retireMu.Unlock()
+	for _, fn := range hooks {
+		fn()
+	}
+}
+
+// OnRetire registers fn to run when this process retires and returns an unregister function.
+func (p *process) OnRetire(fn func()) func() {
+	if p == nil || fn == nil {
+		return func() {}
+	}
+	p.retireMu.Lock()
+	if p.retired.Load() {
+		p.retireMu.Unlock()
+		fn()
+		return func() {}
+	}
+	if p.retireHooks == nil {
+		p.retireHooks = make(map[uint64]func())
+	}
+	id := p.nextRetireID
+	p.nextRetireID++
+	p.retireHooks[id] = fn
+	p.retireMu.Unlock()
+	return func() {
+		p.retireMu.Lock()
+		delete(p.retireHooks, id)
+		p.retireMu.Unlock()
+	}
+}
+
+// RetireHookCount reports active retire subscriptions for leak verification in tests.
+func (p *process) RetireHookCount() int {
+	if p == nil {
+		return 0
+	}
+	p.retireMu.Lock()
+	n := len(p.retireHooks)
+	p.retireMu.Unlock()
+	return n
 }
 
 // CheckStartup observes the child for a short startup window. It detects early
@@ -555,7 +639,7 @@ func (p *Process) editInbounds(edit func([]InboundConfig) []InboundConfig) {
 // keeping it in step after a hot apply (Start only writes it on a cold start).
 func (p *Process) PersistConfig() error {
 	p.mu.RLock()
-	data, err := json.MarshalIndent(p.config, "", "  ")
+	data, err := json.MarshalIndent(p.config.Redacted(), "", "  ")
 	path := p.configPath
 	p.mu.RUnlock()
 	if err != nil {
@@ -1090,6 +1174,20 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
+	defer cancel()
+	if cfg.OpenVPN != nil {
+		cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", "stdin:")
+		cmd.Stdin = bytes.NewReader(data)
+		if !diagnostics {
+			return cmd.Run()
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(cfg.OpenVPN.SanitizeOutput(out)))
+		}
+		return nil
+	}
 	// CreateTemp creates the file as 0600; the config holds client credentials.
 	file, err := os.CreateTemp(filepath.Dir(binaryPath), ".config-check-*.json")
 	if err != nil {
@@ -1103,8 +1201,6 @@ func checkConfig(binaryPath string, cfg *Config, diagnostics bool) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), xrayCheckTimeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, binaryPath, "run", "-test", "-c", file.Name())
 	if !diagnostics {
 		return cmd.Run()
@@ -1172,10 +1268,25 @@ func (p *process) StartFenced(fence func(launch func() error) error) (err error)
 		configPath = p.configPath
 	}
 	launch := func() error {
-		if err := writeFileAtomic(configPath, data, 0o600); err != nil {
-			return common.NewErrorf("Failed to write configuration file: %v", err)
+		argument := configPath
+		snapshot := data
+		if p.config.OpenVPN != nil {
+			var err error
+			snapshot, err = json.MarshalIndent(p.config.Redacted(), "", "  ")
+			if err != nil {
+				return err
+			}
+			argument = "stdin:"
 		}
-		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", configPath)
+		if p.config.OpenVPN == nil || p.managed {
+			if err := writeFileAtomic(configPath, snapshot, 0o600); err != nil {
+				return common.NewErrorf("Failed to write configuration file: %v", err)
+			}
+		}
+		cmd := exec.CommandContext(context.Background(), GetBinaryPath(), "-c", argument)
+		if argument == "stdin:" {
+			cmd.Stdin = bytes.NewReader(data)
+		}
 		cmd.Stdout = p.logWriter
 		cmd.Stderr = p.logWriter
 		return p.startCommand(cmd)
@@ -1270,7 +1381,10 @@ func (p *process) setExitErr(err error) {
 }
 
 func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
-	defer close(done)
+	defer func() {
+		p.Retire()
+		close(done)
+	}()
 
 	err := cmd.Wait()
 	p.mu.Lock()
@@ -1310,6 +1424,7 @@ func (p *process) waitForCommand(cmd *exec.Cmd, done chan struct{}) {
 // Stop terminates the running Xray process.
 func (p *process) Stop() error {
 	if !p.IsRunning() {
+		p.Retire()
 		return ErrXrayNotRunning
 	}
 	p.intentionalStop.Store(true)
@@ -1320,6 +1435,7 @@ func (p *process) Stop() error {
 	cmd := p.cmd
 	p.mu.RUnlock()
 	if cmd == nil || cmd.Process == nil {
+		p.Retire()
 		return ErrXrayNotRunning
 	}
 
@@ -1337,17 +1453,26 @@ func (p *process) Stop() error {
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}
-		return p.waitForExit(xrayForceStopTimeout)
+		err := p.waitForExit(xrayForceStopTimeout)
+		if err == nil {
+			p.Retire()
+		}
+		return err
 	}
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
-			return p.waitForExit(xrayForceStopTimeout)
+			err = p.waitForExit(xrayForceStopTimeout)
+			if err == nil {
+				p.Retire()
+			}
+			return err
 		}
 		return err
 	}
 
 	if err := p.waitForExit(xrayGracefulStopTimeout); err == nil {
+		p.Retire()
 		return nil
 	}
 
@@ -1355,7 +1480,11 @@ func (p *process) Stop() error {
 	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
-	return p.waitForExit(xrayForceStopTimeout)
+	err := p.waitForExit(xrayForceStopTimeout)
+	if err == nil {
+		p.Retire()
+	}
+	return err
 }
 
 func (p *process) waitForExit(timeout time.Duration) error {

@@ -3,6 +3,7 @@
 package job
 
 import (
+	"errors"
 	"math/rand/v2"
 	"time"
 
@@ -36,6 +37,7 @@ const (
 // Run confirms the core is down before restarting it. A short-lived child
 // does not reset the retry delay.
 func (j *CheckXrayRunningJob) Run() {
+	j.xrayService.ReapUnreapedXray()
 	j.check(time.Now, j.xrayService.DidXrayCrash(), func() error {
 		return j.xrayService.RestartXrayFrom(false, service.XrayOriginWatchdog)
 	})
@@ -59,11 +61,16 @@ func (j *CheckXrayRunningJob) check(now func() time.Time, crashed bool, restart 
 	}
 	err := restart()
 	j.checkTime = 0
+	if retryAt, ok := service.XrayPreBuildDeferral(err); ok {
+		// Follow the shared pre-build deadline without stacking a second exponential timer.
+		j.nextAttempt = retryAt
+		return
+	}
 	base := time.Second << min(j.failedAttempts+1, 6)
 	delay := min(base+rand.N(time.Second), xrayWatchdogMaxDelay)
 	j.failedAttempts = min(j.failedAttempts+1, 6)
 	j.nextAttempt = now().Add(delay)
-	if err != nil {
+	if err != nil && !errors.Is(err, service.ErrXrayCandidateDeferred) {
 		logger.Error("Restart xray failed:", err)
 	}
 }

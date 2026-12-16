@@ -634,6 +634,20 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
     case 'amneziawg':
       typed = { protocol: 'amneziawg', settings: amneziawgFromWire(settings) };
       break;
+    case 'openvpn':
+      typed = {
+        protocol: 'openvpn',
+        settings: {
+          profile: asString(settings.profile),
+          username: asString(settings.username),
+          password: asString(settings.password),
+          disabled: settings.disabled === true,
+          ...(settings.profileMode !== undefined && {
+            profileMode: asString(settings.profileMode),
+          }),
+        },
+      };
+      break;
     case 'hysteria':
       typed = { protocol: 'hysteria', settings: hysteriaFromWire(settings) };
       break;
@@ -971,6 +985,14 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     case 'amneziawg':
       settings = amneziawgToWire(values.settings);
       break;
+    case 'openvpn': {
+      const { profileMode, ...settings } = values.settings;
+      return {
+        tag: values.tag,
+        protocol: values.protocol,
+        settings: { ...settings, ...(profileMode && { profileMode }) },
+      };
+    }
     case 'hysteria':
       settings = hysteriaToWire(values.settings);
       break;

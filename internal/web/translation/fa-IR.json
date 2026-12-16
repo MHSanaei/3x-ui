@@ -137,7 +137,6 @@
   },
   "pages": {
     "login": {
-      "hello": "سلام",
       "title": "خوش‌آمدید",
       "loginAgain": "مدت زمان استفاده به‌اتمام‌رسیده، لطفا دوباره وارد شوید",
       "toasts": {
@@ -436,6 +435,7 @@
       "export": "استخراج لینک‌ها",
       "clone": "شبیه‌سازی",
       "resetAllTraffic": "ریست ترافیک کل ورودی‌ها",
+      "resetSortOrder": "بازنشانی ترتیب به پیش‌فرض پنل",
       "resetAllTrafficTitle": "ریست ترافیک کل ورودی‌ها",
       "resetAllTrafficContent": "آیا مطمئن به ریست ترافیک تمام ورودی‌ها هستید؟",
       "email": "ایمیل",
@@ -852,6 +852,18 @@
         "peerNumberConfig": "پیکربندی Peer {n}"
       },
       "sniffingDestOverride": "بازنویسی مقصد",
+      "changeIdLabel": "شناسه ورودی (tag)",
+      "changeIdDesc": "فقط اطلاع‌رسانی: تنها ارجاعات قالب محلی پنل برای شناسه فعلی بررسی می‌شود (تگ نودهای ریموت بررسی نمی‌شود). ذخیره از مسیر عادی ویرایشگر انجام می‌شود و به این پیش‌نمایش وابسته نیست.",
+      "changeIdRenameWarning": "تغییر شناسه ورودی اتمیک نیست: ممکن است ترافیک فعال قطع شود، محاسبه ترافیک ورودی تحت تأثیر قرار گیرد، شناسه تکراری هنگام ذخیره با شناسه خودکار جایگزین شود و بازنویسی ارجاعات مسیریابی/لوپ‌بک ناموفق بماند. تگ نودهای ریموت بررسی نمی‌شود؛ از تغییر نام هنگام ترافیک فعال خودداری کنید.",
+      "changeIdValid": "شناسه جدید روی این پنل در دسترس به نظر می‌رسد.",
+      "changeIdUnchanged": "شناسه تغییری نکرده است.",
+      "changeIdAuto": "برای تولید خودکار شناسه هنگام ذخیره، خالی بگذارید.",
+      "changeIdInvalid": "شناسه جدید ممکن است قابل استفاده نباشد: {reason}.",
+      "changeIdRoutingRefs": "{count} قانون مسیریابی محلی در حال حاضر به این شناسه اشاره دارد.",
+      "changeIdLoopbackRefs": "{count} خروجی لوپ‌بک محلی در حال حاضر به این شناسه اشاره دارد.",
+      "changeIdReasonTooLong": "بیش از {max} بایت UTF-8 است",
+      "changeIdReasonInUse": "قبلاً توسط ورودی دیگری یا قالب Xray استفاده شده است",
+      "changeIdCheckFailed": "بررسی شناسه جدید ممکن نشد: {reason}",
       "advancedTitle": "تنظیمات پیشرفته",
       "realityWatch": {
         "title": "زنده نگه داشتن REALITY",
@@ -1916,6 +1928,7 @@
       "subHappPerAppListDesc": "نام بسته برنامه‌های اندروید برای شامل یا مستثنی کردن، جدا شده با کاما (مانند org.telegram.messenger).",
       "subHappPresetIran": "دور زدن سایت‌های ایران (Iran Bypass)",
       "subHappPresetChina": "اتصال مستقیم چین (Bypass-CN)",
+      "subHappPresetRussia": "دور زدن سایت‌های روسیه (Russia Bypass)",
       "subHappIncludeAdblock": "افزودن AdBlock",
       "subHappApplyPreset": "اعمال الگو",
       "subHappPresetGlobal": "پراکسی کل ترافیک (Global)",
@@ -2105,6 +2118,43 @@
       "wechatEventsDesc": "رویدادهای ارسال اعلان و آستانه هشدار را انتخاب کنید."
     },
     "xray": {
+      "openvpnImport": {
+        "menu": "OpenVPN",
+        "mode": "سازگاری پروفایل",
+        "generic": "عمومی",
+        "express": "پیکربندی دستی ExpressVPN",
+        "boundary": "ExpressVPN را فقط برای فایل UDP دستی و معتبر انتخاب کنید. اسکریپت، فایل خارجی، تضعیف احراز هویت سرور و فشرده‌سازی مسدود هستند.",
+        "check": "بررسی پروفایل",
+        "valid": "پروفایل تأیید شد",
+        "invalid": "اعتبارسنجی پروفایل ناموفق بود",
+        "inspected": "دستورهای خواندنی بررسی شدند.",
+        "incomplete": "بررسی دستورها کامل نشد.",
+        "truncated": "گزارش حداکثر ۲۵۶ دستور را نشان می‌دهد.",
+        "requestFailed": "بررسی پروفایل انجام نشد.",
+        "line": "خط {count}",
+        "review": "این دستور یا داده‌های درون‌خطی لازم را در خروجی ارائه‌دهنده بررسی کنید.",
+        "ignored": "گزینهٔ راهنما نادیده گرفته شد. تونل آن را اعمال نمی‌کند.",
+        "credentials": "نام کاربری و گذرواژهٔ جداگانهٔ OpenVPN را وارد کنید.",
+        "chooseMode": "یک حالت سازگاری پشتیبانی‌شده انتخاب کنید.",
+        "useExpress": "برای فایل UDP دستی و معتبر ExpressVPN، حالت پیکربندی دستی ExpressVPN را انتخاب و دوباره بررسی کنید.",
+        "replace": "پروفایل OpenVPN و اطلاعات ورود آن جایگزین شوند؟",
+        "rejected": "رد شد",
+        "policyDisabled": "مسدود به‌دلیل سیاست"
+      },
+      "openvpnInput": "ورودی پروفایل",
+      "openvpnPaste": "چسباندن پروفایل",
+      "openvpnUpload": "وارد کردن فایل .ovpn",
+      "openvpnChooseFile": "فایل .ovpn را انتخاب کنید یا اینجا بکشید",
+      "openvpnProfile": "پروفایل OpenVPN",
+      "openvpnInvalidProfile": "پروفایل نامعتبر است. فایل غیرخالی .ovpn با کدگذاری UTF-8 و حداکثر ۱۲۸ کیبی‌بایت وارد کنید.",
+      "openvpnInvalidCredentials": "هر دو فیلد معتبر را وارد کنید یا هر دو را پاک کنید.",
+      "openvpnDisabled": "غیرفعال",
+      "openvpnNotApplied": "اعمال نشده",
+      "openvpnConnecting": "در حال اتصال",
+      "openvpnConnected": "متصل",
+      "openvpnReconnecting": "در حال اتصال مجدد",
+      "openvpnError": "خطای تونل",
+      "openvpnReconnect": "اتصال مجدد OpenVPN",
       "save": "ذخیره",
       "restartSuccess": "Xray با موفقیت راه‌اندازی مجدد شد",
       "stopSuccess": "Xray با موفقیت متوقف شد",
@@ -2290,6 +2340,7 @@
         "serverNamePlaceholder": "نام سرور",
         "verifyPeerName": "تایید نام Peer",
         "pinnedSha256": "SHA256 پین‌شده",
+        "pinnedSha256Invalid": "هر پین باید یک SHA-256 هگز ۶۴ کاراکتری باشد (دونقطه مجاز است) و با کاما جدا شود.",
         "useSystemCA": "استفاده از CA سیستم",
         "shortId": "Short ID",
         "sockopts": "Sockopts",
@@ -2312,6 +2363,9 @@
         "targetStrategy": "استراتژی مقصد",
         "modeRealDelay": "تأخیر واقعی",
         "testModeTooltip": "TCP: فقط dial سریع. HTTP: درخواست کامل از طریق xray. تأخیر واقعی: کل زمان همراه با برقراری اتصال.",
+        "bulkDelete": "حذف انتخاب‌شده‌ها",
+        "bulkDeleteTitle": "{count} خروجی حذف شود؟",
+        "bulkDeleteStale": "فهرست خروجی‌ها تغییر کرد. انتخاب را بررسی و دوباره تأیید کنید.",
         "testAll": "تست همه",
         "httpStatus": "وضعیت HTTP",
         "breakdownConnect": "اتصال پروکسی",
@@ -2381,7 +2435,15 @@
         "outboundUpdated": "خروجی PIA به‌روز شد",
         "addedServers": "سرورهای افزوده‌شده",
         "alreadyAdded": "این سرور از قبل در فهرست خروجی است. برای تمدید کلید {reset} را بزنید.",
-        "provisionFailed": "ساخت خروجی PIA ممکن نشد. دوباره تلاش کنید."
+        "provisionFailed": "ساخت خروجی PIA ممکن نشد. دوباره تلاش کنید.",
+        "renewalNotice": "توکن‌های مدیریتی PIA پس از ۲۴ ساعت منقضی می‌شوند. ورود به‌صورت پیش‌فرض فقط توکن را ذخیره می‌کند؛ برای ذخیره رمزگذاری‌شده گذرواژه (نیازمند NODE_TOKEN_ENCRYPTION) گزینه زیر را فعال کنید و هر زمان خواستید بدون خروج آن را پاک کنید.",
+        "enableAutoRenew": "ذخیره گذرواژه (رمزگذاری‌شده) برای تمدید خودکار توکن",
+        "automaticRenewal": "تمدید خودکار",
+        "renewalEnabled": "فعال (اطلاعات ورود رمزگذاری‌شده)",
+        "renewalDisabled": "غیرفعال (برای فعال‌سازی با تیک تمدید خودکار دوباره وارد شوید)",
+        "renewalUnavailable": "در دسترس نیست (NODE_TOKEN_ENCRYPTION را روی سرور فعال کنید)",
+        "disableRenewal": "غیرفعال کردن تمدید خودکار",
+        "clearSavedCredentials": "پاک کردن اطلاعات ورود ذخیره‌شده PIA"
       },
       "tabBalancerSettings": "تنظیمات بالانسر",
       "tabObservatory": "رصدخانه",
@@ -2710,7 +2772,8 @@
         "allowInsecure": "رد کردن بررسی گواهی TLS (allowInsecure / skip-cert-verify).",
         "vlessRoute": "یک مقدار مسیر VLESS (0 تا 65535) که در UUID جاسازی می‌شود، مثلاً 443. برای هیچ‌کدام خالی بگذارید.",
         "mihomoX25519": "فقط Mihomo: دست‌دهی REALITY با X25519 ساده و بدون ML-KEM (support-x25519mlkem768: false). برای سرورهایی با Xray-core قدیمی‌تر از 26.9.8 که به ML-KEM نیاز ندارند.",
-        "remark": "یک برچسب ساده برای این میزبان. برای درج آن در نام کانفیگ‌ها از {{HOST}} در قالب نام (Remark Template) استفاده کنید."
+        "remark": "یک برچسب ساده برای این میزبان. برای درج آن در نام کانفیگ‌ها از {{HOST}} در قالب نام (Remark Template) استفاده کنید.",
+        "pinFetchUnavailable": "دریافت خودکار نیازمند یک مقصد واحد و بدون ابهام TCP/TLS است و تنها گواهی leaf ارائه‌شده را بدون تأیید هویت در تمام مسیرهای کلاینت/CDN مشاهده می‌کند. ورود دستی همچنان فعال است."
       },
       "remarkVars": {
         "title": "متغیرهای قالب",
@@ -2762,7 +2825,9 @@
         "badTag": "برچسب نامعتبر",
         "badVlessRoute": "یک عدد بین 0 تا 65535 وارد کنید"
       },
-      "dragToReorder": "برای تغییر ترتیب {name} بکشید"
+      "dragToReorder": "برای تغییر ترتیب {name} بکشید",
+      "dialerProxyPlaceholder": "تگ Outbound سمت کلاینت را وارد کنید",
+      "dialerProxyHint": "تگ دقیق Outbound را همان‌طور که در پیکربندی نهایی کلاینت آمده وارد کنید. پنل این Outbound را ایجاد یا اعتبارسنجی نمی‌کند. برای حذف مقدار، فیلد را خالی بگذارید. برخی قالب‌های اشتراک یا پروتکل‌ها ممکن است این گزینه را منتقل نکنند."
     },
     "sponsors": {
       "title": "اسپانسرها",
@@ -3153,5 +3218,10 @@
       "trafficRemaining": "ترافیک باقی‌مانده 3x-ui",
       "trafficQuotaUnset": "سهمیه تنظیم نشده است"
     }
+  },
+  "unsavedChanges": {
+    "title": "تغییرات ذخیره‌نشده",
+    "discardMessage": "تغییرات ذخیره‌نشده دارید. آیا از این صفحه خارج می‌شوید و آن‌ها را نادیده می‌گیرید؟",
+    "leave": "خروج"
   }
 }

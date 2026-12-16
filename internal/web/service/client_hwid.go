@@ -250,6 +250,17 @@ func trackUnlimitedHwid(db *gorm.DB, subID string, req HwidRequest) bool {
 	return !limited
 }
 
+// HwidLimitActiveForSubID is SELECT-only and shares the gate's limit query: true
+// means EnforceHwidForSubID hands this subscription to registered devices only.
+func (s *ClientService) HwidLimitActiveForSubID(subID string) (bool, error) {
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return false, nil
+	}
+	limit, err := effectiveHwidLimitForSubID(database.GetDB(), subID)
+	return limit > 0, err
+}
+
 // HwidSlotStatusForSubID is SELECT-only: it must never write client_hwids or
 // last_seen. It shares the gate's limit query, so limit == limit enforced.
 func (s *ClientService) HwidSlotStatusForSubID(subID string) (status HwidSlotStatus, found bool, err error) {

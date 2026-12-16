@@ -1,3 +1,7 @@
+.clients-page .ant-table-tbody > tr > td.client-actions-cell {
+  padding-inline: 4px;
+}
+
 .clients-page .ant-pagination-options-size-changer,
 .clients-page .ant-pagination-options-size-changer .ant-select-selector {
   min-width: 100px;
@@ -291,14 +295,13 @@
   gap: 10px;
 }
 
-.row-action-trigger {
+.client-card .row-action-trigger {
   font-size: 18px;
-  cursor: pointer;
   opacity: 0.75;
   transition: opacity 120ms ease;
 }
 
-.row-action-trigger:hover {
+.client-card .row-action-trigger:hover {
   opacity: 1;
 }
 
