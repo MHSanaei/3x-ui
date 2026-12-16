@@ -254,6 +254,27 @@ func TestMetadataForSubRequestSkipsUnnecessaryClientLookups(t *testing.T) {
 			t.Fatalf("HappFallbackURL = %q, want path+query contextual escaping", metadata.HappFallbackURL)
 		}
 	})
+
+	t.Run("skips DB for static legacy single-label and Unicode IDN URLs", func(t *testing.T) {
+		a := &SUBController{
+			happConfig: HappConfig{
+				AutoDetect:  true,
+				NewUrl:      "https://sub-internal:8443/sub/fixed",
+				FallbackUrl: "https://пример.рф/sub/fixed",
+			},
+		}
+		metadata := a.metadataForSubRequestForClient(func() *SubService {
+			t.Fatal("metadataForSubRequestForClient hit DB for static legacy migration URLs")
+			return nil
+		}, "sub-123", "", true)
+
+		if metadata.HappNewURL != "https://sub-internal:8443/sub/fixed" {
+			t.Fatalf("HappNewURL = %q, want single-label internal URL", metadata.HappNewURL)
+		}
+		if metadata.HappFallbackURL != "https://xn--e1afmkfd.xn--p1ai/sub/fixed" {
+			t.Fatalf("HappFallbackURL = %q, want Punycode-normalized IDN URL", metadata.HappFallbackURL)
+		}
+	})
 }
 
 func TestRenderHappMigrationURLContextualEscapingAndValidation(t *testing.T) {
