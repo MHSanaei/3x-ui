@@ -129,7 +129,8 @@ func EnsureHappMigrationURLScheme(raw string) (string, error) {
 				return "", newHappURLError("invalid_host", "must enclose IPv6 host in brackets")
 			}
 			prefix := strings.ToLower(beforeSep[:colon])
-			if _, reserved := reservedOpaqueSchemes[prefix]; reserved || !validDecimalPort(afterColon) {
+			_, portOK := normalizeDecimalPort(afterColon)
+			if _, reserved := reservedOpaqueSchemes[prefix]; reserved || !portOK {
 				return "", newHappURLError("invalid_scheme", "must use http:// or https:// scheme")
 			}
 		}
@@ -264,8 +265,9 @@ func normalizeHappMigrationAuthority(rawAuth string) (string, error) {
 			if !strings.HasPrefix(rem, ":") {
 				return "", newHappURLError("invalid_host", "must include a valid IPv6 host")
 			}
-			port = rem[1:]
-			if !validDecimalPort(port) {
+			var ok bool
+			port, ok = normalizeDecimalPort(rem[1:])
+			if !ok {
 				return "", newHappURLError("invalid_port", "must include a valid port")
 			}
 		}
@@ -286,9 +288,14 @@ func normalizeHappMigrationAuthority(rawAuth string) (string, error) {
 	switch strings.Count(rawAuth, ":") {
 	case 0:
 	case 1:
+		var rawPort string
 		var ok bool
-		rawHost, port, ok = strings.Cut(rawAuth, ":")
-		if !ok || !validDecimalPort(port) {
+		rawHost, rawPort, ok = strings.Cut(rawAuth, ":")
+		if !ok {
+			return "", newHappURLError("invalid_port", "must include a valid port")
+		}
+		port, ok = normalizeDecimalPort(rawPort)
+		if !ok {
 			return "", newHappURLError("invalid_port", "must include a valid port")
 		}
 	default:
@@ -308,11 +315,15 @@ func normalizeHappMigrationAuthority(rawAuth string) (string, error) {
 		if err != nil {
 			return "", newHappURLError("invalid_host", "must include a valid host")
 		}
-		host := strings.TrimSuffix(strings.ToLower(ascii), ".")
+		host, hasTrailingDot := strings.CutSuffix(strings.ToLower(ascii), ".")
 		if !isValidMigrationASCIIHostname(host) {
 			return "", newHappURLError("invalid_host", "must include a valid host")
 		}
-		normalizedHost = host
+		if hasTrailingDot {
+			normalizedHost = host + "."
+		} else {
+			normalizedHost = host
+		}
 	}
 	if port != "" {
 		return normalizedHost + ":" + port, nil
@@ -341,9 +352,20 @@ func isHexDigit(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-func validDecimalPort(port string) bool {
-	p, err := strconv.Atoi(port)
-	return err == nil && p >= 1 && p <= math.MaxUint16 && strconv.Itoa(p) == port
+func normalizeDecimalPort(port string) (string, bool) {
+	if port == "" {
+		return "", false
+	}
+	for i := range len(port) {
+		if port[i] < '0' || port[i] > '9' {
+			return "", false
+		}
+	}
+	p, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || p < 1 || p > math.MaxUint16 {
+		return "", false
+	}
+	return strconv.FormatUint(p, 10), true
 }
 
 func escapeNonASCII(s string) string {
@@ -392,8 +414,16 @@ func hasASCIILetter(s string) bool {
 	return false
 }
 
-func isHexIPv4Label(label string) bool {
-	if len(label) <= 2 || !strings.HasPrefix(label, "0x") {
+// endsInWHATWGNumber matches WHATWG URL "ends in a number" semantics on the
+// final DNS label (all non-letter/digits, or "0x" plus zero or more hex digits).
+func endsInWHATWGNumber(label string) bool {
+	if label == "" {
+		return false
+	}
+	if !hasASCIILetter(label) {
+		return true
+	}
+	if !strings.HasPrefix(label, "0x") {
 		return false
 	}
 	for i := 2; i < len(label); i++ {
@@ -405,7 +435,7 @@ func isHexIPv4Label(label string) bool {
 }
 
 // isValidMigrationASCIIHostname allows valid single-label internal DNS hostnames,
-// localhost, multi-label DNS names, and Punycode labels while rejecting numeric-only TLDs.
+// localhost, multi-label DNS names, and Punycode while blocking WHATWG IPv4 forms.
 func isValidMigrationASCIIHostname(host string) bool {
 	if len(host) == 0 || len(host) > 253 {
 		return false
@@ -416,14 +446,7 @@ func isValidMigrationASCIIHostname(host string) bool {
 			return false
 		}
 	}
-	last := labels[len(labels)-1]
-	if !hasASCIILetter(last) {
-		return false
-	}
-	if len(labels) == 1 && isHexIPv4Label(last) {
-		return false
-	}
-	return true
+	return !endsInWHATWGNumber(labels[len(labels)-1])
 }
 
 // isValidPublicDNSDomain enforces the stricter public bare-domain policy for New-Domain.
@@ -441,5 +464,5 @@ func isValidPublicDNSDomain(domain string) bool {
 		}
 	}
 	tld := labels[len(labels)-1]
-	return len(tld) >= 2 && hasASCIILetter(tld)
+	return len(tld) >= 2 && !endsInWHATWGNumber(tld)
 }

@@ -101,6 +101,20 @@ func TestHappUpgradeLegacyMigrationURLsEndToEnd(t *testing.T) {
 			saveUnrelated: true,
 		},
 		{
+			name:          "absolute single-label DNS hostname preserves trailing root dot",
+			legacyValue:   "https://router./sub/fixed",
+			wantHeader:    "https://router./sub/fixed",
+			wantAfterSave: "https://router./sub/fixed",
+			saveUnrelated: true,
+		},
+		{
+			name:          "leading-zero decimal port normalized on emission",
+			legacyValue:   "https://legacy.example.com:0443/sub/fixed",
+			wantHeader:    "https://legacy.example.com:443/sub/fixed",
+			wantAfterSave: "https://legacy.example.com:0443/sub/fixed",
+			saveUnrelated: true,
+		},
+		{
 			name:          "localhost with port",
 			legacyValue:   "http://localhost:2096/sub/fixed",
 			wantHeader:    "http://localhost:2096/sub/fixed",
@@ -160,11 +174,13 @@ func TestHappUpgradeLegacyMigrationURLsEndToEnd(t *testing.T) {
 		},
 	}
 
-	for _, hdr := range headers {
-		for _, tc := range cases {
+	for hi, hdr := range headers {
+		for ci, tc := range cases {
 			t.Run(hdr.headerName+"/"+tc.name, func(t *testing.T) {
 				initSubDB(t)
-				seedInfoEndpointSub(t, "upg-sub", "upgrade@example.com")
+				subID := fmt.Sprintf("upg-sub-%d-%d", hi, ci)
+				email := fmt.Sprintf("upgrade-%d-%d@example.com", hi, ci)
+				seedInfoEndpointSub(t, subID, email)
 				seedLegacySettingRow(t, "subHappAutoDetect", "true")
 				seedLegacySettingRow(t, "subJsonEnable", "true")
 				seedLegacySettingRow(t, "subClashEnable", "true")
@@ -181,7 +197,7 @@ func TestHappUpgradeLegacyMigrationURLsEndToEnd(t *testing.T) {
 
 				jsonPath, _ := settingSvc.GetSubJsonPath()
 				clashPath, _ := settingSvc.GetSubClashPath()
-				for _, path := range []string{subPath + "upg-sub", jsonPath + "upg-sub", clashPath + "upg-sub"} {
+				for _, path := range []string{subPath + subID, jsonPath + subID, clashPath + subID} {
 					resp := requestSubHeaders(router, path, "Happ/3.22.0 (Android)")
 					if resp.Code != http.StatusOK {
 						t.Fatalf("%s status = %d, want 200", path, resp.Code)
@@ -195,7 +211,7 @@ func TestHappUpgradeLegacyMigrationURLsEndToEnd(t *testing.T) {
 				}
 
 				// Non-Happ client must never receive migration headers.
-				nonHappResp := requestSubHeaders(router, subPath+"upg-sub", "v2rayNG/1.8.5")
+				nonHappResp := requestSubHeaders(router, subPath+subID, "v2rayNG/1.8.5")
 				if nonHappResp.Code != http.StatusOK {
 					t.Fatalf("non-Happ status = %d, want 200", nonHappResp.Code)
 				}
@@ -258,11 +274,16 @@ func TestHappUpgradeInvalidLegacyConfigWarnsSafelyWithoutSpam(t *testing.T) {
 		},
 	}
 
-	for _, tc := range cases {
+	for ci, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			initSubDB(t)
-			seedInfoEndpointSub(t, "warn-sub-xyz", "sensitive.user@example.com")
+			subID := fmt.Sprintf("warn-sub-xyz-%d", ci)
+			email := fmt.Sprintf("sensitive.user-%d@example.com", ci)
+			seedInfoEndpointSub(t, subID, email)
 			seedLegacySettingRow(t, "subHappAutoDetect", "true")
+			seedLegacySettingRow(t, "subHappNewDomain", "")
+			seedLegacySettingRow(t, "subHappNewUrl", "")
+			seedLegacySettingRow(t, "subHappFallbackUrl", "")
 			seedLegacySettingRow(t, tc.settingKey, tc.invalidValue)
 			if tc.withNewDomain != "" {
 				seedLegacySettingRow(t, "subHappNewDomain", tc.withNewDomain)
@@ -300,7 +321,7 @@ func TestHappUpgradeInvalidLegacyConfigWarnsSafelyWithoutSpam(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					resp := requestSubHeaders(router, subPath+"warn-sub-xyz", "Happ/3.22.0 (Android)")
+					resp := requestSubHeaders(router, subPath+subID, "Happ/3.22.0 (Android)")
 					if resp.Code != http.StatusOK {
 						t.Errorf("status = %d, want 200", resp.Code)
 					}

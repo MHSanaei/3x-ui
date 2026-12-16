@@ -144,6 +144,9 @@ func TestHappMigrationSettingsPreservesUnchangedLegacyURLs(t *testing.T) {
 		{Key: "subHappNewUrl", Value: legacyNew},
 		{Key: "subHappFallbackUrl", Value: legacyFallback},
 	} {
+		if err := db.Where("key = ?", row.Key).Delete(&model.Setting{}).Error; err != nil {
+			t.Fatalf("clear %s: %v", row.Key, err)
+		}
 		if err := db.Create(&row).Error; err != nil {
 			t.Fatalf("seed %s: %v", row.Key, err)
 		}
@@ -191,6 +194,9 @@ func TestHappMigrationSettingsNormalizesUnchangedValidLegacyURLs(t *testing.T) {
 		{Key: "subHappNewUrl", Value: "legacy.example.com/sub/fixed"},
 		{Key: "subHappFallbackUrl", Value: "https://пример.рф/sub/fixed"},
 	} {
+		if err := db.Where("key = ?", row.Key).Delete(&model.Setting{}).Error; err != nil {
+			t.Fatalf("clear %s: %v", row.Key, err)
+		}
 		if err := db.Create(&row).Error; err != nil {
 			t.Fatalf("seed %s: %v", row.Key, err)
 		}
