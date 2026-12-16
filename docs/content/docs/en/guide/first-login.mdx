@@ -122,3 +122,23 @@ Open only the ports you actually need, and consider limiting panel access by IP.
   [Reverse proxy](/docs/operations/reverse-proxy). For deeper hardening, see
   [Security](/docs/operations/security).
 </Callout>
+
+## Invite another administrator
+
+1. Enable SMTP in the panel email settings and save the sender, server and port.
+   Use TLS or a server offering STARTTLS. Only a loopback relay may use plain SMTP.
+   Test delivery first. Invitation links go only to the invited address.
+2. Set `XUI_INVITE_ORIGIN=https://panel.example.org` in the panel process environment
+   and restart it. Include a non-default port if needed. Omit the base path, which
+   the panel adds automatically. For local testing, `http://localhost:2053` works.
+3. In **Settings → Security → Administrator credentials**, invite an email address.
+   Confirm with your current password and the authenticator code if enabled.
+4. The recipient opens the link in a signed-out browser within 12 hours and
+   chooses a password (12–72 UTF-8 bytes). Sign in with the lowercase email address.
+   The address is fixed. Each invited administrator can enable their own TOTP.
+
+Only invite people you trust with the entire panel, including settings, backups,
+VPN clients and API tokens. This is full administrator access, without role isolation.
+The original account manages invitations. Revoke a pending invitation before
+resending. Removing an account invalidates its browser login on the next authenticated
+request. Review shared API tokens and other credentials separately when access ends.

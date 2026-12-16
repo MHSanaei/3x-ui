@@ -47,7 +47,7 @@ func (a *InboundController) getInboundInfo(c *gin.Context) {
 		jsonObj(c, nil, fmt.Errorf("invalid inbound info page"))
 		return
 	}
-	result, err := a.inboundService.GetInboundInfo(c.Request.Context(), user.Id, id, page)
+	result, err := a.inboundService.GetInboundInfo(c.Request.Context(), user.InboundOwnerID(), id, page)
 	jsonObj(c, result, err)
 }
 
@@ -64,7 +64,7 @@ func (a *InboundController) getInboundBadgeClients(c *gin.Context) {
 		jsonObj(c, nil, fmt.Errorf("invalid inbound badge query"))
 		return
 	}
-	result, err := a.inboundService.GetInboundBadgeClients(c.Request.Context(), user.Id, id, query)
+	result, err := a.inboundService.GetInboundBadgeClients(c.Request.Context(), user.InboundOwnerID(), id, query)
 	jsonObj(c, result, err)
 }
 
@@ -86,7 +86,7 @@ func (a *InboundController) exportInboundPeers(c *gin.Context) {
 		deadlines = http.NewResponseController(c.Writer)
 	}
 	enc := json.NewEncoder(c.Writer)
-	err = a.inboundService.WalkInboundPeerPages(c.Request.Context(), user.Id, id, func(page *service.InboundInfoPage) error {
+	err = a.inboundService.WalkInboundPeerPages(c.Request.Context(), user.InboundOwnerID(), id, func(page *service.InboundInfoPage) error {
 		// A slow but progressing export can exceed the server's whole-response
 		// deadline. Refresh the budget for each page, including its flush.
 		if err := deadlines.SetWriteDeadline(time.Now().Add(peerExportWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {

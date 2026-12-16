@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "Administradores",
+    "hint": "Acceso completo al panel. La invitación caduca en 12 horas.",
+    "setup": "Activa SMTP y configura XUI_INVITE_ORIGIN para enviar invitaciones.",
+    "add": "Invitar administrador",
+    "email": "Correo electrónico",
+    "pending": "Pendiente",
+    "active": "Activo",
+    "revoke": "Revocar acceso",
+    "subject": "Invitación de administrador de 3X-UI",
+    "mail": "Te han invitado a administrar 3X-UI. Crea una contraseña en 12 horas e inicia sesión con tu correo.",
+    "accept": "Crear cuenta",
+    "password": "Usa de 12 a 72 bytes para la contraseña.",
+    "done": "Cuenta creada. Inicia sesión con tu correo.",
+    "invalid": "La invitación no es válida o ha caducado.",
+    "failed": "No se pudo actualizar el acceso. Revisa el correo y la configuración SMTP.",
+    "otp": "Código de un solo uso (si está habilitado)"
+  },
   "username": "Nombre de Usuario",
   "password": "Contraseña",
   "login": "Acceder",

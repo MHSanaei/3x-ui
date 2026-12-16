@@ -10,6 +10,22 @@ _openapi:
     - ./public/openapi.json
   toc:
     - depth: 2
+      title: Email a short-lived administrator invitation. Requires an owner session
+        and CSRF header.
+      url: '#email-a-short-lived-administrator-invitation-requires-an-owner-session-and-csrf-header'
+    - depth: 2
+      title: Redeem a single-use invitation and choose a password. Requires the
+        session CSRF header.
+      url: '#redeem-a-single-use-invitation-and-choose-a-password-requires-the-session-csrf-header'
+    - depth: 2
+      title: List invited administrators and pending invitations for the signed-in
+        owner.
+      url: '#list-invited-administrators-and-pending-invitations-for-the-signed-in-owner'
+    - depth: 2
+      title: Withdraw an invitation or remove an invited administrator. Requires owner
+        confirmation.
+      url: '#withdraw-an-invitation-or-remove-an-invited-administrator-requires-owner-confirmation'
+    - depth: 2
       title: Authenticate with username + password and receive a session cookie.
         Required before any cookie-based API call.
       url: '#authenticate-with-username--password-and-receive-a-session-cookie-required-before-any-cookie-based-api-call'
@@ -34,6 +50,18 @@ _openapi:
       url: '#returns-whether-2fa-is-enabled-on-the-panel--used-by-the-login-page-to-decide-whether-to-show-the-otp-field'
   structuredData:
     headings:
+      - content: Email a short-lived administrator invitation. Requires an owner session
+          and CSRF header.
+        id: email-a-short-lived-administrator-invitation-requires-an-owner-session-and-csrf-header
+      - content: Redeem a single-use invitation and choose a password. Requires the
+          session CSRF header.
+        id: redeem-a-single-use-invitation-and-choose-a-password-requires-the-session-csrf-header
+      - content: List invited administrators and pending invitations for the signed-in
+          owner.
+        id: list-invited-administrators-and-pending-invitations-for-the-signed-in-owner
+      - content: Withdraw an invitation or remove an invited administrator. Requires
+          owner confirmation.
+        id: withdraw-an-invitation-or-remove-an-invited-administrator-requires-owner-confirmation
       - content: Authenticate with username + password and receive a session cookie.
           Required before any cookie-based API call.
         id: authenticate-with-username--password-and-receive-a-session-cookie-required-before-any-cookie-based-api-call
@@ -63,7 +91,7 @@ export default function Layout(props) {
   return (
     <>
       {props.children}
-      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/login","method":"post"},{"path":"/logout","method":"post"},{"path":"/csrf-token","method":"get"},{"path":"/sponsors","method":"get"},{"path":"/getTwoFactorEnable","method":"post"}]} showTitle />
+      <OpenAPIPage document="./public/openapi.json" webhooks={[]} operations={[{"path":"/invites/create","method":"post"},{"path":"/invites/accept","method":"post"},{"path":"/invites/list","method":"post"},{"path":"/invites/revoke","method":"post"},{"path":"/login","method":"post"},{"path":"/logout","method":"post"},{"path":"/csrf-token","method":"get"},{"path":"/sponsors","method":"get"},{"path":"/getTwoFactorEnable","method":"post"}]} showTitle />
     </>
   );
 }

@@ -105,7 +105,7 @@ func (a *SettingController) validateRegex(c *gin.Context) {
 // getAllSetting retrieves all current settings as the browser-safe view:
 // secret values are redacted and surfaced as has* presence flags instead.
 func (a *SettingController) getAllSetting(c *gin.Context) {
-	allSetting, err := a.settingService.GetAllSettingView()
+	allSetting, err := a.settingService.ForAccount(session.GetLoginUser(c)).GetAllSettingView()
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.getSettings"), err)
 		return
@@ -134,7 +134,9 @@ func (a *SettingController) updateSetting(c *gin.Context) {
 		return
 	}
 	allSetting := &form.AllSetting
-	oldTwoFactor, twoFactorErr := a.settingService.GetTwoFactorEnable()
+	user := session.GetLoginUser(c)
+	settings := a.settingService.ForAccount(user)
+	oldTwoFactor, twoFactorErr := settings.GetTwoFactorEnable()
 	oldPanelOutbound, _ := a.settingService.GetPanelOutbound()
 	oldTgEnable, _ := a.settingService.GetTgbotEnabled()
 	oldTgToken, _ := a.settingService.GetTgBotToken()
@@ -148,15 +150,15 @@ func (a *SettingController) updateSetting(c *gin.Context) {
 		// Rebinding the authenticator is the same class of change as turning 2FA
 		// off, so both need a current code. Blank still means "unchanged".
 		submittedToken := strings.TrimSpace(allSetting.TwoFactorToken)
-		storedToken, _ := a.settingService.GetTwoFactorToken()
+		storedToken, _ := settings.GetTwoFactorToken()
 		if !allSetting.TwoFactorEnable || (submittedToken != "" && submittedToken != storedToken) {
-			if err := a.settingService.VerifyTwoFactorCode(form.TwoFactorCode); err != nil {
+			if err := settings.VerifyTwoFactorCode(form.TwoFactorCode); err != nil {
 				jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 				return
 			}
 		}
 	}
-	err := a.settingService.UpdateAllSetting(allSetting, service.SecretClears{
+	err := settings.UpdateAllSetting(allSetting, service.SecretClears{
 		TgBotToken:       form.ClearTgBotToken,
 		LdapPassword:     form.ClearLdapPassword,
 		SmtpPassword:     form.ClearSmtpPassword,
@@ -164,7 +166,7 @@ func (a *SettingController) updateSetting(c *gin.Context) {
 		WechatWebhookURL: form.ClearWechatWebhookURL,
 		WechatToken:      form.ClearWechatToken,
 	})
-	if err == nil && twoFactorErr == nil && !oldTwoFactor && allSetting.TwoFactorEnable {
+	if err == nil && twoFactorErr == nil && !oldTwoFactor && allSetting.TwoFactorEnable && (user == nil || user.OwnerID == 0) {
 		if bumpErr := a.userService.BumpLoginEpoch(); bumpErr != nil {
 			err = bumpErr
 		}
@@ -219,7 +221,7 @@ func (a *SettingController) updateUser(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUserError"), errors.New(I18nWeb(c, "pages.settings.toasts.userPassMustBeNotEmpty")))
 		return
 	}
-	if err := a.settingService.VerifyTwoFactorCode(form.TwoFactorCode); err != nil {
+	if err := a.settingService.ForAccount(user).VerifyTwoFactorCode(form.TwoFactorCode); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifyUserError"), err)
 		return
 	}

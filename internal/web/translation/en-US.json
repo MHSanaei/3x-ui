@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "Administrators",
+    "hint": "Full panel access. The invitation expires in 12 hours.",
+    "setup": "Enable SMTP and set XUI_INVITE_ORIGIN to invite administrators.",
+    "add": "Invite administrator",
+    "email": "Email address",
+    "pending": "Pending",
+    "active": "Active",
+    "revoke": "Revoke access",
+    "subject": "3X-UI administrator invitation",
+    "mail": "You have been invited to administer 3X-UI. Set your password within 12 hours and sign in with your email.",
+    "accept": "Create account",
+    "password": "Use 12 to 72 bytes for your password.",
+    "done": "Account created. Sign in with your email.",
+    "invalid": "This invitation is invalid or has expired.",
+    "failed": "Could not update access. Check the email address and SMTP settings.",
+    "otp": "One-time code (if enabled)"
+  },
   "username": "Username",
   "password": "Password",
   "login": "Log In",

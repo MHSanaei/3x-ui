@@ -217,6 +217,45 @@ export const sections: readonly Section[] = [
     endpoints: [
       {
         method: 'POST',
+        path: '/invites/create',
+        summary:
+          'Email a short-lived administrator invitation. Requires an owner session and CSRF header.',
+        params: [
+          { name: 'email', in: 'body', type: 'string' },
+          { name: 'password', in: 'body', type: 'string' },
+          { name: 'twoFactorCode', in: 'body', type: 'string', optional: true },
+        ],
+      },
+      {
+        method: 'POST',
+        path: '/invites/accept',
+        summary:
+          'Redeem a single-use invitation and choose a password. Requires the session CSRF header.',
+        params: [
+          { name: 'token', in: 'body', type: 'string' },
+          { name: 'password', in: 'body', type: 'string' },
+        ],
+        security: [],
+      },
+      {
+        method: 'POST',
+        path: '/invites/list',
+        summary: 'List invited administrators and pending invitations for the signed-in owner.',
+      },
+      {
+        method: 'POST',
+        path: '/invites/revoke',
+        summary:
+          'Withdraw an invitation or remove an invited administrator. Requires owner confirmation.',
+        params: [
+          { name: 'email', in: 'body', type: 'string' },
+          { name: 'password', in: 'body', type: 'string' },
+          { name: 'twoFactorCode', in: 'body', type: 'string', optional: true },
+          { name: 'pending', in: 'body', type: 'boolean' },
+        ],
+      },
+      {
+        method: 'POST',
         path: '/login',
         summary:
           'Authenticate with username + password and receive a session cookie. Required before any cookie-based API call.',
@@ -260,6 +299,15 @@ export const sections: readonly Section[] = [
       {
         method: 'POST',
         path: '/getTwoFactorEnable',
+        params: [
+          {
+            name: 'accounts',
+            in: 'query',
+            type: 'boolean',
+            optional: true,
+            desc: 'Return enabled and optional flags for the shared sign-in screen. The default response is still a boolean.',
+          },
+        ],
         summary:
           'Returns whether 2FA is enabled on the panel — used by the login page to decide whether to show the OTP field.',
         response: '{\n  "success": true,\n  "obj": false\n}',

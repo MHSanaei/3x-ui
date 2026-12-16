@@ -30,6 +30,7 @@ import { setMessageInstance } from '@/utils/messageBus';
 import SponsorSlot from '@/components/sponsor/SponsorSlot';
 import { pauseAnimationsUntilLeave, themeModeKey, useTheme } from '@/hooks/useTheme';
 import { LoginFormSchema, TwoFactorCodeSchema, type LoginFormValues } from '@/schemas/login';
+import AcceptInvite from './AcceptInvite';
 import './LoginPage.css';
 
 type LoginForm = LoginFormValues;
@@ -45,6 +46,13 @@ export default function LoginPage() {
     setMessageInstance(messageApi);
   }, [messageApi]);
 
+  const [invite, setInvite] = useState(() =>
+    new URLSearchParams(location.hash.slice(1)).get('invite'),
+  );
+  const [optional, setOptional] = useState(false);
+  useEffect(() => {
+    if (invite) history.replaceState(null, '', location.pathname);
+  }, [invite]);
   const [fetched, setFetched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [twoFactorEnable, setTwoFactorEnable] = useState(false);
@@ -56,9 +64,14 @@ export default function LoginPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const msg = await HttpUtil.post('/getTwoFactorEnable');
+      const msg = await HttpUtil.post<{ enabled: boolean; optional: boolean }>(
+        '/getTwoFactorEnable?accounts=true',
+      );
       if (cancelled) return;
-      if (msg.success) setTwoFactorEnable(!!msg.obj);
+      if (msg.success && msg.obj) {
+        setTwoFactorEnable(msg.obj.enabled);
+        setOptional(msg.obj.optional);
+      }
       setFetched(true);
     })();
     return () => {
@@ -174,72 +187,82 @@ export default function LoginPage() {
                   <span className="brand-name">3X-UI</span>
                   <span className="brand-accent" aria-hidden="true" />
                 </div>
-                <h2 className="welcome">
-                  <b>{t('pages.login.title')}</b>
-                </h2>
+                {invite ? (
+                  <AcceptInvite token={invite} onDone={() => setInvite(null)} />
+                ) : (
+                  <>
+                    <h2 className="welcome">
+                      <b>{t('pages.login.title')}</b>
+                    </h2>
 
-                <FormProvider {...methods}>
-                  <Form
-                    layout="vertical"
-                    className="login-form"
-                    onFinish={methods.handleSubmit(onSubmit)}
-                  >
-                    <FormField
-                      name="username"
-                      label={t('username')}
-                      rules={{ validate: rhfZodValidate(LoginFormSchema.shape.username) }}
-                    >
-                      <Input
-                        prefix={<UserOutlined aria-hidden />}
-                        autoComplete="username"
-                        size="large"
-                        placeholder={t('username')}
-                        autoFocus
-                      />
-                    </FormField>
-
-                    <FormField
-                      name="password"
-                      label={t('password')}
-                      rules={{ validate: rhfZodValidate(LoginFormSchema.shape.password) }}
-                    >
-                      <Input.Password
-                        prefix={<LockOutlined aria-hidden />}
-                        autoComplete="current-password"
-                        size="large"
-                        placeholder={t('password')}
-                      />
-                    </FormField>
-
-                    {twoFactorEnable && (
-                      <FormField
-                        name="twoFactorCode"
-                        label={t('twoFactorCode')}
-                        rules={{ validate: rhfZodValidate(TwoFactorCodeSchema) }}
+                    <FormProvider {...methods}>
+                      <Form
+                        layout="vertical"
+                        className="login-form"
+                        onFinish={methods.handleSubmit(onSubmit)}
                       >
-                        <Input
-                          prefix={<KeyOutlined aria-hidden />}
-                          autoComplete="one-time-code"
-                          size="large"
-                          placeholder={t('twoFactorCode')}
-                        />
-                      </FormField>
-                    )}
+                        <FormField
+                          name="username"
+                          label={t('username')}
+                          rules={{ validate: rhfZodValidate(LoginFormSchema.shape.username) }}
+                        >
+                          <Input
+                            prefix={<UserOutlined aria-hidden />}
+                            autoComplete="username"
+                            size="large"
+                            placeholder={t('username')}
+                            autoFocus
+                          />
+                        </FormField>
 
-                    <Form.Item className="submit-row">
-                      <Button
-                        type="primary"
-                        htmlType="submit"
-                        loading={submitting}
-                        size="large"
-                        block
-                      >
-                        {t('login')}
-                      </Button>
-                    </Form.Item>
-                  </Form>
-                </FormProvider>
-                <SponsorSlot slot="login" variant="compact" className="login-sponsor" />
+                        <FormField
+                          name="password"
+                          label={t('password')}
+                          rules={{ validate: rhfZodValidate(LoginFormSchema.shape.password) }}
+                        >
+                          <Input.Password
+                            prefix={<LockOutlined aria-hidden />}
+                            autoComplete="current-password"
+                            size="large"
+                            placeholder={t('password')}
+                          />
+                        </FormField>
+
+                        {twoFactorEnable && (
+                          <FormField
+                            name="twoFactorCode"
+                            label={optional ? t('adminInvites.otp') : t('twoFactorCode')}
+                            rules={
+                              optional
+                                ? undefined
+                                : { validate: rhfZodValidate(TwoFactorCodeSchema) }
+                            }
+                          >
+                            <Input
+                              prefix={<KeyOutlined aria-hidden />}
+                              autoComplete="one-time-code"
+                              size="large"
+                              placeholder={t('twoFactorCode')}
+                            />
+                          </FormField>
+                        )}
+
+                        <Form.Item className="submit-row">
+                          <Button
+                            type="primary"
+                            htmlType="submit"
+                            loading={submitting}
+                            size="large"
+                            block
+                          >
+                            {t('login')}
+                          </Button>
+                        </Form.Item>
+                      </Form>
+                    </FormProvider>
+                    <SponsorSlot slot="login" variant="compact" className="login-sponsor" />
+                  </>
+                )}
               </div>
             )}
           </div>

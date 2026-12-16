@@ -93,6 +93,16 @@ func dialSMTP(addr, host string, timeout time.Duration, implicitTLS bool) (net.C
 
 // Send sends an HTML email to all configured recipients.
 func (s *EmailService) Send(subject, body string) error {
+	to, _ := s.settingService.GetSmtpTo()
+	return s.sendTo(parseRecipients(to), subject, body, false)
+}
+
+// Invitations must never be copied to the notification distribution list.
+func (s *EmailService) SendInvitation(recipient, subject, body string) error {
+	return s.sendTo([]string{recipient}, subject, body, true)
+}
+
+func (s *EmailService) sendTo(recipients []string, subject, body string, invite bool) error {
 	host, err := s.settingService.GetSmtpHost()
 	if err != nil || host == "" {
 		return fmt.Errorf("smtp host not configured")
@@ -105,7 +115,7 @@ func (s *EmailService) Send(subject, body string) error {
 	password, _ := s.settingService.GetSmtpPassword()
 	fromAddr, _ := s.settingService.GetSmtpFrom()
 	fromName, _ := s.settingService.GetSmtpFromName()
-	toStr, _ := s.settingService.GetSmtpTo()
+
 	encryptionType, _ := s.settingService.GetSmtpEncryptionType()
 
 	from := fromAddr
@@ -117,7 +127,6 @@ func (s *EmailService) Send(subject, body string) error {
 	}
 	from, fromName = resolveFrom(from, fromName)
 
-	recipients := parseRecipients(toStr)
 	if len(recipients) == 0 {
 		return fmt.Errorf("no recipients configured")
 	}
@@ -140,7 +149,8 @@ func (s *EmailService) Send(subject, body string) error {
 		case "tls":
 			ch <- result{s.sendWithTLS(addr, auth, from, recipients, msg, host)}
 		case "starttls", "none":
-			ch <- result{s.sendPlain(addr, auth, from, recipients, msg, host)}
+			secure := invite && host != "localhost" && !net.ParseIP(host).IsLoopback()
+			ch <- result{s.sendSMTP(addr, auth, from, recipients, msg, host, secure)}
 		default:
 			ch <- result{fmt.Errorf("unknown SMTP encryption type: %s", encryptionType)}
 		}
@@ -298,6 +308,10 @@ func (s *EmailService) sendWithTLS(addr string, auth smtp.Auth, from string, to 
 // timeout and arms a connection deadline, so a server that never speaks or
 // stalls mid-protocol cannot block the sender goroutine past smtpDeadline.
 func (s *EmailService) sendPlain(addr string, auth smtp.Auth, from string, to []string, msg []byte, host string) error {
+	return s.sendSMTP(addr, auth, from, to, msg, host, false)
+}
+
+func (s *EmailService) sendSMTP(addr string, auth smtp.Auth, from string, to []string, msg []byte, host string, requireTLS bool) error {
 	conn, err := dialSMTP(addr, host, smtpConnectTimeout, false)
 	if err != nil {
 		return err
@@ -318,6 +332,8 @@ func (s *EmailService) sendPlain(addr string, auth smtp.Auth, from string, to []
 		if err = client.StartTLS(&tls.Config{ServerName: host}); err != nil {
 			return err
 		}
+	} else if requireTLS {
+		return fmt.Errorf("SMTP server does not offer STARTTLS")
 	}
 	if auth != nil {
 		if err = client.Auth(auth); err != nil {

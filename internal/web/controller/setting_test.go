@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-contrib/sessions"
+	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -125,6 +127,7 @@ func TestUpdateSettingRequiresCodeToReplaceTwoFactorToken(t *testing.T) {
 
 		gin.SetMode(gin.TestMode)
 		router := gin.New()
+		router.Use(sessions.Sessions("3x-ui", cookie.NewStore([]byte("setting-test-secret"))))
 		NewSettingController(router.Group("/panel/api"))
 		req := httptest.NewRequest(http.MethodPost, "/panel/api/setting/update", strings.NewReader(string(payload)))
 		req.Header.Set("Content-Type", "application/json")

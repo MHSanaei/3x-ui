@@ -7885,6 +7885,212 @@
     }
   ],
   "paths": {
+    "/invites/create": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Email a short-lived administrator invitation. Requires an owner session and CSRF header.",
+        "operationId": "post_invites_create",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "twoFactorCode": {
+                    "type": "string",
+                    "description": ""
+                  }
+                },
+                "required": [
+                  "email",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/invites/accept": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Redeem a single-use invitation and choose a password. Requires the session CSRF header.",
+        "operationId": "post_invites_accept",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": ""
+                  }
+                },
+                "required": [
+                  "token",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/invites/list": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "List invited administrators and pending invitations for the signed-in owner.",
+        "operationId": "post_invites_list",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/invites/revoke": {
+      "post": {
+        "tags": [
+          "Authentication"
+        ],
+        "summary": "Withdraw an invitation or remove an invited administrator. Requires owner confirmation.",
+        "operationId": "post_invites_revoke",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "twoFactorCode": {
+                    "type": "string",
+                    "description": ""
+                  },
+                  "pending": {
+                    "type": "boolean",
+                    "description": ""
+                  }
+                },
+                "required": [
+                  "email",
+                  "password",
+                  "pending"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/login": {
       "post": {
         "tags": [
@@ -8104,6 +8310,17 @@
         ],
         "summary": "Returns whether 2FA is enabled on the panel — used by the login page to decide whether to show the OTP field.",
         "operationId": "post_getTwoFactorEnable",
+        "parameters": [
+          {
+            "name": "accounts",
+            "in": "query",
+            "required": false,
+            "description": "Return enabled and optional flags for the shared sign-in screen. The default response is still a boolean.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response",

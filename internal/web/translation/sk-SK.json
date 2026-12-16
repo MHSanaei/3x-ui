@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "Správcovia",
+    "hint": "Plný prístup k panelu. Pozvánka platí 12 hodín.",
+    "setup": "Na odosielanie pozvánok zapnite SMTP a nastavte XUI_INVITE_ORIGIN.",
+    "add": "Pozvať správcu",
+    "email": "E-mailová adresa",
+    "pending": "Čaká na registráciu",
+    "active": "Aktívny",
+    "revoke": "Odobrať prístup",
+    "subject": "Pozvánka správcu 3X-UI",
+    "mail": "Dostali ste pozvánku na správu 3X-UI. Do 12 hodín si nastavte heslo a prihláste sa e-mailom.",
+    "accept": "Vytvoriť účet",
+    "password": "Heslo musí mať 12 až 72 bajtov.",
+    "done": "Účet vytvorený. Prihláste sa e-mailom.",
+    "invalid": "Pozvánka je neplatná alebo vypršala.",
+    "failed": "Prístup sa nepodarilo zmeniť. Skontrolujte e-mail a SMTP.",
+    "otp": "Jednorazový kód (ak je zapnutý)"
+  },
   "username": "Používateľské meno",
   "password": "Heslo",
   "login": "Prihlásiť sa",

@@ -67,6 +67,9 @@ func (s *UserService) CheckUser(username string, password string, twoFactorCode 
 	}
 
 	if !crypto.CheckPasswordHash(user.Password, password) {
+		if user.OwnerID != 0 {
+			return nil, errors.New("invalid credentials")
+		}
 		ldapEnabled, _ := s.settingService.GetLdapEnable()
 		if !ldapEnabled {
 			return nil, errors.New("invalid credentials")
@@ -99,14 +102,15 @@ func (s *UserService) CheckUser(username string, password string, twoFactorCode 
 		}
 	}
 
-	twoFactorEnable, err := s.settingService.GetTwoFactorEnable()
+	settings := s.settingService.ForAccount(user)
+	twoFactorEnable, err := settings.GetTwoFactorEnable()
 	if err != nil {
 		logger.Warning("check two factor err:", err)
 		return nil, err
 	}
 
 	if twoFactorEnable {
-		twoFactorToken, err := s.settingService.GetTwoFactorToken()
+		twoFactorToken, err := settings.GetTwoFactorToken()
 		if err != nil {
 			logger.Warning("check two factor token err:", err)
 			return nil, err
@@ -138,6 +142,16 @@ func (s *UserService) UpdateUser(id int, username string, password string) error
 		return err
 	}
 
+	var current model.User
+	if err := db.First(&current, id).Error; err != nil {
+		return err
+	}
+	if current.OwnerID != 0 {
+		if username != current.Username {
+			return errors.New("invited administrators sign in with their email")
+		}
+		return db.Model(&current).Updates(map[string]any{"password": hashedPassword, "login_epoch": gorm.Expr("login_epoch + 1")}).Error
+	}
 	twoFactorEnable, err := s.settingService.GetTwoFactorEnable()
 	if err != nil {
 		return err

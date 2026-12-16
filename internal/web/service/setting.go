@@ -298,7 +298,17 @@ var defaultValueMap = map[string]string{
 
 // SettingService provides business logic for application settings management.
 // It handles configuration storage, retrieval, and validation for all system settings.
-type SettingService struct{}
+type SettingService struct {
+	invited *model.User
+}
+
+// Keep the original account's TOTP settings and CLI recovery path intact.
+func (s SettingService) ForAccount(user *model.User) *SettingService {
+	if user != nil && user.OwnerID != 0 {
+		s.invited = user
+	}
+	return &s
+}
 
 func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
 	db := database.GetDB()
@@ -396,6 +406,10 @@ func (s *SettingService) GetAllSettingView() (*entity.AllSettingView, error) {
 	allSetting, err := s.GetAllSetting()
 	if err != nil {
 		return nil, err
+	}
+	if s.invited != nil {
+		allSetting.TwoFactorEnable = s.invited.TotpSecret != ""
+		allSetting.TwoFactorToken = s.invited.TotpSecret
 	}
 	view := &entity.AllSettingView{AllSetting: *allSetting}
 	view.HasTgBotToken = secretConfigured(allSetting.TgBotToken)
@@ -758,6 +772,9 @@ func (s *SettingService) GetTgLang() (string, error) {
 }
 
 func (s *SettingService) GetTwoFactorEnable() (bool, error) {
+	if s.invited != nil {
+		return s.invited.TotpSecret != "", nil
+	}
 	return s.getBool("twoFactorEnable")
 }
 
@@ -766,6 +783,9 @@ func (s *SettingService) SetTwoFactorEnable(value bool) error {
 }
 
 func (s *SettingService) GetTwoFactorToken() (string, error) {
+	if s.invited != nil {
+		return s.invited.TotpSecret, nil
+	}
 	return s.getString("twoFactorToken")
 }
 
@@ -1959,11 +1979,26 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting, clears 
 				currentTraffic.iface = st.Value
 			}
 		}
+		if s.invited != nil {
+			secret := ""
+			if allSetting.TwoFactorEnable {
+				secret = allSetting.TwoFactorToken
+			}
+			if secret != s.invited.TotpSecret {
+				result := tx.Model(&model.User{}).Where("id = ? AND login_epoch = ?", s.invited.Id, s.invited.LoginEpoch).Updates(map[string]any{"totp_secret": secret, "login_epoch": gorm.Expr("login_epoch + 1")})
+				if result.Error != nil || result.RowsAffected != 1 {
+					return errors.New("account has changed")
+				}
+			}
+		}
 		if err := validateNetworkTrafficInterfaceChange(allSetting, currentTraffic); err != nil {
 			return err
 		}
 		for _, field := range fields {
 			key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if s.invited != nil && (key == "twoFactorEnable" || key == "twoFactorToken") {
+				continue
+			}
 			// Older clients omit this pair; skipping its writes also preserves
 			// explicit selections committed concurrently with an unrelated save.
 			if preserveTrafficSelection && (key == "networkTrafficMode" || key == "networkTrafficInterface") {

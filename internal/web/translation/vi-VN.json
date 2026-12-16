@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "Quản trị viên",
+    "hint": "Toàn quyền quản lý. Lời mời có hiệu lực 12 giờ.",
+    "setup": "Bật SMTP và đặt XUI_INVITE_ORIGIN để gửi lời mời.",
+    "add": "Mời quản trị viên",
+    "email": "Địa chỉ email",
+    "pending": "Đang chờ",
+    "active": "Đang hoạt động",
+    "revoke": "Thu hồi quyền",
+    "subject": "Lời mời quản trị 3X-UI",
+    "mail": "Bạn được mời quản trị 3X-UI. Hãy đặt mật khẩu trong 12 giờ và đăng nhập bằng email.",
+    "accept": "Tạo tài khoản",
+    "password": "Mật khẩu phải dài từ 12 đến 72 byte.",
+    "done": "Đã tạo tài khoản. Hãy đăng nhập bằng email.",
+    "invalid": "Lời mời không hợp lệ hoặc đã hết hạn.",
+    "failed": "Không thể cập nhật quyền. Hãy kiểm tra email và SMTP.",
+    "otp": "Mã dùng một lần (nếu đã bật)"
+  },
   "username": "Tên người dùng",
   "password": "Mật khẩu",
   "login": "Đăng nhập",

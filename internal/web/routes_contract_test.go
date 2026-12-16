@@ -31,6 +31,10 @@ server, which this engine does not serve.
 */
 
 var contractExtraRoutes = map[string]bool{
+	"POST /invites/revoke":     true,
+	"POST /invites/list":       true,
+	"POST /invites/accept":     true,
+	"POST /invites/create":     true,
 	"POST /login":              true,
 	"POST /logout":             true,
 	"GET /csrf-token":          true,

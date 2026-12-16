@@ -42,6 +42,7 @@ func NewIndexController(g *gin.RouterGroup) *IndexController {
 
 // initRouter sets up the routes for index, login, logout, and two-factor authentication.
 func (a *IndexController) initRouter(g *gin.RouterGroup) {
+	a.inviteRoutes(g)
 	g.GET("/", a.index)
 	g.GET("/csrf-token", a.csrfToken)
 	g.GET("/sponsors", a.sponsors)
@@ -195,5 +196,18 @@ func (a *IndexController) csrfToken(c *gin.Context) {
 // getTwoFactorEnable retrieves the current status of two-factor authentication.
 func (a *IndexController) getTwoFactorEnable(c *gin.Context) {
 	status, err := a.settingService.GetTwoFactorEnable()
+	if err == nil && c.Query("accounts") == "true" {
+		multiple, err := a.userService.HasInvitedAdmins()
+		if err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		enabled := status
+		if !enabled && multiple {
+			enabled, err = a.userService.HasAdminTOTP()
+		}
+		jsonObj(c, gin.H{"enabled": enabled, "optional": multiple}, err)
+		return
+	}
 	jsonObj(c, status, err)
 }

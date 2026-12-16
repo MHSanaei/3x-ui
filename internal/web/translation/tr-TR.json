@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "Yöneticiler",
+    "hint": "Panele tam erişim. Davet 12 saat geçerlidir.",
+    "setup": "Davet göndermek için SMTP’yi etkinleştirip XUI_INVITE_ORIGIN değerini ayarlayın.",
+    "add": "Yönetici davet et",
+    "email": "E-posta adresi",
+    "pending": "Beklemede",
+    "active": "Etkin",
+    "revoke": "Erişimi kaldır",
+    "subject": "3X-UI yönetici daveti",
+    "mail": "3X-UI yönetimine davet edildiniz. 12 saat içinde parola oluşturun ve e-postanızla giriş yapın.",
+    "accept": "Hesap oluştur",
+    "password": "Parola 12–72 bayt olmalıdır.",
+    "done": "Hesap oluşturuldu. E-postanızla giriş yapın.",
+    "invalid": "Davet geçersiz veya süresi dolmuş.",
+    "failed": "Erişim değiştirilemedi. E-posta ve SMTP ayarlarını kontrol edin.",
+    "otp": "Tek kullanımlık kod (etkinse)"
+  },
   "username": "Kullanıcı Adı",
   "password": "Şifre",
   "login": "Giriş Yap",

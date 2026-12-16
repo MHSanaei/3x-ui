@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "Administradores",
+    "hint": "Acesso total ao painel. O convite expira em 12 horas.",
+    "setup": "Ative o SMTP e configure XUI_INVITE_ORIGIN para enviar convites.",
+    "add": "Convidar administrador",
+    "email": "E-mail",
+    "pending": "Pendente",
+    "active": "Ativo",
+    "revoke": "Revogar acesso",
+    "subject": "Convite de administrador do 3X-UI",
+    "mail": "Você recebeu um convite para administrar o 3X-UI. Crie uma senha em até 12 horas e entre com seu e-mail.",
+    "accept": "Criar conta",
+    "password": "A senha deve ter de 12 a 72 bytes.",
+    "done": "Conta criada. Entre com seu e-mail.",
+    "invalid": "Convite inválido ou expirado.",
+    "failed": "Não foi possível atualizar o acesso. Verifique o e-mail e o SMTP.",
+    "otp": "Código de uso único (se ativado)"
+  },
   "username": "Nome de Usuário",
   "password": "Senha",
   "login": "Entrar",

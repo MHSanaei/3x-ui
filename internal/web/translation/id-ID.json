@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "Administrator",
+    "hint": "Akses penuh ke panel. Undangan berlaku 12 jam.",
+    "setup": "Aktifkan SMTP dan atur XUI_INVITE_ORIGIN untuk mengundang administrator.",
+    "add": "Undang administrator",
+    "email": "Alamat email",
+    "pending": "Menunggu",
+    "active": "Aktif",
+    "revoke": "Cabut akses",
+    "subject": "Undangan administrator 3X-UI",
+    "mail": "Anda diundang mengelola 3X-UI. Buat kata sandi dalam 12 jam lalu masuk dengan email Anda.",
+    "accept": "Buat akun",
+    "password": "Kata sandi harus sepanjang 12–72 bita.",
+    "done": "Akun dibuat. Masuk dengan email Anda.",
+    "invalid": "Undangan tidak valid atau kedaluwarsa.",
+    "failed": "Gagal memperbarui akses. Periksa email dan pengaturan SMTP.",
+    "otp": "Kode sekali pakai (jika aktif)"
+  },
   "username": "Nama Pengguna",
   "password": "Kata Sandi",
   "login": "Masuk",

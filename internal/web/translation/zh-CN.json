@@ -1,4 +1,22 @@
 {
+  "adminInvites": {
+    "title": "管理员",
+    "hint": "拥有面板的全部权限。邀请在 12 小时内有效。",
+    "setup": "请启用 SMTP 并设置 XUI_INVITE_ORIGIN 以发送邀请。",
+    "add": "邀请管理员",
+    "email": "电子邮箱",
+    "pending": "待注册",
+    "active": "已启用",
+    "revoke": "撤销访问权限",
+    "subject": "3X-UI 管理员邀请",
+    "mail": "您已受邀管理 3X-UI。请在 12 小时内设置密码，并使用邮箱登录。",
+    "accept": "创建账号",
+    "password": "密码长度应为 12 至 72 字节。",
+    "done": "账号已创建，请使用邮箱登录。",
+    "invalid": "邀请无效或已过期。",
+    "failed": "无法更新权限，请检查邮箱和 SMTP 设置。",
+    "otp": "一次性验证码（如已启用）"
+  },
   "username": "用户名",
   "password": "密码",
   "login": "登录",

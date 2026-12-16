@@ -44,7 +44,9 @@ const (
 // User represents a user account in the 3x-ui panel.
 type User struct {
 	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	Username   string `json:"username"`
+	Username   string `json:"username" gorm:"uniqueIndex"`
+	OwnerID    int    `json:"-" gorm:"default:0;index"`
+	TotpSecret string `json:"-"`
 	Password   string `json:"password"`
 	LoginEpoch int64  `json:"-" gorm:"default:0"`
 }

@@ -12,8 +12,8 @@ import { renderWithProviders } from './test-utils';
 
 function mockLoginEndpoints(twoFactorEnabled: boolean) {
   return vi.spyOn(HttpUtil, 'post').mockImplementation(async (url: string) => {
-    if (url === '/getTwoFactorEnable') {
-      return new Msg(true, '', twoFactorEnabled);
+    if (url === '/getTwoFactorEnable?accounts=true') {
+      return new Msg(true, '', { enabled: twoFactorEnabled, optional: false });
     }
     if (url === '/login') {
       return new Msg(false, '');
@@ -65,7 +65,7 @@ describe('LoginPage', () => {
     try {
       const postSpy = mockLoginEndpoints(false);
       view = renderWithProviders(<LoginPage />);
-      expect(postSpy).toHaveBeenNthCalledWith(1, '/getTwoFactorEnable');
+      expect(postSpy).toHaveBeenNthCalledWith(1, '/getTwoFactorEnable?accounts=true');
 
       await act(async () => {
         await postSpy.mock.results[0].value;

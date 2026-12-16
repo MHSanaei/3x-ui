@@ -49,7 +49,7 @@ func (a *InboundController) prepareMove(c *gin.Context, reserve bool) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
 	defer cancel()
 	if !reserve {
-		result, err := a.inboundService.PreviewDisabledInboundMove(ctx, user.Id, id, *input.DestinationID)
+		result, err := a.inboundService.PreviewDisabledInboundMove(ctx, user.InboundOwnerID(), id, *input.DestinationID)
 		if err != nil {
 			writeMoveRequestError(c, err)
 			return
@@ -57,7 +57,7 @@ func (a *InboundController) prepareMove(c *gin.Context, reserve bool) {
 		jsonObj(c, result, nil)
 		return
 	}
-	result, err := a.inboundService.ReserveDisabledInboundMove(ctx, user.Id, id, *input.DestinationID, input.Digest)
+	result, err := a.inboundService.ReserveDisabledInboundMove(ctx, user.InboundOwnerID(), id, *input.DestinationID, input.Digest)
 	if err != nil {
 		writeMoveRequestError(c, err)
 		return
@@ -75,7 +75,7 @@ func (a *InboundController) moveStatus(c *gin.Context) {
 		writeMoveRequestError(c, inboundmove.ErrInvalidPlan)
 		return
 	}
-	status, err := service.ReadDisabledInboundMove(c.Request.Context(), user.Id, id)
+	status, err := service.ReadDisabledInboundMove(c.Request.Context(), user.InboundOwnerID(), id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		jsonObj(c, nil, nil)
 		return
@@ -97,7 +97,7 @@ func changeMove(c *gin.Context, action string) {
 		writeMoveRequestError(c, inboundmove.ErrInvalidPlan)
 		return
 	}
-	if err := service.ChangeDisabledInboundMove(c.Request.Context(), user.Id, c.Param("operation"), action); err != nil {
+	if err := service.ChangeDisabledInboundMove(c.Request.Context(), user.InboundOwnerID(), c.Param("operation"), action); err != nil {
 		writeMoveRequestError(c, err)
 		return
 	}

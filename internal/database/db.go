@@ -70,6 +70,7 @@ const sqliteBackupDirPrefix = ".x-ui-backup-"
 func allModels() []any {
 	return []any{
 		&model.User{},
+		&model.AdminInvite{},
 		&model.Inbound{},
 		&model.OutboundTraffics{},
 		&model.Setting{},

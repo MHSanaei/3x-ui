@@ -212,7 +212,7 @@ func (a *InboundController) reconcileInboundRemark(c *gin.Context) {
 		remark = form.Remark
 		emails = form.Emails
 	}
-	err = a.inboundService.ReconcileInboundRemark(session.GetLoginUser(c).Id, id, tag, remark, emails)
+	err = a.inboundService.ReconcileInboundRemark(session.GetLoginUser(c).InboundOwnerID(), id, tag, remark, emails)
 	if errors.Is(err, service.ErrInboundDeleteFence) {
 		writeNodeMsgObj(c, I18nWeb(c, "somethingWentWrong"), gin.H{"deleteFenceBlocked": true}, err, func() *nodepb.Envelope {
 			return &nodepb.Envelope{
@@ -229,7 +229,7 @@ func (a *InboundController) reconcileInboundRemark(c *gin.Context) {
 // getInbounds retrieves the list of inbounds for the logged-in user.
 func (a *InboundController) getInbounds(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	inbounds, err := a.inboundService.GetInbounds(user.Id)
+	inbounds, err := a.inboundService.GetInbounds(user.InboundOwnerID())
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -247,7 +247,7 @@ func (a *InboundController) getInbounds(c *gin.Context) {
 // payloads from settings.clients[]. Detail-view flows still use /get/:id.
 func (a *InboundController) getInboundsSlim(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	inbounds, err := a.inboundService.GetInboundsSlim(user.Id)
+	inbounds, err := a.inboundService.GetInboundsSlim(user.InboundOwnerID())
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -262,7 +262,7 @@ func (a *InboundController) getInboundSummaries(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	rows, err := a.inboundService.GetInboundSummaries(c.Request.Context(), user.Id)
+	rows, err := a.inboundService.GetInboundSummaries(c.Request.Context(), user.InboundOwnerID())
 	jsonObj(c, rows, err)
 }
 
@@ -271,7 +271,7 @@ func (a *InboundController) getInboundSummaries(c *gin.Context) {
 // remark template (name-only display part) is applied consistently.
 func (a *InboundController) getAllInboundLinks(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	links, err := a.inboundService.GetAllInboundLinks(resolveHost(c), user.Id)
+	links, err := a.inboundService.GetAllInboundLinks(resolveHost(c), user.InboundOwnerID())
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -284,7 +284,7 @@ func (a *InboundController) getAllInboundLinks(c *gin.Context) {
 // Avoids shipping per-client settings and traffic stats just to fill a dropdown.
 func (a *InboundController) getInboundOptions(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	options, err := a.inboundService.GetInboundOptions(user.Id)
+	options, err := a.inboundService.GetInboundOptions(user.InboundOwnerID())
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -293,7 +293,7 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 }
 
 func (a *InboundController) getInboundCatalog(c *gin.Context) {
-	options, err := a.inboundService.GetInboundCatalog(session.GetLoginUser(c).Id)
+	options, err := a.inboundService.GetInboundCatalog(session.GetLoginUser(c).InboundOwnerID())
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
 		return
@@ -336,7 +336,7 @@ func (a *InboundController) addInbound(c *gin.Context) {
 		return
 	}
 	user := session.GetLoginUser(c)
-	inbound.UserId = user.Id
+	inbound.UserId = user.InboundOwnerID()
 	// Treat NodeID=0 as "no node" — gin's *int form binding can land on
 	// 0 when the field is absent or empty, and 0 is never a valid Node
 	// row id. Without this normalization the runtime layer would try to
@@ -360,7 +360,7 @@ func (a *InboundController) addInbound(c *gin.Context) {
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
 	}
-	a.broadcastInboundsUpdate(user.Id)
+	a.broadcastInboundsUpdate(user.InboundOwnerID())
 	notifyClientsChanged()
 }
 
@@ -387,7 +387,7 @@ func (a *InboundController) delInbound(c *gin.Context) {
 		a.xrayService.SetToNeedRestart()
 	}
 	user := session.GetLoginUser(c)
-	a.broadcastInboundsUpdate(user.Id)
+	a.broadcastInboundsUpdate(user.InboundOwnerID())
 	notifyClientsChanged()
 }
 
@@ -413,7 +413,7 @@ func (a *InboundController) bulkDelInbounds(c *gin.Context) {
 		a.xrayService.SetToNeedRestart()
 	}
 	user := session.GetLoginUser(c)
-	a.broadcastInboundsUpdate(user.Id)
+	a.broadcastInboundsUpdate(user.InboundOwnerID())
 	notifyClientsChanged()
 }
 
@@ -459,7 +459,7 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 		a.xrayService.SetToNeedRestart()
 	}
 	user := session.GetLoginUser(c)
-	a.broadcastInboundsUpdate(user.Id)
+	a.broadcastInboundsUpdate(user.InboundOwnerID())
 	notifyClientsChanged()
 }
 
@@ -474,7 +474,7 @@ func (a *InboundController) checkTag(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	result, err := a.inboundService.CheckTagChange(user.Id, req.InboundId, req.NewTag)
+	result, err := a.inboundService.CheckTagChange(user.InboundOwnerID(), req.InboundId, req.NewTag)
 	jsonObj(c, result, err)
 }
 
@@ -595,7 +595,7 @@ func (a *InboundController) delAllInboundClients(c *gin.Context) {
 		a.xrayService.SetToNeedRestart()
 	}
 	user := session.GetLoginUser(c)
-	a.broadcastInboundsUpdate(user.Id)
+	a.broadcastInboundsUpdate(user.InboundOwnerID())
 	notifyClientsChanged()
 }
 
@@ -670,7 +670,7 @@ func (a *InboundController) importInbound(c *gin.Context) {
 	}
 	user := session.GetLoginUser(c)
 	inbound.Id = 0
-	inbound.UserId = user.Id
+	inbound.UserId = user.InboundOwnerID()
 	// Node IDs are panel-local and not portable across panels. Drop a node
 	// reference that is zero or that points to a node which doesn't exist on
 	// this panel, so a cross-panel export imports as a local inbound instead of
@@ -697,7 +697,7 @@ func (a *InboundController) importInbound(c *gin.Context) {
 	if needRestart {
 		a.xrayService.SetToNeedRestart()
 	}
-	a.broadcastInboundsUpdate(user.Id)
+	a.broadcastInboundsUpdate(user.InboundOwnerID())
 	notifyClientsChanged()
 }
 
@@ -767,7 +767,7 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		c.Header(snapshotdiag.Header, traceparent)
 	}
 	user := session.GetLoginUser(c)
-	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(ctx, user.Id, c.Query("revision"), c.Query("structureRevision"), c.Query("omitLastOnline") == "1")
+	snapshot, err := a.inboundService.GetNodeTrafficSnapshot(ctx, user.InboundOwnerID(), c.Query("revision"), c.Query("structureRevision"), c.Query("omitLastOnline") == "1")
 	if err != nil {
 		if diagnostic != nil {
 			logSnapshotResponse(diagnostic, "build", snapshotServerOutcome(ctx, "database"), false, false, nil, 0)
