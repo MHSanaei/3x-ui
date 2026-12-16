@@ -432,7 +432,7 @@ func (a *SUBController) maybeServeSubPage(c *gin.Context, format string) bool {
 	if !wantsHTML {
 		return false
 	}
-	page, ok := a.buildSubPageData(c)
+	page, ok := a.buildSubPageData(c, true)
 	if !ok {
 		return true
 	}
@@ -445,7 +445,7 @@ func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	if !strings.EqualFold(c.Query("format"), "info") {
 		return false
 	}
-	page, ok := a.buildSubPageData(c)
+	page, ok := a.buildSubPageData(c, false)
 	if !ok {
 		return true
 	}
@@ -458,23 +458,31 @@ func (a *SUBController) maybeServeSubInfo(c *gin.Context) bool {
 	return true
 }
 
-func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
+func (a *SUBController) buildSubPageData(c *gin.Context, includeLinks bool) (PageData, bool) {
 	subId := c.Param("subid")
 	_, host, _, hostHeader := a.subService.ResolveRequest(c)
 	subReq := a.subService.ForRequest(host)
 	subReq.wireguardDevice = c.Query("wgDevice")
 	subReq.subscriptionBody = false
 	subReq.linkRemarks = map[string]string{}
-	manualImport, err := a.settingService.GetSubHwidManualImportOnPage()
-	if err != nil {
-		writeSubError(c, err)
-		return PageData{}, false
-	}
-	// Opted in: a limited page still lists the configs people usually import by hand.
-	if manualImport {
-		if subReq.handImportOnly, err = a.clientService.HwidLimitActiveForSubID(subId); err != nil {
+	builtForDeviceLimit := false
+	if includeLinks {
+		manualImport, err := a.settingService.GetSubHwidManualImportOnPage()
+		if err != nil {
 			writeSubError(c, err)
 			return PageData{}, false
+		}
+		// Opted in: a limited page still lists the configs people usually import by hand.
+		if manualImport {
+			deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
+			if err != nil {
+				writeSubError(c, err)
+				return PageData{}, false
+			}
+			if deviceLimited {
+				subReq.linkFilter = handImportLinkFilter()
+				builtForDeviceLimit = true
+			}
 		}
 	}
 	subs, emails, lastOnline, traffic, err := subReq.getSubs(subId)
@@ -497,15 +505,17 @@ func (a *SUBController) buildSubPageData(c *gin.Context) (PageData, bool) {
 	metadata := a.metadataForSubRequest(func() *SubService { return subReq }, subId, "")
 	page := subReq.BuildPageData(subId, hostHeader, traffic, lastOnline, subs, emails, subURL, subJsonURL, subClashURL, basePathStr, metadata.Title, metadata.SupportURL)
 	page.SubAnnounce = metadata.Announce
-	deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
-	if err != nil {
-		writeSubError(c, err)
-		return PageData{}, false
-	}
-	// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
-	// no config unless it was built with the hand-import exception for that limit.
-	if deviceLimited && !subReq.handImportOnly {
-		page.Result, page.LinkRemarks = []string{}, []string{}
+	if includeLinks {
+		deviceLimited, err := a.clientService.HwidLimitActiveForSubID(subId)
+		if err != nil {
+			writeSubError(c, err)
+			return PageData{}, false
+		}
+		// A browser sends no X-HWID and cannot pass the device gate, so a limited page lists
+		// no config unless it was built with the hand-import filter for that limit.
+		if deviceLimited && !builtForDeviceLimit {
+			page.Result, page.LinkRemarks = []string{}, []string{}
+		}
 	}
 	return page, true
 }

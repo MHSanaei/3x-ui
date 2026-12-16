@@ -302,3 +302,16 @@ func TestSubPageInfoUnderHandImportException(t *testing.T) {
 		t.Fatalf("devices changed by info and page: before %+v, after %+v (%v)", before, after, err)
 	}
 }
+
+// A per-request copy starts without the page filter and omitted owners of the service it copies.
+func TestPrepareForRequestClearsLinkFilter(t *testing.T) {
+	initHwidSubRouter(t, 0, WithSUBEncryption(false))
+	base := NewSubService("")
+	base.linkFilter = handImportLinkFilter()
+	base.omittedOwners = []string{"a@example.com"}
+
+	req := base.ForRequest("example.com")
+	if req.linkFilter != nil || len(req.omittedOwners) != 0 {
+		t.Fatalf("request copy kept the filter %v and owners %q", req.linkFilter, req.omittedOwners)
+	}
+}
