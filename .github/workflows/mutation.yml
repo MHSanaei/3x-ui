@@ -8,8 +8,11 @@ name: Mutation testing
 # The service package is split into 12 buckets owned by
 # .github/mutation/service-buckets.json (see scripts/mutation_buckets.py). The matrix is
 # the fixed index range 1..12 and the target path is written once, outside per-row data;
-# the check step validates that the manifest bucket names match exactly that range, so a
-# thirteenth bucket fails loudly instead of silently never running. Every service job
+# the plan step validates that the bucket names match exactly that range (so a thirteenth
+# bucket fails loudly instead of silently never running) and proves full planned coverage
+# of the tree: existing assignments are kept as hints, and a freshly added upstream file
+# is auto-assigned to exactly one bucket (printed as "plan: NEW: ..." in the job log)
+# instead of failing the run or being mutated by every bucket. Every service job
 # builds its exclusion from the PLANNER output (--planned), so every tree file is owned
 # by exactly one bucket and a newly added file is mutated exactly once (not by every
 # bucket, as with the old manifest-only scheme).
@@ -110,10 +113,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Check service buckets match the tree and the fixed range
+      - name: Validate planned bucket coverage and the fixed range
         run: |
-          python3 scripts/mutation_buckets.py check .github/mutation/service-buckets.json ./internal/web/service/ --expect-buckets 12
-          python3 scripts/scan_manifest_regexes.py
+          python3 scripts/mutation_buckets.py plan .github/mutation/service-buckets.json ./internal/web/service/ --expect-buckets 12
+          python3 scripts/scan_manifest_regexes.py --planned
       - name: Resolve bucket row
         run: |
           echo "NAME=service-${{ matrix.bucket-index }}" >> "$GITHUB_ENV"

@@ -82,12 +82,35 @@ def natural_key(name):
     )
 
 
-def plan(manifest, tree_files):
+def validate_bucket_names(manifest, expect_buckets):
+    """Names must be exactly service-1..N (fixed-index matrix safety).
+
+    Returns an error string or None. Used by both plan and check: with the
+    fixed-index matrix a thirteenth bucket must fail loudly instead of
+    silently never running.
+    """
+    if expect_buckets is None:
+        return None
+    expected = set("service-%d" % i for i in range(1, expect_buckets + 1))
+    actual = set(manifest["buckets"])
+    if actual != expected:
+        return ("bucket names %s do not match the fixed matrix range "
+                "service-1..%d"
+                % (", ".join(sorted(actual, key=natural_key)),
+                   expect_buckets))
+    return None
+
+
+def plan(manifest, tree_files, expect_buckets=None):
     """Compute the deterministic plan per the contract.
 
     Returns a result dict; raises ValueError on hard errors found in the
-    manifest itself (duplicate ownership, bucket/exclusion overlap).
+    manifest itself (bucket-name/range mismatch, duplicate ownership,
+    bucket/exclusion overlap).
     """
+    err = validate_bucket_names(manifest, expect_buckets)
+    if err:
+        raise ValueError(err)
     buckets = manifest["buckets"]
     ge = list(manifest["global_exclude"])
     tree = set(tree_files)
@@ -164,16 +187,9 @@ def check(manifest, tree_files, strict=False, expect_buckets=None):
     (strict:) deleted hints / stale exclusions. Returns (ok, report_lines).
     """
     buckets = manifest["buckets"]
-    if expect_buckets is not None:
-        expected = set(
-            "service-%d" % i for i in range(1, expect_buckets + 1))
-        actual = set(buckets)
-        if actual != expected:
-            return False, [
-                "ERROR: bucket names %s do not match the fixed matrix "
-                "range service-1..%d"
-                % (", ".join(sorted(actual, key=natural_key)),
-                   expect_buckets)]
+    err = validate_bucket_names(manifest, expect_buckets)
+    if err:
+        return False, ["ERROR: " + err]
     try:
         buckets = manifest["buckets"]
         ge = list(manifest["global_exclude"])
@@ -259,6 +275,11 @@ def main(argv=None):
         p.add_argument("-o", "--out", help="write plan JSON here")
 
     add_common(sub.add_parser("plan"))
+    pplan = sub.choices["plan"]
+    pplan.add_argument("--expect-buckets", type=int, default=None,
+                       metavar="N",
+                       help="require bucket names to be exactly "
+                       "service-1..N (fixed-index matrix safety)")
     pchk = sub.add_parser("check")
     add_common(pchk)
     pchk.add_argument("--strict", action="store_true")
@@ -281,7 +302,7 @@ def main(argv=None):
 
     if args.cmd == "plan":
         try:
-            res = plan(manifest, tree)
+            res = plan(manifest, tree, expect_buckets=args.expect_buckets)
         except ValueError as exc:
             print("FATAL: %s" % exc, file=sys.stderr)
             return 1
@@ -293,6 +314,19 @@ def main(argv=None):
                 fh.write(payload + "\n")
         else:
             print(payload)
+        # Print the plan to the job log (maintainer review item 8): full
+        # membership, exclusions, and drift diagnostics.
+        for bname in sorted(res["assignments"], key=natural_key):
+            for f in res["assignments"][bname]:
+                print("plan: %s: %s" % (bname, f), file=sys.stderr)
+        for f in res["global_exclude"]:
+            print("plan: excluded: %s" % f, file=sys.stderr)
+        for f in res["new_files"]:
+            print("plan: NEW: %s" % f, file=sys.stderr)
+        for f in res["deleted_hints"]:
+            print("plan: DIAG deleted hint: %s" % f, file=sys.stderr)
+        for f in res["stale_exclusions"]:
+            print("plan: DIAG stale exclusion: %s" % f, file=sys.stderr)
         n_new = len(res["new_files"])
         print(
             "plan: %d buckets, %d assigned, %d new, %d deleted hints, "

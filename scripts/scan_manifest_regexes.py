@@ -13,6 +13,11 @@ the e5a-class traps discovered by the -E oracle of the test round:
 
 Prints a per-bucket TSV and a global verdict; exit code 0 only on PASS.
 Run: python3 scripts/scan_manifest_regexes.py [--manifest PATH] [--tree DIR]
+  --planned  build the regexes from the PLANNER output (plan-then-scan)
+             instead of the raw manifest. This is the CI mode: with fresh
+             upstream files the planner owns them before the scan, so drift
+             does not fail the nightly (the planner assigns; the old-
+             scheme scan would report the new file as unowned and fail).
 """
 
 import argparse
@@ -27,19 +32,38 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--manifest", default=".github/mutation/service-buckets.json")
     ap.add_argument("--tree", default="./internal/web/service/")
+    ap.add_argument("--planned", action="store_true",
+                    help="scan regexes built from the planner output "
+                    "(plan-then-scan) instead of the raw manifest")
     args = ap.parse_args(argv)
 
     with open(args.manifest, encoding="utf-8") as fh:
         manifest = json.load(fh)
     tree = mb.load_tree(args.tree)
 
+    bucket_names = sorted(manifest["buckets"], key=mb.natural_key)
+    if args.planned:
+        try:
+            res = mb.plan(manifest, tree)
+        except ValueError as exc:
+            print("FATAL: %s" % exc)
+            return 1
+        regexes = {
+            b: mb.build_exclude_regex(res["assignments"],
+                                      res["global_exclude"], tree, b)
+            for b in bucket_names
+        }
+    else:
+        regexes = {b: mb.manifest_exclude_regex(manifest, b)
+                   for b in bucket_names}
+
     ge = set(manifest["global_exclude"])
     n_buckets = len(manifest["buckets"])
     owner_count = {f: 0 for f in tree}
     noops, overmatch, escapes = [], [], []
     print("bucket\talternatives\towned(tree)\tno-ops\tescape-violations")
-    for bname in manifest["buckets"]:
-        rx = mb.manifest_exclude_regex(manifest, bname)
+    for bname in bucket_names:
+        rx = regexes[bname]
         alts = rx[2:-2].split("|")
         b_noop, b_escape = [], []
         for alt in alts:
