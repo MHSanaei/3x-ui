@@ -602,6 +602,20 @@ describe('parseShadowsocksLink', () => {
       });
     }
   });
+
+  // net/url takes these in a host too, so the panel must not be stricter than the server.
+  it.each(Object.keys(ssForms))('%s: keeps the hosts net/url accepts', (form) => {
+    for (const [hostPort, address] of [
+      ['exa<mple.com:8388', 'exa<mple.com'],
+      ['exa"mple.com:8388', 'exa"mple.com'],
+      ['a%25b:8388', 'a%b'],
+    ]) {
+      expect(ssServer(ssForms[form]('aes-256-gcm:pw', hostPort)), hostPort).toMatchObject({
+        address,
+        port: 8388,
+      });
+    }
+  });
 });
 
 describe('parseHysteria2Link', () => {
