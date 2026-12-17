@@ -397,7 +397,8 @@ export default function OutboundFormModal({
       const trimmedServerName = (serverName ?? '').trim();
       if (
         new TextEncoder().encode(serverName ?? '').length > 255 ||
-        ['\0', '\r', '\n'].some((character) => (serverName ?? '').includes(character)) || [' ', '\t'].some((character) => trimmedServerName.includes(character))
+        ['\0', '\r', '\n'].some((character) => (serverName ?? '').includes(character)) ||
+        [' ', '\t'].some((character) => trimmedServerName.includes(character))
       ) {
         messageApi.error(t('pages.xray.openvpnImport.invalidServerName'));
         return;
