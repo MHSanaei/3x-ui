@@ -2118,6 +2118,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "به نظر می‌رسد این پیکربندی برای WireGuard است. پروتکل خروجی را روی WireGuard بگذارید.",
         "menu": "OpenVPN",
         "mode": "سازگاری پروفایل",
         "generic": "عمومی",

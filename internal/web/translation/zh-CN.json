@@ -2118,6 +2118,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "这似乎是 WireGuard 配置。请选择 WireGuard 作为出站协议。",
         "menu": "OpenVPN",
         "mode": "配置兼容性",
         "generic": "通用",

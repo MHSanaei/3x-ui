@@ -2248,6 +2248,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "This looks like a WireGuard configuration. Use the WireGuard outbound protocol.",
         "menu": "OpenVPN",
         "mode": "Profile compatibility",
         "generic": "Generic",

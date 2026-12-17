@@ -2248,6 +2248,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Vyzerá to ako konfigurácia WireGuard. Vyberte WireGuard ako odchádzajúci protokol.",
         "menu": "OpenVPN",
         "mode": "Kompatibilita profilu",
         "generic": "Všeobecný",

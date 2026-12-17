@@ -2118,6 +2118,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "يبدو أن هذا ملف إعداد WireGuard. اختر WireGuard كبروتوكول للاتصال الصادر.",
         "menu": "OpenVPN",
         "mode": "توافق الملف الشخصي",
         "generic": "عام",

@@ -77,6 +77,32 @@ func (s Settings) validProfileInput() bool {
 	return len(s.Profile) <= MaxProfileBytes && utf8.ValidString(s.Profile) && strings.TrimSpace(s.Profile) != ""
 }
 
+var errWireGuardProfile = validationError{"wireguard_profile_detected", "This looks like a WireGuard configuration. Use the WireGuard outbound protocol"}
+
+func looksLikeWireGuardProfile(raw string) bool {
+	var hasInterface, hasPeer bool
+	for line := range strings.SplitSeq(strings.TrimPrefix(raw, "\uFEFF"), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		switch strings.TrimSpace(line) {
+		case "[Interface]":
+			hasInterface = true
+		case "[Peer]":
+			hasPeer = true
+		case "":
+			continue
+		default:
+			// A WireGuard section must precede any settings or inline material.
+			if !hasInterface && !hasPeer {
+				return false
+			}
+		}
+		if hasInterface && hasPeer {
+			return true
+		}
+	}
+	return false
+}
+
 func (s Settings) parserOptions() profile.Options {
 	express := s.ProfileMode == expressVPNManual
 	opts := profile.Options{ExpressVPNManual: express, AllowPasswordOnly: !express && s.Username != ""}
@@ -89,6 +115,9 @@ func (s Settings) parserOptions() profile.Options {
 func (s Settings) clientConfig() (client.Config, error) {
 	if !s.validProfileInput() {
 		return client.Config{}, errProfileInput
+	}
+	if looksLikeWireGuardProfile(s.Profile) {
+		return client.Config{}, errWireGuardProfile
 	}
 	if s.ProfileMode != "" && s.ProfileMode != expressVPNManual {
 		return client.Config{}, validationError{"invalid_profile_mode", "OpenVPN profile mode is unsupported"}

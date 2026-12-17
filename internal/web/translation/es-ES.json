@@ -2118,6 +2118,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Esto parece una configuración de WireGuard. Usa WireGuard como protocolo de salida.",
         "menu": "OpenVPN",
         "mode": "Compatibilidad del perfil",
         "generic": "Genérico",
