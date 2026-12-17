@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Tidak ada server Fake DNS yang ditambahkan.",
   "emptyBalancersDesc": "Tidak ada penyeimbang yang ditambahkan.",
   "somethingWentWrong": "Terjadi kesalahan",
+  "panelNoResponse": "Panel tidak merespons. Periksa koneksi lalu coba lagi.",
   "subscription": {
     "title": "Info langganan",
     "status": "Status",
@@ -849,6 +850,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Ekspor semua peer",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Alamat dan port proksi",
+        "showCredentials": "Tampilkan kredensial",
+        "hideCredentials": "Sembunyikan kredensial",
+        "remoteDnsHint": "Pada klien yang mendukungnya, gunakan socks5h:// agar proksi menerjemahkan nama domain untuk perutean berbasis domain.",
         "peerNumberConfig": "Konfig Peer {n}"
       },
       "sniffingDestOverride": "Penggantian tujuan",
@@ -1878,6 +1883,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "Ganti konfigurasi saat HWID ditolak",
       "subHwidRejectWithConfigDesc": "Kembalikan HTTP 200 dengan node yang tidak berfungsi alih-alih 404 jika HWID tidak ada atau batas perangkat tercapai. Aplikasi yang kompatibel dapat mengganti node tersimpan saat pembaruan; konfigurasi yang disalin tetap berlaku. Menghapus perangkat membebaskan slot, tetapi tidak memblokirnya secara permanen.",
+      "subHwidManualImportOnPage": "Tampilkan konfigurasi impor manual saat ada batas HWID",
+      "subHwidManualImportOnPageDesc": "Untuk langganan dengan batas HWID, halaman langganan tetap menampilkan konfigurasi MTProto, WireGuard, dan AmneziaWG yang diimpor secara manual oleh Telegram, AmneziaVPN, dan router. Siapa pun yang membuka tautan langganan dapat menyalinnya: konfigurasi ini tidak terikat pada perangkat.",
       "subInfoNodeEnable": "Konfigurasi Info Terpisah / Node Dummy",
       "subInfoNodeEnableDesc": "Saat diaktifkan, catatan dan sisa kuota/hari disajikan sebagai konfigurasi SOCKS dummy terpisah di bagian atas, dan langganan kedaluwarsa/habis hanya mengembalikan status.",
       "subExpiredTemplate": "Templat Kedaluwarsa",
@@ -2128,6 +2135,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Ini tampaknya konfigurasi WireGuard. Gunakan WireGuard sebagai protokol keluar.",
         "menu": "OpenVPN",
         "mode": "Kompatibilitas profil",
         "generic": "Generik",

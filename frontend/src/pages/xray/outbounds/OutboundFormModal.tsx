@@ -144,8 +144,7 @@ export default function OutboundFormModal({
   const flow = tlsFlowAllowed ? storedFlow : '';
 
   /*
-   * Parse a share link (vmess:// / vless:// / trojan:// / ss:// /
-   * hysteria2:// / wireguard:// / masque:// / vpn://) and replace form state with the result.
+   * Populate the form from a share link or proxy URL for review before saving.
    * The current tag is preserved when the parsed link doesn't carry one.
    */
   async function importLink() {
@@ -163,7 +162,7 @@ export default function OutboundFormModal({
     const next = rawOutboundToFormValues(parsed);
     methods.reset(next);
     setFormSession((n) => n + 1);
-    setJsonText(JSON.stringify(formValuesToWirePayload(next), null, 2));
+    setJsonText(formatOutboundJsonEditor(next));
     setJsonDirty(false);
     setLinkInput('');
     messageApi.success('Link imported successfully');
@@ -180,7 +179,7 @@ export default function OutboundFormModal({
     methods.reset(initial);
     setFormSession((n) => n + 1);
     setActiveKey('1');
-    setJsonText(JSON.stringify(formValuesToWirePayload(initial), null, 2));
+    setJsonText(formatOutboundJsonEditor(initial));
     setJsonDirty(false);
     setLinkInput('');
     return invalidatePending;
@@ -321,18 +320,36 @@ export default function OutboundFormModal({
    * any edits into form state. When entering JSON tab, snapshot current
    * form values so the user sees the live shape.
    */
-  function applyJsonToForm(): boolean {
-    if (!jsonDirty) return true;
-    if (!jsonText.trim()) return true;
+  function formatOutboundJsonEditor(values: OutboundFormValues): string {
+    const payload = formValuesToWirePayload(values);
+    const display = Object.hasOwn(payload, 'tag') ? payload : { tag: '', ...payload };
+    return JSON.stringify(display, null, 2);
+  }
+
+  function parseJsonEditorValues(): OutboundFormValues | null {
     const result = parseJsonObject(jsonText, 'JSON');
     if (!result.ok) {
       messageApi.error(result.error);
-      return false;
+      return null;
     }
-    const next = rawOutboundToFormValues(result.value);
+    const obj: Record<string, unknown> = { ...result.value };
+    // Keep the form's current tag when pasted JSON omits the "tag" key (mirrors importLink).
+    const currentTag = methods.getValues('tag') ?? '';
+    if (!Object.hasOwn(obj, 'tag') && currentTag.trim()) obj.tag = currentTag;
+    return rawOutboundToFormValues(obj);
+  }
+
+  function commitJsonToForm(next: OutboundFormValues) {
     methods.reset(next);
     setFormSession((n) => n + 1);
     setJsonDirty(false);
+  }
+
+  function applyJsonToForm(): boolean {
+    if (!jsonDirty || !jsonText.trim()) return true;
+    const next = parseJsonEditorValues();
+    if (!next) return false;
+    commitJsonToForm(next);
     return true;
   }
 
@@ -347,7 +364,7 @@ export default function OutboundFormModal({
     invalidatePending();
     if (key === '2') {
       const values = methods.getValues();
-      setJsonText(JSON.stringify(formValuesToWirePayload(values), null, 2));
+      setJsonText(formatOutboundJsonEditor(values));
       setJsonDirty(false);
       switchTab(key);
       return;
@@ -363,12 +380,9 @@ export default function OutboundFormModal({
     let values: OutboundFormValues;
     if (activeKey === '2') {
       if (!jsonText.trim()) return;
-      const result = parseJsonObject(jsonText, 'JSON');
-      if (!result.ok) {
-        messageApi.error(result.error);
-        return;
-      }
-      values = rawOutboundToFormValues(result.value);
+      const parsedValues = parseJsonEditorValues();
+      if (!parsedValues) return;
+      values = parsedValues;
     } else {
       if (!(await methods.trigger()) || pending !== action.current) return;
       values = methods.getValues();
@@ -414,6 +428,14 @@ export default function OutboundFormModal({
     const tagValue = (values.tag ?? '').trim();
     if (!tagValue) {
       messageApi.error(t('pages.xray.outboundForm.tagRequired'));
+      if (activeKey === '2') {
+        commitJsonToForm(values);
+        switchTab('1');
+      }
+      methods.setError('tag', {
+        type: 'manual',
+        message: 'pages.xray.outboundForm.tagRequired',
+      });
       return;
     }
     if (tagValue.startsWith('_bl_')) {
@@ -718,7 +740,7 @@ export default function OutboundFormModal({
                       <Input.Search
                         aria-label={t('pages.clients.link')}
                         value={linkInput}
-                        placeholder="vmess:// vless:// trojan:// ss:// hysteria2:// wireguard:// masque://"
+                        placeholder="vmess:// vless:// trojan:// ss:// socks5:// socks5h:// http:// hysteria2:// wireguard:// masque://"
                         enterButton="Import"
                         onChange={(e) => setLinkInput(e.target.value)}
                         onSearch={importLink}

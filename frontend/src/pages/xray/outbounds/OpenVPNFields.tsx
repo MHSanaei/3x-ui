@@ -216,24 +216,28 @@ export default function OpenVPNFields({ enabled }: { enabled: boolean }) {
               : 'pages.xray.openvpnImport.invalid',
           )}
           description={
-            <>
-              {t(
-                report.inspected
-                  ? 'pages.xray.openvpnImport.inspected'
-                  : 'pages.xray.openvpnImport.incomplete',
-              )}
-              {report.truncated && <div>{t('pages.xray.openvpnImport.truncated')}</div>}
-              {(findings.length > 0 || showTerminal) && (
-                <ul style={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}>
-                  {findings.map((entry, index) => (
-                    <li key={`${entry.line}-${entry.directive}-${entry.code}-${index}`}>
-                      {findingText(entry)}
-                    </li>
-                  ))}
-                  {showTerminal && <li>{findingText(terminal)}</li>}
-                </ul>
-              )}
-            </>
+            terminal?.code === 'wireguard_profile_detected' ? (
+              t('pages.xray.openvpnImport.wireguardProfileDetected')
+            ) : (
+              <>
+                {t(
+                  report.inspected
+                    ? 'pages.xray.openvpnImport.inspected'
+                    : 'pages.xray.openvpnImport.incomplete',
+                )}
+                {report.truncated && <div>{t('pages.xray.openvpnImport.truncated')}</div>}
+                {(findings.length > 0 || showTerminal) && (
+                  <ul style={{ maxHeight: 240, overflow: 'auto', overflowWrap: 'anywhere' }}>
+                    {findings.map((entry, index) => (
+                      <li key={`${entry.line}-${entry.directive}-${entry.code}-${index}`}>
+                        {findingText(entry)}
+                      </li>
+                    ))}
+                    {showTerminal && <li>{findingText(terminal)}</li>}
+                  </ul>
+                )}
+              </>
+            )
           }
         />
       )}

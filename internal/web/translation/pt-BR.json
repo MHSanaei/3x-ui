@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Nenhum servidor Fake DNS adicionado.",
   "emptyBalancersDesc": "Nenhum balanceador adicionado.",
   "somethingWentWrong": "Algo deu errado",
+  "panelNoResponse": "O painel não respondeu. Verifique a conexão e tente novamente.",
   "subscription": {
     "title": "Informações da assinatura",
     "status": "Status",
@@ -849,6 +850,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Exportar todos os pares",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Endereço e porta do proxy",
+        "showCredentials": "Mostrar credenciais",
+        "hideCredentials": "Ocultar credenciais",
+        "remoteDnsHint": "Em clientes compatíveis, use socks5h:// para que o proxy resolva os nomes de domínio e aplique as regras de roteamento por domínio.",
         "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Substituição de destino",
@@ -1878,6 +1883,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "Substituir configurações quando o HWID for rejeitado",
       "subHwidRejectWithConfigDesc": "Retornar HTTP 200 com um nó sem conexão em vez de 404 quando faltar o HWID ou o limite de dispositivos for atingido. Aplicativos compatíveis podem substituir os nós salvos ao atualizar; configurações copiadas continuam válidas. Excluir um dispositivo libera uma vaga, mas não o bloqueia permanentemente.",
+      "subHwidManualImportOnPage": "Mostrar configurações de importação manual com limite de HWID",
+      "subHwidManualImportOnPageDesc": "Em uma assinatura com limite de HWID, a página da assinatura continua mostrando as configurações MTProto, WireGuard e AmneziaWG que o Telegram, o AmneziaVPN e os roteadores importam manualmente. Qualquer pessoa que abrir o link da assinatura poderá copiá-las: essas configurações não ficam vinculadas a um dispositivo.",
       "subInfoNodeEnable": "Configuração de informações separada / Nó fictício",
       "subInfoNodeEnableDesc": "Quando ativado, observações e tráfego/dias restantes são exibidos em uma configuração SOCKS fictícia no topo, e assinaturas expiradas/esgotadas retornam apenas o status.",
       "subExpiredTemplate": "Modelo expirado",
@@ -2128,6 +2135,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Esta parece ser uma configuração do WireGuard. Use WireGuard como protocolo de saída.",
         "menu": "OpenVPN",
         "mode": "Compatibilidade do perfil",
         "generic": "Genérico",

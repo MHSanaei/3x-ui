@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "No hay servidores Fake DNS añadidos.",
   "emptyBalancersDesc": "No hay balanceadores añadidos.",
   "somethingWentWrong": "Algo salió mal",
+  "panelNoResponse": "El panel no respondió. Comprueba la conexión e inténtalo de nuevo.",
   "subscription": {
     "title": "Información de suscripción",
     "status": "Estado",
@@ -849,6 +850,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Exportar todos los pares",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Destino del proxy",
+        "showCredentials": "Mostrar credenciales",
+        "hideCredentials": "Ocultar credenciales",
+        "remoteDnsHint": "En clientes compatibles, usa socks5h:// para que el proxy resuelva los nombres de dominio y aplique las reglas de enrutamiento por dominio.",
         "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Anulación de destino",
@@ -1878,6 +1883,8 @@
       "subCalendarExpireInclusiveDesc": "Default off. For clients renewing on day 1 with a midnight cutoff in the panel timezone, report the previous month's last second in subscription expiry headers. Actual cutoff and renewals are unchanged. Clients use their own timezone and may consider the subscription expired one second early.",
       "subHwidRejectWithConfig": "Reemplazar configuraciones al rechazar el HWID",
       "subHwidRejectWithConfigDesc": "Devolver HTTP 200 con un nodo no funcional en lugar de 404 si falta el HWID o se alcanza el límite de dispositivos. Las aplicaciones compatibles pueden reemplazar los nodos guardados al actualizar; las configuraciones copiadas siguen siendo válidas. Eliminar un dispositivo libera una plaza, pero no lo bloquea permanentemente.",
+      "subHwidManualImportOnPage": "Mostrar configuraciones de importación manual con límite de HWID",
+      "subHwidManualImportOnPageDesc": "En una suscripción con límite de HWID, la página de la suscripción sigue mostrando las configuraciones de MTProto, WireGuard y AmneziaWG que Telegram, AmneziaVPN y los routers importan manualmente. Cualquiera que abra el enlace de la suscripción podrá copiarlas: estas configuraciones no están vinculadas a un dispositivo.",
       "subInfoNodeEnable": "Configuración de información separada / Nodo ficticio",
       "subInfoNodeEnableDesc": "Si está activado, la información de tráfico y días restantes se muestra en un nodo SOCKS ficticio arriba, y las suscripciones caducadas o agotadas devuelven solo el estado.",
       "subExpiredTemplate": "Plantilla de expirado",
@@ -2128,6 +2135,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Esto parece una configuración de WireGuard. Usa WireGuard como protocolo de salida.",
         "menu": "OpenVPN",
         "mode": "Compatibilidad del perfil",
         "generic": "Genérico",

@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "未添加 Fake DNS 服务器。",
   "emptyBalancersDesc": "未添加负载均衡器。",
   "somethingWentWrong": "出了点问题",
+  "panelNoResponse": "面板没有响应。请检查网络连接后重试。",
   "subscription": {
     "title": "订阅信息",
     "status": "状态",
@@ -849,6 +850,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "导出所有对等端",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "代理地址和端口",
+        "showCredentials": "显示凭据",
+        "hideCredentials": "隐藏凭据",
+        "remoteDnsHint": "在兼容的客户端中使用 socks5h://，让代理解析域名并应用基于域名的路由规则。",
         "peerNumberConfig": "Peer {n} 配置"
       },
       "sniffingDestOverride": "目标覆盖",
@@ -1878,6 +1883,8 @@
       "subCalendarExpireInclusiveDesc": "默认关闭。对于按每月 1 日续期、且到期时间为面板时区午夜的客户端，订阅到期时间报告为上月最后一秒。真实截止时间和续期不变。客户端使用自身时区，可能提前一秒显示过期。",
       "subHwidRejectWithConfig": "HWID 被拒绝时替换配置",
       "subHwidRejectWithConfigDesc": "缺少 HWID 或达到设备上限时，返回 HTTP 200 和不可用节点，而非 404。兼容的应用可在更新时替换已保存的节点；已复制的配置仍然有效。删除设备会释放名额，但不会永久封禁该设备。",
+      "subHwidManualImportOnPage": "HWID 限制下仍显示需手动导入的配置",
+      "subHwidManualImportOnPageDesc": "对于设置了 HWID 限制的订阅，订阅页面仍会显示 Telegram、AmneziaVPN 和路由器需要手动导入的 MTProto、WireGuard 和 AmneziaWG 配置。任何打开订阅链接的人都可以复制这些配置：它们不绑定设备。",
       "subInfoNodeEnable": "独立信息配置 / 提示节点",
       "subInfoNodeEnableDesc": "启用后，备注及剩余流量/天数将作为单独的 SOCKS 提示配置显示在顶部；过期或流量耗尽时仅返回状态提示。",
       "subExpiredTemplate": "过期提示模板",
@@ -2128,6 +2135,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "这似乎是 WireGuard 配置。请选择 WireGuard 作为出站协议。",
         "menu": "OpenVPN",
         "mode": "配置兼容性",
         "generic": "通用",

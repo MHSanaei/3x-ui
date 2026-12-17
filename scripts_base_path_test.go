@@ -39,6 +39,9 @@ fi
 shift
 case "$1" in
     -show)
+        if [[ $# -gt 1 && "$2" != -* ]]; then
+            printf 'warning: ignored "%s" and any flags after it; put flags before positional arguments\n' "${*:2}"
+        fi
         case "$TEST_READ_MODE" in
             failure) exit 1 ;;
             empty) exit 0 ;;
@@ -115,8 +118,11 @@ func runScriptConfig(t *testing.T, script, path string, defaults bool, mode stri
 		}
 	}
 	function := "config_after_update"
-	if script == "install.sh" {
+	switch script {
+	case "install.sh":
 		function = "config_after_install"
+	case "x-ui.sh":
+		function = "check_config"
 	}
 	driver := `set -u
 red= green= yellow= blue= plain=
@@ -128,6 +134,8 @@ NONINTERACTIVE=1
 release=ubuntu
 SSL_SCHEME=https
 SSL_HOST=panel.example
+LOGI() { printf '%s\n' "$1"; }
+xui_env_file_path() { echo "$TEST_SETTINGS_DIR/x-ui.env"; }
 curl() { printf '203.0.113.10\n200\n'; }
 systemctl() { printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"; }
 rc-service() { printf '%s\n' "$*" >> "$TEST_SETTINGS_DIR/restarts"; }
@@ -192,6 +200,20 @@ func readScriptState(t *testing.T, dir, name string) string {
 		t.Fatal(err)
 	}
 	return string(value)
+}
+
+func TestScriptsShowSettingsWithoutIgnoredArguments(t *testing.T) {
+	for _, script := range []string{"update.sh", "x-ui.sh"} {
+		t.Run(script, func(t *testing.T) {
+			_, out, err := runScriptConfig(t, script, "/panel/", false, "", 1, false)
+			if err != nil || !strings.Contains(out, "port: 54321\nwebBasePath: /panel/") {
+				t.Fatalf("failed to display settings: %v\n%s", err, out)
+			}
+			if strings.Contains(out, "warning: ignored") {
+				t.Errorf("unexpected CLI warning in settings output:\n%s", out)
+			}
+		})
+	}
 }
 
 func TestScriptConfigPreservesCustomBasePaths(t *testing.T) {
