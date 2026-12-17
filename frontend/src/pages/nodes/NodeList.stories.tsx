@@ -24,7 +24,7 @@ function chooseStatusFilter(doc: Document, label: string) {
   fireEvent.click(option);
 }
 
-function Fixture({ rtl }: { rtl?: boolean }) {
+function Fixture({ rtl, heldBack }: { rtl?: boolean; heldBack?: boolean }) {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [now] = useState(Date.now);
   const nodes: NodeRecord[] = [
@@ -65,6 +65,11 @@ function Fixture({ rtl }: { rtl?: boolean }) {
       name: 'Frankfurt',
       status: 'online',
       enable: true,
+      ...(heldBack && {
+        xrayState: 'running',
+        xrayError: 'config refused: port 8443 is in use',
+        configDirty: true,
+      }),
       panelVersion: '3.13.0',
       scheme: 'https',
       address: 'frankfurt-with-a-very-long-hostname.example.test',
@@ -205,5 +210,25 @@ export const RTL: Story = {
         description: 'Configuration is waiting to sync.',
       }),
     ).toBe(configStatus);
+  },
+};
+
+// Side by side, the two tags pushed the last columns out of a 1920px page.
+export const HeldBackConfigWithPendingSync: Story = {
+  args: { heldBack: true },
+  // antd's own warning-tag colours miss the contrast ratio, here as everywhere else.
+  parameters: { a11y: { config: { rules: [{ id: 'color-contrast', enabled: false }] } } },
+  play: async ({ canvasElement }) => {
+    const row = within(within(canvasElement).getByRole('row', { name: /Frankfurt/ }));
+    const report = row.getByRole('img', { name: 'Xray report' }).getBoundingClientRect();
+    const pending = row.getByText('Config sync pending').getBoundingClientRect();
+    await expect(pending.top).toBeGreaterThanOrEqual(report.bottom);
+    await expect(pending.left).toBe(report.left);
+    // On a phone card the status label must not run under the configuration tags.
+    const nodes = within(canvasElement).getByRole('region', { name: 'Nodes' });
+    nodes.style.width = '330px';
+    const status = row.getByRole('button', { name: /Xray Error/ });
+    await expect(status.scrollWidth).toBeLessThanOrEqual(status.parentElement!.clientWidth);
+    nodes.style.width = '';
   },
 };

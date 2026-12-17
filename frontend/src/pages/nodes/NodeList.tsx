@@ -472,7 +472,7 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
   );
 
   return (
-    <>
+    <div className="node-config-status">
       <span id={descriptionId} hidden>
         {details.join(' ')}
       </span>
@@ -502,7 +502,7 @@ function ConfigStatus({ node }: { node: ConfigStatusFields }) {
       {derivation.showSimultaneousPendingTag && (
         <Tag color="warning">{t('pages.nodes.configSyncPending')}</Tag>
       )}
-    </>
+    </div>
   );
 }
 
