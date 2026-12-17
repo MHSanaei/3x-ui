@@ -125,7 +125,7 @@ func startFakeCore(t *testing.T) *xray.Process {
 		_ = p.Stop()
 		restore()
 		// restore() keeps the hold-back reason that a refused restart sets.
-		xrayState.holdBack("")
+		xrayState.setMismatchCause("")
 	})
 	return p
 }
