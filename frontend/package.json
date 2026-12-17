@@ -59,7 +59,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@storybook/addon-a11y": "^11.0.3",
+    "@storybook/addon-a11y": "^11.0.5",
     "@storybook/addon-docs": "^11.0.3",
     "@storybook/addon-vitest": "^11.0.3",
     "@storybook/react-vite": "^11.0.3",
