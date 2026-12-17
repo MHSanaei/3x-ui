@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "导出所有对等端",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "代理地址和端口",
+        "showCredentials": "显示凭据",
+        "hideCredentials": "隐藏凭据",
+        "remoteDnsHint": "在兼容的客户端中使用 socks5h://，让代理解析域名并应用基于域名的路由规则。",
         "peerNumberConfig": "Peer {n} 配置"
       },
       "sniffingDestOverride": "目标覆盖",
@@ -2118,6 +2122,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "这似乎是 WireGuard 配置。请选择 WireGuard 作为出站协议。",
         "menu": "OpenVPN",
         "mode": "配置兼容性",
         "generic": "通用",

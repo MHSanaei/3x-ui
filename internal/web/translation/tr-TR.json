@@ -849,6 +849,10 @@
         "keepAlive": "Canlı tut",
         "exportAllPeers": "Tüm eşleri dışa aktar",
         "peerNumber": "Eş {n}",
+        "proxyEndpoint": "Proxy adresi ve portu",
+        "showCredentials": "Kimlik bilgilerini göster",
+        "hideCredentials": "Kimlik bilgilerini gizle",
+        "remoteDnsHint": "Uyumlu istemcilerde alan adına göre yönlendirme için socks5h:// kullanarak alan adlarını proxy sunucusunun çözmesini sağlayın.",
         "peerNumberConfig": "Peer {n} Yapılandırması"
       },
       "sniffingDestOverride": "Hedef geçersiz kılma",
@@ -2118,6 +2122,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Bu, bir WireGuard yapılandırmasına benziyor. Giden bağlantı protokolü olarak WireGuard'ı seçin.",
         "menu": "OpenVPN",
         "mode": "Profil uyumluluğu",
         "generic": "Genel",

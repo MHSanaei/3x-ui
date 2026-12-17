@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "すべてのピアをエクスポート",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "プロキシの接続先",
+        "showCredentials": "認証情報を表示",
+        "hideCredentials": "認証情報を隠す",
+        "remoteDnsHint": "対応クライアントで socks5h:// を使うと、プロキシ側で名前解決が行われ、ドメインに基づくルーティングが可能になります。",
         "peerNumberConfig": "Peer {n} 設定"
       },
       "sniffingDestOverride": "宛先のオーバーライド",
@@ -2118,6 +2122,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "これは WireGuard の設定のようです。アウトバウンドのプロトコルに WireGuard を選択してください。",
         "menu": "OpenVPN",
         "mode": "プロファイル互換性",
         "generic": "汎用",

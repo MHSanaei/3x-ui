@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "تصدير كل الأقران",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "عنوان الوكيل ومنفذه",
+        "showCredentials": "إظهار بيانات الاعتماد",
+        "hideCredentials": "إخفاء بيانات الاعتماد",
+        "remoteDnsHint": "في التطبيقات المتوافقة، استخدم socks5h:// ليحلّ الوكيل أسماء النطاقات ويطبّق قواعد التوجيه حسب النطاق.",
         "peerNumberConfig": "تكوين Peer {n}"
       },
       "sniffingDestOverride": "تجاوز الوجهة",
@@ -2118,6 +2122,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "يبدو أن هذا ملف إعداد WireGuard. اختر WireGuard كبروتوكول للاتصال الصادر.",
         "menu": "OpenVPN",
         "mode": "توافق الملف الشخصي",
         "generic": "عام",

@@ -533,13 +533,12 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 	}
 	params, _ := url.ParseQuery(rawQuery)
 	core := strings.TrimPrefix(link, "ss://")
-	at := strings.Index(core, "@")
-	var host, method, pass string
-	var port int
+	at := strings.LastIndex(core, "@")
+	var hostPort, method, pass string
 	if at >= 0 {
 		// modern
 		userB64 := core[:at]
-		hp := strings.TrimRight(core[at+1:], "/")
+		hostPort = strings.TrimRight(core[at+1:], "/")
 		userInfo, err := base64DecodeFlexible(userB64)
 		if err != nil {
 			// SIP022 (2022-blake3-*) userinfo is percent-encoded, not base64.
@@ -549,15 +548,6 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 				userInfo = userB64 // not b64, rare
 			}
 		}
-		colon := strings.LastIndex(hp, ":")
-		if colon < 0 {
-			return nil, fmt.Errorf("bad ss host:port")
-		}
-		host = hp[:colon]
-		port, err = strconv.Atoi(hp[colon+1:])
-		if err != nil {
-			return nil, fmt.Errorf("bad ss port %q: %w", hp[colon+1:], err)
-		}
 		method, pass = splitMethodPass(userInfo)
 	} else {
 		// legacy: whole thing b64
@@ -565,24 +555,21 @@ func parseShadowsocks(link string) (*ParseResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		at = strings.Index(dec, "@")
+		// The password is plain text here and may hold an "@"; the host cannot.
+		at = strings.LastIndex(dec, "@")
 		if at < 0 {
 			return nil, fmt.Errorf("bad legacy ss")
 		}
-		userInfo := dec[:at]
-		hp := dec[at+1:]
-		colon := strings.LastIndex(hp, ":")
-		if colon < 0 {
-			return nil, fmt.Errorf("bad legacy ss hp")
-		}
-		host = hp[:colon]
-		port, err = strconv.Atoi(hp[colon+1:])
-		if err != nil {
-			return nil, fmt.Errorf("bad legacy ss port %q: %w", hp[colon+1:], err)
-		}
-		method, pass = splitMethodPass(userInfo)
+		hostPort = dec[at+1:]
+		method, pass = splitMethodPass(dec[:at])
 	}
-	identity := "ss:" + method + ":" + pass + "@" + host + ":" + strconv.Itoa(port)
+	host, port, err := ssHostPort(hostPort)
+	if err != nil {
+		return nil, err
+	}
+	// Stored subscription tags are keyed by the host as written, IPv6 brackets included.
+	writtenHost := hostPort[:strings.LastIndex(hostPort, ":")]
+	identity := "ss:" + method + ":" + pass + "@" + writtenHost + ":" + strconv.Itoa(port)
 	// The panel and v2rayN express shadowsocks tcp/http obfuscation only as the
 	// SIP002 plugin, so it has to become the header it stands for.
 	applyObfsLocalPlugin(params, rawQuery)
@@ -1481,6 +1468,30 @@ func defaultPort(p string, def int) int {
 		return def
 	}
 	return n
+}
+
+// ssHostPort reads a shadowsocks host:port with the url.Parse rules every other scheme's
+// authority gets: neither shadowsocks link form can be parsed as a URL as a whole.
+func ssHostPort(hp string) (string, int, error) {
+	// url.Parse would take anything past the port as a path, query or fragment and drop it.
+	if strings.ContainsAny(hp, "/?#@") {
+		return "", 0, fmt.Errorf("bad ss host:port %q", hp)
+	}
+	u, err := url.Parse("//" + hp)
+	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
+		return "", 0, fmt.Errorf("bad ss host:port: %w", err)
+	}
+	if u.Hostname() == "" || u.Port() == "" {
+		return "", 0, fmt.Errorf("bad ss host:port")
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("bad ss port %q", u.Port())
+	}
+	return u.Hostname(), port, nil
 }
 
 func num(v any) int {

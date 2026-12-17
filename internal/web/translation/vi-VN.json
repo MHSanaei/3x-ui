@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Xuất tất cả các peer",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Địa chỉ và cổng proxy",
+        "showCredentials": "Hiện thông tin đăng nhập",
+        "hideCredentials": "Ẩn thông tin đăng nhập",
+        "remoteDnsHint": "Trên ứng dụng tương thích, hãy dùng socks5h:// để proxy phân giải tên miền và áp dụng quy tắc định tuyến theo tên miền.",
         "peerNumberConfig": "Cấu hình Peer {n}"
       },
       "sniffingDestOverride": "Ghi đè đích",
@@ -2118,6 +2122,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Đây có vẻ là cấu hình WireGuard. Hãy chọn WireGuard làm giao thức kết nối đi.",
         "menu": "OpenVPN",
         "mode": "Tương thích hồ sơ",
         "generic": "Chung",

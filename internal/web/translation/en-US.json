@@ -850,6 +850,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Export all peers",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Proxy endpoint",
+        "showCredentials": "Show credentials",
+        "hideCredentials": "Hide credentials",
+        "remoteDnsHint": "In compatible clients, use socks5h:// to let the proxy resolve domain names for domain-based routing.",
         "peerNumberConfig": "Peer {n} config"
       },
       "sniffingDestOverride": "Destination override",
@@ -2248,6 +2252,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "This looks like a WireGuard configuration. Use the WireGuard outbound protocol.",
         "menu": "OpenVPN",
         "mode": "Profile compatibility",
         "generic": "Generic",

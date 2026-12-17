@@ -32,6 +32,11 @@ type OpenVPNPreflightReport struct {
 // validation as Save. It does not mutate the template or start a tunnel.
 func Preflight(settings Settings) OpenVPNPreflightReport {
 	result := OpenVPNPreflightReport{Entries: make([]OpenVPNFinding, 0)}
+	if settings.validProfileInput() && looksLikeWireGuardProfile(settings.Profile) {
+		result.Inspected = true
+		result.Terminal = &OpenVPNFinding{Capability: string(profile.Rejected), Code: string(errWireGuardProfile.code)}
+		return result
+	}
 	if settings.validProfileInput() && (settings.ProfileMode == "" || settings.ProfileMode == expressVPNManual) {
 		opts := settings.parserOptions()
 		report, err := profile.InspectWithOptions(strings.NewReader(settings.Profile), opts)

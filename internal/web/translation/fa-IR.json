@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "خروجی همهٔ همتاها",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "آدرس و پورت پراکسی",
+        "showCredentials": "نمایش اطلاعات ورود",
+        "hideCredentials": "پنهان کردن اطلاعات ورود",
+        "remoteDnsHint": "در برنامه‌های سازگار از socks5h:// استفاده کنید تا پراکسی نام دامنه‌ها را به IP تبدیل کند و قوانین مسیریابی بر اساس دامنه اعمال شوند.",
         "peerNumberConfig": "پیکربندی Peer {n}"
       },
       "sniffingDestOverride": "بازنویسی مقصد",
@@ -2118,6 +2122,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "به نظر می‌رسد این پیکربندی برای WireGuard است. پروتکل خروجی را روی WireGuard بگذارید.",
         "menu": "OpenVPN",
         "mode": "سازگاری پروفایل",
         "generic": "عمومی",
