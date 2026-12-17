@@ -39,6 +39,11 @@ func BindAndValidateRequest(c *gin.Context, dst any) error {
 	return validate.Struct(dst)
 }
 
+// ValidateStruct runs the shared request validator on a pre-decoded struct.
+func ValidateStruct(dst any) error {
+	return validate.Struct(dst)
+}
+
 func BindJSONAndValidate[T any](c *gin.Context) (*T, bool) {
 	var dst T
 	if err := c.ShouldBindWith(&dst, binding.JSON); err != nil {

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
+import { parseExternalShareLink } from '@/lib/xray/outbound-link-parser';
 
 // Async since vpn:// keys are inflated through a stream: parse these schemas with the
 // *Async methods; a synchronous parse throws rather than passing every link.
@@ -8,7 +8,7 @@ export const ExternalShareLinkValueSchema = z
   .string()
   .trim()
   .refine(
-    async (value) => value === '' || (await parseOutboundLink(value)) !== null,
+    async (value) => value === '' || (await parseExternalShareLink(value)) !== null,
     'pages.clients.externalLinkInvalid',
   );
 export const ExternalSubscriptionValueSchema = z

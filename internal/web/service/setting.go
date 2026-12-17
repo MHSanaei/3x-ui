@@ -93,6 +93,7 @@ var defaultValueMap = map[string]string{
 	"subShowIdentityOnAllLinks":   "false",
 	"subInfoNodeEnable":           "false",
 	"subHwidRejectWithConfig":     "false",
+	"subHwidManualImportOnPage":   "false",
 	"mcpEnable":                   "false",
 	"subHostSortMode":             "inbound-first",
 	"inboundListOrder":            "id",
@@ -895,6 +896,10 @@ func (s *SettingService) GetSubInfoNodeEnable() (bool, error) {
 
 func (s *SettingService) GetSubHwidRejectWithConfig() (bool, error) {
 	return s.getBool("subHwidRejectWithConfig")
+}
+
+func (s *SettingService) GetSubHwidManualImportOnPage() (bool, error) {
+	return s.getBool("subHwidManualImportOnPage")
 }
 
 func (s *SettingService) GetMcpEnable() (bool, error) {

@@ -124,6 +124,7 @@ export interface AllSetting {
   subHappTunType: string;
   subHideSettings: boolean;
   subHostSortMode: string;
+  subHwidManualImportOnPage: boolean;
   subHwidRejectWithConfig: boolean;
   subIncyAnnounceUrl: string;
   subIncyAppAutoDetect: boolean;
@@ -341,6 +342,7 @@ export interface AllSettingView {
   subHappTunType: string;
   subHideSettings: boolean;
   subHostSortMode: string;
+  subHwidManualImportOnPage: boolean;
   subHwidRejectWithConfig: boolean;
   subIncyAnnounceUrl: string;
   subIncyAppAutoDetect: boolean;
@@ -1462,6 +1464,21 @@ export interface NodeView {
   xrayError: string;
   xrayState: string;
   xrayVersion: string;
+}
+
+export interface OpenVPNFinding {
+  capability: string;
+  code?: string;
+  directive?: string;
+  line: number;
+}
+
+export interface OpenVPNPreflightReport {
+  entries: OpenVPNFinding[];
+  inspected: boolean;
+  terminal?: OpenVPNFinding | null;
+  truncated: boolean;
+  validated: boolean;
 }
 
 export interface OutboundTraffics {

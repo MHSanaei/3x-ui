@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 )
 
 func isInboundConfigPush(method, path string) bool {
@@ -32,21 +33,40 @@ func (e *InboundConfigTooLargeError) Error() string {
 		wirecodec.ConfigTooLargeCode, e.Origin, e.EncodedBytes, e.LimitBytes)
 }
 
-func parseInboundConfigRejection(body []byte, header string, encodedBytes int) *InboundConfigTooLargeError {
-	var response struct {
-		Success *bool  `json:"success"`
-		Code    string `json:"code"`
-		Limit   int    `json:"limitBytes"`
+func parseInboundConfigRejection(body []byte, contentType, header string, encodedBytes int) *InboundConfigTooLargeError {
+	var (
+		code  string
+		limit int
+	)
+	if wirecodec.IsProtobufMediaType(contentType) {
+		pbEnv, err := nodepb.UnmarshalEnvelopeBounded(body, nodepb.DefaultEnvelopeLimits)
+		if err != nil || pbEnv.Success {
+			return nil
+		}
+		code = pbEnv.Code
+		if rej := pbEnv.GetConfigTooLarge(); rej != nil {
+			limit = int(rej.LimitBytes)
+		}
+	} else {
+		var response struct {
+			Success *bool  `json:"success"`
+			Code    string `json:"code"`
+			Limit   int    `json:"limitBytes"`
+		}
+		if json.Unmarshal(body, &response) != nil || response.Success == nil || *response.Success {
+			return nil
+		}
+		code = response.Code
+		limit = response.Limit
 	}
-	if json.Unmarshal(body, &response) != nil || response.Success == nil || *response.Success ||
-		response.Code != wirecodec.ConfigTooLargeCode || response.Limit <= 0 || response.Limit >= encodedBytes {
+	if code != wirecodec.ConfigTooLargeCode || limit <= 0 || limit >= encodedBytes {
 		return nil
 	}
-	// The JSON limit can stand on its own if a proxy stripped the header.
-	if header != "" && advertisedConfigLimit(header) != response.Limit {
+	// The payload limit can stand on its own if a proxy stripped the header.
+	if header != "" && advertisedConfigLimit(header) != limit {
 		return nil
 	}
-	return &InboundConfigTooLargeError{EncodedBytes: encodedBytes, LimitBytes: response.Limit, Origin: inboundConfigLimitReceiver}
+	return &InboundConfigTooLargeError{EncodedBytes: encodedBytes, LimitBytes: limit, Origin: inboundConfigLimitReceiver}
 }
 
 type inboundConfigTransportError struct {
@@ -81,10 +101,20 @@ func inboundConfigAPIError(method, path, code, msg string) error {
 	return fmt.Errorf("%s %s: %s: %w", method, path, string(reason), reason)
 }
 
-func inboundConfigHTTPError(method, path string, status int, body []byte) error {
-	var failure struct{ Code string }
-	if json.Unmarshal(body, &failure) == nil {
-		if known, ok := wirecodec.LookupConfigError(failure.Code, status); ok {
+func inboundConfigHTTPError(method, path string, status int, contentType string, body []byte) error {
+	var code string
+	if wirecodec.IsProtobufMediaType(contentType) {
+		if pbEnv, err := nodepb.UnmarshalEnvelopeBounded(body, nodepb.DefaultEnvelopeLimits); err == nil {
+			code = pbEnv.Code
+		}
+	} else {
+		var failure struct{ Code string }
+		if json.Unmarshal(body, &failure) == nil {
+			code = failure.Code
+		}
+	}
+	if code != "" {
+		if known, ok := wirecodec.LookupConfigError(code, status); ok {
 			return &remoteHTTPError{code: status, err: fmt.Errorf("%s %s: HTTP %d %s: %s", method, path, status, known.Code, known.Message)}
 		}
 	}

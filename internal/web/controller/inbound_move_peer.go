@@ -15,6 +15,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
@@ -82,6 +83,15 @@ func (a *APIController) inboundMovePeerIdentity(c *gin.Context) {
 		writeMovePeerError(c, err)
 		return
 	}
+	if wantsProtobufResponse(c) {
+		writeProtoEnvelope(c, http.StatusOK, &nodepb.Envelope{
+			Success: true,
+			Obj: &nodepb.Envelope_MovePeerIdentity{
+				MovePeerIdentity: runtime.MovePeerIdentityToProto(peer),
+			},
+		})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "obj": peer})
 }
 
@@ -131,7 +141,17 @@ func (a *APIController) readInboundMovePeerRecovery(c *gin.Context) {
 		writeMovePeerError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerRecoveryStatus{Peer: peer, Evidence: evidence}})
+	resp := runtime.InboundMovePeerRecoveryStatus{Peer: peer, Evidence: evidence}
+	if wantsProtobufResponse(c) {
+		writeProtoEnvelope(c, http.StatusOK, &nodepb.Envelope{
+			Success: true,
+			Obj: &nodepb.Envelope_MovePeerRecovery{
+				MovePeerRecovery: runtime.MovePeerRecoveryStatusToProto(resp),
+			},
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "obj": resp})
 }
 
 func bindMovePeerBody(c *gin.Context, req any) error {
@@ -140,12 +160,49 @@ func bindMovePeerBody(c *gin.Context, req any) error {
 		strings.HasSuffix(c.FullPath(), runtime.InboundMovePeerPath+"/preflight") {
 		limit = 16 << 20
 	}
+	if isProtobufRequest(c) {
+		switch dst := req.(type) {
+		case *runtime.InboundMovePeerRequest:
+			var pb nodepb.InboundMovePeerRequest
+			if err := readProtoBody(c, limit, &pb, func(raw []byte) error {
+				// The recovery proof names steps from the fixed move workflow.
+				const maxRebindSteps = 64
+				return nodepb.ValidateMoveRebindBounds(raw, maxRebindSteps)
+			}); err != nil || len(pb.ProtoReflect().GetUnknown()) > 0 {
+				return inboundmove.ErrInvalidPlan
+			}
+			*dst = runtime.MovePeerRequestFromProto(&pb)
+			return nil
+		case *runtime.InboundMovePeerRecoveryRequest:
+			var pb nodepb.InboundMovePeerRecoveryRequest
+			if err := readProtoBody(c, limit, &pb, nil); err != nil || len(pb.ProtoReflect().GetUnknown()) > 0 {
+				return inboundmove.ErrInvalidPlan
+			}
+			*dst = runtime.MovePeerRecoveryRequestFromProto(&pb)
+			return nil
+		default:
+			return inboundmove.ErrInvalidPlan
+		}
+	}
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(req); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return inboundmove.ErrInvalidPlan
 	}
 	return nil
+}
+
+func writeMovePeerStatus(c *gin.Context, status runtime.InboundMovePeerStatus) {
+	if wantsProtobufResponse(c) {
+		writeProtoEnvelope(c, http.StatusOK, &nodepb.Envelope{
+			Success: true,
+			Obj: &nodepb.Envelope_MovePeerStatus{
+				MovePeerStatus: runtime.MovePeerStatusToProto(status),
+			},
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "obj": status})
 }
 
 func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
@@ -183,10 +240,10 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 			writeMovePeerError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{
+		writeMovePeerStatus(c, runtime.InboundMovePeerStatus{
 			Peer: peer, OperationID: p.OperationID, Epoch: p.Epoch, InboundID: p.InboundID, Role: p.Role,
 			Resource: p.Resource, SnapshotDigest: p.SnapshotDigest, KeepDisabled: p.KeepDisabled,
-		}})
+		})
 		return
 	}
 	if mode == "enroll" {
@@ -198,7 +255,7 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 			writeMovePeerError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{Peer: peer}})
+		writeMovePeerStatus(c, runtime.InboundMovePeerStatus{Peer: peer})
 		return
 	}
 	if err := inboundmove.ObservePeer(ctx, db, req.CoordinatorGUID, p.Authority); err != nil {
@@ -221,11 +278,11 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 			writeMovePeerError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{
+		writeMovePeerStatus(c, runtime.InboundMovePeerStatus{
 			Peer: peer, OperationID: req.OperationID, InboundID: req.InboundID, Epoch: req.Epoch, Role: req.Role,
 			Resource: req.Resource, SnapshotDigest: req.SnapshotDigest, KeepDisabled: req.KeepDisabled,
 			Step: req.Step, RequestDigest: req.RequestDigest,
-		}})
+		})
 		return
 	case "reserve":
 		if req.KeepDisabled {
@@ -247,12 +304,12 @@ func (a *APIController) serveInboundMovePeer(c *gin.Context, mode string) {
 		writeMovePeerError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "obj": runtime.InboundMovePeerStatus{
+	writeMovePeerStatus(c, runtime.InboundMovePeerStatus{
 		Peer: peer, OperationID: receipt.OperationID, Epoch: receipt.Epoch, InboundID: receipt.InboundID,
 		Role: receipt.Role, Resource: receipt.Resource, SnapshotDigest: receipt.SnapshotDigest, KeepDisabled: receipt.KeepDisabled,
 		Step: action.Step, RequestDigest: action.RequestDigest, EvidenceDigest: action.ResultDigest, Active: receipt.ActiveResource != nil,
 		LocalInboundID: receipt.LocalInboundID,
-	}})
+	})
 }
 
 func parseMoveStepPayload(req runtime.InboundMovePeerRequest) (*service.MoveStagePayload, error) {
@@ -287,6 +344,10 @@ func writeMovePeerError(c *gin.Context, err error) {
 		code, message = http.StatusConflict, "inbound move requires reconciliation"
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		code, message = http.StatusNotFound, "inbound move receipt not found"
+	}
+	if wantsProtobufResponse(c) {
+		writeProtoEnvelope(c, code, &nodepb.Envelope{Success: false, Msg: message})
+		return
 	}
 	c.JSON(code, gin.H{"success": false, "msg": message})
 }
