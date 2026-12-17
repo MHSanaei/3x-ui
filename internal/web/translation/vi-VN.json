@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Không có máy chủ Fake DNS nào được thêm.",
   "emptyBalancersDesc": "Không có bộ cân bằng tải nào được thêm.",
   "somethingWentWrong": "Đã xảy ra lỗi",
+  "panelNoResponse": "Bảng điều khiển không phản hồi. Hãy kiểm tra kết nối và thử lại.",
   "subscription": {
     "title": "Thông tin đăng ký",
     "status": "Trạng thái",

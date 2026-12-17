@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Eklenmiş Fake DNS sunucusu yok.",
   "emptyBalancersDesc": "Eklenmiş dengeleyici yok.",
   "somethingWentWrong": "Bir hata oluştu",
+  "panelNoResponse": "Panel yanıt vermedi. Bağlantıyı kontrol edip tekrar deneyin.",
   "subscription": {
     "title": "Abonelik Bilgisi",
     "status": "Durum",

@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "追加されたFake DNSサーバーはありません。",
   "emptyBalancersDesc": "追加されたバランサーはありません。",
   "somethingWentWrong": "エラーが発生しました",
+  "panelNoResponse": "パネルから応答がありませんでした。接続を確認してから、もう一度お試しください。",
   "subscription": {
     "title": "サブスクリプション情報",
     "status": "ステータス",
