@@ -1128,7 +1128,6 @@ export interface InboundMoveStatus {
 }
 
 export interface InboundOption {
-  awgServer?: ServerSettings | null;
   enable: boolean;
   id: number;
   listen?: string;
@@ -1147,10 +1146,6 @@ export interface InboundOption {
   tlsFlowCapable: boolean;
   tlsServerName?: string;
   tuicServer?: TuicServerSettings | null;
-  wgClientAllowedIPs?: string;
-  wgDns?: string;
-  wgMtu?: number;
-  wgPublicKey?: string;
 }
 
 export interface InboundSummaryCounts {

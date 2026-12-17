@@ -4884,21 +4884,6 @@
       },
       "InboundOption": {
         "properties": {
-          "awgServer": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ServerSettings"
-              },
-              {
-                "enum": [
-                  null
-                ],
-                "nullable": true,
-                "type": "object"
-              }
-            ],
-            "description": "AwgServer is the AmneziaWG server block without its private key."
-          },
           "enable": {
             "example": true,
             "type": "boolean"
@@ -4974,19 +4959,6 @@
                 "type": "object"
               }
             ]
-          },
-          "wgClientAllowedIPs": {
-            "description": "WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).",
-            "type": "string"
-          },
-          "wgDns": {
-            "type": "string"
-          },
-          "wgMtu": {
-            "type": "integer"
-          },
-          "wgPublicKey": {
-            "type": "string"
           }
         },
         "required": [
@@ -9149,7 +9121,6 @@
                   "success": true,
                   "obj": [
                     {
-                      "awgServer": null,
                       "enable": true,
                       "id": 1,
                       "listen": "",
@@ -9167,11 +9138,7 @@
                       "tag": "in-443-tcp",
                       "tlsFlowCapable": true,
                       "tlsServerName": "",
-                      "tuicServer": null,
-                      "wgClientAllowedIPs": "",
-                      "wgDns": "",
-                      "wgMtu": 0,
-                      "wgPublicKey": ""
+                      "tuicServer": null
                     }
                   ]
                 }

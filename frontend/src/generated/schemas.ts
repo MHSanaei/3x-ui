@@ -4858,21 +4858,6 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "InboundOption": {
     "properties": {
-      "awgServer": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/ServerSettings"
-          },
-          {
-            "enum": [
-              null
-            ],
-            "nullable": true,
-            "type": "object"
-          }
-        ],
-        "description": "AwgServer is the AmneziaWG server block without its private key."
-      },
       "enable": {
         "example": true,
         "type": "boolean"
@@ -4948,19 +4933,6 @@ export const SCHEMAS: Record<string, unknown> = {
             "type": "object"
           }
         ]
-      },
-      "wgClientAllowedIPs": {
-        "description": "WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).",
-        "type": "string"
-      },
-      "wgDns": {
-        "type": "string"
-      },
-      "wgMtu": {
-        "type": "integer"
-      },
-      "wgPublicKey": {
-        "type": "string"
       }
     },
     "required": [

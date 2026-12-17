@@ -19,7 +19,6 @@ const awgInbound = {
   tag: 'awg-17',
   protocol: 'amneziawg',
   port: 51820,
-  awgServer: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
 } as unknown as InboundOption;
 
 const baseClient = {

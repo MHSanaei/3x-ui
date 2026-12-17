@@ -1221,7 +1221,6 @@ export const InboundMoveStatusSchema = z.object({
 export type InboundMoveStatus = z.infer<typeof InboundMoveStatusSchema>;
 
 export const InboundOptionSchema = z.object({
-  awgServer: z.lazy(() => ServerSettingsSchema).nullable().optional(),
   enable: z.boolean(),
   id: z.number().int(),
   listen: z.string().optional(),
@@ -1240,10 +1239,6 @@ export const InboundOptionSchema = z.object({
   tlsFlowCapable: z.boolean(),
   tlsServerName: z.string().optional(),
   tuicServer: z.lazy(() => TuicServerSettingsSchema).nullable().optional(),
-  wgClientAllowedIPs: z.string().optional(),
-  wgDns: z.string().optional(),
-  wgMtu: z.number().int().optional(),
-  wgPublicKey: z.string().optional(),
 });
 export type InboundOption = z.infer<typeof InboundOptionSchema>;
 

@@ -1344,7 +1344,6 @@ export const EXAMPLES: Record<string, unknown> = {
     "targetNodeId": 0
   },
   "InboundOption": {
-    "awgServer": null,
     "enable": true,
     "id": 1,
     "listen": "",
@@ -1362,11 +1361,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
     "tlsServerName": "",
-    "tuicServer": null,
-    "wgClientAllowedIPs": "",
-    "wgDns": "",
-    "wgMtu": 0,
-    "wgPublicKey": ""
+    "tuicServer": null
   },
   "InboundSummaryCounts": {
     "active": 0,

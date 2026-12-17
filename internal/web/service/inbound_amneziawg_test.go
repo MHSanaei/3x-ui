@@ -175,27 +175,6 @@ func TestCheckForwardedPortsConflict_IgnoresPortOnDifferentNode(t *testing.T) {
 	}
 }
 
-// inboundAmneziaWGServer is pure (no DB), so it needs neither setupConflictDB
-// nor CGO/sqlite -- it can run in any Go environment.
-func TestInboundAmneziaWGServer_RedactsPrivateKey(t *testing.T) {
-	settings := `{"server":{"privateKey":"super-secret","publicKey":"pub","mtu":1420,"headerProtectionKey":"MCPfRGcDGotJ6TcnIdDqsemj2cMIiGHnPUHM5ivXN18="},"clients":[]}`
-	got := inboundAmneziaWGServer(string(model.AmneziaWG), settings)
-	if got == nil {
-		t.Fatal("expected a non-nil server block")
-	}
-	if got.PrivateKey != "" {
-		t.Fatalf("PrivateKey must be redacted, got %q", got.PrivateKey)
-	}
-	if got.PublicKey != "pub" || got.MTU != 1420 {
-		t.Fatalf("non-secret fields must still come through unchanged, got %+v", got)
-	}
-	// Unlike the private key, the header-protection key is shared with every
-	// client config, so the clients page must receive it.
-	if got.HeaderProtectionKey != "MCPfRGcDGotJ6TcnIdDqsemj2cMIiGHnPUHM5ivXN18=" {
-		t.Fatalf("HeaderProtectionKey must NOT be redacted, got %q", got.HeaderProtectionKey)
-	}
-}
-
 func TestNormalizeAmneziaWGSettings_GeneratesFull31Set(t *testing.T) {
 	setupConflictDB(t)
 	svc := &InboundService{}
@@ -290,18 +269,6 @@ func TestNormalizeAmneziaWGSettings_CanonicalizesRangeValues(t *testing.T) {
 	gotH := [4]string{parsed.Server.H1, parsed.Server.H2, parsed.Server.H3, parsed.Server.H4}
 	if want := [4]string{"100-800", "900", "", ""}; gotH != want {
 		t.Errorf("H1-H4 = %q, want canonical %q", gotH, want)
-	}
-}
-
-func TestInboundAmneziaWGServer_NonAmneziaWGReturnsNil(t *testing.T) {
-	if got := inboundAmneziaWGServer(string(model.VLESS), `{"server":{"privateKey":"x"}}`); got != nil {
-		t.Fatalf("a non-AmneziaWG protocol must return nil, got %+v", got)
-	}
-}
-
-func TestInboundAmneziaWGServer_MissingServerBlockReturnsNil(t *testing.T) {
-	if got := inboundAmneziaWGServer(string(model.AmneziaWG), `{"clients":[]}`); got != nil {
-		t.Fatalf("settings with no server block must return nil, got %+v", got)
 	}
 }
 

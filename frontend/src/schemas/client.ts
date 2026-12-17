@@ -66,42 +66,6 @@ export const ClientRecordSchema = z
   })
   .loose();
 
-// AmneziaWG's server block as InboundOption.AwgServer sends it (internal/web/service/inbound.go).
-export const AwgServerOptionSchema = z
-  .object({
-    publicKey: z.string().optional(),
-    mtu: z.number().optional(),
-    primaryDns: z.string().optional(),
-    secondaryDns: z.string().optional(),
-    clientAllowedIPs: z.string().optional(),
-    jc: z.number().optional(),
-    jmin: z.number().optional(),
-    jmax: z.number().optional(),
-    s1: z.number().optional(),
-    s2: z.number().optional(),
-    s3: z.number().optional(),
-    s4: z.number().optional(),
-    h1: z.string().optional(),
-    h2: z.string().optional(),
-    h3: z.string().optional(),
-    h4: z.string().optional(),
-    i1: z.string().optional(),
-    i2: z.string().optional(),
-    i3: z.string().optional(),
-    i4: z.string().optional(),
-    i5: z.string().optional(),
-    headerProtectionKey: z.string().optional(),
-    contentPaddingAddition: z.string().optional(),
-    rekeyAfterTime: z.string().optional(),
-    rekeyTimeout: z.string().optional(),
-    rejectAfterTime: z.string().optional(),
-    keepaliveTimeout: z.string().optional(),
-    maxHandshakeAttempts: z.string().optional(),
-    randomTrailers: z.boolean().optional(),
-    disableCookies: z.boolean().optional(),
-  })
-  .loose();
-
 export const TuicServerOptionSchema = z
   .object({
     certificate: z.string().optional(),
@@ -130,18 +94,11 @@ export const InboundOptionSchema = z
     security: z.string().optional(),
     tlsFlowCapable: z.boolean().optional(),
     ssMethod: z.string().optional(),
-    wgPublicKey: z.string().optional(),
-    wgMtu: z.number().optional(),
-    wgDns: z.string().optional(),
-    wgClientAllowedIPs: z.string().optional(),
-    awgServer: AwgServerOptionSchema.nullable().optional(),
     tuicServer: TuicServerOptionSchema.nullable().optional(),
     mtprotoDomain: z.string().optional(),
     // Hosting node id; absent/null for this panel's own inbounds (#4997).
     nodeId: z.number().nullable().optional(),
-    // Share-host resolution inputs, mirroring the backend resolveInboundAddress so
-    // the clients page picks the same WireGuard endpoint host as the subscription:
-    // the hosting node address, the inbound listen, and its share-address strategy.
+    // Share-host inputs of the backend resolveInboundAddress, for the TUIC config and Host previews.
     nodeAddress: z.string().optional(),
     listen: z.string().optional(),
     shareAddr: z.string().optional(),
