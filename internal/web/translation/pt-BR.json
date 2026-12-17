@@ -849,6 +849,10 @@
         "keepAlive": "Keep alive",
         "exportAllPeers": "Exportar todos os pares",
         "peerNumber": "Peer {n}",
+        "proxyEndpoint": "Endereço e porta do proxy",
+        "showCredentials": "Mostrar credenciais",
+        "hideCredentials": "Ocultar credenciais",
+        "remoteDnsHint": "Em clientes compatíveis, use socks5h:// para que o proxy resolva os nomes de domínio e aplique as regras de roteamento por domínio.",
         "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Substituição de destino",
