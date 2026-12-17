@@ -37,10 +37,8 @@ function saved(name: string) {
   return formValuesToWirePayload(rawOutboundToFormValues(parsed(name)));
 }
 
-/*
- * Fields the form leaves out on purpose. Beyond these, only values xray-core reads as unset
- * ("", false, {}) may go missing: they decode to the same config as an absent key.
- */
+// Fields the form leaves out on purpose. Beyond these, only values xray-core reads as unset
+// ("", false, {}) may go missing: they decode to the same config as an absent key.
 const INTENDED_DROPS: Record<string, string[]> = {
   // stream-wire-normalize: packet-up never uses it, and only the server reads it (splithttp/hub.go).
   'vless-xhttp-top-level': ['streamSettings.xhttpSettings.scStreamUpServerSecs'],
