@@ -16,10 +16,11 @@ import (
 )
 
 type parseLinkReply struct {
-	status  int
-	Success bool           `json:"success"`
-	Msg     string         `json:"msg"`
-	Obj     map[string]any `json:"obj"`
+	status       int
+	cacheControl string
+	Success      bool           `json:"success"`
+	Msg          string         `json:"msg"`
+	Obj          map[string]any `json:"obj"`
 }
 
 func postParseLink(t *testing.T, hc *http.Client, endpoint, link string, header http.Header) parseLinkReply {
@@ -37,7 +38,7 @@ func postParseLink(t *testing.T, hc *http.Client, endpoint, link string, header 
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	reply := parseLinkReply{status: resp.StatusCode}
+	reply := parseLinkReply{status: resp.StatusCode, cacheControl: resp.Header.Get("Cache-Control")}
 	if resp.StatusCode == http.StatusOK {
 		if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
 			t.Fatalf("decode reply: %v", err)
@@ -77,6 +78,10 @@ func TestParseOutboundLinkRouteKeepsThePanelBoundary(t *testing.T) {
 		reply := postParseLink(t, http.DefaultClient, endpoint, link, bearerHeader(createToken(t, "admin", model.ApiScopeAdmin)))
 		if !reply.Success || reply.Obj["protocol"] != "trojan" || reply.Obj["tag"] != "edge" {
 			t.Fatalf("reply = %+v", reply)
+		}
+		// The reply carries the link's credentials.
+		if reply.cacheControl != "no-store" {
+			t.Fatalf("Cache-Control = %q, want no-store", reply.cacheControl)
 		}
 	})
 
