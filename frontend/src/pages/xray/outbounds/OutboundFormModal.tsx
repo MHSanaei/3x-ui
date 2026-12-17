@@ -144,8 +144,7 @@ export default function OutboundFormModal({
   const flow = tlsFlowAllowed ? storedFlow : '';
 
   /*
-   * Parse a share link (vmess:// / vless:// / trojan:// / ss:// /
-   * hysteria2:// / wireguard:// / masque:// / vpn://) and replace form state with the result.
+   * Populate the form from a share link or proxy URL for review before saving.
    * The current tag is preserved when the parsed link doesn't carry one.
    */
   async function importLink() {
@@ -741,7 +740,7 @@ export default function OutboundFormModal({
                       <Input.Search
                         aria-label={t('pages.clients.link')}
                         value={linkInput}
-                        placeholder="vmess:// vless:// trojan:// ss:// hysteria2:// wireguard:// masque://"
+                        placeholder="vmess:// vless:// trojan:// ss:// socks5:// socks5h:// http:// hysteria2:// wireguard:// masque://"
                         enterButton="Import"
                         onChange={(e) => setLinkInput(e.target.value)}
                         onSearch={importLink}

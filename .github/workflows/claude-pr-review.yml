@@ -130,14 +130,13 @@ jobs:
           GOMODCACHE: ${{ github.workspace }}/.upstream/gomod
         run: |
           set -euo pipefail
-          dir=$(go mod download -json github.com/xtls/xray-core | jq -r .Dir)
-          echo "xray=${dir}" >> "$GITHUB_OUTPUT"
           mkdir -p .upstream/go
           tar -C "$(go env GOROOT)/src" --exclude=./cmd --exclude=testdata -cf - . | tar -x -C .upstream/go
           echo "gosrc=${GITHUB_WORKSPACE}/.upstream/go" >> "$GITHUB_OUTPUT"
-          awg=$(go mod edit -json | jq -r '.Require[].Path | select(startswith("github.com/amnezia-vpn/amneziawg-go"))')
-          dir=$(go mod download -json "$awg" | jq -r .Dir)
-          echo "awg=${dir}" >> "$GITHUB_OUTPUT"
+          # All of them: #7607 was judged on fragments of a module left out here.
+          go mod download
+          echo "mods=${GOMODCACHE}" >> "$GITHUB_OUTPUT"
+          echo "xray=$(go list -m -f '{{.Dir}}' github.com/xtls/xray-core)" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@v1
         id: review
         # A refused run fails this step exactly like a real defect would, so the
@@ -161,7 +160,7 @@ jobs:
             --model claude-opus-5-5
             --effort high
             --max-turns 300
-            --allowedTools "Bash(gh api:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh search:*),Bash(gh pr diff:*),Bash(grep:*),Bash(rg:*),Bash(ls:*),Bash(find:*),Bash(sed:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git blame:*),Bash(go doc:*),Bash(go env:*),Read,Glob,Grep,WebFetch,WebSearch,Edit(//tmp/review.md)"
+            --allowedTools "Bash(gh api:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue view:*),Bash(gh search:*),Bash(gh pr diff:*),Bash(grep:*),Bash(rg:*),Bash(ls:*),Bash(find:*),Bash(sed:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git blame:*),Bash(go doc:*),Bash(go env:*),Read,Glob,Grep,WebFetch,WebSearch,Edit(//tmp/review.md)"
             --disallowedTools "Agent,Bash(go build:*),Bash(go run:*),Bash(go test:*),Bash(go generate:*),Bash(go install:*),Bash(make:*),Bash(npm:*),Bash(npx:*),Bash(pnpm:*),Bash(yarn:*),Bash(node:*),Bash(bash:*),Bash(sh:*),Bash(docker:*),Bash(chmod:*),Edit,NotebookEdit,Edit(//home/**),Edit(//opt/**)"
           prompt: |
             You are a Senior Software Engineer performing a production-grade code
@@ -225,10 +224,13 @@ jobs:
             COMMANDS
             A command is refused, and the turn lost, when it holds a loop, a shell
             variable or a command substitution, `git -C`, a `cd` before `git`, or
-            reads a path outside the workspace. Diff one file per call with
-            `diff -u <path> pr-head/<path>`, and send several calls in one turn
-            instead of a loop. `gh pr diff` shows the live head, which may be
-            newer than the one under review; `pr-head/` is the one you review.
+            reads a path outside the workspace, `/tmp/review.md` included: to
+            change the review, write it again. Instead of a loop, diff a whole
+            directory with `diff -ru <dir> pr-head/<dir>`, or chain single files
+            with `;`. A file that diff shows and the pull request does not list
+            is there because base moved on. `gh pr diff` shows the live head,
+            which may be newer than the one under review; `pr-head/` is the one
+            you review.
 
             CI IS THE BUILD
             You cannot build or test here; CI builds the head, and may still be
@@ -249,15 +251,20 @@ jobs:
             withdrawn on that ground.
 
             UPSTREAM SOURCE
-            What the base `go.mod` pins is unpacked read-only in the workspace:
-            xray-core at `${{ steps.upstream.outputs.xray }}`, amneziawg-go at
-            `${{ steps.upstream.outputs.awg }}`, and Go's standard library at
-            `${{ steps.upstream.outputs.gosrc }}`. Read and grep them to name the
-            symbol behind a wire-format claim, or behind any claim about what a
-            standard library call accepts or returns. If a path is empty its
-            unpack failed: mark such claims unverified. When this pull request
-            moves one of those versions in `go.mod`, the tree is the BASE
-            version, so say so beside any claim that rests on it.
+            Every Go module the base `go.mod` pins is unpacked read-only in the
+            workspace at `${{ steps.upstream.outputs.mods }}/<module>@<version>`,
+            xray-core at `${{ steps.upstream.outputs.xray }}`, and Go's standard
+            library at `${{ steps.upstream.outputs.gosrc }}`. Grep the whole module
+            to name the symbol behind a wire-format claim, or behind any claim
+            about what a dependency accepts, rejects or returns. What is not
+            there - an npm package, a version this pull request moves `go.mod`
+            to - is read through `gh api` at its pinned tag; the unpacked tree is
+            the BASE version, so say so beside any claim that rests on it. If a
+            path is empty its unpack failed: mark such claims unverified.
+            The checkout has no tags or history: the latest release is
+            `gh api repos/${{ env.REPO }}/releases/latest --jq .tag_name`, and a
+            file as it was released is
+            `gh api "repos/${{ env.REPO }}/contents/<path>?ref=<tag>"`.
 
             WHAT IT CLAIMS
             When the pull request body says it fixes, closes or resolves an issue,
@@ -318,9 +325,9 @@ jobs:
             coverage list is neither. Do the same for every check, lock, re-read
             and error branch on a line the diff removes. Then check the draft
             against `REVIEW.md`: the verdict paragraph is at most six sentences,
-            the tally equals the findings listed, and the status line agrees with
-            the verdict - a head you call not mergeable is not `No blocking
-            issues`.
+            the tally equals the findings listed, the status line agrees with the
+            verdict - a head you call not mergeable is not `No blocking issues` -
+            and a review that left a changed file unread says so in the verdict.
 
             THE COMMENT
             This run ends the moment you end your turn: nothing waits, polls or
