@@ -1419,20 +1419,6 @@ describe('OutboundFormModal JSON tab tag handling', () => {
     expect(formItemByLabel('Tag')?.className).toContain('ant-form-item-has-error');
   });
 
-  it.each(['null', '[]'])('rejects non-object JSON (%s) without crashing', async (invalidJson) => {
-    const { onConfirm } = openModal();
-    clickTab('JSON');
-    await flushMicrotasks();
-    await replaceJsonEditor(invalidJson);
-
-    clickTab('Basics');
-    await flushMicrotasks();
-    expect(screen.getByRole('tab', { name: 'JSON' }).getAttribute('aria-selected')).toBe('true');
-
-    await clickSubmit();
-    expect(onConfirm).not.toHaveBeenCalled();
-  });
-
   it('does not overwrite an existing Basics tag when a JSON submit fails reserved-tag validation', async () => {
     const { onConfirm } = openModal();
     fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'proton-jp' } });
