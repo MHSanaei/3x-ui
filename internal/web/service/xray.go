@@ -340,6 +340,8 @@ func (s *xrayLifecycle) recordFailedLaunch(process *xray.Process, err error) {
 	if s.process == nil || !s.process.IsRunning() {
 		s.result = diag
 		s.lastErr = err
+		// This candidate got past the checks, so an older refusal no longer says why Xray is down.
+		s.causes.mismatch = ""
 	}
 	s.mu.Unlock()
 }
@@ -489,11 +491,20 @@ func (s *xrayLifecycle) clearUnreapedCause() {
 func (s *xrayLifecycle) heldBackReason() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	causes := []string{
+	return joinXrayReasons(
 		s.causes.mismatch, s.causes.unconfirmed, s.causes.unreaped,
 		s.causes.recovery, s.causes.ownership, s.causes.tuic,
-	}
-	return strings.Join(slices.DeleteFunc(causes, func(reason string) bool { return reason == "" }), "; ")
+	)
+}
+
+func (s *xrayLifecycle) mismatchReason() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.causes.mismatch
+}
+
+func joinXrayReasons(reasons ...string) string {
+	return strings.Join(slices.DeleteFunc(reasons, func(reason string) bool { return reason == "" }), "; ")
 }
 
 // clearConfirmedApplyCauses drops only what a confirmed apply refutes: the
@@ -575,6 +586,15 @@ func (s *XrayService) GetXrayErr() error {
 // desired-config mismatch and/or runtime degradations — or "" when none.
 func (s *XrayService) GetHeldBackConfig() string {
 	return xrayState.heldBackReason()
+}
+
+// refusedConfig returns why a down Xray could not be started at all: a refused config runs no
+// process, so neither GetXrayErr nor GetXrayResult knows. The operator's own stop is no fault.
+func (s *XrayService) refusedConfig() string {
+	if isManuallyStopped.Load() {
+		return ""
+	}
+	return xrayState.mismatchReason()
 }
 
 // GetXrayResult returns the result string from the Xray process.
@@ -2315,8 +2335,8 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 		}
 	}
 	if err != nil {
+		xrayState.setMismatchCause(fmt.Sprintf("config refused: %v", err))
 		if previous != nil && previous.IsRunning() {
-			xrayState.setMismatchCause(fmt.Sprintf("config refused: %v", err))
 			event.NewPID = oldPID
 			if xrayState.hotStateUnconfirmed() || requiresCutoff {
 				exited, stopErr := s.stopAndCheckCoreExit(previous)
@@ -2454,8 +2474,8 @@ func (s *XrayService) restartXrayFromLockedWithStopSeq(isForce bool, origin, tri
 	for _, inbound := range xrayConfig.InboundConfigs {
 		if err := validateInboundTLSCertificates(string(inbound.StreamSettings), true); err != nil {
 			refused := fmt.Errorf("inbound on port %d: %w", inbound.Port, err)
+			xrayState.setMismatchCause(refused.Error())
 			if previous != nil && previous.IsRunning() {
-				xrayState.setMismatchCause(refused.Error())
 				event.NewPID = oldPID
 			}
 			event.Event, event.Reason = "config_rejected", "invalid_inbound_tls"

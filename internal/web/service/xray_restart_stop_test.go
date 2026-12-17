@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -219,4 +221,115 @@ func TestFailedRestartStatusReportsHeldBackCause(t *testing.T) {
 	if status.Xray.State != Stop || status.Xray.ErrorMsg != "core exited during the status test" {
 		t.Fatalf("stopped core status = %q/%q, want stop with its result", status.Xray.State, status.Xray.ErrorMsg)
 	}
+}
+
+// A core that is down because its config was refused started no process, so the process
+// result is empty; the status used to read "stop" with no reason until the config was fixed.
+func TestStatusSaysWhyADownCoreRefusedItsConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake core is a shell script")
+	}
+	absent := filepath.Join(t.TempDir(), "absent.pem")
+	for _, tc := range []struct {
+		name    string
+		refuse  func(t *testing.T, inbound *model.Inbound) (repair func())
+		wantMsg string
+	}{
+		{
+			name: "the core's own config test",
+			refuse: func(t *testing.T, _ *model.Inbound) func() {
+				replaceFixtureXray(t, fakeXrayCore("26.10.21", false))
+				return func() { replaceFixtureXray(t, fakeXrayCore("26.10.21", true)) }
+			},
+			wantMsg: "config refused: Xray rejected the candidate during its config test",
+		},
+		{
+			name: "a missing TLS certificate",
+			refuse: func(t *testing.T, inbound *model.Inbound) func() {
+				setStreamSettings(t, inbound, fmt.Sprintf(
+					`{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}`, absent, absent))
+				return func() { setStreamSettings(t, inbound, `{"network":"tcp"}`) }
+			},
+			wantMsg: "TLS certificate 1 certificateFile: file is missing on this host",
+		},
+		{
+			name: "a template that does not parse",
+			refuse: func(t *testing.T, _ *model.Inbound) func() {
+				settings := &SettingService{}
+				valid, err := settings.GetXrayConfigTemplate()
+				if err != nil {
+					t.Fatal(err)
+				}
+				save := func(template string) {
+					if err := settings.saveSetting("xrayTemplateConfig", template); err != nil {
+						t.Fatal(err)
+					}
+				}
+				save("{ broken")
+				return func() { save(valid) }
+			},
+			wantMsg: "config refused: ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inbound, previous := setupDepletionCoreFixture(t, "down-core@test")
+			if err := previous.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(SetXrayProcessForTest(nil))
+			statusSvc := &ServerService{
+				cachedIPv4: "192.0.2.1", cachedIPv6: "N/A",
+				nextIPv4Lookup: time.Now().Add(time.Hour), nextIPv6Lookup: time.Now().Add(time.Hour),
+			}
+			svc := &XrayService{}
+
+			repair := tc.refuse(t, inbound)
+			if err := svc.RestartXrayFrom(true, XrayOriginManual); err == nil {
+				t.Fatal("setup: the config was not refused")
+			}
+			if got := statusSvc.GetStatus(nil).Xray; got.State != Error || !strings.Contains(got.ErrorMsg, tc.wantMsg) {
+				t.Fatalf("status of the refused core = %q/%q, want %q with %q", got.State, got.ErrorMsg, Error, tc.wantMsg)
+			}
+
+			if err := svc.StopXray(); !errors.Is(err, ErrXrayNotRunning) {
+				t.Fatalf("StopXray = %v", err)
+			}
+			if got := statusSvc.GetStatus(nil).Xray; got.State != Stop || got.ErrorMsg != "" {
+				t.Fatalf("status after the operator's stop = %q/%q, want a plain stop", got.State, got.ErrorMsg)
+			}
+
+			repair()
+			if err := svc.RestartXrayFrom(true, XrayOriginManual); err != nil {
+				t.Fatalf("restart with the repaired config: %v", err)
+			}
+			t.Cleanup(func() { _ = currentXrayProcess().Stop() })
+			if got := statusSvc.GetStatus(nil).Xray; got.State != Running || got.ErrorMsg != "" {
+				t.Fatalf("status after the repair = %q/%q, want running with no report", got.State, got.ErrorMsg)
+			}
+		})
+	}
+}
+
+// A candidate that got past the checks and then failed to start replaces an older refusal.
+func TestFailedLaunchReplacesAnOlderRefusal(t *testing.T) {
+	previous := xrayState.snapshotHeldBack()
+	t.Cleanup(func() { xrayState.restoreHeldBack(previous) })
+	t.Cleanup(SetXrayProcessForTest(nil))
+	xrayState.setMismatchCause("config refused: port 8443 is in use")
+	xrayState.recordFailedLaunch(nil, errors.New("exit status 23"))
+	status := (&ServerService{
+		cachedIPv4: "192.0.2.1", cachedIPv6: "N/A",
+		nextIPv4Lookup: time.Now().Add(time.Hour), nextIPv6Lookup: time.Now().Add(time.Hour),
+	}).GetStatus(nil)
+	if status.Xray.State != Error || status.Xray.ErrorMsg != "exit status 23" {
+		t.Fatalf("status = %q/%q, want only the launch that failed last", status.Xray.State, status.Xray.ErrorMsg)
+	}
+}
+
+func setStreamSettings(t *testing.T, inbound *model.Inbound, stream string) {
+	t.Helper()
+	if err := database.GetDB().Model(inbound).Update("stream_settings", stream).Error; err != nil {
+		t.Fatal(err)
+	}
+	InvalidateAllInboundMeta()
 }
