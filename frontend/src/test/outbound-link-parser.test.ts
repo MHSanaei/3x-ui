@@ -550,6 +550,76 @@ describe('parseShadowsocksLink', () => {
     expect(settings.servers[0].method).toBe(method);
     expect(settings.servers[0].password).toBe(password);
   });
+
+  // Same endpoint rules as the server's parser (internal/util/link), which refuses what this accepted.
+  const ssForms: Record<string, (userInfo: string, hostPort: string) => string> = {
+    modern: (userInfo, hostPort) => `ss://${Base64.encode(userInfo, true)}@${hostPort}#node`,
+    'modern plain': (userInfo, hostPort) => `ss://${userInfo}@${hostPort}#node`,
+    legacy: (userInfo, hostPort) => `ss://${Base64.encode(`${userInfo}@${hostPort}`)}#node`,
+  };
+  const ssServer = (link: string) =>
+    (
+      parseShadowsocksLink(link)?.settings as
+        | { servers: Array<Record<string, unknown>> }
+        | undefined
+    )?.servers[0];
+
+  it.each(Object.keys(ssForms))(
+    '%s: reads an "@" password and an unbracketed IPv6 host',
+    (form) => {
+      expect(ssServer(ssForms[form]('aes-256-gcm:p@ss', '[2001:db8::1]:8388'))).toMatchObject({
+        address: '2001:db8::1',
+        port: 8388,
+        password: 'p@ss',
+      });
+    },
+  );
+
+  it.each(Object.keys(ssForms))('%s: refuses an endpoint the server parser refuses', (form) => {
+    for (const hostPort of [
+      '1.2.3.4:0',
+      '1.2.3.4:65536',
+      '1.2.3.4:-1',
+      '1.2.3.4:notaport',
+      ':8388',
+      'example.com',
+      'exa mple.com:8388',
+      'exa%zzmple.com:8388',
+      'example.com:8388/path',
+      '[1.2.3.4]:8388',
+      '[example.com]:8388',
+      'exa%41mple.com:8388',
+      'exa\\mple.com:8388',
+    ]) {
+      expect(parseShadowsocksLink(ssForms[form]('aes-256-gcm:pw', hostPort)), hostPort).toBeNull();
+    }
+  });
+
+  it.each(Object.keys(ssForms))('%s: reads an escaped UTF-8 host and an IPv6 zone', (form) => {
+    for (const [hostPort, address] of [
+      ['%D0%BF%D1%80%D0%B8.%D1%80%D1%84:8388', 'при.рф'],
+      ['[fe80::1%25eth0]:8388', 'fe80::1%eth0'],
+    ]) {
+      expect(ssServer(ssForms[form]('aes-256-gcm:pw', hostPort)), hostPort).toMatchObject({
+        address,
+        port: 8388,
+      });
+    }
+  });
+
+  // net/url takes these in a host too, so the panel must not be stricter than the server.
+  it.each(Object.keys(ssForms))('%s: keeps the hosts net/url accepts', (form) => {
+    for (const [hostPort, address] of [
+      ['exa<mple.com:8388', 'exa<mple.com'],
+      ['exa"mple.com:8388', 'exa"mple.com'],
+      ['a%25b:8388', 'a%b'],
+    ]) {
+      expect(ssServer(ssForms[form]('aes-256-gcm:pw', hostPort)), hostPort).toMatchObject({
+        address,
+        port: 8388,
+      });
+    }
+  });
 });
 
 describe('parseHysteria2Link', () => {
