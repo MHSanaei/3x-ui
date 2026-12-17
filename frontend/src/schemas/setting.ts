@@ -45,6 +45,7 @@ export const AllSettingFieldsSchema = z
     subShowIdentityOnAllLinks: z.boolean().optional(),
     subInfoNodeEnable: z.boolean().optional(),
     subHwidRejectWithConfig: z.boolean().optional(),
+    subHwidManualImportOnPage: z.boolean().optional(),
     subHostSortMode: SubHostSortModeSchema.optional(),
     inboundListOrder: InboundListOrderSchema.optional(),
     subCalendarExpireInclusive: z.boolean().optional(),
