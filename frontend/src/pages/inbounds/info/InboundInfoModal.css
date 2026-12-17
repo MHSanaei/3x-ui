@@ -70,7 +70,7 @@
   white-space: normal;
   word-break: break-all;
   display: inline-block;
-  margin-inline-end: 0;
+  margin-right: 0;
 }
 
 .value-block {
@@ -97,10 +97,11 @@
   flex-shrink: 0;
 }
 
-.share-buttons {
-  margin-inline-start: 4px;
-  padding-inline-start: 8px;
-  border-inline-start: 1px solid var(--ant-color-border);
+@media (max-width: 600px) {
+  .info-row.mixed-link-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
 }
 
 .summary-table {

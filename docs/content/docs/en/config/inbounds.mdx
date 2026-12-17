@@ -86,6 +86,22 @@ The inbound editor accepts these protocols:
   share links for it.
 </Callout>
 
+## Copy Mixed proxy links
+
+Open **Inbounds → More → Inbound Info**. Check **Proxy endpoint** before
+copying a SOCKS5, HTTP or Telegram link. For a private panel, set **Share
+address strategy** to **Custom** in the inbound editor and enter the public
+hostname. For a different external port, attach a **Host** such as
+`proxy.example.com:8080` to the inbound. Select the desired endpoint if
+there are several. This changes the copied address only. Configure any
+required port forwarding separately.
+
+Credentials stay masked when you copy a link. Treat the clipboard contents
+like a password. Under **More**, choose `socks5h://` for compatible clients
+that should send domain names to the proxy for DNS resolution. The
+`host:port:username:password` format is available when none of the fields
+contain a colon.
+
 ## Fallbacks — multiple protocols on one port
 
 Fallbacks let a single TLS port (e.g. `443`) serve more than one protocol — for

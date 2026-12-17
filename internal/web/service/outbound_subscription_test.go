@@ -168,7 +168,11 @@ func refreshOutboundTags(t *testing.T, subID int) (tags []string, byAddress map[
 	for _, ob := range obs {
 		m := ob.(map[string]any)
 		tag, _ := m["tag"].(string)
-		address, _ := m["settings"].(map[string]any)["address"].(string)
+		settings := m["settings"].(map[string]any)
+		address, _ := settings["address"].(string)
+		if servers, ok := settings["servers"].([]any); ok {
+			address, _ = servers[0].(map[string]any)["address"].(string)
+		}
 		tags = append(tags, tag)
 		byAddress[address] = tag
 	}
@@ -230,6 +234,26 @@ func TestOutboundSubscriptionRefreshKeepsTagsOfRepeatedLink(t *testing.T) {
 		if got, _ := refreshOutboundTags(t, subID); !slices.Equal(got, want) {
 			t.Fatalf("refresh %d: tags = %v, want %v", refresh, got, want)
 		}
+	}
+}
+
+// Earlier releases stored shadowsocks identities with the IPv6 brackets: a provider reordering
+// the links on the first refresh after an upgrade must not swap their tags by position.
+func TestOutboundSubscriptionRefreshKeepsStoredShadowsocksIPv6Tags(t *testing.T) {
+	setupSettingTestDB(t)
+	modern := "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pw-a")) + "@[2001:db8::1]:8388#A"
+	legacy := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pw-b@[2001:db8::2]:8388")) + "#B"
+	subID := serveOutboundSubscription(t, "p-", func(int) string { return legacy + "\n" + modern })
+	if err := database.GetDB().Model(&model.OutboundSubscription{}).Where("id = ?", subID).Updates(map[string]any{
+		"link_identities":        `{"ss:aes-256-gcm:pw-a@[2001:db8::1]:8388":"p-one","ss:aes-256-gcm:pw-b@[2001:db8::2]:8388":"p-two"}`,
+		"last_fetched_outbounds": `[{"protocol":"shadowsocks","tag":"p-one"},{"protocol":"shadowsocks","tag":"p-two"}]`,
+	}).Error; err != nil {
+		t.Fatalf("store identities: %v", err)
+	}
+
+	want := map[string]string{"2001:db8::1": "p-one", "2001:db8::2": "p-two"}
+	if _, got := refreshOutboundTags(t, subID); !maps.Equal(got, want) {
+		t.Fatalf("tags by address = %v, want %v", got, want)
 	}
 }
 
