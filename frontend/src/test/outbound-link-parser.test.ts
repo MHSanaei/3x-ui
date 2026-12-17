@@ -582,8 +582,24 @@ describe('parseShadowsocksLink', () => {
       'exa mple.com:8388',
       'exa%zzmple.com:8388',
       'example.com:8388/path',
+      '[1.2.3.4]:8388',
+      '[example.com]:8388',
+      'exa%41mple.com:8388',
+      'exa\\mple.com:8388',
     ]) {
       expect(parseShadowsocksLink(ssForms[form]('aes-256-gcm:pw', hostPort)), hostPort).toBeNull();
+    }
+  });
+
+  it.each(Object.keys(ssForms))('%s: reads an escaped UTF-8 host and an IPv6 zone', (form) => {
+    for (const [hostPort, address] of [
+      ['%D0%BF%D1%80%D0%B8.%D1%80%D1%84:8388', 'при.рф'],
+      ['[fe80::1%25eth0]:8388', 'fe80::1%eth0'],
+    ]) {
+      expect(ssServer(ssForms[form]('aes-256-gcm:pw', hostPort)), hostPort).toMatchObject({
+        address,
+        port: 8388,
+      });
     }
   });
 });

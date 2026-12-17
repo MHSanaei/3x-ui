@@ -675,21 +675,29 @@ export function parseTrojanLink(link: string): Raw | null {
   };
 }
 
+// The ASCII characters Go's net/url refuses in a host; bytes from 0x80 up pass as they do there.
+const NON_HOST_CHAR = /[^\w\-.~!$&'()*+,;=:[\]<>"%\u0080-\uffff]/;
+
 // Mirrors ssHostPort in internal/util/link: an authority only, port 1-65535, IPv6 unbracketed.
+// Like net/url, brackets hold only IPv6 and an escaped ASCII byte other than %25 is refused.
 function ssHostPort(hostPort: string): { host: string; port: number } | null {
   const colon = hostPort.lastIndexOf(':');
-  if (colon < 0 || /[\s/?#@]/.test(hostPort)) return null;
+  if (colon < 0 || NON_HOST_CHAR.test(hostPort)) return null;
   const portText = hostPort.slice(colon + 1);
   const port = Number(portText);
   if (!/^\d+$/.test(portText) || port < 1 || port > 65535) return null;
   const bracketed = /^\[([^\]]+)\]$/.exec(hostPort.slice(0, colon));
   const rawHost = bracketed ? bracketed[1] : hostPort.slice(0, colon);
   if (!rawHost || (!bracketed && /[[\]]/.test(rawHost))) return null;
+  if (/%(?!25)[0-7][0-9a-f]/i.test(rawHost)) return null;
+  let host: string;
   try {
-    return { host: decodeURIComponent(rawHost), port };
+    host = decodeURIComponent(rawHost);
   } catch {
     return null;
   }
+  if (bracketed && !z.ipv6().safeParse(host.split('%')[0]).success) return null;
+  return { host, port };
 }
 
 export function parseShadowsocksLink(link: string): Raw | null {
