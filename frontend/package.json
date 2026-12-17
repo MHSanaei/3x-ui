@@ -81,7 +81,7 @@
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "^7.0.2009",
     "playwright": "^1.65.2",
-    "react-docgen": "^8.0.4",
+    "react-docgen": "^8.0.5",
     "storybook": "^11.0.3",
     "typescript": "7.0.2",
     "vite": "8.4.2",
