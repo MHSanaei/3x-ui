@@ -192,11 +192,14 @@ describe('http-init fetch wrapper', () => {
     expect((await http.httpRequest('GET', '/d')).data).toBe('{bad');
   });
 
-  it('rejects when fetch fails at the network level', async () => {
+  it('rejects with a NetworkError when fetch fails at the network level', async () => {
     http.setupHttp();
-    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    const failure = new TypeError('Failed to fetch');
+    fetchMock.mockRejectedValue(failure);
 
-    await expect(http.httpRequest('GET', '/x')).rejects.toThrow('Failed to fetch');
+    const rejection = await http.httpRequest('GET', '/x').catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(http.NetworkError);
+    expect((rejection as Error).cause).toBe(failure);
   });
 
   it('passes an AbortSignal when a timeout is set', async () => {

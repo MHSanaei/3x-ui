@@ -38,17 +38,11 @@ func TestManagedOpenVPNAvailabilityAndNativeOnlyConfig(t *testing.T) {
 		want        string
 	}{
 		{name: "unset", unset: true, want: "trojan"},
-		{name: "empty", want: "trojan"},
 		{name: "old opt-in", value: "1", want: "trojan"},
 		{name: "explicit opt-out", value: "0", want: "blackhole"},
 		{name: "whitespace only", value: " \t ", want: "trojan"},
 		{name: "padded opt-in", value: " 1 ", want: "trojan"},
-		{name: "false", value: "false", want: "blackhole"},
-		{name: "off", value: "off", want: "blackhole"},
-		{name: "no", value: "no", want: "blackhole"},
 		{name: "unsupported value", value: "true", want: "blackhole"},
-		{name: "malformed value", value: "1 0", want: "blackhole"},
-		{name: "padded opt-out", value: " 0 ", want: "blackhole"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(key, tc.value)

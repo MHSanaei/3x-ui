@@ -114,6 +114,10 @@ type SubService struct {
 	// sets it, so the Configs tab can name the row.
 	linkRemarks      map[string]string
 	fetchObservation *subscriptionFetchObservation
+	// linkFilter narrows the configs a sub page lists (nil lists all);
+	// omittedOwners keeps the emails of the configs that page leaves out.
+	linkFilter    *subLinkFilter
+	omittedOwners []string
 }
 
 // tuicLinkInstance indexes a decoded TUIC inbound's clients by email
@@ -184,6 +188,8 @@ func (s *SubService) PrepareForRequest(host string) {
 	s.hostGroupsByClientGroup = nil
 	s.clientGroupIndexLoaded = false
 	s.rendered = 0
+	s.linkFilter = nil
+	s.omittedOwners = nil
 	s.wireguardDeviceSelected = false
 	s.hostsFirst = settings.HostSortMode == "hosts-first"
 	s.loadNodes()
@@ -461,6 +467,57 @@ func countHiddenClients(clients []model.Client, seenEmails map[string]struct{}) 
 	return anyEnabled
 }
 
+// subLinkFilter optionally restricts which inbounds and external links are emitted
+// on a subscription page while keeping omitted clients in usage, summary, and online state.
+type subLinkFilter struct {
+	allowInbound  func(*model.Inbound) bool
+	allowExternal bool
+}
+
+func (f *subLinkFilter) allowsInbound(inbound *model.Inbound) bool {
+	return f == nil || f.allowInbound == nil || f.allowInbound(inbound)
+}
+
+func (f *subLinkFilter) allowsExternal() bool {
+	return f == nil || f.allowExternal
+}
+
+func handImportLinkFilter() *subLinkFilter {
+	return &subLinkFilter{
+		allowInbound: func(inbound *model.Inbound) bool {
+			return importedByHand(inbound.Protocol)
+		},
+		allowExternal: false,
+	}
+}
+
+// importedByHand names the protocols whose configs people usually import by hand:
+// Telegram takes the MTProto link, WireGuard apps and routers take the .conf.
+func importedByHand(protocol model.Protocol) bool {
+	return protocol == model.MTProto || protocol == model.WireGuard || protocol == model.AmneziaWG
+}
+
+// omitOwner records, once, the owner of a config the page leaves out.
+func (s *SubService) omitOwner(email string) {
+	if !slices.Contains(s.omittedOwners, email) {
+		s.omittedOwners = append(s.omittedOwners, email)
+	}
+}
+
+// omitInboundClients keeps a filtered inbound's clients in usage/summary/online state
+// without emitting any config links for it.
+func (s *SubService) omitInboundClients(clients []model.Client, seenEmails map[string]struct{}, hasEnabled *bool, result *[]string) {
+	if countHiddenClients(clients, seenEmails) {
+		*hasEnabled = true
+	}
+	for _, client := range clients {
+		s.omitOwner(client.Email)
+	}
+	if *result == nil {
+		*result = []string{}
+	}
+}
+
 // overlayInboundTunnelIdentity copies per-inbound tunnel fields from settings.
 // An unmatched peer is dropped, malformed settings yield nothing, and empty optional secrets replace shared values (#6641).
 func (s *SubService) overlayInboundTunnelIdentity(inbound *model.Inbound, clients []model.Client) ([]model.Client, error) {
@@ -602,6 +659,10 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 			}
 			continue
 		}
+		if !s.linkFilter.allowsInbound(inbound) {
+			s.omitInboundClients(clients, seenEmails, &hasEnabledClient, &result)
+			continue
+		}
 		s.projectThroughFallbackMaster(inbound)
 		// Host overrides apply AFTER fallback projection so a host's
 		// address/TLS wins over the projected master stream.
@@ -669,8 +730,11 @@ func (s *SubService) getSubs(subId string) ([]string, []string, int64, xray.Clie
 		if ext.Enable {
 			hasEnabledClient = true
 		}
-		if !ext.Active {
+		if !ext.Active || !s.linkFilter.allowsExternal() {
 			seenEmails[ext.Email] = struct{}{}
+			if ext.Active {
+				s.omitOwner(ext.Email)
+			}
 			if result == nil {
 				result = []string{}
 			}
@@ -3606,13 +3670,19 @@ func (s *SubService) BuildPageData(subId string, hostHeader string, traffic xray
 			pageRemarks = append(pageRemarks, s.linkRemarks[link])
 		}
 	}
+	// Owners of left-out configs the listed links lack follow them, so emails[i] still owns links[i].
+	for _, owner := range s.omittedOwners {
+		if !slices.Contains(pageEmails, owner) {
+			pageEmails = append(pageEmails, owner)
+		}
+	}
 
 	return PageData{
 		Host:          hostHeader,
 		BasePath:      basePath,
 		SId:           subId,
 		Enabled:       traffic.Enable,
-		IsOnline:      subIsOnline(emails, s.inboundService.GetOnlineClients()),
+		IsOnline:      subIsOnline(append(slices.Clip(emails), s.omittedOwners...), s.inboundService.GetOnlineClients()),
 		Download:      download,
 		Upload:        upload,
 		Total:         total,

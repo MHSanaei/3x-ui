@@ -19,6 +19,7 @@ vi.mock('@/api/http-init', () => ({
       this.response = { status, statusText, data };
     }
   },
+  NetworkError: class NetworkError extends Error {},
 }));
 
 vi.mock('@/utils/messageBus', () => ({

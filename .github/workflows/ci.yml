@@ -16,6 +16,10 @@ on:
       - "scripts/lib/ip-ssl.sh"
       - "scripts/sync-ip-ssl-helpers.sh"
       - "scripts/test/**"
+      - "scripts/mutation_buckets.py"
+      - "scripts/report_guard.py"
+      - ".github/mutation/**"
+      - ".github/workflows/mutation.yml"
   push:
     branches:
       - main
@@ -33,6 +37,10 @@ on:
       - "scripts/lib/ip-ssl.sh"
       - "scripts/sync-ip-ssl-helpers.sh"
       - "scripts/test/**"
+      - "scripts/mutation_buckets.py"
+      - "scripts/report_guard.py"
+      - ".github/mutation/**"
+      - ".github/workflows/mutation.yml"
 
 permissions:
   contents: read
@@ -1284,7 +1292,8 @@ jobs:
           ./node_modules/.bin/vite preview --outDir storybook-static --host 127.0.0.1 --port 6006 > /tmp/inbound-preview.log 2>&1 &
           preview_pid=$!
           trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
-          curl --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 45 -fsS http://127.0.0.1:6006/iframe.html > /dev/null
+          # A preview still starting can reset the connection instead of refusing it.
+          curl --retry 30 --retry-all-errors --retry-delay 1 --retry-max-time 45 -fsS http://127.0.0.1:6006/iframe.html > /dev/null
           node tools/check-inbound-keyboard.mjs http://127.0.0.1:6006
       - name: Audit
         run: npm run audit

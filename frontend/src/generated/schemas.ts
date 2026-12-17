@@ -375,6 +375,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "inbound-first",
         "type": "string"
       },
+      "subHwidManualImportOnPage": {
+        "type": "boolean"
+      },
       "subHwidRejectWithConfig": {
         "type": "boolean"
       },
@@ -787,6 +790,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappTunType",
       "subHideSettings",
       "subHostSortMode",
+      "subHwidManualImportOnPage",
       "subHwidRejectWithConfig",
       "subIncyAnnounceUrl",
       "subIncyAppAutoDetect",
@@ -1288,6 +1292,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "inbound-first",
         "type": "string"
       },
+      "subHwidManualImportOnPage": {
+        "type": "boolean"
+      },
       "subHwidRejectWithConfig": {
         "type": "boolean"
       },
@@ -1710,6 +1717,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "subHappTunType",
       "subHideSettings",
       "subHostSortMode",
+      "subHwidManualImportOnPage",
       "subHwidRejectWithConfig",
       "subIncyAnnounceUrl",
       "subIncyAppAutoDetect",
@@ -6433,6 +6441,69 @@ export const SCHEMAS: Record<string, unknown> = {
       "xrayError",
       "xrayState",
       "xrayVersion"
+    ],
+    "type": "object"
+  },
+  "OpenVPNFinding": {
+    "description": "OpenVPNFinding is the redacted subset of the library's diagnostic metadata.",
+    "properties": {
+      "capability": {
+        "type": "string"
+      },
+      "code": {
+        "type": "string"
+      },
+      "directive": {
+        "type": "string"
+      },
+      "line": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "capability",
+      "line"
+    ],
+    "type": "object"
+  },
+  "OpenVPNPreflightReport": {
+    "description": "OpenVPNPreflightReport contains only registry names, line numbers and stable codes.\nTerminal is the first strict validation failure, even if inspection also found it.",
+    "properties": {
+      "entries": {
+        "items": {
+          "$ref": "#/components/schemas/OpenVPNFinding"
+        },
+        "type": "array"
+      },
+      "inspected": {
+        "type": "boolean"
+      },
+      "terminal": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OpenVPNFinding"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "validated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "entries",
+      "inspected",
+      "truncated",
+      "validated"
     ],
     "type": "object"
   },
