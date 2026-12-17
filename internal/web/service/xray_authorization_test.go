@@ -62,7 +62,7 @@ func startAuthorizationCore(t *testing.T, cfg *xray.Config) *xray.Process {
 			_ = current.Stop()
 		}
 		restore()
-		xrayState.holdBack("")
+		xrayState.setMismatchCause("")
 	})
 	return process
 }

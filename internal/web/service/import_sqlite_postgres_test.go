@@ -112,7 +112,7 @@ func sqliteImportTestCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	previousProcess, previousResult := xrayState.snapshot()
-	previousHeldBack := xrayState.heldBackReason()
+	previousHeldBack := xrayState.snapshotHeldBack()
 	previousStopped := isManuallyStopped.Load()
 	xrayState.replace(nil)
 	t.Cleanup(func() {
@@ -120,8 +120,9 @@ func sqliteImportTestCore(t *testing.T) {
 			_ = process.Stop()
 		}
 		xrayState.mu.Lock()
-		xrayState.process, xrayState.result, xrayState.heldBack = previousProcess, previousResult, previousHeldBack
+		xrayState.process, xrayState.result = previousProcess, previousResult
 		xrayState.mu.Unlock()
+		xrayState.restoreHeldBack(previousHeldBack)
 		isManuallyStopped.Store(previousStopped)
 	})
 }

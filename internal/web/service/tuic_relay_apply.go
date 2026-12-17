@@ -161,6 +161,18 @@ func repairUnavailableTuicRelays(process *xray.Process, cfg *xray.Config) error 
 	return err
 }
 
+// repairTuicRelaysRecorded repairs on the active config and folds the outcome
+// into the TUIC cause: success refutes it, failure registers it neutrally.
+func repairTuicRelaysRecorded(process *xray.Process, cfg *xray.Config) error {
+	err := repairUnavailableTuicRelays(process, cfg)
+	if err != nil {
+		xrayState.registerTuicRepairFailure()
+	} else {
+		xrayState.clearTuicCause()
+	}
+	return err
+}
+
 func applyTuicRelayReplacements(process *xray.Process, api *xray.XrayAPI, changes []xray.InboundReplacement) error {
 	var failures error
 	for _, group := range groupTuicRelayChanges(changes) {
