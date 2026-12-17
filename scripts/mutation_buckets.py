@@ -240,8 +240,17 @@ def build_exclude_regex(assignments, ge, tree_files, bucket):
     has no include flag). New files assigned by the planner are owned by
     exactly one bucket, so they are excluded everywhere else. re.escape()
     per path, joined with |, anchored ^( ... )$.
+
+    An unknown (or plan-empty) bucket name raises ValueError instead of
+    silently returning a regex that excludes EVERY tree file (review of
+    PR #7551, finding 3): with -E excluding everything, gremlins would run
+    an empty scope and the job would be green while testing nothing.
     """
-    owned = set(assignments.get(bucket, []))
+    if bucket not in assignments:
+        raise ValueError(
+            "unknown or empty bucket %r; planned buckets: %s"
+            % (bucket, ", ".join(sorted(assignments, key=natural_key))))
+    owned = set(assignments[bucket])
     excl = sorted(set(tree_files) - owned)
     if not excl:
         raise ValueError("empty exclude regex for %s" % bucket)
@@ -352,6 +361,17 @@ def main(argv=None):
 
     if args.cmd == "exclude":
         try:
+            # Validate the bucket name against the manifest FIRST, for both
+            # modes: an unknown name must fail loudly here (exit 1, FATAL on
+            # stderr), so the workflow's EXCLUDE="$(...)" command
+            # substitution fails the step instead of returning a misleading
+            # regex that excludes every file (review of PR #7551, finding 3).
+            if args.bucket not in manifest["buckets"]:
+                raise ValueError(
+                    "unknown bucket %r; manifest buckets: %s"
+                    % (args.bucket,
+                       ", ".join(sorted(manifest["buckets"],
+                                        key=natural_key))))
             if args.planned:
                 res = plan(manifest, tree)
                 print(build_exclude_regex(res["assignments"],

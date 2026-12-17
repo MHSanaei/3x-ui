@@ -416,6 +416,108 @@ class AttributionRegressions(unittest.TestCase):
         self.assertEqual(verdict, "MALFORMED")
 
 
+class GremlinsExitCodeSemantics(unittest.TestCase):
+    """Review of PR #7551, finding 1 (MEDIUM): a non-zero gremlins exit
+    must fail even when a structurally valid report was left on disk.
+    The workflow tolerates gremlins failures (set +e) and delegates the
+    verdict to the guard, so a report written by a crashed run must not
+    turn the job green. ERRORED/TIMED OUT entries are never recounted
+    as KILLED: the status recount in classify() is untouched."""
+
+    def _valid_report(self):
+        files = [{"file_name": "a.go", "mutations": [mut("KILLED")]}]
+        return _tmp(doc(files, mutants_total=1, mutants_killed=1))
+
+    def test_nonzero_exit_with_valid_report_fails(self):
+        rp = self._valid_report()
+        ok, verdict, det, lines = rg.guard(rp, gremlins_exit=2)
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "GREMLINS_FAILED")
+        self.assertTrue(any("non-zero" in ln for ln in lines))
+        # useful diagnostics are preserved on the failure path
+        self.assertEqual(det["status_counts"], {"KILLED": 1})
+
+    def test_nonzero_exit_with_missing_report_fails(self):
+        ok, verdict, _, _ = rg.guard("/nonexistent/x.json", gremlins_exit=3)
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MISSING")
+
+    def test_zero_exit_with_valid_report_is_ok(self):
+        rp = self._valid_report()
+        ok, verdict, _, _ = rg.guard(rp, gremlins_exit=0)
+        self.assertTrue(ok)
+        self.assertEqual(verdict, "VALID")
+
+    def test_no_exit_code_with_valid_report_is_ok(self):
+        # manual use without --exit-code: the exit code asserts nothing,
+        # exactly as before this fix
+        rp = self._valid_report()
+        ok, verdict, _, _ = rg.guard(rp)
+        self.assertTrue(ok)
+        self.assertEqual(verdict, "VALID")
+
+    def test_nonzero_exit_with_no_mutants_report_fails(self):
+        # the dangerous combination: an empty scope (e.g. an unknown bucket
+        # excluding everything) plus a crashed gremlins -> report says
+        # 0 mutants; the job must still fail
+        rp = _tmp(doc([]))
+        ok, verdict, _, _ = rg.guard(rp, gremlins_exit=1)
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "GREMLINS_FAILED")
+
+    def test_cli_nonzero_exit_fails_even_with_valid_report(self):
+        rp = self._valid_report()
+        rc = rg.main([rp, "--exit-code", "2"])
+        self.assertEqual(rc, 1)
+
+    def test_cli_zero_exit_with_valid_report_is_ok(self):
+        rp = self._valid_report()
+        rc = rg.main([rp, "--exit-code", "0"])
+        self.assertEqual(rc, 0)
+
+    def test_cli_without_exit_code_is_ok(self):
+        # CLI invocation without --exit-code: previous manual behavior
+        rp = self._valid_report()
+        rc = rg.main([rp])
+        self.assertEqual(rc, 0)
+
+
+class NonObjectMutationEntries(unittest.TestCase):
+    """Review of PR #7551, finding 4a (LOW): a mutation record that is not
+    an object must yield a controlled MALFORMED verdict, not an unhandled
+    AttributeError from m.get('status')."""
+
+    def _report_with_raw_mutation(self, raw):
+        fd, p = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"files": [{"file_name": "a.go",
+                                  "mutations": [raw]}]}, fh)
+        return p
+
+    def test_null_mutation_entry_is_malformed(self):
+        ok, verdict, det, _ = rg.guard(self._report_with_raw_mutation(None))
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MALFORMED")
+        self.assertTrue(any("non-object mutation entry" in p
+                            for p in det["structure_problems"]))
+
+    def test_string_mutation_entry_is_malformed(self):
+        ok, verdict, _, _ = rg.guard(
+            self._report_with_raw_mutation("ERRORED"))
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MALFORMED")
+
+    def test_list_mutation_entry_is_malformed(self):
+        ok, verdict, _, _ = rg.guard(self._report_with_raw_mutation([1, 2]))
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MALFORMED")
+
+    def test_numeric_mutation_entry_is_malformed(self):
+        ok, verdict, _, _ = rg.guard(self._report_with_raw_mutation(42))
+        self.assertFalse(ok)
+        self.assertEqual(verdict, "MALFORMED")
+
+
 def _tmp(obj):
     fd, p = tempfile.mkstemp(suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:

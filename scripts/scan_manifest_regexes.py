@@ -11,6 +11,13 @@ the e5a-class traps discovered by the -E oracle of the test round:
     N-1 of the N bucket regexes (owned by exactly one bucket) or by all N
     (global exclusion). Anything else is a drift bug.
 
+Stale global exclusions (a global_exclude path that no longer exists in
+the tree, e.g. an upstream rename) are DIAGNOSTICS, consistent with the
+planner's stale_exclusions contract: they never raise and never fail the
+verdict. A stale path can only appear as a regex alternative in the raw
+manifest mode; there it is reported separately and not counted as a
+silent no-op.
+
 Prints a per-bucket TSV and a global verdict; exit code 0 only on PASS.
 Run: python3 scripts/scan_manifest_regexes.py [--manifest PATH] [--tree DIR]
   --planned  build the regexes from the PLANNER output (plan-then-scan)
@@ -58,9 +65,16 @@ def main(argv=None):
                    for b in bucket_names}
 
     ge = set(manifest["global_exclude"])
+    tree_set = set(tree)
+    # Stale global exclusions (file removed or renamed upstream) are
+    # diagnostics, per the planner's stale_exclusions contract. Only files
+    # still present in the tree participate in the ownership checks, so a
+    # stale path can never raise KeyError (review of PR #7551, finding 2).
+    ge_present = ge & tree_set
+    stale_ge = sorted(ge - tree_set)
     n_buckets = len(manifest["buckets"])
     owner_count = {f: 0 for f in tree}
-    noops, overmatch, escapes = [], [], []
+    noops, overmatch, escapes, stale_alts = [], [], [], []
     print("bucket\talternatives\towned(tree)\tno-ops\tescape-violations")
     for bname in bucket_names:
         rx = regexes[bname]
@@ -73,7 +87,13 @@ def main(argv=None):
             full = re.compile("^(%s)$" % alt)
             hits = [f for f in tree if full.match(f)]
             if len(hits) == 0:
-                b_noop.append(alt)
+                if lit in ge and lit not in tree_set:
+                    # alternative for a global_exclude path that has left
+                    # the tree: harmless exclusion of a non-existent file,
+                    # a diagnostic — not a silent no-op drift bug
+                    stale_alts.append((bname, alt))
+                else:
+                    b_noop.append(alt)
             elif len(hits) > 1:
                 overmatch.append((bname, alt, hits[:4]))
             for f in hits:
@@ -84,9 +104,17 @@ def main(argv=None):
         noops += [(bname, a) for a in b_noop]
         escapes += [(bname, a) for a in b_escape]
 
-    ge_ok = all(owner_count[f] == n_buckets for f in ge)
+    ge_ok = all(owner_count[f] == n_buckets for f in ge_present)
     owned_ok = all(owner_count[f] == n_buckets - 1
-                   for f in tree if f not in ge)
+                   for f in tree if f not in ge_present)
+    if stale_ge:
+        print("\nDIAG: stale global_exclude (not in the current tree; "
+              "diagnostic, per the planner contract):")
+        for f in stale_ge:
+            print("  - %s" % f)
+        if stale_alts:
+            print("  alternatives that matched 0 tree files: %d"
+                  % len(stale_alts))
     print("\nglobal_exclude excluded by all %d buckets: %s"
           % (n_buckets, ge_ok))
     print("every other file owned by exactly one bucket: %s" % owned_ok)

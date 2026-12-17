@@ -12,6 +12,11 @@ gremlins v0.8.0, see the C-suite of the guard experiment):
   - mutants exist but uncovered: report is written with NOT COVERED
     entries and the log says "No mutant was tested."            -> OK
   - missing / empty / malformed / foreign report otherwise      -> FAIL
+  - gremlins exited non-zero (--exit-code N, N != 0)            -> FAIL
+    (GREMLINS_FAILED), even when a structurally valid report was
+    left on disk: the workflow tolerates gremlins failures (set +e)
+    and delegates the verdict to this guard, so a report written by
+    a crashed run must not turn the job green
   - ERRORED / TIMED OUT mutants present in the report           -> WARN by
     default, with the CAUSE of each ERRORED attributed from the gremlins
     log when --log is given:
@@ -128,6 +133,13 @@ def classify(doc, log_lines=None):
                             % entry["file_name"])
             continue
         for m in muts:
+            # A mutation record that is not an object is malformed input,
+            # not a crash: classify it as MALFORMED instead of raising
+            # AttributeError on m.get() (review of PR #7551, finding 4a).
+            if not isinstance(m, dict):
+                problems.append("file %r: non-object mutation entry: %r"
+                                % (entry["file_name"], m))
+                continue
             st = m.get("status")
             if st not in MUTATION_STATUSES:
                 problems.append("file %r: unknown mutant status %r"
@@ -237,6 +249,11 @@ def guard(report_path, fail_on_errored=False, log_path=None,
     gremlins exit code was 0. Otherwise the job fails (a green job without
     a report and without proof of no-mutants is exactly the hole the
     maintainer flagged).
+
+    When --exit-code is supplied and non-zero, the job fails with verdict
+    GREMLINS_FAILED regardless of the report on disk; classification
+    diagnostics are still attached. When --exit-code is not supplied
+    (manual use), the exit code asserts nothing, as before.
     """
     lines = []
     try:
@@ -291,6 +308,17 @@ def guard(report_path, fail_on_errored=False, log_path=None,
         lines += ["  - " + p
                   for p in details.get("structure_problems", [])]
         return False, verdict, details, lines
+    # A non-zero gremlins exit must fail the job even when a report file
+    # exists and looks structurally valid (review of PR #7551, finding 1):
+    # the workflow tolerates gremlins failures (set +e) and delegates the
+    # verdict to this guard, so a report left on disk by a crashed run
+    # must not turn the job green. Diagnostics are still attached.
+    if gremlins_exit is not None and gremlins_exit != 0:
+        lines.insert(
+            0, "FAIL: gremlins exited %d (non-zero); a report on disk does "
+               "not make the job green" % gremlins_exit)
+        lines.append("  report verdict was: %s" % verdict)
+        return False, "GREMLINS_FAILED", details, lines
     if verdict == "NO_MUTANTS_OK":
         lines.append("OK: valid report, 0 mutants (legitimate no-mutants)")
         lines.append("  files: %d, elapsed: %s"
@@ -333,8 +361,11 @@ def main(argv=None):
     ap.add_argument("--log", help="gremlins run log, used to verify the "
                     "exact no-mutants marker when the report is missing")
     ap.add_argument("--exit-code", default=None, metavar="N",
-                    help="gremlins process exit code (for no-mutants proof); "
-                    "empty or unparsable means unknown (treated as non-zero)")
+                    help="gremlins process exit code; a supplied non-zero "
+                    "value always fails (GREMLINS_FAILED), even with a "
+                    "report on disk; empty or unparsable means unknown "
+                    "(asserts nothing; non-zero only matters for the "
+                    "missing-report path)")
     ap.add_argument("--json", action="store_true",
                     help="machine-readable verdict JSON to stdout")
     args = ap.parse_args(argv)

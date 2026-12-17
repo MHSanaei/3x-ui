@@ -4,9 +4,12 @@ exclude contract that replaces the old `generate` (LPT) command.
 
 Run: python3 scripts/test/mutation_buckets_test.py
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -319,6 +322,77 @@ class CheckBucketRange(unittest.TestCase):
         tree = ["f%d.go" % i for i in range(1, 12)]
         ok, report = pb.check(m, tree, expect_buckets=12)
         self.assertFalse(ok)
+
+
+class ExcludeBucketValidation(unittest.TestCase):
+    """Review of PR #7551, finding 3 (LOW): an unknown bucket name must
+    fail loudly instead of silently returning a regex that excludes every
+    tree file — with -E excluding everything, gremlins would run an empty
+    scope and the job would be green while testing nothing.
+
+    The workflow calls exclude via EXCLUDE="$(...)" command substitution:
+    the CLI must exit non-zero on an unknown bucket so the assignment (and
+    the step) fails, per GitHub Actions' default `bash -e`.
+    """
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.tree = ["a.go", "b.go", "c.go", "x.go"]
+        self.buckets = {"service-1": ["a.go"],
+                        "service-2": ["b.go", "c.go"]}
+        self.ge = ["x.go"]
+        tp = os.path.join(self.d, "tree.txt")
+        with open(tp, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(self.tree) + "\n")
+        self.tree_path = tp
+        self.manifest_path = write_manifest(self.d, self.buckets, self.ge)
+
+    def _plan(self):
+        return pb.plan({"buckets": self.buckets,
+                        "global_exclude": self.ge}, self.tree)
+
+    def test_build_exclude_regex_valid_bucket(self):
+        res = self._plan()
+        rx = pb.build_exclude_regex(res["assignments"], res["global_exclude"],
+                                    self.tree, "service-1")
+        self.assertEqual(rx, r"^(b\.go|c\.go|x\.go)$")
+
+    def test_build_exclude_regex_unknown_bucket_raises(self):
+        res = self._plan()
+        with self.assertRaises(ValueError) as ctx:
+            pb.build_exclude_regex(res["assignments"], res["global_exclude"],
+                                   self.tree, "service-13")
+        self.assertIn("service-13", str(ctx.exception))
+
+    def _cli(self, *argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = pb.main(list(argv))
+        return rc, err.getvalue()
+
+    def test_cli_unknown_bucket_planned_fails(self):
+        rc, err = self._cli("exclude", self.manifest_path, self.tree_path,
+                            "service-13", "--planned")
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown bucket 'service-13'", err)
+
+    def test_cli_unknown_bucket_manifest_mode_fails(self):
+        rc, err = self._cli("exclude", self.manifest_path, self.tree_path,
+                            "service-13")
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown bucket 'service-13'", err)
+
+    def test_cli_valid_bucket_planned_prints_exact_regex(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pb.main(["exclude", self.manifest_path, self.tree_path,
+                          "service-1", "--planned"])
+        self.assertEqual(rc, 0)
+        rx = buf.getvalue().strip()
+        lits = {re.sub(r"\\(.)", r"\1", a) for a in rx[2:-2].split("|")}
+        # everything NOT owned by service-1, nothing else: the bucket's own
+        # file is mutated, an unknown bucket could never produce this shape
+        self.assertEqual(lits, {"b.go", "c.go", "x.go"})
 
 
 if __name__ == "__main__":
