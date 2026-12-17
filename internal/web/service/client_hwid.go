@@ -262,17 +262,17 @@ func (s *ClientService) HwidLimitActiveForSubID(subID string) (bool, error) {
 }
 
 // SubConfigAccess is which of a subscription's configs a reader without a registered
-// device, such as the sub page or the Telegram bot, may be given.
+// device, such as the sub page or the Telegram bot, may be given. The zero value gives none.
 type SubConfigAccess int
 
 const (
-	SubConfigsAll SubConfigAccess = iota
+	SubConfigsNone SubConfigAccess = iota
 	SubConfigsHandImport
-	SubConfigsNone
+	SubConfigsAll
 )
 
-// ConfigAccessWithoutDevice decides it once for the page and the bot: a device-limited
-// subscription gives such a reader none, or with subHwidManualImportOnPage the hand-imported ones.
+// ConfigAccessWithoutDevice decides that access for the page and the bot alike: a device-limited
+// subscription gives none, or with subHwidManualImportOnPage the hand-imported ones; an error gives none.
 func (s *ClientService) ConfigAccessWithoutDevice(subID string) (SubConfigAccess, error) {
 	limited, err := s.HwidLimitActiveForSubID(subID)
 	if err != nil {

@@ -46,6 +46,8 @@ func TestCustomerGetsHandImportedConfigsUnderDeviceLimitWhenOptedIn(t *testing.T
 	}{
 		{name: "setting off", manualImport: "false", wantMTProto: false},
 		{name: "setting on", manualImport: "true", wantMTProto: true},
+		// A setting that cannot be read sends nothing rather than every config.
+		{name: "setting unreadable", manualImport: "not-a-bool", wantMTProto: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sent := recordingBotServer(t)
@@ -96,22 +98,26 @@ func TestIndividualLinksFollowDeviceLimit(t *testing.T) {
 	}
 }
 
-// A button that could only answer "no result" is not offered: the customer keeps
-// the subscription URL and its QR, which the app registers a device with.
 // Opted in, a limited customer's screens offer configs only when a hand-imported one exists.
 func TestCustomerScreensOfferHandImportedConfigsWhenOptedIn(t *testing.T) {
-	for _, withMTProto := range []bool{true, false} {
-		t.Run(map[bool]string{true: "with MTProto", false: "without"}[withMTProto], func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withMTProto bool
+	}{
+		{name: "with MTProto", withMTProto: true},
+		{name: "without", withMTProto: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			tb, _ := newScreenTgbot(t, false)
 			initReportDB(t)
 			setTestAdmins(t)
 			seedLinkedClient(t, 4242, "lim@x", "Alpha", "Beta")
 			limitDevices(t, "lim@x", 2)
-			if withMTProto {
+			if tc.withMTProto {
 				addMTProtoInbound(t, "lim@x")
 			}
 			if err := database.GetDB().Create(&model.Setting{Key: "subHwidManualImportOnPage", Value: "true"}).Error; err != nil {
-				t.Fatal(err)
+				t.Fatalf("set subHwidManualImportOnPage: %v", err)
 			}
 			for name, draw := range map[string]func(){
 				"home":  func() { tb.screenClientHome(4242, 4242) },
@@ -121,14 +127,16 @@ func TestCustomerScreensOfferHandImportedConfigsWhenOptedIn(t *testing.T) {
 				draw()
 				markup := screenMarkup(t, tb, 4242)
 				offered := strings.Contains(markup, "client_individual_links") || strings.Contains(markup, "client_one_link")
-				if offered != withMTProto {
-					t.Errorf("%s screen keyboard = %s, want config buttons %v", name, markup, withMTProto)
+				if offered != tc.withMTProto {
+					t.Errorf("%s screen keyboard = %s, want config buttons %v", name, markup, tc.withMTProto)
 				}
 			}
 		})
 	}
 }
 
+// A button that could only answer "no result" is not offered: the customer keeps
+// the subscription URL and its QR, which the app registers a device with.
 func TestCustomerScreensOfferNoConfigUnderDeviceLimit(t *testing.T) {
 	tb, _ := newScreenTgbot(t, false)
 	initReportDB(t)

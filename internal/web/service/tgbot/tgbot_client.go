@@ -250,7 +250,7 @@ func (t *Tgbot) configAccessFor(chatID int64, subID string) service.SubConfigAcc
 	}
 	access, err := t.clientService.ConfigAccessWithoutDevice(subID)
 	if err != nil {
-		logger.Warning("read the device limit for the bot's links failed:", err)
+		logger.Warning("decide which configs the bot may send failed:", err)
 	}
 	return access
 }
