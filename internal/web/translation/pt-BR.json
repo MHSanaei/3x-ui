@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Nenhum servidor Fake DNS adicionado.",
   "emptyBalancersDesc": "Nenhum balanceador adicionado.",
   "somethingWentWrong": "Algo deu errado",
+  "panelNoResponse": "O painel não respondeu. Verifique a conexão e tente novamente.",
   "subscription": {
     "title": "Informações da assinatura",
     "status": "Status",

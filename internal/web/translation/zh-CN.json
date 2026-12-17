@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "未添加 Fake DNS 服务器。",
   "emptyBalancersDesc": "未添加负载均衡器。",
   "somethingWentWrong": "出了点问题",
+  "panelNoResponse": "面板没有响应。请检查网络连接后重试。",
   "subscription": {
     "title": "订阅信息",
     "status": "状态",
