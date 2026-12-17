@@ -115,16 +115,10 @@ export function countryName(country?: string, locale?: string): string {
   }
 }
 
-export function isTesting<K extends string | number>(
-  states: Record<K, OutboundTestState>,
-  idx: K,
-): boolean {
-  return !!states?.[idx]?.testing;
+export function isTesting(states: Record<string, OutboundTestState>, testKey: string): boolean {
+  return !!states?.[testKey]?.testing;
 }
 
-export function testResult<K extends string | number>(
-  states: Record<K, OutboundTestState>,
-  idx: K,
-) {
-  return states?.[idx]?.result || null;
+export function testResult(states: Record<string, OutboundTestState>, testKey: string) {
+  return states?.[testKey]?.result || null;
 }
