@@ -229,9 +229,9 @@ func (t *Tgbot) clientSubLinks(chatID int64, email, subURL string) ([]string, er
 		return nil, errors.New("client not found")
 	}
 	switch t.configAccessFor(chatID, client.SubID) {
-	case noConfigs:
+	case service.SubConfigsNone:
 		return nil, nil
-	case handImportConfigs:
+	case service.SubConfigsHandImport:
 		return t.inboundService.GetHandImportSubLinks(u.Hostname(), client.SubID)
 	}
 	// A client stored without a subId has no subscription to look up; build
@@ -242,37 +242,17 @@ func (t *Tgbot) clientSubLinks(chatID int64, email, subURL string) ([]string, er
 	return t.inboundService.GetSubLinks(u.Hostname(), client.SubID)
 }
 
-type configAccess int
-
-const (
-	allConfigs configAccess = iota
-	handImportConfigs
-	noConfigs
-)
-
-// configAccessFor: a device-limited subscription's configs go to registered devices, so its customer
-// reads only what its sub page lists (hand-imported ones when opted in); an admin reads them all.
-func (t *Tgbot) configAccessFor(chatID int64, subID string) configAccess {
+// configAccessFor gives an admin every config and a customer what its sub page lists,
+// since the bot is not a registered device either.
+func (t *Tgbot) configAccessFor(chatID int64, subID string) service.SubConfigAccess {
 	if checkAdmin(chatID) {
-		return allConfigs
+		return service.SubConfigsAll
 	}
-	limited, err := t.clientService.HwidLimitActiveForSubID(subID)
+	access, err := t.clientService.ConfigAccessWithoutDevice(subID)
 	if err != nil {
-		logger.Warning("read device limit for the bot's links failed:", err)
-		return noConfigs
+		logger.Warning("read the device limit for the bot's links failed:", err)
 	}
-	if !limited {
-		return allConfigs
-	}
-	manualImport, err := t.settingService.GetSubHwidManualImportOnPage()
-	if err != nil {
-		logger.Warning("read subHwidManualImportOnPage for the bot's links failed:", err)
-		return noConfigs
-	}
-	if manualImport {
-		return handImportConfigs
-	}
-	return noConfigs
+	return access
 }
 
 // configsWithheldFrom lets a screen leave out the buttons clientSubLinks would answer with nothing.
@@ -282,10 +262,13 @@ func (t *Tgbot) configsWithheldFrom(chatID int64, email string) bool {
 		return false
 	}
 	switch t.configAccessFor(chatID, client.SubID) {
-	case noConfigs:
+	case service.SubConfigsNone:
 		return true
-	case handImportConfigs:
+	case service.SubConfigsHandImport:
 		links, err := t.individualLinks(chatID, email)
+		if err != nil {
+			logger.Warning("build the bot's hand-imported links failed:", err)
+		}
 		return err != nil || len(links) == 0
 	}
 	return false
