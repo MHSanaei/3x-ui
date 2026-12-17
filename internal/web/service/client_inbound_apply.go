@@ -1617,11 +1617,11 @@ func (s *ClientService) delInboundClientByEmail(ctx context.Context, inboundSvc 
 }
 
 func (s *ClientService) SetClientTelegramUserID(inboundSvc *InboundService, trafficId int, tgId int64) (bool, error) {
-	traffic, inbound, err := inboundSvc.GetClientInboundByTrafficID(trafficId)
+	traffic, inboundID, err := inboundSvc.getClientInboundIDByTrafficID(trafficId)
 	if err != nil {
 		return false, err
 	}
-	if inbound == nil {
+	if inboundID == 0 {
 		return false, common.NewError("Inbound Not Found For Traffic ID:", trafficId)
 	}
 

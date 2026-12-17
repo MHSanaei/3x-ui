@@ -343,7 +343,17 @@ func (r *Remote) fetchCompactSnapshot(ctx context.Context) (*TrafficSnapshot, bo
 		return nil, false, &remoteInterruptedError{err}
 	}
 	started := time.Now()
-	wire, err := decodeNodeTrafficSnapshot(env.Obj)
+	var wire NodeTrafficSnapshotV1
+	if env.pb != nil {
+		pbSnap := env.pb.GetTrafficSnapshot()
+		if pbSnap == nil {
+			err = fmt.Errorf("missing traffic snapshot payload")
+		} else {
+			wire = TrafficSnapshotFromProto(pbSnap)
+		}
+	} else {
+		wire, err = decodeNodeTrafficSnapshot(env.Obj)
+	}
 	if a != nil {
 		a.Decode = snapshotdiag.Measure(time.Since(started))
 	}

@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -51,12 +53,18 @@ func TestNodeMixedCreateConverges(t *testing.T) {
 				if !strings.HasSuffix(res.Request.URL.Path, "/clients/add") || res.StatusCode != http.StatusOK || lostAck.Load() {
 					return nil
 				}
-				data, err := matrixResponseJSON(res)
+				data, err := matrixResponseBody(res)
 				if err != nil {
 					return err
 				}
 				var ack struct{ Success bool }
-				if err := json.Unmarshal(data, &ack); err != nil {
+				if wirecodec.IsProtobufMediaType(res.Header.Get("Content-Type")) {
+					env, err := nodepb.UnmarshalEnvelopeBounded(data, nodepb.DefaultEnvelopeLimits)
+					if err != nil {
+						return err
+					}
+					ack.Success = env.Success
+				} else if err := json.Unmarshal(data, &ack); err != nil {
 					return err
 				}
 				if ack.Success && lostAck.CompareAndSwap(false, true) {

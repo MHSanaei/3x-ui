@@ -129,7 +129,7 @@ function ClientEmailBadge({
     <Tag
       color={color}
       className="client-count-tag"
-      style={{ margin: 0, marginInlineEnd: 4, padding: '0 2px' }}
+      style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
       role={paged && count ? 'button' : undefined}
       tabIndex={paged && count ? 0 : undefined}
       aria-expanded={paged && count ? open : undefined}
@@ -296,14 +296,12 @@ export function useInboundColumns({
         render: (_, record) => {
           const hostRemarks = hostRemarksByInboundId.get(record.id) ?? [];
           if (hostRemarks.length === 0) {
-            return record.remark ? <bdi>{record.remark}</bdi> : null;
+            return record.remark || null;
           }
           const { display, full } = formatHostRemarksLabel(hostRemarks);
           return (
             <div className="inbound-remark-cell">
-              <div className="inbound-remark" dir="auto">
-                {record.remark}
-              </div>
+              <div className="inbound-remark">{record.remark}</div>
               <Tooltip title={full}>
                 <div className="inbound-host-remarks">({display})</div>
               </Tooltip>
@@ -449,7 +447,7 @@ export function useInboundColumns({
             <>
               <Tag
                 className="client-count-tag"
-                style={{ margin: 0, marginInlineEnd: 4, padding: '0 2px' }}
+                style={{ margin: 0, marginRight: 4, padding: '0 2px' }}
               >
                 <TeamOutlined aria-hidden /> {cc.clients}
               </Tag>
