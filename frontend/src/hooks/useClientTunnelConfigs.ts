@@ -42,6 +42,8 @@ export function useClientTunnelConfigs(
     // A Host or inbound edit changes them without touching the clients cache.
     staleTime: 0,
     refetchOnMount: 'always',
+    // A refetch picks new random CIDR addresses under the open window's QR codes.
+    refetchOnWindowFocus: false,
   });
   const { wireguard, amneziawg } = useMemo(() => {
     const configs: TunnelConfig[] = (hasTunnel ? (query.data ?? []) : []).flatMap((config) => {

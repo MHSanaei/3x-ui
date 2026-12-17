@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { renderHook, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useClientTunnelConfigs } from '@/hooks/useClientTunnelConfigs';
@@ -35,6 +35,16 @@ const served = [
 
 function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={makeTestQueryClient()}>{children}</QueryClientProvider>;
+}
+
+// The panel's defaults: queries stay fresh for 30 s and refetch on window focus.
+function panelWrapper() {
+  const panelClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000, refetchOnWindowFocus: true } },
+  });
+  return ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={panelClient}>{children}</QueryClientProvider>
+  );
 }
 
 function client(inboundIds: number[]): ClientRecord {
@@ -76,23 +86,31 @@ describe('useClientTunnelConfigs', () => {
 
   it('asks again each time the window opens', async () => {
     const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
-    // The panel's client keeps queries fresh for 30 s; the configs must not wait that out.
-    const panelClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
-    });
     const { result, rerender } = renderHook(
       ({ open }) => useClientTunnelConfigs(client([1]), inboundsById, open),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={panelClient}>{children}</QueryClientProvider>
-        ),
-        initialProps: { open: true },
-      },
+      { wrapper: panelWrapper(), initialProps: { open: true } },
     );
     await waitFor(() => expect(result.current.wireguard).toHaveLength(2));
     rerender({ open: false });
     rerender({ open: true });
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the shown configs while the window stays open', async () => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
+    const { result } = renderHook(() => useClientTunnelConfigs(client([1]), inboundsById, true), {
+      wrapper: panelWrapper(),
+    });
+    await waitFor(() => expect(result.current.wireguard).toHaveLength(2));
+    try {
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it('asks nothing for a client without a tunnel inbound or a closed window', () => {
