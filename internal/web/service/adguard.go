@@ -3,12 +3,12 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,13 +42,11 @@ var adGuardClient = &http.Client{
 	},
 }
 
-func adGuardFile(source string) string {
-	sum := sha256.Sum256([]byte(source))
-	return fmt.Sprintf("geosite_3xui_adguard_%x.dat", sum[:16])
-}
+// Keep the existing service tests on the same filename contract.
+var adGuardFile = geodata.AdGuardFile
 
 func adGuardToken(source string) (string, error) {
-	file := adGuardFile(source)
+	file := geodata.AdGuardFile(source)
 	page, err := assetStore().Categories(file, "", 0, 1)
 	if err != nil {
 		return "", err
@@ -94,7 +92,7 @@ func removeAdGuardAssets(sources, keep []string) {
 		if slices.Contains(keep, source) {
 			continue
 		}
-		name := adGuardFile(source)
+		name := geodata.AdGuardFile(source)
 		path := filepath.Join(assetDir(), name)
 		assetStore().Invalidate(name)
 		for _, file := range []string{path, path + ".stats"} {
@@ -181,7 +179,10 @@ func stageAdGuardList(ctx context.Context, source string) (*stagedAdGuardList, e
 	resp, err := adGuardClient.Do(req)
 	if err != nil {
 		// The outer url.Error can contain a signed URL.
-		return nil, fmt.Errorf("download filter: %w", errors.Unwrap(err))
+		if urlErr, ok := errors.AsType[*url.Error](err); ok && urlErr.Err != nil {
+			return nil, fmt.Errorf("download filter: %w", urlErr.Err)
+		}
+		return nil, errors.New("download filter: request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -202,7 +203,7 @@ func stageAdGuardList(ctx context.Context, source string) (*stagedAdGuardList, e
 	if err != nil {
 		return nil, err
 	}
-	list := &stagedAdGuardList{dir: dir, file: adGuardFile(source), source: source, changed: true, active: stats.Active}
+	list := &stagedAdGuardList{dir: dir, file: geodata.AdGuardFile(source), source: source, changed: true, active: stats.Active}
 	path := filepath.Join(assetDir(), list.file)
 	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
 		old, err := os.ReadFile(path)
@@ -300,7 +301,7 @@ func AdGuardImportStats(raw string) map[string]geodata.AdGuardStats {
 		if err != nil || !remote {
 			continue
 		}
-		file := adGuardFile(source)
+		file := geodata.AdGuardFile(source)
 		f, err := os.OpenInRoot(assetDir(), file+".stats")
 		if err != nil {
 			continue

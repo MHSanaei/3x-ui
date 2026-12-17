@@ -146,7 +146,7 @@ export default function RoutingBasic({
               const stats = adGuardStats?.[url];
               if (!stats) return null;
               return (
-                <div key={url}>
+                <div key={`${url}-${index}`}>
                   {t('pages.xray.adGuardStats', {
                     index: index + 1,
                     accepted: stats.accepted.toLocaleString(i18n.language),

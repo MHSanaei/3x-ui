@@ -11,7 +11,9 @@
 package geodata
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -142,6 +144,12 @@ var adGuardName = regexp.MustCompile(`(?i)^geosite_3xui_adguard_[0-9a-f]{32}\.da
 
 // IsAdGuardFile identifies panel-owned databases whose categories change on refresh.
 func IsAdGuardFile(name string) bool { return adGuardName.MatchString(name) }
+
+// AdGuardFile returns the deterministic panel-owned geosite filename for a normalized source URL.
+func AdGuardFile(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return fmt.Sprintf("geosite_3xui_adguard_%x.dat", sum[:16])
+}
 
 // Invalidate drops a replaced database even when its size and filesystem timestamp coincide.
 func (s *Store) Invalidate(name string) {
