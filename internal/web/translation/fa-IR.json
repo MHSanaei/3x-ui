@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "هیچ سرور Fake DNS اضافه نشده است.",
   "emptyBalancersDesc": "هیچ بالانسر اضافه نشده است.",
   "somethingWentWrong": "مشکلی پیش آمد",
+  "panelNoResponse": "پنل پاسخ نداد. اتصال را بررسی و دوباره تلاش کنید.",
   "subscription": {
     "title": "اطلاعات سابسکریپشن",
     "status": "وضعیت",

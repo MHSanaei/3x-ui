@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "No added Fake DNS servers.",
   "emptyBalancersDesc": "No added balancers.",
   "somethingWentWrong": "Something went wrong",
+  "panelNoResponse": "The panel did not respond. Check the connection and try again.",
   "subscription": {
     "title": "Subscription info",
     "status": "Status",

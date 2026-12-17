@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Tidak ada server Fake DNS yang ditambahkan.",
   "emptyBalancersDesc": "Tidak ada penyeimbang yang ditambahkan.",
   "somethingWentWrong": "Terjadi kesalahan",
+  "panelNoResponse": "Panel tidak merespons. Periksa koneksi lalu coba lagi.",
   "subscription": {
     "title": "Info langganan",
     "status": "Status",

@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "未添加 Fake DNS 伺服器。",
   "emptyBalancersDesc": "未添加負載平衡器。",
   "somethingWentWrong": "發生錯誤",
+  "panelNoResponse": "面板沒有回應。請檢查網路連線後再試一次。",
   "subscription": {
     "title": "訂閱資訊",
     "status": "狀態",

@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Zatiaľ nie sú pridané žiadne servery Fake DNS.",
   "emptyBalancersDesc": "Zatiaľ nie je pridané žiadne vyvažovanie záťaže.",
   "somethingWentWrong": "Niečo sa nepodarilo",
+  "panelNoResponse": "Panel neodpovedal. Skontrolujte pripojenie a skúste to znova.",
   "subscription": {
     "title": "Informácie o pripojení",
     "status": "Stav",

@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "مفيش سيرفر Fake DNS مضاف.",
   "emptyBalancersDesc": "مفيش موازن تحميل مضاف.",
   "somethingWentWrong": "حدث خطأ ما",
+  "panelNoResponse": "لم تستجب اللوحة. تحقّق من الاتصال وحاول مرة أخرى.",
   "subscription": {
     "title": "معلومات الاشتراك",
     "status": "الحالة",
