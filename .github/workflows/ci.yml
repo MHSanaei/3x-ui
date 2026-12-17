@@ -1227,6 +1227,19 @@ jobs:
       - name: Installer panel port regression tests
         run: bash deploy/test/installer-panel-port.sh
 
+  mutation-tooling:
+    # Unit tests of the mutation-testing tooling (scripts/test/*_test.py):
+    # the bucket planner and the report guard. Stdlib-only (unittest), no
+    # Go build, no gremlins — the mutation runs themselves stay weekly in
+    # mutation.yml. Fails the job (non-zero unittest exit) on any failure.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile the tooling
+        run: python3 -m py_compile scripts/mutation_buckets.py scripts/report_guard.py
+      - name: Run the mutation-tooling test suite
+        run: python3 -m unittest discover -s scripts/test -p "*_test.py" -v
+
   frontend:
     # Keep browser dependencies stable across ubuntu-latest image migrations.
     runs-on: ubuntu-24.04

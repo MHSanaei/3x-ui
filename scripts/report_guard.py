@@ -366,8 +366,6 @@ def main(argv=None):
                     "report on disk; empty or unparsable means unknown "
                     "(asserts nothing; non-zero only matters for the "
                     "missing-report path)")
-    ap.add_argument("--json", action="store_true",
-                    help="machine-readable verdict JSON to stdout")
     args = ap.parse_args(argv)
 
     fail_flag = args.fail_on_errored
@@ -386,13 +384,8 @@ def main(argv=None):
     ok, verdict, details, lines = guard(
         args.report, fail_on_errored=fail_flag,
         log_path=args.log, gremlins_exit=gremlins_exit)
-    if args.json:
-        out = {"verdict": verdict, "ok": ok, "details": details,
-               "lines": lines}
-        print(json.dumps(out))
-    else:
-        for ln in lines:
-            print(ln)
+    for ln in lines:
+        print(ln)
     return 0 if ok else 1
 
 

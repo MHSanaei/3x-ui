@@ -262,9 +262,19 @@ def manifest_exclude_regex(manifest, bucket):
     """Anchored -E regex built straight from the manifest (old scheme,
     identical to the fork's `exclude` command): a file unknown to the
     manifest is excluded from nothing and is therefore mutated by every
-    bucket — the drift mechanism demonstrated by the D1 experiment."""
+    bucket — the drift mechanism demonstrated by the D1 experiment.
+
+    A known-but-empty bucket (present in the manifest, zero files) raises
+    ValueError instead of returning a regex that excludes only the OTHER
+    buckets' files: with an empty scope the bucket would mutate every
+    unowned tree file while the job stays green (Task 1.3).
+    """
     if bucket not in manifest["buckets"]:
         raise ValueError("unknown bucket %s" % bucket)
+    if not manifest["buckets"][bucket]:
+        raise ValueError(
+            "known-but-empty bucket %r owns no files; the raw regex would "
+            "leave every unowned file in scope" % bucket)
     mine = set(manifest["buckets"][bucket])
     others = set(manifest["global_exclude"])
     for name, files in manifest["buckets"].items():
@@ -282,7 +292,6 @@ def main(argv=None):
     def add_common(p):
         p.add_argument("manifest")
         p.add_argument("tree", help="tree dir or path-list txt file")
-        p.add_argument("-o", "--out", help="write plan JSON here")
 
     add_common(sub.add_parser("plan"))
     pplan = sub.choices["plan"]
@@ -318,12 +327,7 @@ def main(argv=None):
             return 1
         res["deterministic"] = True
         res["tree_files"] = len(tree)
-        payload = json.dumps(res, indent=1, sort_keys=False)
-        if args.out:
-            with open(args.out, "w", encoding="utf-8") as fh:
-                fh.write(payload + "\n")
-        else:
-            print(payload)
+        print(json.dumps(res, indent=1, sort_keys=False))
         # Print the plan to the job log (maintainer review item 8): full
         # membership, exclusions, and drift diagnostics.
         for bname in sorted(res["assignments"], key=natural_key):

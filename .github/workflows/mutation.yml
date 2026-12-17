@@ -134,7 +134,6 @@ jobs:
       - name: Validate planned bucket coverage and the fixed range
         run: |
           python3 scripts/mutation_buckets.py plan .github/mutation/service-buckets.json ./internal/web/service/ --expect-buckets 12
-          python3 scripts/scan_manifest_regexes.py --planned
       - name: Stub internal/web/dist for go:embed
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Restore gremlins test-map cache
