@@ -1,0 +1,104 @@
+import type { ReactNode } from 'react';
+import { renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { useClientTunnelConfigs } from '@/hooks/useClientTunnelConfigs';
+import type { ClientRecord, InboundOption } from '@/hooks/useClients';
+import { makeTestQueryClient } from '@/test/test-utils';
+import { HttpUtil, Msg } from '@/utils';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const inboundsById: Record<number, InboundOption> = {
+  1: { id: 1, tag: 'wg', protocol: 'wireguard', port: 51820 } as InboundOption,
+  2: { id: 2, tag: 'awg', protocol: 'amneziawg', port: 51821 } as InboundOption,
+  3: { id: 3, tag: 'vless', protocol: 'vless', port: 443 } as InboundOption,
+};
+
+const served = [
+  { inboundId: 1, deviceId: 'primary', deviceName: '', enabled: true, endpoint: '', text: 'wg' },
+  {
+    inboundId: 1,
+    deviceId: 'phone',
+    deviceName: 'Phone',
+    enabled: false,
+    endpoint: 'edge.example.test:443',
+    text: 'wg phone',
+  },
+  { inboundId: 2, deviceId: 'primary', deviceName: '', enabled: true, endpoint: '', text: 'awg' },
+  // An inbound the page has not loaded yet has nothing to label the config with.
+  { inboundId: 9, deviceId: 'primary', deviceName: '', enabled: true, endpoint: '', text: 'gone' },
+];
+
+function wrapper({ children }: { children: ReactNode }) {
+  return <QueryClientProvider client={makeTestQueryClient()}>{children}</QueryClientProvider>;
+}
+
+function client(inboundIds: number[]): ClientRecord {
+  return { email: 'alice@example.test', inboundIds } as ClientRecord;
+}
+
+describe('useClientTunnelConfigs', () => {
+  it('shows the configs the panel renders, labelled by device and Host', async () => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
+    const { result } = renderHook(
+      () => useClientTunnelConfigs(client([1, 2, 3]), inboundsById, true),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(get).toHaveBeenCalledWith('/panel/api/clients/tunnelConfigs/alice%40example.test');
+    expect(
+      result.current.wireguard.map(({ inbound, deviceId, enabled, endpoint, text }) => ({
+        inbound: inbound.id,
+        deviceId,
+        enabled,
+        endpoint,
+        text,
+      })),
+    ).toEqual([
+      { inbound: 1, deviceId: 'primary', enabled: true, endpoint: '', text: 'wg' },
+      {
+        inbound: 1,
+        deviceId: 'phone',
+        enabled: false,
+        endpoint: 'Phone - edge.example.test:443',
+        text: 'wg phone',
+      },
+    ]);
+    expect(result.current.amneziawg.map(({ inbound, text }) => [inbound.id, text])).toEqual([
+      [2, 'awg'],
+    ]);
+  });
+
+  it('asks again each time the window opens', async () => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
+    // The panel's client keeps queries fresh for 30 s; the configs must not wait that out.
+    const panelClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const { result, rerender } = renderHook(
+      ({ open }) => useClientTunnelConfigs(client([1]), inboundsById, open),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={panelClient}>{children}</QueryClientProvider>
+        ),
+        initialProps: { open: true },
+      },
+    );
+    await waitFor(() => expect(result.current.wireguard).toHaveLength(2));
+    rerender({ open: false });
+    rerender({ open: true });
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  });
+
+  it('asks nothing for a client without a tunnel inbound or a closed window', () => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', served));
+    renderHook(() => useClientTunnelConfigs(client([3]), inboundsById, true), { wrapper });
+    renderHook(() => useClientTunnelConfigs(client([1]), inboundsById, false), { wrapper });
+    expect(get).not.toHaveBeenCalled();
+  });
+});

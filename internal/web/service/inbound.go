@@ -433,20 +433,14 @@ type InboundOption struct {
 	// WgClientAllowedIPs is the exported .conf's [Peer] AllowedIPs (#7343).
 	WgClientAllowedIPs string `json:"wgClientAllowedIPs,omitempty"`
 	MtprotoDomain      string `json:"mtprotoDomain,omitempty"`
-	// AwgServer carries the full AmneziaWG server block (keys, subnet,
-	// obfuscation params) so the clients page can render a downloadable
-	// per-client .conf without a second round trip.
+	// AwgServer is the AmneziaWG server block without its private key.
 	AwgServer  *amneziawg.ServerSettings `json:"awgServer,omitempty"`
 	TuicServer *tuic.TuicServerSettings  `json:"tuicServer,omitempty"`
 	// Hosting node; nil for this panel's own inbounds. Lets the clients
 	// page map a node filter onto inbound IDs (#4997).
 	NodeId *int `json:"nodeId,omitempty"`
-	// Share-host resolution inputs, mirroring the subscription's
-	// resolveInboundAddress so the clients page renders a node-managed WireGuard
-	// Endpoint that points at the node, not the master panel. NodeAddress is the
-	// hosting node's externally reachable address (empty for this panel's own
-	// inbounds); Listen and ShareAddrStrategy/ShareAddr feed the same
-	// node→listen→custom fallback the share/QR links already use.
+	// Share-host inputs of the subscription's resolveInboundAddress, so the TUIC config and the
+	// Hosts form point a node-managed inbound at the node: node → listen → custom.
 	NodeAddress       string `json:"nodeAddress,omitempty"`
 	Listen            string `json:"listen,omitempty"`
 	ShareAddr         string `json:"shareAddr,omitempty"`
@@ -647,13 +641,8 @@ func inboundWireguardHints(protocol string, settings string) wireguardHints {
 	return wireguardHints{PublicKey: publicKey, MTU: parsed.MTU, DNS: parsed.DNS, ClientAllowedIPs: parsed.ClientAllowedIPs}
 }
 
-// inboundAmneziaWGServer returns the AmneziaWG server block for the clients
-// page's config-download builder, or nil when the inbound isn't AmneziaWG or
-// its settings don't parse. PrivateKey is redacted: GetInboundOptions is a
-// shared, admin-wide list used to fill dropdowns, not a place a live tunnel
-// secret needs to travel — the frontend's own AwgServerOptionSchema never
-// reads it, so nothing is lost by not sending it, and it shouldn't widen the
-// blast radius of a log capture, proxy cache, or browser devtools screenshot.
+// inboundAmneziaWGServer returns InboundOption's AmneziaWG server block, nil for another protocol or
+// unreadable settings; the private key stays out of a list that only fills dropdowns.
 func inboundAmneziaWGServer(protocol string, settings string) *amneziawg.ServerSettings {
 	if protocol != string(model.AmneziaWG) || strings.TrimSpace(settings) == "" {
 		return nil

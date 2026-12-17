@@ -66,13 +66,7 @@ export const ClientRecordSchema = z
   })
   .loose();
 
-// AmneziaWG's server block, used by the clients page to render a
-// downloadable per-client .conf without a second round trip. Unlike
-// WireGuard's flattened wgPublicKey/wgMtu/wgDns below, this stays a nested
-// object — AmneziaWG has many more fields (the obfuscation parameter set) and
-// buildAmneziaWGClientConfig (pages/clients/amneziawgConfig.ts) already
-// expects this exact nested shape. Mirrors the backend's
-// InboundOption.AwgServer (internal/web/service/inbound.go).
+// AmneziaWG's server block as InboundOption.AwgServer sends it (internal/web/service/inbound.go).
 export const AwgServerOptionSchema = z
   .object({
     publicKey: z.string().optional(),

@@ -2,9 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-import { buildAmneziaWGClientConfig, isAmneziaWGClient } from '@/pages/clients/amneziawgConfig';
 import { genAmneziaWGConfig } from '@/lib/xray/inbound-link';
-import { buildWireguardClientConfig, isWireguardClient } from '@/pages/clients/wireguardConfig';
 import ClientFormModal from '@/pages/clients/ClientFormModal';
 import { ClientRecordSchema } from '@/schemas/client';
 import type { ClientRecord, InboundOption } from '@/hooks/useClients';
@@ -50,15 +48,6 @@ describe('AWG keepalive range UI contract', () => {
     expect(OptionalAmneziaWGKeepAliveInputSchema.parse(undefined)).toBeUndefined();
   });
 
-  it('writes the exact range to a native AmneziaWG profile', () => {
-    const conf = buildAmneziaWGClientConfig(
-      { ...baseClient, keepAlive: '15-25' } as unknown as ClientRecord,
-      awgInbound,
-      'awg.example.test',
-    );
-    expect(conf).toContain('PersistentKeepalive = 15-25');
-  });
-
   it('writes the exact range to an AmneziaWG share profile', () => {
     const settings = {
       server: { publicKey: 'serverPubKey==', jc: 4, jmin: 40, jmax: 100, s1: 30, s2: 90 },
@@ -79,20 +68,6 @@ describe('AWG keepalive range UI contract', () => {
       peerIndex: 0,
     });
     expect(conf).toContain('PersistentKeepalive = 15-25');
-  });
-
-  it('never exports a range into a plain WireGuard profile', () => {
-    const conf = buildWireguardClientConfig(
-      { ...baseClient, keepAlive: '15-25' } as unknown as ClientRecord,
-      { id: 18, tag: 'wg-18', protocol: 'wireguard', port: 51821 } as unknown as InboundOption,
-      'wg.example.test',
-    );
-    expect(conf).toContain('PrivateKey = clientPrivKey==');
-    expect(conf).toContain('Endpoint = wg.example.test:51821');
-    expect(conf).not.toContain('PersistentKeepalive');
-    const rangeOnlyClient = { email: 'peer-1', keepAlive: '15-25' } as unknown as ClientRecord;
-    expect(isWireguardClient(rangeOnlyClient)).toBe(false);
-    expect(isAmneziaWGClient(rangeOnlyClient)).toBe(true);
   });
 
   it('keeps the shared WireGuard and AWG form numeric-only', async () => {

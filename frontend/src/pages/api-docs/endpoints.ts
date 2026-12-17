@@ -2630,6 +2630,17 @@ export const sections: readonly Section[] = [
         response:
           '{\n  "success": true,\n  "obj": [\n    "vless://uuid@host:443?...#user1"\n  ]\n}',
       },
+      {
+        method: 'GET',
+        path: '/panel/api/clients/tunnelConfigs/:email',
+        summary:
+          'Return the client .conf files of every WireGuard and AmneziaWG inbound the client is attached to: one per device (WireGuard devices included, disabled ones flagged) and per advertised endpoint, following the same managed hosts and bindings as the client links. endpoint is the host address, or empty for the inbound own address.',
+        params: [
+          { name: 'email', in: 'path', type: 'string', desc: 'Client email (unique identifier).' },
+        ],
+        responseSchema: 'ClientTunnelConfig',
+        responseSchemaArray: true,
+      },
     ],
   },
 

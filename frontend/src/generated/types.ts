@@ -794,6 +794,15 @@ export interface ClientTrafficWindow {
   up: number;
 }
 
+export interface ClientTunnelConfig {
+  deviceId: string;
+  deviceName: string;
+  enabled: boolean;
+  endpoint: string;
+  inboundId: number;
+  text: string;
+}
+
 export interface ClientUsageHistory {
   changes: ClientChangeLog[];
   currentDown: number;

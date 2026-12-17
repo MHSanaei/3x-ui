@@ -920,6 +920,14 @@ export const EXAMPLES: Record<string, unknown> = {
     "reason": "reset",
     "up": 1048576
   },
+  "ClientTunnelConfig": {
+    "deviceId": "primary",
+    "deviceName": "Phone",
+    "enabled": true,
+    "endpoint": "edge.example.com:51820",
+    "inboundId": 7,
+    "text": ""
+  },
   "ClientUsageHistory": {
     "changes": [
       {

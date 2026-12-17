@@ -855,6 +855,16 @@ export const ClientTrafficWindowSchema = z.object({
 });
 export type ClientTrafficWindow = z.infer<typeof ClientTrafficWindowSchema>;
 
+export const ClientTunnelConfigSchema = z.object({
+  deviceId: z.string(),
+  deviceName: z.string(),
+  enabled: z.boolean(),
+  endpoint: z.string(),
+  inboundId: z.number().int(),
+  text: z.string(),
+});
+export type ClientTunnelConfig = z.infer<typeof ClientTunnelConfigSchema>;
+
 export const ClientUsageHistorySchema = z.object({
   changes: z.array(z.lazy(() => ClientChangeLogSchema)),
   currentDown: z.number().int(),
