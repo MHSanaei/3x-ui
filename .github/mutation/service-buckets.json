@@ -9,7 +9,10 @@
  ],
  "buckets": {
   "service-1": [
-   "inbound_settings_patch.go"
+   "inbound_settings_patch.go",
+   "inbound_tag.go",
+   "node_status_pb.go",
+   "xray_readiness.go"
   ],
   "service-2": [
    "client-wireguard-validation.go",
