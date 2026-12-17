@@ -28,7 +28,7 @@ func TestInboundConfigHTTPErrorUsesKnownCodesAndRedactsBodies(t *testing.T) {
 		{413, "private-marker", "request limit"},
 		{502, "private-marker", "could not process"},
 	} {
-		err := inboundConfigHTTPError(http.MethodPost, "panel/api/inbounds/add", tc.status, []byte(tc.body))
+		err := inboundConfigHTTPError(http.MethodPost, "panel/api/inbounds/add", tc.status, "application/json", []byte(tc.body))
 		if !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-marker") {
 			t.Errorf("status %d: got %v, want %q with no body text", tc.status, err, tc.want)
 		}

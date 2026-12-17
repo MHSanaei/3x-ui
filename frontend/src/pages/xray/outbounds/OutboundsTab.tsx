@@ -205,6 +205,7 @@ export default function OutboundsTab({
   const [testMode, setTestMode] = useState<OutboundTestMode>('tcp');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingOutbound, setEditingOutbound] = useState<Record<string, unknown> | null>(null);
+  const [initialProtocol, setInitialProtocol] = useState<'openvpn'>();
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [existingTags, setExistingTags] = useState<string[]>([]);
 
@@ -334,7 +335,8 @@ export default function OutboundsTab({
     [setTemplateSettings, templateSettings],
   );
 
-  function openAdd() {
+  function openAdd(protocol?: 'openvpn') {
+    setInitialProtocol(protocol);
     setEditingOutbound(null);
     setEditingIndex(null);
     setExistingTags(
@@ -741,7 +743,7 @@ export default function OutboundsTab({
         <Row gutter={[12, 12]} align="middle" justify="space-between">
           <Col xs={24} sm={12}>
             <Space size="small" wrap>
-              <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={openAdd}>
+              <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => openAdd()}>
                 {!isMobile && t('pages.xray.Outbounds')}
               </Button>
               <Button icon={<CloudOutlined aria-hidden />} onClick={openSubManager}>
@@ -772,6 +774,13 @@ export default function OutboundsTab({
                       icon: <ApiOutlined aria-hidden />,
                       label: 'NordVPN',
                       onClick: onShowNord,
+                    },
+                    {
+                      key: 'openvpn',
+                      icon: <ApiOutlined aria-hidden />,
+                      label: t('pages.xray.openvpnImport.menu'),
+                      disabled: !openvpnEnabled,
+                      onClick: () => openAdd('openvpn'),
                     },
                     {
                       key: 'pia',
@@ -917,6 +926,7 @@ export default function OutboundsTab({
           dialerProxyTags={dialerProxyTags}
           onClose={() => setModalOpen(false)}
           onConfirm={onConfirm}
+          initialProtocol={initialProtocol}
           openvpnEnabled={openvpnEnabled}
         />
         <PromptModal

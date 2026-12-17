@@ -942,7 +942,7 @@ jobs:
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
               "sync": ["TestNodeSync", "TestScopedDetachReconcilesOfflineNode"],
-              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "compatibility": ["TestNodeSnapshotVersionCompatibility", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestNodeProtobufMixedVersionBinariesE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
               "crud-recovery": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
               "move-lifecycle": [
                   "TestMoveInboundThroughAllHostsWithoutRestartingXray",
@@ -952,14 +952,16 @@ jobs:
               ],
           }
           postgres = {
-              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
-              "crud-accounting": ["TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
+              "compatibility-upgrade": ["TestNodeSnapshotVersionCompatibility/new-master-new-node", "TestNodeProtobufWireNegotiationAndRestartE2E", "TestPersistedMasterDeleteQueueAcrossUpgrade", "TestNodeUpgradeBackfillsMembershipIncarnations", "TestNodeReplicaLifecycleRetiresDetachedManagedClients"],
+              "crud-accounting": ["TestNodeProtobufMixedVersionBinariesE2E", "TestNodeMixedCreateConverges", "TestNodeMixedOrphanCleanupPreservesDeferredAttach", "TestNodeMixedBulkDeleteRecreationAccounting", "TestEnabledAliasDeleteRemovesLiveVLESSUser", "TestNodeMixedCRUDAndAccountingAfterRestart"],
           }
 
           # The default test binary excludes the opt-in load benchmarks.
           binary = os.path.join(os.environ["RUNNER_TEMP"], "node-e2e-bin", "node-e2e.test")
           discovered = subprocess.check_output([binary, "-test.list", "^Test"], text=True).splitlines()
           required_postgres = [
+              "TestNodeProtobufWireNegotiationAndRestartE2E",
+              "TestNodeProtobufMixedVersionBinariesE2E",
               "TestNodeSnapshotVersionCompatibility/new-master-new-node",
               "TestPersistedMasterDeleteQueueAcrossUpgrade",
               "TestNodeUpgradeBackfillsMembershipIncarnations",
@@ -988,7 +990,11 @@ jobs:
               print(f"{engine}: {sum(assigned.values())} assignments across {count} shards")
 
           # Keep optional-by-fixture variants visible as required SQLite passes.
+          protobuf_variants = {
+              "TestNodeProtobufMixedVersionBinariesE2E": ["new_master_old_node", "old_master_new_node"],
+          }
           sqlite_variants = {
+              **protobuf_variants,
               "TestDepletionCutoffAcrossTwoNodes": ["master-first", "local-first", "legacy-receiver"],
               "TestNodeSnapshotVersionCompatibility": [
                   "new-master-new-node", "new-master-old-node", "old-master-new-node", "old-master-old-node",
@@ -1016,7 +1022,7 @@ jobs:
 
           outputs = {
               "sqlite": cases(sqlite, dict.fromkeys(sqlite, "20m"), sqlite_variants),
-              "postgres": cases(postgres, {"compatibility-upgrade": "10m", "crud-accounting": "5m"}, {}),
+              "postgres": cases(postgres, {"compatibility-upgrade": "10m", "crud-accounting": "5m"}, protobuf_variants),
               "required-jobs": [
                   f"node-e2e-{engine} ({shard})"
                   for engine, groups in (("sqlite", sqlite), ("postgres", postgres))
@@ -1265,7 +1271,8 @@ jobs:
           ./node_modules/.bin/vite preview --outDir storybook-static --host 127.0.0.1 --port 6006 > /tmp/inbound-preview.log 2>&1 &
           preview_pid=$!
           trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
-          curl --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 45 -fsS http://127.0.0.1:6006/iframe.html > /dev/null
+          # A preview still starting can reset the connection instead of refusing it.
+          curl --retry 30 --retry-all-errors --retry-delay 1 --retry-max-time 45 -fsS http://127.0.0.1:6006/iframe.html > /dev/null
           node tools/check-inbound-keyboard.mjs http://127.0.0.1:6006
       - name: Audit
         run: npm run audit

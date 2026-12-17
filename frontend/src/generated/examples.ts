@@ -112,6 +112,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subHappTunType": "",
     "subHideSettings": false,
     "subHostSortMode": "inbound-first",
+    "subHwidManualImportOnPage": false,
     "subHwidRejectWithConfig": false,
     "subIncyAnnounceUrl": "",
     "subIncyAppAutoDetect": false,
@@ -328,6 +329,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subHappTunType": "",
     "subHideSettings": false,
     "subHostSortMode": "inbound-first",
+    "subHwidManualImportOnPage": false,
     "subHwidRejectWithConfig": false,
     "subIncyAnnounceUrl": "",
     "subIncyAppAutoDetect": false,
@@ -1739,6 +1741,26 @@ export const EXAMPLES: Record<string, unknown> = {
     "xrayError": "",
     "xrayState": "running",
     "xrayVersion": "25.10.31"
+  },
+  "OpenVPNFinding": {
+    "capability": "",
+    "code": "",
+    "directive": "",
+    "line": 0
+  },
+  "OpenVPNPreflightReport": {
+    "entries": [
+      {
+        "capability": "",
+        "code": "",
+        "directive": "",
+        "line": 0
+      }
+    ],
+    "inspected": false,
+    "terminal": null,
+    "truncated": false,
+    "validated": false
   },
   "OutboundTraffics": {
     "down": 0,

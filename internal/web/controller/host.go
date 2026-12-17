@@ -3,8 +3,10 @@ package controller
 import (
 	"strconv"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/entity"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/middleware"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 
 	"github.com/gin-gonic/gin"
@@ -43,7 +45,13 @@ func (a *HostController) list(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.hosts.toasts.list"), err)
 		return
 	}
-	jsonObj(c, hosts, nil)
+	writeNodeObj(c, hosts, nil, func() *nodepb.Envelope {
+		return &nodepb.Envelope{
+			Obj: &nodepb.Envelope_HostGroups{
+				HostGroups: runtime.HostGroupListToProto(hosts),
+			},
+		}
+	})
 }
 
 // raw lists every host row with its numeric id for id-based pickers such as

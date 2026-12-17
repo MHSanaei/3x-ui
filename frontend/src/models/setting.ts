@@ -33,6 +33,7 @@ export class AllSetting {
   subShowIdentityOnAllLinks = false;
   subInfoNodeEnable = false;
   subHwidRejectWithConfig = false;
+  subHwidManualImportOnPage = false;
   subHostSortMode: SubHostSortMode = 'inbound-first';
   inboundListOrder: InboundListOrder = 'id';
   subCalendarExpireInclusive = false;
