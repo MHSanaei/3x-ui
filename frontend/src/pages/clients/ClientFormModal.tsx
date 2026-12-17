@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AutoComplete,
@@ -33,6 +33,7 @@ import ClientExternalLinksFields from './ClientExternalLinksFields';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
 import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
+import { parseOutboundLink } from '@/api/outboundLink';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
@@ -372,6 +373,16 @@ export default function ClientFormModal({
     }
   }
 
+  // Closing or unmounting the form drops a share-link check still in flight.
+  const linkCheck = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      linkCheck.current?.abort();
+      linkCheck.current = null;
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
 
@@ -709,11 +720,43 @@ export default function ClientFormModal({
     }
   }
 
+  // The client and its links go in separate requests, so the server's parser vets every
+  // share link first: a refused one must not leave a client saved without its links.
+  async function refuseBrokenShareLinks(rows: Values['externalLinks']): Promise<boolean> {
+    const links = rows.flatMap((row, index) =>
+      row.kind === 'link' && row.value.trim() !== '' ? [{ index, value: row.value.trim() }] : [],
+    );
+    linkCheck.current?.abort();
+    const controller = new AbortController();
+    linkCheck.current = controller;
+    let verdicts;
+    try {
+      verdicts = await Promise.all(
+        links.map(({ value }) => parseOutboundLink(value, { signal: controller.signal })),
+      );
+    } finally {
+      if (linkCheck.current === controller) linkCheck.current = null;
+    }
+    // Closing the form cut the check short, so the save stops too.
+    if (controller.signal.aborted) return true;
+    let refused = false;
+    verdicts.forEach((verdict, i) => {
+      if (verdict.ok) return;
+      refused = true;
+      methods.setError(`externalLinks.${links[i].index}.value`, {
+        type: 'validate',
+        message: verdict.error,
+      });
+    });
+    if (refused) setActiveTab('links');
+    return refused;
+  }
+
   async function onSubmit() {
     await methods.trigger('externalLinks');
     const values = methods.getValues();
     if (showWireguard && !(await methods.trigger('wgDeviceLimit'))) return;
-    const externalValidation = await ExternalLinksFormSchema.safeParseAsync(values);
+    const externalValidation = ExternalLinksFormSchema.safeParse(values);
     if (!externalValidation.success) {
       for (const issue of externalValidation.error.issues) {
         methods.setError(issue.path.join('.') as FieldPath<Values>, {
@@ -878,6 +921,7 @@ export default function ClientFormModal({
 
     setSubmitting(true);
     try {
+      if (await refuseBrokenShareLinks(values.externalLinks)) return;
       let msg;
       if (isEdit && client) {
         const original = new Set(attachedIds || []);

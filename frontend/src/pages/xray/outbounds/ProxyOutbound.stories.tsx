@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 
 import { ThemeProvider } from '@/hooks/useTheme';
+import { HttpUtil, Msg } from '@/utils';
 import OutboundFormModal from './OutboundFormModal';
 
 const meta = {
@@ -24,8 +25,40 @@ const meta = {
 } satisfies Meta<typeof OutboundFormModal>;
 export default meta;
 
+// What the server's parser (link.ParseProxyLink) returns for the link the story types.
+const serverReply = {
+  socks5: { protocol: 'socks', targetStrategy: 'ForceIP' },
+  socks5h: { protocol: 'socks', targetStrategy: 'AsIs' },
+  http: { protocol: 'http' },
+};
+
 function importProxy(scheme: 'socks5' | 'socks5h' | 'http'): StoryObj<typeof meta> {
+  const requests: unknown[] = [];
   return {
+    beforeEach: () => {
+      const { post } = HttpUtil;
+      requests.length = 0;
+      HttpUtil.post = async <T,>(url: string, payload?: unknown) => {
+        if (url !== '/panel/api/xray/parseOutboundLink') return new Msg<T>(true);
+        requests.push(payload);
+        return new Msg<T>(true, '', {
+          ...serverReply[scheme],
+          tag: 'Office',
+          settings: {
+            servers: [
+              {
+                address: 'proxy.example.com',
+                port: 8080,
+                users: [{ user: 'alice', pass: 'example@pass' }],
+              },
+            ],
+          },
+        } as T);
+      };
+      return () => {
+        HttpUtil.post = post;
+      };
+    },
     play: async ({ canvasElement, args }) => {
       const dialog = within(await within(canvasElement.ownerDocument.body).findByRole('dialog'));
       await userEvent.click(dialog.getByRole('tab', { name: 'JSON' }));
@@ -41,6 +74,12 @@ function importProxy(scheme: 'socks5' | 'socks5h' | 'http'): StoryObj<typeof met
       for (const value of ['Office', '8080', 'alice', 'example@pass']) {
         await expect(dialog.getByDisplayValue(value)).toBeVisible();
       }
+      await expect(requests).toEqual([
+        {
+          link: scheme + '://alice:example%40pass@proxy.example.com:8080#Office',
+          includeProxy: 'true',
+        },
+      ]);
       await expect(args.onConfirm).not.toHaveBeenCalled();
     },
   };

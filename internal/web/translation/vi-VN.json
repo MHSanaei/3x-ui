@@ -2316,6 +2316,8 @@
         "tagRequired": "Tag là bắt buộc",
         "tagPlaceholder": "tag-duy-nhất",
         "localIpPlaceholder": "IP nội bộ",
+        "linkImported": "Đã nhập liên kết thành công",
+        "linkInvalid": "Liên kết chia sẻ không hợp lệ",
         "dialerProxyPlaceholder": "Chọn một outbound để nối chuỗi",
         "dialerProxyHint": "Kết nối outbound này qua một outbound khác (theo tag) để tạo chuỗi proxy. Để trống để kết nối trực tiếp.",
         "dialerProxyMissing": "Không có outbound nào có tag này để tạo chuỗi.",

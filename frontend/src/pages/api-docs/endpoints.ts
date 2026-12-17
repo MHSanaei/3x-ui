@@ -3431,6 +3431,34 @@ export const sections: readonly Section[] = [
       },
       {
         method: 'POST',
+        path: '/panel/api/xray/parseOutboundLink',
+        summary: 'Parse a share link into an outbound without saving it.',
+        description:
+          'Accepts vmess://, vless://, trojan://, ss://, hysteria2:// (hy2://), wireguard:// (wg://), masque:// and AmneziaWG vpn:// links and returns the outbound object the Xray template stores. Outbound subscriptions and client external links are read by the same parser. Used by the outbound form’s link import, and by the client form to check external links before it saves anything.',
+        params: [
+          {
+            name: 'link',
+            in: 'body (form)',
+            type: 'string',
+            desc: 'The share link to parse (required).',
+            minLength: 1,
+          },
+          {
+            name: 'includeProxy',
+            in: 'body (form)',
+            type: 'boolean',
+            desc: 'Also accept socks5://, socks5h:// and http:// proxy URLs, as the outbound form’s import does. Client external links and subscriptions never take them. Default false.',
+            optional: true,
+            defaultValue: false,
+          },
+        ],
+        body: 'link=trojan%3A%2F%2Fsecret%40example.com%3A443%3Fsecurity%3Dtls%26sni%3Dexample.com%23edge',
+        responseObjectSchema: { type: 'object', additionalProperties: true },
+        response:
+          '{\n  "success": true,\n  "obj": {\n    "protocol": "trojan",\n    "tag": "edge",\n    "settings": { "servers": [{ "address": "example.com", "port": 443, "password": "secret" }] },\n    "streamSettings": {\n      "network": "tcp",\n      "security": "tls",\n      "tcpSettings": { "header": { "type": "none" } },\n      "tlsSettings": { "serverName": "example.com", "alpn": [], "fingerprint": "", "echConfigList": "", "verifyPeerCertByName": "", "pinnedPeerCertSha256": "" }\n    }\n  }\n}',
+      },
+      {
+        method: 'POST',
         path: '/panel/api/xray/testOutbound',
         summary:
           'Test an outbound configuration. Sends the outbound JSON (required), optionally all outbounds (to resolve sockopt.dialerProxy dependencies), and a mode flag.',

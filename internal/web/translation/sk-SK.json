@@ -2446,6 +2446,8 @@
         "tagRequired": "Zadajte značku",
         "tagPlaceholder": "jedinecna-znacka",
         "localIpPlaceholder": "miestna IP",
+        "linkImported": "Odkaz bol úspešne importovaný",
+        "linkInvalid": "Neplatný odkaz na zdieľanie",
         "dialerProxyPlaceholder": "Vyberte výstup na zreťazenie",
         "dialerProxyHint": "Pripojí tento výstup cez iný výstup určený značkou a vytvorí reťaz proxy. Prázdne pole znamená priame pripojenie.",
         "dialerProxyMissing": "Nie je dostupný žiadny výstup s touto značkou, cez ktorý by sa dalo reťaziť.",

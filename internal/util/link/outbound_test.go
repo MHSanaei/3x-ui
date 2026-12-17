@@ -823,6 +823,24 @@ func TestParseLinkDropsHostLocalKeys(t *testing.T) {
 
 // Pretty-printing costs the square of the nesting depth, and extra=, fm= and the vmess
 // JSON copy provider JSON into the outbound; a link may not nest past real shapes.
+// Callers report the parse error in replies and the panel log, so it must not quote the link.
+func TestParseLinkErrorLeavesTheLinkOut(t *testing.T) {
+	for _, link := range []string{
+		"vless://secret-uuid@exa%zzmple.com:443?type=tcp",
+		"trojan://secret-pass@exa%zzmple.com:443",
+		"hysteria2://secret-pass@exa%zzmple.com:443",
+		"wireguard://secret-key@exa%zzmple.com:51820",
+	} {
+		_, err := ParseLink(link)
+		if err == nil {
+			t.Fatalf("%s parsed", link)
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("error quotes the link: %v", err)
+		}
+	}
+}
+
 func TestParseLinkRejectsDeeplyNestedJSON(t *testing.T) {
 	deep := strings.Repeat(`{"a":`, 40) + `1` + strings.Repeat(`}`, 40)
 	if _, err := ParseLink("vless://uuid@8.8.8.8:443?type=xhttp&security=tls&extra=" + url.QueryEscape(`{"xmux":`+deep+`}`) + "#n"); err == nil {
