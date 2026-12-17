@@ -43,7 +43,7 @@
     "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-query-devtools": "^5.108.7",
     "@zip.js/zip.js": "2.25.1",
-    "antd": "^6.7.3",
+    "antd": "^6.7.4",
     "codemirror": "^6.0.2",
     "dayjs": "^1.11.23",
     "i18next": "^27.2.11",
