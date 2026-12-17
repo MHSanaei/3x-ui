@@ -82,6 +82,7 @@
   "emptyFakeDnsDesc": "Немає доданих Fake DNS-серверів.",
   "emptyBalancersDesc": "Немає доданих балансувальників.",
   "somethingWentWrong": "Щось пішло не так",
+  "panelNoResponse": "Панель не відповіла. Перевірте з'єднання й спробуйте ще раз.",
   "subscription": {
     "title": "Інформація про підписку",
     "status": "Статус",
