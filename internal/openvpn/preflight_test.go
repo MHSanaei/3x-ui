@@ -2,6 +2,7 @@ package openvpn
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -135,6 +136,37 @@ func TestGenericPreflightRejectsCipherHint(t *testing.T) {
 	if report.Validated || report.Terminal == nil || report.Terminal.Directive != "cipher" ||
 		report.Terminal.Code != "unsupported_directive" {
 		t.Fatalf("generic preflight did not reject the legacy cipher hint: %+v", report.Terminal)
+	}
+}
+
+func TestWireGuardProfileGetsOneDiagnostic(t *testing.T) {
+	for _, tc := range []struct{ name, profile string }{
+		{"export", "[Interface]\nPrivateKey = fixture-private\n\n[Peer]\nPublicKey = fixture-public\n"},
+		{"BOM and comments", "\uFEFF# exported profile\r\n  [Interface] \r\n[Peer] # first peer\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := Settings{Profile: tc.profile}
+			want := OpenVPNFinding{Capability: "rejected", Code: "wireguard_profile_detected"}
+			report := Preflight(settings)
+			if !report.Inspected || report.Validated || report.Truncated || report.Entries == nil ||
+				len(report.Entries) != 0 || report.Terminal == nil || *report.Terminal != want {
+				t.Fatalf("unexpected WireGuard report: %+v (terminal %+v)", report, report.Terminal)
+			}
+			raw, err := json.Marshal(configuredOutbound{Tag: "vpn", Protocol: Protocol, Settings: settings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = ValidateOutbounds([]json.RawMessage{raw})
+			var validation validationError
+			if !errors.As(err, &validation) || string(validation.code) != want.Code {
+				t.Fatalf("save returned %v, want %s", err, want.Code)
+			}
+		})
+	}
+
+	settings := Settings{Profile: testProfile(t, false) + "# [Interface]\n# [Peer]\n"}
+	if report := Preflight(settings); !report.Validated {
+		t.Fatalf("OpenVPN profile with section names in comments failed: %+v", report.Terminal)
 	}
 }
 

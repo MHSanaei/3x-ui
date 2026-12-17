@@ -2118,6 +2118,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Bu, bir WireGuard yapılandırmasına benziyor. Giden bağlantı protokolü olarak WireGuard'ı seçin.",
         "menu": "OpenVPN",
         "mode": "Profil uyumluluğu",
         "generic": "Genel",

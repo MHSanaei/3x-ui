@@ -2118,6 +2118,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "Схоже, це конфігурація WireGuard. Виберіть WireGuard як вихідний протокол.",
         "menu": "OpenVPN",
         "mode": "Сумісність профілю",
         "generic": "Загальний",

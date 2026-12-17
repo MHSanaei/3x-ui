@@ -2118,6 +2118,7 @@
     },
     "xray": {
       "openvpnImport": {
+        "wireguardProfileDetected": "これは WireGuard の設定のようです。アウトバウンドのプロトコルに WireGuard を選択してください。",
         "menu": "OpenVPN",
         "mode": "プロファイル互換性",
         "generic": "汎用",

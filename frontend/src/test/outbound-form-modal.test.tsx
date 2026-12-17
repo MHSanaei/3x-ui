@@ -181,6 +181,37 @@ describe('OutboundFormModal', () => {
     }
   });
 
+  it('directs users to the WireGuard outbound when profile check detects a WireGuard config', async () => {
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValueOnce(
+      new Msg(true, '', {
+        entries: [],
+        inspected: true,
+        truncated: false,
+        validated: false,
+        terminal: { line: 0, code: 'wireguard_profile_detected', capability: 'rejected' },
+      }),
+    );
+    try {
+      renderWithProviders(
+        <OutboundFormModal
+          open
+          openvpnEnabled
+          initialProtocol="openvpn"
+          outbound={null}
+          existingTags={[]}
+          onClose={() => {}}
+          onConfirm={() => {}}
+        />,
+      );
+      const input = await screen.findByLabelText('OpenVPN profile');
+      fireEvent.change(input, { target: { value: '[Interface]\n[Peer]\n' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Check profile' }));
+      expect(await screen.findByText(/Use the WireGuard outbound protocol/)).toBeTruthy();
+    } finally {
+      post.mockRestore();
+    }
+  });
+
   it('keeps OpenVPN credentials on edit and supports explicitly clearing them', async () => {
     const save = vi.fn();
     renderWithProviders(
