@@ -2,7 +2,10 @@ package tgbot
 
 import (
 	"strings"
+	"sync"
 	"testing"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -65,6 +68,78 @@ func TestCustomerGetsHandImportedConfigsUnderDeviceLimitWhenOptedIn(t *testing.T
 			got := strings.Join(sent(), "\n")
 			if len(sent()) != 1 || strings.Contains(got, "vless://") || strings.Contains(got, "tg://proxy") != tc.wantMTProto {
 				t.Fatalf("bot sent %q, want MTProto = %v and no VLESS", got, tc.wantMTProto)
+			}
+		})
+	}
+}
+
+// changeDuringBuild runs change once, while the bot reads the clients' traffic to build their links.
+func changeDuringBuild(t *testing.T, change func(db *gorm.DB) error) {
+	t.Helper()
+	var once sync.Once
+	const callback = "test:change_access_during_build"
+	err := database.GetDB().Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "client_traffics" || !strings.Contains(tx.Statement.SQL.String(), "email IN") {
+			return
+		}
+		once.Do(func() {
+			if err := change(database.GetDB()); err != nil {
+				t.Errorf("change access during build: %v", err)
+			}
+		})
+	})
+	if err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+	t.Cleanup(func() { _ = database.GetDB().Callback().Query().Remove(callback) })
+}
+
+// Access is decided again once the links are built, as on the sub page: a reply in flight
+// sends nothing the operator has just withheld.
+func TestIndividualLinksRecheckAccessAfterBuilding(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		limit        int
+		manualImport string
+		change       func(db *gorm.DB) error
+	}{
+		{
+			name: "setting turned off", limit: 2, manualImport: "true",
+			change: func(db *gorm.DB) error {
+				return db.Model(&model.Setting{}).Where("key = ?", "subHwidManualImportOnPage").Update("value", "false").Error
+			},
+		},
+		{
+			name: "device limit added", manualImport: "true",
+			change: func(db *gorm.DB) error {
+				return db.Model(&model.ClientRecord{}).Where("email = ?", "lim@x").UpdateColumn("limit_hwid", 2).Error
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := recordingBotServer(t)
+			tb := initReportDB(t)
+			setTestAdmins(t)
+			seedLinkedClient(t, 4242, "lim@x", "Alpha")
+			addMTProtoInbound(t, "lim@x")
+			limitDevices(t, "lim@x", tc.limit)
+			if err := database.GetDB().Create(&model.Setting{Key: "subHwidManualImportOnPage", Value: tc.manualImport}).Error; err != nil {
+				t.Fatalf("set subHwidManualImportOnPage: %v", err)
+			}
+			changed := false
+			changeDuringBuild(t, func(db *gorm.DB) error {
+				changed = true
+				return tc.change(db)
+			})
+
+			tb.screenIndividualLinks(4242, "lim@x")
+
+			got := strings.Join(sent(), "\n")
+			if !changed {
+				t.Fatal("access did not change while the links were built")
+			}
+			if strings.Contains(got, "tg://proxy") || strings.Contains(got, "vless://") {
+				t.Fatalf("bot sent %q after access was withdrawn", got)
 			}
 		})
 	}

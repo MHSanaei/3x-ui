@@ -228,18 +228,29 @@ func (t *Tgbot) clientSubLinks(chatID int64, email, subURL string) ([]string, er
 	if err != nil || client == nil {
 		return nil, errors.New("client not found")
 	}
-	switch t.configAccessFor(chatID, client.SubID) {
-	case service.SubConfigsNone:
+	access := t.configAccessFor(chatID, client.SubID)
+	var links []string
+	switch {
+	case access == service.SubConfigsNone:
 		return nil, nil
-	case service.SubConfigsHandImport:
-		return t.inboundService.GetHandImportSubLinks(u.Hostname(), client.SubID)
+	case access == service.SubConfigsHandImport:
+		links, err = t.inboundService.GetHandImportSubLinks(u.Hostname(), client.SubID)
+	case strings.TrimSpace(client.SubID) == "":
+		// A client stored without a subId has no subscription to look up; build
+		// its own links by email, as the panel's client page does.
+		links, err = t.inboundService.GetAllClientLinks(u.Hostname(), email)
+	default:
+		links, err = t.inboundService.GetSubLinks(u.Hostname(), client.SubID)
 	}
-	// A client stored without a subId has no subscription to look up; build
-	// its own links by email, as the panel's client page does.
-	if strings.TrimSpace(client.SubID) == "" {
-		return t.inboundService.GetAllClientLinks(u.Hostname(), email)
+	if err != nil {
+		return nil, err
 	}
-	return t.inboundService.GetSubLinks(u.Hostname(), client.SubID)
+	// The setting or the limit can change while the links are built; the sub page checks again too.
+	final := t.configAccessFor(chatID, client.SubID)
+	if final == service.SubConfigsNone || (final == service.SubConfigsHandImport && access != final) {
+		return nil, nil
+	}
+	return links, nil
 }
 
 // configAccessFor gives an admin every config and a customer what its sub page lists,
