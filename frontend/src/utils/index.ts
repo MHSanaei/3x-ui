@@ -1,5 +1,5 @@
 import i18next from 'i18next';
-import { httpRequest } from '@/api/http-init';
+import { httpRequest, NetworkError } from '@/api/http-init';
 import type { HttpResponse } from '@/api/http-init';
 import { getMessage } from './messageBus';
 
@@ -67,6 +67,16 @@ export class HttpUtil {
     return typeof data === 'object' ? (data as Msg) : new Msg(false, 'unknown data:', data);
   }
 
+  static _errorToMsg<T>(error: unknown): Msg<T> {
+    if (error instanceof NetworkError) return new Msg<T>(false, i18next.t('panelNoResponse'));
+    const err = error as {
+      response?: { data?: { msg?: string; message?: string } };
+      message?: string;
+    };
+    const data = err.response?.data;
+    return new Msg<T>(false, data?.msg || data?.message || err.message || 'Request failed');
+  }
+
   static async get<T = unknown>(
     url: string,
     params?: unknown,
@@ -79,15 +89,7 @@ export class HttpUtil {
       if (!silent) this._handleMsg(msg, silentSuccess);
       return msg;
     } catch (error) {
-      const err = error as {
-        response?: { data?: { msg?: string; message?: string } };
-        message?: string;
-      };
-      const data = err.response?.data;
-      const errorMsg = new Msg<T>(
-        false,
-        data?.msg || data?.message || err.message || 'Request failed',
-      );
+      const errorMsg = this._errorToMsg<T>(error);
       if (!silent) {
         console.error('GET request failed:', error);
         this._handleMsg(errorMsg);
@@ -108,15 +110,7 @@ export class HttpUtil {
       if (!silent) this._handleMsg(msg, silentSuccess);
       return msg;
     } catch (error) {
-      const err = error as {
-        response?: { data?: { msg?: string; message?: string } };
-        message?: string;
-      };
-      const data = err.response?.data;
-      const errorMsg = new Msg<T>(
-        false,
-        data?.msg || data?.message || err.message || 'Request failed',
-      );
+      const errorMsg = this._errorToMsg<T>(error);
       if (!silent) {
         console.error('POST request failed:', error);
         this._handleMsg(errorMsg);
@@ -134,15 +128,7 @@ export class HttpUtil {
       return msg;
     } catch (error) {
       console.error('DELETE request failed:', error);
-      const err = error as {
-        response?: { data?: { msg?: string; message?: string } };
-        message?: string;
-      };
-      const data = err.response?.data;
-      const errorMsg = new Msg<T>(
-        false,
-        data?.msg || data?.message || err.message || 'Request failed',
-      );
+      const errorMsg = this._errorToMsg<T>(error);
       if (!silent) this._handleMsg(errorMsg);
       return errorMsg;
     }
@@ -915,13 +901,10 @@ export class ColorUtils {
   }
 }
 
-export type TextDirection = 'ltr' | 'rtl';
-
 export interface SupportedLanguage {
   name: string;
   value: string;
   icon: string;
-  direction?: TextDirection;
 }
 
 export type LanguageScope = 'panel' | 'subscription';
@@ -933,9 +916,9 @@ const languageCookieNames: Record<LanguageScope, string> = {
 
 export class LanguageManager {
   static readonly supportedLanguages: readonly SupportedLanguage[] = [
-    { name: 'العربية', value: 'ar-EG', icon: '🇪🇬', direction: 'rtl' },
+    { name: 'العربية', value: 'ar-EG', icon: '🇪🇬' },
     { name: 'English', value: 'en-US', icon: '🇺🇸' },
-    { name: 'فارسی', value: 'fa-IR', icon: '🇮🇷', direction: 'rtl' },
+    { name: 'فارسی', value: 'fa-IR', icon: '🇮🇷' },
     { name: '简体中文', value: 'zh-CN', icon: '🇨🇳' },
     { name: '繁體中文', value: 'zh-TW', icon: '🇹🇼' },
     { name: '日本語', value: 'ja-JP', icon: '🇯🇵' },
@@ -1006,10 +989,6 @@ export class LanguageManager {
     }
     CookieManager.setCookie(languageCookieNames[scope], language, 365);
     window.location.reload();
-  }
-
-  static getDirection(language: string): TextDirection {
-    return LanguageManager.supportedLanguages.find((l) => l.value === language)?.direction ?? 'ltr';
   }
 
   static isSupportLanguage(language: string): boolean {

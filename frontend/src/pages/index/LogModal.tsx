@@ -163,10 +163,7 @@ export default function LogModal({ open, onClose }: LogModalProps) {
         </Form.Item>
       </Form>
 
-      <div
-        className={`log-container panel-log ${isMobile ? 'log-container-mobile' : ''}`}
-        dir="ltr"
-      >
+      <div className={`log-container panel-log ${isMobile ? 'log-container-mobile' : ''}`}>
         {parsedLogs.length === 0 ? (
           <div className="log-empty">No Record...</div>
         ) : isMobile ? (

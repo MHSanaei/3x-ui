@@ -675,6 +675,31 @@ export function parseTrojanLink(link: string): Raw | null {
   };
 }
 
+// The ASCII characters Go's net/url refuses in a host; bytes from 0x80 up pass as they do there.
+const NON_HOST_CHAR = /[^\w\-.~!$&'()*+,;=:[\]<>"%\u0080-\uffff]/;
+
+// Mirrors ssHostPort in internal/util/link: an authority only, port 1-65535, IPv6 unbracketed.
+// Like net/url, brackets hold only IPv6 and an escaped ASCII byte other than %25 is refused.
+function ssHostPort(hostPort: string): { host: string; port: number } | null {
+  const colon = hostPort.lastIndexOf(':');
+  if (colon < 0 || NON_HOST_CHAR.test(hostPort)) return null;
+  const portText = hostPort.slice(colon + 1);
+  const port = Number(portText);
+  if (!/^\d+$/.test(portText) || port < 1 || port > 65535) return null;
+  const bracketed = /^\[([^\]]+)\]$/.exec(hostPort.slice(0, colon));
+  const rawHost = bracketed ? bracketed[1] : hostPort.slice(0, colon);
+  if (!rawHost || (!bracketed && /[[\]]/.test(rawHost))) return null;
+  if (/%(?!25)[0-7][0-9a-f]/i.test(rawHost)) return null;
+  let host: string;
+  try {
+    host = decodeURIComponent(rawHost);
+  } catch {
+    return null;
+  }
+  if (bracketed && !z.ipv6().safeParse(host.split('%')[0]).success) return null;
+  return { host, port };
+}
+
 export function parseShadowsocksLink(link: string): Raw | null {
   if (!link.startsWith('ss://')) return null;
   // Two link shapes coexist:
@@ -699,7 +724,7 @@ export function parseShadowsocksLink(link: string): Raw | null {
   const queryIndex = linkNoHash.indexOf('?');
   const rawQuery = queryIndex >= 0 ? linkNoHash.slice(queryIndex + 1) : '';
   const core = queryIndex >= 0 ? linkNoHash.slice(0, queryIndex) : linkNoHash;
-  const atIndex = core.indexOf('@');
+  const atIndex = core.lastIndexOf('@');
   if (atIndex >= 0) {
     const rawUserInfo = core.slice('ss://'.length, atIndex);
     if (rawUserInfo.includes(':')) {
@@ -717,11 +742,9 @@ export function parseShadowsocksLink(link: string): Raw | null {
         userInfo = rawUserInfo;
       }
     }
-    const hostPort = core.slice(atIndex + 1).replace(/\/+$/, '');
-    const colon = hostPort.lastIndexOf(':');
-    if (colon < 0) return null;
-    host = hostPort.slice(0, colon);
-    port = Number(hostPort.slice(colon + 1)) || 443;
+    const endpoint = ssHostPort(core.slice(atIndex + 1).replace(/\/+$/, ''));
+    if (!endpoint) return null;
+    ({ host, port } = endpoint);
   } else {
     let decoded: string;
     try {
@@ -729,14 +752,13 @@ export function parseShadowsocksLink(link: string): Raw | null {
     } catch {
       return null;
     }
-    const at = decoded.indexOf('@');
+    // The password is plain text here and may hold an "@"; the host cannot.
+    const at = decoded.lastIndexOf('@');
     if (at < 0) return null;
     userInfo = decoded.slice(0, at);
-    const hostPort = decoded.slice(at + 1);
-    const colon = hostPort.lastIndexOf(':');
-    if (colon < 0) return null;
-    host = hostPort.slice(0, colon);
-    port = Number(hostPort.slice(colon + 1)) || 443;
+    const endpoint = ssHostPort(decoded.slice(at + 1));
+    if (!endpoint) return null;
+    ({ host, port } = endpoint);
   }
   const sep = userInfo.indexOf(':');
   const method = sep < 0 ? '2022-blake3-aes-128-gcm' : userInfo.slice(0, sep);
@@ -1095,9 +1117,45 @@ export async function parseAmneziaVPNLink(link: string): Promise<Raw | null> {
   }
 }
 
-// Dispatcher — first non-null parser wins. Returns null when no parser
-// recognizes the link's protocol scheme. Async because AmneziaVPN keys are zlib-compressed.
+// Accept an authority and an optional tag. Check the original spelling before
+// URL normalizes HTTP paths (e.g. /feed/..) or treats backslashes as slashes.
+function parseProxyLink(link: string): Raw | null {
+  const match = /^(socks5h?|http):\/\/([^\s/?#\\]+)\/?(?:#.*)?$/i.exec(link);
+  if (!match) return null;
+  const scheme = match[1].toLowerCase();
+  const authority = match[2];
+  const url = parseUrlLink(link, scheme);
+  if (!url || !url.hostname || authority.endsWith(':')) return null;
+  const address = url.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(url.port || (scheme === 'http' ? 80 : 1080));
+  if (!z.hostname().safeParse(address).success && !z.ipv6().safeParse(address).success) return null;
+  if (port === 0 || (authority.includes('@') && (!url.username || !url.password))) return null;
+
+  try {
+    const users = url.username
+      ? [{ user: decodeURIComponent(url.username), pass: decodeURIComponent(url.password) }]
+      : [];
+    return {
+      protocol: scheme === 'http' ? 'http' : 'socks',
+      // Xray's default forwards hostnames. Plain SOCKS5 must resolve locally
+      // without falling back to proxy DNS if the lookup fails.
+      ...(scheme !== 'http' && { targetStrategy: scheme === 'socks5' ? 'ForceIP' : 'AsIs' }),
+      tag: decodeRemark(url),
+      settings: { servers: [{ address, port, users }] },
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Proxy URLs are manual imports only. Client external links must still
+// match the schemes accepted by the server's link.ParseLink.
 export async function parseOutboundLink(link: string): Promise<Raw | null> {
+  const trimmed = link.trim();
+  return parseProxyLink(trimmed) ?? parseExternalShareLink(trimmed);
+}
+
+export async function parseExternalShareLink(link: string): Promise<Raw | null> {
   const trimmed = link.trim();
   if (!trimmed) return null;
   const outbound =

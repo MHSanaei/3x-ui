@@ -27,27 +27,4 @@ describe('AntdRootConfig locale', () => {
 
     expect(document.querySelector('.ant-empty-description')?.textContent).toBe(emptyText);
   });
-
-  // Without direction="rtl", antd laid Persian and Arabic panels out left to right:
-  // sider, drawers, table columns, input affixes and dropdowns all on the wrong side.
-  it.each([
-    ['fa-IR', true],
-    ['ar-EG', true],
-    ['en-US', false],
-  ])('lays antd components out right to left for %s: %s', async (locale, rtl) => {
-    vi.resetModules();
-    document.cookie = `lang=${locale}; path=/`;
-    const { readyI18n } = await import('@/i18n/react');
-    const { AntdRootConfig } = await import('@/i18n/AntdRootConfig');
-    const { Empty } = await import('antd');
-
-    await readyI18n('panel');
-    render(
-      <AntdRootConfig>
-        <Empty />
-      </AntdRootConfig>,
-    );
-
-    expect(document.querySelector('.ant-empty')?.classList.contains('ant-empty-rtl')).toBe(rtl);
-  });
 });

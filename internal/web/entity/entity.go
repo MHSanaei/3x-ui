@@ -55,6 +55,7 @@ type AllSetting struct {
 	SubShowIdentityOnAllLinks  bool   `json:"subShowIdentityOnAllLinks" form:"subShowIdentityOnAllLinks"`
 	SubInfoNodeEnable          bool   `json:"subInfoNodeEnable" form:"subInfoNodeEnable"`
 	SubHwidRejectWithConfig    bool   `json:"subHwidRejectWithConfig" form:"subHwidRejectWithConfig"`
+	SubHwidManualImportOnPage  bool   `json:"subHwidManualImportOnPage" form:"subHwidManualImportOnPage"`
 	McpEnable                  bool   `json:"mcpEnable" form:"mcpEnable"`
 	SubHostSortMode            string `json:"subHostSortMode" form:"subHostSortMode" example:"inbound-first"`
 	InboundListOrder           string `json:"inboundListOrder" form:"inboundListOrder" example:"id"`

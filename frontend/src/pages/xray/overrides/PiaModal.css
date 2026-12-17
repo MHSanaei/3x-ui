@@ -43,11 +43,11 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
   word-break: break-all;
-  padding-inline-end: 8px;
+  padding-right: 8px;
 }
 
 .pia-added-table td:last-child {
   width: 1%;
   white-space: nowrap;
-  text-align: end;
+  text-align: right;
 }

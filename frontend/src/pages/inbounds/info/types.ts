@@ -56,6 +56,8 @@ export interface DBInboundLike {
   address: string;
   port: number;
   listen: string;
+  shareAddrStrategy?: string;
+  shareAddr?: string;
   protocol: string;
   remark: string;
   enable?: boolean;

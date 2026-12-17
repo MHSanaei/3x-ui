@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Divider, Modal, Space, Spin, Tabs, Tag, Tooltip } from 'antd';
+import { Button, Divider, Modal, Spin, Tabs, Tag, Tooltip } from 'antd';
 import { CopyOutlined, SyncOutlined, DeleteOutlined, DownloadOutlined } from '@ant-design/icons';
 
 import { HttpUtil, IntlUtil, SizeFormatter, ColorUtils } from '@/utils';
@@ -9,6 +9,7 @@ import { Protocols } from '@/schemas/primitives';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { genAllLinks, wireguardServerPublicKey } from '@/lib/xray/inbound-link';
+import MixedProxyLinks from './MixedProxyLinks';
 import { infoLinkInput, tunnelInfoOutputs } from './peerLinks';
 
 import {
@@ -385,7 +386,7 @@ export default function InboundInfoModal({
             <tr>
               <td>{t('pages.inbounds.IPLimitlog')}</td>
               <td>
-                <div className="ip-log" dir="ltr">
+                <div className="ip-log">
                   {clientIpsArray.length > 0 ? (
                     <div>
                       {clientIpsArray.map((item, idx) => (
@@ -531,7 +532,6 @@ export default function InboundInfoModal({
               target="_blank"
               rel="noopener noreferrer"
               className="link-panel-anchor"
-              dir="ltr"
             >
               {subLink}
             </a>
@@ -554,7 +554,6 @@ export default function InboundInfoModal({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="link-panel-anchor"
-                dir="ltr"
               >
                 {subJsonLink}
               </a>
@@ -894,17 +893,13 @@ export default function InboundInfoModal({
           <div className="info-row">
             <dt>{t('pages.inbounds.info.auth')}</dt>
             <dd>
-              <Tag color={inbound.settings.auth === 'password' ? 'green' : 'orange'}>
-                {inbound.settings.auth as string}
-              </Tag>
+              <Tag>{inbound.settings.auth as string}</Tag>
             </dd>
           </div>
           <div className="info-row">
             <dt>UDP</dt>
             <dd>
-              <Tag color={inbound.settings.udp ? 'green' : 'red'}>
-                {inbound.settings.udp ? t('enabled') : t('disabled')}
-              </Tag>
+              <Tag>{inbound.settings.udp ? t('enabled') : t('disabled')}</Tag>
             </dd>
           </div>
           {(inbound.settings.ip as string) && (
@@ -915,118 +910,14 @@ export default function InboundInfoModal({
               </dd>
             </div>
           )}
-          {inbound.settings.auth === 'password' && Array.isArray(inbound.settings.accounts) && (
-            <>
-              {(inbound.settings.accounts as { user: string; pass: string }[]).map(
-                (account, idx) => (
-                  <div key={idx} className="info-row">
-                    <dt>
-                      {t('username')} #{idx + 1}
-                    </dt>
-                    <dd className="account-row">
-                      <Tag color="green" className="value-tag">
-                        {account.user}
-                      </Tag>
-                      <span className="account-sep">:</span>
-                      <Tag className="value-tag">{account.pass}</Tag>
-                      <Tooltip title={t('copy')}>
-                        <Button
-                          size="small"
-                          type="text"
-                          icon={<CopyOutlined aria-hidden />}
-                          aria-label={t('copy')}
-                          onClick={() => copyText(`${account.user}:${account.pass}`, t)}
-                        />
-                      </Tooltip>
-                      <Space size={4} wrap className="share-buttons">
-                        <Tooltip
-                          title={`socks5://${account.user}:${account.pass}@${dbInbound.address}:${dbInbound.port}`}
-                        >
-                          <Button
-                            size="small"
-                            onClick={() =>
-                              copyText(
-                                `socks5://${account.user}:${account.pass}@${dbInbound.address}:${dbInbound.port}`,
-                                t,
-                              )
-                            }
-                          >
-                            SOCKS5
-                          </Button>
-                        </Tooltip>
-                        <Tooltip
-                          title={`http://${account.user}:${account.pass}@${dbInbound.address}:${dbInbound.port}`}
-                        >
-                          <Button
-                            size="small"
-                            onClick={() =>
-                              copyText(
-                                `http://${account.user}:${account.pass}@${dbInbound.address}:${dbInbound.port}`,
-                                t,
-                              )
-                            }
-                          >
-                            HTTP
-                          </Button>
-                        </Tooltip>
-                        <Tooltip title="https://t.me/socks?server=...&port=...&user=...&pass=...">
-                          <Button
-                            size="small"
-                            onClick={() =>
-                              copyText(
-                                `https://t.me/socks?server=${encodeURIComponent(dbInbound.address)}&port=${dbInbound.port}&user=${encodeURIComponent(account.user)}&pass=${encodeURIComponent(account.pass)}`,
-                                t,
-                              )
-                            }
-                          >
-                            Telegram
-                          </Button>
-                        </Tooltip>
-                      </Space>
-                    </dd>
-                  </div>
-                ),
-              )}
-            </>
-          )}
-          {inbound.settings.auth === 'noauth' && (
-            <div className="info-row">
-              <dt>{t('copy')}</dt>
-              <dd>
-                <Space size={4} wrap className="share-buttons">
-                  <Tooltip title={`socks5://${dbInbound.address}:${dbInbound.port}`}>
-                    <Button
-                      size="small"
-                      onClick={() => copyText(`socks5://${dbInbound.address}:${dbInbound.port}`, t)}
-                    >
-                      SOCKS5
-                    </Button>
-                  </Tooltip>
-                  <Tooltip title={`http://${dbInbound.address}:${dbInbound.port}`}>
-                    <Button
-                      size="small"
-                      onClick={() => copyText(`http://${dbInbound.address}:${dbInbound.port}`, t)}
-                    >
-                      HTTP
-                    </Button>
-                  </Tooltip>
-                  <Tooltip title="https://t.me/socks?server=...&port=...">
-                    <Button
-                      size="small"
-                      onClick={() =>
-                        copyText(
-                          `https://t.me/socks?server=${encodeURIComponent(dbInbound.address)}&port=${dbInbound.port}`,
-                          t,
-                        )
-                      }
-                    >
-                      Telegram
-                    </Button>
-                  </Tooltip>
-                </Space>
-              </dd>
-            </div>
-          )}
+          <MixedProxyLinks
+            key={dbInbound.id}
+            inbound={dbInbound}
+            settings={inbound.settings}
+            hosts={hosts}
+            nodeAddress={nodeAddress}
+            publicHost={subSettings?.publicHost}
+          />
         </dl>
       )}
 
