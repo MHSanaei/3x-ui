@@ -675,6 +675,23 @@ export function parseTrojanLink(link: string): Raw | null {
   };
 }
 
+// Mirrors ssHostPort in internal/util/link: an authority only, port 1-65535, IPv6 unbracketed.
+function ssHostPort(hostPort: string): { host: string; port: number } | null {
+  const colon = hostPort.lastIndexOf(':');
+  if (colon < 0 || /[\s/?#@]/.test(hostPort)) return null;
+  const portText = hostPort.slice(colon + 1);
+  const port = Number(portText);
+  if (!/^\d+$/.test(portText) || port < 1 || port > 65535) return null;
+  const bracketed = /^\[([^\]]+)\]$/.exec(hostPort.slice(0, colon));
+  const rawHost = bracketed ? bracketed[1] : hostPort.slice(0, colon);
+  if (!rawHost || (!bracketed && /[[\]]/.test(rawHost))) return null;
+  try {
+    return { host: decodeURIComponent(rawHost), port };
+  } catch {
+    return null;
+  }
+}
+
 export function parseShadowsocksLink(link: string): Raw | null {
   if (!link.startsWith('ss://')) return null;
   // Two link shapes coexist:
@@ -699,7 +716,7 @@ export function parseShadowsocksLink(link: string): Raw | null {
   const queryIndex = linkNoHash.indexOf('?');
   const rawQuery = queryIndex >= 0 ? linkNoHash.slice(queryIndex + 1) : '';
   const core = queryIndex >= 0 ? linkNoHash.slice(0, queryIndex) : linkNoHash;
-  const atIndex = core.indexOf('@');
+  const atIndex = core.lastIndexOf('@');
   if (atIndex >= 0) {
     const rawUserInfo = core.slice('ss://'.length, atIndex);
     if (rawUserInfo.includes(':')) {
@@ -717,11 +734,9 @@ export function parseShadowsocksLink(link: string): Raw | null {
         userInfo = rawUserInfo;
       }
     }
-    const hostPort = core.slice(atIndex + 1).replace(/\/+$/, '');
-    const colon = hostPort.lastIndexOf(':');
-    if (colon < 0) return null;
-    host = hostPort.slice(0, colon);
-    port = Number(hostPort.slice(colon + 1)) || 443;
+    const endpoint = ssHostPort(core.slice(atIndex + 1).replace(/\/+$/, ''));
+    if (!endpoint) return null;
+    ({ host, port } = endpoint);
   } else {
     let decoded: string;
     try {
@@ -729,14 +744,13 @@ export function parseShadowsocksLink(link: string): Raw | null {
     } catch {
       return null;
     }
-    const at = decoded.indexOf('@');
+    // The password is plain text here and may hold an "@"; the host cannot.
+    const at = decoded.lastIndexOf('@');
     if (at < 0) return null;
     userInfo = decoded.slice(0, at);
-    const hostPort = decoded.slice(at + 1);
-    const colon = hostPort.lastIndexOf(':');
-    if (colon < 0) return null;
-    host = hostPort.slice(0, colon);
-    port = Number(hostPort.slice(colon + 1)) || 443;
+    const endpoint = ssHostPort(decoded.slice(at + 1));
+    if (!endpoint) return null;
+    ({ host, port } = endpoint);
   }
   const sep = userInfo.indexOf(':');
   const method = sep < 0 ? '2022-blake3-aes-128-gcm' : userInfo.slice(0, sep);
