@@ -87,6 +87,37 @@ func TestManagedOpenVPNConfigurationRoundTripAndInvalidUpdate(t *testing.T) {
 	if actual, err := setting.GetXrayConfigTemplate(); err != nil || actual != persisted {
 		t.Fatalf("rejected update replaced persisted template: %v", err)
 	}
+
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	express := payload
+	express.ProfileMode = "expressvpn-manual"
+	express.Profile += strings.ReplaceAll("fast-io\ncomp-lzo no\nfragment 1300\nns-cert-type server\n"+
+		"verify-x509-name test-peer- name-prefix\nauth SHA512\ncipher AES-256-GCM\nkey-direction 1\n"+
+		"<cert>\n"+string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))+"</cert>\n"+
+		"<key>\n"+string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))+"</key>\n"+
+		"<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\n"+
+		strings.Repeat(strings.Repeat("12", 16)+"\n", 16)+"-----END OpenVPN Static key V1-----\n</tls-auth>\n",
+		"\n", "\r\n")
+	express.Profile = strings.Repeat("# synthetic fixture\r\n", 140-strings.Count(express.Profile, "\n")) + express.Profile
+	config.Outbounds[1] = entry(express)
+	raw, _ = json.Marshal(config)
+	if err := setting.SaveXraySetting(string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err = setting.GetXrayConfigTemplate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(persisted), &config); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(config.Outbounds[1], &saved); err != nil || saved.Settings != express {
+		t.Fatalf("ExpressVPN profile did not survive save and reopen: %v", err)
+	}
+
 	cfg, err := (&XrayService{}).GetXrayConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +256,10 @@ func saveTemplateWithOpenVPN(t *testing.T, settings openvpn.Settings, extraInbou
 
 func TestManagedOpenVPNCandidateReleaseWithoutCore(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
-	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "1")
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "")
+	if err := os.Unsetenv("XUI_EXPERIMENTAL_OPENVPN"); err != nil {
+		t.Fatal(err)
+	}
 	svc := &XrayService{}
 	t.Cleanup(svc.OpenVPNManager().Close)
 	saveTemplateWithOpenVPN(t, testOpenVPNSettings(t, 1194, "connect-retry-max 1\n"))
@@ -236,7 +270,10 @@ func TestManagedOpenVPNCandidateOwnershipAndPanelLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake core is a POSIX shell script")
 	}
-	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "1")
+	t.Setenv("XUI_EXPERIMENTAL_OPENVPN", "")
+	if err := os.Unsetenv("XUI_EXPERIMENTAL_OPENVPN"); err != nil {
+		t.Fatal(err)
+	}
 	prevTimeout := xrayStartupReadinessTimeout
 	xrayStartupReadinessTimeout = 2 * time.Second
 	t.Cleanup(func() { xrayStartupReadinessTimeout = prevTimeout })
@@ -444,7 +481,7 @@ func TestManagedOpenVPNDowngradeProcedureCompatibility(t *testing.T) {
 		t.Fatalf("SaveXraySetting before downgrade: %v", err)
 	}
 
-	// Prove that unsetting XUI_EXPERIMENTAL_OPENVPN and setting disabled:true does not make raw persisted
+	// Prove that opting out of OpenVPN and setting disabled:true does not make raw persisted
 	// templates loadable by an earlier panel/stock Xray binary that does not know protocol "openvpn".
 	if err := xray.ValidateOutboundConfig(openVPNEntry); err == nil || !strings.Contains(err.Error(), "unknown config id") {
 		t.Fatalf("stock Xray outbound validation for raw disabled openvpn = %v, want unknown config id", err)

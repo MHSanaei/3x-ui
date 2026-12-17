@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 )
 
@@ -107,12 +108,41 @@ func (r *Remote) fetchInboundCatalog(ctx context.Context) (list []RemoteInboundO
 	if err != nil {
 		return nil, nil, err
 	}
-	if !legacy && !bytes.HasPrefix(bytes.TrimSpace(env.Obj), []byte("[")) {
-		return nil, nil, errors.New("decode inbound list: catalog must be an array")
-	}
-	list, err = json_util.DecodeCappedList[RemoteInboundOption](env.Obj, maxNodeInbounds)
-	if err != nil {
-		return nil, nil, fmt.Errorf("decode inbound list: %w", err)
+	if env.pb != nil {
+		if !legacy {
+			pbCatalog := env.pb.GetInboundCatalog()
+			if pbCatalog == nil {
+				return nil, nil, errors.New("decode inbound list: catalog must be an array")
+			}
+			list = RemoteInboundOptionsFromProto(pbCatalog)
+		} else {
+			pbInbounds := env.pb.GetInbounds()
+			if pbInbounds == nil {
+				return nil, nil, errors.New("decode inbound list: missing inbound list")
+			}
+			list = make([]RemoteInboundOption, len(pbInbounds.Items))
+			for i, ib := range pbInbounds.Items {
+				if ib == nil {
+					continue
+				}
+				list[i] = RemoteInboundOption{
+					Id:       int(ib.Id),
+					Tag:      ib.Tag,
+					Remark:   ib.Remark,
+					Listen:   ib.Listen,
+					Protocol: model.Protocol(ib.Protocol),
+					Port:     int(ib.Port),
+				}
+			}
+		}
+	} else {
+		if !legacy && !bytes.HasPrefix(bytes.TrimSpace(env.Obj), []byte("[")) {
+			return nil, nil, errors.New("decode inbound list: catalog must be an array")
+		}
+		list, err = json_util.DecodeCappedList[RemoteInboundOption](env.Obj, maxNodeInbounds)
+		if err != nil {
+			return nil, nil, fmt.Errorf("decode inbound list: %w", err)
+		}
 	}
 	ids = make(map[string]int, len(list))
 	for _, ib := range list {

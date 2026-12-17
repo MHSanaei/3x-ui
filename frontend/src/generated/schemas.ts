@@ -6444,6 +6444,69 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "OpenVPNFinding": {
+    "description": "OpenVPNFinding is the redacted subset of the library's diagnostic metadata.",
+    "properties": {
+      "capability": {
+        "type": "string"
+      },
+      "code": {
+        "type": "string"
+      },
+      "directive": {
+        "type": "string"
+      },
+      "line": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "capability",
+      "line"
+    ],
+    "type": "object"
+  },
+  "OpenVPNPreflightReport": {
+    "description": "OpenVPNPreflightReport contains only registry names, line numbers and stable codes.\nTerminal is the first strict validation failure, even if inspection also found it.",
+    "properties": {
+      "entries": {
+        "items": {
+          "$ref": "#/components/schemas/OpenVPNFinding"
+        },
+        "type": "array"
+      },
+      "inspected": {
+        "type": "boolean"
+      },
+      "terminal": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OpenVPNFinding"
+          },
+          {
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        ]
+      },
+      "truncated": {
+        "type": "boolean"
+      },
+      "validated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "entries",
+      "inspected",
+      "truncated",
+      "validated"
+    ],
+    "type": "object"
+  },
   "OutboundTraffics": {
     "description": "OutboundTraffics tracks traffic statistics for Xray outbound connections.",
     "properties": {

@@ -336,9 +336,7 @@ export default function InboundList({
                       />
                       <span className="card-id">#{record.id}</span>
                       <span className="tag-name">
-                        <span className="inbound-remark" dir="auto">
-                          {record.remark}
-                        </span>
+                        <span className="inbound-remark">{record.remark}</span>
                         <HostRemarksSuffix remarks={hostRemarksByInboundId.get(record.id) ?? []} />
                       </span>
                       <div className="card-actions">

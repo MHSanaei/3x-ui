@@ -6470,6 +6470,69 @@
         ],
         "type": "object"
       },
+      "OpenVPNFinding": {
+        "description": "OpenVPNFinding is the redacted subset of the library's diagnostic metadata.",
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "directive": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "capability",
+          "line"
+        ],
+        "type": "object"
+      },
+      "OpenVPNPreflightReport": {
+        "description": "OpenVPNPreflightReport contains only registry names, line numbers and stable codes.\nTerminal is the first strict validation failure, even if inspection also found it.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/OpenVPNFinding"
+            },
+            "type": "array"
+          },
+          "inspected": {
+            "type": "boolean"
+          },
+          "terminal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenVPNFinding"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true,
+                "type": "object"
+              }
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "validated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "inspected",
+          "truncated",
+          "validated"
+        ],
+        "type": "object"
+      },
       "OutboundTraffics": {
         "description": "OutboundTraffics tracks traffic statistics for Xray outbound connections.",
         "properties": {
@@ -21291,6 +21354,96 @@
                       "type": "string"
                     },
                     "obj": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/panel/api/xray/openvpnPreflight": {
+      "post": {
+        "tags": [
+          "Xray Settings"
+        ],
+        "summary": "Inspect and validate one managed OpenVPN profile without saving it or opening a tunnel. The report contains redacted findings. Save validates the profile again.",
+        "operationId": "post_panel_api_xray_openvpnPreflight",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "profile"
+                ],
+                "properties": {
+                  "profile": {
+                    "type": "string",
+                    "description": "Complete UTF-8 .ovpn profile, up to 128 KiB."
+                  },
+                  "username": {
+                    "type": "string",
+                    "description": "Separate OpenVPN username, up to 255 bytes."
+                  },
+                  "password": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "description": "Separate OpenVPN password, up to 255 bytes."
+                  },
+                  "profileMode": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "expressvpn-manual"
+                    ],
+                    "default": ""
+                  },
+                  "disabled": {
+                    "type": "boolean",
+                    "description": "Stored outbound state, ignored by preflight."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "msg": {
+                      "type": "string"
+                    },
+                    "obj": {
+                      "$ref": "#/components/schemas/OpenVPNPreflightReport"
+                    }
+                  }
+                },
+                "example": {
+                  "success": true,
+                  "obj": {
+                    "entries": [
+                      {
+                        "capability": "",
+                        "code": "",
+                        "directive": "",
+                        "line": 0
+                      }
+                    ],
+                    "inspected": false,
+                    "terminal": null,
+                    "truncated": false,
+                    "validated": false
                   }
                 }
               }
