@@ -385,7 +385,7 @@ export default function InboundInfoModal({
             <tr>
               <td>{t('pages.inbounds.IPLimitlog')}</td>
               <td>
-                <div className="ip-log" dir="ltr">
+                <div className="ip-log">
                   {clientIpsArray.length > 0 ? (
                     <div>
                       {clientIpsArray.map((item, idx) => (
@@ -531,7 +531,6 @@ export default function InboundInfoModal({
               target="_blank"
               rel="noopener noreferrer"
               className="link-panel-anchor"
-              dir="ltr"
             >
               {subLink}
             </a>
@@ -554,7 +553,6 @@ export default function InboundInfoModal({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="link-panel-anchor"
-                dir="ltr"
               >
                 {subJsonLink}
               </a>

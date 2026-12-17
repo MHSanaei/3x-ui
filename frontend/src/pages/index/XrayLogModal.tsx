@@ -239,7 +239,7 @@ export default function XrayLogModal({ open, onClose }: XrayLogModalProps) {
         </Form.Item>
       </Form>
 
-      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`} dir="ltr">
+      <div className={`log-container ${isMobile ? 'log-container-mobile' : ''}`}>
         {orderedLogs.length === 0 ? (
           <div className="log-empty">No Record...</div>
         ) : isMobile ? (

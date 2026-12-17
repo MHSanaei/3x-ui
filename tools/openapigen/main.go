@@ -191,6 +191,10 @@ func run(root, outDir string) error {
 			StructAllow: setOf("TgBotCapabilities", "AttachJobStatus", "DetachJobStatus"),
 		},
 		{
+			Path:        resolveRel(root, "internal/openvpn"),
+			StructAllow: setOf("OpenVPNFinding", "OpenVPNPreflightReport"),
+		},
+		{
 			Path:        resolveRel(root, "internal/amneziawg"),
 			StructAllow: setOf("ServerSettings"),
 		},

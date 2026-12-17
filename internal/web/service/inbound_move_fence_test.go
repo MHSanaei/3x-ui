@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,11 +13,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/inboundmove"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec/nodepb"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 )
 
@@ -248,26 +251,70 @@ func TestInboundMoveFenceProtectsNodeAdministration(t *testing.T) {
 }
 
 func TestInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testInboundMoveFencesPendingDeletesAndScopedRemarks(t, false) })
+	t.Run("protobuf", func(t *testing.T) { testInboundMoveFencesPendingDeletesAndScopedRemarks(t, true) })
+}
+
+func testInboundMoveFencesPendingDeletesAndScopedRemarks(t *testing.T, typed bool) {
 	db := initNodeSnapshotDB(t, t.TempDir()+"/move-delete-reconcile.db")
 	const movingTag, siblingTag, email = "moving", "sibling", "moving@example.test"
 	remarks := make(chan string, 4)
+	caps := wirecodec.CapScopedInboundRemark + "," + wirecodec.CapBoundClientDelete
+	if typed {
+		caps += "," + wirecodec.CapProtobuf
+	}
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(wirecodec.CapsHeader, wirecodec.NodeCaps)
+		w.Header().Set(wirecodec.CapsHeader, caps)
+		wantProto := wirecodec.AcceptsProtobuf(r.Header.Get("Accept"))
+		reply := &nodepb.Envelope{Success: true}
 		var obj any
 		switch r.URL.Path {
 		case "/panel/api/inbounds/catalog":
-			obj = []runtime.RemoteInboundOption{
+			options := []runtime.RemoteInboundOption{
 				{Id: 101, Tag: movingTag, Remark: "old", Port: 4443, Protocol: model.VLESS},
 				{Id: 102, Tag: siblingTag, Remark: "old", Port: 4444, Protocol: model.VLESS},
 			}
+			obj = options
+			if wantProto {
+				reply.Obj = &nodepb.Envelope_InboundCatalog{InboundCatalog: runtime.RemoteInboundOptionsToProto(options)}
+			}
 		case "/panel/api/inbounds/101/guardedRemark", "/panel/api/inbounds/102/guardedRemark":
-			if err := r.ParseForm(); err != nil || !slices.Contains(r.PostForm["deleteFenceEmail"], email) {
+			var tag string
+			var fenceEmails []string
+			if typed {
+				if !wantProto || !wirecodec.IsProtobufMediaType(r.Header.Get("Content-Type")) {
+					t.Error("guarded remark did not negotiate Protobuf")
+				}
+				raw, err := io.ReadAll(r.Body)
+				var request nodepb.GuardedRemarkRequest
+				if err != nil || proto.Unmarshal(raw, &request) != nil {
+					t.Error("invalid typed guarded remark request")
+				}
+				tag, fenceEmails = request.Tag, request.DeleteFenceEmails
+				reply.Obj = &nodepb.Envelope_GuardedRemark{GuardedRemark: &nodepb.GuardedRemarkResult{}}
+			} else {
+				if err := r.ParseForm(); err != nil || wantProto {
+					t.Error("invalid legacy guarded remark request")
+				}
+				tag, fenceEmails = r.PostFormValue("tag"), r.PostForm["deleteFenceEmail"]
+			}
+			if !slices.Contains(fenceEmails, email) {
 				t.Error("guarded remark lost the pending delete identity")
 			}
-			remarks <- r.PostFormValue("tag")
+			remarks <- tag
 		default:
 			t.Errorf("reconcile sent an unsafe request while the queue was pending: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected route", http.StatusBadRequest)
+			return
+		}
+		if wantProto {
+			raw, err := proto.Marshal(reply)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			w.Header().Set("Content-Type", wirecodec.MediaTypeProtobuf)
+			_, _ = w.Write(raw)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": obj})

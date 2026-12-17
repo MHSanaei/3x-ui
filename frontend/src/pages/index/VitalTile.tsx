@@ -59,9 +59,7 @@ export default function VitalTile({
         {available && <span className="ov-tile-unit">%</span>}
       </div>
 
-      <div className="ov-tile-detail">
-        <bdi>{available ? detail : '—'}</bdi>
-      </div>
+      <div className="ov-tile-detail">{available ? detail : '—'}</div>
 
       <div className="ov-tile-foot">
         <span dir="auto">{available ? footLeft : '—'}</span>

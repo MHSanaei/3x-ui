@@ -241,11 +241,11 @@ export default function OutboundCardList({
           )}
           {renderEgress(record.key, String(record.key))}
           <div className="card-foot">
-            <span className="traffic-up" dir="ltr">
+            <span className="traffic-up">
               ↑ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).up)}
             </span>
             <span className="traffic-sep" />
-            <span className="traffic-down" dir="ltr">
+            <span className="traffic-down">
               ↓ {SizeFormatter.sizeFormat(trafficFor(outboundsTraffic, record).down)}
             </span>
             <span className="card-test">

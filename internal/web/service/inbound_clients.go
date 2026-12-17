@@ -393,32 +393,43 @@ func (s *InboundService) CopyInboundClients(targetInboundID int, sourceInboundID
 	return result, needRestart, nil
 }
 
-func (s *InboundService) GetClientInboundByTrafficID(trafficId int) (traffic *xray.ClientTraffic, inbound *model.Inbound, err error) {
+// getClientInboundIDByTrafficID resolves the inbound id for a traffic row without loading
+// its settings; a stale inbound_id falls back to the first client_inbounds link.
+func (s *InboundService) getClientInboundIDByTrafficID(trafficId int) (traffic *xray.ClientTraffic, inboundID int, err error) {
 	db := database.GetDB()
 	var traffics []*xray.ClientTraffic
 	err = db.Model(xray.ClientTraffic{}).Where("id = ?", trafficId).Find(&traffics).Error
 	if err != nil {
 		logger.Warningf("Error retrieving ClientTraffic with trafficId %d: %v", trafficId, err)
-		return nil, nil, err
+		return nil, 0, err
 	}
 	if len(traffics) == 0 {
-		return nil, nil, nil
+		return nil, 0, nil
 	}
 	traffic = traffics[0]
 
-	inbound, err = s.GetInbound(traffic.InboundId)
+	var ref model.Inbound
+	err = db.Model(model.Inbound{}).Select("id").First(&ref, traffic.InboundId).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		// client_traffics.inbound_id goes stale when an inbound is deleted and
 		// recreated; fall back to the authoritative client_inbounds link by email.
 		ids, idErr := s.clientService.GetInboundIdsForEmail(db, traffic.Email)
 		if idErr != nil {
-			return traffic, nil, idErr
+			return traffic, 0, idErr
 		}
 		if len(ids) > 0 {
-			inbound, err = s.GetInbound(ids[0])
+			var fallback model.Inbound
+			if fbErr := db.Model(model.Inbound{}).Select("id").First(&fallback, ids[0]).Error; fbErr != nil {
+				return traffic, 0, fbErr
+			}
+			return traffic, fallback.Id, nil
 		}
+		return traffic, 0, err
 	}
-	return traffic, inbound, err
+	if err != nil {
+		return traffic, 0, err
+	}
+	return traffic, ref.Id, nil
 }
 
 func (s *InboundService) GetClientInboundByEmail(email string) (traffic *xray.ClientTraffic, inbound *model.Inbound, err error) {
