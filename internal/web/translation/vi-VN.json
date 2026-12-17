@@ -854,8 +854,7 @@
         "showCredentials": "Hiện thông tin đăng nhập",
         "hideCredentials": "Ẩn thông tin đăng nhập",
         "remoteDnsHint": "Trên ứng dụng tương thích, hãy dùng socks5h:// để proxy phân giải tên miền và áp dụng quy tắc định tuyến theo tên miền.",
-        "peerNumberConfig": "Cấu hình Peer {n}",
-        "noLinks": "Người dùng này không có liên kết chia sẻ trên inbound này."
+        "peerNumberConfig": "Cấu hình Peer {n}"
       },
       "sniffingDestOverride": "Ghi đè đích",
       "changeIdLabel": "ID Inbound (tag)",

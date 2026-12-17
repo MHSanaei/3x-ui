@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import type { ReactElement } from 'react';
 import { render, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -11,15 +11,13 @@ export function makeTestQueryClient() {
 
 export function renderWithProviders(ui: ReactElement, options?: { queryClient?: QueryClient }) {
   const queryClient = options?.queryClient ?? makeTestQueryClient();
-  // A wrapper, not an outer element, so rerender(ui) keeps the providers and the cache.
-  const wrapper = ({ children }: { children: ReactNode }) => (
+  return render(
     <QueryClientProvider client={queryClient}>
       <AntdRootConfig>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>{ui}</ThemeProvider>
       </AntdRootConfig>
-    </QueryClientProvider>
+    </QueryClientProvider>,
   );
-  return render(ui, { wrapper });
 }
 
 export function fieldLabels(): string[] {

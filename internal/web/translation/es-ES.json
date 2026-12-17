@@ -854,8 +854,7 @@
         "showCredentials": "Mostrar credenciales",
         "hideCredentials": "Ocultar credenciales",
         "remoteDnsHint": "En clientes compatibles, usa socks5h:// para que el proxy resuelva los nombres de dominio y aplique las reglas de enrutamiento por dominio.",
-        "peerNumberConfig": "Config Peer {n}",
-        "noLinks": "Este cliente no tiene enlaces compartibles en este inbound."
+        "peerNumberConfig": "Config Peer {n}"
       },
       "sniffingDestOverride": "Anulación de destino",
       "changeIdLabel": "ID de entrada (tag)",

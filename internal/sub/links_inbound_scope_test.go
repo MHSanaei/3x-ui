@@ -50,24 +50,6 @@ func seedTwoVlessInbounds(t *testing.T) (string, []model.Inbound) {
 	return client.Email, inbounds
 }
 
-// The inbound info modal shows one inbound's links for a client attached to several.
-func TestGetClientLinksNarrowsToOneInbound(t *testing.T) {
-	email, inbounds := seedTwoVlessInbounds(t)
-	svc := &service.InboundService{}
-
-	all, err := svc.GetClientLinks("panel.example.com", email, 0)
-	if err != nil || len(all) != 2 {
-		t.Fatalf("GetClientLinks(all) = (%v, %v), want a link per inbound", all, err)
-	}
-	got, err := svc.GetClientLinks("panel.example.com", email, inbounds[1].Id)
-	if err != nil {
-		t.Fatalf("GetClientLinks(second): %v", err)
-	}
-	if !slices.Equal(got, all[1:]) {
-		t.Fatalf("GetClientLinks(second) = %v, want only %v", got, all[1:])
-	}
-}
-
 // The inbounds page exports one inbound's links, and only for its owner.
 func TestGetInboundLinksRendersOneOwnedInbound(t *testing.T) {
 	_, inbounds := seedTwoVlessInbounds(t)

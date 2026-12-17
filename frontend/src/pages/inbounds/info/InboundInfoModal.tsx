@@ -1,18 +1,14 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Divider, Modal, Spin, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Button, Divider, Modal, Spin, Tabs, Tag, Tooltip } from 'antd';
 import { CopyOutlined, SyncOutlined, DeleteOutlined, DownloadOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
 
 import { HttpUtil, IntlUtil, SizeFormatter, ColorUtils } from '@/utils';
 import { activateOnKey } from '@/utils/a11y';
 import { Protocols } from '@/schemas/primitives';
 import { InfinityIcon } from '@/components/ui';
 import { useDatepicker } from '@/hooks/useDatepicker';
-import { keys } from '@/api/queryKeys';
-import { fetchClientInboundLinks } from '@/api/shareLinks';
 import { wireguardServerPublicKey } from '@/lib/xray/inbound-link';
-import { parseLinkParts } from '@/lib/xray/link-label';
 import MixedProxyLinks from './MixedProxyLinks';
 import { infoLinkInput, tunnelInfoOutputs } from './peerLinks';
 
@@ -189,19 +185,6 @@ export default function InboundInfoModal({
     });
     return () => controller.abort();
   }, [open, ipLimitEnable, clientSettings?.limitIp, loadClientIps]);
-
-  const linkEmail = clientSettings?.email ?? '';
-  const linkInboundId = dbInbound?.id ?? 0;
-  const showLinks = !!linkEmail && linkInboundId > 0 && hasShareLink(dbInbound?.protocol ?? '');
-  // No placeholderData: another client's or inbound's links must never stand in while these load.
-  const linksQuery = useQuery({
-    queryKey: [...keys.inbounds.root(), 'links', linkInboundId, linkEmail],
-    queryFn: ({ signal }) => fetchClientInboundLinks(linkEmail, linkInboundId, signal),
-    enabled: open && showLinks,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
 
   // The expiry tag colours against the current time; a state-backed clock keeps
   // render pure and still refreshes the tag while the modal stays open.
@@ -495,48 +478,6 @@ export default function InboundInfoModal({
               />
             </Tooltip>
           </div>
-        </>
-      )}
-
-      {showLinks && (
-        <>
-          <Divider>{t('pages.inbounds.copyLink')}</Divider>
-          {linksQuery.isPending && <Spin size="small" aria-label={t('loading')} />}
-          {linksQuery.isError && (
-            <Alert
-              type="error"
-              showIcon
-              title={linksQuery.error.message || t('somethingWentWrong')}
-              action={
-                <Button
-                  size="small"
-                  loading={linksQuery.isFetching}
-                  onClick={() => void linksQuery.refetch()}
-                >
-                  {t('refresh')}
-                </Button>
-              }
-            />
-          )}
-          {linksQuery.isSuccess && linksQuery.data.length === 0 && (
-            <Typography.Text type="secondary">{t('pages.inbounds.info.noLinks')}</Typography.Text>
-          )}
-          {linksQuery.data?.map((link, idx) => (
-            <div key={idx} className="link-panel">
-              <div className="link-panel-header">
-                <Tag color="green">{parseLinkParts(link)?.remark || `Link ${idx + 1}`}</Tag>
-                <Tooltip title={t('copy')}>
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined aria-hidden />}
-                    aria-label={t('copy')}
-                    onClick={() => copyText(link, t)}
-                  />
-                </Tooltip>
-              </div>
-              <code className="link-panel-text">{link}</code>
-            </div>
-          ))}
         </>
       )}
 

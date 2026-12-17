@@ -854,8 +854,7 @@
         "showCredentials": "نمایش اطلاعات ورود",
         "hideCredentials": "پنهان کردن اطلاعات ورود",
         "remoteDnsHint": "در برنامه‌های سازگار از socks5h:// استفاده کنید تا پراکسی نام دامنه‌ها را به IP تبدیل کند و قوانین مسیریابی بر اساس دامنه اعمال شوند.",
-        "peerNumberConfig": "پیکربندی Peer {n}",
-        "noLinks": "این کاربر در این اینباند لینکی برای اشتراک‌گذاری ندارد."
+        "peerNumberConfig": "پیکربندی Peer {n}"
       },
       "sniffingDestOverride": "بازنویسی مقصد",
       "changeIdLabel": "شناسه ورودی (tag)",

@@ -1,5 +1,3 @@
-import { useState, type ReactNode } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
@@ -7,22 +5,9 @@ import { setDatepicker } from '@/hooks/useDatepicker';
 import { DBInbound } from '@/models/dbinbound';
 import InboundInfoModal from './InboundInfoModal';
 
-// The modal reads a client's share links through React Query.
-function WithQueryClient({ children }: { children: ReactNode }) {
-  const [client] = useState(() => new QueryClient());
-  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-}
-
 const meta = {
   title: 'Inbounds/Mixed proxy links',
   component: InboundInfoModal,
-  decorators: [
-    (Story) => (
-      <WithQueryClient>
-        <Story />
-      </WithQueryClient>
-    ),
-  ],
   beforeEach: () => setDatepicker('gregorian'),
   args: {
     open: true,

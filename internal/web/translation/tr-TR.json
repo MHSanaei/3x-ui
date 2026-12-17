@@ -854,8 +854,7 @@
         "showCredentials": "Kimlik bilgilerini göster",
         "hideCredentials": "Kimlik bilgilerini gizle",
         "remoteDnsHint": "Uyumlu istemcilerde alan adına göre yönlendirme için socks5h:// kullanarak alan adlarını proxy sunucusunun çözmesini sağlayın.",
-        "peerNumberConfig": "Peer {n} Yapılandırması",
-        "noLinks": "Bu kullanıcının bu gelen bağlantıda paylaşılabilir bağlantısı yok."
+        "peerNumberConfig": "Peer {n} Yapılandırması"
       },
       "sniffingDestOverride": "Hedef geçersiz kılma",
       "changeIdLabel": "Gelen Kimliği (tag)",

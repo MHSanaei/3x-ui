@@ -854,8 +854,7 @@
         "showCredentials": "Tampilkan kredensial",
         "hideCredentials": "Sembunyikan kredensial",
         "remoteDnsHint": "Pada klien yang mendukungnya, gunakan socks5h:// agar proksi menerjemahkan nama domain untuk perutean berbasis domain.",
-        "peerNumberConfig": "Konfig Peer {n}",
-        "noLinks": "Klien ini tidak punya tautan yang bisa dibagikan di inbound ini."
+        "peerNumberConfig": "Konfig Peer {n}"
       },
       "sniffingDestOverride": "Penggantian tujuan",
       "changeIdLabel": "ID Inbound (tag)",

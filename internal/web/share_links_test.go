@@ -143,9 +143,8 @@ func testTLSSettings(t *testing.T, serverName string, alpn ...string) map[string
 	}
 }
 
-func scopedLinkPaths(email string, inboundId int) [2]string {
-	q := "?inboundId=" + strconv.Itoa(inboundId)
-	return [2]string{"/inbounds/allLinks" + q, "/clients/links/" + url.PathEscape(email) + q}
+func scopedLinkPath(inboundId int) string {
+	return "/inbounds/allLinks?inboundId=" + strconv.Itoa(inboundId)
 }
 
 func vlessInbound(remark string, port int) map[string]any {
@@ -176,8 +175,8 @@ func readableLink(t *testing.T, link string) string {
 	return "vmess://" + string(canonical)
 }
 
-// The per-inbound export and the info modal must get the subscription's own link
-// for each protocol, through the real routes and with nothing from other inbounds.
+// The per-inbound export must get the subscription's own link for each protocol,
+// through the real route and with nothing from other inbounds.
 func TestScopedShareLinksRenderEachProtocol(t *testing.T) {
 	p := newLinkPanel(t)
 	inbounds := []struct {
@@ -224,11 +223,9 @@ func TestScopedShareLinksRenderEachProtocol(t *testing.T) {
 	p.addClient(map[string]any{"email": "alice", "id": linkClientUUID, "password": "BBBBBBBBBBBBBBBBBBBBBB==", "auth": "hy-auth"}, ids...)
 
 	for i, in := range inbounds {
-		for _, path := range scopedLinkPaths("alice", ids[i]) {
-			got := p.links(path, directHost)
-			if len(got) != 1 || readableLink(t, got[0]) != in.want {
-				t.Errorf("GET %s:\n got %q\nwant %s", path, got, in.want)
-			}
+		got := p.links(scopedLinkPath(ids[i]), directHost)
+		if len(got) != 1 || readableLink(t, got[0]) != in.want {
+			t.Errorf("%s export:\n got %q\nwant %s", in.inbound["protocol"], got, in.want)
 		}
 	}
 }
@@ -261,26 +258,24 @@ func TestShareLinkInboundIdQuery(t *testing.T) {
 		{"repeated", "?inboundId=1&inboundId=2", nil, "inboundId given 2 times"},
 		{"overflow", "?inboundId=9223372036854775808", nil, `invalid inboundId "9223372036854775808"`},
 	} {
-		for _, route := range []string{"/inbounds/allLinks", "/clients/links/alice"} {
-			t.Run(tc.name+" "+route, func(t *testing.T) {
-				if tc.refusal == "" {
-					if got := p.links(route+tc.query, directHost); !slices.Equal(got, tc.want) {
-						t.Fatalf("links = %q, want %q", got, tc.want)
-					}
-					return
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.refusal == "" {
+				if got := p.links("/inbounds/allLinks"+tc.query, directHost); !slices.Equal(got, tc.want) {
+					t.Fatalf("links = %q, want %q", got, tc.want)
 				}
-				res := p.request(http.MethodGet, route+tc.query, p.token, nil, directHost)
-				if res.status != http.StatusBadRequest || res.Success || !strings.HasSuffix(res.Msg, "("+tc.refusal+")") {
-					t.Fatalf("response = %d %+v, want a 400 ending in (%s)", res.status, res, tc.refusal)
-				}
-			})
-		}
+				return
+			}
+			res := p.request(http.MethodGet, "/inbounds/allLinks"+tc.query, p.token, nil, directHost)
+			if res.status != http.StatusBadRequest || res.Success || !strings.HasSuffix(res.Msg, "("+tc.refusal+")") {
+				t.Fatalf("response = %d %+v, want a 400 ending in (%s)", res.status, res, tc.refusal)
+			}
+		})
 	}
 }
 
 // The filter adds no way around the panel's auth: tokens without the admin scope
-// and anonymous callers stay out of both scoped routes.
-func TestScopedShareLinkRoutesKeepPanelAuth(t *testing.T) {
+// and anonymous callers stay out of the scoped route.
+func TestScopedShareLinkRouteKeepsPanelAuth(t *testing.T) {
 	p := newLinkPanel(t)
 	id := p.addInbound(vlessInbound("first", 39301))
 	p.addClient(map[string]any{"email": "alice", "id": linkClientUUID}, id)
@@ -297,10 +292,8 @@ func TestScopedShareLinkRoutesKeepPanelAuth(t *testing.T) {
 		if tc.scope != "" {
 			token = createToken(t, tc.scope, tc.scope)
 		}
-		for _, path := range scopedLinkPaths("alice", id) {
-			if res := p.request(http.MethodGet, path, token, nil, directHost); res.status != tc.code || res.Success {
-				t.Errorf("scope %q GET %s = %d %+v, want %d", tc.scope, path, res.status, res, tc.code)
-			}
+		if res := p.request(http.MethodGet, scopedLinkPath(id), token, nil, directHost); res.status != tc.code || res.Success {
+			t.Errorf("scope %q = %d %+v, want %d", tc.scope, res.status, res, tc.code)
 		}
 	}
 }
@@ -385,27 +378,25 @@ func TestScopedShareLinksAddressSource(t *testing.T) {
 				service.InvalidateSettingsCache()
 				service.InvalidateAllInboundMeta()
 			}
-			for _, path := range scopedLinkPaths("alice", id) {
-				got := p.links(path, tc.header)
-				if tc.want == "" {
-					if len(got) != 0 {
-						t.Errorf("GET %s = %q, want no link", path, got)
-					}
-					continue
+			got := p.links(scopedLinkPath(id), tc.header)
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Errorf("links = %q, want none", got)
 				}
-				if len(got) != 1 {
-					t.Fatalf("GET %s = %q, want one link", path, got)
-				}
-				if u, err := url.Parse(got[0]); err != nil || u.Host != tc.want {
-					t.Errorf("GET %s = %q, want the address %s", path, got[0], tc.want)
-				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("links = %q, want one", got)
+			}
+			if u, err := url.Parse(got[0]); err != nil || u.Host != tc.want {
+				t.Errorf("link = %q, want the address %s", got[0], tc.want)
 			}
 		})
 	}
 }
 
-// The info modal shows the flow a client has on this inbound, not its record's default.
-func TestScopedClientLinksApplyTheInboundFlow(t *testing.T) {
+// The export carries the flow a client has on this inbound, not its record's default.
+func TestScopedShareLinksApplyTheInboundFlow(t *testing.T) {
 	p := newLinkPanel(t)
 	id := p.addInbound(map[string]any{
 		"remark": "vision", "protocol": "vless", "port": 39501, "enable": true,
@@ -418,11 +409,9 @@ func TestScopedClientLinksApplyTheInboundFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	service.InvalidateAllInboundMeta()
-	for _, path := range scopedLinkPaths("alice", id) {
-		got := p.links(path, directHost)
-		if u, err := url.Parse(strings.Join(got, "")); err != nil || len(got) != 1 || u.Query().Get("flow") != "xtls-rprx-vision" {
-			t.Errorf("GET %s = %q, want one link with flow=xtls-rprx-vision", path, got)
-		}
+	got := p.links(scopedLinkPath(id), directHost)
+	if u, err := url.Parse(strings.Join(got, "")); err != nil || len(got) != 1 || u.Query().Get("flow") != "xtls-rprx-vision" {
+		t.Errorf("links = %q, want one with flow=xtls-rprx-vision", got)
 	}
 }
 

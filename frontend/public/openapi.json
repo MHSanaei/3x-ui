@@ -17581,15 +17581,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "inboundId",
-            "in": "query",
-            "required": false,
-            "description": "Only this attached inbound. Used by the inbound info modal.",
-            "schema": {
-              "type": "integer"
-            }
           }
         ],
         "responses": {

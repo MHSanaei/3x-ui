@@ -77,12 +77,6 @@ func (s *InboundService) GetInboundLinks(host string, userId, inboundId int) ([]
 }
 
 func (s *InboundService) GetAllClientLinks(host string, email string) ([]string, error) {
-	return s.GetClientLinks(host, email, 0)
-}
-
-// GetClientLinks renders the client's links on inboundId alone, or on every
-// attached inbound when inboundId is 0.
-func (s *InboundService) GetClientLinks(host string, email string, inboundId int) ([]string, error) {
 	if email == "" {
 		return nil, common.NewError("client email is required")
 	}
@@ -98,13 +92,11 @@ func (s *InboundService) GetClientLinks(host string, email string, inboundId int
 		InboundId    int
 		FlowOverride string
 	}
-	attached := database.GetDB().Table("client_inbounds").
+	if err := database.GetDB().Table("client_inbounds").
 		Select("inbound_id, flow_override").
-		Where("client_id = ?", rec.Id)
-	if inboundId > 0 {
-		attached = attached.Where("inbound_id = ?", inboundId)
-	}
-	if err := attached.Order("inbound_id ASC").Scan(&linkRows).Error; err != nil {
+		Where("client_id = ?", rec.Id).
+		Order("inbound_id ASC").
+		Scan(&linkRows).Error; err != nil {
 		return nil, err
 	}
 	if len(linkRows) == 0 {

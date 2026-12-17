@@ -855,8 +855,7 @@
         "showCredentials": "Zobraziť prihlasovacie údaje",
         "hideCredentials": "Skryť prihlasovacie údaje",
         "remoteDnsHint": "V kompatibilných klientoch použite socks5h://, aby proxy server prekladal názvy domén a uplatňoval pravidlá smerovania podľa domény.",
-        "peerNumberConfig": "Konfigurácia peeru {n}",
-        "noLinks": "Tento klient nemá na tomto vstupe žiadne odkazy na pripojenie."
+        "peerNumberConfig": "Konfigurácia peeru {n}"
       },
       "sniffingDestOverride": "Prepísať cieľ",
       "changeIdLabel": "ID inboundu (tag)",

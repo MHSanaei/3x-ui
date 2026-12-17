@@ -854,8 +854,7 @@
         "showCredentials": "إظهار بيانات الاعتماد",
         "hideCredentials": "إخفاء بيانات الاعتماد",
         "remoteDnsHint": "في التطبيقات المتوافقة، استخدم socks5h:// ليحلّ الوكيل أسماء النطاقات ويطبّق قواعد التوجيه حسب النطاق.",
-        "peerNumberConfig": "تكوين Peer {n}",
-        "noLinks": "لا توجد روابط للمشاركة لهذا العميل على هذا الاتصال الوارد."
+        "peerNumberConfig": "تكوين Peer {n}"
       },
       "sniffingDestOverride": "تجاوز الوجهة",
       "changeIdLabel": "معرّف الإدخال (tag)",
