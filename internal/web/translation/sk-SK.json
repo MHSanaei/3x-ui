@@ -1997,7 +1997,7 @@
       "subHwidRejectWithConfig": "Nahradiť konfigurácie pri odmietnutí HWID",
       "subHwidRejectWithConfigDesc": "Pri chýbajúcom HWID alebo dosiahnutí limitu zariadení vrátiť HTTP 200 s nefunkčným uzlom namiesto 404. Kompatibilné aplikácie môžu pri aktualizácii nahradiť uložené uzly; skopírované konfigurácie zostávajú platné. Odstránenie zariadenia uvoľní miesto, ale nezablokuje ho natrvalo.",
       "subHwidManualImportOnPage": "Zobraziť konfigurácie na ručný import pri limite HWID",
-      "subHwidManualImportOnPageDesc": "Pri predplatnom s limitom HWID stránka predplatného naďalej zobrazuje konfigurácie MTProto, WireGuard a AmneziaWG, ktoré Telegram, AmneziaVPN a routery importujú ručne. Ktokoľvek, kto otvorí odkaz na predplatné, ich môže skopírovať: tieto konfigurácie nie sú viazané na zariadenie.",
+      "subHwidManualImportOnPageDesc": "Pri predplatnom s limitom HWID stránka predplatného naďalej zobrazuje konfigurácie MTProto, WireGuard a AmneziaWG, ktoré Telegram, AmneziaVPN a routery importujú ručne. Ktokoľvek, kto otvorí odkaz na predplatné, ich môže skopírovať: tieto konfigurácie nie sú viazané na zariadenie. Telegram bot posiela klientovi tie isté konfigurácie.",
       "subInfoNodeEnable": "Samostatný informačný profil",
       "subInfoNodeEnableDesc": "Názov a zostávajúce dáta/dni sa zobrazia hore ako samostatný nefunkčný profil SOCKS. Odbery so skončenou platnosťou alebo vyčerpaným limitom potom vrátia iba stavový profil.",
       "subExpiredTemplate": "Šablóna skončenej platnosti",

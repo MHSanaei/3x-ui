@@ -1997,7 +1997,7 @@
       "subHwidRejectWithConfig": "Replace configs when HWID is rejected",
       "subHwidRejectWithConfigDesc": "Return HTTP 200 with a non-working node instead of 404 when HWID is missing or the device limit is reached. Compatible apps can replace saved nodes on update; copied configs remain valid. Deleting a device frees a slot and does not permanently ban it.",
       "subHwidManualImportOnPage": "Show hand-imported configs under an HWID limit",
-      "subHwidManualImportOnPageDesc": "For a subscription with an HWID limit, the subscription page still lists the MTProto, WireGuard and AmneziaWG configs that Telegram, AmneziaVPN and routers import by hand. Anyone who opens the subscription link can then copy them: these configs are not bound to a device.",
+      "subHwidManualImportOnPageDesc": "For a subscription with an HWID limit, the subscription page still lists the MTProto, WireGuard and AmneziaWG configs that Telegram, AmneziaVPN and routers import by hand. Anyone who opens the subscription link can then copy them: these configs are not bound to a device. The Telegram bot sends the client the same configs.",
       "subInfoNodeEnable": "Separate Info Config / Dummy Node",
       "subInfoNodeEnableDesc": "When enabled, remarks and remaining traffic/days are served as a separate dummy SOCKS config at the top, and expired/depleted subscriptions return only the status config.",
       "subExpiredTemplate": "Expired Template",

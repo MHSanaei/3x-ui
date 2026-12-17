@@ -15,6 +15,59 @@ func limitDevices(t *testing.T, email string, limit int) {
 	}
 }
 
+// addMTProtoInbound attaches an MTProto inbound, a config people import into Telegram by hand.
+func addMTProtoInbound(t *testing.T, email string) {
+	t.Helper()
+	db := database.GetDB()
+	var rec model.ClientRecord
+	if err := db.Where("email = ?", email).First(&rec).Error; err != nil {
+		t.Fatalf("load client: %v", err)
+	}
+	const secret = "ee8196fe6ed8b637d001f91d6952cfcdf07777772e636c6f7564666c6172652e636f6d"
+	if err := db.Model(&rec).UpdateColumn("secret", secret).Error; err != nil {
+		t.Fatalf("set mtproto secret: %v", err)
+	}
+	ib := &model.Inbound{UserId: 1, Tag: "hand-mtproto", Enable: true, Port: 8443, Protocol: model.MTProto, Settings: `{"fakeTlsDomain":"www.cloudflare.com","clients":[]}`}
+	if err := db.Create(ib).Error; err != nil {
+		t.Fatalf("seed mtproto inbound: %v", err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: rec.Id, InboundId: ib.Id}).Error; err != nil {
+		t.Fatalf("attach mtproto inbound: %v", err)
+	}
+}
+
+// Opted in, the bot gives a device-limited customer the configs the subscription page keeps:
+// those imported by hand, never one an app fetches through the device check.
+func TestCustomerGetsHandImportedConfigsUnderDeviceLimitWhenOptedIn(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		manualImport string
+		wantMTProto  bool
+	}{
+		{name: "setting off", manualImport: "false", wantMTProto: false},
+		{name: "setting on", manualImport: "true", wantMTProto: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := recordingBotServer(t)
+			tb := initReportDB(t)
+			setTestAdmins(t)
+			seedLinkedClient(t, 4242, "lim@x", "Alpha")
+			addMTProtoInbound(t, "lim@x")
+			limitDevices(t, "lim@x", 2)
+			if err := database.GetDB().Create(&model.Setting{Key: "subHwidManualImportOnPage", Value: tc.manualImport}).Error; err != nil {
+				t.Fatalf("set subHwidManualImportOnPage: %v", err)
+			}
+
+			tb.screenIndividualLinks(4242, "lim@x")
+
+			got := strings.Join(sent(), "\n")
+			if len(sent()) != 1 || strings.Contains(got, "vless://") || strings.Contains(got, "tg://proxy") != tc.wantMTProto {
+				t.Fatalf("bot sent %q, want MTProto = %v and no VLESS", got, tc.wantMTProto)
+			}
+		})
+	}
+}
+
 // A device-limited subscription hands its configs to registered devices only, so
 // the bot keeps them from its customer; an admin is the operator and still reads them.
 func TestIndividualLinksFollowDeviceLimit(t *testing.T) {
