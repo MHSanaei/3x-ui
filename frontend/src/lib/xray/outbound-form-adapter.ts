@@ -642,8 +642,8 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
           username: asString(settings.username),
           password: asString(settings.password),
           disabled: settings.disabled === true,
-          ...(settings.profileMode !== undefined && {
-            profileMode: asString(settings.profileMode),
+          ...(settings.serverName !== undefined && {
+            serverName: asString(settings.serverName),
           }),
         },
       };
@@ -986,11 +986,12 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
       settings = amneziawgToWire(values.settings);
       break;
     case 'openvpn': {
-      const { profileMode, ...settings } = values.settings;
+      const { profileMode: _deprecatedMode, serverName, ...settings } = values.settings;
+      const trimmedServerName = serverName?.trim();
       return {
         tag: values.tag,
         protocol: values.protocol,
-        settings: { ...settings, ...(profileMode && { profileMode }) },
+        settings: { ...settings, ...(trimmedServerName && { serverName: trimmedServerName }) },
       };
     }
     case 'hysteria':

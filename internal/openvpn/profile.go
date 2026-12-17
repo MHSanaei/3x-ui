@@ -34,6 +34,7 @@ type Settings struct {
 	Username    string `json:"username"`
 	Password    string `json:"password"`
 	Disabled    bool   `json:"disabled,omitempty"`
+	ServerName  string `json:"serverName,omitempty"`
 	ProfileMode string `json:"profileMode,omitempty"`
 }
 
@@ -103,9 +104,31 @@ func looksLikeWireGuardProfile(raw string) bool {
 	return false
 }
 
+func (s Settings) validServerName() bool {
+	if len(s.ServerName) > 255 || strings.ContainsAny(s.ServerName, "\x00\r\n") {
+		return false
+	}
+	name := strings.TrimSpace(s.ServerName)
+	if name == "" {
+		return true
+	}
+	if strings.ContainsAny(name, " \t") {
+		return false
+	}
+	return (client.X509Name{Mode: client.X509CommonName, Value: name}).Validate() == nil
+}
+
 func (s Settings) parserOptions() profile.Options {
-	express := s.ProfileMode == expressVPNManual
-	opts := profile.Options{ExpressVPNManual: express, AllowPasswordOnly: !express && s.Username != ""}
+	opts := profile.Options{
+		AllowPasswordOnly:           s.Username != "",
+		AllowCompatHints:            true,
+		AllowLegacyUDPFragmentation: true,
+		AllowCNPrefixFallback:       true,
+	}
+	if name := strings.TrimSpace(s.ServerName); name != "" {
+		opts.ServerTrustMode = profile.ServerTrustCommonName
+		opts.ServerName = name
+	}
 	if s.Username != "" {
 		opts.Credentials = &client.Credentials{Username: s.Username, Password: s.Password}
 	}
@@ -122,9 +145,8 @@ func (s Settings) clientConfig() (client.Config, error) {
 	if s.ProfileMode != "" && s.ProfileMode != expressVPNManual {
 		return client.Config{}, validationError{"invalid_profile_mode", "OpenVPN profile mode is unsupported"}
 	}
-	opts := s.parserOptions()
-	if opts.ExpressVPNManual && (s.Username == "" || s.Password == "") {
-		return client.Config{}, validationError{"credentials_required", "ExpressVPN Manual Configuration requires separate username and password"}
+	if !s.validServerName() {
+		return client.Config{}, validationError{"invalid_server_name", "OpenVPN server certificate name is invalid"}
 	}
 	if (s.Username == "") != (s.Password == "") {
 		return client.Config{}, validationError{"credentials_required", "OpenVPN requires both username and password"}
@@ -132,18 +154,14 @@ func (s Settings) clientConfig() (client.Config, error) {
 	if len(s.Username) > 255 || len(s.Password) > 255 || strings.ContainsAny(s.Username+s.Password, "\x00\r\n") {
 		return client.Config{}, validationError{"invalid_credentials", "OpenVPN credentials are invalid"}
 	}
-	config, warnings, err := profile.Parse(strings.NewReader(s.Profile), opts)
+	opts := s.parserOptions()
+	config, _, err := profile.Parse(strings.NewReader(s.Profile), opts)
 	if err != nil {
 		var diagnostic *profile.Diagnostic
 		if errors.As(err, &diagnostic) {
 			return client.Config{}, diagnostic
 		}
 		return client.Config{}, validationError{"profile_read", "OpenVPN profile could not be parsed"}
-	}
-	for _, warning := range warnings {
-		if !allowsHint(warning.Directive, opts.ExpressVPNManual) {
-			return client.Config{}, &profile.Diagnostic{Line: warning.Line, Directive: warning.Directive, Code: profile.CodeUnsupported}
-		}
 	}
 	if s.Username != "" && config.Credentials == nil {
 		return client.Config{}, validationError{"credentials_require_auth", "OpenVPN credentials require auth-user-pass"}
@@ -154,17 +172,6 @@ func (s Settings) clientConfig() (client.Config, error) {
 	config.TLS.RequireServerUsage = true
 	config.AdvertiseDNS = true
 	return config, nil
-}
-
-func allowsHint(directive string, express bool) bool {
-	switch directive {
-	case "verb", "persist-key", "persist-tun", "push-peer-info":
-		return true
-	case "cipher", "fast-io", "route-method", "route-delay", "mssfix", "sndbuf", "rcvbuf":
-		return express
-	default:
-		return false
-	}
 }
 
 func validateRuntime(config client.Config) error {

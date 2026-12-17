@@ -2124,10 +2124,6 @@
       "openvpnImport": {
         "wireguardProfileDetected": "Esto parece una configuración de WireGuard. Usa WireGuard como protocolo de salida.",
         "menu": "OpenVPN",
-        "mode": "Compatibilidad del perfil",
-        "generic": "Genérico",
-        "express": "Configuración manual de ExpressVPN",
-        "boundary": "Selecciona ExpressVPN solo para una exportación UDP manual de confianza. Se bloquean los scripts, los archivos externos, la verificación débil y la compresión.",
         "check": "Comprobar perfil",
         "valid": "Perfil validado",
         "invalid": "Error al validar el perfil",
@@ -2139,11 +2135,12 @@
         "review": "Revisa esta directiva o los datos en línea requeridos en la exportación del proveedor.",
         "ignored": "Opción orientativa ignorada. El túnel no la aplica.",
         "credentials": "Introduce el usuario y la contraseña separados de OpenVPN.",
-        "chooseMode": "Selecciona un modo de compatibilidad admitido.",
-        "useExpress": "Para una exportación UDP manual de confianza, selecciona Configuración manual de ExpressVPN y vuelve a comprobar.",
         "replace": "¿Reemplazar este perfil de OpenVPN y sus credenciales?",
         "rejected": "Rechazada",
-        "policyDisabled": "Bloqueada por la política"
+        "policyDisabled": "Bloqueada por la política",
+        "serverName": "Nombre del certificado del servidor (opcional)",
+        "serverNameHint": "Solo es necesario si el perfil usa una IP directa sin verify-x509-name ni IP SAN.",
+        "invalidServerName": "Introduce un nombre de certificado de servidor válido sin espacios ni caracteres de control."
       },
       "openvpnInput": "Entrada del perfil",
       "openvpnPaste": "Pegar perfil",

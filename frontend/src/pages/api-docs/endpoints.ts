@@ -3387,7 +3387,18 @@ export const sections: readonly Section[] = [
               writeOnly: true,
               description: 'Separate OpenVPN password, up to 255 bytes.',
             },
-            profileMode: { type: 'string', enum: ['', 'expressvpn-manual'], default: '' },
+            serverName: {
+              type: 'string',
+              description:
+                'Optional server certificate common name for raw-IP profiles without verify-x509-name or IP SAN.',
+            },
+            profileMode: {
+              type: 'string',
+              enum: ['', 'expressvpn-manual'],
+              default: '',
+              deprecated: true,
+              description: 'Deprecated. Compatibility hints are enabled automatically.',
+            },
             disabled: {
               type: 'boolean',
               description: 'Stored outbound state, ignored by preflight.',

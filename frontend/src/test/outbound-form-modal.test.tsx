@@ -107,7 +107,9 @@ describe('OutboundFormModal', () => {
     const password = screen.getByLabelText('Password');
     expect(password.getAttribute('type')).toBe('password');
     fireEvent.change(password, { target: { value: ' fixture-password ' } });
-    chooseOptionByLabel('Profile compatibility', 'ExpressVPN Manual Configuration');
+    fireEvent.change(screen.getByLabelText('Server certificate name (optional)'), {
+      target: { value: 'node-az-41.protonvpn.net' },
+    });
     toggleSwitch('Disabled');
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Create' }));
@@ -120,7 +122,7 @@ describe('OutboundFormModal', () => {
         username: 'fixture',
         password: ' fixture-password ',
         disabled: true,
-        profileMode: 'expressvpn-manual',
+        serverName: 'node-az-41.protonvpn.net',
       },
     });
     expect(rawOutboundToFormValues(save.mock.calls[0][0]).settings).toEqual(
@@ -210,6 +212,44 @@ describe('OutboundFormModal', () => {
     } finally {
       post.mockRestore();
     }
+  });
+
+  it('opens a legacy profileMode OpenVPN outbound and saves without profileMode', async () => {
+    const save = vi.fn();
+    renderWithProviders(
+      <OutboundFormModal
+        open
+        openvpnEnabled
+        existingTags={[]}
+        onClose={() => {}}
+        onConfirm={save}
+        outbound={{
+          tag: 'legacy-vpn',
+          protocol: 'openvpn',
+          settings: {
+            profile: 'client\ndev tun\n',
+            username: 'u',
+            password: 'p',
+            profileMode: 'expressvpn-manual',
+          },
+        }}
+      />,
+    );
+    await screen.findByLabelText('OpenVPN profile');
+    expect(screen.queryByLabelText('Profile compatibility')).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(save).toHaveBeenCalledWith({
+      tag: 'legacy-vpn',
+      protocol: 'openvpn',
+      settings: {
+        profile: 'client\ndev tun\n',
+        username: 'u',
+        password: 'p',
+        disabled: false,
+      },
+    });
   });
 
   it('keeps OpenVPN credentials on edit and supports explicitly clearing them', async () => {

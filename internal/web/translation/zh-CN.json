@@ -2124,10 +2124,6 @@
       "openvpnImport": {
         "wireguardProfileDetected": "这似乎是 WireGuard 配置。请选择 WireGuard 作为出站协议。",
         "menu": "OpenVPN",
-        "mode": "配置兼容性",
-        "generic": "通用",
-        "express": "ExpressVPN 手动配置",
-        "boundary": "仅对可信的 UDP 手动导出文件选择 ExpressVPN。脚本、外部文件、弱化验证和压缩均被阻止。",
         "check": "检查配置",
         "valid": "配置验证通过",
         "invalid": "配置验证失败",
@@ -2139,11 +2135,12 @@
         "review": "请在服务商导出的文件中检查此指令或必需的内嵌材料。",
         "ignored": "已忽略提示。隧道不会应用此选项。",
         "credentials": "请输入单独提供的 OpenVPN 用户名和密码。",
-        "chooseMode": "请选择受支持的兼容模式。",
-        "useExpress": "如果是可信的 ExpressVPN UDP 手动导出文件，请选择 ExpressVPN 手动配置后重试。",
         "replace": "要替换此 OpenVPN 配置及其凭据吗？",
         "rejected": "已拒绝",
-        "policyDisabled": "被策略阻止"
+        "policyDisabled": "被策略阻止",
+        "serverName": "服务器证书名称（可选）",
+        "serverNameHint": "仅当配置使用纯 IP 且没有 verify-x509-name 或 IP SAN 时需要填写。",
+        "invalidServerName": "请输入不含空格或控制字符的有效服务器证书名称。"
       },
       "openvpnInput": "配置文件输入",
       "openvpnPaste": "粘贴配置文件",

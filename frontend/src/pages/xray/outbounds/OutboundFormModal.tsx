@@ -12,11 +12,7 @@ import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
 import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
 import { OutboundFormBaseSchema, type OutboundFormValues } from '@/schemas/forms/outbound-form';
-import {
-  EXPRESSVPN_MANUAL,
-  MAX_OPENVPN_PROFILE_BYTES,
-  OpenVPNOutboundSettingsSchema,
-} from '@/schemas/protocols/outbound/openvpn';
+import { MAX_OPENVPN_PROFILE_BYTES } from '@/schemas/protocols/outbound/openvpn';
 import {
   canEnableReality,
   canEnableStream,
@@ -397,16 +393,16 @@ export default function OutboundFormModal({
         messageApi.error(t('pages.xray.openvpnInvalidProfile'));
         return;
       }
+      const { username, password, serverName } = values.settings;
+      const trimmedServerName = (serverName ?? '').trim();
       if (
-        !OpenVPNOutboundSettingsSchema.shape.profileMode.safeParse(values.settings.profileMode)
-          .success
+        new TextEncoder().encode(serverName ?? '').length > 255 ||
+        ['\0', '\r', '\n'].some((character) => (serverName ?? '').includes(character)) || [' ', '\t'].some((character) => trimmedServerName.includes(character))
       ) {
-        messageApi.error(t('pages.xray.openvpnImport.chooseMode'));
+        messageApi.error(t('pages.xray.openvpnImport.invalidServerName'));
         return;
       }
-      const { username, password, profileMode } = values.settings;
       if (
-        (profileMode === EXPRESSVPN_MANUAL && (!username || !password)) ||
         Boolean(username) !== Boolean(password) ||
         new TextEncoder().encode(username).length > 255 ||
         new TextEncoder().encode(password).length > 255 ||

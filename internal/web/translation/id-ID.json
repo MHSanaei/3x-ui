@@ -2124,10 +2124,6 @@
       "openvpnImport": {
         "wireguardProfileDetected": "Ini tampaknya konfigurasi WireGuard. Gunakan WireGuard sebagai protokol keluar.",
         "menu": "OpenVPN",
-        "mode": "Kompatibilitas profil",
-        "generic": "Generik",
-        "express": "Konfigurasi Manual ExpressVPN",
-        "boundary": "Pilih ExpressVPN hanya untuk ekspor UDP manual tepercaya. Skrip, berkas eksternal, verifikasi yang lebih lemah, dan kompresi diblokir.",
         "check": "Periksa profil",
         "valid": "Profil tervalidasi",
         "invalid": "Validasi profil gagal",
@@ -2139,11 +2135,12 @@
         "review": "Tinjau direktif ini atau data sebaris yang diperlukan dalam ekspor penyedia.",
         "ignored": "Petunjuk diabaikan. Terowongan tidak menerapkan opsi ini.",
         "credentials": "Masukkan nama pengguna dan kata sandi OpenVPN secara terpisah.",
-        "chooseMode": "Pilih mode kompatibilitas yang didukung.",
-        "useExpress": "Untuk ekspor UDP manual ExpressVPN tepercaya, pilih Konfigurasi Manual ExpressVPN dan periksa lagi.",
         "replace": "Ganti profil OpenVPN ini beserta kredensialnya?",
         "rejected": "Ditolak",
-        "policyDisabled": "Diblokir oleh kebijakan"
+        "policyDisabled": "Diblokir oleh kebijakan",
+        "serverName": "Nama sertifikat server (opsional)",
+        "serverNameHint": "Hanya diperlukan jika profil menggunakan IP langsung tanpa verify-x509-name atau IP SAN.",
+        "invalidServerName": "Masukkan nama sertifikat server yang valid tanpa spasi atau karakter kontrol."
       },
       "openvpnInput": "Input profil",
       "openvpnPaste": "Tempel profil",

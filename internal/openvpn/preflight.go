@@ -37,7 +37,7 @@ func Preflight(settings Settings) OpenVPNPreflightReport {
 		result.Terminal = &OpenVPNFinding{Capability: string(profile.Rejected), Code: string(errWireGuardProfile.code)}
 		return result
 	}
-	if settings.validProfileInput() && (settings.ProfileMode == "" || settings.ProfileMode == expressVPNManual) {
+	if settings.validProfileInput() && (settings.ProfileMode == "" || settings.ProfileMode == expressVPNManual) && settings.validServerName() {
 		opts := settings.parserOptions()
 		report, err := profile.InspectWithOptions(strings.NewReader(settings.Profile), opts)
 		result.Inspected = err == nil && !report.Incomplete
@@ -50,9 +50,6 @@ func Preflight(settings Settings) OpenVPNPreflightReport {
 				}
 				if (entry.Capability == profile.Supported) != supported {
 					continue
-				}
-				if entry.Capability == profile.Ignored && !allowsHint(entry.Directive, opts.ExpressVPNManual) {
-					entry.Capability, entry.Code = profile.PolicyDisabled, profile.CodeUnsupported
 				}
 				// The library emits only names from its registry, never raw tokens.
 				result.Entries = append(result.Entries, OpenVPNFinding{
