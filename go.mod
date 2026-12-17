@@ -18,7 +18,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/joho/godotenv v1.5.1
 	github.com/klauspost/compress v1.20.5
-	github.com/mattn/go-sqlite3 v1.14.53
+	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/mymmrac/telego v1.14.0
 	github.com/nicksnyder/go-i18n/v2 v2.7.0
