@@ -31,18 +31,3 @@ export function upgradeLegacyUdpHop(finalmask: Raw): { next: Raw; changed: boole
 function isUdpHopMask(mask: unknown): boolean {
   return String((mask as Raw | null)?.type ?? '').toLowerCase() === 'udphop';
 }
-
-// Mirrors maskcompat.NormalizeUDPHop: the core reverses the UDP masks and refuses ("incorrect
-// index") a udphop anywhere but the socket end, so the last one listed is kept alone, last.
-export function normalizeUdpHop(finalmask: Raw): { next: Raw; changed: boolean } {
-  const udp = Array.isArray(finalmask.udp) ? (finalmask.udp as unknown[]) : [];
-  const hops = udp.filter(isUdpHopMask);
-  if (hops.length === 0 || (hops.length === 1 && isUdpHopMask(udp[udp.length - 1]))) {
-    return { next: finalmask, changed: false };
-  }
-  const next = {
-    ...finalmask,
-    udp: [...udp.filter((m) => !isUdpHopMask(m)), hops[hops.length - 1]],
-  };
-  return { next, changed: true };
-}

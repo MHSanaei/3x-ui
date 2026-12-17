@@ -1269,6 +1269,18 @@
     "nodes": {
       "configSyncPending": "Sinkronisasi konfigurasi tertunda",
       "configSyncPaused": "Sinkronisasi konfigurasi dijeda",
+      "configState": {
+        "title": "Konfigurasi",
+        "masterSyncClear": "Sinkronisasi master kosong",
+        "xrayReport": "Laporan Xray",
+        "masterSyncClearTip": "Tidak ada konfigurasi yang menunggu sinkronisasi master.",
+        "pendingTip": "Konfigurasi menunggu sinkronisasi.",
+        "disabledTip": "Node nonaktif.",
+        "offlineTip": "Node offline.",
+        "subNodeTip": "Sub-node hanya-baca.",
+        "noStateTip": "Status Xray belum dilaporkan.",
+        "noSyncStateTip": "Status sinkronisasi tidak dilaporkan."
+      },
       "restartXray": "Mulai ulang Xray",
       "restartPanel": "Mulai ulang panel",
       "restartConfirmTitle": "Mulai ulang {name}?",
@@ -2304,6 +2316,8 @@
         "tagRequired": "Tag wajib diisi",
         "tagPlaceholder": "tag-unik",
         "localIpPlaceholder": "IP lokal",
+        "linkImported": "Tautan berhasil diimpor",
+        "linkInvalid": "Tautan berbagi tidak valid",
         "dialerProxyPlaceholder": "Pilih outbound untuk dirantai",
         "dialerProxyHint": "Hubungkan outbound ini melalui outbound lain (berdasarkan tag) untuk membuat rantai proxy. Kosongkan untuk terhubung langsung.",
         "dialerProxyMissing": "Tidak ada outbound dengan tag ini yang tersedia untuk dirantai.",

@@ -60,9 +60,8 @@ the comment.
   parameters — that a downstream client would reject or read differently, or
   that makes two independent implementations of the same output diverge: the
   link code that still exists twice (WireGuard/AmneziaWG peer links and configs
-  in `internal/sub/` versus `frontend/src/lib/xray/inbound-link.ts`; link
-  import in `internal/util/link/` versus `frontend/src/lib/xray/outbound-link-parser.ts`;
-  the docs site's `docs/lib/xray/`), and the AmneziaWG 3.1
+  in `internal/sub/` versus `frontend/src/lib/xray/inbound-link.ts`; the docs
+  site's `docs/lib/xray/`), and the AmneziaWG 3.1
   generator in Go (`internal/amneziawg/params.go`) versus TS
   (`frontend/src/lib/xray/amneziawg-obfuscation.ts`).
 - Any edit to `.github/workflows/`: this repository runs workflows with

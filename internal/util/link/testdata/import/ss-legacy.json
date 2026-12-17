@@ -1,0 +1,26 @@
+{
+  "link": "ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpsZWdhY3lwYXNzQGV4YW1wbGUuY29tOjgzODk=#ss%20legacy",
+  "outbound": {
+    "protocol": "shadowsocks",
+    "tag": "ss legacy",
+    "settings": {
+      "servers": [
+        {
+          "address": "example.com",
+          "port": 8389,
+          "password": "legacypass",
+          "method": "chacha20-ietf-poly1305"
+        }
+      ]
+    },
+    "streamSettings": {
+      "network": "tcp",
+      "security": "none",
+      "tcpSettings": {
+        "header": {
+          "type": "none"
+        }
+      }
+    }
+  }
+}

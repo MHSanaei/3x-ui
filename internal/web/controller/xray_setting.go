@@ -16,6 +16,7 @@ import (
 	piaprotocol "github.com/mhsanaei/3x-ui/v3/internal/pia"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/link"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/integration"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
@@ -60,6 +61,7 @@ func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g.POST("/pia/:action", a.pia)
 	g.POST("/update", a.updateSetting)
 	g.POST("/resetOutboundsTraffic", a.resetOutboundsTraffic)
+	g.POST("/parseOutboundLink", a.parseOutboundLink)
 	g.POST("/testOutbound", a.testOutbound)
 	g.POST("/testOutbounds", a.testOutbounds)
 	g.POST("/openvpnPreflight", a.openVPNPreflight)
@@ -351,6 +353,22 @@ func (a *XraySettingController) resetOutboundsTraffic(c *gin.Context) {
 		return
 	}
 	jsonObj(c, "", nil)
+}
+
+// parseOutboundLink turns one share link into the template outbound it stands for, saving nothing.
+// includeProxy=true also reads socks5://, socks5h:// and http:// URLs, which only the outbound form imports.
+func (a *XraySettingController) parseOutboundLink(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	parse := link.ParseLink
+	if includeProxy, _ := strconv.ParseBool(c.PostForm("includeProxy")); includeProxy {
+		parse = link.ParseOutboundImport
+	}
+	res, err := parse(c.PostForm("link"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.xray.outboundForm.linkInvalid"), err)
+		return
+	}
+	jsonObj(c, res.Outbound, nil)
 }
 
 // testOutbound tests an outbound configuration and returns the delay/response time.

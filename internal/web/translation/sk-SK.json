@@ -1399,6 +1399,18 @@
     "nodes": {
       "configSyncPending": "Čaká sa na synchronizáciu konfigurácie",
       "configSyncPaused": "Synchronizácia konfigurácie je pozastavená",
+      "configState": {
+        "title": "Konfigurácia",
+        "masterSyncClear": "Synchronizácia z hlavného panelu je čistá",
+        "xrayReport": "Hlásenie Xray",
+        "masterSyncClearTip": "Žiadna konfigurácia nečaká na synchronizáciu z hlavného panelu.",
+        "pendingTip": "Konfigurácia čaká na synchronizáciu.",
+        "disabledTip": "Uzol je vypnutý.",
+        "offlineTip": "Uzol je offline.",
+        "subNodeTip": "Poduzol iba na čítanie.",
+        "noStateTip": "Stav Xray nebol nahlásený.",
+        "noSyncStateTip": "Stav synchronizácie nebol nahlásený."
+      },
       "restartXray": "Reštartovať Xray",
       "restartPanel": "Reštartovať panel",
       "restartConfirmTitle": "Reštartovať {name}?",
@@ -2434,6 +2446,8 @@
         "tagRequired": "Zadajte značku",
         "tagPlaceholder": "jedinecna-znacka",
         "localIpPlaceholder": "miestna IP",
+        "linkImported": "Odkaz bol úspešne importovaný",
+        "linkInvalid": "Neplatný odkaz na zdieľanie",
         "dialerProxyPlaceholder": "Vyberte výstup na zreťazenie",
         "dialerProxyHint": "Pripojí tento výstup cez iný výstup určený značkou a vytvorí reťaz proxy. Prázdne pole znamená priame pripojenie.",
         "dialerProxyMissing": "Nie je dostupný žiadny výstup s touto značkou, cez ktorý by sa dalo reťaziť.",

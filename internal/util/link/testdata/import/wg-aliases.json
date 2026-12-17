@@ -1,0 +1,24 @@
+{
+  "link": "wg://priv@example.com:51820?public_key=pub&ip=10.0.0.5%2F32&allowed_ips=10.0.0.0%2F8&psk=pskval&persistent_keepalive=15#wg-alias",
+  "outbound": {
+    "protocol": "wireguard",
+    "tag": "wg-alias",
+    "settings": {
+      "secretKey": "priv",
+      "address": [
+        "10.0.0.5/32"
+      ],
+      "peers": [
+        {
+          "publicKey": "pub",
+          "endpoint": "example.com:51820",
+          "allowedIPs": [
+            "10.0.0.0/8"
+          ],
+          "preSharedKey": "pskval",
+          "keepAlive": 15
+        }
+      ]
+    }
+  }
+}

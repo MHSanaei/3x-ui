@@ -1269,6 +1269,18 @@
     "nodes": {
       "configSyncPending": "配置等待同步",
       "configSyncPaused": "配置同步已暂停",
+      "configState": {
+        "title": "配置",
+        "masterSyncClear": "主面板同步队列为空",
+        "xrayReport": "Xray 报告",
+        "masterSyncClearTip": "没有配置等待从主面板同步。",
+        "pendingTip": "配置等待同步。",
+        "disabledTip": "节点已停用。",
+        "offlineTip": "节点离线。",
+        "subNodeTip": "只读子节点。",
+        "noStateTip": "未报告 Xray 状态。",
+        "noSyncStateTip": "未报告同步状态。"
+      },
       "restartXray": "重启 Xray",
       "restartPanel": "重启面板",
       "restartConfirmTitle": "重启 {name}？",
@@ -2304,6 +2316,8 @@
         "tagRequired": "标签为必填项",
         "tagPlaceholder": "唯一标签",
         "localIpPlaceholder": "本地 IP",
+        "linkImported": "链接导入成功",
+        "linkInvalid": "无效的分享链接",
         "dialerProxyPlaceholder": "选择要串联的出站",
         "dialerProxyHint": "让此出站通过另一个出站（按标签）拨号，以建立代理链。留空则直接连接。",
         "dialerProxyMissing": "没有带此标签的出站可供串联。",

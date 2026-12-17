@@ -1269,6 +1269,18 @@
     "nodes": {
       "configSyncPending": "Đang chờ đồng bộ cấu hình",
       "configSyncPaused": "Đã tạm dừng đồng bộ cấu hình",
+      "configState": {
+        "title": "Cấu hình",
+        "masterSyncClear": "Hàng đợi đồng bộ chính trống",
+        "xrayReport": "Báo cáo Xray",
+        "masterSyncClearTip": "Không có cấu hình đang chờ đồng bộ từ bảng điều khiển chính.",
+        "pendingTip": "Cấu hình chờ đồng bộ.",
+        "disabledTip": "Nút đã tắt.",
+        "offlineTip": "Nút ngoại tuyến.",
+        "subNodeTip": "Nút con chỉ đọc.",
+        "noStateTip": "Chưa báo cáo trạng thái Xray.",
+        "noSyncStateTip": "Chưa có báo cáo trạng thái đồng bộ."
+      },
       "restartXray": "Khởi động lại Xray",
       "restartPanel": "Khởi động lại bảng điều khiển",
       "restartConfirmTitle": "Khởi động lại {name}?",
@@ -2304,6 +2316,8 @@
         "tagRequired": "Tag là bắt buộc",
         "tagPlaceholder": "tag-duy-nhất",
         "localIpPlaceholder": "IP nội bộ",
+        "linkImported": "Đã nhập liên kết thành công",
+        "linkInvalid": "Liên kết chia sẻ không hợp lệ",
         "dialerProxyPlaceholder": "Chọn một outbound để nối chuỗi",
         "dialerProxyHint": "Kết nối outbound này qua một outbound khác (theo tag) để tạo chuỗi proxy. Để trống để kết nối trực tiếp.",
         "dialerProxyMissing": "Không có outbound nào có tag này để tạo chuỗi.",

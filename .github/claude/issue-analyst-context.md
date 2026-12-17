@@ -116,8 +116,7 @@ still exists more than once:
 | --- | --- | --- |
 | Go | `internal/sub/` | every share link and subscription the panel serves or shows |
 | TS | `frontend/src/lib/xray/inbound-link.ts` | WireGuard/AmneziaWG peer links and `.conf` files only |
-| Go | `internal/util/link/` | link import on the server |
-| TS | `frontend/src/lib/xray/outbound-link-parser.ts` | link import in the panel UI |
+| Go | `internal/util/link/` | every link import, the outbound form's included |
 | TS | `docs/lib/xray/` | what the docs site shows |
 
 A change that touches one side of a pair and not the other is how they drift
