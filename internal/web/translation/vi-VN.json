@@ -2137,10 +2137,6 @@
       "openvpnImport": {
         "wireguardProfileDetected": "Đây có vẻ là cấu hình WireGuard. Hãy chọn WireGuard làm giao thức kết nối đi.",
         "menu": "OpenVPN",
-        "mode": "Tương thích hồ sơ",
-        "generic": "Chung",
-        "express": "Cấu hình thủ công ExpressVPN",
-        "boundary": "Chỉ chọn ExpressVPN cho tệp UDP xuất thủ công đáng tin cậy. Tập lệnh, tệp bên ngoài, xác minh yếu hơn và nén đều bị chặn.",
         "check": "Kiểm tra hồ sơ",
         "valid": "Hồ sơ đã được xác thực",
         "invalid": "Không thể xác thực hồ sơ",
@@ -2152,11 +2148,12 @@
         "review": "Kiểm tra chỉ thị này hoặc dữ liệu nhúng bắt buộc trong bản xuất của nhà cung cấp.",
         "ignored": "Đã bỏ qua gợi ý. Đường hầm không áp dụng tùy chọn này.",
         "credentials": "Nhập tên người dùng và mật khẩu OpenVPN riêng.",
-        "chooseMode": "Chọn chế độ tương thích được hỗ trợ.",
-        "useExpress": "Với tệp UDP xuất thủ công đáng tin cậy, chọn Cấu hình thủ công ExpressVPN rồi kiểm tra lại.",
         "replace": "Thay thế hồ sơ OpenVPN và thông tin xác thực của hồ sơ này?",
         "rejected": "Bị từ chối",
-        "policyDisabled": "Bị chặn theo chính sách"
+        "policyDisabled": "Bị chặn theo chính sách",
+        "serverName": "Tên chứng chỉ máy chủ (tùy chọn)",
+        "serverNameHint": "Chỉ cần khi hồ sơ dùng IP trực tiếp mà không có verify-x509-name hoặc IP SAN.",
+        "invalidServerName": "Nhập tên chứng chỉ máy chủ hợp lệ không chứa khoảng trắng hoặc ký tự điều khiển."
       },
       "openvpnInput": "Nhập hồ sơ",
       "openvpnPaste": "Dán hồ sơ",

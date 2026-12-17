@@ -13,9 +13,8 @@ import XDriveForm from '@/lib/xray/forms/transport/XDriveForm';
 import { XHttpChunkSizeSchema, XMUX_FRESH_DEFAULTS } from '@/schemas/protocols/stream/xhttp';
 import { OutboundFormBaseSchema, type OutboundFormValues } from '@/schemas/forms/outbound-form';
 import {
-  EXPRESSVPN_MANUAL,
   MAX_OPENVPN_PROFILE_BYTES,
-  OpenVPNOutboundSettingsSchema,
+  normalizeOpenVPNServerName,
 } from '@/schemas/protocols/outbound/openvpn';
 import {
   canEnableReality,
@@ -410,16 +409,12 @@ export default function OutboundFormModal({
         messageApi.error(t('pages.xray.openvpnInvalidProfile'));
         return;
       }
-      if (
-        !OpenVPNOutboundSettingsSchema.shape.profileMode.safeParse(values.settings.profileMode)
-          .success
-      ) {
-        messageApi.error(t('pages.xray.openvpnImport.chooseMode'));
+      const { username, password, serverName } = values.settings;
+      if (!normalizeOpenVPNServerName(serverName).valid) {
+        messageApi.error(t('pages.xray.openvpnImport.invalidServerName'));
         return;
       }
-      const { username, password, profileMode } = values.settings;
       if (
-        (profileMode === EXPRESSVPN_MANUAL && (!username || !password)) ||
         Boolean(username) !== Boolean(password) ||
         new TextEncoder().encode(username).length > 255 ||
         new TextEncoder().encode(password).length > 255 ||
